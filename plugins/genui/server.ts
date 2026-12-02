@@ -30,12 +30,12 @@ import {
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
-  listGallery,
   loadGalleryVideo,
   loadGalleryFile,
   loadGalleryImage,
   loadThreadFile,
   loadThreadImage,
+  readGallery,
   readGallerySpec,
   sketchFontDataUrl,
 } from "./data-source";
@@ -180,9 +180,11 @@ export const rpcContract = defineRpcContract({
   },
   // The UI gallery page: example specs in gallery/, which load files from gallery/.
   // Zero-argument calls: BB's CLI and older clients send null or nothing.
+  // `sources` holds the text of the specs `scope` shows ("" or none: all; a
+  // component; one example's name without .ui). One it couldn't read is missing.
   gallery_list: {
-    input: z.object({}).nullish(),
-    output: z.object({ names: z.array(z.string()) }),
+    input: z.object({ scope: z.string().max(200).optional() }).nullish(),
+    output: z.object({ names: z.array(z.string()), sources: z.record(z.string(), z.string()) }),
   },
   gallery_get: {
     input: z.object({ name: z.string().min(1).max(200) }),
@@ -495,7 +497,7 @@ export default async function plugin(bb: BbPluginApi) {
       );
       return { markdown };
     },
-    gallery_list: async () => ({ names: await listGallery() }),
+    gallery_list: (input) => readGallery(input?.scope ?? ""),
     gallery_get: async ({ name }) => ({ source: await readGallerySpec(name) }),
     gallery_data: ({ path, raw }) => loadGalleryFile(path, { raw }),
     gallery_media: ({ kind, path }) =>

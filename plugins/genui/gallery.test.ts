@@ -1,9 +1,14 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { collectLoads, compile, dataKey, evaluate, formatDiagnostics, initialState, probeInteractions, type LoadedData } from "./core";
 import type { UiNode } from "./core/types";
 import { COMPONENTS, TAUGHT_COMPONENTS } from "./core/catalog";
-import { listGallery, loadGalleryFile, readGallerySpec } from "./data-source";
+import { listGallery, loadGalleryFile, readGallery, readGallerySpec } from "./data-source";
 import { examplesOf } from "./examples";
+import { GALLERY_LAYOUT } from "./ui/galleryLayout.generated";
+import { galleryFingerprint, galleryInputs } from "./scripts/gallery-fingerprint";
 
 function errorNodes(nodes: readonly UiNode[]): string[] {
   const found: string[] = [];
@@ -24,6 +29,60 @@ describe("gallery", () => {
     const names = await listGallery();
     const missing = TAUGHT_COMPONENTS.filter((component) => examplesOf(names, component).length === 0);
     expect(missing).toEqual([]);
+  });
+
+  // The gallery page lays every example out from this one read; a second round trip per example moved the page.
+  it("lists every example with its source in one read", async () => {
+    const { names, sources } = await readGallery();
+    expect(names).toEqual(await listGallery());
+    for (const name of names) expect(sources[name], name).toBe(await readGallerySpec(name));
+  });
+
+  // A component's or one example's page waits only for its own sources.
+  it("reads only the sources a route shows", async () => {
+    const names = await listGallery();
+    expect(Object.keys((await readGallery("Chart")).sources).sort()).toEqual(names.filter((name) => /^Chart(-|\.ui$)/.test(name)));
+    expect(Object.keys((await readGallery("Chart-funnel")).sources)).toEqual(["Chart-funnel.ui"]);
+    expect((await readGallery("Nothing")).sources).toEqual({});
+    expect((await readGallery("Badge")).names).toEqual(names);
+  });
+
+  // The page reserves these sizes before an example renders; a spec changed since it was measured lays out wrong.
+  it("has a size measured from every example's current source", async () => {
+    const stale: string[] = [];
+    for (const name of await listGallery()) {
+      const hash = galleryFingerprint(path.join(import.meta.dirname, "gallery"), name);
+      const entry = GALLERY_LAYOUT.entries[name];
+      if (entry?.hash !== hash || entry.sizes.length !== GALLERY_LAYOUT.widths.length * 2 || entry.sizes.some((size, at) => at % 2 === 0 && size <= 0))
+        stale.push(name);
+    }
+    expect(stale, "run node scripts/measure-gallery.mjs against a BB with this build").toEqual([]);
+    expect(Object.keys(GALLERY_LAYOUT.entries).sort()).toEqual(await listGallery());
+  });
+
+  // Logs.ui draws the log it Loads: a shorter log is a shorter example.
+  it("fingerprints the files an example reads along with its spec", async () => {
+    const source = await readGallerySpec("Logs.ui");
+    expect(galleryInputs(path.join(import.meta.dirname, "gallery"), source)).toEqual(["data/logs/vitest-run.log"]);
+    const dir = await mkdtemp(path.join(tmpdir(), "gallery-fingerprint-"));
+    try {
+      await mkdir(path.join(dir, "data/logs"), { recursive: true });
+      await writeFile(path.join(dir, "Logs.ui"), source);
+      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\n");
+      const shorter = galleryFingerprint(dir, "Logs.ui");
+      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\ntwo lines\n");
+      expect(galleryFingerprint(dir, "Logs.ui")).not.toBe(shorter);
+      // The parser's paths, however they are quoted.
+      await writeFile(path.join(dir, "Quoted.ui"), `Logs(Load('data/logs/vitest-run.log'), "test", 1)`);
+      expect(galleryInputs(dir, await readFile(path.join(dir, "Quoted.ui"), "utf8"))).toEqual(["data/logs/vitest-run.log"]);
+      const before = galleryFingerprint(dir, "Quoted.ui");
+      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\n");
+      expect(galleryFingerprint(dir, "Quoted.ui")).not.toBe(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    // An image it shows is an input too.
+    expect(galleryInputs(path.join(import.meta.dirname, "gallery"), await readGallerySpec("Image.ui"))).toContain("images/golden-hour.webp");
   });
 
   it("names every example after a component", async () => {

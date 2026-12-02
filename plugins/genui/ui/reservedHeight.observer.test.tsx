@@ -39,12 +39,14 @@ function Block({
   blockKey,
   loading = false,
   provisional = false,
+  untilTouched = false,
 }: {
   blockKey: string;
   loading?: boolean;
   provisional?: boolean;
+  untilTouched?: boolean;
 }) {
-  const { content, minHeight } = useReservedHeight(blockKey, loading, provisional);
+  const { content, minHeight } = useReservedHeight(blockKey, loading, provisional, untilTouched);
   return (
     <div style={{ minHeight }}>
       <div key={blockKey} ref={content}>
@@ -53,9 +55,24 @@ function Block({
     </div>
   );
 }
-function render(blockKey: string, loading = false, provisional = false) {
-  act(() => root.render(<Block blockKey={blockKey} loading={loading} provisional={provisional} />));
+function render(blockKey: string, loading = false, provisional = false, untilTouched = false) {
+  act(() =>
+    root.render(
+      <Block
+        blockKey={blockKey}
+        loading={loading}
+        provisional={provisional}
+        untilTouched={untilTouched}
+      />,
+    ),
+  );
 }
+const press = (type = "pointerdown") =>
+  act(() =>
+    container.firstElementChild!.firstElementChild!.dispatchEvent(
+      new Event(type, { bubbles: true }),
+    ),
+  );
 const held = () => container.firstElementChild?.getAttribute("style") ?? "";
 const resize = (width: number, height: number) => act(() => observers.at(-1)!.emit(width, height));
 beforeEach(() => {
@@ -100,6 +117,30 @@ it("holds while loading then expires using the last observation without another 
   act(() => vi.advanceTimersByTime(4000));
   expect(held()).not.toContain("500px");
   expect(storedHeight("expiry", 720)).toBe(100);
+});
+it.each(["pointerdown", "keydown", "click"])(
+  "a gallery example keeps no height once the reader has sent %s inside it",
+  (type) => {
+    const key = `details-${type}`;
+    render(key, false, false, true);
+    resize(720, 165);
+    expect(storedHeight(key, 720)).toBe(165);
+    // Expanding a Details (a screen reader's activation is a click alone): the taller size is the reader's state, not the example's.
+    press(type);
+    resize(720, 261);
+    act(() => vi.advanceTimersByTime(4000));
+    expect(storedHeight(key, 720)).toBe(165);
+  },
+);
+it("a chat block pressed while it loads still remembers the height it settles at", () => {
+  render("chat-pressed", true);
+  resize(720, 96);
+  // Selecting text or starting a scroll in a reply that is still reading its file.
+  press();
+  render("chat-pressed");
+  resize(720, 670);
+  act(() => vi.advanceTimersByTime(4000));
+  expect(storedHeight("chat-pressed", 720)).toBe(670);
 });
 it("settles provisional content without needing another resize", () => {
   render("provisional", false, true);

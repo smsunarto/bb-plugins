@@ -9,7 +9,7 @@
 // component by group while the box is empty, the matches best first as you
 // type (name, group, what it shows, an example's variant). Arrows move, Enter
 // opens, Esc closes; "/" opens it from anywhere in the page.
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbSeparator } from "@bb-plugins/ui/breadcrumb";
 import { Button } from "@bb-plugins/ui/button";
 import { Kbd } from "@bb-plugins/ui/kbd";
@@ -56,7 +56,7 @@ export function GalleryHeader({
 }: {
   selection: GallerySelection;
   /** Examples in the gallery; null while they are listed. */
-  exampleCount: number | null;
+  exampleCount: number;
   /** Each component's example files; empty while they are listed. */
   examples: ReadonlyMap<ComponentName, readonly string[]>;
   scroller: RefObject<HTMLDivElement | null>;
@@ -92,11 +92,11 @@ export function GalleryHeader({
     setActive(browseIndex);
     setOpen(true);
   };
-  const close = (returnFocus: boolean) => {
+  const close = useCallback((returnFocus: boolean) => {
     refocus.current = returnFocus;
     setOpen(false);
     setQuery("");
-  };
+  }, []);
   const go = (path: string) => {
     close(false);
     onGo(path);
@@ -107,7 +107,7 @@ export function GalleryHeader({
     if (open || !refocus.current) return;
     refocus.current = false;
     trigger.current?.focus();
-  }, [open]);
+  }, [open, refocus, trigger]);
 
   // "/" opens the search from anywhere in the page that isn't a text field.
   useEffect(() => {
@@ -147,7 +147,7 @@ export function GalleryHeader({
       window.removeEventListener("resize", fit);
       document.removeEventListener("pointerdown", onPress);
     };
-  }, [open]);
+  }, [open, close, header]);
 
   // The header's edge shows once the page scrolls under it; on the index, the group being read is marked.
   useEffect(() => {
@@ -177,7 +177,7 @@ export function GalleryHeader({
       root.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(frame);
     };
-  }, [scroller, current]);
+  }, [scroller, current, header]);
 
   const jump = (group: ComponentGroup) => {
     const target = document.getElementById(groupAnchor(group));
@@ -228,8 +228,11 @@ export function GalleryHeader({
                 <Icon name="Search" aria-hidden className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   // Opened by a tap: focusing in the same task lets an iPhone raise its keyboard.
+                  // oxlint-disable-next-line jsx-a11y/no-autofocus
                   autoFocus
                   type="search"
+                  // Input renders an <input>, which the rule can't see.
+                  // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role
                   role="combobox"
                   aria-expanded
                   aria-controls={listId}
@@ -334,11 +337,11 @@ export function GalleryHeader({
 
       {current === null ? (
         <p className="m-0 mt-4 text-xs leading-5 text-muted-foreground">
-          {GALLERY_ORDER.length} components{exampleCount === null ? "" : `, ${exampleCount} examples`}, each drawn as it is in a
-          reply. Buttons only show what they would send.
+          {GALLERY_ORDER.length} components, <ExampleCount count={exampleCount} /> examples, each drawn as it is in a reply.
+          Buttons only show what they would send.
         </p>
       ) : (
-        <Signature name={current} count={examples.get(current)?.length ?? null} />
+        <Signature name={current} count={examples.get(current)?.length ?? 0} />
       )}
     </>
   );
@@ -400,7 +403,7 @@ interface Chip {
 
 /** One line of chips that scrolls sideways, keeping the active one in view. */
 function ChipRow({ label, chips, activeKey }: { label: string | null; chips: readonly Chip[]; activeKey: string }) {
-  const row = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLElement>(null);
   const placed = useRef(false);
 
   useEffect(() => {
@@ -417,9 +420,8 @@ function ChipRow({ label, chips, activeKey }: { label: string | null; chips: rea
   }, [activeKey]);
 
   return (
-    <div
+    <nav
       ref={row}
-      role="navigation"
       aria-label={label === null ? "Groups" : `${label} components`}
       className="relative -mx-5 flex h-10 items-center gap-1 overflow-x-auto px-5 [mask-image:linear-gradient(to_right,transparent,#000_1.25rem,#000_calc(100%-1.25rem),transparent)] [scrollbar-width:none] [@media(pointer:coarse)]:h-12 [&::-webkit-scrollbar]:hidden"
     >
@@ -441,7 +443,7 @@ function ChipRow({ label, chips, activeKey }: { label: string | null; chips: rea
           {chip.label}
         </Button>
       ))}
-    </div>
+    </nav>
   );
 }
 
@@ -480,7 +482,8 @@ function SearchList({
   const opened = useRef(false);
   useLayoutEffect(() => {
     const box = list.current;
-    const option = box?.querySelector<HTMLElement>(`[data-index="${active}"]`);
+    // A new list (the query changed) can put another option at `active`.
+    const option = options.length === 0 ? null : box?.querySelector<HTMLElement>(`[data-index="${active}"]`);
     if (box == null || option == null) return;
     const top = option.offsetTop;
     const bottom = top + option.offsetHeight;
@@ -494,9 +497,12 @@ function SearchList({
     const { name } = match;
     const count = examples.get(name)?.length ?? 0;
     return (
+      // The input owns focus and keys (aria-activedescendant), so an option takes neither; a native <option> can't hold this row.
+      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus
       <div
         key={name}
         id={`${id}-${name}`}
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role
         role="option"
         aria-selected={index === active}
         aria-current={name === current ? "page" : undefined}
@@ -531,6 +537,7 @@ function SearchList({
       <p aria-live="polite" className="sr-only">
         {grouped ? "" : options.length === 0 ? "No component matches." : `${options.length} found. Enter opens ${options[0].name}.`}
       </p>
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a native <select> or <datalist> can't render these rows */}
       <div ref={list} id={id} role="listbox" aria-label="Components" className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
         {options.length === 0 ? (
           <p className="m-0 px-3 py-3 text-sm text-muted-foreground">
@@ -538,6 +545,7 @@ function SearchList({
           </p>
         ) : grouped ? (
           GALLERY_GROUPS.map((group) => (
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a group of listbox options; <optgroup> only works inside a native <select>
             <div key={group} role="group" aria-labelledby={`${id}-${group}`}>
               <p id={`${id}-${group}`} className="m-0 px-3 pb-1 pt-3 text-[11px] font-medium text-muted-foreground first:pt-2">
                 {group}
@@ -582,27 +590,47 @@ function holdInView(scroller: HTMLElement, target: HTMLElement, offset: number) 
 }
 
 /** What the component is for, then its call and how many examples follow. */
-function Signature({ name, count }: { name: ComponentName; count: number | null }) {
+function Signature({ name, count }: { name: ComponentName; count: number }) {
   const spec: CatalogComponentSpec = COMPONENTS[name];
   return (
     <div className="mt-4 flex flex-col gap-1">
       {spec.summary === undefined ? null : <p className="m-0 max-w-[62ch] text-sm leading-6 text-muted-foreground">{summaryOf(name)}</p>}
-      <p className="m-0 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <code className="min-w-0 break-words font-mono text-xs leading-5 text-foreground">{withBreaks(callSignature(name, spec))}</code>
-        {count === null ? null : <span className="text-xs text-subtle-foreground">{count === 1 ? "1 example" : `${count} examples`}</span>}
-      </p>
+        <span className="text-xs text-subtle-foreground">
+          <ExampleCount count={count} /> {count === 1 ? "example" : "examples"}
+        </span>
+      </div>
     </div>
+  );
+}
+
+/**
+ * A count of examples in tabular digits. It is known from the bundle's
+ * measured examples on the first frame (galleryLayout.ts), so it doesn't
+ * change when the server lists them.
+ */
+export function ExampleCount({ count }: { count: number }) {
+  return (
+    <span data-gallery-count="" className="tabular-nums">
+      {count}
+    </span>
   );
 }
 
 /** A call signature that may wrap after `(`, `,` and `|`, never inside a name. */
 function withBreaks(signature: string): ReactNode {
-  return signature.split(/(?<=[(,|])/).map((part, index) => (
-    <span key={index}>
-      {index > 0 ? <wbr /> : null}
-      {part}
-    </span>
-  ));
+  let offset = 0;
+  return signature.split(/(?<=[(,|])/).map((part) => {
+    const at = offset;
+    offset += part.length;
+    return (
+      <span key={at}>
+        {at > 0 ? <wbr /> : null}
+        {part}
+      </span>
+    );
+  });
 }
 
 /** The name with the part the search matched in bold. */
