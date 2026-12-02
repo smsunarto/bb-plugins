@@ -112,18 +112,24 @@ function requireStoreRoot(store: TasksStore): string {
  * single task give the same text.
  */
 export function sizeMarkdownImages(store: TasksStore, bodies: readonly string[]): string[] {
-  const ids = bodies.flatMap(unsizedImageAttachmentIds);
+  const idsByBody = bodies.map(unsizedImageAttachmentIds);
+  const ids = idsByBody.flat();
   if (ids.length === 0) return [...bodies];
   const sizes = store.attachmentImageSizes(ids);
-  return bodies.map((body) => sizeAttachmentImages(body, (id) => sizes.get(id)));
+  // Each size check parses its body's Markdown, so only a body with a known size is parsed again.
+  return bodies.map((body, index) =>
+    idsByBody[index]!.some((id) => sizes.has(id))
+      ? sizeAttachmentImages(body, (id) => sizes.get(id))
+      : body,
+  );
 }
 
-async function readStoredImageSize(root: string, attachment: Attachment) {
+async function readStoredImageHeader(root: string, attachment: Attachment): Promise<Uint8Array> {
   const file = await open(pathInside(root, attachment.blobPath), "r");
   try {
     const header = new Uint8Array(IMAGE_SIZE_HEADER_BYTES);
     const { bytesRead } = await file.read(header, 0, header.length, 0);
-    return readImageSize(header.subarray(0, bytesRead)) ?? null;
+    return header.subarray(0, bytesRead);
   } finally {
     await file.close();
   }
@@ -131,16 +137,30 @@ async function readStoredImageSize(root: string, attachment: Attachment) {
 
 /**
  * Record the size of images uploaded before sizes were recorded at upload, a few at a time off
- * the request path. A blob that cannot be read is recorded as unsized so it is not read again.
+ * the request path, in one sweep over the unsized rows. A header with no size the reader knows is
+ * recorded as unsized (0×0) so it is not read again. A blob that cannot be read stays unrecorded
+ * for a later pass to retry; the sweep moves past it, so failing rows never hold up the rest.
+ * Returns how many rows it recorded.
  */
-export async function recordStoredImageSizes(store: TasksStore, root: string): Promise<number> {
+export async function recordStoredImageSizes(
+  store: TasksStore,
+  root: string,
+  batchSize = 16,
+): Promise<number> {
   let recorded = 0;
+  let after: Attachment | undefined;
   for (;;) {
-    const batch = store.listUnsizedImageAttachments(16);
+    const batch = store.listUnsizedImageAttachments(batchSize, after);
     if (batch.length === 0) return recorded;
     for (const attachment of batch) {
-      const size = await readStoredImageSize(root, attachment).catch(() => null);
-      store.setAttachmentImageSize(attachment.id, size);
+      after = attachment;
+      let header: Uint8Array;
+      try {
+        header = await readStoredImageHeader(root, attachment);
+      } catch {
+        continue;
+      }
+      store.setAttachmentImageSize(attachment.id, readImageSize(header) ?? null);
       recorded += 1;
     }
   }
@@ -485,7 +505,8 @@ export function registerAttachments(
 ): void {
   const root = pluginDataDirectory(bb);
   storeRoots.set(store, root);
-  // Off the load path: images uploaded before sizes were recorded get theirs once.
+  // Off the load path: images uploaded before sizes were recorded get theirs once. A blob that
+  // could not be read is retried on the next load.
   setTimeout(() => {
     recordStoredImageSizes(store, root).catch((error: unknown) => {
       bb.log.warn(`failed to record stored image sizes: ${errorMessage(error)}`);

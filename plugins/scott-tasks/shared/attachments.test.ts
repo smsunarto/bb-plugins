@@ -47,6 +47,16 @@ describe("sized attachment image URLs", () => {
       ["an indented block", `Example:\n\n    ![shot](${url})\n`],
       ["a plain link", `[download](${url})`],
       ["a bare URL", `Download from ${url} today.`],
+      // Review finding 6: only what the editor's Markdown parser reads as an image is one.
+      ["a blockquoted tilde fence", `> ~~~\n> ![shot](${url})\n> ~~~`],
+      ["a blockquoted backtick fence", `> \`\`\`\n> ![shot](${url})\n> \`\`\``],
+      ["an escaped bang", `\\![shot](${url})`],
+      ["a fence nested in a list", `- step\n\n  ~~~\n  ![shot](${url})\n  ~~~`],
+      ["an indented block after a paragraph", `Example:\n\n    ![shot](${url})\n\nDone.`],
+      ["an image in another image's alt text", `![a ![b](${url})](https://example.com/c.png)`],
+      ["a raw HTML block", `<div>\n![shot](${url})\n</div>`],
+      // A reference-style image is an image, but its URL is not inline, so it keeps its text.
+      ["a reference-style image", `![shot][hero]\n\n[hero]: ${url}`],
     ])("leaves %s as written", (_name, markdown) => {
       expect(sizeAttachmentImages(markdown, size)).toBe(markdown);
       expect(unsizedImageAttachmentIds(markdown)).toEqual([]);
@@ -74,6 +84,30 @@ describe("sized attachment image URLs", () => {
         ].join("\n"),
       );
       expect(unsizedImageAttachmentIds(markdown)).toEqual([ID, ID]);
+    });
+
+    it.each([
+      ["in a blockquote", `> ![shot](${url})`, `> ![shot](${sizedUrl})`],
+      [
+        "inside a link",
+        `[![shot](${url})](https://example.com)`,
+        `[![shot](${sizedUrl})](https://example.com)`,
+      ],
+      [
+        "beside literal ones on one line",
+        `![a](${url}) \`![b](${url})\` \\![c](${url}) ![d](${url})`,
+        `![a](${sizedUrl}) \`![b](${url})\` \\![c](${url}) ![d](${sizedUrl})`,
+      ],
+      [
+        "in a list item after a fence closes",
+        `- step\n\n  ~~~\n  ![shot](${url})\n  ~~~\n\n  ![shot](${url})`,
+        `- step\n\n  ~~~\n  ![shot](${url})\n  ~~~\n\n  ![shot](${sizedUrl})`,
+      ],
+    ])("sizes an image %s", (_name, markdown, expected) => {
+      expect(sizeAttachmentImages(markdown, size)).toBe(expected);
+      expect(unsizedImageAttachmentIds(markdown)).toEqual(
+        Array.from(expected.matchAll(/&w=/g), () => ID),
+      );
     });
 
     it("treats an unclosed backtick as text", () => {

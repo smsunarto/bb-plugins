@@ -195,17 +195,23 @@ export function createAttachmentStore(
     return sizes;
   }
 
-  /** Image attachments whose size has not been read yet, oldest first. */
-  function listUnsizedImageAttachments(limit: number): Attachment[] {
+  /**
+   * Image attachments whose size has not been read yet, oldest first. `after` continues past the
+   * last attachment a caller already tried, so rows it could not read do not come back first.
+   */
+  function listUnsizedImageAttachments(
+    limit: number,
+    after?: Pick<Attachment, "createdAt" | "id">,
+  ): Attachment[] {
     return db
-      .prepare<[number], AttachmentRow>(
+      .prepare<[string, string, number], AttachmentRow>(
         `
         SELECT * FROM attachments
-        WHERE is_image = 1 AND image_width IS NULL
+        WHERE is_image = 1 AND image_width IS NULL AND (created_at, id) > (?, ?)
         ORDER BY created_at, id LIMIT ?
       `,
       )
-      .all(limit)
+      .all(after?.createdAt ?? "", after?.id ?? "", limit)
       .map(attachmentFromRow);
   }
 
