@@ -8,7 +8,7 @@
 //   node scripts/measure-gallery.mjs [--url http://127.0.0.1:38886] [--cdp ws://…] [--widths 280,335,…]
 //
 // --cdp attaches to a running Chrome (an agent-browser session's
-// `get cdp-url`); otherwise Playwright launches Chromium. Widths up to 440 are
+// `get cdp-url`); otherwise Playwright launches Chromium. Widths up to 400 are
 // measured as a phone (touch, a viewport 40 px wider than the column), wider
 // ones in a 1440×900 desktop window with the column narrowed to the width.
 import { createHash } from "node:crypto";
