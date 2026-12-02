@@ -277,7 +277,7 @@ describe("bb Monokai press layer", () => {
     });
   });
 
-  test("under reduced motion a touch press runs no fill transition", async () => {
+  test("under reduced motion a touch press runs no fill transition, in or out", async () => {
     await withPage(
       { ...PHONE, reducedMotion: "reduce" },
       fixtureHtml("dark"),
@@ -289,6 +289,10 @@ describe("bb Monokai press layer", () => {
         expect(held.transition).toBe("0s");
         expect(held.animations).toBe(0);
         await gestureTouch(cdp, "mouseReleased", point);
+        await page.waitForFunction(() => !document.getElementById("menu-item")!.matches(":active"));
+        const released = await fill(page, "menu-item");
+        expect(released.transition).toBe("0s");
+        expect(released.animations).toBe(0);
       },
     );
   });

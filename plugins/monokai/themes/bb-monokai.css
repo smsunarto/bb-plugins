@@ -2113,10 +2113,12 @@ a[data-sidebar-thread-id][data-monokai-pressed] {
   background-image: none;
 }
 
-/* Under reduced motion a press changes its fill at once, including the
- * fills bb and the kit transition on `:active`. */
+/* Under reduced motion a press changes its fill at once, in and out,
+ * including the fills and scales bb and the kit transition on `:active`.
+ * The rule holds at rest too, or the release would fade back. It outranks
+ * the kit's motion classes, so it needs !important. */
 @media (prefers-reduced-motion: reduce) {
-  button:active:where(
+  button:where(
       :not(
         :disabled,
         [aria-disabled="true"],
@@ -2125,44 +2127,18 @@ a[data-sidebar-thread-id][data-monokai-pressed] {
         [role="switch"],
         [role="checkbox"],
         [role="radio"],
-        header > button:empty,
-        .dark .border-input,
-        .dark .border.bg-card,
-        .dark [data-bb-control="outline"]
+        header > button:empty
       )
     ),
-  button[data-monokai-pressed]:where(
-      :not(
-        :disabled,
-        [aria-disabled="true"],
-        [data-disabled=""],
-        [data-disabled="true"],
-        [role="switch"],
-        [role="checkbox"],
-        [role="radio"],
-        header > button:empty,
-        .dark .border-input,
-        .dark .border.bg-card,
-        .dark [data-bb-control="outline"]
-      )
-    ),
-  [role="button"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="button"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="tab"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="tab"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="option"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="option"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitem"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitem"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitemcheckbox"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitemcheckbox"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitemradio"]:active:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [role="menuitemradio"][data-monokai-pressed]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
-  [data-sidebar="panel"] a[href]:active,
-  [data-sidebar="panel"] a[href][data-monokai-pressed],
-  a[data-sidebar-thread-id]:active,
-  a[data-sidebar-thread-id][data-monokai-pressed] {
-    transition-duration: 0s;
+  [role="button"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="tab"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="option"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitem"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemcheckbox"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [role="menuitemradio"]:where(:not([aria-disabled="true"], [data-disabled=""], [data-disabled="true"])),
+  [data-sidebar="panel"] a[href],
+  a[data-sidebar-thread-id] {
+    transition-duration: 0s !important;
   }
 }
 
