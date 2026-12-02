@@ -5,8 +5,8 @@ import type { Attachment, Task, TasksStore } from "../db";
 import {
   attachmentDownloadUrl,
   MAX_ATTACHMENT_SIZE_BYTES,
-  sizeAttachmentImages,
-  unsizedImageAttachmentIds,
+  spliceImageSizes,
+  unsizedImages,
 } from "../shared/attachments";
 import type { AttachmentOwner } from "../shared/contract";
 import { errorMessage } from "../shared/errors";
@@ -112,15 +112,13 @@ function requireStoreRoot(store: TasksStore): string {
  * single task give the same text.
  */
 export function sizeMarkdownImages(store: TasksStore, bodies: readonly string[]): string[] {
-  const idsByBody = bodies.map(unsizedImageAttachmentIds);
-  const ids = idsByBody.flat();
+  // Each body's Markdown is parsed once, here; the splice below reuses what it found.
+  const imagesByBody = bodies.map(unsizedImages);
+  const ids = imagesByBody.flatMap((images) => images.map(({ attachmentId }) => attachmentId));
   if (ids.length === 0) return [...bodies];
   const sizes = store.attachmentImageSizes(ids);
-  // Each size check parses its body's Markdown, so only a body with a known size is parsed again.
   return bodies.map((body, index) =>
-    idsByBody[index]!.some((id) => sizes.has(id))
-      ? sizeAttachmentImages(body, (id) => sizes.get(id))
-      : body,
+    spliceImageSizes(body, imagesByBody[index]!, (id) => sizes.get(id)),
   );
 }
 

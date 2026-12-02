@@ -52,7 +52,12 @@ function collectImageSources(tokens: readonly Token[], sources: Set<string>): vo
  * image stays text. Each candidate's id becomes a marker absent from the text, the copy is parsed,
  * and a candidate is an image when an image's `src` is its marked URL.
  */
-function unsizedImages(markdown: string): { at: number; attachmentId: string }[] {
+export interface UnsizedImage {
+  at: number;
+  attachmentId: string;
+}
+
+export function unsizedImages(markdown: string): UnsizedImage[] {
   if (!markdown.includes(DOWNLOAD_PATH)) return [];
   const candidates = [...markdown.matchAll(UNSIZED_IMAGE)].map((match) => ({
     at: match.index,
@@ -93,7 +98,15 @@ export function sizeAttachmentImages(
   markdown: string,
   sizeOf: (attachmentId: string) => { width: number; height: number } | undefined,
 ): string {
-  const images = unsizedImages(markdown);
+  return spliceImageSizes(markdown, unsizedImages(markdown), sizeOf);
+}
+
+/** `sizeAttachmentImages` for images `unsizedImages` already found, so the text is parsed once. */
+export function spliceImageSizes(
+  markdown: string,
+  images: readonly UnsizedImage[],
+  sizeOf: (attachmentId: string) => { width: number; height: number } | undefined,
+): string {
   if (images.length === 0) return markdown;
   const at = new Set(images.map((image) => image.at));
   return markdown.replace(
