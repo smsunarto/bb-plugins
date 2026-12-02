@@ -313,4 +313,17 @@ describe("the mount queue", () => {
     expect(done).toEqual(["a", "c"]);
     vi.useRealTimers();
   });
+
+  it("mounts examples on screen before those only coming near", () => {
+    vi.useFakeTimers();
+    const done: string[] = [];
+    queueMount(() => done.push("near"));
+    queueMount(() => done.push("seen"), true);
+    for (let turn = 0; turn < 2; turn += 1) {
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersByTime(1);
+    }
+    expect(done).toEqual(["seen", "near"]);
+    vi.useRealTimers();
+  });
 });

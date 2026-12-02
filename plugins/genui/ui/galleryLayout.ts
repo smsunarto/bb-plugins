@@ -72,8 +72,9 @@ export function rememberEntryHeight(file: string, width: number, height: number)
   entryHeights.save();
 }
 
-/** Examples waiting to mount off screen, in the order they came near. */
-const mountQueue: (() => void)[] = [];
+/** Examples waiting to mount: on screen first, then those coming near, each in the order they arrived. */
+const onScreen: (() => void)[] = [];
+const comingNear: (() => void)[] = [];
 let pumping = false;
 
 /** Mounts the next queued example in a task of its own after the next frame, until none wait. */
@@ -81,23 +82,26 @@ function pump(): void {
   pumping = true;
   requestAnimationFrame(() =>
     setTimeout(() => {
-      mountQueue.shift()?.();
-      if (mountQueue.length > 0) pump();
+      (onScreen.shift() ?? comingNear.shift())?.();
+      if (onScreen.length + comingNear.length > 0) pump();
       else pumping = false;
     }, 0),
   );
 }
 
 /**
- * Queues `mount` for an example coming near the screen: one runs per task,
- * after a frame, so the page paints and answers input between them. Returns
- * a function that takes `mount` out of the queue.
+ * Queues `mount` for an example: one runs per task, after a frame, so the
+ * page paints and answers input between them, and a jump that lands on
+ * several examples never renders them all in one frame. `visible` ones go
+ * before every example only coming near. Returns a function that takes
+ * `mount` out of the queue.
  */
-export function queueMount(mount: () => void): () => void {
-  mountQueue.push(mount);
+export function queueMount(mount: () => void, visible = false): () => void {
+  const queue = visible ? onScreen : comingNear;
+  queue.push(mount);
   if (!pumping) pump();
   return () => {
-    const at = mountQueue.indexOf(mount);
-    if (at !== -1) mountQueue.splice(at, 1);
+    const at = queue.indexOf(mount);
+    if (at !== -1) queue.splice(at, 1);
   };
 }

@@ -278,8 +278,9 @@ function GalleryBody({
 
 /**
  * One example, holding its measured size until it renders. Ones on screen
- * mount at once (before the first paint when sources arrive, `eager`); ones
- * coming near mount one per frame (queueMount), so "All" stays light.
+ * when sources arrive mount before that paint (`eager`); later, ones on screen
+ * and then ones coming near mount one per frame (queueMount), so "All" stays
+ * light and a jump never stalls.
  */
 function Example({
   file,
@@ -309,33 +310,40 @@ function Example({
   const ready = source !== undefined || listed;
   const shown = (near || eager) && ready;
 
-  // On screen: mount now. Coming near: wait for a turn in the mount queue,
-  // so a jump across the page doesn't render every example it passes in one frame.
+  // On screen or coming near: wait for a turn in the mount queue, on-screen
+  // examples first (shimmering meanwhile), so a jump across the page never
+  // renders every example it lands on or passes in one frame.
+  const [waiting, setWaiting] = useState(false);
   useEffect(() => {
     const element = entry.current;
     if (near || element === null) return;
-    let leave: (() => void) | null = null;
     const mount = () => setNear(true);
-    const visible = new IntersectionObserver((entries) => entries.some((item) => item.isIntersecting) && mount(), {
-      root: root.current,
-    });
-    const coming = new IntersectionObserver(
-      (entries) => {
-        const intersecting = entries.at(-1)?.isIntersecting ?? false;
-        if (intersecting && leave === null) leave = queueMount(mount);
-        else if (!intersecting && leave !== null) {
-          leave();
-          leave = null;
-        }
-      },
-      { root: root.current, rootMargin: "1200px 0px" },
-    );
-    visible.observe(element);
-    coming.observe(element);
+    const watch = (visible: boolean, onChange?: (queued: boolean) => void, rootMargin?: string) => {
+      let leave: (() => void) | null = null;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const intersecting = entries.at(-1)?.isIntersecting ?? false;
+          if (intersecting === (leave !== null)) return;
+          if (intersecting) leave = queueMount(mount, visible);
+          else {
+            leave?.();
+            leave = null;
+          }
+          onChange?.(intersecting);
+        },
+        { root: root.current, rootMargin },
+      );
+      observer.observe(element);
+      return () => {
+        observer.disconnect();
+        leave?.();
+      };
+    };
+    const stopVisible = watch(true, setWaiting);
+    const stopComing = watch(false, undefined, "1200px 0px");
     return () => {
-      visible.disconnect();
-      coming.disconnect();
-      leave?.();
+      stopVisible();
+      stopComing();
     };
   }, [near, root]);
 
@@ -375,8 +383,8 @@ function Example({
     >
       {shown ? (
         <ExampleBody example={example} source={source} width={width} />
-      ) : ready ? null : (
-        // Its source is on the way: the example's own box, shimmering (the Frame's my-3 margins kept).
+      ) : ready && !waiting ? null : (
+        // Its source is on the way, or it waits its turn on screen: the example's own box, shimmering (the Frame's my-3 margins kept).
         <Skeleton data-gallery-placeholder="" aria-hidden className="my-3 flex-1 rounded-xl" />
       )}
     </div>
