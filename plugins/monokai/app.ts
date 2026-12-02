@@ -16,7 +16,6 @@ import { mountPanelTabGlide } from "./app/panel-tab-glide.ts";
 import { mountPluginPageMarker } from "./app/plugin-page-marker.ts";
 
 import { mountTerminalAppearance } from "./app/terminal-appearance.ts";
-import { mountThreadHeaderRows } from "./app/thread-header-rows.ts";
 import { mountTimelineTrace } from "./app/timeline-trace.ts";
 import { UiFontBridge } from "./app/ui-font-bridge.ts";
 import { HomeMarker } from "./app/home-marker.ts";
@@ -26,7 +25,6 @@ export default definePluginApp((app) => {
   app.contentScripts.register({ id: "archive-toast", mount: mountArchiveToast });
   app.contentScripts.register({ id: "hairline-density", mount: mountHairlineDensity });
   app.contentScripts.register({ id: "bb-dom-styles", mount: mountBbDomStyles });
-  app.contentScripts.register({ id: "thread-header-rows", mount: mountThreadHeaderRows });
   app.contentScripts.register({ id: "timeline-trace", mount: mountTimelineTrace });
   // Marks presses of the right panel's toggle and presses bb's new-tab button
   // when the thread marker's hook asks.
