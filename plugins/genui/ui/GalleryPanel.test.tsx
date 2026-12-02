@@ -8,7 +8,14 @@ import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GalleryPanel } from "./GalleryPanel";
-import { queueMount, shippedSize, UNMEASURED_HEIGHT, type GalleryLayout } from "./galleryLayout";
+import {
+  GALLERY_HEIGHTS_KEY,
+  queueMount,
+  reservedEntryHeight,
+  shippedSize,
+  UNMEASURED_HEIGHT,
+  type GalleryLayout,
+} from "./galleryLayout";
 import { storedHeight } from "./reservedHeight";
 
 /** Twelve Metric examples, the order the page shows them in. */
@@ -76,8 +83,13 @@ const listCalls = () => rpc.call.mock.calls.filter(([method]) => method === "gal
 
 beforeAll(() => {
   // What an earlier visit left behind: Metric-v10 at this width, Metric-v09 only at a phone's.
+  // A height the first build saved with Source open, under the key it used.
   localStorage.setItem(
     "bb.genui.gallery-heights",
+    JSON.stringify([["Metric-v01.ui", [COLUMN, 999]]]),
+  );
+  localStorage.setItem(
+    GALLERY_HEIGHTS_KEY,
     JSON.stringify([
       ["Metric-v10.ui", [COLUMN, 312]],
       ["Metric-v09.ui", [390, 280]],
@@ -278,12 +290,17 @@ describe("reserved sizes", () => {
     act(() => resizeDeliveries.get(entry("Metric-v00"))?.(COLUMN, 480));
     act(() => vi.runAllTimers());
     vi.useRealTimers();
-    const saved = JSON.parse(localStorage.getItem("bb.genui.gallery-heights") ?? "[]") as [
+    const saved = JSON.parse(localStorage.getItem(GALLERY_HEIGHTS_KEY) ?? "[]") as [
       string,
       [number, number],
     ][];
     expect(saved).toContainEqual(["Metric.ui", [COLUMN, 236]]);
     expect(saved.find(([file]) => file === "Metric-v00.ui")).toBeUndefined();
+  });
+
+  it("drops heights saved under the retired key", () => {
+    expect(reservedEntryHeight("Metric-v01.ui", COLUMN)).not.toBe(999);
+    expect(localStorage.getItem("bb.genui.gallery-heights")).toBeNull();
   });
 
   it("interpolates the shipped size between measured widths and clamps outside them", () => {

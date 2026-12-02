@@ -51,8 +51,29 @@ export function shippedSize(
   };
 }
 
-/** Each example's entry height as it last settled in this browser, at the column width it was laid out at. */
-const entryHeights = persistedStore("bb.genui.gallery-heights", 400);
+/** Where each example's entry height is kept as it last settled in this browser, at the column width it was laid out at. */
+export const GALLERY_HEIGHTS_KEY = "bb.genui.gallery-heights.v2";
+/**
+ * Earlier keys, dropped on first use: v1 (BBP-244's first build) saved
+ * heights with Source open, which would hold a closed example too tall.
+ */
+const RETIRED_KEYS = ["bb.genui.gallery-heights"];
+const persisted = persistedStore(GALLERY_HEIGHTS_KEY, 400);
+let retired = false;
+const entryHeights = {
+  store() {
+    if (!retired) {
+      retired = true;
+      try {
+        for (const key of RETIRED_KEYS) localStorage.removeItem(key);
+      } catch {
+        // Storage unavailable: nothing was kept under them either.
+      }
+    }
+    return persisted.store();
+  },
+  save: persisted.save,
+};
 /** Widths this close lay an example out alike (as in reservedHeight.ts). */
 const WIDTH_TOLERANCE = 4;
 
