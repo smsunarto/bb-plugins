@@ -35,24 +35,15 @@ function accountKey(account: AccountSummary): string | null {
   if (account.provider === "codex") {
     return account.codexAccountId ? `openai:chatgpt:${account.codexAccountId}` : null;
   }
-  if (account.provider === "antigravity") {
-    return account.antigravityProfileId
-      ? `antigravity:profile:${account.antigravityProfileId}`
-      : null;
-  }
   return account.accountUuid ? `anthropic:account:${account.accountUuid}` : null;
 }
 
 function usageProviderId(provider: AccountSummary["provider"]): string {
-  if (provider === "claude") return "claude-code";
-  if (provider === "codex") return "codex";
-  return "antigravity";
+  return provider === "claude" ? "claude-code" : "codex";
 }
 
 function defaultProviderLabel(provider: AccountSummary["provider"]): string {
-  if (provider === "claude") return "Claude Code";
-  if (provider === "codex") return "Codex";
-  return "Antigravity";
+  return provider === "claude" ? "Claude Code" : "Codex";
 }
 
 async function subscriptionAccounts(hub: AccountPoolHub): Promise<AccountSummary[]> {

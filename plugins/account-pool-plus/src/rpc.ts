@@ -9,11 +9,6 @@ import {
   accountReorderInputSchema,
   accountSchema,
   accountSummarySchema,
-  antigravityLoginCancelInputSchema,
-  antigravityLoginCancelSchema,
-  antigravityLoginCompleteInputSchema,
-  antigravityLoginStartSchema,
-  antigravityLoginTargetSchema,
   bypassInputSchema,
   codexLoginCancelSchema,
   codexLoginPollInputSchema,
@@ -33,7 +28,6 @@ import {
 import type { PoolOperations } from "./operations.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
-import type { AntigravityOAuthLogin } from "./antigravity-login.js";
 
 export const accountPoolRpcContract = defineRpcContract({
   "account.add": {
@@ -100,18 +94,6 @@ export const accountPoolRpcContract = defineRpcContract({
     input: codexLoginPollInputSchema,
     output: codexLoginCancelSchema,
   },
-  "antigravityLogin.start": {
-    input: antigravityLoginTargetSchema,
-    output: antigravityLoginStartSchema,
-  },
-  "antigravityLogin.complete": {
-    input: antigravityLoginCompleteInputSchema,
-    output: accountSchema,
-  },
-  "antigravityLogin.cancel": {
-    input: antigravityLoginCancelInputSchema,
-    output: antigravityLoginCancelSchema,
-  },
   "status.get": {
     input: z.null(),
     output: statusSchema,
@@ -135,14 +117,7 @@ export function createRpcHandlers(
   login: ClaudeOAuthLogin,
   codexLogin: CodexDeviceLogin,
   config: AccountPoolConfigController,
-  antigravityLogin?: AntigravityOAuthLogin,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
-  const requireAntigravityLogin = (): AntigravityOAuthLogin => {
-    if (antigravityLogin === undefined) {
-      throw new Error("Antigravity login is not configured.");
-    }
-    return antigravityLogin;
-  };
   return {
     "account.add": (input) => operations.add(input),
     "account.list": () => operations.list(),
@@ -177,11 +152,6 @@ export function createRpcHandlers(
     "codexLogin.poll": (input) => codexLogin.poll(input),
     "codexLogin.cancel": (input) => ({
       cancelled: codexLogin.cancel(input),
-    }),
-    "antigravityLogin.start": (target) => requireAntigravityLogin().start(target),
-    "antigravityLogin.complete": (input) => requireAntigravityLogin().complete(input),
-    "antigravityLogin.cancel": async (input) => ({
-      cancelled: await requireAntigravityLogin().cancel(input),
     }),
     "status.get": () => operations.status(),
     "status.routedThreads": () => operations.routedThreadsWithoutLocalLogin(),

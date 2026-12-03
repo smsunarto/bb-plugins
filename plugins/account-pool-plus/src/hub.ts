@@ -9,8 +9,6 @@ import type {
   PoolProvider,
   PoolStatus,
 } from "./contracts.js";
-import { createAntigravityAdapter } from "./antigravity-adapter.js";
-import type { AntigravityHostBridge } from "./antigravity-login.js";
 import { createClaudeAdapter } from "./claude-adapter.js";
 import {
   createCodexAdapter,
@@ -1204,111 +1202,6 @@ export class AccountPoolHub {
     });
   }
 
-  async selectProfileAccount(
-    provider: "antigravity",
-    args: { hostId: string; threadId: string | null },
-  ): Promise<Account | null> {
-    const now = this.options.now();
-    const threshold = this.options.getSettings().switchThreshold;
-    const candidates = (await this.options.accounts.list())
-      .filter(
-        (account) =>
-          account.provider === provider &&
-          account.enabled &&
-          account.antigravityHostId === args.hostId &&
-          account.antigravityGeminiDir !== undefined,
-      )
-      .sort((left, right) => left.priority - right.priority);
-    if (candidates.length === 0) return null;
-
-    const isEligible = (account: Account): boolean => {
-      const quota = this.options.quotas.get(account.id);
-      if (quota.error !== null) return false;
-      if (quota.heldUntil !== null && quota.heldUntil > now) return false;
-      if (isUsageRestricted(quota, now)) return false;
-      return !isQuotaExhausted(quota, "other", now);
-    };
-
-    const affinityKey =
-      args.threadId === null ? null : JSON.stringify([provider, args.hostId, args.threadId]);
-    let chosen: Account | null = null;
-    if (affinityKey !== null) {
-      const pinned = this.affinityBindings.get(affinityKey);
-      if (pinned !== undefined && now - pinned.lastUsedAt < AFFINITY_IDLE_TTL_MS) {
-        const pinnedAccount = candidates.find((account) => account.id === pinned.accountId) ?? null;
-        if (pinnedAccount !== null && isEligible(pinnedAccount)) {
-          chosen = pinnedAccount;
-        }
-      }
-    }
-
-    if (chosen === null) {
-      const eligible = candidates.filter(isEligible);
-      if (eligible.length === 0) return null;
-      const belowThreshold = eligible.filter(
-        (account) => !isPastThreshold(this.options.quotas.get(account.id), "other", threshold, now),
-      );
-      const activeId = this.activeAccounts.get(provider)?.accountId ?? null;
-      chosen =
-        belowThreshold.find((account) => account.id === activeId) ??
-        belowThreshold[0] ??
-        eligible.find((account) => account.id === activeId) ??
-        eligible[0] ??
-        null;
-    }
-
-    if (chosen === null) return null;
-    this.activeAccounts.set(provider, { accountId: chosen.id });
-    this.options.affinity.putActiveAccount(provider, chosen.id);
-    if (affinityKey !== null) {
-      const binding: AccountBinding = {
-        accountId: chosen.id,
-        lastUsedAt: now,
-      };
-      this.affinityBindings.set(affinityKey, binding);
-      this.options.affinity.putBinding(affinityKey, binding);
-    }
-    const recorded = await this.options.accounts.recordUsed(chosen.id, now, args.hostId);
-    if (recorded) this.options.onAccountsChanged();
-    return chosen;
-  }
-
-  async handleProfileRetryAvailability(
-    provider: "antigravity",
-    threadId: string,
-    hostId?: string | null,
-  ): Promise<RetryAvailability> {
-    const now = this.options.now();
-    for (const [key, binding] of this.affinityBindings) {
-      try {
-        const decoded = JSON.parse(key) as [string, string, string];
-        if (decoded[0] !== provider) continue;
-        if (decoded[2] !== threadId) continue;
-        if (hostId && decoded[1] !== hostId) continue;
-      } catch {
-        continue;
-      }
-      this.affinityBindings.delete(key);
-      const quota = this.options.quotas.get(binding.accountId);
-      if (
-        !isQuotaExhausted(quota, "other", now) &&
-        (quota.heldUntil === null || quota.heldUntil <= now)
-      ) {
-        this.options.quotas.put({
-          ...quota,
-          heldUntil: now + UPSTREAM_REJECTION_HOLD_MS,
-        });
-        this.options.onAccountsChanged();
-      }
-    }
-    const accounts = (await this.options.accounts.list()).filter(
-      (account) =>
-        account.provider === provider &&
-        (hostId === undefined || hostId === null || account.antigravityHostId === hostId),
-    );
-    return this.accountAvailability(accounts, "other");
-  }
-
   async retryAvailability(provider: PoolProvider, family: ModelFamily): Promise<RetryAvailability> {
     const parent = this.options.getParentRoute();
     if (parent !== null) {
@@ -1460,7 +1353,6 @@ export function createHub(options: {
   profileUrl?: string;
   drainTimeoutMs?: number;
   maxAffinityBindings?: number;
-  antigravityBridge?: AntigravityHostBridge | null;
   getParentRoute?: () => ParentPool | null;
   onAccountsChanged?: () => void;
   onUpstreamError?: (provider: PoolProvider, error: unknown) => void;
@@ -1480,12 +1372,6 @@ export function createHub(options: {
       createCodexAdapter({
         refreshUrl: options.codexRefreshUrl ?? DEFAULT_CODEX_REFRESH_URL,
         usageUrl: options.codexUsageUrl ?? DEFAULT_CODEX_USAGE_URL,
-      }),
-    ],
-    [
-      "antigravity",
-      createAntigravityAdapter({
-        bridge: options.antigravityBridge ?? null,
       }),
     ],
   ]);

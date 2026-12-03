@@ -56,7 +56,6 @@ import type {
   AccountSummary,
   AccountPoolConfig,
   AccountPoolConfigSetInput,
-  AntigravityLoginStart,
   FamilyQuota,
   LimitWindow,
   LimitWindowSlot,
@@ -94,7 +93,7 @@ function ResourceRowDetailChevron() {
 type DialogState =
   | { kind: "account" | "priority" | "remove"; accountId: string }
   | {
-      kind: "claude-login" | "codex-login" | "antigravity-login";
+      kind: "claude-login" | "codex-login";
       target: LoginTarget;
     }
   | { kind: "api-key" }
@@ -126,12 +125,6 @@ const PROVIDERS: Array<{
     id: "codex",
     title: "Codex",
     description: "Codex threads route through these ChatGPT accounts.",
-  },
-  {
-    id: "antigravity",
-    title: "Antigravity",
-    description:
-      "Antigravity threads use isolated Google OAuth profiles on each host (Gemini quota).",
   },
 ];
 const FAMILY_LABELS: Record<ModelFamily, string> = {
@@ -364,7 +357,7 @@ function quotaSlots(account: AccountSummary): QuotaSlot[] {
     utilization: window.quota?.utilization ?? null,
     status: window.quota?.status ?? null,
   }));
-  if (account.provider === "codex" || account.provider === "antigravity")
+  if (account.provider === "codex")
     return windows.length === 0
       ? [{ key: "primary", label: "LIMIT", utilization: null, status: null }]
       : windows;
@@ -591,16 +584,11 @@ function AddAccountMenu({
         <DropdownMenuItem className="items-start py-2" onSelect={() => onChoose("login")}>
           <Icon name="UserRound" className="mt-0.5" />
           <span>
-            <span className="block">
-              Sign in to{" "}
-              {provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "Antigravity"}
-            </span>
+            <span className="block">Sign in to {provider === "claude" ? "Claude" : "Codex"}</span>
             <span className="block text-xs text-muted-foreground">
               {provider === "claude"
                 ? "Opens claude.ai, paste the code back"
-                : provider === "codex"
-                  ? "Opens ChatGPT with a device code"
-                  : "Opens Google sign-in for an isolated agy profile"}
+                : "Opens ChatGPT with a device code"}
             </span>
           </span>
         </DropdownMenuItem>
@@ -931,7 +919,6 @@ export function AccountPoolSettings() {
   );
   const [loginStep, setLoginStep] = useState<OAuthLoginStart | null>(null);
   const [codexStep, setCodexStep] = useState<CodexDeviceLoginStart | null>(null);
-  const [antigravityStep, setAntigravityStep] = useState<AntigravityLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
   const [pastedCode, setPastedCode] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -1035,11 +1022,7 @@ export function AccountPoolSettings() {
   }, [codexStep, loginDone, refresh, rpc]);
   const accounts = status?.accounts ?? [];
   const loginTarget =
-    dialog?.kind === "claude-login" ||
-    dialog?.kind === "codex-login" ||
-    dialog?.kind === "antigravity-login"
-      ? dialog.target
-      : null;
+    dialog?.kind === "claude-login" || dialog?.kind === "codex-login" ? dialog.target : null;
   const reloginId = loginTarget?.kind === "relogin" ? loginTarget.accountId : null;
   const reloginAccount = accounts.find((account) => account.id === reloginId) ?? null;
   const selectedAccount =
@@ -1162,24 +1145,9 @@ export function AccountPoolSettings() {
       "login",
     );
   }
-  async function startAntigravity(target: LoginTarget): Promise<void> {
-    setDialog({ kind: "antigravity-login", target });
-    setLoginDone(null);
-    await run(
-      "antigravity-login",
-      async () => {
-        const started = await rpc.call("antigravityLogin.start", target);
-        setAntigravityStep(started);
-        setPastedCode("");
-      },
-      null,
-      "login",
-    );
-  }
   async function startLogin(provider: PoolProvider, target: LoginTarget): Promise<void> {
     if (provider === "claude") await startClaude(target);
-    else if (provider === "codex") await startCodex(target);
-    else await startAntigravity(target);
+    else await startCodex(target);
   }
   async function chooseAdd(provider: PoolProvider, choice: "login" | "api-key"): Promise<void> {
     if (choice === "login") {
@@ -1237,14 +1205,9 @@ export function AccountPoolSettings() {
   function closeDialog(): void {
     if (dialog?.kind === "codex-login" && codexStep !== null)
       void rpc.call("codexLogin.cancel", { sessionId: codexStep.sessionId });
-    if (dialog?.kind === "antigravity-login" && antigravityStep !== null)
-      void rpc.call("antigravityLogin.cancel", {
-        sessionId: antigravityStep.sessionId,
-      });
     setDialog(null);
     setLoginStep(null);
     setCodexStep(null);
-    setAntigravityStep(null);
     setLoginDone(null);
     setLoginError(null);
     setActionError(null);
@@ -1332,8 +1295,8 @@ export function AccountPoolSettings() {
           <div className="rounded-lg border border-dashed border-border px-5 py-6 text-center">
             <h2 className="text-sm font-semibold text-foreground">No accounts in the pool</h2>
             <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-muted-foreground">
-              Add a Claude, Codex, or Antigravity account and threads will route through the pool.
-              Your machine&apos;s own login keeps working until then.
+              Add a Claude or Codex account and threads will route through the pool. Your
+              machine&apos;s own login keeps working until then.
             </p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               <Button size="sm" onClick={() => void startClaude(NEW_LOGIN)}>
@@ -1341,9 +1304,6 @@ export function AccountPoolSettings() {
               </Button>
               <Button size="sm" onClick={() => void startCodex(NEW_LOGIN)}>
                 Sign in to Codex
-              </Button>
-              <Button size="sm" onClick={() => void startAntigravity(NEW_LOGIN)}>
-                Sign in to Antigravity
               </Button>
             </div>
           </div>
@@ -1677,7 +1637,6 @@ export function AccountPoolSettings() {
             relogin={reloginAccount}
             loginStep={loginStep}
             codexStep={null}
-            antigravityStep={null}
             loginDone={loginDone}
             pending={pending.has("claude-login") || pending.has("complete-claude")}
             pastedCode={pastedCode}
@@ -1712,7 +1671,6 @@ export function AccountPoolSettings() {
             relogin={reloginAccount}
             loginStep={null}
             codexStep={codexStep}
-            antigravityStep={null}
             loginDone={loginDone}
             pending={pending.has("codex-login")}
             pastedCode=""
@@ -1725,41 +1683,6 @@ export function AccountPoolSettings() {
             complete={() => {}}
             restart={() => void startCodex(dialog.target)}
             addAnother={() => void startCodex(NEW_LOGIN)}
-          />
-        ) : null}
-        {dialog?.kind === "antigravity-login" ? (
-          <LoginDialog
-            provider="antigravity"
-            relogin={reloginAccount}
-            loginStep={null}
-            codexStep={null}
-            antigravityStep={antigravityStep}
-            loginDone={loginDone}
-            pending={pending.has("antigravity-login") || pending.has("complete-antigravity")}
-            pastedCode={pastedCode}
-            countdown={0}
-            error={loginError}
-            close={closeDialog}
-            openUrl={navigate.openUrl}
-            setPastedCode={setPastedCode}
-            complete={() =>
-              void run(
-                "complete-antigravity",
-                async () => {
-                  if (antigravityStep === null) return;
-                  const added = await rpc.call("antigravityLogin.complete", {
-                    sessionId: antigravityStep.sessionId,
-                    pasted: pastedCode,
-                  });
-                  setLoginDone(added.label);
-                  setAntigravityStep(null);
-                },
-                null,
-                "login",
-              )
-            }
-            restart={() => void startAntigravity(dialog.target)}
-            addAnother={() => void startAntigravity(NEW_LOGIN)}
           />
         ) : null}
       </Dialog>
@@ -1779,12 +1702,7 @@ function AccountDialog({
   act: (action: "toggle" | "refresh" | "relogin" | "remove") => void;
 }) {
   const windows = displayWindows(account);
-  const providerId =
-    account.provider === "claude"
-      ? account.accountUuid
-      : account.provider === "codex"
-        ? account.codexAccountId
-        : account.antigravityProfileId;
+  const providerId = account.provider === "claude" ? account.accountUuid : account.codexAccountId;
   return (
     <DialogFrame
       title={account.label}
@@ -1856,21 +1774,9 @@ function AccountDialog({
         <dt className="text-muted-foreground">Kind</dt>
         <dd>
           {account.kind === "oauth"
-            ? `OAuth · ${
-                account.provider === "claude"
-                  ? "claude.ai"
-                  : account.provider === "codex"
-                    ? "ChatGPT"
-                    : "Google (Antigravity profile)"
-              }`
+            ? `OAuth · ${account.provider === "claude" ? "claude.ai" : "ChatGPT"}`
             : "API key"}
         </dd>
-        {account.antigravityHostId === undefined ? null : (
-          <>
-            <dt className="text-muted-foreground">Host</dt>
-            <dd className="font-mono text-xs">{account.antigravityHostId}</dd>
-          </>
-        )}
         <dt className="text-muted-foreground">Priority</dt>
         <dd>{account.priority}</dd>
         <dt className="text-muted-foreground">Last used</dt>
@@ -1914,7 +1820,6 @@ function LoginDialog({
   relogin,
   loginStep,
   codexStep,
-  antigravityStep,
   loginDone,
   pending,
   pastedCode,
@@ -1932,7 +1837,6 @@ function LoginDialog({
   relogin: AccountSummary | null;
   loginStep: OAuthLoginStart | null;
   codexStep: CodexDeviceLoginStart | null;
-  antigravityStep: AntigravityLoginStart | null;
   loginDone: string | null;
   pending: boolean;
   pastedCode: string;
@@ -1947,20 +1851,10 @@ function LoginDialog({
   restart: () => void;
   addAnother: () => void;
 }) {
-  const name = provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "Antigravity";
-  const isManualCode = provider === "claude" || provider === "antigravity";
-  const url =
-    provider === "claude"
-      ? loginStep?.authorizeUrl
-      : provider === "codex"
-        ? codexStep?.verificationUri
-        : antigravityStep?.authorizeUrl;
-  const hasStep =
-    provider === "claude"
-      ? loginStep !== null
-      : provider === "antigravity"
-        ? antigravityStep !== null
-        : codexStep !== null;
+  const name = provider === "claude" ? "Claude" : "Codex";
+  const isManualCode = provider === "claude";
+  const url = provider === "claude" ? loginStep?.authorizeUrl : codexStep?.verificationUri;
+  const hasStep = provider === "claude" ? loginStep !== null : codexStep !== null;
   return (
     <DialogFrame
       title={relogin === null ? `Sign in to ${name}` : `Sign in again to ${relogin.label}`}
@@ -1995,9 +1889,7 @@ function LoginDialog({
           <div>
             <h3 className="text-base font-semibold">Connected {loginDone}</h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              {provider === "antigravity"
-                ? "Antigravity threads on this host now route through this isolated Google OAuth profile. Gemini quota refreshes in the background."
-                : `${name} threads on every machine now route through this account. Usage refreshes in the background.`}
+              {`${name} threads on every machine now route through this account. Usage refreshes in the background.`}
             </p>
           </div>
         ) : (
@@ -2020,9 +1912,7 @@ function LoginDialog({
             {relogin === null ? null : `Sign in as ${relogin.email ?? relogin.label}. `}
             {provider === "claude"
               ? "Sign in at claude.ai, then paste the code from the final page."
-              : provider === "antigravity"
-                ? "Sign in with Google, then paste the authorization code or callback URL from the final page."
-                : "Open the verification page, sign in to ChatGPT, and enter this code."}
+              : "Open the verification page, sign in to ChatGPT, and enter this code."}
           </p>
           {codexStep === null ? null : <UserCodeBlock userCode={codexStep.userCode} />}
           <AuthorizationUrlRow name={name} url={url} openUrl={openUrl} />
@@ -2030,11 +1920,7 @@ function LoginDialog({
             <>
               <Input
                 aria-label={`${name} authorization code`}
-                placeholder={
-                  provider === "antigravity"
-                    ? "Paste authorization code or callback URL"
-                    : "Paste code#state here"
-                }
+                placeholder="Paste code#state here"
                 value={pastedCode}
                 onChange={(event) => setPastedCode(event.target.value)}
               />

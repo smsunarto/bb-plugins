@@ -86,12 +86,21 @@ describe("ParentAvailability", () => {
     await expect(availability({ fetchImpl }).get()).resolves.toEqual({
       claude: true,
       codex: false,
-      antigravity: false,
     });
     expect(vi.mocked(fetchImpl).mock.calls[0]?.[0]).toBe(`${BASE_URL}/availability`);
     const init = vi.mocked(fetchImpl).mock.calls[0]?.[1];
     const headers = init?.headers as Record<string, string> | undefined;
     expect(headers?.["x-bb-account-pool-token"]).toBe(TOKEN);
+  });
+
+  it("drops the antigravity flag a parent from before BBP-271 still reports", async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ claude: true, codex: true, antigravity: true }),
+    ) as unknown as typeof fetch;
+    await expect(availability({ fetchImpl }).get()).resolves.toEqual({
+      claude: true,
+      codex: true,
+    });
   });
 
   it("fails closed when the parent is unreachable", async () => {
@@ -107,7 +116,6 @@ describe("ParentAvailability", () => {
     await expect(client.get()).resolves.toEqual({
       claude: false,
       codex: false,
-      antigravity: false,
     });
     expect(onError).toHaveBeenCalled();
   });
@@ -119,7 +127,6 @@ describe("ParentAvailability", () => {
     await expect(availability({ fetchImpl }).get()).resolves.toEqual({
       claude: false,
       codex: false,
-      antigravity: false,
     });
   });
 
@@ -130,7 +137,6 @@ describe("ParentAvailability", () => {
     await expect(availability({ fetchImpl }).get()).resolves.toEqual({
       claude: false,
       codex: false,
-      antigravity: false,
     });
   });
 
@@ -175,13 +181,11 @@ describe("ParentAvailability", () => {
     await expect(client.get()).resolves.toEqual({
       claude: true,
       codex: false,
-      antigravity: false,
     });
     clock = 1_001;
     await expect(client.get()).resolves.toEqual({
       claude: true,
       codex: false,
-      antigravity: false,
     });
     expect(parent.calls()).toBe(2);
     clock = 5_000;
@@ -191,7 +195,6 @@ describe("ParentAvailability", () => {
     await expect(client.get()).resolves.toEqual({
       claude: true,
       codex: false,
-      antigravity: false,
     });
     expect(parent.calls()).toBe(3);
   });
@@ -210,14 +213,12 @@ describe("ParentAvailability", () => {
       await expect(client.get()).resolves.toEqual({
         claude: true,
         codex: false,
-        antigravity: false,
       });
       clock += 5_001;
     }
     await expect(client.get()).resolves.toEqual({
       claude: false,
       codex: false,
-      antigravity: false,
     });
     const callsWhenUnavailable = parent.calls();
     clock += 900;
@@ -236,13 +237,11 @@ describe("ParentAvailability", () => {
     await expect(client.get()).resolves.toEqual({
       claude: false,
       codex: false,
-      antigravity: false,
     });
     clock = 5_001;
     await expect(client.get()).resolves.toEqual({
       claude: true,
       codex: false,
-      antigravity: false,
     });
   });
 });

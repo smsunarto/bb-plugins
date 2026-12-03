@@ -21,6 +21,35 @@ import {
 const ACCOUNTS_KEY = "accounts:v1";
 const ACCOUNT_LAST_USED_PERSIST_MS = 60 * 1_000;
 const accountsSchema = z.array(accountSchema);
+/** Account fields only the retired Antigravity provider wrote (removed in BBP-271). */
+const RETIRED_ACCOUNT_FIELDS = new Set([
+  "antigravityHostId",
+  "antigravityProfileId",
+  "antigravityGeminiDir",
+  "antigravityAppDataDir",
+]);
+
+/**
+ * Drop stored Antigravity profile accounts and their fields. Their provider is gone,
+ * and the strict account schema would otherwise reject the whole list.
+ */
+function withoutRetiredAccounts(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value
+    .filter(
+      (account) =>
+        typeof account !== "object" ||
+        account === null ||
+        (account as { provider?: unknown }).provider !== "antigravity",
+    )
+    .map((account) =>
+      typeof account === "object" && account !== null
+        ? Object.fromEntries(
+            Object.entries(account).filter(([field]) => !RETIRED_ACCOUNT_FIELDS.has(field)),
+          )
+        : account,
+    );
+}
 const HUB_TOKEN_PREFIX = "hub-token-";
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
 const HUB_TOKEN_LAST_USED_PERSIST_MS = 60 * 1_000;
@@ -103,7 +132,7 @@ export class AccountStore {
   async list(): Promise<Account[]> {
     const value = await this.kv.get(ACCOUNTS_KEY);
     if (value === undefined) return [];
-    return accountsSchema.parse(value);
+    return accountsSchema.parse(withoutRetiredAccounts(value));
   }
 
   async get(id: string): Promise<Account | null> {
@@ -207,16 +236,7 @@ export class AccountStore {
 
   async applyLogin(
     id: string,
-    identity: Pick<Account, "email" | "accountUuid" | "subscriptionType" | "rateLimitTier"> &
-      Partial<
-        Pick<
-          Account,
-          | "antigravityHostId"
-          | "antigravityProfileId"
-          | "antigravityGeminiDir"
-          | "antigravityAppDataDir"
-        >
-      >,
+    identity: Pick<Account, "email" | "accountUuid" | "subscriptionType" | "rateLimitTier">,
   ): Promise<Account | null> {
     return this.update(id, (account) => ({
       ...account,
@@ -224,18 +244,6 @@ export class AccountStore {
       accountUuid: identity.accountUuid ?? account.accountUuid,
       subscriptionType: identity.subscriptionType ?? account.subscriptionType,
       rateLimitTier: identity.rateLimitTier ?? account.rateLimitTier,
-      ...(identity.antigravityHostId === undefined
-        ? {}
-        : { antigravityHostId: identity.antigravityHostId }),
-      ...(identity.antigravityProfileId === undefined
-        ? {}
-        : { antigravityProfileId: identity.antigravityProfileId }),
-      ...(identity.antigravityGeminiDir === undefined
-        ? {}
-        : { antigravityGeminiDir: identity.antigravityGeminiDir }),
-      ...(identity.antigravityAppDataDir === undefined
-        ? {}
-        : { antigravityAppDataDir: identity.antigravityAppDataDir }),
     }));
   }
 
@@ -788,4 +796,7 @@ export const QUOTA_MIGRATIONS = [
     five_hour_utilization = NULL, five_hour_reset_at = NULL,
     five_hour_status = NULL, seven_day_utilization = NULL,
     seven_day_reset_at = NULL, seven_day_status = NULL`,
+  // BBP-271 retired the Antigravity provider; its rows would no longer parse.
+  `DELETE FROM pool_active_account WHERE provider NOT IN ('claude', 'codex');
+  DELETE FROM pool_affinity WHERE affinity_key LIKE '["antigravity",%'`,
 ];

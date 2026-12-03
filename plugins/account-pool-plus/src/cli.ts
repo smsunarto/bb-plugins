@@ -34,7 +34,6 @@ import {
 import type { PoolOperations } from "./operations.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
-import type { AntigravityOAuthLogin } from "./antigravity-login.js";
 
 const DESCRIPTION = [
   "Accounts run sequentially by priority, then order added. The current fallback stays active until unavailable.",
@@ -50,7 +49,7 @@ const JSON_OPTION = {
 
 const PROVIDER_OPTION = {
   type: "enum",
-  values: ["claude", "codex", "antigravity"],
+  values: ["claude", "codex"],
   required: true,
   aliases: ["vendor"],
   description: "Provider this account belongs to",
@@ -229,40 +228,12 @@ export function registerPoolCli(
   login: ClaudeOAuthLogin,
   codexLogin: CodexDeviceLogin,
   config: AccountPoolConfigController,
-  antigravityLogin?: AntigravityOAuthLogin,
 ): void {
-  const antigravitySessions = new Set<string>();
   async function startLogin(
     provider: PoolProvider,
     target: LoginTarget,
     asJson: boolean,
-    hostId?: string | null,
   ): Promise<PluginCliResult> {
-    if (provider === "antigravity") {
-      if (antigravityLogin === undefined) {
-        throw new PluginCliError("Antigravity login is not configured.", {
-          code: "unavailable",
-        });
-      }
-      const started = await antigravityLogin.start(
-        target.kind === "add" ? { ...target, hostId: hostId ?? null } : target,
-      );
-      antigravitySessions.add(started.sessionId);
-      return {
-        exitCode: 0,
-        stdout: asJson
-          ? json({ ok: true, login: started })
-          : `${[
-              `Open this URL to sign in to Antigravity (host ${started.hostId}):`,
-              started.authorizeUrl,
-              "",
-              `Session ID: ${started.sessionId}`,
-              "",
-              "After signing in, pipe the authorization code or callback URL into:",
-              `printf '%s\\n' "$ANTIGRAVITY_AUTH_CODE" | bb pool account login-complete --session ${started.sessionId} --code-stdin`,
-            ].join("\n")}\n`,
-      };
-    }
     if (provider === "codex") {
       const started = await codexLogin.start(target);
       return {
@@ -300,30 +271,22 @@ export function registerPoolCli(
   bb.cli.register(
     defineCli({
       name: "pool",
-      summary: "Manage Claude, Codex, and Antigravity accounts and inspect the Account Pooler+ hub",
+      summary: "Manage Claude and Codex accounts and inspect the Account Pooler+ hub",
       description: DESCRIPTION,
       commands: {
         "account add": cliCommand({
-          summary:
-            "Sign in to a Claude, Codex, or Antigravity account, or add an Anthropic API key",
+          summary: "Sign in to a Claude or Codex account, or add an Anthropic API key",
           description:
-            "--login prints the browser or device step and exits; finish it with `bb pool account login-complete` (Claude or Antigravity) or `bb pool account login-poll` (Codex).\nThe pool keeps its own isolated login, separate from this machine's local CLI login.",
+            "--login prints the browser or device step and exits; finish it with `bb pool account login-complete` (Claude) or `bb pool account login-poll` (Codex).\nThe pool keeps its own isolated login, separate from this machine's local CLI login.",
           unexpectedPositionalHint:
-            "the provider belongs in --provider <claude|codex|antigravity>, not a bare argument",
+            "the provider belongs in --provider <claude|codex>, not a bare argument",
           options: {
             provider: PROVIDER_OPTION,
             login: {
               type: "boolean",
               aliases: ["signin", "sign-in"],
               description:
-                "Start a browser (Claude/Antigravity) or device-code (Codex) login and print the next command",
-            },
-            host: {
-              type: "string",
-              placeholder: "id-or-name",
-              aliases: ["machine"],
-              description:
-                "Enrolled host where the isolated Antigravity profile is stored (--provider antigravity only)",
+                "Start a browser (Claude) or device-code (Codex) login and print the next command",
             },
             "api-key": {
               type: "string",
@@ -362,7 +325,6 @@ export function registerPoolCli(
                   priority: input.options.priority,
                 },
                 input.options.json === true,
-                input.options.host ?? null,
               );
             }
             if (provider !== "claude") {
@@ -456,7 +418,7 @@ export function registerPoolCli(
           },
         }),
         "account login-complete": cliCommand({
-          summary: "Complete a Claude or Antigravity browser login with its manual code",
+          summary: "Complete a Claude browser login with its manual code",
           description:
             "Pipe the code or callback URL from the final login page:\n  printf '%s\\n' \"$AUTH_CODE\" | bb pool account login-complete --session <id> --code-stdin",
           options: {
@@ -477,12 +439,7 @@ export function registerPoolCli(
               sessionId: input.options.session,
               pasted: input.options.code,
             });
-            const account =
-              antigravityLogin !== undefined && antigravitySessions.has(parsed.sessionId)
-                ? await antigravityLogin
-                    .complete(parsed)
-                    .finally(() => antigravitySessions.delete(parsed.sessionId))
-                : await login.complete(parsed);
+            const account = await login.complete(parsed);
             return {
               exitCode: 0,
               stdout: input.options.json
@@ -608,7 +565,7 @@ export function registerPoolCli(
           positionals: [
             {
               name: "provider",
-              description: "claude, codex, or antigravity",
+              description: "claude or codex",
               required: true,
             },
             {
@@ -686,7 +643,7 @@ export function registerPoolCli(
           positionals: [
             {
               name: "provider",
-              description: "claude, codex, or antigravity",
+              description: "claude or codex",
               required: true,
             },
           ],

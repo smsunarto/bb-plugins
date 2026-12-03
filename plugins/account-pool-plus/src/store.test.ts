@@ -6,7 +6,7 @@ import type { PluginKvStorage } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Account } from "./contracts.js";
-import { AccountStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
+import { AccountStore, PoolAffinityStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -56,6 +56,54 @@ describe("AccountStore", () => {
     expect(await store.list()).toEqual([expect.objectContaining({ accountUuid: null })]);
   });
 
+  it("skips Antigravity profile accounts stored before BBP-271 retired that provider", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));
+    const host = createFakePluginHost({ pluginId: "account-pool", dataDir });
+    const store = new AccountStore(host.bb.storage.kv, path.join(dataDir, "secrets"));
+    const stored = {
+      kind: "oauth",
+      email: null,
+      accountUuid: null,
+      subscriptionType: null,
+      rateLimitTier: null,
+      enabled: true,
+      priority: 100,
+      createdAt: 1,
+      lastUsedAt: null,
+      lastUsedHostId: null,
+    };
+    await host.bb.storage.kv.set("accounts:v1", [
+      {
+        ...stored,
+        id: "11111111-1111-4111-8111-111111111111",
+        provider: "antigravity",
+        label: "Antigravity (11111111)",
+        antigravityHostId: "host-one",
+        antigravityProfileId: "22222222-2222-4222-8222-222222222222",
+        antigravityGeminiDir: "/home/me/.bb-plugins/account-pool-plus/antigravity-profiles/x",
+        antigravityAppDataDir: "antigravity-cli",
+      },
+      {
+        ...stored,
+        id: "33333333-3333-4333-8333-333333333333",
+        provider: "claude",
+        label: "claude",
+        // A stray retired field must not make the strict schema reject the account.
+        antigravityHostId: "host-one",
+      },
+    ]);
+    cleanups.push(async () => {
+      await host.harness.lifecycle.dispose();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    });
+
+    const accounts = await store.list();
+    expect(accounts.map(({ id, provider }) => ({ id, provider }))).toEqual([
+      { id: "33333333-3333-4333-8333-333333333333", provider: "claude" },
+    ]);
+    expect(accounts[0]).not.toHaveProperty("antigravityHostId");
+  });
+
   it("preserves both accounts added concurrently", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));
     const host = createFakePluginHost({ pluginId: "account-pool", dataDir });
@@ -88,6 +136,39 @@ describe("AccountStore", () => {
     expect((await store.list()).map((entry) => entry.id).sort()).toEqual(
       [first.id, second.id].sort(),
     );
+  });
+});
+
+describe("PoolAffinityStore", () => {
+  it("drops Antigravity routing rows left from before BBP-271", () => {
+    const database = new Database(":memory:");
+    const retired = QUOTA_MIGRATIONS.findIndex((migration) =>
+      migration.includes("DELETE FROM pool_active_account"),
+    );
+    for (const migration of QUOTA_MIGRATIONS.slice(0, retired)) database.exec(migration);
+    database
+      .prepare("INSERT INTO pool_active_account (provider, account_id) VALUES (?, ?)")
+      .run("antigravity", "11111111-1111-4111-8111-111111111111");
+    database
+      .prepare("INSERT INTO pool_active_account (provider, account_id) VALUES (?, ?)")
+      .run("codex", "22222222-2222-4222-8222-222222222222");
+    const affinity = new PoolAffinityStore(database);
+    affinity.putBinding(JSON.stringify(["antigravity", "host-one", "thread-one"]), {
+      accountId: "11111111-1111-4111-8111-111111111111",
+      lastUsedAt: 10,
+    });
+    affinity.putBinding(JSON.stringify(["codex", "host-one", "thread-one"]), {
+      accountId: "22222222-2222-4222-8222-222222222222",
+      lastUsedAt: 10,
+    });
+    for (const migration of QUOTA_MIGRATIONS.slice(retired)) database.exec(migration);
+
+    expect([...affinity.loadActiveAccounts()]).toEqual([
+      ["codex", { accountId: "22222222-2222-4222-8222-222222222222" }],
+    ]);
+    expect([...affinity.loadBindings(0, 100).keys()]).toEqual([
+      JSON.stringify(["codex", "host-one", "thread-one"]),
+    ]);
   });
 });
 
@@ -180,7 +261,9 @@ describe("QuotaStore", () => {
 
   it("moves stored Claude five-hour and seven-day columns into limit windows", () => {
     const database = new Database(":memory:");
-    const moveMigration = QUOTA_MIGRATIONS.length - 1;
+    const moveMigration = QUOTA_MIGRATIONS.findIndex((migration) =>
+      migration.includes("five_hour_utilization = NULL"),
+    );
     for (const migration of QUOTA_MIGRATIONS.slice(0, moveMigration)) database.exec(migration);
     const claudeId = "11111111-1111-4111-8111-111111111111";
     const codexId = "22222222-2222-4222-8222-222222222222";
@@ -214,7 +297,7 @@ describe("QuotaStore", () => {
       50,
     );
     insert.run(codexId, null, null, null, null, null, null, codexWindows, 60);
-    database.exec(QUOTA_MIGRATIONS[moveMigration] ?? "");
+    for (const migration of QUOTA_MIGRATIONS.slice(moveMigration)) database.exec(migration);
     const quotas = new QuotaStore(database);
 
     expect(quotas.get(claudeId).limitWindows).toEqual([
