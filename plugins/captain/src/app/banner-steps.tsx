@@ -280,16 +280,20 @@ export function GuidedSteps({
           ref={focusTitle}
           tabIndex={-1}
           dir="auto"
-          className="m-0 text-xs leading-snug font-medium text-foreground outline-none"
+          title={step.title}
+          className="m-0 truncate text-xs leading-snug font-medium text-foreground outline-none"
         >
           {step.title}
         </h3>
         {/* bb's Markdown fills in after mount: `min-h-lh` keeps a line so the reveal measures it. */}
         {step.body ? (
-          <Markdown
-            content={step.body}
-            className="min-h-lh min-w-0 text-xs leading-snug text-muted-foreground [--foreground:var(--muted-foreground)] [&_p]:my-0 [&_ol]:my-0 [&_ul]:my-0"
-          />
+          // The body is a paragraph: it wraps, as the one-line rule allows.
+          <div data-captain-prose="" className="contents">
+            <Markdown
+              content={step.body}
+              className="min-h-lh min-w-0 text-xs leading-snug text-muted-foreground [--foreground:var(--muted-foreground)] [&_p]:my-0 [&_ol]:my-0 [&_ul]:my-0"
+            />
+          </div>
         ) : null}
         <StepControl
           key={at}
@@ -497,7 +501,8 @@ function StepControl({
       );
     case "choice":
       return (
-        // Options wrap whole: a long one takes its own line rather than squeezing beside another.
+        // Options wrap whole: a long one takes its own row rather than squeezing beside
+        // another, and its label stays on one line, truncated, with the whole in its tooltip.
         <fieldset className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0">
           <legend className="sr-only">Choose one</legend>
           {action.options.map((option) => {
@@ -512,14 +517,16 @@ function StepControl({
                 className={cn(
                   BUTTON,
                   chosen && PRIMARY,
-                  "h-auto min-h-7 max-w-full min-w-0 py-1 text-left whitespace-normal wrap-anywhere max-sm:grow",
+                  "h-auto min-h-7 max-w-full min-w-0 py-1 text-left max-sm:grow",
                 )}
                 onClick={() => onMark({ kind: "chose", option })}
               >
                 {chosen ? (
                   <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
                 ) : null}
-                <span className="min-w-0">{option}</span>
+                <span className="min-w-0 truncate" title={option}>
+                  {option}
+                </span>
               </CompactButton>
             );
           })}
@@ -693,10 +700,13 @@ const SECRET_NOTE = {
   checking: () => "Checking the secret request…",
 } as const;
 
-/** A muted one-line status under a step, with its glyph. */
+/** A muted status under a step, with its glyph: sentences, so they wrap. */
 function StepNote({ icon, children }: { icon: string; children: string }) {
   return (
-    <p className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-muted-foreground">
+    <p
+      data-captain-prose=""
+      className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-muted-foreground"
+    >
       <Icon name={icon} aria-hidden className="mt-px size-3.5 shrink-0" />
       <span className="min-w-0 wrap-anywhere">{children}</span>
     </p>
@@ -705,7 +715,10 @@ function StepNote({ icon, children }: { icon: string; children: string }) {
 
 function DoneLine({ text }: { text: string }) {
   return (
-    <p className="m-0 flex min-w-0 items-start gap-1 text-xs leading-snug text-muted-foreground">
+    <p
+      data-captain-prose=""
+      className="m-0 flex min-w-0 items-start gap-1 text-xs leading-snug text-muted-foreground"
+    >
       <Icon name="CircleCheck" aria-hidden className="mt-px size-3.5 shrink-0 text-foreground" />
       <span className="min-w-0 wrap-anywhere">{text}</span>
     </p>
@@ -906,6 +919,7 @@ function SecretForm({
       <p
         id={`${formId}-note`}
         data-captain-secret-destination=""
+        data-captain-prose=""
         className="m-0 min-w-0 text-2xs leading-snug wrap-anywhere text-muted-foreground"
       >
         {`Goes to ${where}. Captain never sees it.`}

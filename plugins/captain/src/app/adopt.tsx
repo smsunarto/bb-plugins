@@ -187,7 +187,7 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Adopt into Captain</DialogTitle>
-          <DialogDescription>
+          <DialogDescription data-captain-prose="">
             The thread moves under {only ?? "a Captain"} as crew on a task. Adopting starts no new
             turn.
           </DialogDescription>
@@ -481,13 +481,13 @@ function Adopted({ submitted }: { submitted: Submitted }) {
   if (!result.ok) return null;
   return (
     <>
-      <output className="block text-sm">
+      <output data-captain-prose="" className="block text-sm">
         {submitted.moved ? "Moved to" : "Adopted into"} {submitted.captain} as {submitted.role} on{" "}
         {result.task}
         {result.created ? " (new task)" : ""}.
       </output>
       {[...adoptedDetail(result.detail), ...result.warnings].map((line) => (
-        <p key={line} className="text-xs text-muted-foreground">
+        <p key={line} data-captain-prose="" className="text-xs text-muted-foreground">
           {line}
         </p>
       ))}
