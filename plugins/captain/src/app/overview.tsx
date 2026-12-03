@@ -44,7 +44,6 @@ import {
   type AskItem,
   type QueueItem,
 } from "../contract/queue.ts";
-import { answerLine } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import {
@@ -56,6 +55,7 @@ import {
   bannerKind,
   isPlanAsk,
   itemActions,
+  sendingText,
   typedAnswerProblem,
   useItemCommands,
   useNow,
@@ -760,11 +760,10 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
 /** The answer an ask sends, while it sends; nothing for other items. */
 function SendingNote({ item }: { item: QueueItem }) {
   if (item.kind !== "ask") return null;
+  const status = sendingText(item.answer);
   return (
-    <output className="max-w-full min-w-0 wrap-anywhere text-muted-foreground">
-      {item.answer === null
-        ? "Sending…"
-        : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
+    <output className="block max-w-full min-w-0 truncate text-muted-foreground" title={status}>
+      {status}
     </output>
   );
 }

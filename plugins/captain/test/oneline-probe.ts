@@ -18,8 +18,10 @@ export type OnelineText = {
   lines: number;
   /** Where it is: the line container's tag and data attributes, then its nearest test id. */
   where: string;
-  /** The container clips its text (an ellipsis or a fade). */
+  /** The container clips its text. */
   clipped: boolean;
+  /** For clipped text: it ends in an ellipsis or fades out, rather than a hard cut. */
+  marked: boolean;
   /** For clipped text: a title, accessible name or marked disclosure carries the whole text. */
   reachable: boolean;
 };
@@ -35,6 +37,8 @@ export type OnelineReport = {
   overflowing: OnelineText[];
   /** Non-paragraph text that is clipped to one line. */
   clipped: OnelineText[];
+  /** Clipped text cut off hard, with no ellipsis and no fade. */
+  hardCut: OnelineText[];
   /** Every line container checked. */
   checked: number;
 };
@@ -131,13 +135,32 @@ function namedText(element: HTMLElement): string {
   return collapse([...own, ...labels].join(" "));
 }
 
-/** A tooltip, accessible name or marked disclosure carries the whole text. */
+/** A control whose accessible name, with no `aria-label`, is its whole text. */
+function namedByContent(element: HTMLElement): boolean {
+  const control = "button, a[href], [role=tab], [role=option], [role=menuitem], [role=button]";
+  return element.matches(control) && !element.hasAttribute("aria-label");
+}
+
+/** A tooltip, accessible name or marked disclosure carries the whole text, not just its start. */
 function reachable(element: HTMLElement, text: string, root: Element): boolean {
   if (element.closest("[data-captain-disclosed]") !== null) return true;
-  const needle = text.slice(0, 40);
   for (let at: HTMLElement | null = element; at !== null; at = at.parentElement) {
-    if (namedText(at).includes(needle)) return true;
+    if (namedText(at).includes(text)) return true;
+    if (namedByContent(at) && collapse(at.textContent ?? "").includes(text)) return true;
     if (at === root) return false;
+  }
+  return false;
+}
+
+/** Clipped text that ends in an ellipsis or fades out under a mask, on it or a near ancestor. */
+function marksCut(element: HTMLElement, root: Element): boolean {
+  if (getComputedStyle(element).textOverflow === "ellipsis") return true;
+  let at: HTMLElement | null = element;
+  for (let depth = 0; at !== null && at !== root && depth < 4; depth += 1) {
+    const style = getComputedStyle(at);
+    const mask = style.maskImage || style.getPropertyValue("-webkit-mask-image");
+    if (mask !== "" && mask !== "none") return true;
+    at = at.parentElement;
   }
   return false;
 }
@@ -177,24 +200,33 @@ function lineGroups(root: Element): Map<HTMLElement, Text[]> {
 /** One line container's text, measured. */
 function measure(container: HTMLElement, texts: Text[], root: Element): OnelineText {
   const text = collapse(container.textContent ?? "");
-  const clipped = container.scrollWidth > container.clientWidth + 1;
+  // Any overflow hides text, even one pixel.
+  const clipped = container.scrollWidth > container.clientWidth;
   return {
     text: text.slice(0, 80),
     lines: countLines(textRects(texts)),
     where: describeContainer(container),
     clipped,
+    marked: !clipped || marksCut(container, root),
     reachable: !clipped || reachable(container, text, root),
   };
 }
 
 export function onelineProbe(root: Element): OnelineReport {
-  const report: OnelineReport = { wrapped: [], overflowing: [], clipped: [], checked: 0 };
+  const report: OnelineReport = {
+    wrapped: [],
+    overflowing: [],
+    clipped: [],
+    hardCut: [],
+    checked: 0,
+  };
   for (const [container, texts] of lineGroups(root)) {
     if (undrawn(container)) continue;
     report.checked += 1;
     const entry = measure(container, texts, root);
     if (entry.lines > 1) report.wrapped.push(entry);
     else if (entry.clipped) report.clipped.push(entry);
+    if (entry.clipped && !entry.marked) report.hardCut.push(entry);
     if (overflowsClip(container, root)) report.overflowing.push(entry);
   }
   return report;
@@ -210,7 +242,9 @@ export function onelineProbeScript(rootExpression: string): string {
     countLines,
     textRects,
     namedText,
+    namedByContent,
     reachable,
+    marksCut,
     clippingAncestor,
     overflowsClip,
     lineGroups,

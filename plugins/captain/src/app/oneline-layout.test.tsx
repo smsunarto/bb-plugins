@@ -17,18 +17,21 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import { captainContract, type AdoptOptions } from "../contract/rpc.ts";
+import { toShipPreview } from "../contract/ship.ts";
 import {
   access,
   ask,
   ASK,
   CAPTAIN,
+  CONFIRM_LABEL,
   decision,
+  failedChecksSummary,
   form,
   health,
   improve,
@@ -40,16 +43,19 @@ import {
   NOTE,
   plan,
   planRequest,
+  HOUR,
   ROUTINES,
   rpcFor,
   secret,
   ship,
   steps,
   STEPS,
+  shipSummary,
   sudo,
   TASK_TITLE,
 } from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
+import { shipTitleClipped } from "./ship-ask.tsx";
 
 // Radix Select asks for pointer capture, which jsdom lacks.
 Element.prototype.hasPointerCapture ??= () => false;
@@ -119,8 +125,21 @@ async function capture(slot: Slot, ready: (slot: Slot) => Promise<unknown>): Pro
   return html;
 }
 
-function renderBanner(queue: Parameters<typeof rpcFor>[0]): Slot {
-  return renderSlot(banner as never, {} as never, { ...sdk, rpc: rpcFor(queue) as never });
+type Queue = Parameters<typeof rpcFor>[0];
+type Overrides = Parameters<typeof rpcFor>[1];
+
+function renderBanner(queue: Queue, overrides?: Overrides): Slot {
+  return renderSlot(banner as never, {} as never, {
+    ...sdk,
+    rpc: rpcFor(queue, overrides) as never,
+  });
+}
+
+function renderOverview(queue: Queue, overrides?: Overrides): Slot {
+  return renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
+    ...sdk,
+    rpc: rpcFor(queue, overrides) as never,
+  });
 }
 
 /** Wait until the page's text shows `text`, however the surface splits it across elements. */
@@ -149,16 +168,17 @@ const PANEL = PHONE_WIDTH;
 
 const bannerSurface = (
   name: string,
-  queue: Parameters<typeof rpcFor>[0],
+  queue: Queue,
   text: string | RegExp,
   clips: string[],
   then?: (slot: Slot) => Promise<void> | void,
+  overrides?: Overrides,
 ): Surface => ({
   name,
   width: BANNER,
   clips,
   html: () =>
-    capture(renderBanner(queue), async (slot) => {
+    capture(renderBanner(queue, overrides), async (slot) => {
       await shows(text);
       await then?.(slot);
     }),
@@ -188,7 +208,37 @@ const SURFACES: Surface[] = [
     STEPS[3]!.title,
     [STEPS[3]!.title],
   ),
+  bannerSurface(
+    "banner: guided steps, a confirm",
+    { asks: [{ ...steps, stepProgress: { at: 1, outcomes: STEPS.map(() => null) } }] },
+    STEPS[1]!.title,
+    [STEPS[1]!.title, CONFIRM_LABEL],
+  ),
   bannerSurface("banner: ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
+  bannerSurface(
+    "banner: ship ask, two checks failed",
+    { asks: [{ ...ship, ship: toShipPreview(failedChecksSummary) }] },
+    /checks failed/u,
+    ["2 checks failed (Build and validate"],
+    undefined,
+    { shipReview: () => ({ summary: failedChecksSummary, unavailableReason: null }) },
+  ),
+  bannerSurface(
+    "banner: ship ask, Commits dialog",
+    { asks: [ship] },
+    /Convex P0/u,
+    [shipSummary.commits[0]!.subject, shipSummary.commits[1]!.subject],
+    async (slot) => {
+      fireEvent.click(await slot.findByRole("button", { name: /2 commits/u }));
+      await slot.findByTestId("captain-ship-diff-dialog");
+    },
+  ),
+  bannerSurface(
+    "banner: an answer sending",
+    { asks: [{ ...decision, answer: TASK_TITLE }] },
+    /Sending/u,
+    [`Answered "${TASK_TITLE.slice(0, 20)}`],
+  ),
   bannerSurface("banner: secret request", { crew: [secret] }, /CONVEX_PRODUCTION/u, [
     "Implement needs secrets",
   ]),
@@ -240,7 +290,8 @@ const SURFACES: Surface[] = [
   {
     name: "Overview tab: an ask open with option details, and Later",
     width: PANEL,
-    clips: [ASK, "One cache every runner shares"],
+    // The option's name truncates; its explanation is a sentence and wraps.
+    clips: [ASK],
     html: () => {
       revealSnoozed(CAPTAIN);
       return capture(
@@ -296,6 +347,56 @@ const SURFACES: Surface[] = [
           await slot.findByRole("button", { name: "Edit" });
         },
       ),
+  },
+  {
+    name: "Overview tab: a routine's Test run failed",
+    width: PANEL,
+    clips: ["Test failed: the Captain thread was busy"],
+    html: () =>
+      capture(
+        renderOverview(
+          {},
+          {
+            routineAction: () => ({ runId: "arun_1", requestedAt: NOW }),
+            routineRun: () => ({
+              run: {
+                id: 3,
+                routineId: ROUTINES[0]!.id,
+                trigger: "test",
+                automationRunId: "arun_1",
+                status: "failed",
+                reason:
+                  "the Captain thread was busy with a turn for over ten minutes and timed out",
+                at: NOW - HOUR / 60,
+              },
+            }),
+          },
+        ),
+        async (slot) => {
+          // The row stays open from the surface before: Routines keeps its state per Captain.
+          await slot.findByText(ROUTINES[0]!.name);
+          if (slot.queryByRole("button", { name: "Test run · starts agent" }) === null) {
+            fireEvent.click(slot.getByText(ROUTINES[0]!.name));
+          }
+          fireEvent.click(await slot.findByRole("button", { name: "Test run · starts agent" }));
+          await shows(/Test failed: the Captain thread/u);
+        },
+      ),
+  },
+  {
+    name: "Overview tab: an answer sending, open",
+    width: PANEL,
+    clips: [`Answered "${TASK_TITLE.slice(0, 20)}`],
+    html: () =>
+      capture(renderOverview({ asks: [{ ...decision, answer: TASK_TITLE }] }), async (slot) => {
+        await slot.findAllByText(ASK);
+        // The row may stay open from the surface before: the Overview keeps it per ask.
+        if (slot.queryByTestId("captain-overview-answer") === null) {
+          fireEvent.click(slot.getAllByText(ASK)[0]!);
+        }
+        await slot.findByTestId("captain-overview-answer");
+        await shows(/Sending/u);
+      }),
   },
   {
     name: "Overview tab: a routine open and editing",
@@ -417,6 +518,10 @@ const SURFACES: Surface[] = [
   },
 ];
 
+/** The reviewer's ship title that Chromium overflows by one pixel at some width. */
+const OFF_BY_ONE = "Ship GAMESTUDIO-137: update release plan audit";
+const OFF_BY_ONE_KEY = "ship title, off by one";
+
 async function compileCss(html: string): Promise<string> {
   const tokens = new Set<string>();
   for (const match of html.matchAll(/class="([^"]+)"/gu)) {
@@ -473,6 +578,10 @@ function checkFixtures(): void {
 beforeAll(async () => {
   checkFixtures();
   for (const surface of SURFACES) markup.set(surface.name, await surface.html());
+  markup.set(
+    OFF_BY_ONE_KEY,
+    await capture(renderBanner({ asks: [{ ...ship, text: OFF_BY_ONE }] }), () => shows(OFF_BY_ONE)),
+  );
   if (process.env.ONELINE_HTML) {
     const { writeFileSync } = await import("node:fs");
     for (const [name, html] of markup)
@@ -488,7 +597,12 @@ afterAll(async () => {
   await browser?.close();
 });
 
-async function probe(surface: Surface): Promise<OnelineReport> {
+/** A touch page at phone width holding `body`, with the compiled CSS, handed to `use`. */
+async function onPhone<T>(
+  body: string,
+  width: number,
+  use: (page: Page) => Promise<T>,
+): Promise<T> {
   const context = await browser.newContext({
     viewport: { width: PHONE_WIDTH, height: 1600 },
     hasTouch: true,
@@ -499,14 +613,20 @@ async function probe(surface: Surface): Promise<OnelineReport> {
     await page.setContent(
       `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}${TOUCH_TYPE}</style></head>
        <body style="margin:0;font-family:sans-serif">
-         <div style="width:${surface.width}px;margin:0 auto" data-bb-plugin="captain">${markup.get(surface.name)}</div>
+         <div style="width:${width}px;margin:0 auto" data-bb-plugin="captain">${body}</div>
        </body></html>`,
     );
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    return await page.evaluate(onelineProbeScript("document.body"));
+    return await use(page);
   } finally {
     await context.close();
   }
+}
+
+function probe(surface: Surface): Promise<OnelineReport> {
+  return onPhone(markup.get(surface.name)!, surface.width, (page) =>
+    page.evaluate(onelineProbeScript("document.body")),
+  );
 }
 
 describe("on a 390px touch phone, Captain's labels stay on one line", () => {
@@ -538,6 +658,10 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
           ).toBe(true);
         }
         expect(
+          report.hardCut.map((each) => `${each.text} (${each.where})`),
+          "clipped text cut off with no ellipsis or fade",
+        ).toEqual([]);
+        expect(
           report.clipped
             .filter((each) => !each.reachable)
             .map((each) => `${each.text} (${each.where})`),
@@ -547,4 +671,51 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
       60_000,
     );
   }
+});
+
+describe("the probe and the ship title's More", () => {
+  test("the probe reports a hard cut, and a title holding only the text's start", async () => {
+    const start = "A".repeat(40);
+    const nowrap = "width:60px;white-space:nowrap;overflow:hidden";
+    const report = await onPhone(
+      `<p style="${nowrap};text-overflow:clip" title="${start}">${start} missing suffix</p>
+       <p style="${nowrap};text-overflow:ellipsis" title="${start} kept suffix">${start} kept suffix</p>`,
+      PANEL,
+      (page) => page.evaluate<OnelineReport>(onelineProbeScript("document.body")),
+    );
+    expect(report.clipped.map((each) => [each.text, each.marked, each.reachable])).toEqual([
+      [`${start} missing suffix`, false, false],
+      [`${start} kept suffix`, true, true],
+    ]);
+    expect(report.hardCut.map((each) => each.text)).toEqual([`${start} missing suffix`]);
+  });
+
+  test("More shows when the title overflows by a single pixel", async () => {
+    const result = await onPhone(markup.get(OFF_BY_ONE_KEY)!, BANNER, (page) =>
+      page.evaluate((clippedSource) => {
+        const clipped = new Function(`return ${clippedSource}`)() as (node: HTMLElement) => boolean;
+        const title = document.querySelector<HTMLElement>("[data-testid=ship-title]")!;
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        const natural = Math.ceil(range.getBoundingClientRect().width);
+        // Narrow the title until Chromium reports exactly one pixel of overflow.
+        for (let width = natural + 2; width > natural - 4; width -= 0.25) {
+          title.style.width = `${width}px`;
+          if (title.scrollWidth - title.clientWidth === 1) {
+            return {
+              text: title.textContent,
+              scrollWidth: title.scrollWidth,
+              clientWidth: title.clientWidth,
+              clipped: clipped(title),
+            };
+          }
+        }
+        return null;
+      }, String(shipTitleClipped)),
+    );
+    expect(result).not.toBeNull();
+    expect(result!.text).toBe(OFF_BY_ONE);
+    expect(result!.scrollWidth).toBe(result!.clientWidth + 1);
+    expect(result!.clipped).toBe(true);
+  });
 });

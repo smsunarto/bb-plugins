@@ -1904,11 +1904,10 @@ function AnswerRow({
   plan: { id: string; open: boolean; toggle: () => void } | null;
 }) {
   if (item.kind === "ask" && (item.answer !== null || pending)) {
+    const status = sendingText(item.answer);
     return (
-      <output className="col-start-2 text-muted-foreground">
-        {item.answer === null
-          ? "Sending…"
-          : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
+      <output className="col-start-2 block min-w-0 truncate text-muted-foreground" title={status}>
+        {status}
       </output>
     );
   }
@@ -2530,6 +2529,13 @@ function Heading({
   );
 }
 
+/** An ask's status while its answer is on the way to the Captain. */
+export function sendingText(answer: string | null): string {
+  return answer === null
+    ? "Sending…"
+    : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
+}
+
 /** A direct action opens with O; an answer takes its number among the answers. */
 function actionShortcut(action: Action, index: number): string | undefined {
   if (action.direct) return "O";
@@ -2673,10 +2679,11 @@ export function ActionButton({
           <span className="truncate" title={labelTitle}>
             {action.label}
           </span>
+          {/* The explanation is a sentence, so it wraps; only the name truncates. */}
           <span
             aria-hidden
-            title={action.detail}
-            className="truncate text-xs leading-4 font-normal opacity-70"
+            data-captain-prose=""
+            className="text-xs leading-4 font-normal whitespace-normal opacity-70"
           >
             {action.detail}
           </span>

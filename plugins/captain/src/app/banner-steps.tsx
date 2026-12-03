@@ -483,22 +483,26 @@ function StepControl({
   switch (action.kind) {
     case "link":
       return <LinkControl action={action} outcome={outcome} onMark={onMark} onError={onError} />;
-    case "confirm":
+    case "confirm": {
+      const label = action.label ?? "Done";
       return outcome === null ? (
         <div className="flex min-w-0 max-sm:grid max-sm:grid-cols-1">
           <CompactButton
             type="button"
             size="sm"
-            className={cn(BUTTON, PRIMARY)}
+            className={cn(BUTTON, PRIMARY, "max-w-full min-w-0")}
             onClick={() => onMark({ kind: "done" })}
           >
             <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-            {action.label ?? "Done"}
+            <span className="min-w-0 truncate" title={label}>
+              {label}
+            </span>
           </CompactButton>
         </div>
       ) : (
         <DoneLine text="Done" />
       );
+    }
     case "choice":
       return (
         // Options wrap whole: a long one takes its own row rather than squeezing beside

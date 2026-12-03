@@ -889,13 +889,14 @@ function RoutineDetails({
 function WhenToRun({ routine }: { routine: RoutineView }) {
   const zone = "timezone" in routine.schedule ? routine.schedule.timezone : null;
   const next = routine.automation?.enabled === true ? routine.automation.nextRunAt : null;
+  const when = whenOf(routine);
   return (
     <>
       <p
         className="m-0 truncate text-foreground"
-        title={zone === null ? whenOf(routine) : `${whenOf(routine)} · ${zone}`}
+        title={zone === null ? when : `${when} · ${zone}`}
       >
-        {whenOf(routine)}
+        {when}
         {zone === null ? null : <span className="text-muted-foreground"> · {zone}</span>}
       </p>
       {next === null ? null : (
@@ -965,18 +966,21 @@ function RoutineRuns({ runs }: { runs: RunsRead }) {
     return <p className="m-0 text-muted-foreground">None yet · a new routine waits for its time</p>;
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Last runs">
-      {runs.data.runs.map((run) => (
-        <li
-          key={run.id}
-          title={runText(run)}
-          className={cn(
-            "min-w-0 truncate tabular-nums",
-            run.status === "failed" ? "text-destructive" : "text-foreground",
-          )}
-        >
-          {runText(run)}
-        </li>
-      ))}
+      {runs.data.runs.map((run) => {
+        const text = runText(run);
+        return (
+          <li
+            key={run.id}
+            title={text}
+            className={cn(
+              "min-w-0 truncate tabular-nums",
+              run.status === "failed" ? "text-destructive" : "text-foreground",
+            )}
+          >
+            {text}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -1030,8 +1034,9 @@ function TestOutcome({
     <output
       aria-live="polite"
       data-testid="captain-routine-test"
+      title={text}
       className={cn(
-        "block min-w-0 break-words",
+        "block min-w-0 truncate",
         problem ? "text-destructive" : "text-muted-foreground",
       )}
     >

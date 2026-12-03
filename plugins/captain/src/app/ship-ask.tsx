@@ -99,6 +99,11 @@ export function shipAskTitle(
   return full.length > cut.length && full.startsWith(cut) ? full : text;
 }
 
+/** The title is cut: any overflow, even one pixel, hides text that only More shows. */
+export function shipTitleClipped(node: HTMLElement): boolean {
+  return node.scrollWidth > node.clientWidth;
+}
+
 /**
  * The ship ask's title, on one line; a longer one truncates and shows More,
  * which opens it in full. A cut title takes the task's whole title from the
@@ -144,7 +149,7 @@ export function ShipTitle({
     if (node === null || toggle === null || open) return;
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => {
-      const fits = node.scrollWidth <= node.clientWidth + 1;
+      const fits = !shipTitleClipped(node);
       if (fits && toggle.contains(document.activeElement)) onToggleGone();
       toggle.hidden = fits;
     });
@@ -892,14 +897,22 @@ function VerificationStrip({
           </span>
         ) : null}
         <span
-          className={cn("inline-flex min-w-0 items-start gap-1", TONE_CLASS[checkStatus.tone])}
-          title={checkStatus.tooltip}
+          className={cn(
+            "inline-flex max-w-full min-w-0 items-center gap-1",
+            TONE_CLASS[checkStatus.tone],
+          )}
+          // The label truncates, so the tooltip leads with it whole.
+          title={
+            checkStatus.tooltip === undefined
+              ? checkStatus.label
+              : `${checkStatus.label}\n${checkStatus.tooltip}`
+          }
           data-testid="ship-checks-badge"
           data-check-status={summary.checks.status}
           data-check-stale={effectiveStale ? "true" : undefined}
         >
-          <Icon name={checkStatus.icon} aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 break-words">{checkStatus.label}</span>
+          <Icon name={checkStatus.icon} aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">{checkStatus.label}</span>
         </span>
         {showRetry ? (
           <CompactButton
@@ -1608,7 +1621,9 @@ function DiffCommitsList({
             >
               {shortSha(commit.sha)}
             </code>
-            <span className="min-w-0 flex-1 wrap-anywhere text-foreground">{commit.subject}</span>
+            <span className="min-w-0 flex-1 truncate text-foreground" title={commit.subject}>
+              {commit.subject}
+            </span>
           </li>
         ))}
       </ul>

@@ -76,6 +76,9 @@ export const plan = ask("a4", {
   ].join("\n"),
 });
 
+/** A 30-character confirm label with no spaces to break at (the reviewer's). */
+export const CONFIRM_LABEL = "確認所有部署環境和審核步驟已完成並獲得專案管理員授權後繼續執行";
+
 export const STEPS: Step[] = [
   {
     title: "Sign in to the Convex dashboard with the shared game studio team account",
@@ -88,7 +91,7 @@ export const STEPS: Step[] = [
   },
   {
     title: "Create a project named game-studio-production in the EU region",
-    action: { kind: "confirm" },
+    action: { kind: "confirm", label: CONFIRM_LABEL },
   },
   {
     title: "Pick the deployment region the production database lives in from now on",
@@ -155,6 +158,22 @@ export const shipSummary: ShipSummary = {
   unavailableReason: null,
   diffAvailable: true,
 };
+/** Two named checks failed: the badge lists them in its one-line label. */
+export const failedChecksSummary: ShipSummary = {
+  ...shipSummary,
+  checks: {
+    status: "failed",
+    passed: 10,
+    pending: 0,
+    failed: 2,
+    total: 12,
+    items: [
+      { name: "Build and validate packaged extensions on macOS arm64", state: "failed", url: null },
+      { name: "Run smoke tests against packaged extensions on Ubuntu", state: "failed", url: null },
+    ],
+  },
+};
+
 export const ship = ask("a6", {
   askKind: "ship",
   text: `Ship ${KEY}: ${TASK_TITLE}`.slice(0, 80),
@@ -321,12 +340,16 @@ export const PRESETS = [
   },
 ];
 
-export function rpcFor(queue: {
-  asks?: QueueItem[];
-  crew?: QueueItem[];
-  notes?: NoteItem[];
-  routines?: RoutineRow[];
-}) {
+export function rpcFor(
+  queue: {
+    asks?: QueueItem[];
+    crew?: QueueItem[];
+    notes?: NoteItem[];
+    routines?: RoutineRow[];
+  },
+  /** Reads that replace the defaults, such as a ship ask with failed checks. */
+  overrides: Record<string, (input: never) => unknown> = {},
+) {
   const listing = { ...emptyTasks, tasks: TASKS, total: TASKS.length };
   return {
     captains: () => ({ ids: [CAPTAIN] }),
@@ -369,5 +392,6 @@ export function rpcFor(queue: {
     moveSteps: () => ({ progress: { at: 0, outcomes: STEPS.map(() => null) } }),
     shipReview: () => ({ summary: shipSummary, unavailableReason: null }),
     shipTaskTitle: () => ({ title: TASK_TITLE }),
+    ...overrides,
   };
 }
