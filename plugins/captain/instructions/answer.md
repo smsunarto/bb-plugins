@@ -1,1 +1,1 @@
-[captain] {{id}} answered "{{answer}}" · {{subject}}
+[captain] {{id}} answered "{{answer}}"{{more}} · {{subject}}

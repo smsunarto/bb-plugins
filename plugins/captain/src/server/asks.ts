@@ -1,3 +1,4 @@
+import { ASK_ANSWER_MAX, answerLine, normalizeAnswer } from "../contract/ask-answer.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
@@ -479,7 +480,7 @@ export function askItem(ask: Ask, state: string): Item {
       ask.kind,
       ask.taskKey ?? "-",
       ask.head === null ? null : `@${ask.head}`,
-      ask.answer ?? ask.text,
+      ask.answer === null ? ask.text : answerLine(ask.answer).text,
     ]
       .filter((part) => part !== null)
       .join("  "),
@@ -551,7 +552,8 @@ function retryDelayMs(attempt: number): number {
 }
 
 /**
- * Send the Captain one line with the answer. Each send first claims its
+ * Send the Captain one line with the answer, or with its preview and the
+ * command that prints it whole when it is long or has several lines. Each send first claims its
  * attempt, so `ask resolve` and the background check never send one attempt
  * twice; `answer delivered at` is set only when the send succeeds. The check
  * retries a failed send with backoff until `ANSWER_MAX_ATTEMPTS`; a rerun of
@@ -572,12 +574,7 @@ export async function deliverAnswer(
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
   const subject = ask.head === null ? base : `${base} @${ask.head}`;
   try {
-    await steer(
-      deps.bb,
-      ask.captainId,
-      deps.files.read("answer", { id: ask.id, answer: ask.answer, subject }),
-      null,
-    );
+    await steer(deps.bb, ask.captainId, answerWake(deps.files, ask.id, ask.answer, subject), null);
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
     return null;
@@ -587,6 +584,18 @@ export async function deliverAnswer(
     deps.wakeCheck();
     return `answer not delivered to the Captain: ${(error as Error).message}`;
   }
+}
+
+/** The Captain's one-line wake for an answer; `more` points a preview at the whole answer. */
+export function answerWake(
+  files: CommandDeps["files"],
+  id: string,
+  answer: string,
+  subject: string,
+): string {
+  const line = answerLine(answer);
+  const more = line.full ? "" : ` (full answer: bb captain ask show ${id})`;
+  return files.read("answer", { id, answer: line.text, more, subject });
 }
 
 /** The ask an id such as `A7` names, or a refusal. */
@@ -627,7 +636,7 @@ export type Resolved = { ask: Ask; state: "answered" | "undelivered"; notes: str
 /** The refusal blocker when an ask already holds a different answer. */
 function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
   return {
-    reason: `${ask.id} was already answered ${JSON.stringify(ask.answer)}`,
+    reason: `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
     fix:
       ask.kind === "ship"
         ? `once Review has passed: bb captain verdict ${ask.taskKey ?? "<task>"} review passed --head <sha> --ship`
@@ -640,8 +649,14 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string): Blo
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
   }
-  if (answer === "" || /[\r\n]/u.test(answer)) {
-    blockers.push({ reason: "an answer is one line of words", fix: '--answer "Ship"' });
+  if (answer === "") {
+    blockers.push({ reason: "an answer needs words", fix: '--answer "Ship"' });
+  }
+  if (answer.length > ASK_ANSWER_MAX) {
+    blockers.push({
+      reason: `the answer is ${answer.length} characters; the most is ${ASK_ANSWER_MAX}`,
+      fix: "shorten it; put the long part in a Drive file and name its path",
+    });
   }
   const sameShipApproval =
     ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
@@ -660,7 +675,10 @@ async function postAnsweredComment(
   if (ask.taskKey === null) return null;
   const task = await deps.tracker.getTaskByKey(ask.taskKey).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
-  return captainComment(deps, captain, task.id, `Answered: ${answer} (${ask.id})`);
+  const body = answerLine(answer).full
+    ? `Answered: ${answer} (${ask.id})`
+    : `Answered (${ask.id}):\n\n${answer}`;
+  return captainComment(deps, captain, task.id, body);
 }
 
 /**
@@ -679,7 +697,7 @@ export async function resolveAsk(
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
-  const answer = rawAnswer.trim();
+  const answer = normalizeAnswer(rawAnswer);
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
   const blockers = resolveBlockers(ask, captain, answer);

@@ -3,6 +3,7 @@ import { makeThreadResponse, PluginContextStaleError } from "@get-bb/plugin-sdk/
 import { asksTag, CAPTAINS_TAG, crewTag, sinceTag, type RoutineRow } from "../contract/rpc.ts";
 import { routinesTag } from "../contract/routines.ts";
 import { ROUTINE_ENV } from "./automations-client.ts";
+import { ASK_ANSWER_MAX } from "../contract/ask-answer.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
 import {
@@ -14,6 +15,16 @@ import {
 } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
+
+/** A typed answer of exactly `length` characters over several lines. */
+function longAnswer(length: number): string {
+  const first =
+    "Keep the cache local because the shared workspace already gives every lane its own checkout and builds stay warm there.";
+  const filler = "\nThe next line carries more of the reasoning, word after word.";
+  let text = first;
+  while (text.length < length) text += filler;
+  return text.slice(0, length).trimEnd().padEnd(length, "x");
+}
 
 /** A Captain over bb-plugins with two tasks and one decision ask, a1, on BBPLUGINS-1. */
 async function bannerHost() {
@@ -179,6 +190,68 @@ describe("answering from the banner", () => {
     host.sendFails.delete(captainId);
     await rpc("resolveAsk", { askId: "a1", answer: "SQLite" });
     expect(await asks()).toEqual([]);
+  });
+
+  test("a 3,000-character answer over several lines reaches the Captain, the task and ask show whole", async () => {
+    const { host, captainId, rpc } = await bannerHost();
+    const answer = longAnswer(3_000);
+    expect(await rpc("resolveAsk", { askId: "a1", answer: `\n${answer}  ` })).toEqual({
+      state: "answered",
+      warnings: [],
+    });
+    // The wake stays one line: the first line's preview and where the rest is.
+    const wake = host.sent.at(-1);
+    expect(wake).toMatchObject({ threadId: captainId });
+    expect(wake?.text).toBe(
+      '[captain] a1 answered "Keep the cache local because the shared workspace already gives every lane its own checkout and builds stay warm there.…"' +
+        " (full answer: bb captain ask show a1) · BBPLUGINS-1 Pick the cache backend",
+    );
+    expect(host.tasks.comments.at(-1)?.body).toBe(`Answered (a1):\n\n${answer}`);
+
+    const shown = await host.harness.behavior.runCli(["ask", "show", "a1"]);
+    expect(shown.exitCode).toBe(0);
+    const [line, ...rest] = shown.stdout.split("\n");
+    expect(line).toContain("Keep the cache local because");
+    expect(line).toContain("by user");
+    expect(rest.join("\n")).toBe(`\n${answer}\n`);
+    const json = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+    expect(JSON.parse(json.stdout).results[0].answer).toBe(answer);
+  });
+
+  test("an answer past the limit is refused whole, by the RPC and by ask resolve", async () => {
+    const { host, rpc, asks } = await bannerHost();
+    const answer = longAnswer(ASK_ANSWER_MAX + 1);
+    await expect(rpc("resolveAsk", { askId: "a1", answer })).rejects.toThrow();
+    const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1", "--answer", answer]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stderr).toContain(
+      `the answer is ${ASK_ANSWER_MAX + 1} characters; the most is ${ASK_ANSWER_MAX}`,
+    );
+    expect(await asks()).toEqual([expect.objectContaining({ key: "ask:a1", answer: null })]);
+    expect(host.tasks.comments.map((comment) => comment.body)).not.toContainEqual(
+      expect.stringContaining("Answered"),
+    );
+  });
+
+  test("option answers keep their one-line wake and comment", async () => {
+    const { host, rpc } = await bannerHost();
+    await rpc("resolveAsk", { askId: "a1", answer: "Redis" });
+    expect(host.sent.at(-1)?.text).toBe(
+      '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
+    );
+    expect(host.tasks.comments.at(-1)?.body).toBe("Answered: Redis (a1)");
+  });
+
+  test("a long answer's undelivered health row previews it and points Retry at the banner", async () => {
+    const { host, captainId, rpc, as } = await bannerHost();
+    host.sendFails.add(captainId);
+    const answer = longAnswer(1_000);
+    for (let attempt = 0; attempt < ANSWER_MAX_ATTEMPTS; attempt += 1) {
+      await rpc("resolveAsk", { askId: "a1", answer });
+    }
+    const status = await as(["status", "--all"]);
+    expect(status.stdout).toContain("retry: Retry on the banner's row");
+    expect(status.stdout).not.toContain(answer.slice(0, 200));
   });
 });
 

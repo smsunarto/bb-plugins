@@ -44,6 +44,7 @@ import {
   type QueueItem,
   type TaskSession,
 } from "../contract/queue.ts";
+import { ASK_ANSWER_MAX, answerLine } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
@@ -84,7 +85,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
-import { Input } from "@bb-plugins/ui/input";
+import { Textarea } from "@bb-plugins/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
   activeTaskNoticeItems,
@@ -1667,7 +1668,9 @@ function AnswerRow({
   if (item.kind === "ask" && (item.answer !== null || pending)) {
     return (
       <output className="col-start-2 text-muted-foreground">
-        {item.answer === null ? "Sending…" : `Answered ${JSON.stringify(item.answer)} · Sending…`}
+        {item.answer === null
+          ? "Sending…"
+          : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
       </output>
     );
   }
@@ -2696,6 +2699,10 @@ function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1])
   }
 }
 
+/** Past this many characters, Other… counts them up to `ASK_ANSWER_MAX`. */
+const COUNT_FROM = ASK_ANSWER_MAX / 2;
+const COUNT = new Intl.NumberFormat("en-US");
+
 export function OtherAnswer({
   value,
   onChange,
@@ -2715,82 +2722,111 @@ export function OtherAnswer({
   /** The caller's spacing, such as the Overview's grid; the banner keeps its own. */
   className?: string;
 }) {
-  const cancelOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    if (!showCancel || !pending) onCancel();
+  const countId = useId();
+  // Counted as the server counts: trimmed, in UTF-16 units. Nothing is cut;
+  // an answer over the limit stays as typed and Send refuses it.
+  const length = value.trim().length;
+  const over = length > ASK_ANSWER_MAX;
+  const blocked = length === 0 || over || pending;
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!showCancel || !pending) onCancel();
+      return;
+    }
+    // Enter sends from the box, as a one-line field did; Shift+Enter starts a new line.
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      event.target instanceof HTMLTextAreaElement
+    ) {
+      event.preventDefault();
+      event.target.form?.requestSubmit();
+    }
   };
+  const SendButton = showCancel ? CompactButton : Button;
   return (
     <form
-      className={cn("flex min-w-0 items-center gap-1.5", showCancel && "flex-1", className)}
+      className={cn("flex min-w-0 flex-col gap-1", showCancel && "flex-1", className)}
       aria-busy={showCancel && pending}
       onSubmit={(event) => {
         event.preventDefault();
-        const text = value.trim();
-        if (text === "" || pending) return;
+        if (blocked) return;
         const active = document.activeElement;
-        // Send is about to be disabled. The read-only input can keep focus.
+        // Send is about to be disabled. The read-only box can keep focus.
         if (
           showCancel &&
           (active === document.body ||
             (active instanceof HTMLButtonElement && active.form === event.currentTarget))
         ) {
-          event.currentTarget.querySelector("input")?.focus({ preventScroll: true });
+          event.currentTarget.querySelector("textarea")?.focus({ preventScroll: true });
         }
-        onSubmit(text);
+        onSubmit(value.trim());
       }}
     >
-      <Input
-        ref={focusOnMount}
-        aria-label="Your answer"
-        placeholder="Your answer"
-        maxLength={200}
-        value={value}
-        readOnly={showCancel && pending}
-        className={cn(TAP, showCancel ? "h-7 text-xs" : "h-8", "min-w-0 flex-1")}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={cancelOnEscape}
-      />
-      {showCancel ? (
-        <CompactButton
+      <div className="flex min-w-0 items-end gap-1.5">
+        <Textarea
+          ref={focusOnMount}
+          rows={1}
+          aria-label="Your answer"
+          placeholder="Your answer"
+          aria-invalid={over || undefined}
+          aria-describedby={length > COUNT_FROM ? countId : undefined}
+          value={value}
+          readOnly={showCancel && pending}
+          className={cn(
+            TAP,
+            showCancel ? "min-h-7 py-1 text-xs" : "min-h-8 py-1.5",
+            "max-h-40 min-w-0 flex-1 resize-none [field-sizing:content]",
+          )}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        <SendButton
           type="submit"
           size="sm"
           className={TAP}
-          disabled={value.trim() === "" || pending}
-          onKeyDown={cancelOnEscape}
+          disabled={blocked}
+          onKeyDown={onKeyDown}
         >
           Send
-        </CompactButton>
-      ) : (
-        <Button
-          type="submit"
-          size="sm"
-          className={TAP}
-          disabled={value.trim() === "" || pending}
-          onKeyDown={cancelOnEscape}
+        </SendButton>
+        {showCancel ? (
+          <CompactButton
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn(TAP, "px-2")}
+            disabled={pending}
+            onClick={onCancel}
+            onKeyDown={onKeyDown}
+          >
+            Cancel
+          </CompactButton>
+        ) : null}
+      </div>
+      {length > COUNT_FROM ? (
+        <p
+          id={countId}
+          aria-live="polite"
+          className={cn(
+            "text-xs tabular-nums",
+            over ? "text-destructive-text" : "text-muted-foreground",
+          )}
         >
-          Send
-        </Button>
-      )}
-      {showCancel ? (
-        <CompactButton
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn(TAP, "px-2")}
-          disabled={pending}
-          onClick={onCancel}
-          onKeyDown={cancelOnEscape}
-        >
-          Cancel
-        </CompactButton>
+          {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
+          {over
+            ? ` · Too long to send: cut ${COUNT.format(length - ASK_ANSWER_MAX)} characters`
+            : null}
+        </p>
       ) : null}
     </form>
   );
 }
 
 /** The answer box opens on request, so it takes focus as it mounts. */
-function focusOnMount(node: HTMLInputElement | null): void {
+function focusOnMount(node: HTMLTextAreaElement | null): void {
   if (node === null) return;
   node.focus();
   // A prefilled or restored draft continues where it ends.

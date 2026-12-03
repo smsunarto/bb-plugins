@@ -18,7 +18,7 @@ Your Drive is `{{drive}}`, this thread's storage. It outlives compaction and res
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | New work                              | The `captain-brief` skill, then `bb captain dispatch`                                                                 |
 | A crew wake: `[tasks] …`              | Act on the wake line; see Check a report                                                                              |
-| An answer: `[captain] a1 answered …`  | Act on the answer; Ship on a ship ask means `captain-ship`                                                            |
+| An answer: `[captain] a1 answered …`  | Ship on a ship ask means `captain-ship`; `(full answer: …)` marks a preview, never Ship: run that first               |
 | A routine run: `[captain] routine …`  | Do its instruction under your rules; see Routines                                                                     |
 | The user asks for a routine           | The `captain-routines` skill                                                                                          |
 | `[captain] The user adopted …`        | Turn the user's goal into the adopted thread's next step and send it                                                  |

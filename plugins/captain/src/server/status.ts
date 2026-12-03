@@ -1,3 +1,4 @@
+import { answerLine } from "../contract/ask-answer.ts";
 import { age } from "../contract/queue.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import type { CrewThread, ListedThread } from "./crew.ts";
@@ -182,12 +183,17 @@ function askRow(ask: Ask): StatusRow {
   if (ask.answer === null) {
     return { ...base, state: "ask", note: `${ask.text}${at}`, since: ask.askedAt, changedAt };
   }
-  const answer = JSON.stringify(ask.answer);
+  const line = answerLine(ask.answer);
+  const answer = JSON.stringify(line.text);
   if (ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS) {
+    // A previewed answer cannot be retyped on one line; the banner's Retry sends it whole.
+    const retry = line.full
+      ? `bb captain ask resolve ${ask.id} --answer ${answer}`
+      : "Retry on the banner's row";
     return {
       ...base,
       state: "health",
-      note: `answer ${answer} not delivered after ${ask.deliveryAttempts} sends${at}; retry: bb captain ask resolve ${ask.id} --answer ${answer}`,
+      note: `answer ${answer} not delivered after ${ask.deliveryAttempts} sends${at}; retry: ${retry}`,
       since: ask.answeredAt,
       changedAt,
     };

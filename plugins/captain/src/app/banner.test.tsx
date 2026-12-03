@@ -1535,6 +1535,45 @@ test("a rejected typed answer leaves the draft focused in the answer row", async
   expect(document.activeElement).toBe(input);
 });
 
+test("a long typed answer over several lines goes whole, with a count and no cut", async () => {
+  const { slot, of } = render(CAPTAIN, [decision]);
+  fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+  const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  expect(box.tagName).toBe("TEXTAREA");
+  expect(box.hasAttribute("maxlength")).toBe(false);
+  const answer = Array.from({ length: 50 }, (_, line) => `Line ${line}: ${"why ".repeat(14)}`)
+    .join("\n")
+    .slice(0, 3_000);
+  fireEvent.change(box, { target: { value: answer } });
+  expect(box.value).toBe(answer);
+  expect(slot.getByText(`${answer.trim().length.toLocaleString("en-US")} / 4,000`)).toBeDefined();
+  // Shift+Enter is a new line; Enter sends.
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+  expect(of("resolveAsk")).toHaveLength(0);
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() =>
+    expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer: answer.trim() }),
+  );
+});
+
+test("an answer past the limit keeps every character and refuses to send, saying why", async () => {
+  const { slot, of } = render(CAPTAIN, [decision]);
+  fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+  const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  const answer = "a".repeat(4_005);
+  fireEvent.change(box, { target: { value: answer } });
+  expect(box.value).toHaveLength(4_005);
+  expect(box.getAttribute("aria-invalid")).toBe("true");
+  expect(slot.getByText(/4,005 \/ 4,000 · Too long to send: cut 5 characters/u)).toBeDefined();
+  expect(slot.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.keyDown(box, { key: "Enter" });
+  fireEvent.submit(box.form!);
+  expect(of("resolveAsk")).toHaveLength(0);
+  // Typing a number in the box types it; it answers nothing.
+  fireEvent.keyDown(box, { key: "1" });
+  expect(of("resolveAsk")).toHaveLength(0);
+});
+
 function delayedAnswer() {
   type Acknowledgement = { state: "answered"; warnings: string[] };
   let resolve!: (result: Acknowledgement) => void;

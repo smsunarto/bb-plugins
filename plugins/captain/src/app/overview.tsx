@@ -36,6 +36,7 @@ import {
   snoozedItems,
   type QueueItem,
 } from "../contract/queue.ts";
+import { answerLine } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import {
@@ -623,7 +624,9 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
       <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
         {sending && item.kind === "ask" ? (
           <output className="max-w-full min-w-0 wrap-anywhere text-muted-foreground">
-            Answered {JSON.stringify(item.answer)} · Sending…
+            {item.answer === null
+              ? "Sending…"
+              : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
           </output>
         ) : null}
         {actions.map((action, index) => (

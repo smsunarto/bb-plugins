@@ -8,6 +8,7 @@
  */
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { ASK_ANSWER_MAX } from "./ask-answer.ts";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
 import { BROWSER_SESSION_ID, checkLinkLabel, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
@@ -595,12 +596,8 @@ export const captainContract = defineRpcContract({
     input: z
       .object({
         askId,
-        answer: z
-          .string()
-          .trim()
-          .min(1)
-          .max(200)
-          .regex(/^[^\r\n]+$/u),
+        // Typed answers run to several lines; one-line surfaces preview them.
+        answer: z.string().trim().min(1).max(ASK_ANSWER_MAX),
       })
       .strict(),
     output: z

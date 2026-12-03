@@ -15,6 +15,7 @@ import {
   type CrewRosterMember,
   type CrewState,
 } from "../contract/rpc.ts";
+import { answerLine } from "../contract/ask-answer.ts";
 import { toShipPreview } from "../contract/ship.ts";
 import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../contract/snooze.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
@@ -177,7 +178,7 @@ function answerHealth(deps: Pick<QueueDeps, "store">, ask: Ask, answer: string):
     kind: "health",
     key,
     title: "Answer not delivered",
-    detail: `${ask.text} · ${answer} · ${ask.deliveryAttempts} sends failed`,
+    detail: `${ask.text} · ${answerLine(answer).text} · ${ask.deliveryAttempts} sends failed`,
     task: ask.taskKey,
     since: ask.answeredAt,
     action: { kind: "retry-answer", askId: ask.id, answer },
