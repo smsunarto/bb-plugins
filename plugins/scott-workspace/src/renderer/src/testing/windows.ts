@@ -75,10 +75,15 @@ export function serverText(id: string): Text {
 export const serverHas = (id: string): boolean => ws.snapshot().tasks.some((x) => x._id === id);
 
 /** Every draft text in localStorage, from any tab. */
+/** Every text the pages keep in storage: drafts, and what subtask editors hold (saver.ts keepLocal). */
 export const storedTexts = (): string[] =>
-  [...shared.entries()]
-    .filter(([k]) => k.startsWith("scott-workspace.draft:"))
-    .map(([, v]) => (JSON.parse(v) as { notes: string }).notes);
+  [...shared.entries()].flatMap(([k, v]) =>
+    k.startsWith("scott-workspace.draft:")
+      ? [(JSON.parse(v) as { notes: string }).notes]
+      : k.startsWith("scott-workspace.local:")
+        ? [(JSON.parse(v) as { text: string }).text]
+        : [],
+  );
 
 export async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);

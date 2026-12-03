@@ -172,8 +172,10 @@ describe("round 6, finding 3: a step put back goes below newer actions", () => {
   });
 });
 
+// Round 20 (#1) supersedes the newer action here: while the Undo of a row is out, an action on that row is refused, so
+// the step put back is the next undo.
 describe("round 6, finding 3, on one task: a step put back goes below a newer action on the same row", () => {
-  it("the next undos take the newer action, then the refused one", async () => {
+  it("an action on the row while its Undo is out is refused; the next undo takes the refused step", async () => {
     const a = await window("A");
     await a.data.act({ kind: "setPriority", ids: [task], priority: 2 });
     await a.sync();
@@ -184,10 +186,10 @@ describe("round 6, finding 3, on one task: a step put back goes below a newer ac
     await settle();
     a.mode = "online";
     await a.sync();
-    await a.data.act({ kind: "setPriority", ids: [task], priority: 3 });
+    expect(await a.data.act({ kind: "setPriority", ids: [task], priority: 3 })).toBeNull();
+    expect(a.said().at(-1)).toBe("Undo or Redo is saving this task. Try again when it's done");
     await a.release();
     expect(await old).toBe(false);
-    expect(await a.data.undo()).toBe(true);
     expect(ws.snapshot().tasks[0]!.priority).toBe(2);
     expect(await a.data.undo()).toBe(true);
     expect(ws.snapshot().tasks[0]!.priority).toBe(0);

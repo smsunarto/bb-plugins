@@ -197,42 +197,53 @@ export const MIGRATIONS = [
    DROP TABLE m12_keep;`,
 ];
 
+/** A tag as beforeMigrations finds it: live, or in the trash (`gone`) with the revision that took it out. */
+export interface TagThen {
+  id: string;
+  name: string;
+  gone: number;
+  /** Live: the document's last revision. Trashed: the revision that trashed it (its tombstone), if known. */
+  rev: number | null;
+  /** Live: when it was made. */
+  at: number | null;
+}
+
+/**
+ * The tag ids a copy keeps through migration 11 (beforeMigrations). Every id migration 10 recorded that still names a
+ * tag, in the store or the trash, is kept, however that tag is named now. A list shorter than the copy's names is one
+ * migration 10 couldn't finish; each name with no recorded id links only the one tag that held that name when the task
+ * was trashed (`task`: the revision and time its tombstone has): a trashed tag taken out after the task, or a live tag
+ * that existed then. None, or more than one, and the name is left out: a tag with the name now may be a different one.
+ */
+export function keptTagIds(
+  named: string[],
+  ids: string[],
+  tags: TagThen[],
+  task: { rev: number | null; at: number | null } = { rev: null, at: null },
+): string[] {
+  const byId = new Map(tags.map((g) => [g.id, g]));
+  const out = [...new Set(ids.filter((g) => byId.has(g)))];
+  if (ids.length >= named.length) return out;
+  const then = (g: TagThen) =>
+    g.gone
+      ? g.rev !== null && task.rev !== null && g.rev > task.rev
+      : (g.rev !== null && task.rev !== null && g.rev < task.rev) ||
+        (g.at !== null && task.at !== null && g.at <= task.at);
+  // In the order of the copy's names; a recorded id whose tag is named otherwise now keeps its place after them.
+  const placed: string[] = [];
+  for (const name of new Set(named)) {
+    const kept = out.find((g) => byId.get(g)!.name === name);
+    const found = kept ? [kept] : tags.filter((g) => g.name === name && then(g)).map((g) => g.id);
+    if (found.length === 1 && !placed.includes(found[0]!)) placed.push(found[0]!);
+  }
+  return [...placed, ...out.filter((g) => !placed.includes(g))];
+}
+
 /**
  * Runs before bb.storage.migrate. Migration 10 can't change (bb checks applied statements), and it looks a trashed
  * task's tags up by name once per row; on a store it hasn't run on yet, an index on tag names (which migration 11 keeps)
  * and fresh table statistics let it look each one up instead. Does nothing on a new store or one past migration 10.
  */
-/**
- * The tag ids a copy keeps through migration 11 (beforeMigrations): each id migration 10 recorded that still names a
- * tag, in the store or the trash, one by one, however that tag is named now. A missing id is left out, never relinked by
- * name: its tag is gone, so a tag with that name now is a different one. A list shorter than the copy's names is one
- * migration 10 couldn't finish: a name it had no tag for then, and that a tag in the trash has now (trashed beside the
- * task), links that tag in its place; a live tag with that name is left out, since it didn't exist then.
- */
-export function keptTagIds(
-  named: string[],
-  ids: string[],
-  tags: { id: string; name: string; gone: number }[],
-): string[] {
-  const known = new Set(tags.map((g) => g.id));
-  if (ids.length >= named.length) return [...new Set(ids.filter((g) => known.has(g)))];
-  const trashed = new Map<string, string>();
-  for (const g of tags) if (g.gone && !trashed.has(g.name)) trashed.set(g.name, g.id);
-  const queue = [...ids];
-  const out: string[] = [];
-  for (const name of named) {
-    const inTrash = trashed.get(name);
-    if (inTrash !== undefined && !ids.includes(inTrash)) {
-      out.push(inTrash);
-      continue;
-    }
-    const next = queue.shift();
-    if (next !== undefined && known.has(next)) out.push(next);
-  }
-  for (const g of queue) if (known.has(g)) out.push(g);
-  return [...new Set(out)];
-}
-
 export function beforeMigrations(db: Database): void {
   const has = (name: string) =>
     !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
@@ -249,20 +260,30 @@ export function beforeMigrations(db: Database): void {
     db.exec("CREATE TABLE IF NOT EXISTS m12_keep (seq INTEGER PRIMARY KEY, tag_ids TEXT NOT NULL)");
     const tags = db
       .prepare(
-        "SELECT id, json_extract(doc, '$.name') AS name, 0 AS gone FROM documents WHERE tbl = 'tags' UNION ALL SELECT id, json_extract(doc, '$.name') AS name, 1 AS gone FROM trash_items WHERE tbl = 'tags' ORDER BY gone, id",
+        `SELECT id, json_extract(doc, '$.name') AS name, 0 AS gone, rev, created_at AS at FROM documents WHERE tbl = 'tags'
+         UNION ALL SELECT trash_items.id, json_extract(trash_items.doc, '$.name'), 1, (SELECT rev FROM tombstones WHERE tombstones.id = trash_items.id), NULL
+         FROM trash_items WHERE tbl = 'tags'`,
       )
-      .all() as { id: string; name: string; gone: number }[];
+      .all() as TagThen[];
     const rows = db
       .prepare(
-        "SELECT seq, doc, tag_ids FROM trash_items WHERE tbl = 'tasks' AND tag_ids IS NOT NULL AND json_valid(tag_ids) AND json_type(tag_ids) = 'array'",
+        `SELECT seq, doc, tag_ids, t.rev, t.created_at AS at FROM trash_items
+         LEFT JOIN tombstones AS t ON t.id = trash_items.id
+         WHERE trash_items.tbl = 'tasks' AND tag_ids IS NOT NULL AND json_valid(tag_ids) AND json_type(tag_ids) = 'array'`,
       )
-      .all() as { seq: number; doc: string; tag_ids: string }[];
+      .all() as {
+      seq: number;
+      doc: string;
+      tag_ids: string;
+      rev: number | null;
+      at: number | null;
+    }[];
     const keep = db.prepare("INSERT OR REPLACE INTO m12_keep (seq, tag_ids) VALUES (?, ?)");
     for (const r of rows) {
       const named = (JSON.parse(r.doc) as { tags?: unknown }).tags;
       const ids = JSON.parse(r.tag_ids) as unknown[];
       if (!Array.isArray(named) || !ids.every((x) => typeof x === "string")) continue;
-      keep.run(r.seq, JSON.stringify(keptTagIds(named as string[], ids as string[], tags)));
+      keep.run(r.seq, JSON.stringify(keptTagIds(named as string[], ids as string[], tags, r)));
     }
   }
 }
