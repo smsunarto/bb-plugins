@@ -2239,9 +2239,11 @@ test("the row's PR link takes the banner's text-action press and hover, and the 
   expect(title.classList.contains("truncate")).toBe(true);
   expect(title.classList.contains("min-w-0")).toBe(true);
   // The row link keeps a floor, so the title never shrinks to nothing: past it the state label truncates.
-  expect(
-    slot.getByRole("link", { name: /BBP-333 waits on ship/u }).classList.contains("min-w-36"),
-  ).toBe(true);
+  const row = slot.getByRole("link", { name: /BBP-333 waits on ship/u });
+  // On touch too: TAP's pointer-coarse:min-w-11 would otherwise win over min-w-36.
+  expect(row.classList.contains("min-w-36")).toBe(true);
+  expect(row.classList.contains("pointer-coarse:min-w-32")).toBe(true);
+  expect(row.classList.contains("pointer-coarse:min-w-11")).toBe(false);
   const state = slot.getByRole("button", { name: /BBP-333's .* thread, Waiting on ship/u });
   expect(state.classList.contains("min-w-0")).toBe(true);
   expect(within(state).getByText("Ready").classList.contains("truncate")).toBe(true);

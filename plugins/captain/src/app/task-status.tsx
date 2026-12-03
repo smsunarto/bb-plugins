@@ -260,7 +260,7 @@ function BannerTaskRow({
         className={cn(
           TAP,
           surface.bannerHover,
-          "flex min-w-36 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "flex min-w-36 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-32 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
         )}
       >
@@ -269,6 +269,9 @@ function BannerTaskRow({
           One line: the key stays whole beside the title, and the title takes
           the ellipsis. The link never narrows below min-w-36, which leaves a
           long key a few title characters; past that the state label truncates.
+          On touch the floor is min-w-32, since the 44px state, PR and +N
+          targets cannot shrink; it also replaces TAP's 44px floor, which
+          would otherwise win.
         */}
         <span
           data-testid="captain-task-row-line"
