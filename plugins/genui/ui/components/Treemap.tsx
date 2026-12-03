@@ -86,7 +86,10 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
                 const name = node.name === "" ? "All" : node.name;
                 return (
                   <Fragment key={node.path}>
-                    <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbItem
+                      // The root ("All") is short and never shrinks; deeper crumbs share the rest and end in "…".
+                      className={index === 0 ? "shrink-0" : "min-w-[3rem]"}
+                    >
                       {last ? (
                         <BreadcrumbPage className="truncate font-[inherit]" title={name}>
                           {name}
