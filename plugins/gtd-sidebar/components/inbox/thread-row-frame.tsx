@@ -334,7 +334,6 @@ export function ThreadRowFrame({
               }
             : undefined
         }
-        onDoubleClick={rename.onDoubleClick}
         onClick={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();

@@ -658,6 +658,16 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     }
   }
 
+  /** Opens a row's inline rename through its context menu's Rename item. */
+  async function renameFromMenu(slot: RenderedSlot, id: string) {
+    await act(async () => {
+      fireEvent.contextMenu(row(slot, id));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    });
+  }
+
   /** Holds a touch past the tap delay, when a resting finger tints its row. */
   async function restPastTapDelay() {
     await act(async () => {
@@ -2943,13 +2953,34 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("renames in place on a double-click, keeping a failed draft for the retry", async () => {
+    // BBP-272: a click, a repeated click or a double-click on a row only
+    // opens it, including the row already open. Rename is in the menus.
+    for (const isCompactViewport of [false, true]) {
+      it(`opens without renaming on repeated clicks (compact: ${isCompactViewport})`, () => {
+        const currentActions = actions();
+        const view = mount(
+          { ...hostState([thread("a"), thread("b")]), actions: currentActions },
+          { activeThreadId: "a", isCompactViewport },
+        );
+        const link = view.slot.getByRole("link", { name: "a" });
+        fireEvent.click(link, { detail: 1 });
+        fireEvent.click(link, { detail: 2 });
+        fireEvent.doubleClick(link, { detail: 2 });
+        fireEvent.click(link, { detail: 1 });
+        assert.equal(screen.queryByRole("textbox", { name: "Thread name" }) === null, true);
+        assert.equal(currentActions.rename.mock.calls.length, 0);
+        assert.equal(currentActions.open.mock.calls.length, 3);
+        assert.ok(currentActions.open.mock.calls.every(([id]) => id === "a"));
+      });
+    }
+
+    it("renames in place from the menu, keeping a failed draft for the retry", async () => {
       const currentActions = actions();
       currentActions.rename.mockImplementationOnce(async () => {
         throw new Error("offline");
       });
       const view = mount({ ...hostState([thread("a")]), actions: currentActions });
-      fireEvent.doubleClick(view.slot.getByRole("link", { name: "a" }));
+      await renameFromMenu(view.slot, "a");
       const title = await screen.findByRole("textbox", { name: "Thread name" });
       assert.equal((title as HTMLInputElement).value, "a");
 
@@ -2986,19 +3017,21 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ...hostState([thread("a"), thread("b"), thread("c")]),
         actions: currentActions,
       });
-      fireEvent.doubleClick(view.slot.getByRole("link", { name: "a" }));
+      await renameFromMenu(view.slot, "a");
       const title = await screen.findByRole("textbox", { name: "Thread name" });
       rowBodyRender.mockClear();
       fireEvent.change(title, { target: { value: "Renamed" } });
       assert.equal(rowBodyRender.mock.calls.length, 0);
-      await act(async () => {
-        fireEvent.doubleClick(view.slot.getByRole("link", { name: "b" }));
-      });
+      await renameFromMenu(view.slot, "b");
       // The open editor saves before another row's opens.
       assert.deepEqual(currentActions.rename.mock.calls, [["a", "Renamed"]]);
       const editor = await screen.findByRole("textbox", { name: "Thread name" });
       assert.equal((editor as HTMLInputElement).value, "b");
-      assert.equal(rowBodyRender.mock.calls.length, 2);
+      // b also redraws for its menu opening and closing; c never does.
+      assert.deepEqual(
+        new Set(rowBodyRender.mock.calls.map(([, , { thread }]) => thread.id)),
+        new Set(["a", "b"]),
+      );
     });
 
     it("keeps the editor and its draft when the thread moves to another shelf", async () => {
@@ -3009,7 +3042,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       };
       const view = mount(host);
       assert.equal(row(view.slot, "a").closest("section")?.getAttribute("aria-label"), "Waiting");
-      fireEvent.doubleClick(view.slot.getByRole("link", { name: "a" }));
+      await renameFromMenu(view.slot, "a");
       const title = await screen.findByRole("textbox", { name: "Thread name" });
       fireEvent.change(title, { target: { value: "Half typed" } });
 
