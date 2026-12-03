@@ -33,8 +33,9 @@ const MENU_ITEM_NEUTRAL_STATE_CLASS =
 const MENU_ITEM_DESTRUCTIVE_STATE_CLASS =
   "text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive data-[last-hovered]:bg-destructive/15";
 // A compact menu's rows are plain buttons a tap focuses, so they mark keyboard focus only (no fill left after a tap).
+// The warning ink holds for a hovering pointer and keyboard focus over the row's neutral hover:/focus-visible: ink.
 const MENU_ITEM_DESTRUCTIVE_TOUCH_CLASS =
-  "text-destructive hover:bg-destructive/15 focus-visible:bg-destructive/15";
+  "text-destructive hover:bg-destructive/15 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive";
 
 const RESPONSIVE_MENU_CONTEXT_KEY = Symbol.for("bb.responsive-menu-context.v1");
 

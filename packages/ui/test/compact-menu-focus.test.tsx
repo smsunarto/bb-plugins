@@ -4,7 +4,7 @@ import { installDom } from "@bb-plugins/testing";
 installDom();
 const { installTestPluginRuntime } = await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
-const { cleanup, createEvent, fireEvent, render } = await import("@testing-library/react");
+const { cleanup, createEvent, fireEvent, render, screen } = await import("@testing-library/react");
 const { CompactViewportOverrideProvider } = await import("../src/hooks/use-compact-viewport");
 const {
   DropdownMenu,
@@ -56,6 +56,40 @@ describe("compact menu rows", () => {
         ),
       ),
     );
+  });
+
+  test("a compact destructive item keeps its warning ink on hover and keyboard focus, and fills on neither at rest", () => {
+    render(
+      <CompactViewportOverrideProvider isCompactViewport>
+        <DropdownMenu open>
+          <DropdownMenuTrigger>Pull request</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem variant="destructive">Close pull request</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </CompactViewportOverrideProvider>,
+    );
+    const classes = screen
+      .getByRole("menuitem", { name: "Close pull request" })
+      .className.split(/\s+/);
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        "text-destructive",
+        "hover:text-destructive",
+        "focus-visible:text-destructive",
+        "hover:bg-destructive/15",
+        "focus-visible:bg-destructive/15",
+      ]),
+    );
+    // The neutral row's ink and fill are merged away; nothing paints on a bare focus or a press.
+    expect(
+      classes.filter(
+        (name) =>
+          /^(hover|focus-visible):(text-foreground|bg-state-hover)$/.test(name) ||
+          /^(focus|active):/.test(name) ||
+          name.startsWith("bg-"),
+      ),
+    ).toEqual([]);
   });
 
   test("desktop menu items fill on keyboard focus or mouse hover, never after a tap", () => {
