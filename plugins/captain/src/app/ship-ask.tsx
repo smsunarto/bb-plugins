@@ -134,8 +134,8 @@ export function ShipTitle({ text }: { text: string }) {
         ref={toggleRef}
         type="button"
         size="xs"
-        variant="ghost"
-        tone="muted"
+        // Plain: an open disclosure turns its ink to foreground, never a selected fill.
+        variant="plain"
         hidden
         aria-controls={id}
         aria-expanded={open}
@@ -600,7 +600,7 @@ function ListHeading({
   onToggle?: () => void;
 }) {
   return (
-    <div className="flex h-6 items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+    <div className="flex h-6 items-center justify-between gap-2 px-1.5 text-2xs font-medium text-muted-foreground">
       <span>{label}</span>
       {count > limit && onToggle !== undefined ? (
         <CompactButton
@@ -648,7 +648,7 @@ function DesktopWorkListSkeleton({
             {Array.from({ length: commitRows }, (_, index) => (
               <li
                 key={`c-${index}`}
-                className="flex min-w-0 items-baseline gap-2 text-xs leading-snug"
+                className="flex min-w-0 items-baseline gap-2 px-1.5 text-xs leading-snug"
               >
                 <span className={cn(pulse, "w-12 shrink-0 font-mono text-2xs")}>&nbsp;</span>
                 <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
@@ -667,7 +667,7 @@ function DesktopWorkListSkeleton({
           <ul className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0">
             {Array.from({ length: fileRows }, (_, index) => (
               <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
-                <div className="flex min-w-0 items-center gap-2 py-1 text-xs">
+                <div className="flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs">
                   <span className={cn(pulse, "w-3 shrink-0 text-2xs")}>&nbsp;</span>
                   <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
                   <span className={cn(pulse, "w-12 shrink-0 text-2xs")}>&nbsp;</span>
@@ -734,8 +734,11 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
       className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug"
       data-testid="ship-path-line"
     >
-      {/* Centred: on a phone the PR link's 44px target sets the line's height. */}
-      <div className="flex min-w-0 items-center gap-1.5">
+      {/*
+        On touch every path line is a 44px row, the PR link's target height,
+        so a PR and a direct ship space their lines alike.
+      */}
+      <div className="flex min-w-0 items-center gap-1.5 pointer-coarse:min-h-11">
         <Icon
           name={showPr ? "GitPullRequest" : "GitBranch"}
           aria-hidden
@@ -991,7 +994,10 @@ function CommitsSection({
       />
       <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
         {shown.map((commit) => (
-          <li key={commit.sha} className="flex min-w-0 items-baseline gap-2 text-xs leading-snug">
+          <li
+            key={commit.sha}
+            className="flex min-w-0 items-baseline gap-2 px-1.5 text-xs leading-snug"
+          >
             <span
               className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
               title={commit.sha}
@@ -1103,7 +1109,7 @@ function FileRow({
   );
 
   if (!diffAvailable) {
-    return <div className="flex min-w-0 items-center gap-2 py-1 text-xs">{content}</div>;
+    return <div className="flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs">{content}</div>;
   }
   return (
     <button
@@ -1114,7 +1120,7 @@ function FileRow({
         TAP,
         FOCUS_OUTLINE,
         surface.bannerHover,
-        "-mx-1.5 flex w-[calc(100%+--spacing(3))] min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-start text-xs transition-colors motion-reduce:transition-none",
+        "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-start text-xs transition-colors motion-reduce:transition-none",
       )}
     >
       {content}

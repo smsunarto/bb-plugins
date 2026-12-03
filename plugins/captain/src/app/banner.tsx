@@ -2267,7 +2267,7 @@ function Heading({
   return (
     <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
       {shipTitle !== undefined ? (
-        <ShipTitle text={shipTitle} />
+        <ShipTitle key={item.key} text={shipTitle} />
       ) : (
         <p
           dir="auto"
