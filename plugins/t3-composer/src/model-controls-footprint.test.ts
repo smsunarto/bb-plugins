@@ -1,6 +1,7 @@
 /**
  * Lays the composer's action row out in Chromium with this plugin's app.css and checks
- * where the permission mode lands as the row's contents change (BBP-247). The row mirrors
+ * where the permission mode lands as the row's contents change: right after the model
+ * pills, with no room reserved past them, and still while a draft is typed (BBP-247). The row mirrors
  * PromptBoxActionRow's markup; `.row`, `.left`, `.right` and `.submit` stand in for its
  * Tailwind classes at the same one-class specificity, so app.css wins where it would in bb.
  */
@@ -114,13 +115,29 @@ describe("the permission mode's place in the action row", () => {
     ["desktop", 1440],
     ["desktop", 480],
   ] as const) {
-    it(`stays put on a ${width}px ${device} when this plugin's pickers replace BB's`, async () => {
+    it(`follows the pills with no reserved room on a ${width}px ${device}`, async () => {
       const page = await openPage(device, width);
-      for (const draft of [false, true]) {
-        const bb = await layOut(page, actionRow({ pickers: BB_PICKER, draft }));
-        const t3 = await layOut(page, actionRow({ pickers: T3_PICKERS, draft }));
-        expect(t3).toEqual(bb);
-        expect(t3.overlap).toBe(0);
+      for (const pickers of [BB_PICKER, T3_PICKERS]) {
+        for (const draft of [false, true]) {
+          const { overlap } = await layOut(page, actionRow({ pickers, draft }));
+          const spacing = await page.evaluate(() => {
+            const box = (selector: string) =>
+              document.querySelector(selector)!.getBoundingClientRect();
+            const plus = box("[data-t3-composer-actions-menu]");
+            const controls = box("[data-t3-composer-controls]");
+            const pills = [...document.querySelectorAll("[data-t3-composer-controls] > button")];
+            return {
+              beforePills: Math.round(controls.left - plus.right),
+              afterPills: Math.round(box("[data-t3-permission]").left - controls.right),
+              slotPastPills: Math.round(
+                controls.right - pills.at(-1)!.getBoundingClientRect().right,
+              ),
+            };
+          });
+          expect(spacing.slotPastPills).toBe(0);
+          expect(spacing.afterPills).toBe(spacing.beforePills);
+          expect(overlap).toBe(0);
+        }
       }
     });
   }
