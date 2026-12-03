@@ -11,6 +11,7 @@ import {
   type ReactElement,
 } from "react";
 import { busyRows, useLocked, useModel } from "../data";
+import { useDialogText } from "../saver";
 import { I } from "../icons";
 import { closeTop, type MenuItem, type MenuSpec } from "../store";
 import { keyCap } from "../platform";
@@ -24,7 +25,9 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
   useModel(); // re-run items() whenever the data changes
   useSyncExternalStore(spec.watch?.subscribe ?? still, spec.watch?.version ?? zero);
   const t = useT();
-  const [q, setQ] = useState(spec.text?.initial ?? "");
+  // A dialog over a task's text (Add link, rename) keeps what's typed in it (saver.ts useDialogText).
+  const typed = useDialogText(spec.keep, spec.text?.initial ?? "");
+  const q = typed.q;
   // A menu over a row an Undo or Redo is writing takes no typing until it's done (data.ts useLocked).
   const busy = useLocked(spec.rows);
   const [idx, setIdx] = useState(0);
@@ -63,7 +66,8 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
       return;
     }
     closeTop();
-    o.run();
+    // A kept text goes with its write (saver.ts useDialogText); closing first, as any pick does.
+    typed.pick(o.run);
   };
 
   const Field = spec.text ? "textarea" : "input";
@@ -126,7 +130,7 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
           readOnly={busy}
           value={q}
           onChange={(e) => {
-            setQ(spec.text ? e.target.value.replace(/\s*\n\s*/g, " ") : e.target.value);
+            typed.set(spec.text ? e.target.value.replace(/\s*\n\s*/g, " ") : e.target.value);
             setIdx(0);
           }}
           onKeyDown={(e) => {
@@ -151,6 +155,8 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
             } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
+              // Esc is the one close that lets a kept text go; any other keeps it for next time.
+              typed.discard();
               closeTop();
             } else if (spec.numbers && !q && /^[0-9]$/.test(e.key)) {
               const i = cur.findIndex((o) => o.num === +e.key);

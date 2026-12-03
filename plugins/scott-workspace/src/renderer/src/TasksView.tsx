@@ -243,7 +243,7 @@ export function TitleEdit({ t: task }: { t: Task }) {
     if (done.current) return;
     done.current = true;
     const title = v.trim();
-    if (save && title && title !== opened.text) renameTitle(id, title, base.current);
+    if (save && title && title !== opened.text) void renameTitle(id, title, base.current);
     else cancel(id, "title", opened);
     setUI({ editing: null });
   };
@@ -504,12 +504,14 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
     if (!v) return setAddingSub(null);
     // Busy, it stays kept for when the row is free.
     if (isLocked(task._id)) return;
-    void act({
-      kind: "updateTask",
-      id: task._id,
-      patch: { checklist: [...task.checklist, { text: v, done: false }] },
-    });
-    row.drop();
+    // Stored until the write is confirmed; a failed one puts it back (saver.ts sendLocal).
+    row.send(
+      act({
+        kind: "updateTask",
+        id: task._id,
+        patch: { checklist: [...task.checklist, { text: v, done: false }] },
+      }),
+    );
   };
   return (
     <div
@@ -530,7 +532,8 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
           value={text}
           onChange={(e) => row.keep({ text: e.target.value })}
           onBlur={() => {
-            if (text.trim()) add();
+            // Text this page didn't type here (another tab's, or put back after a failed add) waits for Enter.
+            if (text.trim() && !row.kept?.held) add();
             setAddingSub(null);
           }}
           onKeyDown={(e) => {

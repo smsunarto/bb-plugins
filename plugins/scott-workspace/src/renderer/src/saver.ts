@@ -31,7 +31,7 @@
 // A draft is sent after a pause in typing, one request per field at a time with the latest text winning. A failed save
 // keeps the draft, marked failed for Retry, and every waiting draft is tried again after each read that reaches the
 // server. A rename's callbacks (its Undo, its conflict prompt) stay with its draft through retries.
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t as tr } from "../../shared/i18n";
 import { documentText } from "../../shared/documentContent";
 import type { UndoEntry } from "../../shared/sync";
@@ -271,62 +271,167 @@ function changed(k: string): boolean {
 }
 
 /**
- * Text typed in an editor whose text the saver doesn't send (a subtask being added or renamed), by `${task}:${slot}`.
- * Stored on every change, under this tab like a draft and handed over the same way on a reload (`adopt`), so the row can
- * go (an Undo, a Redo, a deletion anywhere) without losing it; the Undo guard counts it as unsaved text (`unsavedIn`).
- * `opened` is what the editor opened on, `at` which item it edits.
+ * Text typed in an editor whose text the saver doesn't send (a subtask being added or renamed, the Add link and rename
+ * dialogs), by `${task}:${slot}`. Stored on every change, under this tab like a draft and handed over the same way on a
+ * reload (`adopt`), so the row can go (an Undo, a Redo, a deletion anywhere) without losing it; the Undo guard counts it
+ * as unsaved text (`unsavedIn`). `opened` is what the editor opened on, `at` which item it edits.
+ *
+ * Two rules keep it from being lost or sent unasked:
+ * - A stored copy goes only once its write is confirmed (`sendLocal`). The editor empties at once, but what it sent
+ *   stays stored beside what's typed next until the write is answered; a write that fails puts the text back. A copy
+ *   taken from another tab's storage goes then too, and only while that tab's key still holds what was copied.
+ * - Text this page didn't type in the field (`held`: another tab's, moved here by the page, or put back after a failed
+ *   write) is sent only when the person chooses to (Enter, a pick), never by a blur. Typing over it makes it their own.
  */
 export interface LocalText {
   text: string;
   opened?: string;
   at?: number;
+  /** Sent only by the person's own choice (see above). */
+  held?: true;
+  /**
+   * Typed in a dialog, before its pick: not an edit yet, so it neither clears Redo nor holds back an Undo or Redo that
+   * removes the task (`unsavedIn`); storage keeps it through the removal either way.
+   */
+  dialog?: true;
+}
+/** A text sent and not yet answered, with the other tabs' copies it was taken from (name to what was copied). */
+interface Sent {
+  v: LocalText;
+  from?: Map<string, string>;
 }
 const LOCAL_PREFIX = "scott-workspace.local:";
 const locals = new Map<string, LocalText>();
+/** What each slot sent whose write isn't answered yet: stored with the slot's text (`sent`). */
+const localSent = new Map<string, Sent[]>();
 const localListeners = new Set<() => void>();
 /**
- * Without Web Locks: every key a local text was copied from (its tab may be alive, so the original stays), each holding
- * the same text; all of them go once this tab's copy does, so a reload never adopts a text that was already added.
+ * Without Web Locks: every key a slot's text was copied from (its tab may be alive, so the original stays), with the
+ * value copied. Each goes once that text's write is confirmed, if it still holds that value (`sendLocal`).
  */
-const localSources = new Map<string, Set<string>>();
+const localSources = new Map<string, Map<string, string>>();
+/** This tab's keys whose text a slot now holds too (`moveLocal`): they go once the slot is stored, or let go. */
+const localAlso = new Map<string, Set<string>>();
 const localKey = (k: string) => `${LOCAL_PREFIX}${tabId}:${k}`;
-function localChanged(k: string): void {
-  const v = locals.get(k);
-  if (v) put(localKey(k), JSON.stringify(v));
-  else {
-    try {
-      store()?.removeItem(localKey(k));
-      for (const from of localSources.get(k) ?? []) store()?.removeItem(from);
-    } catch {
-      // Unavailable.
-    }
+const removeStored = (names: Iterable<string>): void => {
+  try {
+    for (const name of names) store()?.removeItem(name);
+  } catch {
+    // Unavailable.
+  }
+};
+/** Stores slot `k` (its text and what it sent), or removes it once it holds neither, and redraws its editors. */
+function localChanged(k: string): boolean {
+  const v = locals.get(k),
+    out = localSent.get(k);
+  let ok = true;
+  if (v || out) {
+    ok = put(
+      localKey(k),
+      JSON.stringify(out ? { ...(v ?? { text: "" }), sent: out.map((x) => x.v) } : v),
+    );
+  } else {
+    removeStored([localKey(k)]);
     localSources.delete(k);
   }
+  // The text those keys held is stored here now, or let go with it.
+  if (ok) {
+    removeStored(localAlso.get(k) ?? []);
+    localAlso.delete(k);
+  }
   for (const l of localListeners) l();
+  return ok;
 }
-/** Keeps what an editor of task `id` holds in `slot` now; nothing to keep (blank, or what it opened on) drops it. */
+/**
+ * Keeps what an editor of task `id` holds in `slot` now; nothing to keep (blank, or what it opened on) lets it go. Text
+ * typed in a field is a new edit, as typing in a title is: Redo can't put an undone step back over it.
+ */
 export function keepLocal(id: string, slot: string, v: LocalText): void {
   startSaver();
   const k = `${id}:${slot}`;
-  if (!v.text.trim() || v.text === v.opened) {
-    if (locals.delete(k)) localChanged(k);
-    return;
-  }
-  // A new edit, as typing in a field is: Redo can't put an undone step back over it.
-  clearRedo();
+  if (!v.text.trim() || v.text === v.opened) return dropLocal(id, slot);
+  if (!v.dialog) clearRedo();
   locals.set(k, v);
   localChanged(k);
 }
-/** The editor saved or cancelled what it held in `slot`. */
+/** The editor cancelled what it holds in `slot`; what it sent stays until answered. */
 export function dropLocal(id: string, slot: string): void {
   const k = `${id}:${slot}`;
-  if (locals.delete(k) || localSources.has(k)) localChanged(k);
+  const had = locals.delete(k);
+  if (localSources.delete(k) || had) localChanged(k);
+}
+/**
+ * The editor submitted what it holds in `slot`, written by `write`: a promise of a value once written, or of null (or a
+ * rejection) when not. The editor empties now; the text stays stored until the write is confirmed, then goes with the
+ * other tabs' copies it came from that still hold what was copied. A write that fails, which may still have landed, puts
+ * the text back in the slot, after anything typed since, to send again by hand (`held`): never resent on its own.
+ */
+export function sendLocal(id: string, slot: string, write: unknown): void {
+  const k = `${id}:${slot}`;
+  const v = locals.get(k);
+  if (!v) return;
+  const s: Sent = { v, from: localSources.get(k) };
+  locals.delete(k);
+  localSources.delete(k);
+  localSent.set(k, [...(localSent.get(k) ?? []), s]);
+  localChanged(k);
+  const answered = (ok: boolean) => {
+    const left = (localSent.get(k) ?? []).filter((x) => x !== s);
+    if (left.length) localSent.set(k, left);
+    else localSent.delete(k);
+    if (ok) {
+      const s0 = store();
+      const unchanged = [...(s.from ?? [])].filter(([name, raw]) => s0?.getItem(name) === raw);
+      removeStored(unchanged.map(([name]) => name));
+    } else {
+      const now = locals.get(k);
+      locals.set(k, { ...(now ?? s.v), text: join(now?.text, s.v.text), held: true });
+      for (const [name, raw] of s.from ?? []) sourcesOf(k).set(name, raw);
+    }
+    localChanged(k);
+  };
+  Promise.resolve(write).then(
+    (r) => answered(r !== null && r !== undefined),
+    () => answered(false),
+  );
+}
+const join = (...texts: (string | undefined)[]): string =>
+  texts.filter((x): x is string => !!x?.trim()).join(" ");
+const sourcesOf = (k: string): Map<string, string> => {
+  let m = localSources.get(k);
+  if (!m) localSources.set(k, (m = new Map()));
+  return m;
+};
+/**
+ * Moves the text kept in `from` to the end of `into`'s, as text the person didn't type there (`held`). The copy stored
+ * for `from` goes once the joined text is stored, so storage that can't take it loses nothing.
+ */
+export function moveLocal(id: string, from: string, into: string): void {
+  const kf = `${id}:${from}`,
+    ki = `${id}:${into}`;
+  const v = locals.get(kf);
+  if (!v) return;
+  locals.set(ki, { text: join(locals.get(ki)?.text, v.text), held: true });
+  locals.delete(kf);
+  for (const [name, raw] of localSources.get(kf) ?? []) sourcesOf(ki).set(name, raw);
+  localSources.delete(kf);
+  // What `from` sent is still out, so its record stays: it drops the moved text only once `into` holds it in storage.
+  if (localSent.has(kf)) {
+    if (localChanged(ki)) localChanged(kf);
+    return;
+  }
+  let also = localAlso.get(ki);
+  if (!also) localAlso.set(ki, (also = new Set()));
+  also.add(localKey(kf));
+  localChanged(ki);
 }
 export const localOf = (id: string, slot: string): LocalText | undefined =>
   locals.get(`${id}:${slot}`);
-/** Whether any editor of task `id` holds text kept here. */
-export const hasLocal = (id: string): boolean => {
-  for (const k of locals.keys()) if (k.slice(0, k.lastIndexOf(":")) === id) return true;
+/** Whether any editor of task `id` holds text kept here, sent or not; `fields` only, not a dialog's text. */
+export const hasLocal = (id: string, { fields = false } = {}): boolean => {
+  for (const [k, v] of locals)
+    if (k.slice(0, k.lastIndexOf(":")) === id && !(fields && v.dialog)) return true;
+  for (const k of localSent.keys()) if (k.slice(0, k.lastIndexOf(":")) === id) return true;
   return false;
 };
 /** `localOf`, for an editor: re-renders when it changes (a reload's text adopted after the editor opened, too). */
@@ -349,6 +454,45 @@ export function useRowText(id: string, slot: string) {
     busy,
     keep: (v: LocalText) => keepLocal(id, slot, v),
     drop: () => dropLocal(id, slot),
+    send: (write: unknown) => sendLocal(id, slot, write),
+  };
+}
+
+/**
+ * A dialog's text over task `keep.id` (Add link, rename), kept in `keep.slot` as it's typed, so a reload, a close the
+ * person didn't aim at the dialog (a notification's button, a context menu going), or the task's removal loses none of
+ * it: the dialog opens on it next time. It shows what the slot holds, text that comes back while it's open included (a
+ * failed pick's, a reload's). `pick` runs the dialog's choice with the text and sends it (`sendLocal`); `discard` (Esc)
+ * lets go of the text it shows, as a tap outside a modal dialog does (Layers.tsx). Without `keep`, a plain field
+ * starting at `initial`.
+ */
+export function useDialogText(keep: { id: string; slot: string } | undefined, initial: string) {
+  const id = keep?.id ?? "",
+    slot = keep?.slot ?? "";
+  const kept = useLocal(id, slot);
+  const [q, setQ] = useState(() => kept?.text ?? initial);
+  // What the dialog shows, as the slot last held it or as typed.
+  const shown = useRef(q);
+  // The slot changed from elsewhere: its text holds what this dialog kept, so showing it replaces nothing.
+  useEffect(() => {
+    if (!kept || kept.text === shown.current) return;
+    shown.current = kept.text;
+    setQ(kept.text);
+  }, [kept]);
+  return {
+    q,
+    set: (v: string) => {
+      shown.current = v;
+      setQ(v);
+      if (keep) keepLocal(id, slot, { text: v, opened: initial, dialog: true });
+    },
+    pick: (run: () => unknown) => {
+      const r = run();
+      if (keep) sendLocal(id, slot, r);
+    },
+    discard: () => {
+      if (keep && localOf(id, slot)?.text === shown.current) dropLocal(id, slot);
+    },
   };
 }
 
@@ -582,7 +726,8 @@ export function cancel(id: string, field: Field, opened: Shown): void {
 /**
  * Saves `value` now, typed over `shown`: what a rename editor does when it's submitted. When storage can't take it
  * beside an unsaved draft the person hasn't settled, nothing changes and `on.failed` gets a Retry of this same text over
- * the same revision.
+ * the same revision. Answers whether storage holds the text now, as this field's draft: from then on the draft's own
+ * rules keep it until the server has it.
  */
 export function save(
   id: string,
@@ -590,7 +735,7 @@ export function save(
   value: string,
   shown: Shown,
   on: SaveHooks = {},
-): void {
+): boolean {
   const opened = { ...shown };
   const next = edit(id, field, value, shown, { quiet: on.failed !== undefined });
   if (!next) {
@@ -599,13 +744,20 @@ export function save(
         tr("tasks.save.noRoom", {
           what: tr(field === "title" ? "tasks.save.title" : "tasks.save.notes"),
         }),
-        () => save(id, field, value, { ...opened }, on),
+        () => void save(id, field, value, { ...opened }, on),
       );
-    return;
+    return false;
   }
-  hooks.set(key(id, field), { gen: next.gen!, on });
-  submit(key(id, field), on);
+  const k = key(id, field);
+  hooks.set(k, { gen: next.gen!, on });
+  submit(k, on);
   flush(id, field);
+  try {
+    const raw = store()?.getItem(storageKey(k));
+    return !!raw && (JSON.parse(raw) as Draft).notes === value;
+  } catch {
+    return false;
+  }
 }
 
 /** Sends a field's draft now, as leaving the field or the task does. */
@@ -1008,7 +1160,7 @@ async function send(k: string): Promise<void> {
 function unsavedIn(entries: UndoEntry[]): string | null {
   for (const e of entries)
     if (e.table === "tasks" && e.before === null) {
-      if (hasLocal(e.id)) return tr("tasks.save.undoUnsaved");
+      if (hasLocal(e.id, { fields: true })) return tr("tasks.save.undoUnsaved");
       for (const field of ["title", "notes"] as const) {
         const d = drafts.get(key(e.id, field));
         if (d && !d.invalid) return tr("tasks.save.undoUnsaved");
@@ -1084,39 +1236,52 @@ function askIfRenaming(d: Draft): Draft {
 }
 
 /**
- * Takes over drafts left by tabs that are gone (their lock is released), parked drafts and drafts stored by earlier
- * versions, then sends or asks about each as a reopen would. A rename left unsubmitted is submitted by Enter's rules
- * (`release`). Runs one tab at a time, when the page starts and again at its first server read (a reloaded page's old
- * lock may outlive the first pass); a live page never takes drafts later, so the tab that reopens is the one that gets
- * them back. A draft for a field this tab already has one for stays where it is until this tab's is settled.
+ * Takes over a closed tab's local text (`keepLocal`) as `adopt` takes its drafts: moved with Web Locks, copied without.
+ * It comes as `held` text, sent only when the person here chooses to. What that tab sent without an answer may or may
+ * not have landed, so it comes back as text too, after what the field held.
  */
-/** Takes over a closed tab's local text (`keepLocal`) as `adopt` takes its drafts: moved with Web Locks, copied without. */
 function adoptLocal(s: Storage, name: string, live: Set<string> | null): void {
   const parts = name.slice(LOCAL_PREFIX.length).split(":");
   if (parts.length !== 3) return;
   const [owner, id, slot] = parts as [string, string, string];
   if (owner === tabId || live?.has(LOCK_PREFIX + owner)) return;
   const k = `${id}:${slot}`;
-  let v: LocalText;
+  const raw = s.getItem(name);
+  let texts: LocalText[];
   try {
-    v = JSON.parse(s.getItem(name) ?? "") as LocalText;
-    if (typeof v?.text !== "string") throw new Error("not text");
+    const rec = JSON.parse(raw ?? "") as LocalText & { sent?: LocalText[] };
+    texts = [rec, ...(Array.isArray(rec.sent) ? rec.sent : [])].filter(
+      (x) => typeof x?.text === "string" && x.text.trim(),
+    );
+    if (typeof rec?.text !== "string") throw new Error("not text");
   } catch {
     return;
   }
+  const first = texts[0];
+  if (!first || raw === null) return;
+  const { sent: _sent, ...rest } = first as LocalText & { sent?: unknown };
+  void _sent;
+  const v: LocalText = { ...rest, text: join(...texts.map((x) => x.text)), held: true };
   const mine = locals.get(k);
   if (mine) {
     // Another copy of the same text goes with this tab's; a different one waits for a later pass.
-    if (live === null && mine.text === v.text) localSources.get(k)?.add(name);
+    if (live === null && mine.text === v.text) sourcesOf(k).set(name, raw);
     return;
   }
   locals.set(k, v);
   const kept = put(localKey(k), JSON.stringify(v));
   if (live !== null && kept) s.removeItem(name);
-  else if (live === null) localSources.set(k, new Set([name]));
+  else if (live === null) sourcesOf(k).set(name, raw);
   for (const l of localListeners) l();
 }
 
+/**
+ * Takes over drafts left by tabs that are gone (their lock is released), parked drafts and drafts stored by earlier
+ * versions, then sends or asks about each as a reopen would. A rename left unsubmitted is submitted by Enter's rules
+ * (`release`). Runs one tab at a time, when the page starts and again at its first server read (a reloaded page's old
+ * lock may outlive the first pass); a live page never takes drafts later, so the tab that reopens is the one that gets
+ * them back. A draft for a field this tab already has one for stays where it is until this tab's is settled.
+ */
 async function adopt(): Promise<void> {
   const s = store();
   if (!s) return;
@@ -1228,6 +1393,9 @@ export function retained(): Record<string, number> {
     hooks: hooks.size,
     told: told.size,
     locals: locals.size,
+    localSent: localSent.size,
+    localSources: localSources.size,
+    localAlso: localAlso.size,
     sources: sources.size,
   };
 }

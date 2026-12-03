@@ -1,0 +1,594 @@
+// @vitest-environment jsdom
+// BBP-291 (BBP-250 round 21, Highs 1–5): text typed in a subtask field or in the Add link and rename dialogs is never
+// lost and never submitted without the person choosing to. Two rules in saver.ts cover them: a kept text's stored copy
+// goes only once its write is confirmed (and another tab's copy only while it still holds what was copied), and text
+// this page didn't type itself (adopted from another tab, or moved by the page) is never submitted on its own.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { quota, resetServer, settle, storedTexts, window } from "./testing/windows";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.setConfig({ testTimeout: 30_000 });
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+type Tab = Awaited<ReturnType<typeof window>>;
+
+const card = () => ({
+  title: "Card",
+  notes: "kept",
+  status: "todo" as const,
+  length: 60,
+  priority: 0,
+  tags: [],
+  link: "",
+});
+const MARK = "仕事 🧪 — exact subtask text";
+
+const setValue = (el: HTMLTextAreaElement | HTMLInputElement, value: string) =>
+  act(() => {
+    el.focus();
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const press = (el: Element, key: string) =>
+  act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+
+function stubBrowser(): void {
+  Object.assign(navigator, {
+    platform: "Linux",
+    userAgent: "Mozilla/5.0",
+    vendor: "",
+    maxTouchPoints: 0,
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  Element.prototype.scrollIntoView ??= () => undefined;
+}
+
+/** Draws `el` for tab `w` while its task exists. Call it before a later tab opens: it binds to the newest modules. */
+async function draw(w: Tab, id: string, which: "page" | "list") {
+  stubBrowser();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const { TaskBody } = await import("./Detail");
+  const { SubAdd } = await import("./TasksView");
+  function Live() {
+    const task = w.data.useModel().task(id);
+    if (!task) return null;
+    return which === "page"
+      ? createElement(TaskBody, { t: task })
+      : createElement(SubAdd, { t: task, D: { prio: false, id: false } as never });
+  }
+  await act(async () => {
+    root.render(createElement(Live));
+    await settle();
+  });
+  return {
+    host,
+    done: () => {
+      act(() => root.unmount());
+      host.remove();
+    },
+  };
+}
+const page = (w: Tab, id: string) => draw(w, id, "page");
+
+/** A task with one subtask, made by the server. */
+function withItem(): { ws: ReturnType<typeof resetServer>; id: string } {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: { checklist: [{ text: "Original item", done: false }] },
+  });
+  return { ws, id };
+}
+
+/** Every text field's value in `host`. */
+const values = (host: HTMLElement): string[] =>
+  [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].map(
+    (f) => f.value,
+  );
+
+// High 1: a subtask add or rename sent while offline keeps its text until the server has it.
+for (const where of ["page add", "page rename", "list add"] as const)
+  it(`round 21, #1: a failed subtask write keeps its text (${where})`, async () => {
+    const { ws, id } = withItem();
+    const w = await window("W");
+    const shown = await draw(w, id, where === "list add" ? "list" : "page");
+    if (where === "page rename")
+      act(() => shown.host.querySelector<HTMLElement>(".subtask-text")!.click());
+    const field = shown.host.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+      where === "page rename"
+        ? "[data-subtask] .subtask-field"
+        : where === "page add"
+          ? ".subtask-add textarea"
+          : "input",
+    )!;
+    setValue(field, MARK);
+    w.mode = "offline";
+    await act(async () => {
+      press(field, "Enter");
+      await settle();
+    });
+    // The write failed: nothing on the server, and the text is still stored, and shown again for another try.
+    expect(JSON.stringify(ws.snapshot().tasks[0]!.checklist)).not.toContain(MARK);
+    expect(storedTexts()).toContain(MARK);
+    if (where !== "list add") expect(values(shown.host)).toContain(MARK);
+    shown.done();
+    w.close();
+    const fresh = await window("Reload");
+    const again = await page(fresh, id);
+    expect(values(again.host)).toContain(MARK);
+    again.done();
+  });
+
+it("round 21, #1: a confirmed subtask add lets its stored text go; a newer text typed meanwhile stays", async () => {
+  const { ws, id } = withItem();
+  const w = await window("W");
+  const shown = await page(w, id);
+  const add = shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!;
+  setValue(add, "first");
+  w.mode = "holdReply";
+  press(add, "Enter");
+  // The field is free for the next one at once; the first stays stored until its write is answered.
+  expect(add.value).toBe("");
+  setValue(add, "second");
+  expect(storedTexts()).toEqual(expect.arrayContaining(["first", "second"]));
+  w.mode = "online";
+  await act(async () => {
+    await w.release();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toContain("first");
+  expect(storedTexts()).not.toContain("first");
+  expect(storedTexts()).toContain("second");
+  expect(add.value).toBe("second");
+  expect(w.saver.retained()).toMatchObject({ localSent: 0, localSources: 0, localAlso: 0 });
+  shown.done();
+});
+
+// High 2: without Web Locks a tab copies another's text; adding the copy leaves the owner's newer text alone.
+it("round 21, #2: adding a copied subtask text keeps the owner's newer text", async () => {
+  const { ws, id } = withItem();
+  const a = await window("A", false);
+  a.saver.keepLocal(id, "subtask", { text: "old title" });
+  const b = await window("B", false);
+  const B = await page(b, id);
+  const add = B.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!;
+  expect(add.value).toBe("old title");
+  // The owner types on after the copy was made.
+  a.saver.keepLocal(id, "subtask", { text: MARK });
+  await act(async () => {
+    press(add, "Enter");
+    await settle();
+    await b.sync();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toContain("old title");
+  expect(storedTexts()).toContain(MARK);
+  expect(b.saver.retained()).toMatchObject({ localSent: 0, localSources: 0 });
+  B.done();
+  a.close();
+  b.close();
+  const c = await window("C", false);
+  const C = await page(c, id);
+  expect(values(C.host)).toContain(MARK);
+  C.done();
+});
+
+// High 3: an unfinished rename copied from another tab is only submitted when the person here chooses to.
+it("round 21, #3: an adopted subtask rename isn't saved on blur, only on Enter", async () => {
+  const { ws, id } = withItem();
+  const a = await window("A", false);
+  a.saver.keepLocal(id, "subtask-edit", { text: MARK, opened: "Original item", at: 0 });
+  const b = await window("B", false);
+  const B = await page(b, id);
+  const field = B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  expect(field.value).toBe(MARK);
+  // Moving on to another field submits nothing.
+  await act(async () => {
+    field.focus();
+    B.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+    await settle();
+    await b.sync();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist[0]!.text).toBe("Original item");
+  expect(storedTexts()).toContain(MARK);
+  const still = B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  expect(still.value).toBe(MARK);
+  // Enter is the person's choice: it saves.
+  await act(async () => {
+    still.focus();
+    press(still, "Enter");
+    await settle();
+    await b.sync();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist[0]!.text).toBe(MARK);
+  B.done();
+});
+
+it("round 21, #3: the list's add field doesn't add adopted text on blur", async () => {
+  const { ws, id } = withItem();
+  const a = await window("A", false);
+  a.saver.keepLocal(id, "subtask", { text: MARK });
+  const b = await window("B", false);
+  const L = await draw(b, id, "list");
+  const input = L.host.querySelector<HTMLInputElement>("input")!;
+  expect(input.value).toBe(MARK);
+  await act(async () => {
+    input.focus();
+    input.blur();
+    await settle();
+    await b.sync();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toEqual(["Original item"]);
+  expect(storedTexts()).toContain(MARK);
+  L.done();
+});
+
+// High 4: a kept rename whose subtask changed moves into the add field; its stored copy goes only once the joined text
+// is stored.
+it("round 21, #4: a rename moved into the add field keeps its stored copy when storage can't take the join", async () => {
+  const { ws, id } = withItem();
+  const w = await window("W");
+  const A = await page(w, id);
+  const aText = "Add draft " + "a".repeat(120),
+    rText = "Rename draft " + "r".repeat(120);
+  setValue(A.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!, aText);
+  act(() => A.host.querySelector<HTMLElement>(".subtask-text")!.click());
+  setValue(A.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, rText);
+  expect(storedTexts()).toEqual(expect.arrayContaining([aText, rText]));
+  A.done();
+  ws.run({ kind: "updateTask", id, patch: { checklist: [{ text: "peer rename", done: false }] } });
+  await w.sync();
+  // Room for each text alone, not for both together.
+  quota.max = 250;
+  const B = await page(w, id);
+  expect(B.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe(
+    `${aText} ${rText}`,
+  );
+  expect(storedTexts()).toEqual(expect.arrayContaining([aText, rText]));
+  B.done();
+  w.close();
+  quota.max = Infinity;
+  const fresh = await window("Reload");
+  const C = await page(fresh, id);
+  expect(C.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe(
+    `${aText} ${rText}`,
+  );
+  // Joined and stored now, the rename's own copy goes: a later reload doesn't join it twice.
+  expect(storedTexts()).toEqual([`${aText} ${rText}`]);
+  expect(fresh.saver.retained()).toMatchObject({ locals: 1, localAlso: 0 });
+  C.done();
+});
+
+// High 5: text in the Add link and rename dialogs is stored as it's typed, so a deletion and a reload lose none of it.
+async function openDialog(w: Tab, id: string, which: "link" | "rename") {
+  stubBrowser();
+  const store = await import("./store");
+  store.setUI({ sel: { kind: "task", id }, layers: [] });
+  if (which === "link") w.actions.pick("link");
+  else w.actions.renameTask(w.data.getModel().task(id)!);
+  expect(store.getUI().layers.at(-1)).toMatchObject({ type: "menu" });
+  // Drawn as the page draws its layers, so closing the dialog takes it away.
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const { Layers } = await import("./layers/Layers");
+  await act(async () => {
+    root.render(createElement(Layers));
+    await settle();
+  });
+  return {
+    host,
+    field: host.querySelector<HTMLInputElement | HTMLTextAreaElement>(".pop input, .pop textarea")!,
+    open: () => host.querySelector(".pop") !== null,
+    done: () => {
+      act(() => root.unmount());
+      host.remove();
+      store.setUI({ layers: [], sel: null });
+    },
+  };
+}
+
+for (const which of ["link", "rename"] as const)
+  it(`round 21, #5: the ${which} dialog's text survives the task's deletion and a reload`, async () => {
+    const ws = resetServer();
+    const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+    const w = await window("W");
+    await w.data.act({ kind: "deleteTask", id });
+    await w.sync();
+    expect(await w.data.undo()).toBe(true);
+    await w.sync();
+    const d = await openDialog(w, id, which);
+    const typed = which === "link" ? "https://example.com/r21" : "Renamed in the dialog";
+    setValue(d.field, typed);
+    expect(storedTexts()).toContain(typed);
+    await act(async () => {
+      expect(await w.data.redo()).toBe(true);
+      await w.sync();
+    });
+    expect(ws.snapshot().tasks).toEqual([]);
+    // The page goes with the dialog open.
+    w.close();
+    const f = await window("Reload");
+    await f.data.untrash((await f.data.trashPage("Card")).items);
+    await f.sync();
+    const again = await openDialog(f, id, which);
+    expect(again.field.value).toBe(typed);
+    again.done();
+    d.done();
+  });
+
+it("round 21, #5: a link whose write fails is offered again; one written lets its text go", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const w = await window("W");
+  await w.sync();
+  let d = await openDialog(w, id, "link");
+  setValue(d.field, "https://example.com/offline");
+  w.mode = "offline";
+  await act(async () => {
+    press(d.field, "Enter");
+    await settle();
+  });
+  d.done();
+  expect(ws.snapshot().tasks[0]!.link).toBe("");
+  expect(storedTexts()).toContain("https://example.com/offline");
+  await w.reconnect();
+  d = await openDialog(w, id, "link");
+  expect(d.field.value).toBe("https://example.com/offline");
+  await act(async () => {
+    press(d.field, "Enter");
+    await settle();
+    await w.sync();
+  });
+  d.done();
+  expect(ws.snapshot().tasks[0]!.link).toBe("https://example.com/offline");
+  expect(storedTexts()).not.toContain("https://example.com/offline");
+});
+
+it("round 21, #5: Esc lets a dialog's text go", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const w = await window("W");
+  await w.sync();
+  const d = await openDialog(w, id, "link");
+  setValue(d.field, "https://example.com/never-mind");
+  expect(storedTexts()).toContain("https://example.com/never-mind");
+  press(d.field, "Escape");
+  expect(d.open()).toBe(false);
+  expect(storedTexts()).not.toContain("https://example.com/never-mind");
+  expect(w.saver.retained().locals).toBe(0);
+  d.done();
+});
+
+it("round 21, #5: the context menu's Add link card keeps its text as the dialog does", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const card1 = async (w: Tab) => {
+    stubBrowser();
+    const store = await import("./store");
+    store.setUI({ sel: { kind: "task", id }, layers: [] });
+    const { SubmenuCard } = await import("./layers/Submenu");
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const nothing = () => undefined;
+    await act(async () => {
+      root.render(
+        createElement(SubmenuCard, {
+          picker: () => w.actions.pickMenu("link"),
+          focus: true,
+          anchor: () => null,
+          onPlace: nothing,
+          onEnter: nothing,
+          onBack: nothing,
+          onDone: nothing,
+        }),
+      );
+      await settle();
+    });
+    return {
+      // The newest card: a reload's old card stays drawn, as a page that unloads runs no cleanup.
+      field: [...document.querySelectorAll<HTMLInputElement>(".ctx-card .ctx-q")].at(-1)!,
+      done: () => {
+        act(() => root.unmount());
+        host.remove();
+      },
+    };
+  };
+  const w = await window("W");
+  await w.sync();
+  const c = await card1(w);
+  setValue(c.field, "https://example.com/card");
+  expect(storedTexts()).toContain("https://example.com/card");
+  w.close();
+  const f = await window("Reload");
+  await f.sync();
+  const again = await card1(f);
+  expect(again.field.value).toBe("https://example.com/card");
+  await act(async () => {
+    press(again.field, "Enter");
+    await settle();
+    await f.sync();
+  });
+  expect(ws.snapshot().tasks[0]!.link).toBe("https://example.com/card");
+  expect(storedTexts()).not.toContain("https://example.com/card");
+  again.done();
+  c.done();
+});
+
+// A held rename shares the rename slot with every subtask's editor: opening another one moves it to the add field
+// rather than letting that editor drop or overwrite it.
+it("round 21, #3: opening another subtask's rename keeps a held rename", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: {
+      checklist: [
+        { text: "Original item", done: false },
+        { text: "Second item", done: false },
+      ],
+    },
+  });
+  const a = await window("A", false);
+  a.saver.keepLocal(id, "subtask-edit", { text: MARK, opened: "Original item", at: 0 });
+  const b = await window("B", false);
+  const B = await page(b, id);
+  expect(B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!.value).toBe(
+    MARK,
+  );
+  // Item 0 shows the held rename; the only subtask text left is item 1's.
+  act(() => B.host.querySelector<HTMLElement>(".subtask-text")!.click());
+  await act(async () => {
+    B.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+    await settle();
+    await b.sync();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toEqual([
+    "Original item",
+    "Second item",
+  ]);
+  expect(storedTexts()).toContain(MARK);
+  expect(values(B.host)).toContain(MARK);
+  B.done();
+});
+
+// A dialog shows what its slot holds, text that comes back after it opened included, so closing it drops only text
+// the person saw.
+it("round 21, #5: a link that fails after the dialog reopened shows up in it", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const w = await window("W");
+  await w.sync();
+  let d = await openDialog(w, id, "link");
+  setValue(d.field, "https://example.com/late");
+  w.mode = "holdRequest";
+  press(d.field, "Enter");
+  expect(d.open()).toBe(false);
+  d.done();
+  d = await openDialog(w, id, "link");
+  expect(d.field.value).toBe("");
+  // The server refuses the write when it gets there.
+  const run = ws.run.bind(ws);
+  ws.run = () => {
+    throw new Error("Refused");
+  };
+  await act(async () => {
+    w.mode = "online";
+    await w.release();
+    await settle();
+  });
+  ws.run = run;
+  expect(ws.snapshot().tasks[0]!.link).toBe("");
+  expect(d.field.value).toBe("https://example.com/late");
+  expect(storedTexts()).toContain("https://example.com/late");
+  d.done();
+});
+
+it("round 21, #5: a dialog closed by something else keeps its text; a tap outside lets it go", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const w = await window("W");
+  await w.sync();
+  let d = await openDialog(w, id, "link");
+  setValue(d.field, "https://example.com/outside");
+  // Closed by the page, not by the person (another layer's action, a notification's button).
+  const store = await import("./store");
+  act(() => void store.closeTop());
+  expect(d.open()).toBe(false);
+  expect(storedTexts()).toContain("https://example.com/outside");
+  d.done();
+  d = await openDialog(w, id, "link");
+  expect(d.field.value).toBe("https://example.com/outside");
+  // It holds back no Undo: storage keeps it through the task's removal either way.
+  expect(w.saver.hasLocal(id, { fields: true })).toBe(false);
+  // A tap outside is the person dismissing it, as Esc is.
+  act(() => {
+    d.host.querySelector(".scrim")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  expect(d.open()).toBe(false);
+  expect(storedTexts()).not.toContain("https://example.com/outside");
+  d.done();
+});
+
+it("round 21, #5: the Add link card closed by a click elsewhere keeps its text", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const w = await window("W");
+  await w.sync();
+  stubBrowser();
+  const store = await import("./store");
+  store.setUI({ sel: { kind: "task", id }, layers: [] });
+  const { SubmenuCard } = await import("./layers/Submenu");
+  const nothing = () => undefined;
+  const draw = () =>
+    createElement(SubmenuCard, {
+      picker: () => w.actions.pickMenu("link"),
+      focus: true,
+      anchor: () => null,
+      onPlace: nothing,
+      onEnter: nothing,
+      onBack: nothing,
+      onDone: nothing,
+    });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(draw());
+    await settle();
+  });
+  setValue(document.querySelector<HTMLInputElement>(".ctx-card .ctx-q")!, "https://example.com/c2");
+  // The context menu goes (a click on a notification), taking the card with it.
+  act(() => root.render(null));
+  expect(storedTexts()).toContain("https://example.com/c2");
+  await act(async () => {
+    root.render(draw());
+    await settle();
+  });
+  const field = document.querySelector<HTMLInputElement>(".ctx-card .ctx-q")!;
+  expect(field.value).toBe("https://example.com/c2");
+  press(field, "Escape");
+  expect(storedTexts()).not.toContain("https://example.com/c2");
+  act(() => root.unmount());
+  host.remove();
+});
+
+// What a tab sent and never heard back about stays stored with the slot: a tab that closes meanwhile hands it to the
+// next, which offers it again to send by hand, since it may or may not have landed.
+for (const mode of ["holdRequest", "holdReply"] as const)
+  it(`round 21, #1: a subtask add whose tab closed before the answer comes back in the next tab (${mode})`, async () => {
+    const { ws, id } = withItem();
+    const w = await window("W");
+    const shown = await page(w, id);
+    const add = shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!;
+    setValue(add, MARK);
+    w.mode = mode;
+    press(add, "Enter");
+    expect(add.value).toBe("");
+    expect(storedTexts()).toContain(MARK);
+    shown.done();
+    w.close();
+    const fresh = await window("Reload");
+    const again = await page(fresh, id);
+    expect(again.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe(
+      MARK,
+    );
+    // Held back (holdRequest) it never landed; answered but unheard (holdReply) it did, and the text shows beside it.
+    expect(
+      ws
+        .snapshot()
+        .tasks[0]!.checklist.map((i) => i.text)
+        .includes(MARK),
+    ).toBe(mode === "holdReply");
+    again.done();
+  });

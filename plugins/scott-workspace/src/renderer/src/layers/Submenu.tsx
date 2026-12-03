@@ -16,6 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { busyRows, useModel } from "../data";
+import { useDialogText } from "../saver";
 import { I } from "../icons";
 import { keyCap } from "../platform";
 import type { MenuItem, Picker } from "../store";
@@ -158,7 +159,9 @@ export function SubmenuCard({
   useModel(); // a toggle redraws its tick
   const t = useT();
   const [spec, setSpec] = useState(picker);
-  const [q, setQ] = useState("");
+  // The Add link picker keeps what's typed in it, as its own dialog does (saver.ts useDialogText).
+  const typed = useDialogText(spec && "items" in spec ? spec.keep : undefined, "");
+  const q = typed.q;
   const [idx, setIdx] = useState(focus ? 0 : -1);
   const [pos, setPos] = useState<{ left: number; top: number; side: Side } | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -227,9 +230,10 @@ export function SubmenuCard({
     const o = items[i];
     if (!o) return;
     if ("items" in spec && busyRows(spec)) return;
-    if (multi) return o.run();
+    if (multi) return void o.run();
     onDone();
-    o.run();
+    // A kept text goes with its write (saver.ts useDialogText).
+    typed.pick(o.run);
   };
   const step = (d: number) =>
     items.length &&
@@ -243,8 +247,11 @@ export function SubmenuCard({
     if (k === "ArrowDown") step(1);
     else if (k === "ArrowUp") step(-1);
     else if (k === "Enter") choose(Math.max(0, at));
-    else if (k === "Escape" || (k === "ArrowLeft" && !q)) onBack();
-    else if (menu?.numbers && !q && /^[0-9]$/.test(k) && items.some((o) => o.num === +k))
+    else if (k === "Escape" || (k === "ArrowLeft" && !q)) {
+      // Esc is the one close that lets a kept text go; any other keeps it for next time.
+      if (k === "Escape") typed.discard();
+      onBack();
+    } else if (menu?.numbers && !q && /^[0-9]$/.test(k) && items.some((o) => o.num === +k))
       choose(items.findIndex((o) => o.num === +k));
     else if (
       menu?.letters &&
@@ -323,7 +330,7 @@ export function SubmenuCard({
             spellCheck={false}
             value={q}
             onChange={(e) => {
-              setQ(e.target.value);
+              typed.set(e.target.value);
               setIdx(0);
             }}
           />

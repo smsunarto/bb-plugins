@@ -601,13 +601,15 @@ function pickerFor(kind: PickKind): Picker | undefined {
   }
 
   if (kind === "link") {
+    // Answers the write, so the dialog's kept text goes only once it's written (saver.ts useDialogText).
     const apply = (v: string) =>
-      void act(
+      act(
         { kind: "updateTask", id: tid, patch: { link: v } },
         v ? tr("tasks.link.added") : tr("tasks.link.removed"),
       );
     return spec({
       ctx,
+      keep: { id: tid, slot: "link" },
       placeholder: liveT()?.link ? tr("tasks.link.replace") : tr("tasks.link.paste"),
       items: (q) => {
         const out: MenuItem[] = [];
@@ -1302,9 +1304,12 @@ export function renameHooks(id: string): SaveHooks {
   };
 }
 
-/** Saves a rename typed over `shown`, the title and revision the editor opened on, through the saver like every title edit. */
-export function renameTitle(id: string, title: string, shown: Shown): void {
-  saveText(id, "title", title, shown, renameHooks(id));
+/**
+ * Saves a rename typed over `shown`, the title and revision the editor opened on, through the saver like every title
+ * edit. Answers true once the saver holds it as a stored draft, null when it couldn't (the rename dialog keeps its text).
+ */
+export function renameTitle(id: string, title: string, shown: Shown): Promise<true | null> {
+  return Promise.resolve(saveText(id, "title", title, shown, renameHooks(id)) || null);
 }
 
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
@@ -1319,6 +1324,7 @@ export function renameTask(t: Task): void {
     placeholder: tr("tasks.taskTitle"),
     rows: [t._id],
     text: { initial: shown.text },
+    keep: { id: t._id, slot: "rename" },
     items: (q) =>
       q && q !== shown.text
         ? [

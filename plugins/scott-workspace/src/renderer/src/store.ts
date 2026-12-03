@@ -59,7 +59,8 @@ export interface MenuItem {
   sec?: string;
   /** Nesting depth, as in a folder tree. */
   indent?: number;
-  run: () => void;
+  /** What picking it does; a dialog that keeps its text (`MenuSpec.keep`) answers the write it starts. */
+  run: () => unknown;
   /** The full text, shown on hover when the label is cut short. */
   title?: string;
   /** Picking it runs it and leaves the menu open (More, a row still loading). */
@@ -83,6 +84,11 @@ export interface MenuSpec {
   anchor?: { left: number; top: number };
   /** A text field instead of a search: starts as `initial` (selected), wraps long text, and Enter runs the first item. */
   text?: { initial: string };
+  /**
+   * The task whose text this dialog edits, and the slot its text is kept in as it's typed (saver.ts useDialogText), so
+   * a reload or the task's removal loses none of it. A pick's `run` answers its write; the text goes once that's done.
+   */
+  keep?: { id: string; slot: string };
   /** Places shown as one row of chips above the list until you type. */
   chips?: MenuItem[];
   /** A plain action menu: no visible search field (typing still filters). */
