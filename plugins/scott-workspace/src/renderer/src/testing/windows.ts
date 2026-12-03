@@ -18,6 +18,9 @@ type Call = keyof typeof workspaceRpcContract;
 
 /** How a tab's connection treats its writes: sent and answered, refused at once, or held before or after the server. */
 export type Mode = "online" | "offline" | "holdRequest" | "holdReply";
+/** What bb's RPC client throws when the server can't be reached (PluginRpcError "transport_error"). */
+const unreachable = () =>
+  Object.assign(new Error("Server unreachable"), { code: "transport_error" });
 
 export const locks = fakeLocks();
 /** The origin's localStorage, shared by every tab. */
@@ -107,6 +110,8 @@ export class Win {
   mode: Mode = "online";
   closed = false;
   toasts: unknown[][] = [];
+  /** The held toasts closed, by their place in `toasts` (from 1). */
+  notesClosed: number[] = [];
   /** What Copy put on the browser's clipboard, from any tab. */
   get copied(): string[] {
     return copied;
@@ -140,7 +145,8 @@ export class Win {
     vi.doMock("../store", async (real: () => Promise<typeof import("../store")>) => ({
       ...(await real()),
       toast: (...a: unknown[]) => void this.toasts.push(a),
-      holdToast: (msg: string) => (this.toasts.push([msg]), 0),
+      holdToast: (msg: string) => (this.toasts.push([msg]), this.toasts.length),
+      closeToast: (id: number) => void this.notesClosed.push(id),
       invalidateToastUndo: () => undefined,
     }));
     vi.stubGlobal("localStorage", this.storage);
@@ -223,7 +229,7 @@ export class Win {
       <T>(fn: () => T) =>
       (): Promise<T> => {
         if (this.closed) return new Promise(() => undefined);
-        if (this.mode === "offline") return Promise.reject(new Error("Server unreachable"));
+        if (this.mode === "offline") return Promise.reject(unreachable());
         return Promise.resolve(structuredClone(fn()));
       };
     return {
@@ -240,7 +246,7 @@ export class Win {
   /** One write: checked by the contract as bb's RPC does, then applied, with this tab's holds. */
   private write(call: Call, input: Record<string, unknown>): Promise<never> {
     if (this.closed) return new Promise(() => undefined);
-    if (this.mode === "offline") return Promise.reject(new Error("Server unreachable"));
+    if (this.mode === "offline") return Promise.reject(unreachable());
     const text = this.textSave(call, input);
     if (text) watch.send?.(this, text.field, text.value);
     const apply = (): { ok: unknown } | { err: unknown } => {

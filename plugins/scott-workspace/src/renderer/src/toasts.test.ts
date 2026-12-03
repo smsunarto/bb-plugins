@@ -29,9 +29,9 @@ describe("toast feedback", () => {
   });
 
   it("removes stale Undo actions when another operation takes over", () => {
-    toast("Deleted session", true);
+    toast("Deleted session", () => undefined);
     invalidateToastUndo();
-    toast("Scheduled task", true);
+    toast("Scheduled task", () => undefined);
     expect(getUI().toasts.map((t) => t.undoable)).toEqual([false, true]);
   });
 
@@ -82,7 +82,7 @@ describe("toast auto-dismiss", () => {
   });
 
   it("keeps an Undo toast a little longer, but it still goes", () => {
-    toast("Deleted session", true);
+    toast("Deleted session", () => undefined);
     vi.advanceTimersByTime(5000);
     expect(messages()).toHaveLength(1);
     vi.advanceTimersByTime(1000 + TOAST_MS.exit);

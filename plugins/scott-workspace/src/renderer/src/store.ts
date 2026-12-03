@@ -131,8 +131,8 @@ export interface Toast {
   leaving?: boolean;
   /** A button beside the message, like Reveal in Finder. */
   action?: { label: string; run: () => void };
-  /** Kept while newer toasts arrive, with no countdown, until `closeToast` (`holdToast`). */
-  pinned?: true;
+  /** What its Undo does, when it isn't ⌘Z: undo only the action it reports. */
+  onUndo?: () => unknown;
 }
 
 export interface Display {
@@ -521,10 +521,11 @@ const toastTimers = createToastTimers(closeToast);
  */
 export function toast(
   msg: ReactNode,
-  undoable = false,
+  undoable: false | (() => unknown) = false,
   tone: Toast["tone"] = "info",
   action?: Toast["action"],
 ): number {
+  const offers = typeof undoable === "function";
   const same =
     typeof msg === "string"
       ? state.toasts.find(
@@ -532,41 +533,32 @@ export function toast(
             !t.leaving &&
             t.msg === msg &&
             t.tone === tone &&
-            t.undoable === undoable &&
+            t.undoable === offers &&
             t.action?.label === action?.label,
         )
       : undefined;
   const id = same?.id ?? ++toastId;
-  const all: Toast[] = [
+  const all = [
     ...state.toasts.filter((t) => t !== same),
     {
       id,
       msg,
-      undoable,
+      undoable: offers,
       tone,
+      ...(typeof undoable === "function" ? { onUndo: undoable } : {}),
       ...(action ? { action } : {}),
-      ...(same?.pinned ? { pinned: true } : {}),
     },
   ];
-  // The oldest go first, a pinned one last.
-  while (all.length > 3) {
-    const at = Math.max(
-      0,
-      all.findIndex((t) => !t.pinned),
-    );
-    toastTimers.clear(all[at]!.id);
-    all.splice(at, 1);
-  }
-  setUI({ toasts: all });
-  if (!same?.pinned) toastTimers.start(id, toastDuration(tone, undoable || !!action));
+  for (const dropped of all.slice(0, -3)) toastTimers.clear(dropped.id);
+  setUI({ toasts: all.slice(-3) });
+  toastTimers.start(id, toastDuration(tone, offers || !!action));
   return id;
 }
 
-/** Shows a toast with no countdown that newer toasts don't push out, until `closeToast`: a wait, as long as it lasts. */
+/** Shows a toast with no countdown, until `closeToast`: a wait, as long as it lasts. */
 export function holdToast(msg: string): number {
   const id = toast(msg);
   toastTimers.clear(id);
-  setUI((s) => ({ toasts: s.toasts.map((x) => (x.id === id ? { ...x, pinned: true } : x)) }));
   return id;
 }
 
@@ -588,5 +580,7 @@ export const setToastsPaused = (paused: boolean): void => toastTimers.setPaused(
 
 export function invalidateToastUndo(): void {
   if (!state.toasts.some((t) => t.undoable)) return;
-  setUI((s) => ({ toasts: s.toasts.map((t) => (t.undoable ? { ...t, undoable: false } : t)) }));
+  setUI((s) => ({
+    toasts: s.toasts.map((t) => (t.undoable ? { ...t, undoable: false, onUndo: undefined } : t)),
+  }));
 }

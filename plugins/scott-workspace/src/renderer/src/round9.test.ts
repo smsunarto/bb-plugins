@@ -34,7 +34,7 @@ for (const n of [999, 1000])
     expect(label()).toBe("alpha");
   });
 
-it("round 9, finding 1, as of round 10: Undo waits for a held write, then three 400-task undos and its own", async () => {
+it("round 9, finding 1, as of round 13: a press during a held write does nothing; then three 400-task undos and its own", async () => {
   const ws = resetServer();
   const id = ws.run({ kind: "createTask", task: make("Held") }).taskId!;
   const ids = Array.from(
@@ -47,12 +47,11 @@ it("round 9, finding 1, as of round 10: Undo waits for a held write, then three 
   await settle();
   w.mode = "online";
   await w.data.act({ kind: "setStatus", ids: [id], status: "done" });
-  const first = w.data.undo();
-  await settle();
+  expect(await w.data.undo()).toBe(false);
   expect(ws.snapshot().tasks.find((x) => x._id === id)?.status).toBe("done");
   await w.release();
   await p;
-  expect(await first).toBe(true);
+  expect(await w.data.undo()).toBe(true);
   for (let i = 0; i < 3; i++) {
     await w.data.act({ kind: "setStatus", ids, status: "done" });
     expect(await w.data.undo()).toBe(true);
