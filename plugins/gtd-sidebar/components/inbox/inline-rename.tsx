@@ -15,7 +15,6 @@ import {
   useContext,
   useRef,
   useState,
-  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -162,14 +161,6 @@ export function useThreadRename(threadId: string, name: string) {
     editor: isEditing ? <RenameEditor store={store} inputRef={inputRef} /> : null,
     isEditing,
     startEditing,
-    /** For the row's link: a double-click renames, except on touch screens. */
-    onDoubleClick:
-      isEditing || compact
-        ? undefined
-        : (event: MouseEvent) => {
-            event.preventDefault();
-            startEditing();
-          },
     startEditingFromMenu: (closeMenu?: () => void) => {
       if (compact && closeMenu) {
         // Keep focus in the tap event so iOS can open its software keyboard.
