@@ -10,11 +10,6 @@
 - Do not put rendered hexes in the template. Do not add a second palette registry.
 - CSS comments are excluded. They document foreign upstream defaults.
 
-## Template rules
-
-- **Bans:** the generator's audit and `test/theme-contract.test.ts` reject `:has()`, a rendered hex outside the generated token block, and a hover fill outside a hover-capable pointer. Put a new custom property on an existing rule or on bb's page element, and select through a tag an adapter sets. Run `bun run generate:theme && bun test` after each template edit.
-- **Token changes:** a shared token such as `--hairline-width` also feeds `packages/ui`, `t3-composer`, and this plugin's `app/*.css`. Before changing one, list its consumers with `grep -rn -- '--<token>' plugins packages`, then measure each at 1x in Chrome and at 3x with `bun scripts/webkit-shot.ts`.
-
 ## Diff header adapter
 
 - `app/diff-header.ts` decorates BB's native Git headers through a content script. The public diff renderer slot owns only the body.
