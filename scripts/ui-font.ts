@@ -16,30 +16,29 @@
  * SF-Pro.dmg (developer.apple.com/fonts), refuses it unless its SHA-256 and
  * every face's SHA-256 match ui-font.sf-pro.json, keeps the faces in
  * ~/.cache/bb-plugins/sf-pro/<sha256>, and copies the missing ones into
- * ~/.local/share/fonts (or `--fonts-dir`) without replacing any file. Each run
- * unpacks in its own staging directory and publishes to the cache by rename,
- * so concurrent installs do not clobber each other. On macOS SF Pro is the
- * system font, so it only confirms that.
+ * ~/.local/share/fonts (or `--fonts-dir`) without replacing any file. The
+ * whole Linux install runs under one flock on the cache's install.lock, so
+ * concurrent installs wait for each other. On macOS SF Pro is the system
+ * font, so it only confirms that.
  *
  * `apply` targets an instance made by scripts/test-instance.ts (default
  * BB_THREAD_ID; that script is not on main yet, see BBP-289). Before it
  * installs fonts or writes anything, it checks that the instance's `bb`
  * wrapper reaches the instance's own loopback port and data dir, that its
- * plugin list is readable, and that bb Monokai's source is physically inside
- * the instance's source copy. It then installs host fonts, installs or
+ * plugin list is readable, and that the instance's source copy and bb
+ * Monokai's source in it exist and physically live inside the instance. It then installs host fonts, installs or
  * enables bb Monokai, selects the bb Monokai theme, and sets `uiFont` to SF
  * Pro. Run it after every `up` and `sync`: a sync disables plugins it did not
  * install itself.
  *
  * `check` catches a wrong setup, not every glyph on screen. It fails when
- * (a) the page's UI font stack (`--font-sans`) is not the expected one,
- * (b) a few known bb UI elements (a sidebar row, the page header, a button, a
- * settings label; those not drawn are skipped) draw their own Latin text in
- * another font, or (c) a probe element it inserts with the expected stack
- * falls back, which means the font is not installed. It reads the fonts
- * Chrome drew (DevTools `CSS.getPlatformFontsForNode`); `document.fonts.check`
- * is no use, as it answers true for fonts that do not exist. phone-shot.ts
- * runs the same check before every capture.
+ * (a) the page's UI font stack (`--font-sans`) is not the expected one, which
+ * catches uiFont Inter and bb Monokai not applied, or (b) a probe element it
+ * inserts with the expected stack falls back, which means the font is not
+ * installed. It reads the fonts Chrome drew (DevTools
+ * `CSS.getPlatformFontsForNode`); `document.fonts.check` is no use, as it
+ * answers true for fonts that do not exist. phone-shot.ts runs the same check
+ * before every capture.
  *
  * Known limit: bb core's mobile E2E harness (apps/mobile/e2e) runs core's
  * own backend with its default Inter, which this script does not configure.
@@ -47,11 +46,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   readdirSync,
@@ -211,12 +212,48 @@ function cacheRoot(): string {
   return join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "bb-plugins", "sf-pro");
 }
 
-/** The pinned faces, verified, in the cache; downloads and publishes them first when needed. */
-function verifiedSfPro(): string {
-  const root = cacheRoot();
+/**
+ * Runs `fn` holding an exclusive flock on `dir`/install.lock, blocking until
+ * another installer using the same cache releases it. The kernel releases the
+ * lock if the process dies.
+ */
+export function withInstallLock<T>(dir: string, fn: () => T): T {
+  const { dlopen } = require("bun:ffi") as typeof import("bun:ffi");
+  const libc = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+    flock: { args: ["i32", "i32"], returns: "i32" },
+  });
+  mkdirSync(dir, { recursive: true });
+  const fd = openSync(join(dir, "install.lock"), "a");
+  try {
+    const LOCK_EX = 2;
+    if (libc.symbols.flock(fd, LOCK_EX) !== 0) throw new Error(`cannot lock ${dir}/install.lock`);
+    return fn();
+  } finally {
+    closeSync(fd);
+    libc.close();
+  }
+}
+
+/**
+ * Makes `published` hold the verified faces: leaves a valid cache as it is
+ * ("kept"), otherwise replaces it with `staged` ("replaced"). Call it holding
+ * the install lock.
+ */
+export function repairCache(
+  staged: string,
+  published: string,
+  faces: Record<string, string>,
+): "kept" | "replaced" {
+  if (cacheIsValid(published, faces)) return "kept";
+  rmSync(published, { recursive: true, force: true });
+  renameSync(staged, published);
+  return "replaced";
+}
+
+/** The pinned faces, verified, in the cache; downloads them first when needed. Call it holding the install lock. */
+function verifiedSfPro(root: string): string {
   const published = join(root, SF_PRO_PIN.sha256);
   if (cacheIsValid(published, SF_PRO_PIN.faces)) return published;
-  mkdirSync(root, { recursive: true });
   const staging = mkdtempSync(join(root, "staging-"));
   try {
     const dmg = join(staging, "SF-Pro.dmg");
@@ -230,40 +267,11 @@ function verifiedSfPro(): string {
       verifyDigest(join(unpacked, file), sha);
       renameSync(join(unpacked, file), join(faces, file));
     }
-    publishFaces(faces, published, SF_PRO_PIN.faces);
-    if (!cacheIsValid(published, SF_PRO_PIN.faces)) {
-      throw new Error(`${published} does not match ${PIN_PATH} after publishing`);
-    }
+    repairCache(faces, published, SF_PRO_PIN.faces);
     return published;
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
-}
-
-/**
- * Publishes verified faces from `staged` at `published` by rename. A valid
- * cache already there, such as one a concurrent installer just published,
- * stays in place untouched ("kept"). Only an invalid one is moved aside and
- * replaced ("replaced"). `staged` is consumed unless kept.
- */
-export function publishFaces(
-  staged: string,
-  published: string,
-  faces: Record<string, string>,
-): "published" | "kept" | "replaced" {
-  try {
-    renameSync(staged, published);
-    return "published";
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
-  }
-  if (cacheIsValid(published, faces)) return "kept";
-  const aside = `${published}.invalid-${process.pid}-${Date.now()}`;
-  renameSync(published, aside);
-  renameSync(staged, published);
-  rmSync(aside, { recursive: true, force: true });
-  return "replaced";
 }
 
 /** Why this host cannot draw SF Pro, or null when it can. Reads only. */
@@ -291,10 +299,15 @@ export function installSfPro(fontsDir?: string): string {
   if (process.platform !== "linux") {
     throw new Error(`no SF Pro install route for ${process.platform}`);
   }
+  return withInstallLock(cacheRoot(), () => installMissing(fontsDir));
+}
+
+/** The Linux install, run holding the install lock: check, download, repair, publish, copy. */
+function installMissing(fontsDir?: string): string {
   const missing = missingFaces(fcList());
   if (!missing.length) return "SF Pro Text and Display: every face installed";
   requireTools(toolsFor(missing));
-  const source = verifiedSfPro();
+  const source = verifiedSfPro(cacheRoot());
   const target =
     fontsDir ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "fonts");
   mkdirSync(target, { recursive: true });
@@ -332,21 +345,12 @@ function pinFrom(dmg: string): string {
 
 // ---------------------------------------------------------------- in-browser check
 
-/** Known bb UI elements whose own Latin text must draw in the UI font; absent or undrawn ones are skipped. */
-const KNOWN_ELEMENTS = {
-  "sidebar row": '[data-sidebar-thread-id], [data-sidebar="menu-item"], [data-footer-item]',
-  "page header": '[data-testid="app-page-header-content-row"]',
-  button: "button",
-  "settings label": "h2, label",
-};
-
 /** Glyph counts by the platform font family that drew them. */
 export type Drawn = Record<string, number>;
 export type Probe = {
   font: UiFont;
   /** The page's `--font-sans`, its UI font stack. */
   stack: string;
-  elements: Array<{ name: string; text: string; drawn: Drawn }>;
   /** What an inserted element styled with the expected stack drew in. */
   probe: Drawn;
 };
@@ -360,10 +364,7 @@ const show = (drawn: Drawn) =>
 /** Pass or fail, failures first. Catches a wrong setup, not every glyph. Pure, so tests can feed it probes. */
 export function judge(probe: Probe): { ok: boolean; lines: string[] } {
   const { font } = probe;
-  const isFont = (drawn: Drawn) => {
-    const families = Object.keys(drawn);
-    return families.length > 0 && families.every((family) => RENDERED[font].test(family));
-  };
+  const families = Object.keys(probe.probe);
   const failures: string[] = [];
   if (norm(probe.stack) !== norm(UI_FONT_STACKS[font])) {
     failures.push(
@@ -371,52 +372,30 @@ export function judge(probe: Probe): { ok: boolean; lines: string[] } {
       `fix: select the bb Monokai theme and set its uiFont to "${font}"; on a test-instance.ts instance, bun scripts/ui-font.ts apply does both`,
     );
   }
-  if (!isFont(probe.probe)) {
+  if (!families.length || !families.every((family) => RENDERED[font].test(family))) {
     failures.push(
       `${font} is not installed or not resolvable: a probe styled with its stack drew in ${show(probe.probe)}`,
       `fix: ${process.platform === "linux" ? "bun scripts/ui-font.ts install" : "install the font where the browser runs"}, then reload the page`,
     );
   }
-  const drawn = probe.elements.filter((element) => Object.keys(element.drawn).length);
-  const wrong = drawn.filter((element) => !isFont(element.drawn)).map((element) => element.name);
-  if (wrong.length) failures.push(`${wrong.join(", ")} drew in another font than ${font}`);
-  if (!drawn.length) failures.push("none of the known bb UI elements is drawn on this page");
-  const absent = Object.keys(KNOWN_ELEMENTS).filter((name) => !drawn.some((e) => e.name === name));
-  return {
-    ok: !failures.length,
-    lines: [
-      ...failures,
-      `probe drew in ${show(probe.probe)}`,
-      ...drawn.map((element) => `${element.name} "${element.text}" drew in ${show(element.drawn)}`),
-      ...(absent.length ? [`not drawn on this page: ${absent.join(", ")}`] : []),
-    ],
-  };
+  return { ok: !failures.length, lines: [...failures, `probe drew in ${show(probe.probe)}`] };
 }
 
 /**
- * Probes the page on `cdp`: its UI font stack, the known elements' own text
- * nodes, and a probe element it inserts and removes. Waits up to `timeoutMs`
- * for `--font-sans` to become the font's stack: Monokai sets it after its
- * settings load.
+ * Probes the page on `cdp`: its UI font stack, and what an element it inserts
+ * with the expected stack draws in. Waits up to `timeoutMs` for `--font-sans`
+ * to become the font's stack: Monokai sets it after its settings load.
  */
 export async function probeUiFont(
   cdp: Pick<Cdp, "send">,
   font: UiFont,
   timeoutMs = 5000,
 ): Promise<Probe> {
-  const key = "__bbUiFontProbe";
-  const select = `(async (stack, timeoutMs, known) => {
+  const select = `(async (stack, timeoutMs) => {
     const norm = (value) => value.replace(/["'\\s]/g, "").toLowerCase();
     const sansOf = () => getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim();
     const deadline = Date.now() + timeoutMs;
     while (norm(sansOf()) !== norm(stack) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-    const ownText = (element) => element.checkVisibility() && [element, ...element.querySelectorAll("*")]
-      .flatMap((el) => [...el.childNodes])
-      .find((node) => node.nodeType === Node.TEXT_NODE && /^[ -~]*[A-Za-z]{2}[ -~]*$/.test(node.data.trim()));
-    const found = Object.entries(known).flatMap(([name, selector]) => {
-      const text = [...document.querySelectorAll(selector)].map(ownText).find(Boolean);
-      return text ? [{ name, text }] : [];
-    });
     const probe = document.createElement("span");
     probe.setAttribute("data-ui-font-probe", "");
     probe.style.cssText = "position:fixed;left:-9999px;top:0;font-family:" + stack;
@@ -424,42 +403,34 @@ export async function probeUiFont(
     document.body.append(probe);
     await document.fonts.ready;
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    window[${JSON.stringify(key)}] = [probe.firstChild, ...found.map((entry) => entry.text)];
-    return { stack: sansOf(), found: found.map(({ name, text }) => ({ name, text: text.data.trim().slice(0, 40) })) };
-  })(${JSON.stringify(UI_FONT_STACKS[font])}, ${timeoutMs}, ${JSON.stringify(KNOWN_ELEMENTS)})`;
-  const selected = await cdp.send("Runtime.evaluate", {
-    expression: select,
-    awaitPromise: true,
-    returnByValue: true,
-  });
-  if (selected.exceptionDetails) {
-    throw new Error(`font probe failed: ${selected.exceptionDetails.exception?.description}`);
-  }
-  const { stack, found } = selected.result.value as {
-    stack: string;
-    found: Array<{ name: string; text: string }>;
-  };
+    return sansOf();
+  })(${JSON.stringify(UI_FONT_STACKS[font])}, ${timeoutMs})`;
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   try {
-    await cdp.send("DOM.getDocument", { depth: 0 });
-    const drawn: Drawn[] = [];
-    for (let index = 0; index <= found.length; index++) {
-      const node = await cdp.send("Runtime.evaluate", { expression: `${key}[${index}]` });
-      const { nodeId } = await cdp.send("DOM.requestNode", { objectId: node.result.objectId });
-      const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-      const used = fonts as Array<{ familyName: string; glyphCount: number }>;
-      drawn.push(Object.fromEntries(used.map((f) => [f.familyName, f.glyphCount])));
+    const selected = await cdp.send("Runtime.evaluate", {
+      expression: select,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (selected.exceptionDetails) {
+      throw new Error(`font probe failed: ${selected.exceptionDetails.exception?.description}`);
     }
-    const elements = found.map(({ name, text }, index) => ({
-      name,
-      text,
-      drawn: drawn[index + 1]!,
-    }));
-    return { font, stack, elements, probe: drawn[0]! };
+    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await cdp.send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "[data-ui-font-probe]",
+    });
+    const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+    const used = fonts as Array<{ familyName: string; glyphCount: number }>;
+    return {
+      font,
+      stack: selected.result.value as string,
+      probe: Object.fromEntries(used.map((f) => [f.familyName, f.glyphCount])),
+    };
   } finally {
     await cdp.send("Runtime.evaluate", {
-      expression: `document.querySelector("[data-ui-font-probe]")?.remove(); delete window.${key}`,
+      expression: `document.querySelector("[data-ui-font-probe]")?.remove()`,
     });
     await cdp.send("CSS.disable");
     await cdp.send("DOM.disable");
@@ -489,7 +460,8 @@ export function instanceProblems(input: {
   wrapper: string;
   dataDir: string | null;
   plugins: Plugin[] | null;
-  realpath: (path: string) => string;
+  /** The physical path, or null when nothing exists there. */
+  realpath: (path: string) => string | null;
 }): string[] {
   const { dir, state, wrapper, dataDir, plugins, realpath } = input;
   const problems: string[] = [];
@@ -517,20 +489,37 @@ export function instanceProblems(input: {
     problems.push("the instance's plugin list could not be read");
     return problems;
   }
+  return [...problems, ...sourceProblems(dir, plugins, realpath)];
+}
+
+/** Why bb Monokai's source (installed, or the copy apply would install) is not physically inside the instance at `dir`. */
+function sourceProblems(
+  dir: string,
+  plugins: Plugin[],
+  realpath: (path: string) => string | null,
+): string[] {
   const src = resolve(dir, "src");
   const source =
     plugins.find((plugin) => plugin.id === "monokai")?.rootDir ?? join(src, "plugins", "monokai");
   if (!resolve(source).startsWith(src + sep)) {
-    problems.push(`bb Monokai loads from ${source}, outside the instance's source copy ${src}`);
-  } else {
-    const physical = realpath(source);
-    if (!physical.startsWith(realpath(src) + sep)) {
-      problems.push(
-        `bb Monokai's source ${source} is physically ${physical}, outside the instance's source copy`,
-      );
-    }
+    return [`bb Monokai loads from ${source}, outside the instance's source copy ${src}`];
   }
-  return problems;
+  // Both the source root and the plugin beneath it must physically live in the instance.
+  const physicalDir = realpath(dir);
+  const physicalSrc = realpath(src);
+  if (!physicalDir || !physicalSrc || !physicalSrc.startsWith(physicalDir + sep)) {
+    return [
+      `the instance's source copy ${src} is physically ${physicalSrc ?? "missing"}, outside ${physicalDir ?? dir}`,
+    ];
+  }
+  const physical = realpath(source);
+  if (!physical) return [`no source copy of bb Monokai at ${source}`];
+  if (!physical.startsWith(physicalSrc + sep)) {
+    return [
+      `bb Monokai's source ${source} is physically ${physical}, outside the instance's source copy`,
+    ];
+  }
+  return [];
 }
 
 /** The instance's bb CLI and current state, after checking that writes through it reach only that instance. */
@@ -564,7 +553,7 @@ function verifiedInstance(name: string) {
     wrapper: readFileSync(wrapper, "utf8"),
     dataDir: settings?.dataDir ?? null,
     plugins,
-    realpath: (path) => (existsSync(path) ? realpathSync(path) : resolve(path)),
+    realpath: (path) => (existsSync(path) ? realpathSync(path) : null),
   });
   if (problems.length) {
     throw new Error(
@@ -589,8 +578,6 @@ export function applyToInstance(name: string, install: () => string = installSfP
   const done = [install()];
   if (!monokai) {
     const source = join(dir, "src", "plugins", "monokai");
-    if (!existsSync(source))
-      throw new Error(`test instance ${name} has no source copy at ${source}`);
     testBb(["plugin", "install", "--yes", source]);
     done.push(`installed bb Monokai from ${source}`);
   } else if (!monokai.enabled) {

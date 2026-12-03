@@ -63,7 +63,7 @@ Run the doctor before the first drive, after any bb restart, and after any drive
    ```
 
    - The instance mirrors live's theme, plugin settings, and keybindings, and skips onboarding. Confirm Dark and Monokai with the [bb Monokai](features/bb-monokai.md) baseline probe before judging any visual result.
-   - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It catches a wrong setup: the page's UI font stack is not SF Pro's, a few known bb elements (a sidebar row, the page header, a button, a settings label) drew in another font, or an inserted SF Pro probe fell back because the font is missing. It exits 1 with the `fix:` to run. `phone-shot.ts shot` runs the same check itself.
+   - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It catches a wrong setup: the page's UI font stack is not SF Pro's (uiFont Inter, or bb Monokai not applied), or an element it inserts with the SF Pro stack fell back because the font is missing. It exits 1 with the `fix:` to run. `phone-shot.ts shot` runs the same check itself.
    - Known limit: bb core's mobile E2E harness (`apps/mobile/e2e` in bb core) runs core's own backend in Inter. This flow does not configure it, so an iOS-app E2E screenshot from that harness is not SF Pro evidence.
    - Run `agent-browser skills get core` once per thread for the current command reference.
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,7 +14,6 @@ import {
   copyFaces,
   instanceProblems,
   probeUiFont,
-  publishFaces,
   judge,
   missingFaces,
   parseArgs,
@@ -30,7 +29,6 @@ const sfPro = UI_FONT_STACKS["SF Pro"];
 const probe = (overrides: Partial<Probe>): Probe => ({
   font: "SF Pro",
   stack: sfPro,
-  elements: [{ name: "button", text: "Save", drawn: { "SF Pro Text": 4 } }],
   probe: { "SF Pro Text": 20 },
   ...overrides,
 });
@@ -70,17 +68,15 @@ describe("ui-font install", () => {
 });
 
 describe("ui-font check", () => {
-  test("passes when the stack, the known UI elements, and the probe all draw SF Pro", () => {
-    const verdict = judge(probe({}));
-    expect(verdict.ok).toBe(true);
-    expect(verdict.lines.join("\n")).toContain("button");
+  test("passes when the stack is SF Pro's and the probe draws SF Pro", () => {
+    expect(judge(probe({}))).toEqual({ ok: true, lines: ["probe drew in SF Pro Text 20"] });
   });
 
   test("accepts the name macOS reports for its system font", () => {
     expect(judge(probe({ probe: { ".SF NS": 20 } })).ok).toBe(true);
   });
 
-  test("fails a page whose UI font stack is not SF Pro's", () => {
+  test("fails a page whose UI font stack is not SF Pro's: uiFont Inter or Monokai not applied", () => {
     const verdict = judge(probe({ stack: UI_FONT_STACKS["Inter (Default)"] }));
     expect(verdict.ok).toBe(false);
     expect(verdict.lines[0]).toContain("not SF Pro's");
@@ -90,61 +86,31 @@ describe("ui-font check", () => {
     const verdict = judge(probe({ probe: { "Liberation Sans": 20 } }));
     expect(verdict.ok).toBe(false);
     expect(verdict.lines.join("\n")).toContain("SF Pro is not installed");
-  });
-
-  test("fails and names a known UI element that drew in another font", () => {
-    const verdict = judge(
-      probe({ elements: [{ name: "page header", text: "Settings", drawn: { Inter: 8 } }] }),
-    );
-    expect(verdict.ok).toBe(false);
-    expect(verdict.lines.join("\n")).toContain("page header");
-  });
-
-  test("fails when no known UI element is drawn on the page", () => {
-    expect(judge(probe({ elements: [] })).ok).toBe(false);
-    const undrawn = probe({ elements: [{ name: "button", text: "More", drawn: {} }] });
-    expect(judge(undrawn).ok).toBe(false);
-    expect(judge(undrawn).lines.join("\n")).toMatch(/not drawn on this page: .*button/);
+    expect(judge(probe({ probe: {} })).ok).toBe(false);
   });
 
   test("checks for Inter when asked to", () => {
     const inter = probe({
       font: "Inter (Default)",
       stack: UI_FONT_STACKS["Inter (Default)"],
-      elements: [{ name: "button", text: "Save", drawn: { Inter: 4 } }],
       probe: { Inter: 20 },
     });
     expect(judge(inter).ok).toBe(true);
   });
 
-  test("reads the known elements' own text and its probe in Chromium, then removes the probe", async () => {
+  test("reads the page's stack and the probe it inserts in Chromium, then removes the probe", async () => {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
-      await page.setContent(`<style>
-          :root { --font-sans: ${sfPro}; }
-          body { font-family: var(--font-sans); }
-        </style>
-        <div data-testid="app-page-header-content-row"><span>Settings</span></div>
-        <button style="font-family: serif">Save <code>bun test</code></button>
-        <h2>Threads</h2>`);
+      await page.setContent(`<style>:root { --font-sans: ${sfPro}; }</style><p>page</p>`);
       const session = await page.context().newCDPSession(page);
       const result = await probeUiFont(
         { send: (method, params) => session.send(method as never, params as never) },
         "SF Pro",
         0,
       );
-      expect(result.elements.map((e) => [e.name, e.text])).toEqual([
-        ["page header", "Settings"],
-        ["button", "Save"],
-        ["settings label", "Threads"],
-      ]);
-      // The button's own text node: "Save " is 5 glyphs, not the code child's.
-      expect(Object.values(result.elements[1]!.drawn).reduce((a, b) => a + b, 0)).toBe(5);
-      expect(Object.keys(result.elements[1]!.drawn)).not.toEqual(
-        Object.keys(result.elements[0]!.drawn),
-      );
-      expect(Object.keys(result.probe).length).toBeGreaterThan(0);
+      expect(result.stack).toBe(sfPro);
+      expect(Object.values(result.probe).reduce((a, b) => a + b, 0)).toBe(20);
       expect(await page.evaluate(() => document.querySelector("[data-ui-font-probe]"))).toBeNull();
     } finally {
       await browser.close();
@@ -178,7 +144,7 @@ describe("ui-font apply safety", () => {
     wrapper: "export BB_SERVER_URL=http://127.0.0.1:4000 BB_HOST_DAEMON_PORT=4001\n",
     dataDir: "/x/instances/n/data",
     plugins: [monokai],
-    realpath: (path: string) => path,
+    realpath: (path: string): string | null => path,
   };
 
   test("accepts the instance test-instance.ts made", () => {
@@ -213,6 +179,23 @@ describe("ui-font apply safety", () => {
     expect(instanceProblems({ ...good, realpath: shared }).join()).toContain("physically");
     expect(instanceProblems({ ...good, plugins: [], realpath: shared }).join()).toContain(
       "physically",
+    );
+  });
+
+  test("refuses a source root that is itself a symlink out of the instance", () => {
+    const linked = (path: string) =>
+      path.startsWith("/x/instances/n/src")
+        ? path.replace("/x/instances/n/src", "/home/me/git/bb-plugins")
+        : path;
+    expect(instanceProblems({ ...good, realpath: linked }).join()).toContain(
+      "source copy /x/instances/n/src is physically /home/me/git/bb-plugins",
+    );
+  });
+
+  test("refuses when Monokai is not installed and its source copy is missing", () => {
+    const missing = (path: string) => (path.endsWith("/plugins/monokai") ? null : path);
+    expect(instanceProblems({ ...good, plugins: [], realpath: missing }).join()).toContain(
+      "no source copy",
     );
   });
 
@@ -301,21 +284,27 @@ describe("ui-font download integrity", () => {
     expect(toolsFor(SF_PRO_FACES.slice(0, 1))).toEqual(["fc-cache", "curl", "7z", "cpio"]);
   });
 
-  test("leaves a valid cache another installer published, and replaces an invalid one", () => {
-    const faces = { "A.otf": sha256("a") };
-    const published = join(scratch(), "cache");
+  test("one installer at a time repairs a damaged cache; the other finds it valid", async () => {
+    const root = scratch();
+    const published = join(root, "cache");
     mkdirSync(published);
-    writeFileSync(join(published, "A.otf"), "a");
-    const winner = statSync(join(published, "A.otf")).ino;
-    const late = scratch();
-    writeFileSync(join(late, "A.otf"), "a");
-    expect(publishFaces(late, published, faces)).toBe("kept");
-    expect(statSync(join(published, "A.otf")).ino).toBe(winner);
-
     writeFileSync(join(published, "A.otf"), "damaged");
-    const repair = scratch();
-    writeFileSync(join(repair, "A.otf"), "a");
-    expect(publishFaces(repair, published, faces)).toBe("replaced");
+    const script = join(root, "repair.ts");
+    writeFileSync(
+      script,
+      [
+        `import { mkdtempSync, writeFileSync } from "node:fs";`,
+        `import { join } from "node:path";`,
+        `import { repairCache, withInstallLock } from ${JSON.stringify(join(import.meta.dir, "ui-font.ts"))};`,
+        `const staged = mkdtempSync(join(${JSON.stringify(root)}, "staged-"));`,
+        `writeFileSync(join(staged, "A.otf"), "a");`,
+        `const faces = { "A.otf": ${JSON.stringify(sha256("a"))} };`,
+        `console.log(withInstallLock(${JSON.stringify(root)}, () => { Bun.sleepSync(300); return repairCache(staged, ${JSON.stringify(published)}, faces); }));`,
+      ].join("\n"),
+    );
+    const runs = [0, 1].map(() => Bun.spawn([process.execPath, script], { stdout: "pipe" }));
+    const results = await Promise.all(runs.map((run) => new Response(run.stdout).text()));
+    expect(results.map((r) => r.trim()).sort()).toEqual(["kept", "replaced"]);
     expect(readFileSync(join(published, "A.otf"), "utf8")).toBe("a");
   });
 });
