@@ -379,7 +379,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 items-baseline gap-1">
       <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="m-0 min-w-0 truncate tabular-nums text-foreground">{children}</dd>
+      <dd className="m-0 min-w-0 truncate tabular-nums text-foreground" title={typeof children === "string" ? children : undefined}>{children}</dd>
     </div>
   );
 }

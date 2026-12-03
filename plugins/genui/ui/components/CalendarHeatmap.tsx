@@ -98,7 +98,7 @@ export function CalendarHeatmap({ props }: { props: Props }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <span className={cn(CAPTION, "min-w-0 truncate")}>{label}</span>
+        <span className={cn(CAPTION, "min-w-0 truncate")} title={label ?? undefined}>{label}</span>
         <span className="text-xs leading-5 tabular-nums text-muted-foreground">
           <span className="font-medium text-foreground">{formatNumber(stats.total)}</span> total
         </span>

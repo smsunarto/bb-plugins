@@ -285,7 +285,7 @@ function FolderRow({ folder, context, depth }: { folder: CoverageFolder; context
             <Chevron open={open} />
             <span className="flex min-w-0 flex-1 items-center gap-1">
               <Icon name={open ? "FolderOpen" : "Folder"} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 truncate font-mono text-[12px] leading-5 text-foreground">{folder.name}</span>
+              <span className="min-w-0 truncate font-mono text-[12px] leading-5 text-foreground" title={folder.name}>{folder.name}</span>
               <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:inline">{formatNumber(folder.fileCount)}</span>
             </span>
             <RowFigures ratio={ratio} missed={folder.missed} unit={context.unit} />

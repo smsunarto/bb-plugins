@@ -257,8 +257,15 @@ export function Tabs({ props }: { props: Props }) {
     >
       <TabsList className="max-w-full justify-start self-start overflow-x-auto [scrollbar-width:none]">
         {Array.from({ length: count }, (_, index) => (
-          <TabsTrigger key={index} value={String(index)} className="shrink-0 text-[13px]">
-            {labels[index] || `Tab ${index + 1}`}
+          // Each tab is capped and ends in "…", so a long name never hides the next tab;
+          // several tabs still scroll sideways.
+          <TabsTrigger
+            key={index}
+            value={String(index)}
+            title={labels[index] || undefined}
+            className="max-w-48 shrink-0 text-[13px]"
+          >
+            <span className="min-w-0 truncate">{labels[index] || `Tab ${index + 1}`}</span>
           </TabsTrigger>
         ))}
       </TabsList>

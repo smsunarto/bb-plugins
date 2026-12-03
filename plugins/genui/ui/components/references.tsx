@@ -259,7 +259,7 @@ export function Entity({ props }: { props: Props }) {
                 title={name}
                 className="min-w-0 cursor-pointer text-left font-medium leading-5 text-foreground after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
               >
-                <span className="block truncate">{name}</span>
+                <span className="block truncate" title={name}>{name}</span>
               </button>
             </DialogTrigger>
           ) : (
@@ -433,7 +433,7 @@ function SourceChip({ link, onOpen }: { link: Extract<SourceLink, { ok: true }>;
         )}
       >
         <span className={cn(MARKER, "bg-background text-muted-foreground")}>{link.number}</span>
-        <span className="truncate">{link.title}</span>
+        <span className="truncate" title={link.title}>{link.title}</span>
       </a>
     </li>
   );

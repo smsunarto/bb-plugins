@@ -363,7 +363,7 @@ function EnvironmentRow({
         <span className={cn("min-w-0 max-w-full truncate text-[13px] font-medium leading-5 text-foreground", environment.branch !== null && "font-mono text-[12.5px]")}>
           {title}
         </span>
-        <span className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{kindLabel(environment)}</span>
+        <span className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground" title={kindLabel(environment)}>{kindLabel(environment)}</span>
         {environment.current ? (
           <Badge variant="info" className="h-5 px-1 py-0 font-medium">
             this thread
@@ -528,7 +528,7 @@ function Position({ status, environment }: { status: CheckoutStatus; environment
         <Icon name="ArrowDown" aria-hidden className="size-3" />
         {formatNumber(status.behind)}
       </span>
-      <span className="min-w-0 truncate font-mono">{status.base}</span>
+      <span className="min-w-0 truncate font-mono" title={status.base}>{status.base}</span>
       <span className="sr-only">{aheadBehindLabel(status)}</span>
       {moved ? <span className="min-w-0 truncate">· on {status.branch}</span> : null}
     </span>

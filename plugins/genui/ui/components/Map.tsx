@@ -774,7 +774,7 @@ export function MapView({ props }: { props: Props }) {
                             </span>
                           )}
                           {status === null ? null : (
-                            <span className={cn("truncate text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")}>{status}</span>
+                            <span className={cn("truncate text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")} title={status}>{status}</span>
                           )}
                         </span>
                       </button>

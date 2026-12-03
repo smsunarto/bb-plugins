@@ -194,7 +194,9 @@ export function Json({ props }: { props: Props }) {
     <div ref={fade} className="min-w-0 overflow-hidden rounded-lg border border-border bg-background">
       <div className="flex h-8 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-mono text-foreground">{label ?? "JSON"}</span>
+          <span className="truncate font-mono text-foreground" title={label ?? undefined}>
+            {label ?? "JSON"}
+          </span>
           <span className="shrink-0 tabular-nums">{caption}</span>
         </span>
         <span className="flex shrink-0 items-center gap-1">

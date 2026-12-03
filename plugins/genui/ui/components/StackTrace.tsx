@@ -234,8 +234,9 @@ function Section({
       <div className="flex min-w-0 flex-col gap-1">
         {heading === null ? null : (
           <h3
+            title={heading}
             className={cn(
-              "m-0 font-mono font-semibold text-destructive [overflow-wrap:anywhere]",
+              "m-0 min-w-0 truncate font-mono font-semibold text-destructive",
               top ? "text-[13px] leading-5" : "text-[12.5px] leading-5",
             )}
           >

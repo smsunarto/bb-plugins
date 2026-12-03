@@ -118,7 +118,7 @@ function SeverityPill({ severity }: { severity: Severity }) {
 
 /** A package name, linking to its registry page where there is one. */
 function PackageName({ name, url }: { name: string; url: string | null }) {
-  const label = <span className="min-w-0 truncate font-mono text-[12.5px] leading-5 text-foreground">{name}</span>;
+  const label = <span className="min-w-0 truncate font-mono text-[12.5px] leading-5 text-foreground" title={name}>{name}</span>;
   if (url === null) return <span className="flex min-w-0" title={name}>{label}</span>;
   return (
     <UrlLink href={url} title={`Open ${name}'s page`} className={cn("flex min-w-0 rounded-sm no-underline hover:underline hover:underline-offset-2", FOCUS_RING)}>
@@ -269,7 +269,7 @@ function VulnerableRow({ item }: { item: VulnerablePackage }) {
                         title={advisory.title}
                         className={cn("flex w-fit min-w-0 max-w-full items-center rounded-sm text-foreground no-underline hover:underline hover:underline-offset-2", FOCUS_RING)}
                       >
-                        <span className="min-w-0 truncate">{advisory.title}</span>
+                        <span className="min-w-0 truncate" title={advisory.title}>{advisory.title}</span>
                         <Icon name="ExternalLink" aria-hidden className="ml-1 size-3 shrink-0 text-muted-foreground" />
                       </UrlLink>
                     )}

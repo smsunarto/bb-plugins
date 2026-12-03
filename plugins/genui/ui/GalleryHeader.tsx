@@ -516,8 +516,8 @@ function SearchList({
           index === active ? "bg-state-hover" : undefined,
         )}
       >
-        <span className={cn("w-32 shrink-0 truncate text-foreground", name === current && "font-semibold")}>{highlight(name, match, query)}</span>
-        <span className="min-w-0 flex-1 truncate text-xs text-subtle-foreground">{summaryOf(name)}</span>
+        <span className={cn("w-32 shrink-0 truncate text-foreground", name === current && "font-semibold")} title={name}>{highlight(name, match, query)}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-subtle-foreground" title={summaryOf(name)}>{summaryOf(name)}</span>
         {grouped ? (
           count > 1 ? (
             <span className="shrink-0 text-[11px] tabular-nums text-subtle-foreground">{count}</span>

@@ -360,7 +360,7 @@ function StageHeader({ stage, label }: { stage: PipelineStage; label: string }) 
   return (
     <div className="flex min-w-0 items-center gap-1 text-xs leading-5 text-muted-foreground">
       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[TONE[stage.status]])} />
-      <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
+      <span className="min-w-0 truncate font-medium text-foreground" title={label}>{label}</span>
       <span className="sr-only">, {STATUS_LABEL[stage.status]}</span>
       <span className="shrink-0 tabular-nums">{stage.ms === null || stage.ms === 0 ? count : `${count} · ${formatElapsed(stage.ms)}`}</span>
     </div>
@@ -412,7 +412,7 @@ function Stages({ run, opened }: { run: PipelineRun; opened: Opened }) {
             <section key={id} aria-label={`${job.name}, steps`} className="flex min-w-0 flex-col gap-1 border-t border-border/60 pt-2">
               <div className="flex min-w-0 items-center gap-1 text-[13px] font-medium leading-5 text-foreground">
                 <StatusMark status={job.status} />
-                <span className="min-w-0 flex-1 truncate">{job.name}</span>
+                <span className="min-w-0 flex-1 truncate" title={job.name}>{job.name}</span>
                 {job.ms === null ? null : <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">{jobTime(job)}</span>}
                 <IconButton label={`Close ${job.name}`} tooltip="Close" onClick={() => opened.toggle(id)}>
                   <Icon name="X" aria-hidden className="size-3.5" />
@@ -458,9 +458,9 @@ function Group({ stage, index, span, opened }: { stage: PipelineStage; index: nu
           >
             <Chevron open={open} />
             <StatusMark status={stage.status} />
-            <span className="min-w-0 max-w-[70%] shrink-0 truncate text-[13px] font-medium text-foreground">{stage.name}</span>
+            <span className="min-w-0 max-w-[70%] shrink-0 truncate text-[13px] font-medium text-foreground" title={stage.name ?? undefined}>{stage.name}</span>
             <span className="sr-only">, {STATUS_LABEL[stage.status]}</span>
-            <span className="min-w-0 truncate tabular-nums text-muted-foreground">{groupCounts(stage)}</span>
+            <span className="min-w-0 truncate tabular-nums text-muted-foreground" title={groupCounts(stage)}>{groupCounts(stage)}</span>
           </button>
           {stage.url === null ? null : <OutLink url={stage.url} label={`Open the ${stage.name} run`} />}
         </div>
@@ -493,7 +493,7 @@ function Header({ run }: { run: PipelineRun }) {
   const tone = TONE[run.status];
   const running = run.status === "in_progress" || run.status === "queued";
   const facts: ReactNode[] = [];
-  if (run.title !== null && run.name !== null) facts.push(<span key="name" className="min-w-0 truncate font-medium text-foreground">{run.name}</span>);
+  if (run.title !== null && run.name !== null) facts.push(<span key="name" className="min-w-0 truncate font-medium text-foreground" title={run.name}>{run.name}</span>);
   facts.push(
     <span key="state" className={cn("shrink-0 font-medium", TONE_TEXT[tone])}>
       {STATUS_LABEL[run.status]}
@@ -520,7 +520,7 @@ function Header({ run }: { run: PipelineRun }) {
       <span key="branch" className="flex min-w-0 items-center gap-1" title={run.branch}>
         <Icon name="GitBranch" aria-hidden className="size-3 shrink-0" />
         <span className="sr-only">Branch </span>
-        <span className="min-w-0 truncate rounded-sm bg-surface-recessed px-1 font-mono text-[11px]">{run.branch}</span>
+        <span className="min-w-0 truncate rounded-sm bg-surface-recessed px-1 font-mono text-[11px]" title={run.branch}>{run.branch}</span>
       </span>,
     );
   }

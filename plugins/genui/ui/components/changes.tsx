@@ -363,7 +363,7 @@ function FileRow({
           <KindMark file={file} />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex min-w-0 items-baseline font-mono text-xs leading-5" title={file.path}>
-              <span className="min-w-0 truncate text-muted-foreground">{directory}</span>
+              <span className="min-w-0 truncate text-muted-foreground" title={directory}>{directory}</span>
               <span className={cn("max-w-full shrink-0 truncate text-foreground", file.kind === "deleted" && "line-through decoration-muted-foreground/60")}>
                 {name}
               </span>

@@ -50,6 +50,9 @@ export const FIELD = cn(
 /** The small caption above a control. */
 export const CAPTION = "text-xs leading-5 text-muted-foreground";
 
+/** A caption that names a control or a group: one line, ending in "…" when it doesn't fit. */
+export const CAPTION_LINE = `${CAPTION} block min-w-0 max-w-full truncate`;
+
 export function Slider({ props }: { props: PropsOf<"Slider"> }) {
   const { setValue } = useUiRuntime();
   const id = useId();
@@ -294,7 +297,7 @@ export function Checklist({ props }: { props: PropsOf<"Checklist"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}

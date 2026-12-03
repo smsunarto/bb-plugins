@@ -35,7 +35,7 @@ import {
   stepperValue,
 } from "./fieldLogic";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION, FOCUS_RING, ROW_TARGET } from "./inputs";
+import { CAPTION, CAPTION_LINE, FOCUS_RING, ROW_TARGET } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { keepTyping } from "../keepTyping";
 
@@ -137,7 +137,7 @@ export function Stepper({ props }: { props: PropsOf<"Stepper"> }) {
     // Caption above the control, like the other fields, so a Row of fields lines up.
     <div className="flex min-w-0 flex-col items-start gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}
@@ -197,7 +197,7 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}
@@ -579,7 +579,7 @@ export function Rating({ props }: { props: PropsOf<"Rating"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}

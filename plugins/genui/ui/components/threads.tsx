@@ -290,7 +290,7 @@ function PendingCard({ pending, now, onOpen }: { pending: PendingAsk; now: numbe
           {pending.options.map((option, index) => (
             <li key={index} className="flex min-w-0 max-w-full">
               <Badge variant="outline" size="sm" className="min-w-0 max-w-full shrink">
-                <span className="truncate">{option}</span>
+                <span className="truncate" title={option}>{option}</span>
               </Badge>
             </li>
           ))}
@@ -354,7 +354,7 @@ function MissingRow({ id }: { id: string }) {
     <li className="flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2 last:border-b-0">
       <span aria-hidden className="size-2 shrink-0 rounded-full border border-muted-foreground/50" />
       <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="truncate font-mono text-xs leading-5 text-muted-foreground">{id}</span>
+        <span className="truncate font-mono text-xs leading-5 text-muted-foreground" title={id}>{id}</span>
         <span className="text-[11px] leading-4 text-muted-foreground">Not found in this project</span>
       </span>
     </li>

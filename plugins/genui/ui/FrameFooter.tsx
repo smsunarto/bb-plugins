@@ -133,7 +133,7 @@ export function GalleryFooter({
             <span className="sr-only">, </span>
             <span className="text-muted-foreground">{variantName(example.variant)}</span>
           </p>
-          <span className="truncate font-mono text-[11px] leading-4 text-subtle-foreground">{example.file}</span>
+          <span className="truncate font-mono text-[11px] leading-4 text-subtle-foreground" title={example.file}>{example.file}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <WithTooltip tip={open ? "Hide the source" : "Show the source"}>

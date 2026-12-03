@@ -423,7 +423,7 @@ function Failure({ test }: { test: TestCase }) {
           <div className="flex min-w-0 flex-col gap-2 pb-1 pl-10 pt-1">
             <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
               <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5">
-                {suite === null ? null : <span className="min-w-0 truncate">{suite}</span>}
+                {suite === null ? null : <span className="min-w-0 truncate" title={suite}>{suite}</span>}
                 {test.file === null ? null : <FileLink path={test.file} line={test.line} />}
               </span>
               <IconButton label={`Copy the failure of ${test.name}`} tooltip="Copy failure" onClick={copy}>

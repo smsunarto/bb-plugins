@@ -343,7 +343,7 @@ export function Tree({ props }: { props: Props }) {
                 aria-hidden
                 className="size-3.5 shrink-0 text-muted-foreground"
               />
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <span className="min-w-0 flex-1 truncate" title={item.label}>{item.label}</span>
               {item.note === null ? null : isNode(item.note) ? (
                 <span className="flex max-w-[50%] shrink-0 items-center overflow-hidden">
                   <RenderNode node={item.note} />

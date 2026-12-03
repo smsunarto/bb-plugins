@@ -260,7 +260,7 @@ function LabelChip({ name, color }: { name: string; color: string | null }) {
   return (
     <Badge variant="outline" size="sm" className="min-w-0 max-w-[11rem] shrink">
       {color === null ? null : <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />}
-      <span className="truncate">{name}</span>
+      <span className="truncate" title={name}>{name}</span>
     </Badge>
   );
 }
@@ -316,7 +316,7 @@ function Card({ card, today, open, onToggle }: { card: BoardCard; today: number;
     <>
       <span className="flex min-w-0 items-center gap-1">
         <PriorityMark priority={card.priority} />
-        {card.key === null ? null : <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground">{card.key}</span>}
+        {card.key === null ? null : <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground" title={card.key}>{card.key}</span>}
         {card.url === null ? null : <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
         <span className="flex-1" />
         {card.agents > 0 ? <LiveDot agents={card.agents} /> : null}
@@ -416,7 +416,7 @@ function Column({
     >
       <div className="hidden min-w-0 items-center gap-1 px-1 text-xs leading-5 @xl:flex">
         <StatusGlyph status={column.status} />
-        <span className="truncate font-medium text-foreground">{column.label}</span>
+        <span className="truncate font-medium text-foreground" title={column.label}>{column.label}</span>
         <span className="tabular-nums text-muted-foreground">{formatNumber(column.cards.length)}</span>
       </div>
       {column.cards.length === 0 ? (
@@ -873,14 +873,21 @@ function RoadmapList({
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             {item.milestone ? <Diamond color={color} className="size-2" /> : null}
-                            <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground">{item.title}</span>
+                            <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground" title={item.title}>{item.title}</span>
                             {item.late ? <Pill tone="bad">Late</Pill> : null}
                             <Pill tone={ROADMAP_TONE[item.status]}>{ROADMAP_STATUS_LABEL[item.status]}</Pill>
                           </span>
                           <span className="flex min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground">
-                            <span className="w-[6.75rem] shrink-0 truncate tabular-nums">
-                              {item.milestone ? formatDay(item.start, roadmap.today) : formatRange(item.start, item.end, roadmap.today)}
-                            </span>
+                            {(() => {
+                              const when = item.milestone
+                                ? formatDay(item.start, roadmap.today)
+                                : formatRange(item.start, item.end, roadmap.today);
+                              return (
+                                <span className="w-[6.75rem] shrink-0 truncate tabular-nums" title={when}>
+                                  {when}
+                                </span>
+                              );
+                            })()}
                             <span aria-hidden className="relative h-2 min-w-0 flex-1 rounded-full bg-muted">
                               {item.milestone ? (
                                 <span
@@ -949,7 +956,7 @@ function Gantt({
           {rows.map((row) =>
             row.kind === "lane" ? (
               <div key={`lane-${row.lane}`} className="flex items-end pb-1 text-[11px] font-medium uppercase tracking-[0.06em] text-muted-foreground" style={{ height: LANE_H }}>
-                <span className="truncate">{row.lane || "Other"}</span>
+                <span className="truncate" title={row.lane || "Other"}>{row.lane || "Other"}</span>
               </div>
             ) : (
               <button
@@ -965,7 +972,7 @@ function Gantt({
                 )}
                 style={{ height: ROW_H }}
               >
-                <span className="truncate">{row.item!.title}</span>
+                <span className="truncate" title={row.item!.title}>{row.item!.title}</span>
                 {row.item!.late ? (
                   <span className="shrink-0 text-[10.5px] font-medium text-destructive">
                     Late<span className="sr-only">: ended {formatDay(row.item!.end, roadmap.today)}, not done</span>
@@ -1138,7 +1145,7 @@ function HealthRow({ item, today }: { item: HealthItem; today: number }) {
             {item.owner === null ? null : (
               <>
                 <Avatar name={item.owner} />
-                <span className="truncate">{item.owner}</span>
+                <span className="truncate" title={item.owner}>{item.owner}</span>
               </>
             )}
           </span>

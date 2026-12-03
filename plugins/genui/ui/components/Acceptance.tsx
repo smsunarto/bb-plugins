@@ -352,7 +352,7 @@ function EvidenceFile({ item, tone }: { item: Extract<Evidence, { kind: "file" }
     <>
       <Icon name="FileText" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 flex-1 flex-col">
-        {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground">{item.label}</span>}
+        {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground" title={item.label}>{item.label}</span>}
         <span
           className={cn(
             "truncate font-mono text-[11px] leading-5",
@@ -395,8 +395,8 @@ function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
       <UrlLink href={item.url} title={item.url}>
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col">
-          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground">{item.label}</span>}
-          <span className="truncate text-[11.5px] leading-5 text-primary group-hover/link:underline">{host}</span>
+          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground" title={item.label}>{item.label}</span>}
+          <span className="truncate text-[11.5px] leading-5 text-primary group-hover/link:underline" title={host}>{host}</span>
         </span>
         <Icon name="ExternalLink" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </UrlLink>
@@ -437,7 +437,7 @@ function EvidenceImage({ item, order }: { item: Extract<Evidence, { kind: "image
       )}
       <figcaption className="flex min-w-0 items-baseline gap-2 text-[11px] leading-4 text-muted-foreground" title={item.src}>
         {item.label === null ? null : <span className="shrink-0 text-xs text-foreground">{item.label}</span>}
-        <span className="min-w-0 truncate font-mono">{item.src.split(/[\\/]/).pop() ?? item.src}</span>
+        <span className="min-w-0 truncate font-mono" title={item.src.split(/[\\/]/).pop() ?? item.src}>{item.src.split(/[\\/]/).pop() ?? item.src}</span>
       </figcaption>
     </figure>
   );
@@ -597,7 +597,7 @@ function Cell({ criterion, column, check, open, controls, onToggle, wide }: { cr
       style={check.status === "claimed" && !check.notApplicable ? { backgroundImage: HATCH } : undefined}
     >
       <StatusMark check={check} />
-      {wide ? null : <span className="min-w-0 truncate text-xs leading-4 text-foreground">{column}</span>}
+      {wide ? null : <span className="min-w-0 truncate text-xs leading-4 text-foreground" title={column}>{column}</span>}
       {check.evidence.length > 0 ? <span aria-hidden className={cn("absolute right-1 top-1 size-1 rounded-full bg-foreground/45", wide ? "" : "static ml-1 shrink-0")} /> : null}
     </button>
     </WithTooltip>
@@ -804,12 +804,12 @@ function CheckRow({ criterion, open, onToggle }: { criterion: Criterion; open: b
                   Needs you: {check.needs || (check.note ?? "your input")}
                 </span>
               ) : !open && check.note !== null ? (
-                <span className="truncate text-xs leading-4 text-muted-foreground">{check.note}</span>
+                <span className="truncate text-xs leading-4 text-muted-foreground" title={check.note}>{check.note}</span>
               ) : null}
             </span>
             <span className="flex shrink-0 flex-col items-end">
               <StatusText check={check} />
-              {by === null ? null : <span className="max-w-[9rem] truncate text-[11px] leading-4 text-muted-foreground">{by}</span>}
+              {by === null ? null : <span className="max-w-[9rem] truncate text-[11px] leading-4 text-muted-foreground" title={by}>{by}</span>}
             </span>
           </span>
         }

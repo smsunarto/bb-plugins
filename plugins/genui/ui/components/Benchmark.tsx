@@ -186,7 +186,7 @@ function ComparisonRow({ row, max, words, shared }: { row: Comparison; max: numb
         <span className="truncate text-[13px] leading-5 text-foreground" title={row.name}>
           {row.name}
         </span>
-        {row.note === null ? null : <span className="truncate text-[11px] leading-4 text-muted-foreground">{row.note}</span>}
+        {row.note === null ? null : <span className="truncate text-[11px] leading-4 text-muted-foreground" title={row.note}>{row.note}</span>}
         {row.comparability === null ? null : <Conditions comparability={row.comparability} shared={shared} />}
       </div>
       <div aria-hidden className="col-span-2 row-start-2 flex min-w-0 flex-col gap-1 @lg:col-span-1 @lg:col-start-2 @lg:row-start-1">

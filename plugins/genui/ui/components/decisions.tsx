@@ -83,7 +83,7 @@ function FileChip({ file }: { file: PlanFile }) {
   const content = (
     <>
       <Icon name="FileText" aria-hidden className="size-3 shrink-0" />
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="min-w-0 truncate" title={label}>{label}</span>
     </>
   );
   const shape = "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-md bg-surface-recessed px-1 font-mono text-[11.5px] leading-4";
@@ -653,7 +653,7 @@ export function Decision({ props }: { props: Props }) {
                   <dl className="m-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
                     {model.criteria.map((criterion, index) => (
                       <div key={index} className="contents">
-                        <dt className="min-w-0 truncate text-xs leading-6 text-muted-foreground">{criterion.name}</dt>
+                        <dt className="min-w-0 truncate text-xs leading-6 text-muted-foreground" title={criterion.name}>{criterion.name}</dt>
                         <dd className="m-0">{scoreCell(option.scores[index])}</dd>
                       </div>
                     ))}

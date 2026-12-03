@@ -270,7 +270,7 @@ function ListValue({ value }: { value: ListRow["value"] }): ReactNode {
   }
   if (typeof value === "object") return null;
   return (
-    <span className="max-w-[45%] shrink-0 truncate text-right text-sm tabular-nums text-muted-foreground">{String(value)}</span>
+    <span className="max-w-[45%] shrink-0 truncate text-right text-sm tabular-nums text-muted-foreground" title={String(value)}>{String(value)}</span>
   );
 }
 

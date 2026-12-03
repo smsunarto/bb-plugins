@@ -885,7 +885,7 @@ export function FullScreen({
         {/* Its own layer, so a dismiss drag can fade it while the picture stays solid. */}
         <div aria-hidden data-genui-viewer-backdrop="" className={cn("absolute inset-0 -z-10", TONES[tone].backdrop)} style={BACKDROP_FADE} />
         <div className="flex shrink-0 items-center justify-between gap-3 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]" style={CHROME_FADE}>
-          <span className={cn("min-w-0 truncate text-xs tabular-nums", TONES[tone].muted)}>{status}</span>
+          <span className={cn("min-w-0 truncate text-xs tabular-nums", TONES[tone].muted)} title={typeof status === "string" ? status : undefined}>{status}</span>
           <span className="flex shrink-0 items-center gap-2">
             {actions}
             <ViewerButton ref={close} tone={tone} label="Close" tooltip="Close (Esc)" onClick={onClose}>

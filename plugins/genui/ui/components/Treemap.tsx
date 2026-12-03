@@ -88,7 +88,9 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
                   <Fragment key={node.path}>
                     <BreadcrumbItem className="min-w-0">
                       {last ? (
-                        <BreadcrumbPage className="truncate font-[inherit]">{name}</BreadcrumbPage>
+                        <BreadcrumbPage className="truncate font-[inherit]" title={name}>
+                          {name}
+                        </BreadcrumbPage>
                       ) : (
                         <BreadcrumbLink asChild>
                           <Button
@@ -96,9 +98,9 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
                             variant="link"
                             size="sm"
                             onClick={() => go(node.path)}
-                            className="h-auto truncate p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground"
+                            className="h-auto min-w-0 shrink p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground"
                           >
-                            {name}
+                            <span className="min-w-0 truncate" title={name}>{name}</span>
                           </Button>
                         </BreadcrumbLink>
                       )}
@@ -244,7 +246,7 @@ function TileView({
             {node.name}
             {holder ? <span className="font-normal text-muted-foreground"> · {size}</span> : null}
           </span>
-          {showSize ? <span className="truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground">{size}</span> : null}
+          {showSize ? <span className="truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground" title={size}>{size}</span> : null}
         </div>
       ) : null}
     </div>

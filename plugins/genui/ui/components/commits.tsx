@@ -86,7 +86,7 @@ function Divergence({ view }: { view: CommitsView }) {
       <span className="shrink-0 whitespace-nowrap">
         <span className="font-medium text-foreground">{formatNumber(view.behind ?? 0)}</span> behind
       </span>
-      <span className="min-w-0 truncate font-mono text-[11.5px]">{view.base}</span>
+      <span className="min-w-0 truncate font-mono text-[11.5px]" title={view.base}>{view.base}</span>
     </span>
   );
 }
@@ -158,7 +158,7 @@ function CommitRow({ threadId, commit, now }: { threadId: string; commit: Commit
           </span>
           <span className="flex shrink-0 items-baseline gap-2 text-[11px] leading-4 text-muted-foreground">
             <span className="font-mono">{commit.shortSha}</span>
-            <span className="max-w-[10rem] truncate">{commit.author}</span>
+            <span className="max-w-[10rem] truncate" title={commit.author}>{commit.author}</span>
             <time dateTime={new Date(commit.authoredAt).toISOString()} title={EXACT_TIME.format(commit.authoredAt)} className="tabular-nums">
               {relativeTime(commit.authoredAt, now)}
             </time>
