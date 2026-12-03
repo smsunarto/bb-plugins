@@ -197,7 +197,7 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
   });
 
   const resolved = getResolvedHeaderBar(CAPTAIN_A);
-  expect(resolved.slots.lineage?.label).toBe("Captain");
+  expect(resolved.slots.lineage).toBeUndefined();
   expect(resolved.slots.threads?.menu?.triggerLabel).toBe("1 crew");
   expect(resolved.slots.threads?.menu?.ariaLabel).toBe("1 crew thread — jump to thread");
   expect(resolved.slots.action?.label).toBe("Overview");
@@ -206,6 +206,72 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
     resolved.slots.action?.onClick?.();
   });
   expect(openTabs.at(-1)).toMatchObject({ tab: CAPTAIN_OVERVIEW_TAB });
+});
+
+function captainSegmentText(threadId: string): string[] {
+  const resolved = getResolvedHeaderBar(threadId);
+  return [...resolved.left, ...resolved.right].flatMap((segment) =>
+    [segment.label, segment.ariaLabel, segment.title, segment.menu?.triggerLabel].filter(
+      (text): text is string => text !== undefined,
+    ),
+  );
+}
+
+test.each([
+  { count: 1, trigger: "1 crew" },
+  { count: 3, trigger: "3 crew" },
+])(
+  "captain thread strip opens on the crew control with no Captain label ($count crew)",
+  async ({ count, trigger }) => {
+    const members = Array.from({ length: count }, (_, index) =>
+      member({ threadId: `thr_crew_${index + 1}`, title: `Worker ${index + 1}` }),
+    );
+    const { slot } = renderHeader(CAPTAIN_A, {
+      captains: [CAPTAIN_A],
+      panelOpen: true,
+      compactViewport: false,
+      rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", members) },
+    });
+
+    await waitFor(() => {
+      expect(getResolvedHeaderBar(CAPTAIN_A).slots.threads?.menu?.triggerLabel).toBe(trigger);
+    });
+
+    const resolved = getResolvedHeaderBar(CAPTAIN_A);
+    expect(resolved.slots.lineage).toBeUndefined();
+    expect(resolved.left).toEqual([]);
+    expect(resolved.right[0]?.slot).toBe("threads");
+    expect(captainSegmentText(CAPTAIN_A).some((text) => /captain/i.test(text))).toBe(false);
+
+    const last = resolved.slots.threads?.menu?.items.at(-1);
+    act(() => {
+      last?.onSelect();
+    });
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+      method: "toThread",
+      threadId: `thr_crew_${count}`,
+    });
+  },
+);
+
+test("captain thread with no crew shows a plain No active crew note beside Overview", async () => {
+  renderHeader(CAPTAIN_A, {
+    captains: [CAPTAIN_A],
+    panelOpen: false,
+    compactViewport: false,
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
+  });
+
+  await waitFor(() => {
+    expect(getResolvedHeaderBar(CAPTAIN_A).slots.action?.label).toBe("Overview");
+  });
+
+  const resolved = getResolvedHeaderBar(CAPTAIN_A);
+  expect(resolved.slots.lineage).toBeUndefined();
+  expect(resolved.slots.threads?.label).toBe("No active crew");
+  expect(resolved.slots.threads?.glyph).toBeUndefined();
+  expect(resolved.slots.threads?.onClick).toBeUndefined();
+  expect(resolved.right.map((segment) => segment.slot)).toEqual(["threads", "action"]);
 });
 
 test("captain thread publishes nothing when crew is empty and desktop side panel is open", async () => {

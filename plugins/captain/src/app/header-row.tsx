@@ -240,32 +240,29 @@ function buildCaptainThreadSegments(args: {
   readonly onOpenOverview: () => void;
 }): readonly HeaderBarSegment[] {
   const { roster, threadId, showOverview, onNavigate, onOpenOverview } = args;
-  const { captain, members } = roster;
+  const { members } = roster;
   if (members.length === 0 && !showOverview) return EMPTY_SEGMENTS;
 
+  // The Captain thread names itself in its title, so the strip opens on the
+  // crew control rather than a "Captain" label.
   const segments: HeaderBarSegment[] = [
-    {
-      owner: "captain",
-      slot: "lineage",
-      priority: CAPTAIN_SEGMENT_PRIORITY,
-      glyph: captainGlyph(captain.icon),
-      label: members.length === 0 ? "Captain · no active crew" : "Captain",
-      tone: "muted",
-      testId: "captain-hb-lineage",
-    },
+    members.length === 0
+      ? {
+          owner: "captain",
+          slot: "threads",
+          priority: CAPTAIN_SEGMENT_PRIORITY,
+          label: "No active crew",
+          tone: "muted",
+          testId: "captain-hb-threads",
+        }
+      : buildCrewThreadsSegment({
+          title: `Crew (${members.length})`,
+          ariaLabel: `${members.length} crew ${members.length === 1 ? "thread" : "threads"} — jump to thread`,
+          members,
+          currentThreadId: threadId,
+          onNavigate,
+        }),
   ];
-
-  if (members.length > 0) {
-    segments.push(
-      buildCrewThreadsSegment({
-        title: `Crew (${members.length})`,
-        ariaLabel: `${members.length} crew ${members.length === 1 ? "thread" : "threads"} — jump to thread`,
-        members,
-        currentThreadId: threadId,
-        onNavigate,
-      }),
-    );
-  }
 
   if (showOverview) {
     segments.push({
