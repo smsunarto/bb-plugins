@@ -6,7 +6,13 @@ import type { PluginKvStorage } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Account } from "./contracts.js";
-import { AccountStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
+import {
+  AccountStore,
+  PoolAffinityStore,
+  QUOTA_MIGRATIONS,
+  QUOTA_SCHEMA_VERSION,
+  QuotaStore,
+} from "./store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -56,6 +62,104 @@ describe("AccountStore", () => {
     expect(await store.list()).toEqual([expect.objectContaining({ accountUuid: null })]);
   });
 
+  it("drops Antigravity profile accounts stored before BBP-271 once per start, retrying after a failure", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));
+    const host = createFakePluginHost({ pluginId: "account-pool", dataDir });
+    const secretsDir = path.join(dataDir, "secrets");
+    const kv = host.bb.storage.kv;
+    let reads = 0;
+    let writes = 0;
+    let failWrite = true;
+    const store = new AccountStore(
+      {
+        get: (key) => {
+          if (key === "accounts:v1") reads++;
+          return kv.get(key);
+        },
+        set: async (key, value) => {
+          writes++;
+          if (failWrite) {
+            failWrite = false;
+            throw new Error("interrupted");
+          }
+          await kv.set(key, value);
+        },
+        delete: (key) => kv.delete(key),
+        list: (prefix) => kv.list(prefix),
+      },
+      secretsDir,
+    );
+    const profileSecret = path.join(
+      secretsDir,
+      "account-11111111-1111-4111-8111-111111111111.json",
+    );
+    await fs.mkdir(secretsDir, { recursive: true });
+    await fs.writeFile(profileSecret, "{}");
+    const stored = {
+      kind: "oauth",
+      email: null,
+      accountUuid: null,
+      subscriptionType: null,
+      rateLimitTier: null,
+      enabled: true,
+      priority: 100,
+      createdAt: 1,
+      lastUsedAt: null,
+      lastUsedHostId: null,
+    };
+    await host.bb.storage.kv.set("accounts:v1", [
+      {
+        ...stored,
+        id: "11111111-1111-4111-8111-111111111111",
+        provider: "antigravity",
+        label: "Antigravity (11111111)",
+        antigravityHostId: "host-one",
+        antigravityProfileId: "22222222-2222-4222-8222-222222222222",
+        antigravityGeminiDir: "/home/me/.bb-plugins/account-pool-plus/antigravity-profiles/x",
+        antigravityAppDataDir: "antigravity-cli",
+      },
+      {
+        ...stored,
+        id: "33333333-3333-4333-8333-333333333333",
+        provider: "claude",
+        label: "claude",
+        // A stray retired field must not make the strict schema reject the account.
+        antigravityHostId: "host-one",
+      },
+    ]);
+    cleanups.push(async () => {
+      await host.harness.lifecycle.dispose();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    });
+
+    // Interrupted after deleting the secret file: the next start finishes the job.
+    await expect(store.initialize()).rejects.toThrow("interrupted");
+    await expect(fs.access(profileSecret)).rejects.toThrow();
+    await store.initialize();
+    expect(reads).toBe(2);
+    expect(writes).toBe(2);
+
+    // Once it has run, later calls and secret writes do not read the accounts again.
+    await store.initialize();
+    await store.writeSecret("33333333-3333-4333-8333-333333333333", {
+      kind: "api-key",
+      apiKey: "sk-test",
+    });
+    expect(reads).toBe(2);
+    expect(writes).toBe(2);
+
+    const accounts = await store.list();
+    expect(accounts.map(({ id, provider }) => ({ id, provider }))).toEqual([
+      { id: "33333333-3333-4333-8333-333333333333", provider: "claude" },
+    ]);
+    expect(accounts[0]).not.toHaveProperty("antigravityHostId");
+
+    // A new start finds nothing retired and keeps the cleaned list.
+    const restarted = new AccountStore(kv, secretsDir);
+    await restarted.initialize();
+    expect(await restarted.list()).toHaveLength(1);
+  });
+
   it("preserves both accounts added concurrently", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));
     const host = createFakePluginHost({ pluginId: "account-pool", dataDir });
@@ -88,6 +192,37 @@ describe("AccountStore", () => {
     expect((await store.list()).map((entry) => entry.id).sort()).toEqual(
       [first.id, second.id].sort(),
     );
+  });
+});
+
+describe("PoolAffinityStore", () => {
+  it("drops Antigravity routing rows left from before BBP-271", () => {
+    const database = new Database(":memory:");
+    const retired = QUOTA_SCHEMA_VERSION.antigravityRouting;
+    for (const migration of QUOTA_MIGRATIONS.slice(0, retired)) database.exec(migration);
+    database
+      .prepare("INSERT INTO pool_active_account (provider, account_id) VALUES (?, ?)")
+      .run("antigravity", "11111111-1111-4111-8111-111111111111");
+    database
+      .prepare("INSERT INTO pool_active_account (provider, account_id) VALUES (?, ?)")
+      .run("codex", "22222222-2222-4222-8222-222222222222");
+    const affinity = new PoolAffinityStore(database);
+    affinity.putBinding(JSON.stringify(["antigravity", "host-one", "thread-one"]), {
+      accountId: "11111111-1111-4111-8111-111111111111",
+      lastUsedAt: 10,
+    });
+    affinity.putBinding(JSON.stringify(["codex", "host-one", "thread-one"]), {
+      accountId: "22222222-2222-4222-8222-222222222222",
+      lastUsedAt: 10,
+    });
+    for (const migration of QUOTA_MIGRATIONS.slice(retired)) database.exec(migration);
+
+    expect([...affinity.loadActiveAccounts()]).toEqual([
+      ["codex", { accountId: "22222222-2222-4222-8222-222222222222" }],
+    ]);
+    expect([...affinity.loadBindings(0, 100).keys()]).toEqual([
+      JSON.stringify(["codex", "host-one", "thread-one"]),
+    ]);
   });
 });
 
@@ -180,7 +315,7 @@ describe("QuotaStore", () => {
 
   it("moves stored Claude five-hour and seven-day columns into limit windows", () => {
     const database = new Database(":memory:");
-    const moveMigration = QUOTA_MIGRATIONS.length - 1;
+    const moveMigration = QUOTA_SCHEMA_VERSION.claudeWindowColumns;
     for (const migration of QUOTA_MIGRATIONS.slice(0, moveMigration)) database.exec(migration);
     const claudeId = "11111111-1111-4111-8111-111111111111";
     const codexId = "22222222-2222-4222-8222-222222222222";
@@ -214,7 +349,7 @@ describe("QuotaStore", () => {
       50,
     );
     insert.run(codexId, null, null, null, null, null, null, codexWindows, 60);
-    database.exec(QUOTA_MIGRATIONS[moveMigration] ?? "");
+    for (const migration of QUOTA_MIGRATIONS.slice(moveMigration)) database.exec(migration);
     const quotas = new QuotaStore(database);
 
     expect(quotas.get(claudeId).limitWindows).toEqual([

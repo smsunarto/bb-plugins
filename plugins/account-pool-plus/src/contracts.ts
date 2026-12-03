@@ -45,20 +45,17 @@ export const accountPoolConfigSetInputSchema = z
   })
   .strict();
 
-export const poolAvailabilitySchema = z
-  .object({
-    claude: z.boolean(),
-    codex: z.boolean(),
-    antigravity: z.boolean().default(false),
-  })
-  .strict();
+/** Not strict: a parent hub from before BBP-271 also reports `antigravity`, which is dropped. */
+export const poolAvailabilitySchema = z.object({
+  claude: z.boolean(),
+  codex: z.boolean(),
+});
 
 export type PoolAvailability = z.infer<typeof poolAvailabilitySchema>;
 
 export const UNAVAILABLE_POOL: PoolAvailability = {
   claude: false,
   codex: false,
-  antigravity: false,
 };
 
 export type AccountPoolConfigSetInput = z.infer<typeof accountPoolConfigSetInputSchema>;
@@ -68,7 +65,7 @@ export interface AccountPoolConfigController {
   set: (input: AccountPoolConfigSetInput) => Promise<AccountPoolConfig>;
 }
 
-export const providerSchema = z.enum(["claude", "codex", "antigravity"]);
+export const providerSchema = z.enum(["claude", "codex"]);
 export type PoolProvider = z.infer<typeof providerSchema>;
 export const accountKindSchema = z.enum(["oauth", "api-key"]);
 export const modelFamilySchema = z.enum(["fable", "sonnet", "opus", "haiku", "other"]);
@@ -130,10 +127,6 @@ export const accountSchema = z
     email: z.string().email().nullable(),
     accountUuid: z.string().uuid().nullable().default(null),
     codexAccountId: z.string().min(1).optional(),
-    antigravityHostId: z.string().min(1).optional(),
-    antigravityProfileId: z.string().uuid().optional(),
-    antigravityGeminiDir: z.string().min(1).optional(),
-    antigravityAppDataDir: z.string().min(1).optional(),
     subscriptionType: z.string().nullable(),
     rateLimitTier: z.string().nullable(),
     enabled: z.boolean(),
@@ -163,20 +156,9 @@ export const apiKeySecretSchema = z
   })
   .strict();
 
-export const profileSecretSchema = z
-  .object({
-    kind: z.literal("profile"),
-    hostId: z.string().min(1),
-    profileId: z.string().uuid(),
-    geminiDir: z.string().min(1),
-    appDataDir: z.string().min(1),
-  })
-  .strict();
-
 export const accountSecretSchema = z.discriminatedUnion("kind", [
   oauthSecretSchema,
   apiKeySecretSchema,
-  profileSecretSchema,
 ]);
 
 export type AccountSecret = z.infer<typeof accountSecretSchema>;
@@ -266,7 +248,6 @@ export const statusSchema = z
       .object({
         claude: z.boolean(),
         codex: z.boolean(),
-        antigravity: z.boolean(),
       })
       .strict(),
     parent: z
@@ -347,45 +328,6 @@ export const codexLoginPollSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("complete"), account: accountSummarySchema }).strict(),
   z.object({ status: z.literal("error"), message: z.string().min(1) }).strict(),
 ]);
-
-export const antigravityLoginTargetSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("add"),
-      label: z.string().min(1).nullable(),
-      priority: z.number().int(),
-      hostId: z.string().min(1).nullable().optional(),
-    })
-    .strict(),
-  z.object({ kind: z.literal("relogin"), accountId: z.string().uuid() }).strict(),
-]);
-
-export type AntigravityLoginTarget = z.infer<typeof antigravityLoginTargetSchema>;
-
-export const antigravityLoginStartSchema = z
-  .object({
-    sessionId: z.string().uuid(),
-    hostId: z.string().min(1),
-    authorizeUrl: z.string().url(),
-  })
-  .strict();
-
-export type AntigravityLoginStart = z.infer<typeof antigravityLoginStartSchema>;
-
-export const antigravityLoginCompleteInputSchema = z
-  .object({
-    sessionId: z.string().uuid(),
-    pasted: z.string().trim().min(1),
-  })
-  .strict();
-
-export type AntigravityLoginCompleteInput = z.infer<typeof antigravityLoginCompleteInputSchema>;
-
-export const antigravityLoginCancelInputSchema = z
-  .object({ sessionId: z.string().uuid() })
-  .strict();
-
-export const antigravityLoginCancelSchema = z.object({ cancelled: z.boolean() }).strict();
 
 export const accountIdInputSchema = z.object({ id: z.string().uuid() }).strict();
 

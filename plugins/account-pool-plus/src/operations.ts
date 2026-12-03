@@ -1,10 +1,8 @@
-import { randomUUID } from "node:crypto";
 import type {
   Account,
   AccountAddInput,
   AccountSecret,
   AccountSummary,
-  AntigravityLoginTarget,
   HubTokenSummary,
   LoginTarget,
   PoolProvider,
@@ -15,8 +13,6 @@ import type { AccountPoolHub } from "./hub.js";
 import type { AccountStore, HubTokenStore, QuotaStore, RoutingStore } from "./store.js";
 import type { ClaudeOAuthAccount } from "./oauth-login.js";
 import type { CodexDeviceAccount } from "./codex-device-login.js";
-import type { AntigravityAuthenticatedProfile } from "./antigravity-login.js";
-import { limitWindowsFromAntigravityProbe } from "./antigravity-adapter.js";
 
 interface PoolHost {
   id: string;
@@ -73,10 +69,6 @@ export class PoolOperations {
     private readonly onAccountsChanged: () => void = () => {},
     private readonly onAccountEnabled: (accountId: string) => Promise<void> = async () => {},
     private readonly parentStatus: () => Promise<PoolStatus["parent"]> = async () => null,
-    private readonly onAntigravityProfileRemoved: (
-      hostId: string,
-      profileId: string,
-    ) => Promise<void> = async () => {},
   ) {}
 
   async add(input: AccountAddInput): Promise<Account> {
@@ -156,117 +148,6 @@ export class PoolOperations {
     return summary;
   }
 
-  async resolveAntigravityLoginTarget(
-    target: AntigravityLoginTarget,
-  ): Promise<{ hostId: string; profileId: string }> {
-    if (target.kind === "relogin") {
-      const account = await this.reloginAccount("antigravity", target.accountId);
-      if (!account.antigravityHostId || !account.antigravityProfileId) {
-        throw new LoginTargetError(
-          `${account.label} is missing Antigravity host profile metadata.`,
-        );
-      }
-      return {
-        hostId: account.antigravityHostId,
-        profileId: account.antigravityProfileId,
-      };
-    }
-    const hosts = await this.listHosts();
-    if (hosts.length === 0) {
-      throw new LoginTargetError("No enrolled host is available for Antigravity login.");
-    }
-    const requested = target.hostId?.trim();
-    if (requested) {
-      const matches = hosts.filter((host) => host.id === requested || host.name === requested);
-      if (matches.length === 0) {
-        throw new LoginTargetError(`Host ${requested} does not exist.`);
-      }
-      if (matches.length > 1) {
-        throw new LoginTargetError(`Host name ${requested} matches more than one host.`);
-      }
-      return { hostId: matches[0]!.id, profileId: randomUUID() };
-    }
-    return { hostId: hosts[0]!.id, profileId: randomUUID() };
-  }
-
-  async addAntigravityProfile(
-    authenticated: AntigravityAuthenticatedProfile,
-    target: AntigravityLoginTarget,
-  ): Promise<Account> {
-    const profileSecret: AccountSecret = {
-      kind: "profile",
-      hostId: authenticated.hostId,
-      profileId: authenticated.profileId,
-      geminiDir: authenticated.geminiDir,
-      appDataDir: authenticated.appDataDir,
-    };
-    const now = this.now();
-    let account: Account;
-    if (target.kind === "relogin") {
-      const existing = await this.reloginAccount("antigravity", target.accountId);
-      const updated = await this.accounts.applyLogin(existing.id, {
-        email: existing.email,
-        accountUuid: existing.accountUuid,
-        subscriptionType: existing.subscriptionType,
-        rateLimitTier: existing.rateLimitTier,
-        antigravityHostId: authenticated.hostId,
-        antigravityProfileId: authenticated.profileId,
-        antigravityGeminiDir: authenticated.geminiDir,
-        antigravityAppDataDir: authenticated.appDataDir,
-      });
-      if (updated === null) {
-        throw new LoginTargetError(`Account ${existing.id} no longer exists.`);
-      }
-      await this.hub.replaceSecret(existing.id, profileSecret);
-      account = updated;
-    } else {
-      account = await this.accounts.add(
-        {
-          provider: "antigravity",
-          kind: "oauth",
-          label: target.label ?? authenticated.label,
-          email: null,
-          accountUuid: null,
-          antigravityHostId: authenticated.hostId,
-          antigravityProfileId: authenticated.profileId,
-          antigravityGeminiDir: authenticated.geminiDir,
-          antigravityAppDataDir: authenticated.appDataDir,
-          subscriptionType: null,
-          rateLimitTier: null,
-          enabled: true,
-          priority: target.priority,
-        },
-        profileSecret,
-      );
-    }
-
-    const prior = this.quotas.get(account.id);
-    if (authenticated.usage.status === "ok") {
-      this.quotas.put({
-        ...prior,
-        limitWindows: limitWindowsFromAntigravityProbe(authenticated.usage, now),
-        observedAt: now,
-        heldUntil: null,
-        error: null,
-      });
-    } else if (authenticated.usage.status === "no_quota") {
-      this.quotas.put({
-        ...prior,
-        limitWindows: [],
-        observedAt: now,
-        heldUntil: null,
-        error: null,
-      });
-    } else {
-      this.quotas.put({
-        ...prior,
-        error: authenticated.usage.message,
-      });
-    }
-    this.onAccountsChanged();
-    return account;
-  }
-
   private async saveLogin(login: OAuthLogin, target: LoginTarget): Promise<Account> {
     if (target.kind === "relogin") {
       return this.relogin(login, target.accountId);
@@ -311,12 +192,7 @@ export class PoolOperations {
       throw new LoginTargetError(`Account ${accountId} does not exist.`);
     }
     if (account.provider !== provider) {
-      const providerName =
-        account.provider === "claude"
-          ? "Claude"
-          : account.provider === "codex"
-            ? "Codex"
-            : "Antigravity";
+      const providerName = account.provider === "claude" ? "Claude" : "Codex";
       throw new LoginTargetError(`${account.label} is a ${providerName} account.`);
     }
     if (account.kind !== "oauth") {
@@ -330,20 +206,9 @@ export class PoolOperations {
   }
 
   async remove(id: string): Promise<boolean> {
-    const existing = await this.accounts.get(id);
     const removed = await this.accounts.remove(id);
     if (removed) {
       this.quotas.remove(id);
-      if (
-        existing?.provider === "antigravity" &&
-        existing.antigravityHostId &&
-        existing.antigravityProfileId
-      ) {
-        await this.onAntigravityProfileRemoved(
-          existing.antigravityHostId,
-          existing.antigravityProfileId,
-        ).catch(() => undefined);
-      }
       this.onAccountsChanged();
     }
     return removed;
@@ -397,10 +262,9 @@ export class PoolOperations {
     await this.hubTokens.prune(hosts.map((host) => host.id));
     const status = await this.hub.status();
     const hostNames = new Map(hosts.map((host) => [host.id, host.name]));
-    const [claude, codex, antigravity] = await Promise.all([
+    const [claude, codex] = await Promise.all([
       this.routing.isProviderEnabled("claude"),
       this.routing.isProviderEnabled("codex"),
-      this.routing.isProviderEnabled("antigravity"),
     ]);
     const enrichedHosts: HubTokenSummary[] = [];
     for (const token of status.hosts) {
@@ -422,7 +286,7 @@ export class PoolOperations {
       hosts: enrichedHosts,
       availableHosts: hosts.map((host) => ({ id: host.id, name: host.name })),
       accounts: enrichedAccounts,
-      routing: { claude, codex, antigravity },
+      routing: { claude, codex },
       parent: await this.parentStatus(),
     };
   }
@@ -449,16 +313,9 @@ export class PoolOperations {
     return { threadId, bypassed };
   }
 
-  async hasUsableEnabledAccount(provider: PoolProvider, hostId?: string): Promise<boolean> {
+  async hasUsableEnabledAccount(provider: PoolProvider): Promise<boolean> {
     for (const account of await this.accounts.list()) {
       if (!account.enabled || account.provider !== provider) continue;
-      if (
-        provider === "antigravity" &&
-        hostId !== undefined &&
-        account.antigravityHostId !== hostId
-      ) {
-        continue;
-      }
       try {
         await this.accounts.readSecret(account.id);
         return true;

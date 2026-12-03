@@ -1216,7 +1216,7 @@ describe("Account Pool plugin", () => {
       }),
     ).resolves.toBeNull();
     expect(host.harness.inspection.needsConfigurationMessages).toEqual([
-      "Add and enable a Claude, Codex, or Antigravity account with `bb pool account add`.",
+      "Add and enable a Claude or Codex account with `bb pool account add`.",
     ]);
     const hello = helloResponse();
     expect(hello.status).toBe(200);
@@ -5651,7 +5651,6 @@ describe("Account Pool plugin", () => {
     expect(result.routing).toEqual({
       claude: false,
       codex: true,
-      antigravity: true,
     });
   });
 
@@ -7233,7 +7232,6 @@ describe("Account Pool nested proxy", () => {
     expect(await allowed.json()).toEqual({
       claude: true,
       codex: false,
-      antigravity: false,
     });
   });
 });

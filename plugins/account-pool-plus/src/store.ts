@@ -21,6 +21,50 @@ import {
 const ACCOUNTS_KEY = "accounts:v1";
 const ACCOUNT_LAST_USED_PERSIST_MS = 60 * 1_000;
 const accountsSchema = z.array(accountSchema);
+/** Account fields only the retired Antigravity provider wrote (removed in BBP-271). */
+const RETIRED_ACCOUNT_FIELDS = new Set([
+  "antigravityHostId",
+  "antigravityProfileId",
+  "antigravityGeminiDir",
+  "antigravityAppDataDir",
+]);
+
+/** Whether a stored account belongs to, or carries fields of, the retired Antigravity provider. */
+function isRetired(account: unknown): boolean {
+  if (typeof account !== "object" || account === null) return false;
+  return (
+    (account as { provider?: unknown }).provider === "antigravity" ||
+    Object.keys(account).some((field) => RETIRED_ACCOUNT_FIELDS.has(field))
+  );
+}
+
+/**
+ * The stored accounts without retired Antigravity accounts and fields, and the ids
+ * it dropped, or null when nothing stored is retired. The strict account schema
+ * would otherwise reject the whole list.
+ */
+function withoutRetiredAccounts(value: unknown): { accounts: unknown[]; dropped: string[] } | null {
+  if (!Array.isArray(value) || !value.some(isRetired)) return null;
+  const accounts: unknown[] = [];
+  const dropped: string[] = [];
+  for (const account of value) {
+    if (!isRetired(account)) {
+      accounts.push(account);
+      continue;
+    }
+    const stored = account as Record<string, unknown>;
+    if (stored.provider === "antigravity") {
+      if (typeof stored.id === "string") dropped.push(stored.id);
+      continue;
+    }
+    accounts.push(
+      Object.fromEntries(
+        Object.entries(stored).filter(([field]) => !RETIRED_ACCOUNT_FIELDS.has(field)),
+      ),
+    );
+  }
+  return { accounts, dropped };
+}
 const HUB_TOKEN_PREFIX = "hub-token-";
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
 const HUB_TOKEN_LAST_USED_PERSIST_MS = 60 * 1_000;
@@ -95,9 +139,38 @@ export class AccountStore {
     private readonly secretsDir: string,
   ) {}
 
+  /** Retired-account cleanup for this start; cleared when it fails, so a retry runs it again. */
+  private retiredDropped: Promise<void> | null = null;
+
   async initialize(): Promise<void> {
+    await this.ensureSecretsDir();
+    this.retiredDropped ??= this.dropRetiredAccounts().catch((error: unknown) => {
+      this.retiredDropped = null;
+      throw error;
+    });
+    await this.retiredDropped;
+  }
+
+  private async ensureSecretsDir(): Promise<void> {
     await fs.mkdir(this.secretsDir, { recursive: true, mode: 0o700 });
     await fs.chmod(this.secretsDir, 0o700);
+  }
+
+  /**
+   * Once per start, drop Antigravity accounts, which BBP-271 retired: delete their secret
+   * files, then store the list without them, so an interrupted run is safe to repeat. The
+   * files hold only the profile's host paths; the OAuth tokens stay in the profile
+   * directory on its host (see README).
+   */
+  private async dropRetiredAccounts(): Promise<void> {
+    const cleaned = withoutRetiredAccounts(await this.kv.get(ACCOUNTS_KEY));
+    if (cleaned === null) return;
+    for (const id of cleaned.dropped) {
+      if (z.string().uuid().safeParse(id).success) {
+        await fs.rm(this.accountSecretPath(id), { force: true });
+      }
+    }
+    await this.kv.set(ACCOUNTS_KEY, cleaned.accounts);
   }
 
   async list(): Promise<Account[]> {
@@ -207,16 +280,7 @@ export class AccountStore {
 
   async applyLogin(
     id: string,
-    identity: Pick<Account, "email" | "accountUuid" | "subscriptionType" | "rateLimitTier"> &
-      Partial<
-        Pick<
-          Account,
-          | "antigravityHostId"
-          | "antigravityProfileId"
-          | "antigravityGeminiDir"
-          | "antigravityAppDataDir"
-        >
-      >,
+    identity: Pick<Account, "email" | "accountUuid" | "subscriptionType" | "rateLimitTier">,
   ): Promise<Account | null> {
     return this.update(id, (account) => ({
       ...account,
@@ -224,18 +288,6 @@ export class AccountStore {
       accountUuid: identity.accountUuid ?? account.accountUuid,
       subscriptionType: identity.subscriptionType ?? account.subscriptionType,
       rateLimitTier: identity.rateLimitTier ?? account.rateLimitTier,
-      ...(identity.antigravityHostId === undefined
-        ? {}
-        : { antigravityHostId: identity.antigravityHostId }),
-      ...(identity.antigravityProfileId === undefined
-        ? {}
-        : { antigravityProfileId: identity.antigravityProfileId }),
-      ...(identity.antigravityGeminiDir === undefined
-        ? {}
-        : { antigravityGeminiDir: identity.antigravityGeminiDir }),
-      ...(identity.antigravityAppDataDir === undefined
-        ? {}
-        : { antigravityAppDataDir: identity.antigravityAppDataDir }),
     }));
   }
 
@@ -262,7 +314,7 @@ export class AccountStore {
   }
 
   async writeSecret(id: string, secret: AccountSecret): Promise<void> {
-    await this.initialize();
+    await this.ensureSecretsDir();
     const value = `${JSON.stringify(accountSecretSchema.parse(secret))}\n`;
     const destination = this.accountSecretPath(id);
     const temporary = `${destination}.${randomUUID()}.tmp`;
@@ -732,6 +784,17 @@ export class PoolAffinityStore {
   }
 }
 
+/**
+ * Named versions of the quota database: version N has the first N `QUOTA_MIGRATIONS`
+ * applied. Upgrade tests seed a database at one of these.
+ */
+export const QUOTA_SCHEMA_VERSION = {
+  /** Claude's five-hour and seven-day quota still live in their own columns. */
+  claudeWindowColumns: 6,
+  /** Antigravity routing rows may remain from before BBP-271. */
+  antigravityRouting: 7,
+} as const;
+
 export const QUOTA_MIGRATIONS = [
   `CREATE TABLE account_quota (
     account_id TEXT PRIMARY KEY,
@@ -788,4 +851,7 @@ export const QUOTA_MIGRATIONS = [
     five_hour_utilization = NULL, five_hour_reset_at = NULL,
     five_hour_status = NULL, seven_day_utilization = NULL,
     seven_day_reset_at = NULL, seven_day_status = NULL`,
+  // BBP-271 retired the Antigravity provider; its rows would no longer parse.
+  `DELETE FROM pool_active_account WHERE provider NOT IN ('claude', 'codex');
+  DELETE FROM pool_affinity WHERE affinity_key LIKE '["antigravity",%'`,
 ];

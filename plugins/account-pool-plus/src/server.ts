@@ -19,8 +19,6 @@ import { createUpstreamTransport, transportErrorCode } from "./upstream-transpor
 import path from "node:path";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { antigravityHostContract } from "./antigravity-host-contract.js";
-import { AntigravityOAuthLogin, type AntigravityHostBridge } from "./antigravity-login.js";
 import { registerPoolCli } from "./cli.js";
 import {
   AVAILABILITY_PATH,
@@ -62,7 +60,6 @@ export interface AccountPoolPluginOptions {
   oauthTokenUrl?: string;
   oauthProfileUrl?: string;
   codexAuthBaseUrl?: string;
-  antigravityBridge?: AntigravityHostBridge;
 }
 
 const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
@@ -78,13 +75,6 @@ const PROVIDER_ROUTING_ENV: Record<PoolProvider, readonly string[]> = {
     "BB_CLAUDE_MODELS_URL",
   ],
   codex: ["CODEX_OPENAI_BASE_URL", "CODEX_POOL_AUTH_TOKEN"],
-  antigravity: [
-    "BB_ANTIGRAVITY_GEMINI_DIR",
-    "BB_ANTIGRAVITY_APP_DATA_DIR",
-    "BB_ANTIGRAVITY_DISABLE_KEYRING",
-    "BB_ANTIGRAVITY_POOL_ACCOUNT_ID",
-    "BB_ANTIGRAVITY_POOL_ACCOUNT_LABEL",
-  ],
 };
 
 interface PoolEnvEntry {
@@ -163,18 +153,6 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
     const quotas = new QuotaStore(db);
     const transport = options.fetch === undefined ? createUpstreamTransport() : null;
     const upstreamFetch = options.fetch ?? transport?.fetch;
-    const hostClient = bb.hosts.experimental_client({
-      contract: antigravityHostContract,
-    });
-    const antigravityBridge: AntigravityHostBridge = options.antigravityBridge ?? {
-      loginStart: (hostId, input) => hostClient.call("antigravity.loginStart", input, { hostId }),
-      loginComplete: (hostId, input) =>
-        hostClient.call("antigravity.loginComplete", input, { hostId }),
-      loginCancel: (hostId, input) => hostClient.call("antigravity.loginCancel", input, { hostId }),
-      probeUsage: (hostId, input) => hostClient.call("antigravity.probeUsage", input, { hostId }),
-      removeProfile: (hostId, input) =>
-        hostClient.call("antigravity.removeProfile", input, { hostId }),
-    };
     const hub = createHub({
       accounts,
       quotas,
@@ -190,7 +168,6 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       profileUrl: options.oauthProfileUrl,
       drainTimeoutMs: options.drainTimeoutMs,
       maxAffinityBindings: options.maxAffinityBindings,
-      antigravityBridge,
       getParentRoute: proxyingParent,
       onUpstreamError: (provider, error) =>
         bb.log.warn(`Account Pooler ${provider} transport failed: ${transportErrorCode(error)}.`),
@@ -242,9 +219,6 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       () => bb.realtime.publish(ACCOUNT_POOL_ACCOUNTS_CHANGED, {}),
       (accountId) => hub.refreshUsage(accountId, true),
       parentStatus,
-      async (hostId, profileId) => {
-        await antigravityBridge.removeProfile(hostId, { profileId });
-      },
     );
     const login = new ClaudeOAuthLogin({
       fetch: upstreamFetch,
@@ -262,14 +236,9 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       validateTarget: (target) => operations.validateLoginTarget("codex", target),
       saveLogin: (authenticated, target) => operations.addCodexOAuth(authenticated, target),
     });
-    const antigravityLogin = new AntigravityOAuthLogin({
-      bridge: antigravityBridge,
-      resolveTargetHost: (target) => operations.resolveAntigravityLoginTarget(target),
-      saveLogin: (authenticated, target) => operations.addAntigravityProfile(authenticated, target),
-    });
     if ((await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
-        "Add and enable a Claude, Codex, or Antigravity account with `bb pool account add`.",
+        "Add and enable a Claude or Codex account with `bb pool account add`.",
       );
     }
     const routedProviderSchema = providerSchema;
@@ -285,9 +254,6 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
         await bb.storage.kv.get(`retry-route:${input.threadId}`),
       );
       if (!provider.success) return { kind: "not-routed" };
-      if (provider.data === "antigravity") {
-        return hub.handleProfileRetryAvailability("antigravity", input.threadId);
-      }
       const events = await bb.sdk.threads.events.list({
         threadId: input.threadId,
         types: ["client/turn/requested"],
@@ -310,9 +276,9 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
     registerUsageSource(bb, hub);
     bb.rpc.register(
       accountPoolRpcContract,
-      createRpcHandlers(operations, login, codexLogin, config, antigravityLogin),
+      createRpcHandlers(operations, login, codexLogin, config),
     );
-    registerPoolCli(bb, operations, login, codexLogin, config, antigravityLogin);
+    registerPoolCli(bb, operations, login, codexLogin, config);
     const canServe = async (provider: PoolProvider): Promise<boolean> => {
       if (!(await operations.isRoutingEnabled(provider))) return false;
       if (proxyingParent() !== null && availability !== null) {
@@ -436,71 +402,8 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       ]),
     );
     bb.providers.experimental_contributeEnvHealth("codex", () => proxiedHealth("codex"));
-    bb.providers.experimental_contributeEnv(
-      "antigravity",
-      async (context: { threadId: string | null; hostId: string }) => {
-        const { threadId, hostId } = context;
-        const bypassed = threadId !== null && (await routing.isBypassed(threadId));
-        if (
-          !bypassed &&
-          (await operations.isRoutingEnabled("antigravity")) &&
-          (await operations.hasUsableEnabledAccount("antigravity", hostId))
-        ) {
-          const selected = await hub.selectProfileAccount("antigravity", {
-            hostId,
-            threadId,
-          });
-          if (selected !== null && selected.antigravityGeminiDir) {
-            if (threadId !== null) {
-              await bb.storage.kv.set(`retry-route:${threadId}`, "antigravity");
-            }
-            return [
-              {
-                name: "BB_ANTIGRAVITY_GEMINI_DIR",
-                value: selected.antigravityGeminiDir,
-                reason: "Isolated Antigravity profile from Account Pooler+",
-              },
-              {
-                name: "BB_ANTIGRAVITY_APP_DATA_DIR",
-                value: selected.antigravityAppDataDir ?? "antigravity-cli",
-                reason: "Isolated Antigravity app data dir from Account Pooler+",
-              },
-              {
-                name: "BB_ANTIGRAVITY_DISABLE_KEYRING",
-                value: "1",
-                reason: "Use file-based token storage inside the selected Antigravity profile",
-              },
-              {
-                name: "BB_ANTIGRAVITY_POOL_ACCOUNT_ID",
-                value: selected.id,
-                reason: "Selected Antigravity pool account id",
-              },
-              {
-                name: "BB_ANTIGRAVITY_POOL_ACCOUNT_LABEL",
-                value: selected.label,
-                reason: "Selected Antigravity pool account label",
-              },
-            ];
-          }
-        }
-        if (threadId !== null) {
-          await bb.storage.kv.delete(`retry-route:${threadId}`);
-        }
-        return parentPool === null ? [] : neutralized("antigravity");
-      },
-    );
-    bb.providers.experimental_contributeEnvHealth("antigravity", async ({ hostId }) =>
-      (await operations.isRoutingEnabled("antigravity")) &&
-      (await operations.hasUsableEnabledAccount("antigravity", hostId))
-        ? {
-            label: "Pooled",
-            statusMessage: "Using isolated Antigravity profiles managed by Account Pooler+.",
-          }
-        : null,
-    );
     bb.onDispose(async () => {
       codexLogin.dispose();
-      antigravityLogin.dispose();
       let timer: ReturnType<typeof setTimeout> | null = null;
       try {
         const inspection = inspectDisableState(bb, operations);
@@ -563,7 +466,6 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
           poolAvailabilitySchema.parse({
             claude: await canServe("claude"),
             codex: await canServe("codex"),
-            antigravity: await canServe("antigravity"),
           }),
         );
       },

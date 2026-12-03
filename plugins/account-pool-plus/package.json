@@ -2,7 +2,7 @@
   "name": "@smsunarto/bb-plugin-account-pool-plus",
   "version": "0.1.0",
   "private": true,
-  "description": "Fork of BB Account Pooler with Claude, Codex, and Antigravity (Gemini OAuth profile) account pooling.",
+  "description": "Fork of BB Account Pooler with Claude and Codex account pooling.",
   "license": "MIT",
   "author": "Scott Sunarto",
   "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/account-pool-plus",
@@ -18,7 +18,7 @@
   },
   "bb": {
     "name": "Account Pooler+",
-    "description": "Routes Claude and Codex API traffic and Antigravity (Gemini) OAuth profiles across provider account pools.",
+    "description": "Routes Claude and Codex API traffic across provider account pools.",
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {
@@ -27,7 +27,6 @@
       }
     },
     "server": "./src/server.ts",
-    "host": "./src/host.ts",
     "app": "./app.tsx",
     "skills": [
       "skills"

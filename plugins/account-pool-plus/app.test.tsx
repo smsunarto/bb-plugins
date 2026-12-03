@@ -113,7 +113,7 @@ function status(accounts: AccountSummary[] = [account()]): PoolStatus {
     hosts: [{ hostId: "host-one", hostName: "bee", mintedAt: 1, lastUsedAt: 2 }],
     availableHosts: [{ id: "host-one", name: "bee" }],
     accounts,
-    routing: { claude: true, codex: true, antigravity: true },
+    routing: { claude: true, codex: true },
     parent: null,
   };
 }
@@ -175,7 +175,7 @@ describe("Account Pool parent banner", () => {
     const slot = renderWithParent({
       baseUrl: PARENT_URL,
       mode: "isolate",
-      availability: { claude: true, codex: true, antigravity: false },
+      availability: { claude: true, codex: true },
     });
     expect(await slot.findByText("Parent Account Pooler available")).toBeTruthy();
     expect(slot.getByText(/started from a thread on 127\.0\.0\.1:25231/)).toBeTruthy();
@@ -186,12 +186,12 @@ describe("Account Pool parent banner", () => {
     const slot = renderWithParent({
       baseUrl: PARENT_URL,
       mode: "proxy",
-      availability: { claude: true, codex: true, antigravity: true },
+      availability: { claude: true, codex: true },
     });
     expect(await slot.findByText("Using the parent Account Pooler")).toBeTruthy();
     expect(
       slot.getByText(
-        /Claude and Codex and Antigravity requests are sent to the pool on 127\.0\.0\.1:25231\. Accounts on this server are not used/,
+        /Claude and Codex requests are sent to the pool on 127\.0\.0\.1:25231\. Accounts on this server are not used/,
       ),
     ).toBeTruthy();
   });
@@ -200,11 +200,11 @@ describe("Account Pool parent banner", () => {
     const slot = renderWithParent({
       baseUrl: PARENT_URL,
       mode: "proxy",
-      availability: { claude: true, codex: false, antigravity: true },
+      availability: { claude: true, codex: false },
     });
     expect(
       await slot.findByText(
-        /Claude and Antigravity requests are sent to the pool on .*Codex has no accounts there, so those requests fall back/,
+        /Claude requests are sent to the pool on .*Codex has no accounts there, so those requests fall back/,
       ),
     ).toBeTruthy();
   });
@@ -213,7 +213,7 @@ describe("Account Pool parent banner", () => {
     const slot = renderWithParent({
       baseUrl: PARENT_URL,
       mode: "proxy",
-      availability: { claude: false, codex: false, antigravity: false },
+      availability: { claude: false, codex: false },
     });
     expect(await slot.findByText(/has no accounts available right now/)).toBeTruthy();
   });
@@ -247,7 +247,7 @@ describe("Account Pool settings", () => {
     window.localStorage.setItem(STATUS_CACHE_KEY, '{"accounts":"nope"}');
     const live = deferred<PoolStatus>();
     const slot = render([], { "status.get": () => live.promise });
-    expect(slot.getAllByText("Loading…")).toHaveLength(3);
+    expect(slot.getAllByText("Loading…")).toHaveLength(2);
     live.resolve(status());
     expect(await slot.findByText("person@example.com")).toBeTruthy();
   });
