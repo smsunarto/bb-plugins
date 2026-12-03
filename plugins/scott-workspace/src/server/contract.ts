@@ -26,6 +26,9 @@ const versions = z
   .record(z.string(), z.object({ title: z.number().optional(), notes: z.number().optional() }))
   .optional();
 const written = { undo: z.array(undoEntry), revision: z.number(), versions };
+const trashed = z.array(
+  z.object({ table: z.enum(["tasks", "projects", "tags"]), id: z.string().max(64) }),
+);
 
 const projectCall = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("create"), name: z.string(), color: paletteColor }),
@@ -74,7 +77,13 @@ export const workspaceRpcContract = defineRpcContract({
       ),
     /** All or nothing: refused, writing nothing, when anything the undo would put back changed since. */
     /** `revs`: each entry's document's row version after the undo, for rebaseUndo. */
-    output: z.object({ revision: z.number(), revs: z.array(z.number()), versions }),
+    /** `trashed`: the documents it moved to the trash (undoing a create), for `untrash`. */
+    output: z.object({ revision: z.number(), revs: z.array(z.number()), trashed, versions }),
+  },
+  /** Puts back documents undo moved to the trash; its undo moves them there again. */
+  untrash: {
+    input: z.object({ items: trashed.max(RESTORE_LIMIT), wid: writeId.optional() }),
+    output: z.object(written),
   },
   project: {
     input: z.object({ call: projectCall }),

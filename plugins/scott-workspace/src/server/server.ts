@@ -6,7 +6,7 @@ import { Docs, MIGRATIONS, type WriteLimits } from "./docs";
 import { EditConflict, ReplayRefused, runOps, TaskGone, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
-import { finishUndo, restoreEntries } from "./undo";
+import { finishUndo, restoreEntries, untrash, type Trashed } from "./undo";
 import type { UndoBefore, UndoEntry } from "./validators";
 import { RESTORE_LIMIT } from "../shared/limits";
 import { plain } from "../shared/plain";
@@ -65,9 +65,9 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
     });
   const restoreWrite = (entries: UndoEntry[], wid?: string) =>
     once(wid, () => {
-      const revs = restoreEntries(docs, entries);
+      const { revs, trashed } = restoreEntries(docs, entries);
       if (wid !== undefined) docs.advance();
-      return { revision: docs.revision(), revs, versions: docs.textRevisions() };
+      return { revision: docs.revision(), revs, trashed, versions: docs.textRevisions() };
     });
   return {
     docs,
@@ -77,6 +77,8 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
       write(() => runOps(docs, [op]), wid),
     batch: (ops: Parameters<typeof runOps>[1], wid?: string) => write(() => runOps(docs, ops), wid),
     restore: restoreWrite,
+    /** Puts back what undo moved to the trash; undoing that moves it there again. */
+    untrash: (items: Trashed[], wid?: string) => write(() => untrash(docs, items), wid),
     project: (call: Parameters<typeof callProject>[1]) => write(() => callProject(docs, call)),
     tag: (call: Parameters<typeof callTag>[1]) => write(() => callTag(docs, call)),
   };
@@ -130,6 +132,7 @@ export default function plugin(bb: BbPluginApi): void {
     run: ({ op, wid }) => publish(() => ws.run(op, wid)),
     batch: ({ ops, wid }) => publish(() => ws.batch(ops, wid)),
     restore: ({ entries, wid }) => publish(() => ws.restore(entries, wid)),
+    untrash: ({ items, wid }) => publish(() => ws.untrash(items, wid)),
     project: ({ call }) => publish(() => ws.project(call)),
     tag: ({ call }) => publish(() => ws.tag(call)),
   });

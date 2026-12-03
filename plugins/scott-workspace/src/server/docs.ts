@@ -99,6 +99,8 @@ export const MIGRATIONS = [
   `UPDATE counters SET value = value + 50001 WHERE name = 'revision';
    DELETE FROM writes;
    UPDATE counters SET value = 0 WHERE name = 'resultBytes';`,
+  // Documents an undo took away (undoing a create): kept whole, out of every view, until they're restored (`untrash`).
+  `CREATE TABLE trash (id TEXT PRIMARY KEY, tbl TEXT NOT NULL, doc TEXT NOT NULL, trashed_at INTEGER NOT NULL);`,
 ];
 
 /**
@@ -477,6 +479,31 @@ export class Docs {
     const next: Record<string, unknown> = { ...fields, ...patch };
     for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
     this.replace(table, id, next);
+  }
+
+  /** Takes a document out of the store into the trash, whole, so `untrash` can put it back as it was. */
+  trash(table: Table, id: string): void {
+    const doc = this.sql<[string, string], { doc: string }>(
+      "SELECT doc FROM documents WHERE tbl = ? AND id = ?",
+    ).get(table, id)?.doc;
+    if (doc === undefined) return;
+    this.sql(
+      "INSERT INTO trash (id, tbl, doc, trashed_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET tbl = excluded.tbl, doc = excluded.doc, trashed_at = excluded.trashed_at",
+    ).run(id, table, doc, Date.now());
+    this.delete(table, id);
+  }
+
+  /** A trashed document, or null when `id` isn't in the trash. */
+  trashed<T>(id: string): { table: Table; fields: T } | null {
+    const row = this.sql<[string], { tbl: Table; doc: string }>(
+      "SELECT tbl, doc FROM trash WHERE id = ?",
+    ).get(id);
+    return row ? { table: row.tbl, fields: JSON.parse(row.doc) as T } : null;
+  }
+
+  /** Forgets a trashed document: it was put back. */
+  untrashed(id: string): void {
+    this.sql("DELETE FROM trash WHERE id = ?").run(id);
   }
 
   delete(table: Table, id: string): void {

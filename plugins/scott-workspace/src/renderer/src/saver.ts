@@ -454,8 +454,9 @@ export function release(
     return cancel(id, field, opened);
   }
   if (!text) {
+    // Blank: nothing is sent, so a submission of it (Keep mine) ends now.
     setDraft(k, { ...rest, invalid: true });
-    return;
+    return unsent(k);
   }
   if (text === opened.text) return cancel(id, field, opened);
   setDraft(k, { ...rest, notes: text, edit: newGen() });
@@ -485,6 +486,7 @@ export function cancel(id: string, field: Field, opened: Shown): void {
     ...(blank ? { invalid: true as const } : {}),
   });
   if (!blank) flush(id, field);
+  else unsent(k);
 }
 
 /**
@@ -641,7 +643,8 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   awaitSend(k, s);
   const d = drafts.get(k),
     now = revOf(confirmedTask(id)?._v?.[field]);
-  if (!d || now === null) return unsent(k);
+  // Only the draft the click chose is kept: one discarded and typed anew meanwhile was never submitted.
+  if (!d || now === null || d.gen !== d0?.gen || d.edit !== d0?.edit) return unsent(k);
   const { attempt, conflict, ...rest } = d;
   void attempt;
   void conflict;
