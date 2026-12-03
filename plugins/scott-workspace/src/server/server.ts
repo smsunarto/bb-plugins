@@ -24,45 +24,48 @@ export function createWorkspace(db: Docs["db"]) {
       docs.writer = null;
     }
   };
-  /** Runs a write as one transaction and answers with its result, its finished undo entries and the revision it left. */
-  const write = <R extends { undo: UndoBefore[] }>(
-    fn: () => R,
-    wid?: string,
-  ): Omit<R, "undo"> & { undo: UndoEntry[]; revision: number } =>
+  /**
+   * Runs `fn` as one transaction under write id `wid`. The first run's result is kept with the id; a request naming it
+   * again (a resend whose first reply was lost) gets that result back and writes nothing, so it learns the revisions
+   * its first run left rather than later ones. A replay whose result wasn't kept is refused as a conflict.
+   */
+  const once = <R>(wid: string | undefined, fn: () => R): R =>
     as(wid, () =>
       plain(
         docs.transaction(() => {
-          // A resent request (its write id already applied) writes nothing again.
-          if (wid !== undefined && !docs.claimWrite(wid))
-            return { undo: [], revision: docs.revision() } as unknown as Omit<R, "undo"> & {
-              undo: UndoEntry[];
-              revision: number;
-            };
-          const r = fn();
-          const undo = finishUndo(docs, r.undo);
-          // An action undo couldn't put back is refused before it lands (the throw rolls the transaction back).
-          if (undo.length > RESTORE_LIMIT)
-            throw new WorkspaceError(
-              `This would change ${undo.length} items at once; one undoable change can touch at most ${RESTORE_LIMIT}`,
+          if (wid === undefined) return fn();
+          const seen = docs.replayOf(wid);
+          if (seen === null)
+            throw new EditConflict(
+              "This change was sent before, and what it did is no longer known; read the task again",
             );
-          return { ...r, undo, revision: docs.revision() };
+          if (seen) return seen.result as R;
+          const r = fn();
+          docs.claimWrite(wid, r);
+          return r;
         }),
       ),
     );
+  /**
+   * Runs a write and answers with its result, its finished undo entries, the revision it left and the field revisions of
+   * each task whose text it wrote (a save's reply carries its own revision).
+   */
+  const write = <R extends { undo: UndoBefore[] }>(fn: () => R, wid?: string) =>
+    once(wid, () => {
+      const r = fn();
+      const undo = finishUndo(docs, r.undo);
+      // An action undo couldn't put back is refused before it lands (the throw rolls the transaction back).
+      if (undo.length > RESTORE_LIMIT)
+        throw new WorkspaceError(
+          `This would change ${undo.length} items at once; one undoable change can touch at most ${RESTORE_LIMIT}`,
+        );
+      return { ...r, undo, revision: docs.revision(), versions: docs.textRevisions() };
+    });
   const restoreWrite = (entries: UndoEntry[], wid?: string) =>
-    as(wid, () =>
-      plain(
-        docs.transaction(() => {
-          if (wid !== undefined && !docs.claimWrite(wid))
-            return {
-              revision: docs.revision(),
-              revs: entries.map((e) => docs.rowRev(e.table, e.id)),
-            };
-          const revs = restoreEntries(docs, entries);
-          return { revision: docs.revision(), revs };
-        }),
-      ),
-    );
+    once(wid, () => {
+      const revs = restoreEntries(docs, entries);
+      return { revision: docs.revision(), revs, versions: docs.textRevisions() };
+    });
   return {
     docs,
     snapshot: () => plain(snapshot(docs)),

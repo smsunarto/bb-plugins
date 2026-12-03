@@ -6,13 +6,16 @@
 // stamps it on the document it wrote (or on a tombstone for a deletion), so `since` can list what changed after it.
 //
 // Versions. A document's `rev` is its row version: it changes on every write and is never reused, so undo compares it
-// (undo.ts) instead of the document's content. A task's title and description each carry a field version too: the
-// revision of the write that last changed that field's text (`title_rev`, `notes_rev`), assigned here, so it only
-// rises and two writes can't share one. Beside it the field keeps the client write id (`writer`) of that write, so a
-// window whose reply never came can still recognise its own write. A text save compares these, never the text
-// (lib.ts), so the same text written back later can't pass for the one a window saw. Each client write id is used once
-// (`writes`): a write naming one already applied writes nothing again. A tombstone keeps the id of the write that
-// deleted the document, so a window can tell its own deletions from another window's.
+// (undo.ts) instead of the document's content. A task's title and description each carry one number too, the field
+// revision (`title_rev`, `notes_rev`): assigned here, raised by every write that changes the text and by every
+// accepted save of the field even when it holds the same text (`saving`), so it only rises and no two writes share
+// one. A text save names the revision it may replace and nothing else (lib.ts), so the same text written back later
+// can't pass for the one a window saw, and a request that arrives late can't pass once anything was saved since.
+//
+// Write ids are for idempotency only, never versions. The first run of a client write id stores its result
+// (`writes`), and a request naming it again gets that result back and writes nothing, so a resent request learns what
+// its first run did. A tombstone keeps the id of the write that deleted the document, so a window can tell its own
+// deletions from another window's.
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { FieldVersions } from "../shared/types";
@@ -78,23 +81,27 @@ export const MIGRATIONS = [
    WHERE tbl = 'tasks';
    CREATE TABLE writes (wid TEXT PRIMARY KEY, rev INTEGER NOT NULL);
    CREATE INDEX writes_by_rev ON writes (rev);`,
+  // A write id stops being a version: the result of each write's first run is kept for its replays instead, and the
+  // write ids migrations 3 and 5 kept beside a field are cleared, so none can stand for a version again. Writes from
+  // before have no stored result, so a replay of one is refused rather than answered with a later revision.
+  `ALTER TABLE writes ADD COLUMN result TEXT;
+   UPDATE documents SET title_wid = NULL, notes_wid = NULL WHERE title_wid IS NOT NULL OR notes_wid IS NOT NULL;`,
 ];
 
-/** How many revisions a used client write id is remembered for. */
-const WRITES_KEPT = 50_000;
+/** How many revisions a used client write id, and its result, is remembered for. */
+export const WRITES_KEPT = 50_000;
+/** The largest result kept for replays; a write whose result is larger has its replays refused instead. */
+const RESULT_KEPT = 64 * 1024;
 
-/** What the client reads of a document besides its fields: its row version, and a task's field versions and writers. */
+/** What the client reads of a document besides its fields: its row version, and a task's field revisions. */
 export interface Versioned {
   _rev: number;
   _v?: FieldVersions;
-  _w?: Partial<FieldVersions>;
 }
 
-/** One text field's version: the revision that last changed it, and the client write id of that write if it named one. */
-export interface FieldVersion {
-  rev: number;
-  wid: string | null;
-}
+/** A task's field revisions, as numbers: what a save's reply carries for each task whose text it wrote. */
+export type TextRevisions = Record<TextField, number>;
+export type TextField = (typeof TEXT_FIELDS)[number];
 
 export interface Stored<T> {
   _id: string;
@@ -103,15 +110,9 @@ export interface Stored<T> {
 }
 
 type Row = { id: string; doc: string; created_at: number };
-type VersionRow = {
-  rev: number;
-  title_rev: number | null;
-  notes_rev: number | null;
-  title_wid: string | null;
-  notes_wid: string | null;
-};
+type VersionRow = { rev: number; title_rev: number | null; notes_rev: number | null };
 type VersionedRow = Row & VersionRow;
-const VERSION_COLUMNS = "rev, title_rev, notes_rev, title_wid, notes_wid";
+const VERSION_COLUMNS = "rev, title_rev, notes_rev";
 
 const TEXT_FIELDS = ["title", "notes"] as const;
 
@@ -124,10 +125,14 @@ type Stmt<P extends unknown[], R> = {
 
 export class Docs {
   private last = 0;
-  /** The client write id of the write running now, or null; each text field it changes records it (see the header). */
+  /** The client write id of the write running now, or null; a tombstone it leaves records it (see the header). */
   writer: string | null = null;
   /** Each document's row version before the running transaction first wrote it, by `table:id`. */
   private prior = new Map<string, number>();
+  /** Text fields the running transaction saves explicitly, by task: their revision rises even when the text doesn't change. */
+  private saves = new Map<string, Set<TextField>>();
+  /** Tasks whose field revisions the running transaction moved. */
+  private texts = new Set<string>();
   /** Prepared statements by SQL, so a write's handful of queries isn't compiled again on every call. */
   private stmts = new Map<string, unknown>();
   constructor(readonly db: Database) {}
@@ -182,29 +187,61 @@ export class Docs {
     return row?.rev ?? 0;
   }
 
-  /** A task's text field versions, or null when it doesn't exist. */
-  fieldVersions(id: string): Record<"title" | "notes", FieldVersion> | null {
+  /** A task's field revisions, or null when it doesn't exist. */
+  fieldVersions(id: string): TextRevisions | null {
     const row = this.sql<[string], VersionRow>(
       `SELECT ${VERSION_COLUMNS} FROM documents WHERE tbl = 'tasks' AND id = ?`,
     ).get(id);
-    if (!row) return null;
-    return {
-      title: { rev: row.title_rev ?? row.rev, wid: row.title_wid },
-      notes: { rev: row.notes_rev ?? row.rev, wid: row.notes_wid },
-    };
+    return row ? { title: row.title_rev ?? row.rev, notes: row.notes_rev ?? row.rev } : null;
+  }
+
+  /** Marks `field` of task `id` as saved by the running write: its revision rises even if its text stays the same. */
+  saving(id: string, field: TextField): void {
+    let s = this.saves.get(id);
+    if (!s) this.saves.set(id, (s = new Set()));
+    s.add(field);
+  }
+
+  /** The tasks the running transaction marked as saved (`saving`), with their fields. */
+  saved(): ReadonlyMap<string, ReadonlySet<TextField>> {
+    return this.saves;
+  }
+
+  /** Whether the running transaction has written `id` of `table` yet. */
+  written(table: Table, id: string): boolean {
+    return this.prior.has(`${table}:${id}`);
+  }
+
+  /** The field revisions of every task whose text revisions the running transaction moved and that still exists. */
+  textRevisions(): Record<string, TextRevisions> {
+    const out: Record<string, TextRevisions> = {};
+    for (const id of this.texts) {
+      const v = this.fieldVersions(id);
+      if (v) out[id] = v;
+    }
+    return out;
   }
 
   /**
-   * Claims the client write id of the write about to run: false when a write already used it (a resent request), which
-   * then writes nothing again. Forgets ids older than WRITES_KEPT revisions.
+   * What the first run of client write id `wid` answered: its stored result, or null when it ran but its result
+   * wasn't kept (too large, or from before results were kept). Undefined when no write used `wid`.
    */
-  claimWrite(wid: string): boolean {
-    if (this.sql<[string], { rev: number }>("SELECT rev FROM writes WHERE wid = ?").get(wid))
-      return false;
-    const rev = this.revision();
-    this.sql("INSERT INTO writes (wid, rev) VALUES (?, ?)").run(wid, rev);
-    if (rev % 1000 === 0) this.sql("DELETE FROM writes WHERE rev < ?").run(rev - WRITES_KEPT);
-    return true;
+  replayOf(wid: string): { result: unknown } | null | undefined {
+    const row = this.sql<[string], { result: string | null }>(
+      "SELECT result FROM writes WHERE wid = ?",
+    ).get(wid);
+    if (!row) return undefined;
+    return row.result === null ? null : { result: JSON.parse(row.result) as unknown };
+  }
+
+  /** Records that client write id `wid` ran, with its result for replays when that's small enough to keep. */
+  claimWrite(wid: string, result: unknown): void {
+    const json = JSON.stringify(result);
+    this.sql("INSERT INTO writes (wid, rev, result) VALUES (?, ?, ?)").run(
+      wid,
+      this.revision(),
+      json.length <= RESULT_KEPT ? json : null,
+    );
   }
 
   /** Whether any task names one of `projects` or `tags`: an indexed lookup that reads no task (task_refs). */
@@ -264,7 +301,7 @@ export class Docs {
     const rev = this.bump();
     const task = table === "tasks";
     this.sql(
-      "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_rev, notes_rev, title_wid, notes_wid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_rev, notes_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(
       id,
       table,
@@ -274,10 +311,11 @@ export class Docs {
       rev,
       task ? rev : null,
       task ? rev : null,
-      task ? this.writer : null,
-      task ? this.writer : null,
     );
-    if (table === "tasks") this.index(id, fields);
+    if (task) {
+      this.texts.add(id);
+      this.index(id, fields);
+    }
     this.sql("DELETE FROM tombstones WHERE id = ?").run(id);
     return id;
   }
@@ -286,30 +324,18 @@ export class Docs {
     this.touch(table, id);
     const rev = this.bump();
     if (table === "tasks") {
-      // A text field's version moves only when its text does.
+      // A text field's revision moves when its text does, and when this write saves it explicitly (`saving`).
       const was = this.get<Record<string, unknown>>(table, id);
       const next = fields as Record<string, unknown>;
-      const [title, notes] = TEXT_FIELDS.map((f) => was?.[f] !== next[f]);
+      const saved = this.saves.get(id);
+      const [title, notes] = TEXT_FIELDS.map((f) => was?.[f] !== next[f] || !!saved?.has(f));
+      if (title || notes) this.texts.add(id);
       this.sql(
         `UPDATE documents SET doc = ?, num = ?, rev = ?,
-           title_rev = CASE WHEN ? THEN ? ELSE title_rev END, title_wid = CASE WHEN ? THEN ? ELSE title_wid END,
-           notes_rev = CASE WHEN ? THEN ? ELSE notes_rev END, notes_wid = CASE WHEN ? THEN ? ELSE notes_wid END
+           title_rev = CASE WHEN ? THEN ? ELSE title_rev END,
+           notes_rev = CASE WHEN ? THEN ? ELSE notes_rev END
          WHERE tbl = ? AND id = ?`,
-      ).run(
-        JSON.stringify(fields),
-        numOf(fields),
-        rev,
-        +title!,
-        rev,
-        +title!,
-        this.writer,
-        +notes!,
-        rev,
-        +notes!,
-        this.writer,
-        table,
-        id,
-      );
+      ).run(JSON.stringify(fields), numOf(fields), rev, +title!, rev, +notes!, rev, table, id);
       this.index(id, fields, was);
       return;
     }
@@ -374,14 +400,28 @@ export class Docs {
     return this.counter("revision") ?? 0;
   }
 
-  /** Runs `fn` as one SQLite transaction: everything it writes lands, or nothing does. */
+  /**
+   * Runs `fn` as one SQLite transaction: everything it writes lands, or nothing does. Ends by forgetting write ids (and
+   * their results) more than WRITES_KEPT revisions older than the revision the transaction leaves, an indexed delete of
+   * the few that just fell out of the window.
+   */
   transaction<R>(fn: () => R): R {
-    this.prior.clear();
+    this.reset();
     try {
-      return this.db.transaction(fn)();
+      return this.db.transaction(() => {
+        const r = fn();
+        this.sql("DELETE FROM writes WHERE rev < ?").run(this.revision() - WRITES_KEPT);
+        return r;
+      })();
     } finally {
-      this.prior.clear();
+      this.reset();
     }
+  }
+
+  private reset(): void {
+    this.prior.clear();
+    this.saves.clear();
+    this.texts.clear();
   }
 
   /** The documents of `table` written after revision `since`, with their versions, oldest first. */
@@ -434,17 +474,11 @@ export class Docs {
 }
 
 /**
- * A task row's field versions as the client compares them (`r<rev>`), and the client writes that made them. A row no
- * write has versioned yet goes by its row revision, as the migration does.
+ * A task row's field revisions as the client compares them (`r<rev>`). A row no write has versioned yet goes by its row
+ * revision, as the migration does.
  */
-function versionsOf(row: VersionRow): Pick<Versioned, "_v" | "_w"> {
-  const w: Partial<FieldVersions> = {};
-  if (row.title_wid) w.title = row.title_wid;
-  if (row.notes_wid) w.notes = row.notes_wid;
-  return {
-    _v: { title: `r${row.title_rev ?? row.rev}`, notes: `r${row.notes_rev ?? row.rev}` },
-    _w: w,
-  };
+function versionsOf(row: VersionRow): Pick<Versioned, "_v"> {
+  return { _v: { title: `r${row.title_rev ?? row.rev}`, notes: `r${row.notes_rev ?? row.rev}` } };
 }
 
 /** Whether two task documents name the same project and the same tags. */

@@ -2,7 +2,7 @@
 // and the project and tag index holds what existing tasks name, so undo's checks see them.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, it } from "vitest";
-import { MIGRATIONS } from "./docs";
+import { Docs, MIGRATIONS, WRITES_KEPT } from "./docs";
 import { createWorkspace } from "./server";
 
 /** The migrations that shipped before BBP-250. */
@@ -101,3 +101,85 @@ it("keeps the project and tag index in step with every task write", () => {
   ws.restore(gone.undo);
   expect(has("b")).toBe(true);
 });
+
+it("round 2, finding 4: a write id a v4 store kept beside a field can't stand for its version after migrating", () => {
+  // The reviewer's repro, pinned to version 4 (migrations 0–4).
+  const { bb } = createFakePluginHost({ pluginId: "review" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS.slice(0, 5));
+  db.prepare(
+    "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_ver, notes_ver) VALUES (?, 'tasks', ?, 100, 1, 6, ?, ?)",
+  ).run(
+    "t_00000000000000000001",
+    JSON.stringify({ title: "Base", notes: "" }),
+    "w_00000000000000000001",
+    "r4",
+  );
+  db.prepare("INSERT INTO counters (name, value) VALUES ('revision', 6)").run();
+  bb.storage.migrate(db, MIGRATIONS);
+  const ws = createWorkspace(db);
+  expect(
+    db
+      .prepare("SELECT title_wid, notes_wid FROM documents WHERE id = ?")
+      .get("t_00000000000000000001"),
+  ).toEqual({ title_wid: null, notes_wid: null });
+  const save = (from: string) => () =>
+    ws.run({
+      kind: "updateTask",
+      id: "t_00000000000000000001",
+      patch: { title: "Mine" },
+      from: { title: [from] },
+    });
+  // The old alias names no version, even once the same id is used again for a new write.
+  expect(save("w_00000000000000000001")).toThrow(/changed in another window/);
+  ws.run(
+    { kind: "updateTask", id: "t_00000000000000000001", patch: { notes: "n" } },
+    "w_00000000000000000001",
+  );
+  expect(save("w_00000000000000000001")).toThrow(/changed in another window/);
+  expect(save("r6")).not.toThrow();
+});
+
+it("round 2, finding 4: a write a version-5 store applied is refused on replay, not answered with a later revision", () => {
+  const { bb } = createFakePluginHost({ pluginId: "review" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS.slice(0, 6));
+  const before = createWorkspace(db);
+  const id = before.run({
+    kind: "createTask",
+    task: { title: "Base", status: "todo", priority: 0, tags: [], length: 60, notes: "", link: "" },
+  }).taskId!;
+  // As 8afd34c8a stored them: the field's writer beside its revision, and the write id with no result.
+  db.prepare("UPDATE documents SET title_wid = 'w_v5writer01' WHERE id = ?").run(id);
+  db.prepare("INSERT INTO writes (wid, rev) VALUES ('w_v5writer01', 1)").run();
+  bb.storage.migrate(db, MIGRATIONS);
+  const ws = createWorkspace(db);
+  expect(db.prepare("SELECT title_wid FROM documents WHERE id = ?").get(id)).toEqual({
+    title_wid: null,
+  });
+  expect(() =>
+    ws.run(
+      { kind: "updateTask", id, patch: { title: "Again" }, from: { title: ["r1"] } },
+      "w_v5writer01",
+    ),
+  ).toThrow(/no longer known/);
+});
+
+it("round 2, finding 9: forgets write ids once they fall out of the window, however far each transaction moves the revision", () => {
+  // The reviewer's repro; claimWrite now takes the result it keeps.
+  const { bb } = createFakePluginHost({ pluginId: "review" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  const docs = new Docs(db);
+  docs.transaction(() => docs.setCounter("revision", 3));
+  for (let n = 0; n < 26001; n++)
+    docs.transaction(() => {
+      docs.claimWrite("w_" + n.toString(16).padStart(20, "0"), {});
+      docs.setCounter("revision", docs.revision() + 2);
+    });
+  const rev = docs.revision();
+  expect(
+    db.prepare("SELECT COUNT(*) AS n FROM writes WHERE rev < ?").get(rev - WRITES_KEPT),
+  ).toMatchObject({ n: 0 });
+  expect(db.prepare("SELECT COUNT(*) AS n FROM writes").get()).toMatchObject({ n: 25000 });
+}, 60_000); // 26,001 transactions: about 3 s alone, over 13 s beside the pre-push hook's other suites

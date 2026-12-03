@@ -135,15 +135,16 @@ const newTask = z.object({
 
 /** Plain field edits: title, notes, priority, tags, deadline (null clears it), link, checklist, manual rank. */
 /**
- * The field versions a typed title or description may replace (FieldVersions): saver.ts sends at most twelve, four it was
- * shown or confirmed and eight write ids of its own saves not yet answered.
+ * The field revisions a typed title or description may replace (`r<rev>`, FieldVersions); saver.ts sends one. Other
+ * tokens, such as the write ids an older page sent, are let through and name no revision (lib.ts checkTypedOver), so
+ * that page asks Keep mine or Use theirs instead of failing for good.
  */
 const versions = z.array(z.string().max(64)).max(12);
 const typedOver = z.object({ title: versions.optional(), notes: versions.optional() }).optional();
 
 /**
- * A client write id: the page names each write, so the version a save leaves and a deletion's tombstone say which
- * write made them (Docs.writer), even when its reply never arrived.
+ * A client write id: the page names each write, so a resent request gets its first run's result back instead of
+ * running again (server.ts), and a deletion's tombstone says which write made it (Docs.writer). Never a version.
  */
 export const writeId = z.string().regex(/^w_[0-9a-z]{8,32}$/);
 

@@ -176,7 +176,8 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
   const t = useT();
   const id = task._id;
   // The saver keeps what was typed until the server confirms it, so a failed save leaves the text and says so.
-  const typed = useDraft(id, "title", (d) => d?.notes);
+  // A blank inline rename left as a draft isn't the title; the list's rename reopens on it.
+  const typed = useDraft(id, "title", (d) => (d?.invalid ? undefined : d?.notes));
   // What the field shows, with its version or the draft it holds: what the next keystroke is typed over.
   const base = useRef<Shown>(shownOf(id, "title"));
   const [title, setTitle, titleRef] = useLiveText(

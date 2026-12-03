@@ -59,9 +59,11 @@ function commit(docs: Docs, d: Draft, now: number, undo: UndoBefore[]): Map<stri
 }
 
 /**
- * Refuses a save unless each typed field is still at a version it names (Docs field versions), so it can't write over
- * another window's edit, even one that put the same text back. A save to a task that's gone is refused too, so the
- * typist keeps the text instead of hearing it was saved.
+ * Refuses a save unless each typed field is still at a revision it names (Docs field revisions), so it can't write
+ * over another window's edit, even one that put the same text back. Only `r<rev>` names a revision: anything else, a
+ * write id an older page sent included, names none. A save to a task that's gone is refused too, so the typist keeps
+ * the text instead of hearing it was saved. Each field it names is marked as saved, so its revision rises even when the
+ * text is already there.
  */
 function checkTypedOver(
   docs: Docs,
@@ -71,13 +73,13 @@ function checkTypedOver(
   const v = docs.fieldVersions(id);
   if (!v) throw new TaskGone("This task was deleted in another window");
   for (const field of ["title", "notes"] as const) {
-    const bases = from[field],
-      at = v[field];
-    // A base is a version the window read (`r<rev>`) or the write id of its own save whose reply it hasn't had.
-    if (bases && !bases.includes(`r${at.rev}`) && !(at.wid !== null && bases.includes(at.wid)))
+    const bases = from[field];
+    if (!bases) continue;
+    if (!bases.includes(`r${v[field]}`))
       throw new EditConflict(
         `This ${field === "title" ? "title" : "description"} changed in another window`,
       );
+    docs.saving(id, field);
   }
 }
 
@@ -110,5 +112,17 @@ export function runOps(docs: Docs, given: Op[]): OpReturn {
     res = applyOp(d, op, { now, num });
   }
   const ids = commit(docs, d, now, undo);
+  // A save of text the task already held changes no field, but it's still a save: write the task so its revision rises
+  // and a request typed over the old revision can't land after it.
+  for (const id of docs.saved().keys()) {
+    if (docs.written("tasks", id)) continue;
+    const t = docs.get<TaskFields>("tasks", id);
+    if (!t) continue;
+    const { _id, _creationTime, ...fields } = t;
+    void _id;
+    void _creationTime;
+    docs.replace("tasks", id, fields);
+    undo.push({ table: "tasks", id, before: fields });
+  }
   return { undo, taskId: res.taskId && (ids.get(res.taskId) ?? res.taskId) };
 }

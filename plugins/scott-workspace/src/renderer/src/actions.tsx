@@ -53,7 +53,7 @@ import {
   undo as undoData,
   undoable,
 } from "./data";
-import { retryField, save as saveText, shownOf, type Shown } from "./saver";
+import { save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -1267,27 +1267,32 @@ export function openSelPanel(): void {
 }
 
 /**
- * Saves a rename typed over `shown`, the title and version the editor opened on, through the saver like every title
- * edit: it's undoable, and if another window saved since, both are kept and the task opens to ask. The callbacks stay
- * with the save through retries. The editor has closed by the time a save fails (offline), so the failure says so with
- * Retry; the row shows the typed title meanwhile (RowTitle).
+ * A rename's callbacks: it's undoable, a save that meets another window's opens the task to ask, and a failed save says
+ * so with Retry, since the editor that sent it has closed (the row shows the typed title meanwhile, RowTitle). Retry
+ * does what the saver hands it: sends the draft again, or for a title storage couldn't take, tries that title again.
+ * The saver uses these too for a rename submitted without its editor (saver.ts release).
  */
-export function renameTitle(id: string, title: string, shown: Shown): void {
-  saveText(id, "title", title, shown, {
+export function renameHooks(id: string): SaveHooks {
+  return {
     sent: (p) => undoable(p, tr("tasks.toast.renamed")),
     conflict: () => openTask(id),
-    failed: (error) =>
+    failed: (error, retry) =>
       toast(tr("tasks.save.failed", { what: tr("tasks.save.title"), error }), false, "error", {
         label: tr("tasks.save.retry"),
-        run: () => retryField(id, "title"),
+        run: retry,
       }),
-  });
+  };
+}
+
+/** Saves a rename typed over `shown`, the title and revision the editor opened on, through the saver like every title edit. */
+export function renameTitle(id: string, title: string, shown: Shown): void {
+  saveText(id, "title", title, shown, renameHooks(id));
 }
 
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
   // Opens on what the row shows: this tab's unsaved title, if any, so the rename builds on it, and replaces only that.
-  const shown = shownOf(t._id, "title", false);
+  const shown = shownOf(t._id, "title", "rename");
   openMenu({
     ctx: <Id t={t} />,
     placeholder: tr("tasks.taskTitle"),

@@ -35,21 +35,36 @@ import { invalidateToastUndo, toast } from "./store";
 
 export { errorText, type OpReturn };
 
+/** Each task whose text a write wrote, with its field revisions after it (server.ts): a save's reply names its revision. */
+export type TextRevisions = Record<string, { title: number; notes: number }>;
+/** What a task write answers: its result, the revision it left and the field revisions of the text it wrote. */
+export type Written = OpReturn & { revision: number; versions?: TextRevisions };
+
 /** What the page hands over: its RPC client's calls, typed by the server contract. */
 export interface Client {
   snapshot(): Promise<Snap>;
   changes(since: number): Promise<WorkspaceChanges>;
-  run(op: WorkspaceOp, wid: string): Promise<OpReturn & { revision: number }>;
-  batch(ops: WorkspaceBatchOp[], wid: string): Promise<OpReturn & { revision: number }>;
-  restore(entries: UndoEntry[], wid: string): Promise<{ revision: number; revs: number[] }>;
+  run(op: WorkspaceOp, wid: string): Promise<Written>;
+  batch(ops: WorkspaceBatchOp[], wid: string): Promise<Written>;
+  restore(
+    entries: UndoEntry[],
+    wid: string,
+  ): Promise<{ revision: number; revs: number[]; versions?: TextRevisions }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
 
-/** A write not yet in the confirmed snapshot: how it changes a snapshot, and once answered, the revision it reached. */
+/**
+ * A write not yet in the confirmed snapshot: how it changes a snapshot, its write id, and once answered, the revision it
+ * reached and the field revisions it left, which then replace the write id the optimistic change showed as their version.
+ */
 interface Pending {
   apply: (snap: Snap) => Snap;
+  wid?: string;
   revision?: number;
+  versions?: TextRevisions;
+  /** Settles with the field revisions the write left, or undefined if it failed. */
+  answer?: Promise<TextRevisions | undefined>;
 }
 
 let client: Client | null = null;
@@ -127,12 +142,37 @@ function rebuild(): void {
   for (const p of pending) {
     try {
       snap = p.apply(snap);
+      if (p.versions) snap = withVersions(snap, p.versions);
     } catch {
       // A write that no longer applies (its task is gone) shows nothing until the server answers.
     }
   }
   model = new Model(snap);
   emit();
+}
+
+/** `snap` with the field revisions an answered write left in place of the write id it showed. */
+function withVersions(snap: Snap, versions: TextRevisions): Snap {
+  return {
+    ...snap,
+    tasks: snap.tasks.map((t) => {
+      const v = versions[t._id];
+      return v ? { ...t, _v: { title: `r${v.title}`, notes: `r${v.notes}` } } : t;
+    }),
+  };
+}
+
+/**
+ * The field revisions write `wid` leaves, once it's answered: what an editor that opened on that write's optimistic
+ * text waits for. Undefined when no such write is waiting (it's answered and read already, or failed).
+ */
+/** Test-only probe (BBP-250 finding 8): writes still held for their answer or the snapshot that confirms them. */
+export function retained(): { pending: number; creating: number } {
+  return { pending: pending.length, creating: creating.size };
+}
+
+export function answerOf(wid: string): Promise<TextRevisions | undefined> | undefined {
+  return pending.find((p) => p.wid === wid)?.answer;
 }
 
 /** Called after each read that reached the server. */
@@ -214,17 +254,20 @@ export function connect(next: Client): void {
 }
 
 /** Applies `apply` now and sends `send`; the write stays pending until a snapshot at its revision arrives. */
-function write<R extends { revision: number }>(
+function write<R extends { revision: number; versions?: TextRevisions }>(
   apply: (snap: Snap) => Snap,
   send: (c: Client) => Promise<R>,
+  wid?: string,
 ): Promise<R> {
   if (!client) return Promise.reject(new Error(t("shell.notConnected")));
-  const p: Pending = { apply };
+  const p: Pending = { apply, wid };
   pending.push(p);
   rebuild();
-  return send(client).then(
+  const sent = send(client).then(
     (r) => {
       p.revision = r.revision;
+      p.versions = r.versions;
+      rebuild();
       void refresh();
       return r;
     },
@@ -234,6 +277,11 @@ function write<R extends { revision: number }>(
       throw e;
     },
   );
+  p.answer = sent.then(
+    (r) => r.versions,
+    () => undefined,
+  );
+  return sent;
 }
 
 /** The ops this plugin's server takes: yoji's, without calendar sessions. */
@@ -295,7 +343,7 @@ const withIds = (ops: readonly Op[]): Op[] =>
   ops.map((op) => (op.kind === "createTask" && !op.id ? { ...op, id: newTaskId() } : op));
 
 /** Runs an op now (optimistically) without recording it for undo. `wid` names the write (newWid) when given. */
-export function run(raw: Op, wid = newWid()): Promise<OpReturn & { revision: number }> {
+export function run(raw: Op, wid = newWid()): Promise<Written> {
   invalidateToastUndo();
   const [op] = withIds([raw]) as [Op];
   if (!withinTaskLimit([op]))
@@ -307,7 +355,7 @@ export function run(raw: Op, wid = newWid()): Promise<OpReturn & { revision: num
     return Promise.reject(e);
   }
   deleting([op], wid);
-  return write(optimisticOps([op], wid), (c) => ordered([op], () => c.run(sent, wid)));
+  return write(optimisticOps([op], wid), (c) => ordered([op], () => c.run(sent, wid)), wid);
 }
 
 /** yoji uploaded images to Convex storage; this plugin has no file storage yet, so descriptions keep text only. */
@@ -421,7 +469,7 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   }
   const wid = newWid();
   deleting(ops, wid);
-  const p = write(optimisticOps(ops, wid), (c) => ordered(ops, () => c.batch(sent, wid)));
+  const p = write(optimisticOps(ops, wid), (c) => ordered(ops, () => c.batch(sent, wid)), wid);
   remember(p);
   if (msg) toast(msg, true);
   return p.catch(failed);
@@ -451,7 +499,7 @@ export async function undo(): Promise<boolean> {
   const wid = newWid();
   if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
   try {
-    const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid));
+    const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
     // What this undo put back is what older steps left, at a new version: let them accept it.
     rebaseUndo(
       UNDO.map((x) => x.entries),

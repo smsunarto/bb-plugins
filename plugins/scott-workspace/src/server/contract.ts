@@ -18,7 +18,11 @@ const withinLimit =
     if (!withinTaskLimit(ops(v))) ctx.addIssue({ code: "custom", message: tooMany });
   };
 
-const written = { undo: z.array(undoEntry), revision: z.number() };
+/** Each task whose text a write wrote, with its field revisions after it: a save's reply names the revision it left. */
+const versions = z
+  .record(z.string(), z.object({ title: z.number(), notes: z.number() }))
+  .optional();
+const written = { undo: z.array(undoEntry), revision: z.number(), versions };
 
 const projectCall = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("create"), name: z.string(), color: paletteColor }),
@@ -67,7 +71,7 @@ export const workspaceRpcContract = defineRpcContract({
       ),
     /** All or nothing: refused, writing nothing, when anything the undo would put back changed since. */
     /** `revs`: each entry's document's row version after the undo, for rebaseUndo. */
-    output: z.object({ revision: z.number(), revs: z.array(z.number()) }),
+    output: z.object({ revision: z.number(), revs: z.array(z.number()), versions }),
   },
   project: {
     input: z.object({ call: projectCall }),

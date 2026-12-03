@@ -43,26 +43,25 @@ describe("a typed save racing another window", () => {
     expect(ws.snapshot().revision).toBe(rev);
   });
 
-  it("saves when the field is still at one of the versions it was typed over", () => {
+  it("saves when the field is still at the revision it was typed over, and the reply names the revision it left", () => {
     const { ws, make, task } = setup();
     const id = make("base");
     const v0 = task(id)._v!.notes;
-    ws.run(
+    const r = ws.run(
       { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
       "w_first0001",
     );
-    expect(task(id)._w!.notes).toBe("w_first0001");
-    expect(task(id)._v!.notes).toBe(`r${ws.snapshot().revision}`);
+    expect(task(id)._v!.notes).toBe(`r${r.versions![id]!.notes}`);
     ws.run({
       kind: "updateTask",
       id,
       patch: { notes: "second" },
-      from: { notes: [v0, "w_first0001"] },
+      from: { notes: [task(id)._v!.notes] },
     });
     expect(task(id).notes).toBe("second");
   });
 
-  it("accepts a save typed over its own unanswered write, named by write id", () => {
+  it("round 2: a write id is never a version, so a save naming its own earlier write is refused", () => {
     const { ws, make, task } = setup();
     const id = make("base");
     const v0 = task(id)._v!.notes;
@@ -70,20 +69,88 @@ describe("a typed save racing another window", () => {
       { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
       "w_unanswer1",
     );
+    expect(() =>
+      ws.run({
+        kind: "updateTask",
+        id,
+        patch: { notes: "second" },
+        from: { notes: [v0, "w_unanswer1"] },
+      }),
+    ).toThrow(/changed in another window/);
+    expect(task(id).notes).toBe("first");
+  });
+
+  it("a save of the text already there raises the field's own revision, so a late request can't land (finding 2's server rule; its repro: round2.test.ts)", () => {
+    const { ws, make, task } = setup();
+    const id = make("Base");
+    const v0 = task(id)._v!.title;
+    // B saves "Base" over the field while A's "First", typed over the same revision, is still on its way.
+    ws.run(
+      { kind: "updateTask", id, patch: { title: "Base" }, from: { title: [v0] } },
+      "w_bsavesbase",
+    );
+    // The field's own number rises, not a writer tag beside it.
+    expect(task(id)._v!.title).toBe(`r${Number(v0.slice(1)) + 1}`);
+    expect(() =>
+      ws.run(
+        { kind: "updateTask", id, patch: { title: "First" }, from: { title: [v0] } },
+        "w_latefirst",
+      ),
+    ).toThrow(/changed in another window/);
+    expect(task(id).title).toBe("Base");
+  });
+
+  it("round 2, finding 3: a resent run, batch or restore gets its first run's result back and writes nothing", () => {
+    const { ws, make, task } = setup();
+    const id = make("base");
+    const made = ws.run(
+      { kind: "createTask", task: { ...newTask, title: "Made" } },
+      "w_create0001",
+    );
+    expect(
+      ws.run({ kind: "createTask", task: { ...newTask, title: "Made" } }, "w_create0001"),
+    ).toEqual(made);
+    expect(ws.snapshot().tasks.filter((t) => t.title === "Made")).toHaveLength(1);
+    const v0 = task(id)._v!.notes;
+    const saved = ws.run(
+      { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
+      "w_save000001",
+    );
+    const bulk = ws.batch([{ kind: "setPriority", ids: [id], priority: 2 }], "w_batch00001");
+    const first = ws.restore(bulk.undo, "w_restore001");
+    // A peer edits the row; the resent requests still get what their first runs did.
     ws.run({
       kind: "updateTask",
       id,
-      patch: { notes: "second" },
-      from: { notes: [v0, "w_unanswer1"] },
+      patch: { notes: "peer" },
+      from: { notes: [task(id)._v!.notes] },
     });
-    expect(task(id).notes).toBe("second");
+    expect(
+      ws.run(
+        { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
+        "w_save000001",
+      ),
+    ).toEqual(saved);
+    expect(ws.batch([{ kind: "setPriority", ids: [id], priority: 2 }], "w_batch00001")).toEqual(
+      bulk,
+    );
+    expect(ws.restore(bulk.undo, "w_restore001")).toEqual(first);
+    expect(task(id).notes).toBe("peer");
   });
 
-  it("assigns field versions itself, so a write id used twice can't make two versions equal (round 1, finding 8)", () => {
+  it("refuses the replay of a write whose result was too large to keep, rather than answer it with a later revision", () => {
+    const { ws, make } = setup();
+    const ids = Array.from({ length: 300 }, () => make("x".repeat(400)));
+    const ops = ids.map((id) => ({ kind: "updateTask" as const, id, patch: { priority: 3 } }));
+    ws.batch(ops, "w_bigbatch01");
+    expect(() => ws.batch(ops, "w_bigbatch01")).toThrow(/no longer known/);
+  });
+
+  it("round 1, finding 8: a write id used twice runs once, and the second request gets the first one's result", () => {
     const { ws, make, task } = setup();
     const id = make("base");
     const v0 = task(id)._v!.notes;
-    ws.run(
+    const first = ws.run(
       { kind: "updateTask", id, patch: { notes: "first" }, from: { notes: [v0] } },
       "w_reusedid1",
     );
@@ -93,9 +160,9 @@ describe("a typed save racing another window", () => {
       { kind: "updateTask", id, patch: { notes: "other" }, from: { notes: [v1] } },
       "w_reusedid1",
     );
-    expect(replay.undo).toEqual([]);
+    expect(replay).toEqual(first);
     expect(task(id).notes).toBe("first");
-    // A peer's later write gets a new, higher version; the old write id names no version of it.
+    // A peer's later write gets a new, higher revision.
     ws.run(
       { kind: "updateTask", id, patch: { notes: "peer" }, from: { notes: [v1] } },
       "w_peerwrite",

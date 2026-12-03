@@ -11,7 +11,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { connect, refresh, useConn, type Client } from "./renderer/src/data";
-import { startSaver } from "./renderer/src/saver";
+import { setRenameHooks, startSaver } from "./renderer/src/saver";
+import { renameHooks } from "./renderer/src/actions";
 import { Detail } from "./renderer/src/Detail";
 import { installKeyboard } from "./renderer/src/keyboard";
 import { Layers } from "./renderer/src/layers/Layers";
@@ -79,7 +80,10 @@ function WorkspacePage({ subPath }: PluginNavPanelProps): ReactElement {
   const conn = useConn();
 
   useEffect(() => connect(client), [client]);
-  useEffect(() => startSaver(), []);
+  useEffect(() => {
+    setRenameHooks(renameHooks);
+    startSaver();
+  }, []);
   useLiveSnapshot();
   useEffect(() => installKeyboard(), []);
   useEffect(

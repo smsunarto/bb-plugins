@@ -229,3 +229,27 @@ it.each(["list", "board"] as const)(
     expect(retry!.parentElement!.matches(layout === "list" ? ".tcell" : ".card-title")).toBe(true);
   },
 );
+
+it("round 2, finding 6: a blank inline rename left when its row unmounts keeps the title, and stays a draft", async () => {
+  const [a, { TitleEdit }] = await tab("A");
+  draw(TitleEdit, held(a));
+  typeInto(host.querySelector("input")!, "");
+  act(() => root.render(null));
+  await pause();
+  await a.sync();
+  expect(serverText(task).title).toBe("Base");
+  expect(a.saver.draftOf(task, "title")).toMatchObject({ notes: "", invalid: true });
+});
+
+it("round 2, finding 6: an inline rename saved when its row unmounts is trimmed and undoable", async () => {
+  const [a, { TitleEdit }] = await tab("A");
+  draw(TitleEdit, held(a));
+  typeInto(host.querySelector("input")!, "  New title  ");
+  act(() => root.render(null));
+  await pause();
+  await a.sync();
+  expect(serverText(task).title).toBe("New title");
+  expect(await a.data.undo()).toBe(true);
+  await pause();
+  expect(serverText(task).title).toBe("Base");
+});

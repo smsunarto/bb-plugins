@@ -86,6 +86,7 @@ function refusal(e: unknown): unknown {
 export class Win {
   data!: Data;
   saver!: Saver;
+  actions!: typeof import("../actions");
   mode: Mode = "online";
   closed = false;
   toasts: unknown[][] = [];
@@ -128,6 +129,9 @@ export class Win {
     vi.stubGlobal("navigator", withLocks ? { locks, clipboard: this.clipboard } : {});
     this.data = await import("../data");
     this.saver = await import("../saver");
+    this.actions = await import("../actions");
+    // As app.tsx boots the page: a rename committed without its editor (row removed, reload) gets Undo and conflicts.
+    this.saver.setRenameHooks(this.actions.renameHooks);
     this.saver.startSaver();
     this.data.connect(this.client());
     await settle();
@@ -177,7 +181,8 @@ export class Win {
   /** The task's text and version alone, as an editor that opened before a draft arrived still shows. */
   seenTask(id: string, field: Field): import("../saver").Shown {
     const t = this.data.getModel().task(id);
-    return { text: t?.[field] ?? "", versions: t?._v ? [t._v[field]] : [] };
+    const v = t?._v?.[field];
+    return { text: t?.[field] ?? "", base: v && /^r\d+$/.test(v) ? Number(v.slice(1)) : null };
   }
 
   /** Types `value` into a field over what it shows now (or `over`, what its editor showed), answering what it shows next. */

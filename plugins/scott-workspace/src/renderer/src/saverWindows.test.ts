@@ -228,7 +228,7 @@ describe("round 3, finding 4: renames from the list compare against what they sh
   it("keeps a rename typed over a title another window just saved, and opens the task to ask", async () => {
     const a = await window("A"),
       b = await window("B");
-    const shown = a.saver.shownOf(task, "title", false); // the Rename field opens with "Base"
+    const shown = a.saver.shownOf(task, "title", "rename"); // the Rename field opens with "Base"
     b.type(task, "title", "Saved in B");
     await pause();
     const ask = vi.fn();
@@ -331,7 +331,7 @@ describe("property: every save path, any interleaving of two or three tabs", () 
       log.push(`${w.name} ${action} ${field}`);
       const L = lineage.get(w)!;
       if (action === "type" || action === "rename" || action === "revert") {
-        const seen = w.saver.shownOf(task, field, action !== "rename"),
+        const seen = w.saver.shownOf(task, field, action === "rename" ? "rename" : "page"),
           shown = seen.text;
         const text =
           action === "revert"

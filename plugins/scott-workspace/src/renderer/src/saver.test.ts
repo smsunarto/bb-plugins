@@ -8,11 +8,12 @@ type Held = {
   title: string;
   notes: string;
   _v: { title: string; notes: string };
-  _w?: { title?: string; notes?: string };
 };
-const { run, refresh, reached, tasks, toasts, ownDeleted, server } = vi.hoisted(() => ({
+const { run, refresh, reached, tasks, toasts, ownDeleted, server, results } = vi.hoisted(() => ({
   /** The server's revision: each write the test makes, and each save it answers, moves it on. */
   server: { rev: 0 },
+  /** Each applied write id's result, which a resend of it gets back. */
+  results: new Map<string, unknown>(),
   toasts: [] as unknown[][],
   run: vi.fn<
     (op: { id: string; patch: Record<string, string> }, wid?: string) => Promise<unknown>
@@ -27,9 +28,37 @@ const { run, refresh, reached, tasks, toasts, ownDeleted, server } = vi.hoisted(
 }));
 let wids = 0;
 vi.mock("./data", () => ({
-  // The server answers each save with the revision it left (the field's new version is `r<revision>`).
-  run: (op: { id: string; patch: Record<string, string> }, wid?: string) =>
-    run(op, wid).then((r) => ({ revision: ++server.rev, ...(r as object) })),
+  // The server, as server.ts runs a save: a write id it has seen gets its first result back; a save over a revision the
+  // field has moved past is refused; otherwise `run` (the test's) says whether the request gets there, and an applied save
+  // raises the field's revision and answers with it. The page reads at once, so `tasks` holds what was saved.
+  run: async (
+    op: { id: string; patch: Record<string, string>; from?: Record<string, string[]> },
+    wid: string,
+  ) => {
+    const seen = results.get(wid);
+    if (seen) return seen;
+    const r = await run(op, wid);
+    const t = tasks.get(op.id);
+    if (!t) throw Object.assign(new Error("gone"), { code: "not_found" });
+    const field = op.patch.title !== undefined ? "title" : "notes";
+    if (op.from && !op.from[field]?.includes(t._v[field]))
+      throw Object.assign(new Error("changed in another window"), { code: "conflict" });
+    const revision = ++server.rev;
+    tasks.set(op.id, { ...t, [field]: op.patch[field], _v: { ...t._v, [field]: `r${revision}` } });
+    const out = {
+      revision,
+      versions: {
+        [op.id]: {
+          title: Number(tasks.get(op.id)!._v.title.slice(1)),
+          notes: Number(tasks.get(op.id)!._v.notes.slice(1)),
+        },
+      },
+      ...(r as object),
+    };
+    results.set(wid, out);
+    return out;
+  },
+  answerOf: () => undefined,
   refresh,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   onServerReached: (fn: () => void) => reached.push(fn),
@@ -99,6 +128,8 @@ function later() {
   const promise = new Promise<void>((y, n) => ((resolve = y), (reject = n)));
   return { promise, resolve, reject };
 }
+/** The write id of the nth save sent. */
+const widOf = (n: number) => run.mock.calls[n]![1]!;
 const sent = () => run.mock.calls.map(([op]) => op.patch.title ?? op.patch.notes);
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
@@ -112,6 +143,7 @@ beforeEach(async () => {
   tasks.clear();
   ownDeleted.clear();
   server.rev = 0;
+  results.clear();
   holds("", "");
   await load();
 });
@@ -168,7 +200,7 @@ describe("saving the title and description", () => {
     expect(saver.draftOf("t1", "title")).toBeUndefined();
   });
 
-  it("keeps a draft typed over a failed save, sending the newer text on Retry", async () => {
+  it("keeps a draft typed over a failed save; Retry sends the unanswered save again under its id, then the newer text", async () => {
     const first = later();
     run.mockReturnValueOnce(first.promise).mockResolvedValue({});
     type("title", "A");
@@ -178,13 +210,15 @@ describe("saving the title and description", () => {
     await settle();
     expect(saver.draftOf("t1", "title")).toMatchObject({ notes: "AB", failed: "refused" });
     saver.retryField("t1", "title");
-    await settle();
-    expect(sent()).toEqual(["A", "AB"]);
+    await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    expect(sent()).toEqual(["A", "A", "AB"]);
+    expect(widOf(1)).toBe(widOf(0));
+    expect(saver.draftOf("t1", "title")).toBeUndefined();
   });
 });
 
 describe("sending a failed draft again", () => {
-  it("asks instead of writing over a change another window made meanwhile", async () => {
+  it("asks when the unanswered save, sent again, finds another window's change", async () => {
     run.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
     type("title", "Mine");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
@@ -193,7 +227,9 @@ describe("sending a failed draft again", () => {
     saver.retryField("t1", "title");
     saver.flush("t1", "title");
     await settle();
-    expect(sent()).toEqual(["Mine"]);
+    expect(sent()).toEqual(["Mine", "Mine"]);
+    expect(versionOf("title")).not.toBe(undefined);
+    expect(tasks.get("t1")!.title).toBe("Theirs");
     expect(saver.draftOf("t1", "title")).toMatchObject({ notes: "Mine", conflict: true });
   });
 
@@ -273,19 +309,23 @@ describe("a draft found when the task opens again", () => {
     expect(saver.draftOf("t1", "notes")).toBeUndefined();
   });
 
-  it("is dropped when the task already holds it", async () => {
+  it("asks, even when another window saved the same text: only its own save's revision confirms a draft", async () => {
     await leftOver();
     holds("", "Mine");
-    expect(saver.reopen("t1", "notes")).toBe("none");
-    expect(saver.draftOf("t1", "notes")).toBeUndefined();
+    expect(saver.reopen("t1", "notes")).toBe("apply");
+    await settle();
+    expect(saver.draftOf("t1", "notes")).toMatchObject({ notes: "Mine", conflict: true });
   });
 
-  it("waits for Keep mine when the task changed elsewhere too, and sends nothing until then", async () => {
+  it("waits for Keep mine when the task changed elsewhere too, and sends nothing more until then", async () => {
     await leftOver();
-    const before = run.mock.calls.length;
     holds("", "Theirs");
-    expect(saver.reopen("t1", "notes")).toBe("conflict");
+    // Its unanswered save goes again first, and is refused.
+    expect(saver.reopen("t1", "notes")).toBe("apply");
+    await settle();
     expect(saver.draftOf("t1", "notes")?.conflict).toBe(true);
+    expect(tasks.get("t1")!.notes).toBe("Theirs");
+    const before = run.mock.calls.length;
     saver.retry();
     await settle();
     expect(run.mock.calls.length).toBe(before);
@@ -322,11 +362,12 @@ describe("drafts an earlier version stored", () => {
       notes: "Pre-version draft",
       conflict: true,
     });
+    const now = versionOf("notes");
     await saver.keepMine("t1", "notes");
     await settle();
     expect(run.mock.calls[0]![0]).toMatchObject({
       patch: { notes: "Pre-version draft" },
-      from: { notes: [versionOf("notes")] },
+      from: { notes: [now] },
     });
   });
 
@@ -383,16 +424,17 @@ describe("a save from another window while this field is focused", () => {
   it("reads the other save on a conflict refusal, so Keep mine replaces it", async () => {
     holds("", "base"); // B's save hasn't reached this page yet
     run.mockRejectedValueOnce(Object.assign(new Error("changed"), { code: "conflict" }));
-    refresh.mockImplementation(async () => holds("", "B's text"));
+    refresh.mockImplementationOnce(async () => holds("", "B's text"));
     type("notes", "base-local");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
     expect(refresh).toHaveBeenCalled();
     run.mockResolvedValue({});
+    const now = versionOf("notes");
     await saver.keepMine("t1", "notes");
     await settle();
     expect(run.mock.calls[1]![0]).toMatchObject({
       patch: { notes: "base-local" },
-      from: { notes: expect.arrayContaining([versionOf("notes")]) },
+      from: { notes: [now] },
     });
   });
 
@@ -403,17 +445,18 @@ describe("a save from another window while this field is focused", () => {
     run.mockResolvedValue({});
     type("notes", "base-local");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
+    const now = versionOf("notes");
     await saver.keepMine("t1", "notes");
     await settle();
     expect(run.mock.calls[0]![0]).toMatchObject({
       patch: { notes: "base-local" },
-      from: { notes: expect.arrayContaining([versionOf("notes")]) },
+      from: { notes: [now] },
     });
   });
 });
 
 describe("typing on while saves keep failing", () => {
-  it("sends once the server is back, with no conflict, however many failed sends came first", async () => {
+  it("lands once the server is back, with no conflict, however many failed sends came first", async () => {
     holds("", "base");
     run.mockRejectedValue(new Error("Server unreachable"));
     for (const text of ["a", "ab", "abc", "abcd", "abcde"]) {
@@ -423,7 +466,10 @@ describe("typing on while saves keep failing", () => {
     run.mockReset().mockResolvedValue({});
     saver.retry();
     await settle();
-    expect(sent()).toEqual(["abcde"]);
+    await settle();
+    // The first unanswered save goes again under its id, then the newest text over the revision it left.
+    expect(sent()).toEqual(["a", "abcde"]);
+    expect(tasks.get("t1")!.notes).toBe("abcde");
     expect(saver.draftOf("t1", "notes")).toBeUndefined();
   });
 });

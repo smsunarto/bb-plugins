@@ -223,17 +223,18 @@ export function TitleRetry({ t: task }: { t: Task }) {
 
 /**
  * The inline rename. Every keystroke is stored as a draft (saver.ts `edit`, unsent while editing), so a row removed under
- * it (an undo in another window, a filter) still keeps the text; submitting saves it over the version the editor opened
- * on, and Esc puts back what it opened with.
+ * it (an undo in another window, a filter) keeps the text. Enter or leaving the field saves it over the revision it
+ * opened on, trimmed and only when changed and not blank; Esc puts back what it opened with. Removed without either, it's
+ * submitted by the same rules (saver.ts `release`), with Undo, and a blank title stays a draft.
  */
 export function TitleEdit({ t: task }: { t: Task }) {
   const t = useT();
   const id = task._id;
-  // Opens on what the row shows: this tab's unsaved title, if any, so typing builds on it.
-  const [opened] = useState(() => shownOf(id, "title", false));
+  // What it opened on (this tab's unsaved title, if any, so typing builds on it), kept as it was.
+  const [opened] = useState(() => ({ ...shownOf(id, "title", "rename") }));
   const [v, setV] = useState(opened.text);
-  // What the editor shows, with its version or the draft it holds: what the save may replace.
-  const base = useRef<Shown>(opened);
+  // What the editor shows, kept in step by the saver: what the save may replace.
+  const base = useRef<Shown>(shownOf(id, "title", "rename"));
   const done = useRef(false);
   const finish = (save: boolean) => {
     if (done.current) return;
@@ -243,12 +244,11 @@ export function TitleEdit({ t: task }: { t: Task }) {
     else cancel(id, "title", opened);
     setUI({ editing: null });
   };
-  // Removed without Enter, Esc or blur: what was typed is sent like a blur would, or offered for Copy if the task is gone.
   useEffect(
     () => () => {
-      if (!done.current) release(id, "title", base.current.gen);
+      if (!done.current) release(id, "title", opened);
     },
-    [id],
+    [id, opened],
   );
   return (
     <input

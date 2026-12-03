@@ -229,7 +229,7 @@ describe("BBP-250 finding 9: a rename submitted offline", () => {
     const failed = vi.fn();
     a.saver.save(task, "title", "Renamed offline", a.seen(task, "title"), { failed });
     await settle();
-    expect(failed).toHaveBeenCalledWith("Server unreachable");
+    expect(failed).toHaveBeenCalledWith("Server unreachable", expect.any(Function));
     expect(a.saver.draftOf(task, "title")).toMatchObject({ notes: "Renamed offline" });
     expect(a.saver.draftOf(task, "title")?.failed).toBeTruthy();
     a.mode = "online";
