@@ -553,6 +553,25 @@ test("on a phone the editor is one-row bars around the image, with no labels", a
   expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
 });
 
+test("the dividers in the tools and colour rows run the rows' full height", async () => {
+  // The kit's vertical rule stretches across its row; a height or self-* class stops it short.
+  const stretches = (row: Element | null) => {
+    const dividers = [...(row?.querySelectorAll(':scope > [data-slot="separator"]') ?? [])];
+    expect(dividers).toHaveLength(1);
+    for (const divider of dividers) {
+      expect(divider.getAttribute("data-orientation")).toBe("vertical");
+      expect(divider.className).not.toMatch(/(^|\s)(h-|max-h-|self-)/);
+    }
+  };
+  coarse = true;
+  render();
+  await openImage();
+  stretches(screen.getByRole("toolbar"));
+  fireEvent.click(screen.getByRole("button", { name: "Colour: Red" }));
+  const back = await screen.findByRole("button", { name: "Back to tools" });
+  stretches(back.parentElement);
+});
+
 test("Cancel discards without writing anything", async () => {
   const { slot } = render({ upload: () => Promise.reject(new Error("must not upload")) });
   const stage = await openImage();

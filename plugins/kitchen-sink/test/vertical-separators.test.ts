@@ -14,16 +14,15 @@ function sources(dir: string): string[] {
   });
 }
 
-// The kit's vertical Separator sets `align-self: stretch`, which beats the
-// row's `items-center`. A rule given a height can't stretch, so it falls to
-// the row's top: give it `self-center`, or drop the height to span the row.
-test("every vertical Separator with a height is centred in its row", () => {
+// The kit's vertical Separator sets `align-self: stretch` so it spans its row.
+// A height pins a shorter rule to the row's top, and `self-*` stops it short:
+// every vertical divider in kitchen-sink runs the full height of its row.
+test("every vertical Separator stretches the full height of its row", () => {
   const offenders: string[] = [];
   for (const file of sources(SRC)) {
     for (const [tag] of readFileSync(file, "utf8").matchAll(VERTICAL)) {
       const className = /className="([^"]*)"/.exec(tag)?.[1] ?? "";
-      const sized = /(^|\s)h-/.test(className);
-      if (sized && !/(^|\s)self-center(\s|$)/.test(className)) {
+      if (/(^|\s)(h-|max-h-|min-h-|self-)/.test(className)) {
         offenders.push(`${relative(SRC, file)}: ${tag}`);
       }
     }
