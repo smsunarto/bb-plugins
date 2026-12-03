@@ -146,7 +146,9 @@ describe("the Tasks overview tab bar", () => {
   it("groups All by project, In Progress first, with Backlog folded and no project pill", () => {
     const html = render();
     expect(
-      [...html.matchAll(/<div class="pgh">.*?<span>([^<]+)<\/span>/g)].map(([, name]) => name),
+      [...html.matchAll(/<div class="pgh">.*?<span class="pgname"[^>]*>([^<]+)<\/span>/g)].map(
+        ([, name]) => name,
+      ),
     ).toEqual(["Firecrawl", "Home", "Orbit"]);
     expect(shown(html)).toEqual(["t3", "t2", "t1", "t4", "t5"]);
     expect(folded(html)).toEqual(["Backlog", "Backlog"]);
