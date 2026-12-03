@@ -91,6 +91,7 @@ export function useNavScroll(activeItemId: string | null, isPhone: boolean, rowC
       resizeObserver?.disconnect();
       cancelAnimationFrame(frame);
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rowCount re-places the active row when rows arrive or leave.
   }, [activeItemId, isPhone, rowCount]);
 
   return ref;

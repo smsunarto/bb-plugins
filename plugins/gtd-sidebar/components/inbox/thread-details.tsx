@@ -33,6 +33,7 @@ export function FadingText({ text, className }: { text: string; className?: stri
     const element = ref.current;
     if (!element) return;
     return observeOverflow(element);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above: a text change re-observes.
   }, [text]);
   return (
     <span ref={ref} className={cn("gtd-fading-text", className)}>

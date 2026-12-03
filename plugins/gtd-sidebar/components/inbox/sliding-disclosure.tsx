@@ -189,6 +189,46 @@ export class SlidingDisclosure extends Component<
     if (this.props.open && this.animations.length) this.finish();
   };
 
+  /**
+   * Animates the panel's height from `from` to `destination` alongside the
+   * fade. Once the slide lands, the panel's own height takes over: an open
+   * panel's rows past the edge are offscreen, and a closed panel is already
+   * gone.
+   */
+  private slide(
+    panel: HTMLDivElement,
+    {
+      from,
+      destination,
+      height,
+      scroller,
+    }: {
+      from: number;
+      destination: number;
+      height: number;
+      scroller: DisclosureSnapshot["view"]["scroller"];
+    },
+  ) {
+    const open = this.props.open;
+    const sliding = panel.animate([{ height: `${from}px` }, { height: `${destination}px` }], {
+      duration: Math.min(
+        slideDuration(Math.abs((open ? panel.scrollHeight : 0) - height)),
+        open ? OPEN_FADE_TIMING.duration : Infinity,
+      ),
+      easing: DISCLOSURE_TIMING.easing,
+    });
+    this.animations.push(sliding);
+    if (!open) return;
+    const land = () => this.landSlide(sliding);
+    void sliding.finished.then(land, () => {});
+    // Scrolling down a group that runs past the edge would reach the
+    // slide's end before it lands.
+    if (scroller && destination < panel.scrollHeight) {
+      scroller.addEventListener("scroll", land, { passive: true });
+      this.releaseScroll = () => scroller.removeEventListener("scroll", land);
+    }
+  }
+
   private play(snapshot: DisclosureSnapshot) {
     const panel = this.panel.current;
     if (!panel) return;
@@ -221,28 +261,7 @@ export class SlidingDisclosure extends Component<
       open ? OPEN_FADE_TIMING : { duration, easing },
     );
     this.animations = [fade];
-    // Once a slide lands, the panel's own height takes over: an open panel's
-    // rows past the edge are offscreen, and a closed panel is already gone.
-    if (slide) {
-      const sliding = panel.animate([{ height: `${from}px` }, { height: `${destination}px` }], {
-        duration: Math.min(
-          slideDuration(Math.abs((open ? panel.scrollHeight : 0) - snapshot.height)),
-          open ? OPEN_FADE_TIMING.duration : Infinity,
-        ),
-        easing,
-      });
-      this.animations.push(sliding);
-      if (open) {
-        const land = () => this.landSlide(sliding);
-        void sliding.finished.then(land, () => {});
-        // Scrolling down a group that runs past the edge would reach the
-        // slide's end before it lands.
-        if (scroller && destination < panel.scrollHeight) {
-          scroller.addEventListener("scroll", land, { passive: true });
-          this.releaseScroll = () => scroller.removeEventListener("scroll", land);
-        }
-      }
-    }
+    if (slide) this.slide(panel, { from, destination, height: snapshot.height, scroller });
     if (dropped && scroller) scroller.scrollTop = scrollTop - dropped;
     panel.dispatchEvent(new Event(DISCLOSURE_START_EVENT, { bubbles: true }));
     void fade.finished.then(
