@@ -760,7 +760,7 @@ function Stage(props: StageProps) {
           <span aria-hidden className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-white shadow-[0_0_3px_rgb(0_0_0/0.45)]" />
           <span
             aria-hidden
-            className="absolute left-1/2 top-1/2 flex h-8 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-[3px] rounded-full bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.12),0_1px_4px_rgb(0_0_0/0.3)] transition-transform duration-150 group-active/divider:scale-110 motion-reduce:transition-none"
+            className="absolute left-1/2 top-1/2 flex h-8 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-[3px] rounded-full bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.12),0_1px_4px_rgb(0_0_0/0.3)]"
           >
             <span className="h-3 w-px rounded-full bg-neutral-500" />
             <span className="h-3 w-px rounded-full bg-neutral-500" />
