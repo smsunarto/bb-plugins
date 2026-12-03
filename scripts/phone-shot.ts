@@ -17,7 +17,7 @@
  * page closing), and `shot` only reads and captures. A reload or navigation
  * keeps the emulation; a new tab does not.
  *
- * `shot` first checks, in the page, that the UI text drew in live's UI font
+ * `shot` first checks, in the page, that the UI text drew in SF Pro
  * (scripts/ui-font.ts check) and captures nothing when it fell back to another
  * font. `--font "Inter (Default)"` expects Inter; `--font any` skips the check
  * for pages that are not bb.
@@ -32,7 +32,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { UI_FONT_STACKS, type UiFont } from "../plugins/monokai/shared/ui-font.ts";
 import { browser, connect, pageTarget, run, type Cdp } from "./cdp.ts";
-import { judge, liveUiFont, probeUiFont } from "./ui-font.ts";
+import { TEST_UI_FONT, judge, probeUiFont } from "./ui-font.ts";
 
 export type Insets = { top: number; right: number; bottom: number; left: number };
 export type PhoneDevice = {
@@ -69,7 +69,7 @@ export type Args = {
   device?: string;
   session?: string;
   out?: string;
-  /** The UI font `shot` expects, or "any" to skip the check. Defaults to live's. */
+  /** The UI font `shot` expects, or "any" to skip the check. Defaults to SF Pro. */
   font?: UiFont | "any";
   insets: boolean;
   minutes: number;
@@ -322,12 +322,19 @@ async function shot(args: Args): Promise<object> {
   const device = DEVICES[state.device]!;
   const out = resolve(args.out!);
   mkdirSync(dirname(out), { recursive: true });
-  const font = args.font ?? liveUiFont();
+  const font = args.font ?? TEST_UI_FONT;
   const response = await fetch(
     `http://127.0.0.1:${state.port}/capture?font=${encodeURIComponent(font)}`,
   );
   if (!response.ok) throw new Error(`Capture failed: ${await response.text()}`);
-  const fontReport = JSON.parse(response.headers.get("x-ui-font") ?? "[]") as string[];
+  const fontHeader = response.headers.get("x-ui-font");
+  if (font !== "any" && fontHeader === null) {
+    // A holder started by an older phone-shot captures without checking the font.
+    throw new Error(
+      `The phone emulation on ${args.session} predates the UI font check. Run: bun scripts/phone-shot.ts start ${state.device} --session ${args.session}`,
+    );
+  }
+  const fontReport = JSON.parse(fontHeader ?? "[]") as string[];
   writeFileSync(`${out}.png`, Buffer.from(await response.arrayBuffer()));
 
   const frames = ensureFrames();

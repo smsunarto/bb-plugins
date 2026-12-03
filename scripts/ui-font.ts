@@ -27,7 +27,9 @@
  * CSS asks for: `document.fonts.check` answers true for fonts that do not
  * exist. It exits 1, naming the font that drew the text instead, when the
  * page's UI font stack is not the expected one or when under 95% of the UI
- * glyphs came from the expected font. `--font` defaults to live's font.
+ * glyphs came from the expected font. `--font` defaults to SF Pro, not to
+ * live's value: `bb` reads whichever server BB_SERVER_URL names, which may be
+ * the server under test.
  * phone-shot.ts runs the same check before every capture.
  */
 import { spawnSync } from "node:child_process";
@@ -408,11 +410,17 @@ export function applyToInstance(name: string): string[] {
     done.push(`theme ${liveTheme}`);
   }
   const font = liveUiFont();
-  const current = (
-    JSON.parse(testBb(wrapper, ["plugin", "config", "monokai", "--json"])) as {
-      values?: { uiFont?: string };
+  // A just-installed or just-enabled plugin has no settings until its factory has run.
+  let config: { values?: { uiFont?: string } } | null = null;
+  for (let attempt = 0; !config; attempt++) {
+    try {
+      config = JSON.parse(testBb(wrapper, ["plugin", "config", "monokai", "--json"]));
+    } catch (error) {
+      if (attempt >= 30) throw error;
+      Bun.sleepSync(1000);
     }
-  ).values?.uiFont;
+  }
+  const current = config!.values?.uiFont;
   if (current !== font) {
     testBb(wrapper, ["plugin", "config", "monokai", "set", "uiFont", font]);
     done.push(`uiFont ${current ?? "unset"} → ${font}`);
@@ -477,7 +485,7 @@ async function main(): Promise<number> {
     );
     return 0;
   }
-  const font = args.font ?? liveUiFont();
+  const font = args.font ?? TEST_UI_FONT;
   const cdp = await connect(await pageTarget(args.session!));
   try {
     const verdict = judge(await probeUiFont(cdp, font));

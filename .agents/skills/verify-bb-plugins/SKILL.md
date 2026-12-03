@@ -63,7 +63,7 @@ Run the doctor before the first drive, after any bb restart, and after any drive
    ```
 
    - The instance mirrors live's theme, plugin settings, and keybindings, and skips onboarding. Confirm Dark and Monokai with the [bb Monokai](features/bb-monokai.md) baseline probe before judging any visual result.
-   - Confirm the page draws live's UI font before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It reads the fonts Chrome drew and exits 1 on a fallback such as Inter or Liberation Sans; run the `fix:` it prints. `phone-shot.ts shot` runs the same check itself.
+   - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It reads the fonts Chrome drew and exits 1 on a fallback such as Inter or Liberation Sans; run the `fix:` it prints. `phone-shot.ts shot` runs the same check itself.
    - Run `agent-browser skills get core` once per thread for the current command reference.
 
 2. Read the [feature map](features/README.md) and follow the file for each feature the change touches. Drive every entry point the file lists for the changed behavior, not just the easiest one.
