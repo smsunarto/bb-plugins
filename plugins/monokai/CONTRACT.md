@@ -522,9 +522,11 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   another independently tuned palette. Context-specific
   control colors are forbidden. The existing BB selector adapter maps host
   component variants to roles; it must not choose colors by parent surface.
-- Both outer sidebar edges use the shared hairline edge. The right resize
-  divider owns that edge while active, so a panel border cannot stack beneath
-  it and brighten the result.
+- The left sidebar edge uses the shared hairline edge. The right panel draws
+  no edge in Dark, beside a single thread or a split workspace: its
+  `--sidebar` ground against the page's `--background` separates them, and
+  neither its border nor its resize handle paints, at rest, on hover, or in
+  a drag. The dividers between split threads keep their seam.
 - The macOS framed window takes Capy's desktop shell: the sidebar lies flat on
   the frame with no card or outline, and the page below the title bar is
   Capy's borderless inset panel. bb's own 8px frame lip keeps it off the

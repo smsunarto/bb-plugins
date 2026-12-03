@@ -427,9 +427,9 @@
  *
  * The right panel has no width animation: the timeline panel, resize handle,
  * and secondary panel (ids prefixed per split pane) take their size at once.
- * Opening shows the panel's ground and edge at once and fades its contents
+ * Opening shows the panel's ground at once and fades its contents
  * in from 4px right over 150ms. Fading the whole panel flickered: it is
- * darker than the page, so the page showed through and the edge ghosted in.
+ * darker than the page, so the page showed through and the panel ghosted in.
  * The fade is scaled from bb's --panel-collapse-duration (220ms), so it stays
  * still wherever bb sets that to 0ms: before its transitions are ready on
  * load, and while dragging.
@@ -604,36 +604,32 @@
   }
 }
 
-/* Both outer sidebars spend the shared alpha edge. The active right
- * resize handle owns that boundary, so suppress the panel border beneath it
- * instead of painting the divider twice. */
-.dark [data-sidebar="panel"],
-.dark #thread-detail-secondary-panel > aside {
+/* The left sidebar spends the shared alpha edge. The right panel has no edge:
+ * its darker --sidebar ground against the page's --background is the
+ * boundary, so neither bb's aside border nor its resize divider draws. */
+.dark [data-sidebar="panel"] {
   border-color: var(--sidebar-border);
 }
 
-.dark #thread-detail-secondary-panel-handle[data-panel-resize-handle-enabled="true"] {
-  --border-seam: var(--sidebar-border);
-}
-
-.dark
-  #thread-detail-secondary-panel-handle[data-panel-resize-handle-enabled="true"]
-  + #thread-detail-secondary-panel
-  > aside {
+.dark #thread-detail-secondary-panel > aside {
   border-color: transparent;
 }
 
-/* The outer sidebars' edges are the page's own hairline, and neither lights
- * up on hover or drag. The left resize handle's line goes; the right
- * divider keeps its full height through the title bar but takes the page
- * edge's hairline instead of a full 1px line. */
-.dark [data-testid="app-sidebar-resize-handle"]::before {
+/* Neither outer sidebar's resize handle draws a line or lights up on hover
+ * or drag; the cursor still marks the hit area. Beside a single thread bb
+ * draws the right divider as the handle's second span. In a split workspace
+ * it paints the 1px handle itself, and an empty right panel has its own
+ * handle; both collapse to zero width around their centred hit target. The
+ * dividers between split threads are other elements and keep their seam. */
+.dark [data-testid="app-sidebar-resize-handle"]::before,
+.dark #thread-detail-secondary-panel-handle > span + span {
   display: none;
 }
 
-.dark #thread-detail-secondary-panel-handle > span + span {
-  width: var(--hairline-width);
-  background-color: var(--sidebar-border);
+.dark #thread-detail-secondary-panel-handle,
+.dark #split-workspace-empty-secondary-panel-handle {
+  width: 0;
+  background-color: transparent;
 }
 
 /* Info tab text: names and values in foreground, labels and icons muted, and
@@ -706,7 +702,7 @@
 }
 
 /* --hairline-width per density. 1x takes a whole pixel: a 0.5px box, such as
- * the right panel's divider, drew at half strength or not at all. 2x keeps
+ * a hairline divider, drew at half strength or not at all. 2x keeps
  * 0.5px, one device pixel. 3x takes 2/3px, two device pixels: WebKit computes
  * a 0.5px or 1/3px border there as one device pixel, stores it a little under
  * one, and paints a side at zero width when its edge lands on a half device
