@@ -412,7 +412,10 @@ function CommitHeader({ commit }: { commit: PatchFileCommit }) {
     .join(" · ");
   return (
     <header className="flex min-w-0 flex-col gap-0.5 px-1 pt-1">
-      <h3 className="m-0 min-w-0 text-[13px] leading-5 font-medium break-words text-foreground">
+      <h3
+        className="m-0 min-w-0 truncate text-[13px] leading-5 font-medium text-foreground"
+        title={commit.subject ?? undefined}
+      >
         {commit.subject ?? "Commit"}
       </h3>
       {meta ? (

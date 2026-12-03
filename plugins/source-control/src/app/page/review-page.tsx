@@ -348,8 +348,9 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
           ) : null}
         </div>
         <h1
-          className="m-0 text-[20px] leading-7 font-semibold tracking-[-0.01em] break-words text-foreground"
+          className="m-0 min-w-0 truncate text-[20px] leading-7 font-semibold tracking-[-0.01em] text-foreground"
           data-testid="sc-review-title"
+          title={row.title}
         >
           {row.title}
         </h1>
@@ -576,8 +577,9 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
           </Button>
         ) : null}
         <h1
-          className="m-0 line-clamp-2 min-w-0 flex-1 text-[15px] leading-5 font-semibold break-words text-foreground"
+          className="m-0 min-w-0 flex-1 truncate text-[15px] leading-5 font-semibold text-foreground"
           data-testid="sc-review-title"
+          title={row.title}
         >
           {row.title}
         </h1>
