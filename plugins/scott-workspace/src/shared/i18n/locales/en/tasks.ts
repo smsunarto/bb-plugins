@@ -214,7 +214,7 @@ export default {
   "tasks.save.keepMine": "Keep mine",
   "tasks.save.useTheirs": "Use theirs",
   "tasks.save.gone":
-    "A task you were editing was deleted in another window. Your unsaved text is kept.",
+    "A task you were editing was deleted or moved to the trash. Your unsaved text is kept.",
   "tasks.save.copy": "Copy text",
   "tasks.save.dismiss": "Dismiss",
   "tasks.save.undoUnsaved": "Can't undo: this task has text that isn't saved yet",
@@ -287,7 +287,9 @@ export default {
   "tasks.trash.empty": "Nothing removed or replaced",
   "tasks.trash.restore": "Restore",
   "tasks.trash.restoreVersion": "Restore version",
-  "tasks.trash.replaced": "{{name}}, the version an undo or redo replaced",
+  "tasks.trash.replaced": "{name}, the version an undo or redo replaced",
+  "tasks.trash.restoreDraft": "Restore with text",
+  "tasks.trash.withDraft": "{name}, with unsaved text you typed in it",
   "tasks.trash.loading": "Loading…",
   "tasks.trash.more": "Show more",
 

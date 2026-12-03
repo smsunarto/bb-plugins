@@ -47,7 +47,7 @@ import {
 import { parseKey, prunePicks, subKey } from "../../shared/selection";
 import { Board } from "./Board";
 import { Offline, useLoadState } from "./Connection";
-import { act, getModel, useModel } from "./data";
+import { act, getModel, useLocked, useModel } from "./data";
 import { openSubtask, subtaskMenu } from "./Detail";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { useFlip } from "./motion";
@@ -236,6 +236,8 @@ export function TitleEdit({ t: task }: { t: Task }) {
   // What the editor shows, kept in step by the saver: what the save may replace.
   const base = useRef<Shown>(shownOf(id, "title", "rename"));
   const done = useRef(false);
+  // An Undo or Redo of this task is out: the editor stays open but takes no typing until it's answered.
+  const locked = useLocked(id);
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
@@ -254,6 +256,7 @@ export function TitleEdit({ t: task }: { t: Task }) {
     <input
       className="ti-edit"
       autoFocus
+      readOnly={locked}
       value={v}
       aria-label={t("tasks.taskTitle")}
       onFocus={(e) => e.currentTarget.select()}

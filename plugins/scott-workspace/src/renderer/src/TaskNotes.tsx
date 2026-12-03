@@ -13,6 +13,7 @@ import { TaskItem } from "@tiptap/extension-task-item";
 import { notesDocument, storedNotes } from "../../shared/documentContent";
 import { SaveState } from "./SaveState";
 import { draftOf, edit, flush, reopen, shownOf, useDraft, type Shown } from "./saver";
+import { useLocked } from "./data";
 import { useT } from "../../shared/i18n/react";
 import "./Prose.css";
 
@@ -66,6 +67,11 @@ export const Notes = memo(function Notes({
     },
     [id],
   );
+  // An Undo or Redo of this task is out: the description takes no typing until it's answered.
+  const locked = useLocked(id);
+  useEffect(() => {
+    if (editor && editor.isEditable === locked) editor.setEditable(!locked, false);
+  }, [editor, locked]);
   useEffect(() => {
     editorRef.current = editor;
     return () => {

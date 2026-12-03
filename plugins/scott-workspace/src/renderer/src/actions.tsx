@@ -59,7 +59,7 @@ import {
   untrash,
   type TrashEntry,
 } from "./data";
-import { save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
+import { draftOf, save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -1507,6 +1507,18 @@ export function manageTags(): void {
 const trashLabel = (x: TrashEntry): string =>
   x.table === "tasks" && x.num !== null ? `${idOf({ num: x.num })} ${x.name}` : x.name;
 
+/**
+ * Whether this tab keeps unsaved text typed into a removed task (saver.ts keeps it however the task went), which its
+ * Restore brings back.
+ */
+const typed = (x: TrashEntry): boolean =>
+  x.table === "tasks" &&
+  x.kind !== "replaced" &&
+  (["title", "notes"] as const).some((f) => {
+    const d = draftOf(x.id, f);
+    return !!d && !d.invalid;
+  });
+
 /** One query's pages of the trash, as far as they've been read. */
 interface TrashPages {
   items: TrashEntry[];
@@ -1571,9 +1583,17 @@ export function openTrash(): void {
         title:
           x.kind === "replaced"
             ? tr("tasks.trash.replaced", { name: trashLabel(x) })
-            : trashLabel(x),
+            : typed(x)
+              ? tr("tasks.trash.withDraft", { name: trashLabel(x) })
+              : trashLabel(x),
         icon: I.undo,
-        sub: tr(x.kind === "replaced" ? "tasks.trash.restoreVersion" : "tasks.trash.restore"),
+        sub: tr(
+          x.kind === "replaced"
+            ? "tasks.trash.restoreVersion"
+            : typed(x)
+              ? "tasks.trash.restoreDraft"
+              : "tasks.trash.restore",
+        ),
         run: () => void untrash([{ table: x.table, id: x.id, seq: x.seq }]),
       }));
       if (!rows.length) return [note(q ? tr("shell.cmd.noMatches") : tr("tasks.trash.empty"))];

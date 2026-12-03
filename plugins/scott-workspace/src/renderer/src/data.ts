@@ -499,7 +499,42 @@ interface RedoItem {
   removes: UndoEntry[];
   /** A Redo sent whose outcome isn't known: the next press sends it again under this write id. */
   wid?: string;
+  /** Every task the undo wrote, which the Redo writes again: read-only while it's out (`lockRows`). */
+  ids: string[];
 }
+
+/** The tasks an Undo or Redo of this page's is writing now, each with how many are: their rows are read-only. */
+const locked = new Map<string, number>();
+const lockListeners = new Set<() => void>();
+/**
+ * Makes `ids`' rows read-only (editors open `readOnly`) until `p` settles however it ends, so nothing is typed into a
+ * row the Undo or Redo is about to overwrite or take away.
+ */
+function lockRows<T>(ids: readonly string[], p: Promise<T>): Promise<T> {
+  if (!ids.length) return p;
+  for (const id of ids) locked.set(id, (locked.get(id) ?? 0) + 1);
+  for (const f of lockListeners) f();
+  const unlock = () => {
+    for (const id of ids) {
+      const n = (locked.get(id) ?? 1) - 1;
+      if (n > 0) locked.set(id, n);
+      else locked.delete(id);
+    }
+    for (const f of lockListeners) f();
+  };
+  p.then(unlock, unlock);
+  return p;
+}
+/** Whether an Undo or Redo of this page's is writing task `id` now. */
+export const isLocked = (id: string): boolean => locked.has(id);
+/** `isLocked`, for an editor: re-renders when it changes. */
+export const useLocked = (id: string): boolean =>
+  useSyncExternalStore(
+    (f) => (lockListeners.add(f), () => void lockListeners.delete(f)),
+    () => locked.has(id),
+  );
+const taskIds = (entries: readonly UndoEntry[]): string[] =>
+  entries.flatMap((e) => (e.table === "tasks" ? [e.id] : []));
 /**
  * The redo stack, oldest first. An undo goes on it when it's sent, so any new action the person takes meanwhile or after
  * clears it (`remember`, and typing: `clearRedo`), as in any editor. Kept to UNDO_MAX steps. What it puts back lives on
@@ -818,10 +853,13 @@ export async function redo(): Promise<boolean> {
   }
   const wid = item.wid ?? newWid();
   if (item.removes.length) ownDeletes.add(wid);
-  const p = write(
-    (s) => s,
-    (c) => c.redo(item.of, wid),
-    wid,
+  const p = lockRows(
+    item.ids,
+    write(
+      (s) => s,
+      (c) => c.redo(item.of, wid),
+      wid,
+    ),
   );
   const step = remember(p, false, true);
   try {
@@ -876,6 +914,7 @@ async function restore(item: UndoItem): Promise<boolean> {
   // (gone from the page now) are the ones Redo takes out again.
   const back: RedoItem = {
     of: wid,
+    ids: taskIds(entries),
     removes: entries.flatMap((e) =>
       e.table === "tasks" && e.before !== null && confirmedHas(e.id) === false
         ? [{ ...e, before: null } as UndoEntry]
@@ -885,7 +924,10 @@ async function restore(item: UndoItem): Promise<boolean> {
   REDO.push(back);
   if (REDO.length > UNDO_MAX) REDO.splice(0, REDO.length - UNDO_MAX);
   try {
-    const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
+    const r = await lockRows(
+      taskIds(entries),
+      write(restoreLocal(entries), (c) => c.restore(entries, wid), wid),
+    );
     // What this undo put back is what older steps left, at a new version: let them accept it.
     rebaseUndo(
       UNDO.map((x) => x.entries),

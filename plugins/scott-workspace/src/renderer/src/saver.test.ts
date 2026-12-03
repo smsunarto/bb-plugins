@@ -266,7 +266,7 @@ describe("sending a failed draft again", () => {
     expect(saver.draftOf("t1", "title")).toBeUndefined();
   });
 
-  it("holds a draft for a task deleted on this page in memory only, and brings it back if the delete is undone", async () => {
+  it("keeps a draft for a task deleted on this page stored, as for one deleted elsewhere, and brings it back if the delete is undone", async () => {
     run.mockRejectedValueOnce(new Error("offline"));
     type("notes", "Mine");
     await vi.advanceTimersByTimeAsync(saver.SAVE_PAUSE_MS);
@@ -275,7 +275,8 @@ describe("sending a failed draft again", () => {
     saver.retry();
     await settle();
     expect(saver.draftOf("t1", "notes")?.notes).toBe("Mine");
-    expect([...stored.keys()].filter((k) => k.includes("t1:notes"))).toEqual([]);
+    // Stored, so a reload keeps it too (round 19); this page's own deletion makes no "deleted" toast.
+    expect([...stored.keys()].filter((k) => k.includes("t1:notes"))).toHaveLength(1);
     expect(toasts).toEqual([]);
     holds("", ""); // undo brings the task back, at a new version
     run.mockResolvedValue({});

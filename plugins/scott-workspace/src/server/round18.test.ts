@@ -220,7 +220,7 @@ it("round 18: Restore of a replaced task drops a tag and project gone since, and
   expect(titleOf(ws, id)).toBe("T");
 });
 
-it("round 18, 3: migration 11 keeps a v10 copy's valid tag ids, and repairs only a row without them", () => {
+it("round 18, 3: migration 11 keeps a v10 copy's valid tag ids", () => {
   const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
   const db = bb.storage.database();
   bb.storage.migrate(db, MIGRATIONS.slice(0, 11));
@@ -237,7 +237,8 @@ it("round 18, 3: migration 11 keeps a v10 copy's valid tag ids, and repairs only
     "INSERT INTO trash_items (id, tbl, doc, tag_ids, trashed_at) VALUES (?, 'tasks', ?, ?, 1)",
   );
   trash.run("t_00000000000000000001", doc(["alpha"]), '["g_00000000000000000001"]');
-  // One id names a tag that's gone everywhere: the row isn't valid, so migration 11 names it again from its names.
+  // One id names a tag that's gone everywhere: round 19 keeps the valid one and leaves the missing one out, never
+  // relinking "alpha" to the tag that took the name.
   trash.run(
     "t_00000000000000000002",
     doc(["alpha", "gamma"]),
@@ -246,7 +247,7 @@ it("round 18, 3: migration 11 keeps a v10 copy's valid tag ids, and repairs only
   plugin(bb);
   const ws = createWorkspace(db);
   expect(ws.docs.trashed("t_00000000000000000001")?.tagIds).toEqual(["g_00000000000000000001"]);
-  expect(ws.docs.trashed("t_00000000000000000002")?.tagIds).toEqual(["g_00000000000000000002"]);
+  expect(ws.docs.trashed("t_00000000000000000002")?.tagIds).toEqual(["g_00000000000000000001"]);
   ws.untrash([{ table: "tasks", id: "t_00000000000000000001" }]);
   expect(ws.docs.get<{ tags: string[] }>("tasks", "t_00000000000000000001")?.tags).toEqual([
     "beta",

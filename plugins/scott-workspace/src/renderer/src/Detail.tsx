@@ -26,7 +26,7 @@ import {
   subtaskStatusMenu,
   type PickKind,
 } from "./actions";
-import { act, useModel } from "./data";
+import { act, useLocked, useModel } from "./data";
 import { openExternal } from "./integrationsData";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { setUI, useUI, type MenuSpec } from "./store";
@@ -175,6 +175,7 @@ function Crumbs({ t: task }: { t?: Task }) {
 function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null> }) {
   const t = useT();
   const id = task._id;
+  const locked = useLocked(id);
   // The saver keeps what was typed until the server confirms it, so a failed save leaves the text and says so.
   // A blank inline rename left as a draft isn't the title; the list's rename reopens on it.
   const typed = useDraft(id, "title", (d) => (d?.invalid ? undefined : d?.notes));
@@ -199,6 +200,8 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
         ref={titleRef}
         className="tp-title"
         aria-label={t("tasks.taskTitle")}
+        // An Undo or Redo of this task is out: nothing is typed over what it's about to write.
+        readOnly={locked}
         rows={1}
         spellCheck={false}
         value={title}

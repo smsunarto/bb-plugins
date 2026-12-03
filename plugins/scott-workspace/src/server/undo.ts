@@ -112,8 +112,11 @@ function tagIdsOf(docs: Docs, tasks: (Fields | null)[]): (string[] | undefined)[
   });
 }
 
-/** What `redoUndo` applies first: what the undo wrote over or put back, then the trashed copies, parents first. */
-const REDO_ORDER = (c: KeptCopy) => (c.kind === "trashed" ? 1 + PARENTS_FIRST[c.table] : 0);
+/**
+ * What `redoUndo` applies first: projects, then tags, then tasks, so a task's tags are named as the Redo leaves them;
+ * within each, what the undo wrote over or put back before what it trashed.
+ */
+const REDO_ORDER = (c: KeptCopy) => PARENTS_FIRST[c.table] * 2 + (c.kind === "trashed" ? 1 : 0);
 
 /**
  * Redoes undo `of` from the copies it kept (restoreEntries), or refuses with a WorkspaceError and writes nothing, the
@@ -134,9 +137,11 @@ export function redoUndo(docs: Docs, of: string): { undo: UndoBefore[] } {
     copies.map((c, i) => (c.table === "tasks" && c.kind !== "trashed" ? after[i] : null)),
   );
   const tagsNow = tagReader(docs);
+  // Read when the first task comes back, after every tag copy: a task links its tags by id, as each is named then.
+  const taskTags = tagReader(docs);
   copies.forEach((c, i) => {
     if (c.kind === "trashed") {
-      putBack(docs, c, tagsNow);
+      putBack(docs, c, c.table === "tasks" ? taskTags : tagsNow, true);
       // Back as it was at `fromRev`: a copy an earlier undo kept of it then (an edit's) expects it now.
       if (c.fromRev !== null)
         docs.movedCopies(c.table, c.id, c.fromRev, docs.rowRev(c.table, c.id));
@@ -146,7 +151,11 @@ export function redoUndo(docs: Docs, of: string): { undo: UndoBefore[] } {
     if (c.kind === "reinserted") return void docs.trash(c.table, c.id, tagIds[i]);
     const text = docs.docText(c.table, c.id)!;
     const from = docs.rowRev(c.table, c.id);
-    docs.replace(c.table, c.id, c.fields);
+    docs.replace(
+      c.table,
+      c.id,
+      c.table === "tasks" ? { ...c.fields, tags: linkedTags(c, taskTags) } : c.fields,
+    );
     docs.keep("overwritten", c.table, c.id, text, from, tagIds[i]);
     // The document holds again what it held at `fromRev`: a copy kept then (an earlier undo's) expects it now.
     if (c.fromRev !== null) docs.movedCopies(c.table, c.id, c.fromRev, docs.rowRev(c.table, c.id));
@@ -178,7 +187,7 @@ type Copy = { seq: number; table: Table; id: string; fields: Fields; tagIds: str
  * Puts one trashed copy back under its id: a tag unless its name is taken, a task with its tags linked by id as each
  * is named now and without a project that's gone. Refuses (WorkspaceError) when a document holds the id now.
  */
-function putBack(docs: Docs, t: Copy, tagsNow: () => Map<string, string>): void {
+function putBack(docs: Docs, t: Copy, tagsNow: () => Map<string, string>, redoing = false): void {
   if (docs.get(t.table, t.id))
     throw new WorkspaceError(
       "Can't restore: something else has this item's id now, so it stays in the trash",
@@ -190,9 +199,28 @@ function putBack(docs: Docs, t: Copy, tagsNow: () => Map<string, string>): void 
       throw new WorkspaceError(`Can't restore: a tag named "${name}" exists now`);
     tagsNow().set(t.id, name);
   }
-  if (t.table === "tasks") fields = sanitized(docs, t, tagsNow);
+  if (t.table === "tasks")
+    fields = redoing
+      ? { ...sanitized(docs, t, tagsNow), tags: linkedTags(t, tagsNow) }
+      : sanitized(docs, t, tagsNow);
   docs.untrashed(t.seq);
   docs.insert(t.table, fields, t.id);
+}
+
+/**
+ * The tags a task copy names, by the ids it kept, as each is named now: what Redo links. Never by name, so a tag renamed
+ * since stays linked and one that took an old name never is. Refuses (REDO_CHANGED, the copy kept) when a tag it names
+ * is gone or its ids weren't kept.
+ */
+function linkedTags(t: Copy, tagsNow: () => Map<string, string>): string[] {
+  const named = (t.fields as unknown as TaskFields).tags;
+  if (!named.length) return [];
+  if (!t.tagIds || t.tagIds.length !== named.length) throw new WorkspaceError(REDO_CHANGED);
+  return t.tagIds.map((g) => {
+    const name = tagsNow().get(g);
+    if (name === undefined) throw new WorkspaceError(REDO_CHANGED);
+    return name;
+  });
 }
 
 /** A task copy's fields without a project that's gone, its tags linked by id as each is named now (by name before migration 10). */
