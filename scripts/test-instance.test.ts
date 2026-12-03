@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -22,13 +22,14 @@ import {
   changedPaths,
   childEnv,
   dirs,
-  droppedCredentials,
-  instanceProcesses,
   needsInstall,
   readPending,
   refuseReuse,
-  stopInstanceProcesses,
+  startUnit,
+  stopUnit,
   syncSource,
+  systemdUserAvailable,
+  unitActive,
   writePending,
   defaultsToRealPath,
   formatShortcut,
@@ -460,18 +461,24 @@ describe("isolation from the user's environment", () => {
     });
   });
 
-  test("a proxy URL with user:pass@ is a credential: dropped, and named for the notice", () => {
+  test("the caller's proxies never cross; BB_TEST_PROXY without user info becomes the proxy", () => {
     const proxied = {
       PATH: "/usr/bin",
       HTTPS_PROXY: "http://user:secret@proxy:3128",
-      http_proxy: "http://proxy:3128",
+      http_proxy: "proxy:3128",
+      ALL_PROXY: "user:secret@proxy:1080",
       NO_PROXY: "localhost",
     };
-    const env = childEnv("/i/home", proxied);
-    expect(env.HTTPS_PROXY).toBeUndefined();
-    expect(env.http_proxy).toBe("http://proxy:3128");
-    expect(env.NO_PROXY).toBe("localhost");
-    expect(droppedCredentials(proxied)).toEqual(["HTTPS_PROXY"]);
+    expect(Object.keys(childEnv("/i/home", proxied)).filter((key) => /proxy/i.test(key))).toEqual(
+      [],
+    );
+    const env = childEnv("/i/home", { ...proxied, BB_TEST_PROXY: "http://127.0.0.1:3128" });
+    expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:3128");
+    expect(env.http_proxy).toBe("http://127.0.0.1:3128");
+    expect(env.ALL_PROXY).toBeUndefined();
+    for (const value of ["http://u:p@127.0.0.1:3128", "u:p@127.0.0.1:3128"]) {
+      expect(() => childEnv("/i/home", { BB_TEST_PROXY: value })).toThrow("user info");
+    }
   });
 
   test("a child resolves its home, and so a provider's ~/.pi or ~/.omp, inside the instance", () => {
@@ -669,43 +676,51 @@ describe("reusing an instance", () => {
   });
 });
 
-describe.skipIf(process.platform !== "linux")("teardown", () => {
-  // Running, as opposed to exited or a zombie this test process has not reaped yet.
-  const alive = (pid: number) => {
-    try {
-      return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "")[0] !== "Z";
-    } catch {
-      return false;
-    }
+describe.skipIf(!systemdUserAvailable())("teardown", () => {
+  const pidsIn = (unit: string) => {
+    const cgroup = spawnSync(
+      "systemctl",
+      ["--user", "show", "-p", "ControlGroup", "--value", unit],
+      {
+        encoding: "utf8",
+      },
+    ).stdout.trim();
+    const procs = `/sys/fs/cgroup${cgroup}/cgroup.procs`;
+    return cgroup && existsSync(procs)
+      ? readFileSync(procs, "utf8").split("\n").filter(Boolean)
+      : [];
   };
-  // A provider-like process in its own session, outside any launcher group.
-  const detached = (home: string, ignoreTerm: boolean) => {
-    const body = `${ignoreTerm ? "process.on('SIGTERM', () => {});" : ""} setInterval(() => {}, 1000);`;
-    const child = spawn(process.execPath, ["-e", body], {
-      detached: true,
-      stdio: "ignore",
+
+  // The unit's main process starts a provider-like child in its own session and
+  // process group, ignoring TERM, then waits: the round-3 leak, made deterministic.
+  test("stopping the unit stops a detached child that ignores TERM", () => {
+    const home = scratch("home");
+    const unit = `bb-test-teardown-${process.pid}-${Date.now()}.service`;
+    const marker = join(home, "child.pid");
+    const child = `process.on("SIGTERM", () => {}); require("fs").writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => {}, 1000);`;
+    startUnit(unit, ["/bin/sh", "-c", `setsid "$0" -e '${child}' & wait`, process.execPath], {
       env: { PATH: process.env.PATH, HOME: home },
+      cwd: home,
+      log: join(home, "log"),
+      maxSeconds: 120,
+      stopSeconds: 2,
     });
-    child.unref();
-    return child.pid!;
-  };
-
-  test("finds and stops a detached process whose HOME is the instance's", () => {
-    const home = scratch("home");
-    const pid = detached(home, false);
-    Bun.sleepSync(300);
-    expect(instanceProcesses(home, null)).toEqual([pid]);
-    expect(instanceProcesses(scratch("other-home"), null)).toEqual([]);
-    stopInstanceProcesses(home, null);
-    expect(instanceProcesses(home, null)).toEqual([]);
-    expect(alive(pid)).toBe(false);
-  });
-
-  test("a process that ignores TERM is killed before teardown continues", () => {
-    const home = scratch("home");
-    const pid = detached(home, true);
-    Bun.sleepSync(300);
-    stopInstanceProcesses(home, null, 500);
-    expect(alive(pid)).toBe(false);
-  });
+    try {
+      for (let i = 0; i < 200 && !existsSync(marker); i++) Bun.sleepSync(50);
+      const pid = Number(readFileSync(marker, "utf8"));
+      expect(pidsIn(unit)).toContain(String(pid));
+      // stat after "comm) ": state ppid pgrp session. Its own group and session.
+      const [, , pgrp, session] = readFileSync(`/proc/${pid}/stat`, "utf8")
+        .split(") ")[1]!
+        .split(" ");
+      expect([pgrp, session]).toEqual([String(pid), String(pid)]);
+      stopUnit(unit);
+      expect(unitActive(unit)).toBe(false);
+      expect(pidsIn(unit)).toEqual([]);
+      expect(existsSync(`/proc/${pid}`)).toBe(false);
+    } finally {
+      spawnSync("systemctl", ["--user", "kill", "-s", "KILL", unit]);
+      spawnSync("systemctl", ["--user", "stop", unit]);
+    }
+  }, 60_000);
 });

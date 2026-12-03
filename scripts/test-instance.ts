@@ -34,9 +34,12 @@
  * the instance, `src`, and `data` roots and every local `path:` plugin source
  * must resolve inside the instance, and so must every copied workspace
  * directory and its @bb-plugins links before dependencies install; `.env` files
- * and proxy URLs with credentials never cross; `down` stops every process whose
- * HOME is the instance's, detached ones included, and deletes nothing while one
- * runs. Linux only: on macOS the processes would share the login Keychain.
+ * and the caller's proxy settings never cross (a test that needs a proxy names
+ * one, without credentials, in BB_TEST_PROXY). The server runs as the transient
+ * systemd user service `bb-test-<name>`, so every process it starts, detached
+ * ones included, lives in that unit's cgroup; `down` stops the unit, waits until
+ * the cgroup is empty, and only then deletes data. Linux with a systemd user
+ * manager only: on macOS the processes would share the login Keychain.
  * Links or files planted inside an instance directory on purpose are out of
  * scope: only this script writes there.
  *
@@ -57,12 +60,11 @@
  *   stops and says so;
  * - secrets, schedules, projects, threads, and plugin databases, never copied.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -83,7 +85,8 @@ export type State = {
   owner: string | null;
   serverPort: number;
   daemonPort: number;
-  pid: number | null;
+  /** Launcher process group of layouts before 4, which ran outside a unit. */
+  pid?: number | null;
   startedAt: string | null;
   expiresAt: string | null;
   version: string;
@@ -97,7 +100,7 @@ export type State = {
  * Bump when the instance's layout or launch environment changes. An instance of
  * another layout is never reused or migrated: `down` it and `up` a new one.
  */
-export const LAYOUT = 3;
+export const LAYOUT = 4;
 
 export type Plugin = {
   id: string;
@@ -583,17 +586,9 @@ function cliEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...env, ...extra };
 }
 
-/** A URL with `user:pass@`, such as an authenticated proxy: a credential, so never passed on. */
-const hasUserInfo = (value: string | undefined) => /^[a-z][\w+.-]*:\/\/[^/@]*@/i.test(value ?? "");
-
-/** Allowlisted caller variables a child loses because they carry credentials. */
-export function droppedCredentials(base: NodeJS.ProcessEnv = process.env): string[] {
-  return Object.keys(base).filter((key) => CHILD_KEEP.test(key) && hasUserInfo(base[key]));
-}
-
 /** Caller variables a child keeps: how to find programs, and locale and terminal. */
 const CHILD_KEEP =
-  /^(PATH|LANG|LANGUAGE|LC_\w+|TERM|COLORTERM|TZ|USER|LOGNAME|SHELL|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|BB_(TEST|SKIP)_\w+)$/;
+  /^(PATH|LANG|LANGUAGE|LC_\w+|TERM|COLORTERM|TZ|USER|LOGNAME|SHELL|BB_(TEST|SKIP)_\w+)$/;
 
 /**
  * The environment of the test server, its plugins and providers, and the
@@ -603,11 +598,19 @@ const CHILD_KEEP =
  */
 export function childEnv(home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (CHILD_KEEP.test(key) && !hasUserInfo(value)) env[key] = value;
-  }
+  for (const [key, value] of Object.entries(base)) if (CHILD_KEEP.test(key)) env[key] = value;
+  // The caller's proxy settings never cross. A test that needs a proxy names one
+  // in BB_TEST_PROXY, which must carry no credentials.
+  const proxy = base.BB_TEST_PROXY;
+  if (proxy?.includes("@")) throw new Error("BB_TEST_PROXY must not carry user info (user:pass@)");
+  const proxies = proxy
+    ? Object.fromEntries(
+        ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map((key) => [key, proxy]),
+      )
+    : {};
   return {
     ...env,
+    ...proxies,
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local", "share"),
@@ -680,10 +683,101 @@ function instanceNames(): string[] {
 }
 
 /** The recorded process, only while it is still the launcher for this data directory. */
-function runningPid(state: State): number | null {
-  if (!state.pid) return null;
-  const args = run("ps", ["-o", "args=", "-p", String(state.pid)]).stdout;
-  return args.includes(dirs(state.name).data) ? state.pid : null;
+/** The systemd user unit that owns every process of an instance. */
+export const unitName = (name: string) => `bb-test-${name}.service`;
+
+function systemctl(args: string[]) {
+  return run("systemctl", ["--user", ...args]);
+}
+
+/** Whether a systemd user manager can own the instance's processes. */
+export function systemdUserAvailable(): boolean {
+  return process.platform === "linux" && systemctl(["show", "-p", "Version", "--value"]).ok;
+}
+
+export function unitActive(unit: string): boolean {
+  return systemctl(["is-active", "--quiet", unit]).ok;
+}
+
+/**
+ * Start `argv` as a transient user service. Its environment is exactly `env`:
+ * `env -i` drops the user manager's own. Every descendant, detached ones
+ * included, stays in the unit's cgroup, so stopping the unit stops them all.
+ */
+export function startUnit(
+  unit: string,
+  argv: string[],
+  options: {
+    env: NodeJS.ProcessEnv;
+    cwd: string;
+    log: string;
+    maxSeconds: number;
+    /** How long systemd waits after TERM before it KILLs what is left. */
+    stopSeconds?: number;
+  },
+): void {
+  const env = Object.entries(options.env).map(([key, value]) => `${key}=${value ?? ""}`);
+  const result = run("systemd-run", [
+    "--user",
+    `--unit=${unit}`,
+    "--collect",
+    "--quiet",
+    `--working-directory=${options.cwd}`,
+    `--property=RuntimeMaxSec=${options.maxSeconds}`,
+    `--property=TimeoutStopSec=${options.stopSeconds ?? 15}`,
+    `--property=StandardOutput=append:${options.log}`,
+    `--property=StandardError=append:${options.log}`,
+    "--",
+    "/usr/bin/env",
+    "-i",
+    ...env,
+    ...argv,
+  ]);
+  if (!result.ok) throw new Error(`systemd-run ${unit} failed: ${result.stderr.trim()}`);
+}
+
+/**
+ * Stop the unit and wait until its cgroup is empty: systemd sends TERM, then
+ * KILL after TimeoutStopSec. Throws, so nothing is deleted, if any process stays.
+ */
+export function stopUnit(unit: string): void {
+  const cgroup = systemctl(["show", "-p", "ControlGroup", "--value", unit]).stdout.trim();
+  systemctl(["stop", unit]);
+  const procs = cgroup ? `/sys/fs/cgroup${cgroup}/cgroup.procs` : "";
+  const empty = () => !procs || !existsSync(procs) || !readFileSync(procs, "utf8").trim();
+  for (let i = 0; i < 150 && !(empty() && !unitActive(unit)); i++) Bun.sleepSync(200);
+  if (!empty() || unitActive(unit)) {
+    throw new Error(
+      `refusing: ${unit} still has processes; inspect it with \`systemctl --user status ${unit}\``,
+    );
+  }
+}
+
+/** A layout-3 instance ran its launcher group outside any unit; stop that group by signal. */
+function stopLegacyGroup(state: State): void {
+  const pid = state.pid;
+  if (
+    !pid ||
+    !run("ps", ["-o", "args=", "-p", String(pid)]).stdout.includes(dirs(state.name).data)
+  ) {
+    return;
+  }
+  const groupAlive = () => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (!groupAlive()) return;
+    process.kill(-pid, signal);
+    for (let i = 0; i < 50 && groupAlive(); i++) Bun.sleepSync(200);
+  }
+  console.error(
+    `note: ${state.name} predates per-instance units; processes it detached from its group may outlive it`,
+  );
 }
 
 async function portFree(port: number): Promise<boolean> {
@@ -720,119 +814,43 @@ async function launch(state: State, hours: number): Promise<State> {
   const { dir, data } = dirs(state.name);
   mkdirSync(data, { recursive: true });
   const seconds = Math.round(hours * 3600);
-  // `sh` leads a new process group: the app and the timer that stops it. When
-  // the app exits, however it exits, `kill 0` ends whatever is left of the group.
-  const script =
-    'node "$1" start --data-dir "$2" --server-port "$3" --host-daemon-port "$4" --no-in-app-updates & app=$!; (sleep "$5"; kill "$app") & wait "$app"; trap "" TERM; kill 0';
-  const log = openSync(join(dir, "launcher.log"), "a");
-  const child = spawn(
-    "sh",
+  const env = childEnv(prepareHome(state.name));
+  const node = Bun.which("node", { PATH: env.PATH ?? "" });
+  if (!node) throw new Error("node is not on PATH");
+  startUnit(
+    unitName(state.name),
     [
-      "-c",
-      script,
-      "test-instance",
+      node,
       appPaths(state).launcher,
+      "start",
+      "--data-dir",
       data,
+      "--server-port",
       String(state.serverPort),
+      "--host-daemon-port",
       String(state.daemonPort),
-      String(seconds),
+      "--no-in-app-updates",
     ],
-    {
-      detached: true,
-      stdio: ["ignore", log, log],
-      env: childEnv(prepareHome(state.name)),
-      cwd: dir,
-    },
+    { env, cwd: dir, log: join(dir, "launcher.log"), maxSeconds: seconds },
   );
-  child.unref();
   const next: State = {
     ...state,
-    pid: child.pid ?? null,
     startedAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + seconds * 1000).toISOString(),
   };
   writeState(next);
   for (let i = 0; i < 90; i++) {
     if (await healthy(next)) return next;
-    if (!runningPid(next)) break;
+    if (!unitActive(unitName(next.name))) break;
     await Bun.sleep(1000);
   }
   throw new Error(`bb did not come up; read ${join(dir, "launcher.log")}`);
 }
 
-/**
- * This user's processes that belong to an instance: those whose HOME is its
- * home, which everything it launches inherits, and those in its launcher group.
- */
-export function instanceProcesses(home: string, group: number | null): number[] {
-  if (!existsSync("/proc")) return [];
-  const found: number[] = [];
-  for (const entry of readdirSync("/proc")) {
-    const pid = Number(entry);
-    if (!Number.isInteger(pid) || pid === process.pid) continue;
-    try {
-      const [, state = "", , pgrp] = readFileSync(`/proc/${pid}/stat`, "utf8")
-        .replace(/^.*\) /s, "")
-        .split(" ");
-      if (state === "Z") continue;
-      const environ = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
-      if (Number(pgrp) === group || environ.includes(`HOME=${home}`)) found.push(pid);
-    } catch {
-      // Another user's process, or one that already exited.
-    }
-  }
-  return found;
-}
-
-/** TERM every instance process, KILL what remains, and throw if any still runs. */
-export function stopInstanceProcesses(home: string, group: number | null, graceMs = 10_000): void {
-  const settle = (ms: number) => {
-    for (const end = Date.now() + ms; Date.now() < end; Bun.sleepSync(200)) {
-      if (!instanceProcesses(home, group).length) return [];
-    }
-    return instanceProcesses(home, group);
-  };
-  const send = (pids: number[], signal: NodeJS.Signals) => {
-    for (const pid of pids) {
-      try {
-        process.kill(pid, signal);
-      } catch {
-        // It exited meanwhile.
-      }
-    }
-  };
-  let left = instanceProcesses(home, group);
-  if (!left.length) return;
-  send(left, "SIGTERM");
-  left = settle(graceMs);
-  if (left.length) {
-    send(left, "SIGKILL");
-    left = settle(5_000);
-  }
-  if (left.length) throw new Error(`refusing: instance processes ${left.join(" ")} still run`);
-}
-
-/**
- * Stop the instance's server and every process it started, detached ones
- * included. Works after its bb package is pruned, by signal alone.
- */
+/** Stop the instance's unit, and with it every process the instance started. */
 function stop(state: State): void {
-  const { data, home } = dirs(state.name);
-  // Read the group before the app stops: its leader exits with the app.
-  const group = runningPid(state);
-  const launcher = join(
-    state.live.dataDir,
-    "app-versions",
-    state.version,
-    "node_modules",
-    "bb-app",
-    "dist",
-    "bb-app.js",
-  );
-  if (existsSync(data) && existsSync(launcher)) {
-    run("node", [launcher, "stop", "--data-dir", data], { env: childEnv(home) });
-  }
-  stopInstanceProcesses(home, group);
+  if ((state.layout ?? 0) < 4) stopLegacyGroup(state);
+  stopUnit(unitName(state.name));
 }
 
 export function syncSource(src: string, checkout = CHECKOUT): string[] {
@@ -1141,9 +1159,6 @@ export function refuseReuse(
 
 async function up(name: string, hours: number, launchIfStopped: boolean): Promise<number> {
   const live = readLive();
-  for (const key of droppedCredentials()) {
-    console.error(`note: ${key} holds credentials, so the test instance runs without it`);
-  }
   assertOwnedLayout(name);
   let state = readState(name);
   if (!state) {
@@ -1152,7 +1167,6 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
       name,
       owner: process.env.BB_THREAD_ID ?? null,
       ...(await pickPorts(name)),
-      pid: null,
       startedAt: null,
       expiresAt: null,
       version: live.version,
@@ -1164,7 +1178,7 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
   }
   assertSeparate(state, live.settings.hostDaemonPort);
   const owned = dirs(name);
-  let running = Boolean(runningPid(state)) && (await healthy(state));
+  let running = unitActive(unitName(name)) && (await healthy(state));
   const refusal = refuseReuse(state, {
     version: live.version,
     running,
@@ -1212,14 +1226,10 @@ function status(): number {
   if (!names.length) console.log(`no test instances under ${ROOT}`);
   for (const name of names) {
     const state = readState(name)!;
-    const pid = runningPid(state);
-    const rss = pid
-      ? run("ps", ["-o", "rss=", "-g", String(pid)])
-          .stdout.split("\n")
-          .reduce((sum, line) => sum + (Number(line) || 0), 0)
-      : 0;
-    const running = pid
-      ? `running pid ${pid}, ${Math.round(rss / 1024)} MB, stops ${state.expiresAt}`
+    const unit = unitName(name);
+    const memory = Number(systemctl(["show", "-p", "MemoryCurrent", "--value", unit]).stdout);
+    const running = unitActive(unit)
+      ? `running ${unit}, ${Math.round((memory || 0) / 2 ** 20)} MB, stops ${state.expiresAt}`
       : "stopped";
     console.log(`${name}  ${serverUrl(state)}  owner ${state.owner ?? "none"}  ${running}`);
   }
@@ -1230,7 +1240,7 @@ function gc(): number {
   readLive();
   for (const name of instanceNames()) {
     const state = readState(name)!;
-    if (runningPid(state) || !state.owner) continue;
+    if (unitActive(unitName(name)) || !state.owner) continue;
     let archived = false;
     try {
       const shown = liveRead<{ thread: { archivedAt?: number | null } }>([
@@ -1278,9 +1288,14 @@ export function parseArgs(argv: string[]): { command: string; name: string; hour
 
 export async function main(argv: string[]): Promise<number> {
   const { command, name, hours } = parseArgs(argv);
-  if ((command === "up" || command === "sync") && process.platform !== "linux") {
+  if (command !== "status" && process.platform !== "linux") {
     throw new Error(
-      "test-instance runs on Linux only: on macOS its processes would share the login Keychain. Run the instance on a Linux host, and connect the Mac (or its iOS simulator) to that server.",
+      "test-instance runs on Linux only: on macOS its processes would share the login Keychain, and nothing could confirm they exited before data is deleted. Run, and clean up, instances on a Linux host; connect the Mac (or its iOS simulator) to that server.",
+    );
+  }
+  if (command !== "status" && !systemdUserAvailable()) {
+    throw new Error(
+      "test-instance needs a systemd user manager (systemctl --user), whose unit owns every instance process",
     );
   }
   if (command === "status") return status();

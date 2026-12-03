@@ -24,7 +24,6 @@ import { join, relative, resolve, sep } from "node:path";
 type State = {
   name: string;
   serverPort: number;
-  pid: number | null;
   expiresAt: string | null;
   version: string;
   checkout: string;
@@ -101,9 +100,12 @@ if (!existsSync(statePath) || !existsSync(wrapper)) {
 }
 const state = JSON.parse(readFileSync(statePath, "utf8")) as State;
 
-const pidArgs = state.pid ? run("ps", ["-o", "args=", "-p", String(state.pid)]).stdout : "";
-if (pidArgs.includes(data)) ok(`process ${state.pid} serves ${data}`);
-else fail(`instance ${name} is not running`, "bun scripts/test-instance.ts up");
+// Same unit name as test-instance.ts unitName.
+const unit = `bb-test-${name}.service`;
+const serves = run("systemctl", ["--user", "show", "-p", "ExecStart", "--value", unit]).stdout;
+if (run("systemctl", ["--user", "is-active", "--quiet", unit]).ok && serves.includes(data)) {
+  ok(`unit ${unit} serves ${data}`);
+} else fail(`instance ${name} is not running`, "bun scripts/test-instance.ts up");
 
 const url = `http://127.0.0.1:${state.serverPort}`;
 const answered = await fetch(url, { signal: AbortSignal.timeout(3000) }).then(
