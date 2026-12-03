@@ -65,6 +65,15 @@ function diffTags(headers: Element[]): Map<Element, string> {
   return tags;
 }
 
+// Find the panels by attribute, then the headers inside them, so no `.flex` outside a panel
+// gets a `:has()` test. A split workspace nests no panels, but a Set costs nothing.
+function findPanelHeaders(): Element[] {
+  const found = new Set<Element>();
+  for (const panel of document.querySelectorAll(PANEL))
+    for (const header of panel.querySelectorAll(HEADER_IN_PANEL)) found.add(header);
+  return [...found];
+}
+
 export function mountDiffHeader({ signal }: PluginContentScriptContext) {
   const sprites = new DOMParser().parseFromString(SVGSpriteSheet, "text/html");
   const owned = new Map<Element, SVGSVGElement>();
@@ -119,13 +128,7 @@ export function mountDiffHeader({ signal }: PluginContentScriptContext) {
         filenames.delete(element);
       }
     });
-    // Find the panels by attribute, then the headers inside them, so no `.flex` outside a panel
-    // gets a `:has()` test. A split workspace nests no panels, but a Set costs nothing.
-    const found = new Set<Element>();
-    if (active)
-      for (const panel of document.querySelectorAll(PANEL))
-        for (const header of panel.querySelectorAll(HEADER_IN_PANEL)) found.add(header);
-    const headers = [...found];
+    const headers = active ? findPanelHeaders() : [];
     const next = diffTags(headers);
     tags.forEach((name, element) => {
       if (next.get(element) !== name) element.removeAttribute(name);

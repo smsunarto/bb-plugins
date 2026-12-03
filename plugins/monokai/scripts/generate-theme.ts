@@ -703,17 +703,23 @@ const requiredRules: Array<{
   },
   {
     selector: ".dark #thread-detail-secondary-panel > aside",
-    declarations: { "border-color": "var(--sidebar-border)" },
-  },
-  {
-    selector:
-      '.dark #thread-detail-secondary-panel-handle[data-panel-resize-handle-enabled="true"]',
-    declarations: { "--border-seam": "var(--sidebar-border)" },
-  },
-  {
-    selector:
-      '.dark #thread-detail-secondary-panel-handle[data-panel-resize-handle-enabled="true"] + #thread-detail-secondary-panel > aside',
     declarations: { "border-color": "transparent" },
+  },
+  {
+    selector: ".dark #thread-detail-secondary-panel-handle",
+    declarations: { width: "0", "background-color": "transparent" },
+  },
+  {
+    selector: ".dark #split-workspace-empty-secondary-panel-handle",
+    declarations: { width: "0", "background-color": "transparent" },
+  },
+  {
+    selector: '.dark [data-testid="split-workspace-empty-panel-state"]',
+    declarations: { "background-color": "var(--sidebar)" },
+  },
+  {
+    selector: ".dark #thread-detail-secondary-panel-handle > span + span",
+    declarations: { display: "none" },
   },
   {
     selector: ".dark .rounded-xl.border.border-border-seam.bg-surface-recessed",
