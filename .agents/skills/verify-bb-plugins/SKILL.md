@@ -15,7 +15,7 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
    bun scripts/test-instance.ts up
    ```
 
-   - The server runs as the systemd user service `bb-test-<thread>`, outside bb's own service, so a bb restart does not stop it. The script refuses where `systemctl --user` is unavailable.
+   - The server runs as the systemd user service `bb-test-<thread>-<hash>`, outside bb's own service, so a bb restart does not stop it. The script refuses where `systemctl --user` is unavailable.
    - Before each later verification, run `bun scripts/test-instance.ts sync` instead. `sync` relaunches nothing.
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
@@ -129,7 +129,7 @@ After every run, including a failed one:
 3. Restore any setting the run changed, as each feature file's Gotchas say.
 4. Confirm the proof survived: `test -s "$EV/result.md" && ls "$EV"`.
 
-At the end of the thread's work, once it has shipped or been dropped, run `bun scripts/test-instance.ts down`. It deletes everything under `$INST`, never `$EV`. Never stop processes by name. `down` stops only the instance it owns: it stops the unit `bb-test-<thread>`, whose cgroup holds every process the instance started, detached providers included, and deletes nothing until that cgroup is empty.
+At the end of the thread's work, once it has shipped or been dropped, run `bun scripts/test-instance.ts down`. It deletes everything under `$INST`, never `$EV`. Never stop processes by name. `down` stops only the instance it owns: it stops the unit `bb-test-<thread>-<hash>`, whose cgroup holds every process the instance started, detached providers included, and deletes nothing until systemd confirms the unit stopped and that cgroup is empty. When systemd does not answer, `down` keeps the data and exits 1.
 
 ## Helpers
 
@@ -144,7 +144,7 @@ At the end of the thread's work, once it has shipped or been dropped, run `bun s
 - The test server stops by itself after four hours. `up` relaunches it.
 - After live upgrades bb, `sync` exits 1 with `test runs bb <old>, live <new>`. Run `up`, which relaunches the server at live's version on the kept data.
 - The server, its providers, and its plugins run with an allowlisted environment: HOME, XDG, temp, and caches under `$INST/home`, and no provider directories, tokens, pooled login, or proxy settings (set `BB_TEST_PROXY`, without credentials, when a test needs a proxy). No DISPLAY or session bus either. Provider logins on the host (`~/.codex`, `~/.claude`, `~/.pi`) are invisible there, so a real-provider turn reports it is not logged in. Use the fake agent below.
-- After the script changes its layout, `up` and `sync` stop with `made by an older test-instance layout`. Run `down`, then `up`; fixtures and test threads in the old instance are lost.
+- After the script changes its layout, `up`, `sync`, and `down` refuse the old instance and print manual cleanup steps: stop its processes, then delete its directory. Follow them, then run `up`. Fixtures and test threads in the old instance are lost, and `gc` never collects an old-layout instance.
 - A relaunched browser session forgets `set viewport` and `set media dark`, and the app renders light. Run both again and reopen the page whenever agent-browser prints `launched browser`.
 - `up` and `sync` exit 1 when a plugin live has enabled is not running there, such as one in a build error: `live bb plugin config <id> --json failed`. The server can still be up. Changed paths stay in `$INST/pending.json` until a run installs and reloads them, so the next `up` or `sync` retries them. Run the doctor with `--plugin <id>` and follow its `plugin reload` fix. Report the live plugin's state in the handoff.
 - Plugin keybindings register a few seconds after `New thread` renders. A bound key pressed earlier does nothing. See [Vimium](features/vimium.md).

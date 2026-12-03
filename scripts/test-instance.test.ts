@@ -22,6 +22,7 @@ import {
   changedPaths,
   childEnv,
   dirs,
+  legacyCleanup,
   needsInstall,
   readPending,
   refuseReuse,
@@ -30,6 +31,7 @@ import {
   syncSource,
   systemdUserAvailable,
   unitActive,
+  unitName,
   writePending,
   defaultsToRealPath,
   formatShortcut,
@@ -550,28 +552,82 @@ describe("writes stay inside the instance", () => {
     expect(() => assertWorkspaceInside(linkedUi)).toThrow("@bb-plugins/ui resolves to");
   });
 
-  test("down removes a stopped instance whose bb package was pruned", () => {
+  const bus = systemdUserAvailable();
+  // A user bus nobody answers on: systemctl --user fails as on a host without one.
+  const noBus = {
+    XDG_RUNTIME_DIR: "/nonexistent",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
+  };
+  const instance = (layout: number | undefined) => {
     const root = scratch("root");
     const owned = dirs("thr_old", root);
     mkdirSync(owned.data, { recursive: true });
-    writeFileSync(
-      owned.state,
-      JSON.stringify(
-        state({
-          name: "thr_old",
-          version: "0.0.1",
-          live: { serverUrl: "http://127.0.0.1:1", dataDir: scratch("live") },
-        }),
-      ),
-    );
-    const down = spawnSync(
+    writeFileSync(join(owned.data, "keep"), "data");
+    const recorded = state({
+      name: "thr_old",
+      version: "0.0.1",
+      pid: 999_999,
+      live: { serverUrl: "http://127.0.0.1:1", dataDir: scratch("live") },
+    });
+    writeFileSync(owned.state, JSON.stringify({ ...recorded, layout }));
+    return { root, owned };
+  };
+  const down = (root: string, extra: Record<string, string> = {}) =>
+    spawnSync(
       process.execPath,
       [join(import.meta.dir, "test-instance.ts"), "down", "--name", "thr_old"],
-      { env: { ...process.env, BB_TEST_INSTANCE_ROOT: root }, encoding: "utf8" },
+      {
+        env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, ...extra },
+        encoding: "utf8",
+      },
     );
-    expect(down.stderr).toBe("");
-    expect(down.status).toBe(0);
+
+  test.skipIf(!bus)("down removes a stopped instance whose bb package was pruned", () => {
+    const { root, owned } = instance(LAYOUT);
+    const result = down(root);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
     expect(existsSync(owned.dir)).toBe(false);
+  });
+
+  test("down keeps the data when systemd cannot be reached", () => {
+    const { root, owned } = instance(LAYOUT);
+    const result = down(root, noBus);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("systemd user manager");
+    expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
+  });
+
+  test("stopping a unit refuses when systemd does not answer", () => {
+    const saved = {
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+    };
+    Object.assign(process.env, noBus);
+    try {
+      expect(() => stopUnit("bb-test-anything-00000000.service")).toThrow("refusing to delete");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("an instance of an older layout is never deleted; down prints the manual steps", () => {
+    const { root, owned } = instance(3);
+    const result = down(root);
+    expect(result.status).toBe(1);
+    if (bus)
+      expect(result.stderr).toContain(legacyCleanup({ name: "thr_old", pid: 999_999 }, root));
+    expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
+  });
+
+  test("two roots with the same instance name get different units", () => {
+    const [a, b] = [scratch("root"), scratch("root")];
+    expect(unitName("thr_a", a)).toMatch(/^bb-test-thr_a-[0-9a-f]{8}\.service$/);
+    expect(unitName("thr_a", a)).toBe(unitName("thr_a", a));
+    expect(unitName("thr_a", a)).not.toBe(unitName("thr_a", b));
   });
 });
 
@@ -660,7 +716,7 @@ describe("reusing an instance", () => {
       for (const running of [true, false]) {
         expect(
           refuseReuse({ ...current, layout: undefined }, live({ canLaunch, running })),
-        ).toContain("run `down`, then `up`");
+        ).toContain("Clean it up by hand");
       }
     }
   });
@@ -690,6 +746,24 @@ describe.skipIf(!systemdUserAvailable())("teardown", () => {
       ? readFileSync(procs, "utf8").split("\n").filter(Boolean)
       : [];
   };
+
+  test("systemd passes ${HOME} in arguments and the environment through literally", () => {
+    const home = scratch("home");
+    const out = join(home, "out");
+    const unit = `bb-test-expand-${process.pid}-${Date.now()}.service`;
+    startUnit(
+      unit,
+      ["/bin/sh", "-c", 'printf "%s|%s" "$1" "$BB_TEST_X" > "$2"', "sh", "${HOME}/arg", out],
+      {
+        env: { PATH: process.env.PATH, HOME: home, BB_TEST_X: "${HOME}/env" },
+        cwd: home,
+        log: join(home, "log"),
+        maxSeconds: 60,
+      },
+    );
+    for (let i = 0; i < 100 && !existsSync(out); i++) Bun.sleepSync(50);
+    expect(readFileSync(out, "utf8")).toBe("${HOME}/arg|${HOME}/env");
+  });
 
   // The unit's main process starts a provider-like child in its own session and
   // process group, ignoring TERM, then waits: the round-3 leak, made deterministic.

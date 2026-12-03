@@ -36,16 +36,19 @@
  * directory and its @bb-plugins links before dependencies install; `.env` files
  * and the caller's proxy settings never cross (a test that needs a proxy names
  * one, without credentials, in BB_TEST_PROXY). The server runs as the transient
- * systemd user service `bb-test-<name>`, so every process it starts, detached
+ * systemd user service `bb-test-<name>-<hash>` (the hash of the canonical
+ * instance directory), so every process it starts, detached
  * ones included, lives in that unit's cgroup; `down` stops the unit, waits until
  * the cgroup is empty, and only then deletes data. Linux with a systemd user
  * manager only: on macOS the processes would share the login Keychain.
  * Links or files planted inside an instance directory on purpose are out of
  * scope: only this script writes there.
  *
- * An instance made by an older layout of this script is never reused: `up` and
- * `sync` stop before changing anything and ask for `down`, then `up`. `down`
- * works for any instance, even after its bb package is gone. Copied changes are
+ * An instance made by an older layout of this script is never reused or touched:
+ * `up`, `sync`, and `down` stop before changing anything and print the manual
+ * cleanup steps, and `gc` skips it. `down` works for any current instance, even
+ * after its bb package is gone, but deletes data only once systemd confirms the
+ * unit is gone or stopped with an empty cgroup. Copied changes are
  * journaled in `pending.json` before the copy and kept until dependencies
  * install and every changed plugin reloads, so a failed or interrupted run
  * leaves its work to the next one.
@@ -61,6 +64,7 @@
  * - secrets, schedules, projects, threads, and plugin databases, never copied.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -85,7 +89,7 @@ export type State = {
   owner: string | null;
   serverPort: number;
   daemonPort: number;
-  /** Launcher process group of layouts before 4, which ran outside a unit. */
+  /** Launcher process group of layouts before 4, kept for their manual cleanup. */
   pid?: number | null;
   startedAt: string | null;
   expiresAt: string | null;
@@ -682,9 +686,16 @@ function instanceNames(): string[] {
   return readdirSync(ROOT).filter((name) => existsSync(dirs(name).state));
 }
 
-/** The recorded process, only while it is still the launcher for this data directory. */
-/** The systemd user unit that owns every process of an instance. */
-export const unitName = (name: string) => `bb-test-${name}.service`;
+/**
+ * The systemd user unit that owns every process of an instance. The hash of the
+ * canonical instance directory keeps two roots with the same instance name
+ * apart, so a launcher never stops a unit another root owns.
+ */
+export function unitName(name: string, root = ROOT): string {
+  const base = existsSync(root) ? realpathSync(root) : resolve(root);
+  const hash = createHash("sha256").update(join(base, name)).digest("hex").slice(0, 8);
+  return `bb-test-${name}-${hash}.service`;
+}
 
 function systemctl(args: string[]) {
   return run("systemctl", ["--user", ...args]);
@@ -695,9 +706,43 @@ export function systemdUserAvailable(): boolean {
   return process.platform === "linux" && systemctl(["show", "-p", "Version", "--value"]).ok;
 }
 
-export function unitActive(unit: string): boolean {
-  return systemctl(["is-active", "--quiet", unit]).ok;
+type UnitStatus = { load: string; active: string; cgroup: string };
+
+/** The unit's state, or null when systemd did not answer. */
+function unitStatus(unit: string): UnitStatus | null {
+  const result = systemctl([
+    "show",
+    "-p",
+    "LoadState",
+    "-p",
+    "ActiveState",
+    "-p",
+    "ControlGroup",
+    unit,
+  ]);
+  if (!result.ok) return null;
+  const fields = new Map(
+    result.stdout
+      .split("\n")
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+  const load = fields.get("LoadState");
+  const active = fields.get("ActiveState");
+  return load && active ? { load, active, cgroup: fields.get("ControlGroup") ?? "" } : null;
 }
+
+const stopped = (status: UnitStatus) =>
+  status.load === "not-found" || status.active === "inactive" || status.active === "failed";
+
+export function unitActive(unit: string): boolean {
+  const status = unitStatus(unit);
+  return status !== null && !stopped(status);
+}
+
+let expandSupported: boolean | null = null;
+/** Whether systemd-run takes --expand-environment (systemd 254 and later). */
+const expandFlag = () =>
+  (expandSupported ??= run("systemd-run", ["--help"]).stdout.includes("--expand-environment"));
 
 /**
  * Start `argv` as a transient user service. Its environment is exactly `env`:
@@ -716,9 +761,13 @@ export function startUnit(
     stopSeconds?: number;
   },
 ): void {
-  const env = Object.entries(options.env).map(([key, value]) => `${key}=${value ?? ""}`);
+  // systemd expands $VAR and ${VAR} in a service's arguments with its own
+  // environment. Turn that off, or escape `$` where systemd-run predates the flag.
+  const literal = (arg: string) => (expandFlag() ? arg : arg.replaceAll("$", "$$$$"));
+  const env = Object.entries(options.env).map(([key, value]) => literal(`${key}=${value ?? ""}`));
   const result = run("systemd-run", [
     "--user",
+    ...(expandFlag() ? ["--expand-environment=no"] : []),
     `--unit=${unit}`,
     "--collect",
     "--quiet",
@@ -731,53 +780,47 @@ export function startUnit(
     "/usr/bin/env",
     "-i",
     ...env,
-    ...argv,
+    ...argv.map(literal),
   ]);
   if (!result.ok) throw new Error(`systemd-run ${unit} failed: ${result.stderr.trim()}`);
 }
 
 /**
- * Stop the unit and wait until its cgroup is empty: systemd sends TERM, then
- * KILL after TimeoutStopSec. Throws, so nothing is deleted, if any process stays.
+ * Stop the unit and wait until systemd confirms it is gone or stopped and its
+ * cgroup is empty: systemd sends TERM, then KILL after TimeoutStopSec. Anything
+ * it does not positively confirm, an unanswered query included, throws, so the
+ * caller keeps the instance's data.
  */
 export function stopUnit(unit: string): void {
-  const cgroup = systemctl(["show", "-p", "ControlGroup", "--value", unit]).stdout.trim();
-  systemctl(["stop", unit]);
-  const procs = cgroup ? `/sys/fs/cgroup${cgroup}/cgroup.procs` : "";
+  const refuse = (why: string) =>
+    new Error(`refusing to delete: ${why}; inspect it with \`systemctl --user status ${unit}\``);
+  const before = unitStatus(unit);
+  if (!before) throw refuse(`systemd did not report on ${unit}`);
+  if (before.load === "not-found") return;
+  if (!stopped(before) && !before.cgroup) throw refuse(`systemd reported no cgroup for ${unit}`);
+  const procs = before.cgroup ? `/sys/fs/cgroup${before.cgroup}/cgroup.procs` : null;
   const empty = () => !procs || !existsSync(procs) || !readFileSync(procs, "utf8").trim();
-  for (let i = 0; i < 150 && !(empty() && !unitActive(unit)); i++) Bun.sleepSync(200);
-  if (!empty() || unitActive(unit)) {
-    throw new Error(
-      `refusing: ${unit} still has processes; inspect it with \`systemctl --user status ${unit}\``,
-    );
+  if (!stopped(before) && !systemctl(["stop", unit]).ok)
+    throw refuse(`systemctl stop ${unit} failed`);
+  for (let i = 0; i < 150; i++) {
+    const now = unitStatus(unit);
+    if (now && stopped(now) && empty()) return;
+    Bun.sleepSync(200);
   }
+  throw refuse(`systemd did not confirm ${unit} stopped with an empty cgroup`);
 }
 
-/** A layout-3 instance ran its launcher group outside any unit; stop that group by signal. */
-function stopLegacyGroup(state: State): void {
-  const pid = state.pid;
-  if (
-    !pid ||
-    !run("ps", ["-o", "args=", "-p", String(pid)]).stdout.includes(dirs(state.name).data)
-  ) {
-    return;
-  }
-  const groupAlive = () => {
-    try {
-      process.kill(-pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-    if (!groupAlive()) return;
-    process.kill(-pid, signal);
-    for (let i = 0; i < 50 && groupAlive(); i++) Bun.sleepSync(200);
-  }
-  console.error(
-    `note: ${state.name} predates per-instance units; processes it detached from its group may outlive it`,
-  );
+/** How to clean up an instance of a layout before 4, which this script will not touch. */
+export function legacyCleanup(state: Pick<State, "name" | "pid">, root = ROOT): string {
+  const dir = join(root, state.name);
+  return [
+    `instance ${state.name} was made by an older test-instance layout; this script will not stop or delete it. Clean it up by hand:`,
+    `  1. Stop its processes. Its launcher group${state.pid ? ` (pid ${state.pid})` : ""}, if \`ps -o args= -p <pid>\` names ${dir}: kill -TERM -- -<pid>`,
+    `     Then each process still naming the instance or using its home: kill <pid> for every pid these print:`,
+    `       pgrep -f '${dir}'`,
+    `       grep -las 'HOME=${dir}/home' /proc/[0-9]*/environ | cut -d/ -f3`,
+    `  2. When both print nothing, delete it: chmod -R u+w '${dir}' && rm -rf '${dir}'`,
+  ].join("\n");
 }
 
 async function portFree(port: number): Promise<boolean> {
@@ -849,7 +892,7 @@ async function launch(state: State, hours: number): Promise<State> {
 
 /** Stop the instance's unit, and with it every process the instance started. */
 function stop(state: State): void {
-  if ((state.layout ?? 0) < 4) stopLegacyGroup(state);
+  if (state.layout !== LAYOUT) throw new Error(legacyCleanup(state));
   stopUnit(unitName(state.name));
 }
 
@@ -1143,12 +1186,10 @@ function print(state: State, report: Report, wrapper: string): void {
  * `sync` never relaunches. `up` relaunches a running server at another version.
  */
 export function refuseReuse(
-  state: Pick<State, "name" | "version" | "layout">,
+  state: Pick<State, "name" | "version" | "layout" | "pid">,
   live: { version: string; running: boolean; canLaunch: boolean },
 ): string | null {
-  if (state.layout !== LAYOUT) {
-    return `instance ${state.name} was made by an older test-instance layout; run \`down\`, then \`up\``;
-  }
+  if (state.layout !== LAYOUT) return `${legacyCleanup(state)}\n  3. Then run \`up\` again.`;
   if (live.canLaunch) return null;
   if (!live.running) return `instance ${state.name} is not running; run \`up\``;
   if (state.version !== live.version) {
@@ -1227,10 +1268,16 @@ function status(): number {
   for (const name of names) {
     const state = readState(name)!;
     const unit = unitName(name);
+    const unitState = unitStatus(unit);
     const memory = Number(systemctl(["show", "-p", "MemoryCurrent", "--value", unit]).stdout);
-    const running = unitActive(unit)
-      ? `running ${unit}, ${Math.round((memory || 0) / 2 ** 20)} MB, stops ${state.expiresAt}`
-      : "stopped";
+    const running =
+      state.layout !== LAYOUT
+        ? "older layout: clean up by hand (`down` prints the steps)"
+        : !unitState
+          ? "unknown: systemd did not answer"
+          : stopped(unitState)
+            ? "stopped"
+            : `running ${unit}, ${Math.round((memory || 0) / 2 ** 20)} MB, stops ${state.expiresAt}`;
     console.log(`${name}  ${serverUrl(state)}  owner ${state.owner ?? "none"}  ${running}`);
   }
   return 0;
@@ -1240,7 +1287,10 @@ function gc(): number {
   readLive();
   for (const name of instanceNames()) {
     const state = readState(name)!;
-    if (unitActive(unitName(name)) || !state.owner) continue;
+    // An older layout is never collected: it may still run outside any unit.
+    if (state.layout !== LAYOUT) continue;
+    const status = unitStatus(unitName(name));
+    if (!status || !stopped(status) || !state.owner) continue;
     let archived = false;
     try {
       const shown = liveRead<{ thread: { archivedAt?: number | null } }>([

@@ -20,6 +20,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { unitName } from "../../../../scripts/test-instance";
 
 type State = {
   name: string;
@@ -100,8 +101,7 @@ if (!existsSync(statePath) || !existsSync(wrapper)) {
 }
 const state = JSON.parse(readFileSync(statePath, "utf8")) as State;
 
-// Same unit name as test-instance.ts unitName.
-const unit = `bb-test-${name}.service`;
+const unit = unitName(name, root);
 const serves = run("systemctl", ["--user", "show", "-p", "ExecStart", "--value", unit]).stdout;
 if (run("systemctl", ["--user", "is-active", "--quiet", unit]).ok && serves.includes(data)) {
   ok(`unit ${unit} serves ${data}`);
