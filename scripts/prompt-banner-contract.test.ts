@@ -47,8 +47,8 @@ const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/a
  *    `text-2xs` badge preservation, lightening hover on all header toggles and
  *    small header controls, non-darkening body buttons, `:focus-visible` ring
  *    preservation under hover, touch sticky-hover safety, zero loading
- *    height, and a press on every card button that never darkens and, under
- *    bb Monokai dark, visibly lightens).
+ *    height, and a press on every card button that paints nothing: a held
+ *    mouse keeps the hover fill, a held finger keeps the resting fill).
  */
 
 /** Non-card or non-visual composer banners that legitimately use `chrome: "bare"`. */
@@ -1584,8 +1584,8 @@ async function assertThemeBannerContract(
 /**
  * Presses every enabled button in a prompt-stack card with the mouse held
  * down, and compares the fill it paints (card ground, the button's colour,
- * and any press layer drawn as a background image) with its hover. The finger
- * slides off before release, so no press clicks.
+ * and any press layer drawn as a background image) with its hover: a press
+ * paints nothing. The pointer slides off before release, so no press clicks.
  */
 async function assertPressContract(
   page: Page,
@@ -1645,15 +1645,10 @@ async function assertPressContract(
     const pressed = await fill(id);
     await page.mouse.move(0, 0);
     await page.mouse.up();
-    expect(pressed.luma, `${themeName}:${hover.name} press never darkens`).toBeGreaterThanOrEqual(
-      hover.luma - 0.5,
-    );
-    // A dark fill steps a full 8% layer; a near-white one lightens by a level.
-    if (themeName === "bb-monokai-dark") {
-      expect(pressed.luma, `${themeName}:${hover.name} press lightens`).toBeGreaterThan(
-        hover.luma < 200 ? hover.luma + 8 : hover.luma + 0.5,
-      );
-    }
+    expect(
+      Math.abs(pressed.luma - hover.luma),
+      `${themeName}:${hover.name} press paints nothing over its hover`,
+    ).toBeLessThanOrEqual(0.5);
   }
 }
 
@@ -1662,9 +1657,9 @@ const PROMPT_STACK_SECTION = "[data-promptbox-shell] > div:first-child section";
 
 /**
  * Presses every enabled prompt-stack button with a finger held through
- * Chromium's gesture path, which sets `:active` as a phone does, so the kit's
- * own coarse-pointer press applies. The press must never darken the button's
- * resting fill. The finger slides off before it lifts, so no press clicks.
+ * Chromium's gesture path, which sets `:active` as a phone does. The press
+ * must paint nothing: the held fill equals the resting fill. The finger
+ * slides off before it lifts, so no press clicks.
  */
 async function assertTouchPressContract(
   page: Page,
@@ -1751,9 +1746,9 @@ async function assertTouchPressContract(
     pressedCount++;
     pressedNames.push(rest.name ?? "");
     expect(
-      pressed.luma,
-      `${themeName}:${rest.name} touch press never darkens`,
-    ).toBeGreaterThanOrEqual(rest.luma - 0.5);
+      Math.abs(pressed.luma - rest.luma),
+      `${themeName}:${rest.name} touch press paints nothing`,
+    ).toBeLessThanOrEqual(0.5);
   }
   expect(pressedCount, `${themeName} buttons a finger pressed`).toBeGreaterThan(5);
   expect(
@@ -1984,7 +1979,7 @@ describe("prompt-stack banner contract", () => {
         );
       }
 
-      // Light Monokai banner presses never darken without t3-composer's card
+      // Light Monokai banner presses paint nothing without t3-composer's card
       // marker either, by mouse and by a finger that sets :active.
       const monokaiLight = themes.find((theme) => theme.name === "bb-monokai-light")!;
       await page.emulateMedia({ colorScheme: "dark" });

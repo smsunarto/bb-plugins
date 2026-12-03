@@ -177,4 +177,7 @@ goes out as one batch, and every write is held to the same limit: at most 400 ta
   clicks and on the page-wide keyboard map), and rewriting them would change the ported behaviour. It also quiets
   the complexity, effect-dependency, index-key and promise warnings in the ported `src/shared/**`, `src/renderer/**`
   and `src/server/undo.ts`, which keep yoji's structure.
-- `scripts/port-css.ts` regenerates the stylesheets and fails on a raw colour or a universal-bucket selector.
+- `scripts/port-css.ts` regenerates the stylesheets and fails on a raw colour or a universal-bucket selector. It
+  leaves out yoji's press feedback (the `scale(.97)` on buttons and the dimmed send), and puts every hover that
+  paints or moves behind `@media (hover: hover)`, so a tap on a phone paints nothing. Hovers that only reveal a
+  control stay ungated.

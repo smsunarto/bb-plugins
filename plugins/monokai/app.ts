@@ -14,7 +14,6 @@ import { mountPanelDepth } from "./app/panel-depth.ts";
 import { mountPanelTabHaptics } from "./app/panel-tab-haptics.ts";
 import { mountPanelTabGlide } from "./app/panel-tab-glide.ts";
 import { mountPluginPageMarker } from "./app/plugin-page-marker.ts";
-import { mountPressState } from "./app/press-state.ts";
 
 import { mountTerminalAppearance } from "./app/terminal-appearance.ts";
 import { mountTimelineTrace } from "./app/timeline-trace.ts";
@@ -41,8 +40,6 @@ export default definePluginApp((app) => {
   // Marks the content shell on a plugin page so the theme can run the page
   // under the phone home indicator; see app/plugin-page-marker.ts.
   app.contentScripts.register({ id: "plugin-page-marker", mount: mountPluginPageMarker });
-  // Marks a touched control pressed from touchdown, for the theme's press layer.
-  app.contentScripts.register({ id: "press-state", mount: mountPressState });
   app.contentScripts.register({
     id: "terminal-appearance",
     mount: mountTerminalAppearance,

@@ -44,6 +44,9 @@ jobs:
       - name: Install Chromium for browser regression tests
         run: bunx playwright install --with-deps --only-shell chromium
 
+      - name: Install Firefox for browser regression tests
+        run: bunx playwright install --with-deps firefox
+
       - name: Test
         run: bun run test
 

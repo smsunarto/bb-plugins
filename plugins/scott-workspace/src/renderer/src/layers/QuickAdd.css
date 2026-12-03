@@ -27,13 +27,20 @@
 [data-bb-plugin="scott-workspace"] .qa .qc-content > .dot {
   flex-shrink: 0;
 }
-[data-bb-plugin="scott-workspace"] .qa button.qc:hover,
 [data-bb-plugin="scott-workspace"] .qa button.qc[aria-expanded="true"],
 [data-bb-plugin="scott-workspace"] .qa button.qc:focus-visible {
   background: var(--sec);
   border-color: var(--b2);
   color: var(--text);
   box-shadow: none;
+}
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .qa button.qc:hover {
+    background: var(--sec);
+    border-color: var(--b2);
+    color: var(--text);
+    box-shadow: none;
+  }
 }
 [data-bb-plugin="scott-workspace"] .qa .qfoot {
   justify-content: flex-end;
@@ -58,8 +65,10 @@
   padding: 0 6px;
   border-radius: var(--radius-md);
 }
-[data-bb-plugin="scott-workspace"] .qsub:hover {
-  background: var(--section);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .qsub:hover {
+    background: var(--section);
+  }
 }
 [data-bb-plugin="scott-workspace"] .qsub-check {
   width: 15px;
@@ -107,9 +116,11 @@
 [data-bb-plugin="scott-workspace"] .qsub-x:focus-visible {
   opacity: 1;
 }
-[data-bb-plugin="scott-workspace"] .qsub-x:hover {
-  background: var(--sec);
-  color: var(--text);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .qsub-x:hover {
+    background: var(--sec);
+    color: var(--text);
+  }
 }
 [data-bb-plugin="scott-workspace"] .qsub-x svg {
   width: 12px;
@@ -157,11 +168,17 @@
   color: var(--text-3);
   flex: none;
 }
-[data-bb-plugin="scott-workspace"] .qpicker-reset:hover,
 [data-bb-plugin="scott-workspace"] .qpicker-reset:focus-visible {
   background: var(--section);
   color: var(--text);
   box-shadow: none;
+}
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .qpicker-reset:hover {
+    background: var(--section);
+    color: var(--text);
+    box-shadow: none;
+  }
 }
 [data-bb-plugin="scott-workspace"] .qpicker-body {
   max-height: 228px;

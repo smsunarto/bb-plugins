@@ -26,8 +26,6 @@
 <text class="label" x="516" y="237">Selected 14%</text>
 <rect x="680" y="168" width="148" height="48" rx="6" fill="#ebebec33"/>
 <text class="label" x="680" y="237">Active 20%</text>
-<rect x="844" y="168" width="148" height="48" rx="6" fill="#ebebec47"/>
-<text class="label" x="844" y="237">Pressed 28%</text>
 <text class="heading" x="24" y="278">Accent and feedback</text>
 <rect x="24" y="292" width="148" height="48" rx="6" fill="#88c0d0"/>
 <text class="label" x="24" y="361">Accent</text>

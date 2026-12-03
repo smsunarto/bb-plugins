@@ -101,10 +101,15 @@
   width: 14px;
   height: 14px;
 }
-[data-bb-plugin="scott-workspace"] .tp-ib:hover,
 [data-bb-plugin="scott-workspace"] .tp-ib:focus-visible {
   background: var(--section);
   color: var(--text);
+}
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .tp-ib:hover {
+    background: var(--section);
+    color: var(--text);
+  }
 }
 [data-bb-plugin="scott-workspace"] .tp-sub {
   min-height: 36px;
@@ -136,8 +141,10 @@
   flex: none;
   border-radius: 50%;
 }
-[data-bb-plugin="scott-workspace"] .tp-check:hover {
-  background: var(--sec);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .tp-check:hover {
+    background: var(--sec);
+  }
 }
 [data-bb-plugin="scott-workspace"] .tp-check:focus-visible {
   box-shadow: var(--focus-ring-round);
@@ -222,9 +229,13 @@
   flex: none;
   color: var(--icon);
 }
-[data-bb-plugin="scott-workspace"] .tp-prop:hover,
 [data-bb-plugin="scott-workspace"] .tp-prop:focus-visible {
   background: var(--section);
+}
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .tp-prop:hover {
+    background: var(--section);
+  }
 }
 [data-bb-plugin="scott-workspace"] .tp-prop.dim {
   color: var(--text-3);
@@ -233,8 +244,10 @@
   color: var(--text-2);
   cursor: default;
 }
-[data-bb-plugin="scott-workspace"] .tp-prop.static:hover {
-  background: none;
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .tp-prop.static:hover {
+    background: none;
+  }
 }
 [data-bb-plugin="scott-workspace"] .tp-prop.late,
 [data-bb-plugin="scott-workspace"] .tp-prop.late > svg {
@@ -376,11 +389,13 @@
   min-width: 0;
   color: var(--text-2);
 }
-[data-bb-plugin="scott-workspace"] .tp-link .tp-prop:hover {
-  color: var(--text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-decoration-color: var(--text-3);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .tp-link .tp-prop:hover {
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--text-3);
+  }
 }
 [data-bb-plugin="scott-workspace"] .tp-link .tp-ib {
   flex: none;

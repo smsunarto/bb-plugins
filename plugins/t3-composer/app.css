@@ -22,6 +22,8 @@
 [data-promptbox-shell] {
   --t3-composer-ring-width: var(--monokai-device-pixel, var(--t3-composer-ring-fallback));
   --t3-composer-hairline: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  /* The hover and open fill of the composer's quiet buttons. */
+  --t3-composer-control-fill: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 .dark [data-t3-composer][data-promptbox],
@@ -193,9 +195,18 @@
 
 [data-t3-composer][data-promptbox]
   [data-t3-composer-controls]
-  button:is(:hover, [data-state="open"], [aria-expanded="true"]) {
-  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  button:is([data-state="open"], [aria-expanded="true"]) {
+  background-color: var(--t3-composer-control-fill);
   color: var(--foreground);
+}
+
+/* Hover fills only where a pointer hovers: a phone keeps :hover on the last
+   button tapped, which would leave the fill behind after a tap. */
+@media (hover: hover) {
+  [data-t3-composer][data-promptbox] [data-t3-composer-controls] button:hover {
+    background-color: var(--t3-composer-control-fill);
+    color: var(--foreground);
+  }
 }
 
 [data-t3-composer][data-promptbox] [data-promptbox-standard-actions] {
@@ -223,11 +234,13 @@
   color: var(--foreground);
 }
 
-[data-t3-composer][data-promptbox] [data-t3-composer-actions-menu]:hover,
-[data-t3-composer][data-promptbox]
-  [data-t3-composer-voice]:not([data-promptbox-submit-action]):hover,
-[data-t3-composer][data-promptbox] [data-t3-composer-save-draft]:hover {
-  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+@media (hover: hover) {
+  [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu]:hover,
+  [data-t3-composer][data-promptbox]
+    [data-t3-composer-voice]:not([data-promptbox-submit-action]):hover,
+  [data-t3-composer][data-promptbox] [data-t3-composer-save-draft]:hover {
+    background-color: var(--t3-composer-control-fill);
+  }
 }
 
 /* Accept hint beside Send while a ghost prompt suggestion is shown. The outer
@@ -262,11 +275,13 @@
     color 150ms;
 }
 
-[data-t3-composer][data-promptbox]
-  [data-prompt-suggestion-accept]:hover
-  [data-prompt-suggestion-accept-pill] {
-  background-color: var(--state-hover);
-  color: var(--foreground);
+@media (hover: hover) {
+  [data-t3-composer][data-promptbox]
+    [data-prompt-suggestion-accept]:hover
+    [data-prompt-suggestion-accept-pill] {
+    background-color: var(--state-hover);
+    color: var(--foreground);
+  }
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu] svg {
@@ -298,9 +313,11 @@
   transition: opacity 150ms;
 }
 
-[data-t3-composer][data-promptbox] [data-promptbox-submit-action]:enabled:hover {
-  background-color: var(--foreground);
-  opacity: 0.7;
+@media (hover: hover) {
+  [data-t3-composer][data-promptbox] [data-promptbox-submit-action]:enabled:hover {
+    background-color: var(--foreground);
+    opacity: 0.7;
+  }
 }
 
 [data-t3-composer][data-promptbox] [data-promptbox-submit-action]:disabled {
@@ -392,8 +409,14 @@
 
 [data-t3-composer][data-promptbox]
   [data-t3-permission]
-  button:is(:hover, [data-state="open"], [aria-expanded="true"]) {
-  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  button:is([data-state="open"], [aria-expanded="true"]) {
+  background-color: var(--t3-composer-control-fill);
+}
+
+@media (hover: hover) {
+  [data-t3-composer][data-promptbox] [data-t3-permission] button:hover {
+    background-color: var(--t3-composer-control-fill);
+  }
 }
 
 [data-t3-composer][data-promptbox] [data-t3-permission] button svg[data-icon="ChevronDown"] {
@@ -515,8 +538,16 @@
 
 :is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
   > :is([data-follow-up-composer-footer], [data-new-thread-footer])
-  button:is(:hover, [data-state="open"], [aria-expanded="true"]) {
+  button:is([data-state="open"], [aria-expanded="true"]) {
   color: var(--foreground);
+}
+
+@media (hover: hover) {
+  :is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
+    > :is([data-follow-up-composer-footer], [data-new-thread-footer])
+    button:hover {
+    color: var(--foreground);
+  }
 }
 
 :is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
@@ -828,7 +859,7 @@
 }
 
 [data-t3-composer][data-promptbox] [data-t3-composer-actions-menu][data-state="open"] {
-  background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  background-color: var(--t3-composer-control-fill);
 }
 
 /* The composer's menus keep the kit's card (bg-popover, rounded-md, shadow-md and its

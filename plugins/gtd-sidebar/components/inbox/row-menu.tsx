@@ -23,11 +23,9 @@ export interface RowMenuTarget {
 }
 
 /** How a row is involved with the menu, which the row draws as a fill. */
-export type RowMenuState = "pressed" | "open" | null;
+export type RowMenuState = "open" | null;
 
 interface RowMenuStore {
-  /** The row under a resting finger or a held mouse button. */
-  pressedId: string | null;
   /** The row whose menu is open. */
   openId: string | null;
 }
@@ -41,9 +39,7 @@ const RowMenuContext = createContext<StoreApi<RowMenuStore> | null>(null);
 export function useRowMenuState(threadId: string): RowMenuState {
   const store = useContext(RowMenuContext);
   if (store === null) throw new Error("useRowMenuState needs a RowMenuArea");
-  return useStore(store, (state) =>
-    state.openId === threadId ? "open" : state.pressedId === threadId ? "pressed" : null,
-  );
+  return useStore(store, (state) => (state.openId === threadId ? "open" : null));
 }
 
 /** The attribute a row puts on its own element so the list can find it. */
@@ -82,9 +78,7 @@ export function RowMenuArea({
   resolveTarget: (threadId: string) => RowMenuTarget | null;
   isCompactViewport: boolean;
 } & ComponentPropsWithRef<"div">) {
-  const [store] = useState(() =>
-    createStore<RowMenuStore>(() => ({ pressedId: null, openId: null })),
-  );
+  const [store] = useState(() => createStore<RowMenuStore>(() => ({ openId: null })));
   const [menu, setMenu] = useState<
     | { kind: "context"; threadId: string }
     | { kind: "sheet"; threadId: string; origin: SheetOrigin; open: boolean }
@@ -134,8 +128,6 @@ export function RowMenuArea({
       // A wide touch screen has no right-click, so a hold opens the desktop
       // menu there. A mouse holds only where the sheet is the one menu.
       mouse: isCompactViewport,
-      onPressChange: (row) =>
-        store.setState({ pressedId: row?.getAttribute(ROW_MENU_ATTRIBUTE) ?? null }),
     },
   );
 

@@ -26,7 +26,7 @@ export const NewThreadFab = memo(function NewThreadFab({ onPress }: { onPress: (
         focusComposeEditorWithKeyboard(event.currentTarget.ownerDocument);
         onPress();
       }}
-      className="absolute right-3 bottom-[calc(var(--sidebar-list-bottom-inset,0px)+0.5rem)] z-10 h-12 gap-2 rounded-full !bg-foreground px-5 text-[15px] font-semibold !text-background shadow-lg transition-transform active:scale-[0.97] [&_[data-icon-root]]:size-5"
+      className="absolute right-3 bottom-[calc(var(--sidebar-list-bottom-inset,0px)+0.5rem)] z-10 h-12 gap-2 rounded-full !bg-foreground px-5 text-[15px] font-semibold !text-background shadow-lg [&_[data-icon-root]]:size-5"
     >
       <RegistryIcon name="Edit" aria-hidden />
       New

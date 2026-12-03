@@ -9,8 +9,10 @@
   margin: 0 -8px;
   border-radius: var(--radius-md);
 }
-[data-bb-plugin="scott-workspace"] .subtasks .chk:hover {
-  background: var(--section);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .subtasks .chk:hover {
+    background: var(--section);
+  }
 }
 [data-bb-plugin="scott-workspace"] .subtasks .chk {
   padding-block: 5px;
@@ -45,8 +47,10 @@
 [data-bb-plugin="scott-workspace"] .subtasks .subtask-add {
   color: var(--text-3);
 }
-[data-bb-plugin="scott-workspace"] .subtasks .subtask-add:hover {
-  background: none;
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .subtasks .subtask-add:hover {
+    background: none;
+  }
 }
 [data-bb-plugin="scott-workspace"] .subtasks .subtask-add textarea {
   color: var(--text);
@@ -67,9 +71,11 @@
   height: 14px;
   color: currentColor;
 }
-[data-bb-plugin="scott-workspace"] .subtask-plus:hover {
-  background: var(--section);
-  color: var(--text);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .subtask-plus:hover {
+    background: var(--section);
+    color: var(--text);
+  }
 }
 [data-bb-plugin="scott-workspace"]
   .subtask-add:has(textarea:not(:placeholder-shown))
@@ -119,8 +125,10 @@
 [data-bb-plugin="scott-workspace"] .subc.fold {
   padding-right: 6px;
 }
-[data-bb-plugin="scott-workspace"] .subc.fold:hover {
-  background: var(--sec);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .subc.fold:hover {
+    background: var(--sec);
+  }
 }
 [data-bb-plugin="scott-workspace"] .subc.fold:focus-visible {
   box-shadow: var(--focus-ring-round);
@@ -194,8 +202,10 @@
   border-radius: 50%;
   cursor: pointer;
 }
-[data-bb-plugin="scott-workspace"] .subck:hover {
-  background: var(--sec);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .subck:hover {
+    background: var(--sec);
+  }
 }
 [data-bb-plugin="scott-workspace"] .subck:focus-visible {
   box-shadow: var(--focus-ring-round);
@@ -219,9 +229,11 @@
 [data-bb-plugin="scott-workspace"] .row .sub-add:focus-visible {
   opacity: 1;
 }
-[data-bb-plugin="scott-workspace"] .row .sub-add:hover {
-  background: var(--sec);
-  color: var(--text);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .row .sub-add:hover {
+    background: var(--sec);
+    color: var(--text);
+  }
 }
 [data-bb-plugin="scott-workspace"] .sub-adding .subck {
   color: var(--text-3);

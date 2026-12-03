@@ -219,7 +219,7 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
           const id = `${labelId}-${index}`;
           return (
             <div
-              // Options are positional; the same value may repeat.
+              // oxlint-disable-next-line react/no-array-index-key -- options are positional; the same value may repeat.
               key={index}
               className="relative flex w-full min-w-0 items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
@@ -288,7 +288,7 @@ export function ListEditor({ props }: { props: PropsOf<"ListEditor"> }) {
         <ul aria-label={label ?? binding.name} className="-mx-1 flex min-w-0 flex-col">
           {items.map((item, index) => (
             <ListEditorRow
-              // Rows are positional; a preset list may repeat an entry.
+              // oxlint-disable-next-line react/no-array-index-key -- rows are positional; a preset list may repeat an entry.
               key={index}
               item={item}
               editing={editing === index}
@@ -434,6 +434,7 @@ export function TextArea({ props }: { props: PropsOf<"TextArea"> }) {
   const value = text(binding.value);
   useLayoutEffect(() => {
     if (area.current !== null) fitHeight(area.current);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- value refits the field to the new text.
   }, [value]);
   // A narrower pane wraps more lines.
   useEffect(() => {
@@ -610,7 +611,7 @@ export function Rating({ props }: { props: PropsOf<"Rating"> }) {
               setPreview(null);
             }}
             className={cn(
-              "flex size-8 cursor-pointer items-center justify-center rounded-md transition-transform duration-150 active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100",
+              "flex size-8 cursor-pointer items-center justify-center rounded-md",
               FOCUS_RING,
             )}
           >

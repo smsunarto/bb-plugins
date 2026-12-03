@@ -460,44 +460,19 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   Neutral diff gutters share the content ground. Hunk
   separators use 6% ink. Neutral diff selections and their gutters use 14%
   ink, and hover uses 8%. Change highlights retain their feedback fills.
-- Neutral in-flow surfaces use shell-ink `#EBEBEC` alpha layers on a six-step
+- Neutral in-flow surfaces use shell-ink `#EBEBEC` alpha layers on a five-step
   ladder modeled on Cursor's live foreground-relative one: 4%, 6%, 8%, 14%,
-  20%, and 28%. These are composited over the actual parent, never flattened to
+  and 20%. These are composited over the actual parent, never flattened to
   a fixed control color. Cards and editable fields use 4%, user surfaces and
   secondary buttons use 6%, inline-code emphasis and hover use 8%, filled
-  actions, selected rows, and open, toggled-on, or pressed outline controls use
-  14%, primary hover and open ghost buttons use the 20% active layer, and 28% is
-  the pressed layer. Dropdown triggers use the field layer and share its border
-  and hover rules across every parent. Ghost buttons stay transparent at rest.
-  On touch, a press steps one layer past its control's hover or open state:
-  - a shared filled action, whose hover is already 20%, presses to 28%
-    (`--control-primary-active`);
-  - an open or toggled-on outline, at 14%, presses to 20%
-    (`--control-outline-active`, which popovers and menus do not remap);
-  - a closed ghost or role-less outline, whose hover is 8%, presses to 14%
-    (`--control-quiet-active`);
-  - an open ghost, at `--state-active`, presses to 28%, or to 14% inside
-    popovers and menus, where `--state-active` is the 8% hover layer
-    (`--control-ghost-open-active`).
-
-  Every other button, menu item, tab, option, and sidebar or list row, and
-  every control on a mouse, presses by layering `--state-active` over its own
-  fill as a background image, in Dark and Light. Dark screens the 20% layer
-  (8% in popovers and menus), so a coloured or near-white fill only lightens;
-  Light lays bb's own active layer on normally. A Light prompt-stack banner
-  control, with or without t3-composer's card marker and whatever its kit or
-  bb button shape, presses to the banner hover fill (`--background`) with no
-  layer, so a banner press never darkens; filled primary actions keep their
-  lighter banner primary press. A touch shows the layer from touchdown and drops it when the touch
-  turns into a scroll or slides away. Under reduced motion a press and its
-  release change at once; hover and other transitions keep their timing.
-  t3-composer's solid ink discs (Send, the compact mic, Stop) dim to 55%
-  opacity instead, one step past their 0.7 hover, and an open or toggled-on
-  outline presses from its 14% selected layer to the 20% active layer. Disabled controls
-  (`disabled`, `aria-disabled="true"`, `data-disabled` empty or `"true"`),
-  switches, checkboxes, radios, and the transparent Scroll to top hit area do
-  not press.
-
+  actions, selected rows, and open or toggled-on outline controls use 14%, and
+  primary hover and open ghost buttons use the 20% active layer. Dropdown
+  triggers use the field layer and share its border and hover rules across
+  every parent. Ghost buttons stay transparent at rest.
+- A press paints nothing: no fill, flash, highlight, scale, or ripple on
+  pointer-down, click, or tap, by mouse or touch. A pressed control keeps the
+  look it has under the pointer: its hover on desktop, its rest on a phone. bb's
+  own `active:` utilities that differ from that state are held at it.
 - `--input`, `--border`, `--sidebar-border`, and `--border-hairline` are the
   composer's hairline edge: 18% ink flattened opaque on the panel, so edges
   that meet at a rounded corner do not stack into a bright stub. They draw at

@@ -77,10 +77,10 @@ export function touchRowClass(isCompactViewport: boolean, isEditing: boolean): s
 }
 
 /**
- * How the list's menu shows on a row, shared by cards and slim rows. A held
- * row and the row a desktop menu is open for take the hover fill, so the
- * menu's subject stays marked once the pointer is on the menu. The touch
- * sheet draws a lifted copy of its row, so the row itself steps out.
+ * How the list's menu shows on a row, shared by cards and slim rows. The row
+ * a desktop menu is open for takes the hover fill, so the menu's subject stays
+ * marked once the pointer is on the menu; a held press paints nothing. The
+ * touch sheet draws a lifted copy of its row, so the row itself steps out.
  */
 export function rowMenuFill(
   menuState: RowMenuState,
@@ -88,7 +88,7 @@ export function rowMenuFill(
   isCompactViewport: boolean,
 ): (string | false)[] {
   return [
-    menuState !== null && !isActive && "bg-sidebar-accent",
+    menuState === "open" && !isActive && "bg-sidebar-accent",
     menuState === "open" && isCompactViewport && "opacity-0",
   ];
 }

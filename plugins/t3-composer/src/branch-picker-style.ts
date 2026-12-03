@@ -117,9 +117,6 @@ ${SHEET} [data-branch-picker-row][data-highlighted] {
 ${SHEET} [data-branch-picker-row][${CHOSEN}] {
   background: color-mix(in srgb, var(--foreground) 6%, transparent);
 }
-${SHEET} [data-branch-picker-row]:active {
-  background: color-mix(in srgb, var(--foreground) 9%, transparent);
-}
 ${SHEET} [data-branch-picker-row] > svg {
   width: 20px;
   height: 20px;

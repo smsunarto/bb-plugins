@@ -160,8 +160,11 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.pe-skill-summary:hover {
-  background: var(--state-hover, var(--accent));
+/* A hover fill waits for a hovering pointer, so a tap on a phone leaves none behind. */
+@media (hover: hover) {
+  .pe-skill-summary:hover {
+    background: var(--state-hover, var(--accent));
+  }
 }
 .pe-skill-summary:focus-visible {
   outline: 2px solid var(--ring);
