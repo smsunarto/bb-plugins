@@ -12,17 +12,17 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  assertNoEscapingLinks,
+  EVERYTHING,
+  LAYOUT,
+  assertInstallSource,
   assertOwnedLayout,
-  assertResolvesInside,
   assertSeparate,
   changedPaths,
-  cleanEnv,
+  childEnv,
   dirs,
-  instanceEnv,
   needsInstall,
   readPending,
-  reuseAction,
+  refuseReuse,
   syncSource,
   writePending,
   defaultsToRealPath,
@@ -223,6 +223,32 @@ describe("plugins", () => {
     expect(disabled.filter((action) => action.id === "dotfiles")).toEqual([]);
   });
 
+  test("an isolated plugin is disabled by its id, whatever source it was installed from", () => {
+    const outsideLive = [
+      plugin("dotfiles", { source: "path:/other/dotfiles", rootDir: "/other/dotfiles" }),
+    ];
+    for (const source of [
+      "npm:@x/dotfiles@1.0.0",
+      "git:https://example.com/d.git",
+      "path:/elsewhere/d",
+    ]) {
+      const installed = plugin("dotfiles", { source, rootDir: "/x" });
+      for (const liveList of [live, outsideLive]) {
+        const plan = planPlugins({
+          live: liveList,
+          test: [installed],
+          checkout: "/repo",
+          src: "/t/src",
+          isolated,
+        });
+        expect(plan.actions).toContainEqual({ kind: "disable", id: "dotfiles" });
+        expect(
+          plan.actions.some((action) => action.kind === "install" && action.id === "dotfiles"),
+        ).toBe(false);
+      }
+    }
+  });
+
   test("a setting that defaults to a path marks its plugin for isolation", () => {
     expect(defaultsToRealPath({ repoPath: { type: "string", default: "~/git/dotfiles" } })).toBe(
       "repoPath",
@@ -395,36 +421,44 @@ const write = (path: string, text: string) => {
 describe("isolation from the user's environment", () => {
   const base = {
     PATH: "/usr/bin",
+    LANG: "en_US.UTF-8",
     HOME: "/home/u",
     XDG_CONFIG_HOME: "/home/u/.config",
+    TMPDIR: "/home/u/.tmp",
+    npm_config_cache: "/home/u/.npm",
+    CODEX_HOME: "/home/u/.codex",
+    CLAUDE_CONFIG_DIR: "/home/u/.claude",
+    ANTHROPIC_API_KEY: "sk-test",
+    GH_TOKEN: "gh-test",
     BB_THREAD_ID: "thr_live",
     BB_SERVER_URL: "http://127.0.0.1:38886",
-    BB_ACCOUNT_POOL_PARENT_URL: "http://pool",
     BB_ACCOUNT_POOL_PARENT_TOKEN: "t",
     BB_TEST_TMP_ROOT: "/tmp/bbt",
     BB_SKIP_ONBOARDING: "1",
   };
 
-  test("the thread's live variables drop; the pooled login and test opt-outs stay", () => {
-    const env = cleanEnv({}, base);
-    expect(env.BB_THREAD_ID).toBeUndefined();
-    expect(env.BB_SERVER_URL).toBeUndefined();
-    expect(env.BB_ACCOUNT_POOL_PARENT_URL).toBe("http://pool");
-    expect(env.BB_TEST_TMP_ROOT).toBe("/tmp/bbt");
-    expect(env.BB_SKIP_ONBOARDING).toBe("1");
+  test("a child keeps only allowlisted caller variables: no provider dirs, credentials or live routing", () => {
+    const home = "/i/home";
+    expect(childEnv(home, base)).toEqual({
+      PATH: "/usr/bin",
+      LANG: "en_US.UTF-8",
+      BB_TEST_TMP_ROOT: "/tmp/bbt",
+      BB_SKIP_ONBOARDING: "1",
+      HOME: home,
+      XDG_CONFIG_HOME: `${home}/.config`,
+      XDG_DATA_HOME: `${home}/.local/share`,
+      XDG_CACHE_HOME: `${home}/.cache`,
+      XDG_STATE_HOME: `${home}/.local/state`,
+      TMPDIR: `${home}/tmp`,
+      npm_config_cache: `${home}/.npm`,
+      BUN_INSTALL_CACHE_DIR: `${home}/.bun/install/cache`,
+    });
   });
 
-  test("the server and its children get HOME and XDG directories inside the instance", () => {
+  test("a child resolves its home, and so a provider's ~/.pi or ~/.omp, inside the instance", () => {
     const home = scratch("home");
-    const env = instanceEnv(home, base);
-    expect(env.HOME).toBe(home);
-    for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
-      expect(env[key]!.startsWith(`${home}/`)).toBe(true);
-    }
-    expect(env.BB_TEST_TMP_ROOT).toBe("/tmp/bbt");
-    // A child resolves its home, and so a provider's ~/.pi or ~/.omp, from it.
     const child = spawnSync(process.execPath, ["-e", "console.log(require('node:os').homedir())"], {
-      env: { ...env, PATH: process.env.PATH },
+      env: childEnv(home, { ...base, PATH: process.env.PATH }),
       encoding: "utf8",
     });
     expect(child.stdout.trim()).toBe(home);
@@ -444,51 +478,50 @@ describe("writes stay inside the instance", () => {
 
   test("an instance directory that is itself a link is refused; a plain one passes", () => {
     const root = scratch("root");
-    const outside = scratch("outside");
-    symlinkSync(outside, join(root, "thr_a"));
+    symlinkSync(scratch("outside"), join(root, "thr_a"));
     expect(() => assertOwnedLayout("thr_a", root)).toThrow("refusing");
     mkdirSync(join(root, "thr_b", "src"), { recursive: true });
     expect(() => assertOwnedLayout("thr_b", root)).not.toThrow();
     expect(() => assertOwnedLayout("thr_missing", root)).not.toThrow();
   });
 
-  test("a symlinked plugin directory into a sibling checkout is refused", () => {
+  test("a local plugin source must resolve inside the copy; managed sources have no path", () => {
     const src = scratch("src");
-    const sibling = scratch("sibling");
     mkdirSync(join(src, "plugins"), { recursive: true });
-    symlinkSync(sibling, join(src, "plugins", "linked"));
-    expect(() => assertNoEscapingLinks(src)).toThrow("plugins/linked is a symlink");
+    symlinkSync(scratch("outside"), join(src, "plugins", "x"));
+    expect(() => assertInstallSource(src, join(src, "plugins", "x"))).toThrow("outside");
+    expect(() => assertInstallSource(src, join(src, "plugins", "y"))).not.toThrow();
+    for (const managed of [
+      "npm:@scope/plugin@1.2.3",
+      "git:https://example.com/p.git@v1",
+      "builtin:github",
+    ]) {
+      expect(() => assertInstallSource(src, managed)).not.toThrow();
+    }
   });
 
-  test("links inside the copy and dangling links pass; a linked node_modules does not", () => {
-    const src = scratch("src");
-    write(join(src, "packages", "ui", "index.ts"), "");
-    mkdirSync(join(src, "plugins", "a", "node_modules", "@bb-plugins"), { recursive: true });
-    symlinkSync(join(src, "packages", "ui"), join(src, "plugins", "a", "ui-link"));
-    symlinkSync(join(src, "nowhere"), join(src, "dangling"));
-    expect(() => assertNoEscapingLinks(src)).not.toThrow();
-    symlinkSync(scratch("deps"), join(src, "plugins", "b-node_modules"));
-    expect(() => assertNoEscapingLinks(src)).toThrow("refusing");
-    const second = scratch("src");
-    mkdirSync(join(second, "plugins", "c"), { recursive: true });
-    symlinkSync(join(second, "plugins", "c"), join(second, "node_modules"));
-    expect(() => assertNoEscapingLinks(second)).toThrow("node_modules is a symlink");
-  });
-
-  test("a build target under a linked parent resolves outside and is refused", () => {
-    const src = scratch("src");
-    const outside = scratch("outside");
-    mkdirSync(join(src, "plugins"), { recursive: true });
-    symlinkSync(outside, join(src, "plugins", "x"));
-    expect(() => assertResolvesInside(src, join(src, "plugins", "x", "dist"))).toThrow("outside");
-    expect(() => assertResolvesInside(src, join(src, "plugins", "y", "dist"))).not.toThrow();
-  });
-
-  test("a copy that brings in an escaping link fails before anything installs", () => {
-    const checkout = scratch("checkout");
-    write(join(checkout, "plugins", "a", "index.ts"), "a");
-    symlinkSync(scratch("sibling"), join(checkout, "plugins", "linked"));
-    expect(() => syncSource(join(scratch("inst"), "src"), checkout)).toThrow("refusing");
+  test("down removes a stopped instance whose bb package was pruned", () => {
+    const root = scratch("root");
+    const owned = dirs("thr_old", root);
+    mkdirSync(owned.data, { recursive: true });
+    writeFileSync(
+      owned.state,
+      JSON.stringify(
+        state({
+          name: "thr_old",
+          version: "0.0.1",
+          live: { serverUrl: "http://127.0.0.1:1", dataDir: scratch("live") },
+        }),
+      ),
+    );
+    const down = spawnSync(
+      process.execPath,
+      [join(import.meta.dir, "test-instance.ts"), "down", "--name", "thr_old"],
+      { env: { ...process.env, BB_TEST_INSTANCE_ROOT: root }, encoding: "utf8" },
+    );
+    expect(down.stderr).toBe("");
+    expect(down.status).toBe(0);
+    expect(existsSync(owned.dir)).toBe(false);
   });
 });
 
@@ -534,6 +567,16 @@ describe("pending work", () => {
     expect(readPending(pending)).toEqual([]);
   });
 
+  test("a transfer journaled but never finished rebuilds and reinstalls everything", () => {
+    const { pending } = dirs("thr_a", scratch("root"));
+    mkdirSync(join(pending, ".."), { recursive: true });
+    // What `up` writes before the copy starts; a crash leaves it in place.
+    writePending(pending, ["plugins/a/x.ts", EVERYTHING]);
+    const carried = readPending(pending);
+    expect(touchedPluginDirs(carried).has("*")).toBe(true);
+    expect(needsInstall(true, carried)).toBe(true);
+  });
+
   test("dependencies install until one run completes, and again when a manifest is pending", () => {
     expect(needsInstall(false, [])).toBe(true);
     expect(needsInstall(true, [])).toBe(false);
@@ -543,22 +586,32 @@ describe("pending work", () => {
   });
 });
 
-describe("reusing a running instance", () => {
-  const current = { version: "0.51.0", launchEnv: 2 };
-  test("a server at live's version, launched isolated, is kept", () => {
-    expect(reuseAction(current, "0.51.0", true)).toEqual({ kind: "keep" });
+describe("reusing an instance", () => {
+  const current = { name: "thr_a", version: "0.51.0", layout: LAYOUT };
+  const live = (over: Partial<{ version: string; running: boolean; canLaunch: boolean }>) => ({
+    version: "0.51.0",
+    running: true,
+    canLaunch: false,
+    ...over,
   });
-  test("a version mismatch relaunches on up and is reported by sync", () => {
-    expect(reuseAction(current, "0.52.0", true)).toEqual({
-      kind: "relaunch",
-      reason: "test runs bb 0.51.0, live 0.52.0",
-    });
-    expect(reuseAction(current, "0.52.0", false).kind).toBe("report");
+
+  test("an instance of an older layout is refused by up and sync, running or not", () => {
+    for (const canLaunch of [true, false]) {
+      for (const running of [true, false]) {
+        expect(
+          refuseReuse({ ...current, layout: undefined }, live({ canLaunch, running })),
+        ).toContain("run `down`, then `up`");
+      }
+    }
   });
-  test("a server launched with the user's HOME is relaunched", () => {
-    expect(reuseAction({ version: "0.51.0" }, "0.51.0", true)).toEqual({
-      kind: "relaunch",
-      reason: "launched with the user's HOME",
-    });
+
+  test("sync refuses a stopped instance or one at another bb version; up relaunches", () => {
+    expect(refuseReuse(current, live({}))).toBeNull();
+    expect(refuseReuse(current, live({ running: false }))).toContain("not running");
+    expect(refuseReuse(current, live({ version: "0.52.0" }))).toBe(
+      "test runs bb 0.51.0, live 0.52.0; run `up` to relaunch it",
+    );
+    expect(refuseReuse(current, live({ version: "0.52.0", canLaunch: true }))).toBeNull();
+    expect(refuseReuse(current, live({ running: false, canLaunch: true }))).toBeNull();
   });
 });

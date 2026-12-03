@@ -24,17 +24,24 @@
  * data and source in seconds.
  *
  * Live is only ever read. Every write goes through `testBb`, which pins the
- * test server, drops the calling thread's BB_* variables (except the pooled
- * login and `BB_TEST_*`/`BB_SKIP_*` opt-outs), and refuses a target that is
- * live's. The server, its providers, and its plugins run with HOME and XDG
- * directories under `home`, never the user's own.
+ * test server, drops the calling thread's BB_* variables, and refuses a target
+ * that is live's.
  *
- * Every write stays inside the instance directory: `up`, `sync`, and `down`
- * refuse a layout where `data`, `src`, or `home` is a link, and a copy with a
- * symlink that resolves outside `src`. The copy compares file content, and
- * leaves out `.env` and `.env.*` files at any depth. Copied changes stay in
- * `pending.json` until dependencies install and every changed plugin reloads,
- * so a failed or interrupted run leaves its work to the next one.
+ * Threat model: the instance must not *accidentally* read or write the user's
+ * real files and credentials. The server, its plugins, and the dependency
+ * install get an environment built from an allowlist, with HOME, XDG, TMPDIR,
+ * and package caches under `home` and no provider directories or credentials;
+ * the instance, `src`, and `data` roots and every local `path:` plugin source
+ * must resolve inside the instance; `.env` files are never copied. Links or
+ * files planted inside an instance directory on purpose are out of scope: only
+ * this script writes there.
+ *
+ * An instance made by an older layout of this script is never reused: `up` and
+ * `sync` stop before changing anything and ask for `down`, then `up`. `down`
+ * works for any instance, even after its bb package is gone. Copied changes are
+ * journaled in `pending.json` before the copy and kept until dependencies
+ * install and every changed plugin reloads, so a failed or interrupted run
+ * leaves its work to the next one.
  *
  * What `sync` leaves different from live, and prints as exceptions:
  * - settings that hold a path, URL, or a live project/host/thread id, and
@@ -43,26 +50,24 @@
  *   bb cannot install a plugin disabled, so they are not installed; one
  *   installed by hand is kept disabled;
  * - a server at another bb version than live's: `up` relaunches it, `sync`
- *   fails and says so;
+ *   stops and says so;
  * - secrets, schedules, projects, threads, and plugin databases, never copied.
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
@@ -79,12 +84,15 @@ export type State = {
   version: string;
   checkout: string;
   live: { serverUrl: string; dataDir: string };
-  /** LAUNCH_ENV of the running server; older launches shared the user's HOME. */
-  launchEnv?: number;
+  /** LAYOUT of the script that made the instance. */
+  layout?: number;
 };
 
-/** Bump when the launch environment changes, so a server started the old way relaunches. */
-const LAUNCH_ENV = 2;
+/**
+ * Bump when the instance's layout or launch environment changes. An instance of
+ * another layout is never reused or migrated: `down` it and `up` a new one.
+ */
+export const LAYOUT = 3;
 
 export type Plugin = {
   id: string;
@@ -150,82 +158,32 @@ export function assertSeparate(
     throw new Error("refusing: server and daemon share a port");
 }
 
-/** Whether a path exists, counting a dangling symlink. */
-const present = (path: string) => {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /**
- * Throws unless the instance directory and each directory it owns are real
- * directories at their canonical place under `root`. A symlink anywhere in that
- * layout would send a write, sync, or teardown outside the instance.
+ * Throws unless the instance directory and the roots it owns resolve to their
+ * canonical place under `root`, so no write, sync, or teardown lands elsewhere.
  */
 export function assertOwnedLayout(name: string, root = ROOT): void {
   const owned = dirs(name, root);
-  if (!present(owned.dir)) return;
+  if (!existsSync(owned.dir)) return;
   const canonical = join(realpathSync(root), name);
-  if (lstatSync(owned.dir).isSymbolicLink() || realpathSync(owned.dir) !== canonical) {
-    throw new Error(`refusing: ${owned.dir} is not a directory of its own under ${root}`);
-  }
-  for (const sub of [owned.data, owned.src, owned.home]) {
-    if (!present(sub)) continue;
-    if (lstatSync(sub).isSymbolicLink() || realpathSync(sub) !== join(canonical, basename(sub))) {
-      throw new Error(`refusing: ${sub} is a link; the instance must own it`);
+  for (const path of [owned.dir, owned.data, owned.src, owned.home]) {
+    if (!existsSync(path)) continue;
+    const real = realpathSync(path);
+    if (real !== (path === owned.dir ? canonical : join(canonical, basename(path)))) {
+      throw new Error(`refusing: ${path} resolves to ${real}, outside the instance`);
     }
   }
 }
 
 /**
- * Throws if any symlink under `tree` resolves outside it. A linked plugin or
- * parent directory would let a copy, install, or build write into its target,
- * such as a sibling checkout. Dependency trees are skipped, but a `node_modules`
- * that is itself a link is refused, since \`bun install\` would write through it.
+ * Throws unless a local plugin source resolves inside `src`. Managed npm:, git:,
+ * and builtin: sources have no path to check.
  */
-export function assertNoEscapingLinks(tree: string): void {
-  if (!existsSync(tree)) return;
-  const root = realpathSync(tree);
-  const walk = (folder: string) => {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      if (entry.isSymbolicLink()) {
-        let target = "";
-        try {
-          target = realpathSync(path);
-        } catch {
-          // A dangling link points nowhere a write could land.
-          continue;
-        }
-        if (entry.name === "node_modules" || inside(root, target) === null) {
-          let shown = "";
-          try {
-            shown = ` -> ${readlinkSync(path)}`;
-          } catch {
-            // Best-effort target display for the error message.
-          }
-          throw new Error(
-            `refusing: ${path} is a symlink${shown} out of the instance's copy; remove it so no install or build writes through it`,
-          );
-        }
-        continue;
-      }
-      if (entry.isDirectory() && entry.name !== "node_modules") walk(path);
-    }
-  };
-  walk(root);
-}
-
-/** Throws unless `path` resolves inside `root`; for a build or install target. */
-export function assertResolvesInside(root: string, path: string): void {
-  let existing = path;
-  while (!present(existing) && dirname(existing) !== existing) existing = dirname(existing);
-  const real = join(realpathSync(existing), relative(existing, path));
-  if (inside(realpathSync(root), real) === null) {
-    throw new Error(`refusing: ${path} resolves to ${real}, outside ${root}`);
+export function assertInstallSource(src: string, source: string): void {
+  if (!isAbsolute(source)) return;
+  const real = existsSync(source) ? realpathSync(source) : resolve(source);
+  if (inside(realpathSync(src), real) === null) {
+    throw new Error(`refusing: plugin source ${source} resolves to ${real}, outside ${src}`);
   }
 }
 
@@ -254,12 +212,15 @@ export function changedPaths(itemized: string): string[] {
 }
 
 /** Plugin directories (relative to the checkout) a set of changed paths touches; `*` for shared code. */
+/** A pending entry for a transfer that did not finish: treat every path as changed. */
+export const EVERYTHING = "*";
+
 export function touchedPluginDirs(paths: string[]): Set<string> {
   const touched = new Set<string>();
   for (const path of paths) {
     const parts = path.split("/");
     if (parts[0] === "plugins" && parts[1]) touched.add(`plugins/${parts[1]}`);
-    else if (parts[0] === "packages") touched.add("*");
+    else if (parts[0] === "packages" || path === EVERYTHING) touched.add("*");
   }
   return touched;
 }
@@ -334,7 +295,7 @@ function testSource(plugin: Plugin, input: PluginPlanInput): { source: string } 
 /**
  * A plugin whose settings default to a real path. bb has no disabled install:
  * installing would run it against that path before it could be turned off. Leave
- * it out; one a person installed by hand is kept disabled.
+ * it out; one installed by hand, from any source, is kept disabled by its id.
  */
 function planIsolated(
   id: string,
@@ -360,18 +321,18 @@ export function planPlugins(input: PluginPlanInput): {
   const test = new Map(input.test.map((plugin) => [plugin.id, plugin]));
   const wanted = new Set<string>();
   for (const plugin of input.live.filter((entry) => entry.enabled)) {
+    const current = test.get(plugin.id);
+    const reason = input.isolated.get(plugin.id);
+    if (reason) {
+      planIsolated(plugin.id, reason, current, actions, exceptions);
+      continue;
+    }
     const target = testSource(plugin, input);
     if ("skip" in target) {
       exceptions.push(`plugin ${plugin.id}: ${target.skip}`);
       continue;
     }
-    const current = test.get(plugin.id);
     const installed = current?.source === target.source;
-    const reason = input.isolated.get(plugin.id);
-    if (reason) {
-      planIsolated(plugin.id, reason, installed ? current : undefined, actions, exceptions);
-      continue;
-    }
     if (!installed) {
       actions.push({ kind: "install", id: plugin.id, path: target.source.replace(/^path:/, "") });
     } else if (current.version !== plugin.version) {
@@ -576,47 +537,45 @@ function liveRead<T>(args: string[]): T {
   return (args.at(-1) === "--json" ? JSON.parse(result.stdout) : result.stdout.trim()) as T;
 }
 
-/**
- * The thread's own BB_* variables point at live. Only the pooled login and the
- * caller's test opt-outs (`BB_TEST_*`, `BB_SKIP_*`) cross.
- */
-export function cleanEnv(
-  extra: Record<string, string> = {},
-  base: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const keep = /^BB_(ACCOUNT_POOL_PARENT_URL|ACCOUNT_POOL_PARENT_TOKEN|TEST_\w+|SKIP_\w+)$/;
+/** The thread's own BB_* variables point at live; the CLI gets none of them. */
+function cliEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) {
-    if (!key.startsWith("BB_") || keep.test(key)) env[key] = value;
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("BB_")) env[key] = value;
   }
   return { ...env, ...extra };
 }
 
+/** Caller variables a child keeps: how to find programs, and locale and terminal. */
+const CHILD_KEEP =
+  /^(PATH|LANG|LANGUAGE|LC_\w+|TERM|COLORTERM|TZ|USER|LOGNAME|SHELL|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|BB_(TEST|SKIP)_\w+)$/;
+
 /**
- * The environment of the test server and everything it starts. Providers and
- * plugins resolve their config, sessions, and caches from HOME and XDG, so those
- * point into the instance and never at the user's own.
+ * The environment of the test server, its plugins and providers, and the
+ * dependency install, built from an allowlist rather than the caller's. HOME,
+ * XDG, temp, and package caches live in the instance; provider directories
+ * (CODEX_HOME, CLAUDE_CONFIG_DIR, …), tokens, and the pooled login never cross.
  */
-export function instanceEnv(
-  home: string,
-  base: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  return cleanEnv(
-    {
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      XDG_STATE_HOME: join(home, ".local", "state"),
-    },
-    base,
-  );
+export function childEnv(home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) if (CHILD_KEEP.test(key)) env[key] = value;
+  return {
+    ...env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    TMPDIR: join(home, "tmp"),
+    npm_config_cache: join(home, ".npm"),
+    BUN_INSTALL_CACHE_DIR: join(home, ".bun", "install", "cache"),
+  };
 }
 
 /** Create the instance home, with a git identity so test threads can commit. */
-function prepareHome(state: State): string {
-  const { home } = dirs(state.name);
-  mkdirSync(home, { recursive: true });
+function prepareHome(name: string): string {
+  const { home } = dirs(name);
+  mkdirSync(join(home, "tmp"), { recursive: true });
   const gitconfig = join(home, ".gitconfig");
   if (!existsSync(gitconfig)) {
     writeFileSync(gitconfig, "[user]\n\tname = bb test instance\n\temail = bb-test@localhost\n");
@@ -644,7 +603,7 @@ function testBb(state: State, args: string[]) {
   if (liveDaemonPort === null) throw new Error("testBb called before live was read");
   assertSeparate(state, liveDaemonPort);
   return run(appPaths(state).cli, args, {
-    env: cleanEnv({
+    env: cliEnv({
       BB_SERVER_URL: serverUrl(state),
       BB_HOST_DAEMON_PORT: String(state.daemonPort),
     }),
@@ -731,12 +690,16 @@ async function launch(state: State, hours: number): Promise<State> {
       String(state.daemonPort),
       String(seconds),
     ],
-    { detached: true, stdio: ["ignore", log, log], env: instanceEnv(prepareHome(state)), cwd: dir },
+    {
+      detached: true,
+      stdio: ["ignore", log, log],
+      env: childEnv(prepareHome(state.name)),
+      cwd: dir,
+    },
   );
   child.unref();
   const next: State = {
     ...state,
-    launchEnv: LAUNCH_ENV,
     pid: child.pid ?? null,
     startedAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + seconds * 1000).toISOString(),
@@ -750,14 +713,22 @@ async function launch(state: State, hours: number): Promise<State> {
   throw new Error(`bb did not come up; read ${join(dir, "launcher.log")}`);
 }
 
+/** Stop the instance's server. Works after its bb package is pruned, by signal alone. */
 function stop(state: State): void {
   const { data, home } = dirs(state.name);
   // Read the group before the app stops: its leader exits with the app.
   const pid = runningPid(state);
-  if (existsSync(data)) {
-    run("node", [appPaths(state).launcher, "stop", "--data-dir", data], {
-      env: instanceEnv(home),
-    });
+  const launcher = join(
+    state.live.dataDir,
+    "app-versions",
+    state.version,
+    "node_modules",
+    "bb-app",
+    "dist",
+    "bb-app.js",
+  );
+  if (existsSync(data) && existsSync(launcher)) {
+    run("node", [launcher, "stop", "--data-dir", data], { env: childEnv(home) });
   }
   if (pid) {
     try {
@@ -769,7 +740,6 @@ function stop(state: State): void {
 }
 
 export function syncSource(src: string, checkout = CHECKOUT): string[] {
-  assertNoEscapingLinks(src);
   mkdirSync(src, { recursive: true });
   const result = run("rsync", [
     "-a",
@@ -801,34 +771,35 @@ export function syncSource(src: string, checkout = CHECKOUT): string[] {
     `${src}/`,
   ]);
   if (!result.ok) throw new Error(`rsync failed: ${result.stderr}`);
-  assertNoEscapingLinks(src);
   return changedPaths(result.stdout);
 }
 
 /** Whether dependencies must be (re)installed: never completed, or a manifest is pending. */
 export function needsInstall(depsOk: boolean, pending: string[]): boolean {
-  return !depsOk || pending.some((path) => /(^|\/)(package\.json|bun\.lock)$/.test(path));
+  return (
+    !depsOk ||
+    pending.some((path) => path === EVERYTHING || /(^|\/)(package\.json|bun\.lock)$/.test(path))
+  );
 }
 
 function installDependencies(name: string, pending: string[]): void {
   const { src, depsOk } = dirs(name);
   if (!needsInstall(existsSync(depsOk), pending)) return;
   rmSync(depsOk, { force: true });
-  assertNoEscapingLinks(src);
+  const env = childEnv(prepareHome(name));
   // Dependency install scripts stay off: lefthook's would repoint the checkout's git hooks.
   const install = run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
     cwd: src,
-    env: cleanEnv(),
+    env,
   });
   if (!install.ok) throw new Error(`bun install failed in ${src}: ${install.stderr}`);
   const manifest = JSON.parse(readFileSync(join(src, "package.json"), "utf8")) as {
     scripts?: Record<string, string>;
   };
   if (manifest.scripts?.postinstall) {
-    const post = run("bun", ["run", "postinstall"], { cwd: src, env: cleanEnv() });
+    const post = run("bun", ["run", "postinstall"], { cwd: src, env });
     if (!post.ok) throw new Error(`postinstall failed in ${src}: ${post.stderr}`);
   }
-  assertNoEscapingLinks(src);
   writeFileSync(depsOk, `${new Date().toISOString()}\n`);
 }
 
@@ -929,9 +900,7 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
   const installed = new Set<string>();
   for (const action of plan.actions) {
     const install = action.kind === "install";
-    if (install && !action.path.startsWith("builtin:")) {
-      assertResolvesInside(dirs(state.name).src, action.path);
-    }
+    if (install) assertInstallSource(dirs(state.name).src, action.path);
     const args = install
       ? ["plugin", "install", "--yes", action.path]
       : ["plugin", action.kind, action.id];
@@ -961,9 +930,7 @@ function reloadChanged(
     // bb rebuilds only when a source file is newer than the bundle. A restored
     // or deleted file is not, so drop the copy's bundle to force the build.
     if (plugin.rootDir.startsWith(src + sep)) {
-      const dist = join(plugin.rootDir, "dist");
-      assertResolvesInside(src, dist);
-      rmSync(dist, { recursive: true, force: true });
+      rmSync(join(plugin.rootDir, "dist"), { recursive: true, force: true });
     }
     // A reload whose rebuild failed still exits 0 and keeps serving the old bundle.
     const result = testBb(state, ["plugin", "reload", plugin.id]);
@@ -1049,21 +1016,23 @@ function print(state: State, report: Report, wrapper: string): void {
 }
 
 /**
- * What to do with an instance that is already running. One started at another
- * bb version than live's, or the old way, is relaunched by `up` and reported by
- * `sync`, which never relaunches.
+ * Why `up` or `sync` must not use an existing instance, or null. Checked before
+ * any change: an instance of another layout is never reused or migrated, and
+ * `sync` never relaunches. `up` relaunches a running server at another version.
  */
-export function reuseAction(
-  state: Pick<State, "version" | "launchEnv">,
-  liveVersion: string,
-  canLaunch: boolean,
-): { kind: "keep" } | { kind: "relaunch" | "report"; reason: string } {
-  const reasons: string[] = [];
-  if (state.version !== liveVersion)
-    reasons.push(`test runs bb ${state.version}, live ${liveVersion}`);
-  if ((state.launchEnv ?? 1) < LAUNCH_ENV) reasons.push("launched with the user's HOME");
-  if (!reasons.length) return { kind: "keep" };
-  return { kind: canLaunch ? "relaunch" : "report", reason: reasons.join("; ") };
+export function refuseReuse(
+  state: Pick<State, "name" | "version" | "layout">,
+  live: { version: string; running: boolean; canLaunch: boolean },
+): string | null {
+  if (state.layout !== LAYOUT) {
+    return `instance ${state.name} was made by an older test-instance layout; run \`down\`, then \`up\``;
+  }
+  if (live.canLaunch) return null;
+  if (!live.running) return `instance ${state.name} is not running; run \`up\``;
+  if (state.version !== live.version) {
+    return `test runs bb ${state.version}, live ${live.version}; run \`up\` to relaunch it`;
+  }
+  return null;
 }
 
 async function up(name: string, hours: number, launchIfStopped: boolean): Promise<number> {
@@ -1082,24 +1051,29 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
       version: live.version,
       checkout: CHECKOUT,
       live: { serverUrl: live.settings.serverUrl, dataDir: live.settings.dataDir },
+      layout: LAYOUT,
     };
     writeState(state);
   }
   assertSeparate(state, live.settings.hostDaemonPort);
   const owned = dirs(name);
   let running = Boolean(runningPid(state)) && (await healthy(state));
-  // Check before copying anything, so a refused sync leaves no half-applied delta.
-  if (!running && !launchIfStopped) throw new Error(`instance ${name} is not running; run \`up\``);
-  const reuse: ReturnType<typeof reuseAction> = running
-    ? reuseAction(state, live.version, launchIfStopped)
-    : { kind: "keep" };
-  if (reuse.kind === "relaunch") {
+  const refusal = refuseReuse(state, {
+    version: live.version,
+    running,
+    canLaunch: launchIfStopped,
+  });
+  if (refusal) throw new Error(refusal);
+  if (running && state.version !== live.version) {
     stop(state);
     running = false;
   }
-  // Paths stay pending until they are installed and every changed plugin reloads,
-  // so an interrupted or failed run hands its work to the next one.
-  const pending = [...readPending(owned.pending), ...syncSource(owned.src)];
+  // Journal the transfer before it starts: until it finishes, everything counts
+  // as changed. Paths stay pending until they install and every changed plugin
+  // reloads, so an interrupted or failed run hands its work to the next one.
+  const carried = readPending(owned.pending);
+  writePending(owned.pending, [...carried, EVERYTHING]);
+  const pending = [...carried, ...syncSource(owned.src)];
   writePending(owned.pending, pending);
   installDependencies(name, pending);
   if (!running) {
@@ -1111,7 +1085,6 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
     state = await launch(state, hours);
   }
   const report = mirror(state, pending);
-  if (reuse.kind === "report") report.failed.push(`${reuse.reason}; run \`up\` to relaunch`);
   if (!report.reloadFailed) writePending(owned.pending, []);
   print(state, report, writeWrapper(state));
   return report.failed.length ? 1 : 0;
