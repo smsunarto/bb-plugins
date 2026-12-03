@@ -22,16 +22,35 @@ const TabsList = React.forwardRef<
 ));
 TabsList.displayName = TabsPrimitive.List.displayName;
 
+/**
+ * Radix focuses a trigger from script on mousedown, and Chrome then counts that focus as
+ * :focus-visible, so a click drew the keyboard ring. A pointer press marks the trigger until a key
+ * or blur, and the ring skips a marked trigger: keyboard focus keeps it, a click paints none.
+ */
+const POINTER_FOCUS = "data-pointer-focus";
+
 const TabsTrigger = React.forwardRef<
   React.ComponentRef<typeof TabsPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>
->(({ className, ...props }, ref) => (
+>(({ className, onPointerDown, onKeyDown, onBlur, ...props }, ref) => (
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      `${styles["hit"]} inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-sm font-medium transition-all outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs`,
+      `${styles["hit"]} inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-sm font-medium transition-all outline-none hover:text-foreground focus-visible:not-data-[pointer-focus]:border-ring focus-visible:not-data-[pointer-focus]:ring-2 focus-visible:not-data-[pointer-focus]:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs`,
       className,
     )}
+    onPointerDown={(event) => {
+      event.currentTarget.setAttribute(POINTER_FOCUS, "");
+      onPointerDown?.(event);
+    }}
+    onKeyDown={(event) => {
+      event.currentTarget.removeAttribute(POINTER_FOCUS);
+      onKeyDown?.(event);
+    }}
+    onBlur={(event) => {
+      event.currentTarget.removeAttribute(POINTER_FOCUS);
+      onBlur?.(event);
+    }}
     {...props}
   />
 ));
