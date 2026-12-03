@@ -43,7 +43,9 @@ function ResourceOptionContent({
           {option.label}
         </span>
         {option.description ? (
-          <span className="truncate text-2xs text-subtle-foreground">{option.description}</span>
+          <span className="truncate text-2xs text-subtle-foreground" title={option.description}>
+            {option.description}
+          </span>
         ) : null}
       </span>
     </span>

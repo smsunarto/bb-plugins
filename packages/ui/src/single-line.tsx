@@ -32,3 +32,41 @@ export function singleLine(children: React.ReactNode): React.ReactNode {
   flush();
   return out;
 }
+
+/** The text of a node's bare string and number children, or undefined when it has none. */
+export function plainText(children: React.ReactNode): string | undefined {
+  const text = React.Children.toArray(children)
+    .filter((child) => typeof child === "string" || typeof child === "number")
+    .join("")
+    .trim();
+  return text === "" ? undefined : text;
+}
+
+/**
+ * A ref that keeps an element's `title` equal to its text, for a control whose
+ * text another component fills in (a Select trigger shows the chosen item's
+ * text). When the text ends in "…", hovering shows all of it.
+ */
+export function useTextTitle<T extends HTMLElement>(
+  innerRef: React.RefCallback<T>,
+  enabled: boolean,
+): React.RefCallback<T> {
+  const observer = React.useRef<MutationObserver | null>(null);
+  return React.useCallback(
+    (node: T | null) => {
+      observer.current?.disconnect();
+      observer.current = null;
+      innerRef(node);
+      if (node === null || !enabled) return;
+      const sync = () => {
+        const text = node.textContent?.trim() ?? "";
+        if (text === "") node.removeAttribute("title");
+        else if (node.title !== text) node.title = text;
+      };
+      sync();
+      observer.current = new MutationObserver(sync);
+      observer.current.observe(node, { childList: true, characterData: true, subtree: true });
+    },
+    [innerRef, enabled],
+  );
+}

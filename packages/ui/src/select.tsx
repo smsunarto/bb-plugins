@@ -17,6 +17,7 @@ import {
 } from "./responsive-overlay";
 import { blurActiveKeyboardInputBeforeOverlayOpen, isLastInputKeyboard } from "./overlay-trigger";
 import { useCloseWhenAnchorDetaches } from "./overlay-anchor";
+import { plainText, useTextTitle } from "./single-line";
 
 const SELECT_OPEN_KEYS = new Set([" ", "Enter", "ArrowUp", "ArrowDown"]);
 const ENABLED_OPTION_SELECTOR = '[role="option"]:not([aria-disabled="true"])';
@@ -159,6 +160,8 @@ const SelectTrigger = React.forwardRef<
     overlay.open && !overlay.isCompactViewport,
     overlay.onOpenChange,
   );
+  // The value ends in "…" when it doesn't fit; its title holds the whole of it.
+  const titledRef = useTextTitle(anchorRef, props.title === undefined);
   const compactProps =
     compact === null
       ? { onClick, onKeyDown, onPointerDown }
@@ -190,7 +193,7 @@ const SelectTrigger = React.forwardRef<
 
   return (
     <SelectPrimitive.Trigger
-      ref={anchorRef}
+      ref={titledRef}
       className={cn(
         `${styles["hit"]} flex h-9 w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-md border border-input bg-transparent py-2 pr-2 pl-2.5 text-sm shadow-xs ${CONTROL_HOVER_TRANSITION} placeholder:text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-md:pointer-coarse:min-h-11 [&>span]:min-w-0 [&>span]:truncate`,
         className,
@@ -444,7 +447,7 @@ const SelectItem = React.forwardRef<
         onClick={onClick}
         onKeyDown={onKeyDown}
         className={cn(
-          "relative flex w-full cursor-default select-none items-center gap-2 rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none focus:bg-state-hover focus:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+          "relative flex w-full cursor-default select-none items-center gap-2 rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none [&>span:last-child]:min-w-0 [&>span:last-child]:truncate focus:bg-state-hover focus:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
           className,
         )}
         {...props}
@@ -454,7 +457,8 @@ const SelectItem = React.forwardRef<
             <Icon name="Check" className="size-4" />
           </SelectPrimitive.ItemIndicator>
         </span>
-        <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+        {/* Radix drops ItemText's className; the item's last-child rule truncates it. */}
+        <SelectPrimitive.ItemText title={plainText(children)}>{children}</SelectPrimitive.ItemText>
       </SelectPrimitive.Item>
     );
   }
@@ -502,7 +506,9 @@ const SelectItem = React.forwardRef<
       >
         {selected ? <Icon name="Check" className={COARSE_POINTER_CHECK_SLOT_CLASS} /> : null}
       </span>
-      <span>{children}</span>
+      <span className="min-w-0 truncate" title={plainText(children)}>
+        {children}
+      </span>
     </div>
   );
 });

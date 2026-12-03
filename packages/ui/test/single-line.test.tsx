@@ -22,7 +22,8 @@ const { Dialog, DialogContent, DialogTitle } = await import("../src/dialog");
 const { Drawer, DrawerContent, DrawerTitle } = await import("../src/drawer");
 const { EmptyTitle } = await import("../src/empty");
 const { Label } = await import("../src/label");
-const { Select, SelectTrigger, SelectValue } = await import("../src/select");
+const { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } =
+  await import("../src/select");
 const { styles } = await import("../src/styles");
 const { Tabs, TabsList, TabsTrigger } = await import("../src/tabs");
 
@@ -82,11 +83,59 @@ describe("kit single-line text", () => {
     }
   });
 
-  test("a label holding a control does not clip the control's focus ring", () => {
-    render(<Label>{`${LONG} switch`}</Label>);
-    expect(holder(`${LONG} switch`).className).toContain(
-      "has-[button,input,select,textarea]:overflow-x-visible",
+  test("titles carry their full text in title", () => {
+    render(
+      <>
+        <AlertTitle>{`${LONG} alert`}</AlertTitle>
+        <EmptyTitle>{`${LONG} empty`}</EmptyTitle>
+        <CardTitle>{`${LONG} card`}</CardTitle>
+        <Dialog open>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>Publish from {`${LONG} host`}?</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </>,
     );
+    for (const kind of ["alert", "empty", "card"]) {
+      expect(holder(`${LONG} ${kind}`).closest("[title]")?.getAttribute("title")).toBe(
+        `${LONG} ${kind}`,
+      );
+    }
+    expect(document.querySelector("h2")?.getAttribute("title")).toBe(`Publish from ${LONG} host?`);
+  });
+
+  test("a text-only label is an inline-block that ends in an ellipsis", () => {
+    render(<Label>{`${LONG} text`}</Label>);
+    const label = document.querySelector("label")!;
+    // An inline box ignores overflow, so it would run past its parent with no ellipsis.
+    expect(label.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        "inline-block",
+        "max-w-full",
+        "overflow-x-clip",
+        "text-ellipsis",
+        "whitespace-nowrap",
+      ]),
+    );
+    expect(label.title).toBe(`${LONG} text`);
+  });
+
+  test("a label holding a control truncates its text and leaves the control's focus ring whole", () => {
+    render(
+      <Label className="inline-flex items-center gap-2">
+        <button type="button" role="switch" aria-checked="false" aria-label="On" />
+        {`${LONG} switch`}
+      </Label>,
+    );
+    const label = document.querySelector("label")!;
+    expect(label.className).toContain("has-[button,input,select,textarea]:overflow-x-visible");
+    expect(label.className).toContain("inline-flex");
+    expect(label.className).not.toContain("inline-block");
+    // A flex label can't put an ellipsis on its own text, so the text gets a span that can.
+    const text = holder(`${LONG} switch`);
+    expect(text.tagName).toBe("SPAN");
+    expectTruncated(text);
+    expect(label.title).toBe(`${LONG} switch`);
   });
 
   test("a card title is one line in the kit's stylesheet", () => {
@@ -147,14 +196,38 @@ describe("kit single-line text", () => {
     expectTruncated(holder(`${LONG} page`));
   });
 
-  test("a select's value truncates", () => {
+  test("a select's value truncates and its trigger carries the full text", () => {
     render(
-      <Select value="a">
+      <Select>
         <SelectTrigger>
           <SelectValue placeholder={LONG} />
         </SelectTrigger>
       </Select>,
     );
-    expect(document.querySelector("button")!.className).toContain("[&>span]:truncate");
+    const trigger = document.querySelector("button")!;
+    expect(trigger.className).toContain("[&>span]:truncate");
+    expect(trigger.title).toBe(LONG);
+  });
+
+  test("a select option truncates beside its check mark", () => {
+    // jsdom has no scrollIntoView; Radix scrolls the selected option into view on open.
+    Element.prototype.scrollIntoView ??= () => {};
+    render(
+      <Select open value="a">
+        <SelectTrigger>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="a">{`${LONG} option`}</SelectItem>
+        </SelectContent>
+      </Select>,
+    );
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"] span')].find(
+      (span) => span.textContent === `${LONG} option` && span.title !== "",
+    );
+    expect(option).toBeDefined();
+    expect(option!.title).toBe(`${LONG} option`);
+    // Radix drops ItemText's className, so the item truncates its last span.
+    expect(option!.closest('[role="option"]')!.className).toContain("[&>span:last-child]:truncate");
   });
 });

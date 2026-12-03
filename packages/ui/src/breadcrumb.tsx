@@ -48,7 +48,7 @@ const BreadcrumbLink = React.forwardRef<
   return (
     <Comp
       ref={ref}
-      className={cn("min-w-0 truncate transition-colors hover:text-foreground", className)}
+      className={cn("min-w-0 shrink truncate transition-colors hover:text-foreground", className)}
       {...props}
     />
   );

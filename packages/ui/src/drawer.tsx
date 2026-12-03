@@ -3,6 +3,7 @@ import * as React from "react";
 import { Drawer as DrawerPrimitive } from "vaul";
 
 import { cn } from "./utils";
+import { plainText } from "./single-line";
 import { usePortalScopeProps } from "./lib/portal-scope";
 import { getOverlayTriggerClassName, preventOverlayTriggerSelection } from "./overlay-trigger";
 
@@ -74,6 +75,7 @@ const DrawerTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DrawerPrimitive.Title
     ref={ref}
+    title={plainText(props.children)}
     className={cn("min-w-0 truncate font-medium text-foreground", className)}
     {...props}
   />

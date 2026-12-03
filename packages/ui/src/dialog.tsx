@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Slot } from "@radix-ui/react-slot";
 
 import { cn } from "./utils";
+import { plainText } from "./single-line";
 import { usePortalScopeProps } from "./lib/portal-scope";
 import {
   type ResponsiveOverlayContextValue,
@@ -311,6 +312,7 @@ const DialogTitle = React.forwardRef<
   if (isCompactViewport) {
     const titleProps = {
       id: resolvedId,
+      title: plainText(children),
       className: cn(
         "min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap font-medium leading-none",
         className,
@@ -335,6 +337,7 @@ const DialogTitle = React.forwardRef<
       ref={ref}
       asChild={asChild}
       {...(id === undefined ? {} : { id })}
+      title={plainText(children)}
       className={cn(
         "min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap font-medium leading-none",
         className,

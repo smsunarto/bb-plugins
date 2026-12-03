@@ -7,7 +7,12 @@ interface TruncateStartProps extends HTMLAttributes<HTMLSpanElement> {
 
 export function TruncateStart({ children, className, ...props }: TruncateStartProps) {
   return (
-    <span {...props} dir="rtl" className={cn("block w-min max-w-full truncate", className)}>
+    <span
+      title={children}
+      {...props}
+      dir="rtl"
+      className={cn("block w-min max-w-full truncate", className)}
+    >
       {`‎${children}‎`}
     </span>
   );

@@ -2,6 +2,7 @@ import type * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "./utils";
+import { plainText } from "./single-line";
 
 /** Vega's alert, with child selectors that end in a tag or class, plus the kit's warning
  * and success tones in the theme's status colours. */
@@ -41,6 +42,7 @@ function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="alert-title"
+      title={plainText(props.children)}
       className={cn(
         "min-w-0 truncate font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
         className,
