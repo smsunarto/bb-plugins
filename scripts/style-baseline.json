@@ -1327,6 +1327,11 @@
   {
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
+    "source": "--t3-composer-control-fill: color-mix(in srgb, var(--foreground) 8%, transparent);"
+  },
+  {
+    "file": "plugins/t3-composer/app.css",
+    "rule": "raw-color",
     "source": "--t3-composer-hairline: color-mix(in srgb, var(--foreground) 18%, var(--background));"
   },
   {
@@ -1338,26 +1343,6 @@
     "file": "plugins/t3-composer/app.css",
     "rule": "raw-color",
     "source": "0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent),"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
-  },
-  {
-    "file": "plugins/t3-composer/app.css",
-    "rule": "raw-color",
-    "source": "background-color: color-mix(in srgb, var(--foreground) 8%, transparent);"
   },
   {
     "file": "plugins/t3-composer/app.css",
