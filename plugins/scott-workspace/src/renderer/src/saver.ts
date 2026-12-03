@@ -36,7 +36,6 @@ import { t as tr } from "../../shared/i18n";
 import { documentText } from "../../shared/documentContent";
 import type { UndoEntry } from "../../shared/sync";
 import {
-  abandonWrite,
   answerOf,
   confirmedTask,
   deletedBy,
@@ -518,8 +517,6 @@ export function discard(id: string, field: Field): void {
 
 /** Forgets a field's draft and everything kept for it. */
 function drop(k: string): void {
-  const wid = drafts.get(k)?.attempt?.wid;
-  if (wid) abandonWrite(wid);
   clearTimeout(timers.get(k));
   timers.delete(k);
   hooks.delete(k);
@@ -599,7 +596,7 @@ export async function keepMine(id: string, field: Field): Promise<void> {
     now = revOf(confirmedTask(id)?._v?.[field]);
   if (!d || now === null) return;
   const { attempt, conflict, ...rest } = d;
-  if (attempt) abandonWrite(attempt.wid);
+  void attempt;
   void conflict;
   const gen = d.gen ?? newGen();
   setDraft(k, { ...rest, v: FORMAT, base: now, gen });

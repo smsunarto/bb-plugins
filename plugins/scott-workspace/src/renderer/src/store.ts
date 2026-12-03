@@ -545,6 +545,13 @@ export function toast(
   return id;
 }
 
+/** Shows a toast with no countdown, until `closeToast` (a wait that lasts as long as it lasts). */
+export function holdToast(msg: string): number {
+  const id = toast(msg);
+  toastTimers.clear(id);
+  return id;
+}
+
 /** Plays the exit animation, then removes the toast. */
 export function closeToast(id: number): void {
   toastTimers.clear(id);

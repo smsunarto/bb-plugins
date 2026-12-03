@@ -140,6 +140,7 @@ export class Win {
     vi.doMock("../store", async (real: () => Promise<typeof import("../store")>) => ({
       ...(await real()),
       toast: (...a: unknown[]) => void this.toasts.push(a),
+      holdToast: (msg: string) => (this.toasts.push([msg]), 0),
       invalidateToastUndo: () => undefined,
     }));
     vi.stubGlobal("localStorage", this.storage);
