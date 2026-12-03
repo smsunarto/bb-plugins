@@ -35,7 +35,7 @@ import type { Key, Translate } from "../../../shared/i18n";
 import { useT } from "../../../shared/i18n/react";
 import { Rich } from "./SettingsLanguage";
 import { loadOwners, ownerItems, ownerOf, projectItems, showCreated } from "../actions";
-import { act, getModel, useModel } from "../data";
+import { act, getModel, latestUndo, useModel } from "../data";
 import { Dot, I, OwnerFace, PrioIcon, ProjectIcon, StatusIcon } from "../icons";
 import { getUI, toast, type MenuItem, type QuickDraft } from "../store";
 import {
@@ -651,6 +651,7 @@ export function QuickAdd({
     if (checklist.length) op.task.checklist = checklist;
     if (!model.project(op.task.project)) delete op.task.project;
     const pending = act(op);
+    const undoThis = latestUndo();
     const now = getModel(),
       task = now.tasks.find((x) => x.num === num);
     const when = task ? now.whenLabel(task) : "";
@@ -659,7 +660,7 @@ export function QuickAdd({
         text={when ? t("tasks.toast.createdWhen", { when }) : t("tasks.toast.created")}
         parts={{ id: <span className="id">{`${PREFIX}-${num}`}</span> }}
       />,
-      true,
+      undoThis,
     );
     if (more) {
       ai.current = undefined;

@@ -60,7 +60,20 @@ export default {
 
   "shell.toast.dismiss": "Dismiss notification",
   "shell.nothingToUndo": "Nothing to undo",
+  "shell.undoBusy": "Saving… press Undo again when it's done",
+  "shell.notConfirmed": "Can't undo: that save wasn't confirmed",
+  "shell.cantUndoChange": "That change can't be undone",
   "shell.undone": "Undone",
+  "shell.redo": "Redo",
+  "shell.redone": "Redone",
+  "shell.nothingToRedo": "Nothing to redo",
+  "shell.showRemoved": "Show",
+  "shell.redoBusy": "Saving… press Redo again when it's done",
+  "shell.alreadyRestored": "Already restored",
+  "shell.movedToTrash": "Moved to trash",
+  "shell.movedNToTrash": "Moved {n} to trash",
+  "shell.restoreTrashed": "Restore",
+  "shell.restoredTrashed": "Restored",
   // Workspace (bb): undo keeps fields changed after the action, and says how many tasks kept one.
   "shell.notConnected": "Not connected",
   // Workspace (bb): the cap one change has (shared/limits.ts).

@@ -47,7 +47,7 @@ import {
 import { parseKey, prunePicks, subKey } from "../../shared/selection";
 import { Board } from "./Board";
 import { Offline, useLoadState } from "./Connection";
-import { act, getModel, useModel } from "./data";
+import { act, getModel, isLocked, useLocked, useModel } from "./data";
 import { openSubtask, subtaskMenu } from "./Detail";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { useFlip } from "./motion";
@@ -68,6 +68,17 @@ import {
   toggledSubtask,
   type Group,
 } from "../../shared/tasksModel";
+import {
+  cancel,
+  edit,
+  pendingText,
+  release,
+  retryField,
+  shownOf,
+  useDraft,
+  useRowText,
+  type Shown,
+} from "./saver";
 import { TitleText } from "./TitleText";
 import "./subtasks.css";
 import { keyCap, keyText } from "./platform";
@@ -177,28 +188,85 @@ export function SubCount({
   );
 }
 
+/** A row's or card's title: what this tab typed while its save waits or failed (an offline rename keeps showing), else the task's. */
+export function RowTitle({ t: task }: { t: Task }) {
+  const typed = useDraft(task._id, "title", pendingText);
+  return <TitleText title={typed ?? task.title} links />;
+}
+
+/**
+ * Retry for a row's or card's failed title save, since the rename editor that sent it has closed. It sits beside the
+ * title, not inside it, so a long title truncates before it and it stays in reach.
+ */
+export function TitleRetry({ t: task }: { t: Task }) {
+  const t = useT();
+  const failed = useDraft(task._id, "title", (d) =>
+    pendingText(d) === undefined ? undefined : d?.failed,
+  );
+  if (failed === undefined) return null;
+  const label = t("tasks.save.failed", { what: t("tasks.save.title"), error: failed });
+  return (
+    <button
+      type="button"
+      className="btn ti-retry"
+      title={label}
+      aria-label={`${label} ${t("tasks.save.retry")}`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        retryField(task._id, "title");
+      }}
+    >
+      {t("tasks.save.retry")}
+    </button>
+  );
+}
+
+/**
+ * The inline rename. Every keystroke is stored as a draft (saver.ts `edit`, unsent while editing), so a row removed under
+ * it (an undo in another window, a filter) keeps the text. Enter or leaving the field saves it over the revision it
+ * opened on, trimmed and only when changed and not blank; Esc puts back what it opened with. Removed without either, it's
+ * submitted by the same rules (saver.ts `release`), with Undo, and a blank title stays a draft.
+ */
 export function TitleEdit({ t: task }: { t: Task }) {
   const t = useT();
-  const [v, setV] = useState(task.title);
-  // The title as the field opened with it: the save may replace only that (saver.ts).
-  const shown = useRef(task.title);
+  const id = task._id;
+  // What it opened on (this tab's unsaved title, if any, so typing builds on it), kept as it was.
+  const [opened] = useState(() => ({ ...shownOf(id, "title", "rename") }));
+  const [v, setV] = useState(opened.text);
+  // What the editor shows, kept in step by the saver: what the save may replace.
+  const base = useRef<Shown>(shownOf(id, "title", "rename"));
   const done = useRef(false);
+  // An Undo or Redo of this task is out: the editor stays open but takes no typing until it's answered.
+  const locked = useLocked(id);
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
     const title = v.trim();
-    if (save && title && title !== shown.current) renameTitle(task._id, title, shown.current);
+    if (save && title && title !== opened.text) renameTitle(id, title, base.current);
+    else cancel(id, "title", opened);
     setUI({ editing: null });
   };
+  useEffect(
+    () => () => {
+      if (!done.current) release(id, "title", opened);
+    },
+    [id, opened],
+  );
   return (
     <input
       className="ti-edit"
       autoFocus
+      readOnly={locked}
       value={v}
       aria-label={t("tasks.taskTitle")}
       onFocus={(e) => e.currentTarget.select()}
       onClick={(e) => e.stopPropagation()}
-      onChange={(e) => setV(e.target.value)}
+      onChange={(e) => {
+        setV(e.target.value);
+        base.current =
+          edit(id, "title", e.target.value, base.current, { editing: true }) ?? base.current;
+      }}
       onBlur={() => finish(true)}
       onKeyDown={(e) => {
         e.stopPropagation();
@@ -340,9 +408,10 @@ const Row = memo(function Row({
               setUI({ editing: task._id });
             }}
           >
-            <TitleText title={task.title} links />
+            <RowTitle t={task} />
           </span>
         )}
+        {editing ? null : <TitleRetry t={task} />}
         {editing ? null : (
           <SubCount
             t={task}
@@ -429,18 +498,22 @@ const useAddingSub = () =>
   );
 
 /** The inline field under a task's subtasks, opened from the row's hover plus. Enter adds and stays open for the next one. */
-function SubAdd({ t: task, D }: { t: Task; D: Display }) {
+export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
   const t = useT();
-  const [text, setText] = useState("");
+  // The same new-subtask text as the task page's add field: kept as typed, read-only while the row is busy (saver.ts).
+  const row = useRowText(task._id, "subtask");
+  const text = row.kept?.text ?? "";
   const add = () => {
     const v = text.trim();
     if (!v) return setAddingSub(null);
+    // Busy, it stays kept for when the row is free.
+    if (isLocked(task._id)) return;
     void act({
       kind: "updateTask",
       id: task._id,
       patch: { checklist: [...task.checklist, { text: v, done: false }] },
     });
-    setText("");
+    row.drop();
   };
   return (
     <div
@@ -457,8 +530,9 @@ function SubAdd({ t: task, D }: { t: Task; D: Display }) {
           className="ti-edit"
           aria-label={t("tasks.subtask.title")}
           placeholder={t("tasks.subtask.addHint")}
+          readOnly={row.busy}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => row.keep({ text: e.target.value })}
           onBlur={() => {
             if (text.trim()) add();
             setAddingSub(null);
@@ -466,7 +540,10 @@ function SubAdd({ t: task, D }: { t: Task; D: Display }) {
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.key === "Enter") add();
-            if (e.key === "Escape") setAddingSub(null);
+            if (e.key === "Escape") {
+              row.drop();
+              setAddingSub(null);
+            }
           }}
         />
       </span>

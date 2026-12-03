@@ -82,33 +82,37 @@ export const tagFields = z.object({
 });
 
 /**
- * One document as an action found it (`before`) and left it (`after`); null means it didn't exist. Undo runs only while
- * the document is still `after`, and puts back `before` (src/server/undo.ts). Ids and fields pass the same checks a
- * normal write's do.
+ * One document as an action found it (`before`, null when it didn't exist), with the row versions the action found it
+ * at (`beforeRev`) and left it at (`afterRev`). Undo runs only while the document is still at `afterRev`, and puts back
+ * `before` (src/server/undo.ts). Ids and fields pass the same checks a normal write's do.
  */
+const rev = z.number().int().min(0);
 export const undoEntry = z.union([
   z.object({
     table: z.literal("tasks"),
     id: taskId,
     before: taskFields.nullable(),
-    after: taskFields.nullable(),
+    beforeRev: rev,
+    afterRev: rev,
   }),
   z.object({
     table: z.literal("projects"),
     id: projectId,
     before: projectFields.nullable(),
-    after: projectFields.nullable(),
+    beforeRev: rev,
+    afterRev: rev,
   }),
   z.object({
     table: z.literal("tags"),
     id: tagId,
     before: tagFields.nullable(),
-    after: tagFields.nullable(),
+    beforeRev: rev,
+    afterRev: rev,
   }),
 ]);
 export type UndoEntry = z.infer<typeof undoEntry>;
-/** An undo entry as a write records it, before the server adds the document as the write left it (`after`). */
-export type UndoBefore = UndoEntry extends infer E ? Omit<E, "after"> : never;
+/** An undo entry as a write records it, before the server adds the versions it found and left (finishUndo). */
+export type UndoBefore = UndoEntry extends infer E ? Omit<E, "beforeRev" | "afterRev"> : never;
 
 /** The tasks one op names: at most TASK_LIMIT, before repeats are dropped, so the list itself is bounded. */
 const taskIds = z
@@ -130,13 +134,21 @@ const newTask = z.object({
 });
 
 /** Plain field edits: title, notes, priority, tags, deadline (null clears it), link, checklist, manual rank. */
-/** The values a typed title or description may replace (saver.ts keeps at most four). */
-const typedOver = z
-  .object({
-    title: z.array(z.string()).max(4).optional(),
-    notes: z.array(z.string()).max(4).optional(),
-  })
-  .optional();
+/**
+ * The field revisions a typed title or description may replace (`r<rev>`, FieldVersions); saver.ts sends one. Other
+ * tokens, such as the write ids an older page sent, are let through and name no revision (lib.ts checkTypedOver), so
+ * that page asks Keep mine or Use theirs instead of failing for good.
+ */
+const versions = z.array(z.string().max(64)).max(12);
+const typedOver = z.object({ title: versions.optional(), notes: versions.optional() }).optional();
+
+/**
+ * A client write id: the page names each write, so a resent request gets its first run's result back instead of
+ * running again (server.ts), and a deletion's tombstone says which write made it (Docs.writer). Never a version. Pages
+ * make `wr_<rev>_<random>` (data.ts newWid, docs.ts seenBy); `w_…` is the form earlier servers took, still taken from
+ * pages loaded before them, and never read as naming a revision.
+ */
+export const writeId = z.string().regex(/^(?:w_[0-9a-z]{8,32}|wr_\d{1,10}_[0-9a-f]{20})$/);
 
 const taskPatch = z.object({
   title: z.string().optional(),
@@ -174,7 +186,7 @@ export const op = z.discriminatedUnion("kind", [
           ctx.addIssue({
             code: "custom",
             path: ["from", field],
-            message: `A ${field} save names the text it replaces`,
+            message: `A ${field} save names the versions it replaces`,
           });
     }),
   z.object({ kind: z.literal("setStatus"), ids: taskIds, status }),

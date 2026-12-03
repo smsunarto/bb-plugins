@@ -12,18 +12,24 @@ import { TaskList } from "@tiptap/extension-task-list";
 import { TaskItem } from "@tiptap/extension-task-item";
 import { notesDocument, storedNotes } from "../../shared/documentContent";
 import { SaveState } from "./SaveState";
-import { draftOf, edit, flush, reopen, useDraft } from "./saver";
+import { draftOf, edit, flush, reopen, shownOf, useDraft, type Shown } from "./saver";
+import { useLocked } from "./data";
 import { useT } from "../../shared/i18n/react";
 import "./Prose.css";
 
-/** The description, saving into the task's notes. It takes only the notes, so an edit to the title doesn't redraw it. */
+/**
+ * The description, saving into the task's notes. It takes only the notes and their version, so an edit to the title
+ * doesn't redraw it.
+ */
 export const Notes = memo(function Notes({
   id,
   notes,
+  version,
   editorRef,
 }: {
   id: string;
   notes: string;
+  version: string | undefined;
   editorRef: { current: Editor | null };
 }): ReactElement {
   const t = useT();
@@ -31,6 +37,8 @@ export const Notes = memo(function Notes({
   const hasDraft = useDraft(id, "notes", (d) => d !== undefined);
   const shown = useRef(draftOf(id, "notes")?.notes ?? notes),
     current = useRef(notes);
+  // What the editor shows, with its version or the draft it holds: what the next change is typed over.
+  const base = useRef<Shown>(shownOf(id, "notes"));
   current.current = notes;
   const editor = useEditor(
     {
@@ -51,15 +59,19 @@ export const Notes = memo(function Notes({
         },
       },
       onUpdate: ({ editor: e }) => {
-        // What the editor showed before this change is what was typed over, even when another window has saved since.
-        const before = shown.current;
+        // Typed over what the editor showed, even when another window has saved since: the server decides by version.
         shown.current = storedNotes(e.getJSON());
-        edit(id, "notes", shown.current, before);
+        base.current = edit(id, "notes", shown.current, base.current) ?? base.current;
       },
       onBlur: () => flush(id, "notes"),
     },
     [id],
   );
+  // An Undo or Redo of this task is out: the description takes no typing until it's answered.
+  const locked = useLocked(id);
+  useEffect(() => {
+    if (editor && editor.isEditable === locked) editor.setEditable(!locked, false);
+  }, [editor, locked]);
   useEffect(() => {
     editorRef.current = editor;
     return () => {
@@ -74,20 +86,23 @@ export const Notes = memo(function Notes({
   }, [id]);
   // A description changed elsewhere shows here, unless this page holds a draft of its own.
   const show = useCallback(() => {
-    if (!editor || shown.current === current.current) return;
+    if (!editor) return;
+    base.current = shownOf(id, "notes");
+    if (shown.current === current.current) return;
     shown.current = current.current;
     editor.commands.setContent(notesDocument(current.current), { emitUpdate: false });
-  }, [editor]);
+  }, [editor, id]);
   useEffect(() => {
     if (editor && !editor.isFocused && !hasDraft) show();
-  }, [editor, notes, hasDraft, show]);
+  }, [editor, notes, version, hasDraft, show]);
   // A draft that arrives after the editor opened (taken over from a closed tab) shows here, unless typing is under way.
   const typed = useDraft(id, "notes", (d) => d?.notes);
   useEffect(() => {
     if (!editor || editor.isFocused || typed === undefined || typed === shown.current) return;
     shown.current = typed;
+    base.current = shownOf(id, "notes");
     editor.commands.setContent(notesDocument(typed), { emitUpdate: false });
-  }, [editor, typed]);
+  }, [editor, id, typed]);
   const state = <SaveState id={id} field="notes" onTheirs={show} />;
   if (!editor)
     return (

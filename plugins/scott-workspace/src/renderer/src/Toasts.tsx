@@ -9,8 +9,8 @@ import {
   type CSSProperties,
   type ReactElement,
 } from "react";
-import { undo } from "./data";
 import { I } from "./icons";
+import { useWritesOut } from "./data";
 import { closeToast, dismissToast, setToastsPaused, useUI, type Toast } from "./store";
 import { useT } from "../../shared/i18n/react";
 
@@ -20,6 +20,8 @@ const TOAST_HALF_WIDTH = 256;
 function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElement {
   const start = useRef<{ x: number; y: number } | null>(null);
   const t = useT();
+  // Undo waits for every write of the page's to be answered.
+  const writesOut = useWritesOut();
   return (
     <div
       className={`toast-slot ${note.leaving ? "leaving" : ""}`}
@@ -54,12 +56,13 @@ function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElemen
         <span className="toast-message" title={typeof note.msg === "string" ? note.msg : undefined}>
           {note.msg}
         </span>
-        {note.undoable ? (
+        {note.undoable && note.onUndo ? (
           <button
             className="toast-action"
+            disabled={writesOut}
             onClick={() => {
               dismissToast(note.id);
-              void undo();
+              void note.onUndo?.();
             }}
           >
             {t("shell.undo")}

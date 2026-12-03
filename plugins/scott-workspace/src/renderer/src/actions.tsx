@@ -47,13 +47,20 @@ import {
   actBatch,
   actMany,
   getModel,
+  errorText,
   projectAct,
   run,
   tagAct,
+  trashPage,
+  redo as redoData,
   undo as undoData,
   undoable,
+  isLocked,
+  onOpenRemoved,
+  untrash,
+  type TrashEntry,
 } from "./data";
-import { save as saveText } from "./saver";
+import { draftOf, hasLocal, save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -298,6 +305,10 @@ const STATUS_LETTERS: Record<Status, string> = {
 
 /** S, P, L, ⇧P, O, ⇧D, ⇧E: a value item's menu for the selection, or the picked rows. */
 export function pick(kind: PickKind): void {
+  // The selected task's Undo or Redo is out: none of its pickers opens (its actions are refused anyway, data.ts busy).
+  const sel = getUI().sel;
+  if (!getUI().picked.length && sel?.kind === "task" && isLocked(sel.id))
+    return void toast(tr("tasks.lockedRow"), false, "error");
   const p = pickMenu(kind);
   if (!p) return;
   if ("items" in p) return openMenu(p);
@@ -313,6 +324,12 @@ const spec = (s: MenuSpec): MenuSpec => s;
 
 /** A value item's picker, for its hover card in a context menu or as a menu of its own (`pick`). */
 export function pickMenu(kind: PickKind): Picker | undefined {
+  const p = pickerFor(kind);
+  if (p && "items" in p) p.rows = selTargets().map((x) => x._id);
+  return p;
+}
+
+function pickerFor(kind: PickKind): Picker | undefined {
   const ui = getUI(),
     m = getModel();
   if (ui.picked.length) return pickBulk(kind);
@@ -1136,8 +1153,10 @@ export function toggleDone(): void {
     return;
   }
   const ts = selTargets();
-  if (!ts.length)
-    return toast(getUI().sel ? tr("tasks.note.sessionEmpty") : tr("tasks.note.selectFirst"));
+  if (!ts.length) {
+    toast(getUI().sel ? tr("tasks.note.sessionEmpty") : tr("tasks.note.selectFirst"));
+    return;
+  }
   const all = ts.every((t) => t.status === "done");
   flashTasks(ts.map((t) => t._id));
   void act(
@@ -1267,29 +1286,47 @@ export function openSelPanel(): void {
 }
 
 /**
- * Saves a rename typed over `shown`, the title the editor opened with, through the saver like every title edit: it's
- * undoable, and if another window saved a different title meanwhile, both are kept and the task opens to ask.
+ * A rename's callbacks: it's undoable, a save that meets another window's opens the task to ask, and a failed save says
+ * so with Retry, since the editor that sent it has closed (the row shows the typed title meanwhile, RowTitle). Retry
+ * does what the saver hands it: sends the draft again, or for a title storage couldn't take, tries that title again.
+ * The saver uses these too for a rename submitted without its editor (saver.ts release).
  */
-export function renameTitle(id: string, title: string, shown: string): void {
-  saveText(id, "title", title, shown, {
+export function renameHooks(id: string): SaveHooks {
+  return {
     sent: (p) => undoable(p, tr("tasks.toast.renamed")),
     conflict: () => openTask(id),
-  });
+    failed: (error, retry) =>
+      toast(tr("tasks.save.failed", { what: tr("tasks.save.title"), error }), false, "error", {
+        label: tr("tasks.save.retry"),
+        run: retry,
+      }),
+  };
+}
+
+/** Saves a rename typed over `shown`, the title and revision the editor opened on, through the saver like every title edit. */
+export function renameTitle(id: string, title: string, shown: Shown): void {
+  saveText(id, "title", title, shown, renameHooks(id));
 }
 
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
+  // An Undo or Redo of this task is out: no rename opens over what it's about to write (the inline editors turn
+  // read-only instead).
+  if (isLocked(t._id)) return void toast(tr("tasks.lockedRow"));
+  // Opens on what the row shows: this tab's unsaved title, if any, so the rename builds on it, and replaces only that.
+  const shown = shownOf(t._id, "title", "rename");
   openMenu({
     ctx: <Id t={t} />,
     placeholder: tr("tasks.taskTitle"),
-    text: { initial: t.title },
+    rows: [t._id],
+    text: { initial: shown.text },
     items: (q) =>
-      q && q !== t.title
+      q && q !== shown.text
         ? [
             {
               label: tr("tasks.rename"),
               keys: ["↵"],
-              run: () => renameTitle(t._id, q, t.title),
+              run: () => renameTitle(t._id, q, shown),
             },
           ]
         : [],
@@ -1330,6 +1367,12 @@ export function addToBlock(): void {
 export const undo = (): void => {
   closeBlockPop();
   void undoData();
+};
+
+/** ⇧⌘Z: puts back what the latest Undo took back. */
+export const redo = (): void => {
+  closeBlockPop();
+  void redoData();
 };
 
 /* ---------- command menu, display, keys ---------- */
@@ -1474,6 +1517,115 @@ export function manageTags(): void {
   closeBlockPop();
   pushLayer({ kind: "modal", type: "tags" });
 }
+
+/** How "Recently removed" names a trashed copy: a task by its number and title, a project or tag by its name. */
+const trashLabel = (x: TrashEntry): string =>
+  x.table === "tasks" && x.num !== null ? `${idOf({ num: x.num })} ${x.name}` : x.name;
+
+/**
+ * Whether this tab keeps unsaved text typed into a removed task (saver.ts keeps it however the task went), which its
+ * Restore brings back.
+ */
+const typed = (x: TrashEntry): boolean =>
+  x.table === "tasks" &&
+  x.kind !== "replaced" &&
+  (hasLocal(x.id) ||
+    (["title", "notes"] as const).some((f) => {
+      const d = draftOf(x.id, f);
+      return !!d && !d.invalid;
+    }));
+
+/** One query's pages of the trash, as far as they've been read. */
+interface TrashPages {
+  items: TrashEntry[];
+  more: boolean;
+  loading: boolean;
+  failed?: string;
+}
+
+/**
+ * "Recently removed" (Display): the trash, newest first, a page at a time; typing searches the whole trash on the
+ * server, and picking a row restores it. The way back that doesn't rest on a toast. It opens at once and fills in as
+ * pages come, so an answer that comes late never opens it over something else or takes a key meant for it. Each
+ * query's answers fill only that query's rows, so a late one never replaces a newer search.
+ */
+export function openTrash(): void {
+  if (getUI().layers.at(-1)?.type === "display") closeTop();
+  const pages = new Map<string, TrashPages>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  const changed = () => {
+    version++;
+    for (const fn of listeners) fn();
+  };
+  const load = (q: string, more = false) => {
+    const cur = pages.get(q);
+    if (cur?.loading || (cur && !more)) return;
+    pages.set(q, { items: cur?.items ?? [], more: cur?.more ?? false, loading: true });
+    changed();
+    trashPage(q, more ? cur?.items.at(-1)?.seq : undefined).then(
+      (r) => {
+        const items = more ? [...(pages.get(q)?.items ?? []), ...r.items] : r.items;
+        pages.set(q, { items, more: r.more, loading: false });
+        changed();
+      },
+      (e: unknown) => {
+        pages.set(q, {
+          items: cur?.items ?? [],
+          more: false,
+          loading: false,
+          failed: errorText(e),
+        });
+        changed();
+      },
+    );
+  };
+  const note = (label: string): MenuItem => ({ label, stay: true, run: () => undefined });
+  load("");
+  openMenu({
+    placeholder: tr("tasks.trash.search"),
+    touch: true,
+    onQuery: (q) => load(q),
+    watch: {
+      subscribe: (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
+      version: () => version,
+    },
+    items: (q) => {
+      const page = pages.get(q);
+      if (!page || (page.loading && !page.items.length)) return [note(tr("tasks.trash.loading"))];
+      if (page.failed && !page.items.length) return [note(page.failed)];
+      const rows: MenuItem[] = page.items.map((x) => ({
+        label: trashLabel(x),
+        title:
+          x.kind === "replaced"
+            ? tr("tasks.trash.replaced", { name: trashLabel(x) })
+            : typed(x)
+              ? tr("tasks.trash.withDraft", { name: trashLabel(x) })
+              : trashLabel(x),
+        icon: I.undo,
+        sub: tr(
+          x.kind === "replaced"
+            ? "tasks.trash.restoreVersion"
+            : typed(x)
+              ? "tasks.trash.restoreDraft"
+              : "tasks.trash.restore",
+        ),
+        run: () => void untrash([{ table: x.table, id: x.id, seq: x.seq }]),
+      }));
+      if (!rows.length) return [note(q ? tr("shell.cmd.noMatches") : tr("tasks.trash.empty"))];
+      if (page.more)
+        rows.push({
+          label: tr("tasks.trash.more"),
+          stay: true,
+          run: () => load(q, true),
+        });
+      return rows;
+    },
+  });
+}
+
+// A refused Redo's toast offers Show, which opens the list its message names.
+onOpenRemoved(openTrash);
 
 export function showKeys(): void {
   closeBlockPop();

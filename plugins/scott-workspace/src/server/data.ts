@@ -21,7 +21,7 @@ export interface WorkspaceSnapshot {
 
 export function snapshot(docs: Docs): WorkspaceSnapshot {
   const c = docs.counter("tasks");
-  const tasks = docs.all<Task>("tasks");
+  const tasks = docs.allVersioned<Task>("tasks");
   const last = c ?? tasks.reduce((m, t) => Math.max(m, t.num), 0);
   return {
     tasks,
@@ -43,7 +43,8 @@ export interface WorkspaceChanges {
   tasks: Task[];
   tags: Tag[];
   projects: Project[];
-  deleted: { id: string; table: "tasks" | "projects" | "tags" }[];
+  /** Each id deleted since, with the client write that deleted it when that write named one (Docs.writer). */
+  deleted: { id: string; table: "tasks" | "projects" | "tags"; wid?: string }[];
   nextNum: number;
 }
 

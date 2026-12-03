@@ -176,18 +176,24 @@ ${ROOT} .subck{width:44px;height:44px}
 ${ROOT} .row .sub-add{opacity:1;width:44px;height:44px}
 /* Full-row target; drawn like the task page's add row, without the inline edit box a 44px input would clip. */
 ${ROOT} .sub-adding input{min-height:44px;box-shadow:none;background:none}
-${ROOT} .tp-head .crumb,${ROOT} .tp-prop,${ROOT} .tp-ib,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
-${ROOT} .tp-check{width:44px;height:44px}
-${ROOT} .tp-title,${ROOT} .subtasks .subtask-field,${ROOT} .subtasks .subtask-add{min-height:44px}
-/* The 44px field keeps its 20px line in the middle, level with the row's plus. */
-${ROOT} .subtasks .subtask-field{padding-block:12px}
-${ROOT} .tp-subhead{min-height:52px}
 ${ROOT} .qa .qc,${ROOT} .qa .btn,${ROOT} .qa .tog{min-height:44px;min-width:44px}
 ${ROOT} .qa .qhead .qx{width:44px;height:44px;margin:0}
 ${ROOT} .qa textarea{min-height:44px}
 ${ROOT} .qhead{min-height:52px}
 ${ROOT} .dprop,${ROOT} .dpop .linkbtn,${ROOT} .ctxm .opt,${ROOT} .dpop .dsel{min-height:44px}
 ${ROOT} .dprop,${ROOT} .dpop .tog,${ROOT} .dpop .seg button{min-height:44px;min-width:44px;justify-content:center}
+}
+@media (pointer:coarse),(max-width:640px){
+/* The task page's controls a finger taps, on a phone however its pointer reports. */
+${ROOT} .tp-head .crumb,${ROOT} .tp-ib,${ROOT} .tp-side .tp-prop,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
+${ROOT} .tp-title{min-height:44px}
+${ROOT} .tp-subhead{min-height:52px}
+${ROOT} .tp-check{width:44px;height:44px}
+${ROOT} .subtasks .chk .subtask-field,${ROOT} .subtasks .chk.subtask-add{min-height:44px}
+/* The add row grows to hold its 44px plus and field instead of a fixed 36px the plus spills out of. */
+${ROOT} .tp-subs .chk.subtask-add{height:auto;padding-block:0}
+/* The 44px field keeps its 20px line in the middle, level with the row's plus. */
+${ROOT} .subtasks .chk .subtask-field{padding-block:12px}
 }`;
 
 /**

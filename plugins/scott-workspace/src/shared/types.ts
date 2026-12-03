@@ -110,7 +110,24 @@ export interface TagFields {
 }
 
 type System = { _id: string; _creationTime: number };
-export type Task = TaskFields & System;
+
+/**
+ * A task's title and description revisions: `r<rev>`, which the server assigns, raises on every write and save of the
+ * field, and never reuses (src/server/docs.ts). While one of this page's writes to the field waits for its reply, the
+ * page shows that write's id instead (shared/sync.ts optimisticOps). A text save names the revision it may replace.
+ */
+export interface FieldVersions {
+  title: string;
+  notes: string;
+}
+
+/** What the server sends with each task besides its fields: its row version and its text fields' versions. */
+export interface TaskVersions {
+  _rev?: number;
+  _v?: FieldVersions;
+}
+
+export type Task = TaskFields & System & TaskVersions;
 export type Session = SessionFields & System;
 export type Tag = TagFields & System;
 export type Project = ProjectFields & System;

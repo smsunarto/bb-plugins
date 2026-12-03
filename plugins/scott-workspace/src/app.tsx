@@ -11,7 +11,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { connect, refresh, useConn, type Client } from "./renderer/src/data";
-import { startSaver } from "./renderer/src/saver";
+import { setRenameHooks, startSaver } from "./renderer/src/saver";
+import { renameHooks } from "./renderer/src/actions";
 import { Detail } from "./renderer/src/Detail";
 import { installKeyboard } from "./renderer/src/keyboard";
 import { Layers } from "./renderer/src/layers/Layers";
@@ -40,9 +41,12 @@ function useClient(): Client {
   const [client] = useState<Client>(() => ({
     snapshot: () => latest.current.call("snapshot", null),
     changes: (since) => latest.current.call("changes", { since }),
-    run: (op) => latest.current.call("run", plain({ op })),
-    batch: (ops) => latest.current.call("batch", plain({ ops })),
-    restore: (entries) => latest.current.call("restore", plain({ entries })),
+    run: (op, wid) => latest.current.call("run", plain({ op, wid })),
+    batch: (ops, wid) => latest.current.call("batch", plain({ ops, wid })),
+    restore: (entries, wid) => latest.current.call("restore", plain({ entries, wid })),
+    redo: (of, wid) => latest.current.call("redo", plain({ of, wid })),
+    untrash: (items, wid) => latest.current.call("untrash", plain({ items, wid })),
+    trash: (input) => latest.current.call("trash", plain(input)),
     project: (call) => latest.current.call("project", plain({ call })),
     tag: (call) => latest.current.call("tag", plain({ call })),
   }));
@@ -79,7 +83,10 @@ function WorkspacePage({ subPath }: PluginNavPanelProps): ReactElement {
   const conn = useConn();
 
   useEffect(() => connect(client), [client]);
-  useEffect(() => startSaver(), []);
+  useEffect(() => {
+    setRenameHooks(renameHooks);
+    startSaver();
+  }, []);
   useLiveSnapshot();
   useEffect(() => installKeyboard(), []);
   useEffect(

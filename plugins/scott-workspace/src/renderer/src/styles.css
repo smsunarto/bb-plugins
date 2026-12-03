@@ -345,6 +345,12 @@
     color: var(--text);
   }
 }
+/* A row's failed title save (TitleRetry): Retry in the save-state red, after .btn so it wins; beside the title, never truncated with it. */
+[data-bb-plugin="scott-workspace"] .ti-retry {
+  flex: none;
+  background: none;
+  color: var(--red);
+}
 [data-bb-plugin="scott-workspace"] .btn.icon {
   width: 28px;
   padding: 0;
@@ -914,6 +920,11 @@
   background: var(--sec);
   color: var(--text);
 }
+@media (pointer: coarse) {
+  [data-bb-plugin="scott-workspace"] .ck.touch .opt {
+    height: 44px;
+  }
+}
 [data-bb-plugin="scott-workspace"] .opt .lab {
   flex: 1;
   min-width: 0;
@@ -1287,9 +1298,13 @@
   flex: none;
 }
 @media (hover: hover) {
-  [data-bb-plugin="scott-workspace"] .toast-action:hover {
+  [data-bb-plugin="scott-workspace"] .toast-action:not(:disabled):hover {
     background: var(--ink);
   }
+}
+[data-bb-plugin="scott-workspace"] .toast-action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 [data-bb-plugin="scott-workspace"] .toast-dismiss {
   width: 24px;
@@ -1678,7 +1693,7 @@
 }
 [data-bb-plugin="scott-workspace"] .dfoot2 {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--b1);
@@ -2841,6 +2856,23 @@
     transform: translateY(10px);
   }
 }
+/* Touch, and phone-wide windows whatever the pointer: the toast's controls take a finger. */
+@media (pointer: coarse), (max-width: 640px) {
+  [data-bb-plugin="scott-workspace"] #toasts {
+    height: 60px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast {
+    min-height: 52px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast-action {
+    height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast-dismiss {
+    width: 44px;
+    height: 44px;
+  }
+}
 @media (pointer: coarse) {
   [data-bb-plugin="scott-workspace"] .gh,
   [data-bb-plugin="scott-workspace"] .bcol-h {
@@ -2860,7 +2892,8 @@
     margin-left: auto;
   }
   [data-bb-plugin="scott-workspace"] .bulk button,
-  [data-bb-plugin="scott-workspace"] .save-state .btn {
+  [data-bb-plugin="scott-workspace"] .save-state .btn,
+  [data-bb-plugin="scott-workspace"] .ti-retry {
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
@@ -2872,20 +2905,6 @@
   [data-bb-plugin="scott-workspace"] .empty-state .btn {
     min-height: 44px;
     min-width: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] #toasts {
-    height: 60px;
-  }
-  [data-bb-plugin="scott-workspace"] .toast {
-    min-height: 52px;
-  }
-  [data-bb-plugin="scott-workspace"] .toast-action {
-    height: 44px;
-    min-width: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .toast-dismiss {
-    width: 44px;
-    height: 44px;
   }
   [data-bb-plugin="scott-workspace"] .pjtab,
   [data-bb-plugin="scott-workspace"] .pj-more {
@@ -2975,29 +2994,6 @@
     box-shadow: none;
     background: none;
   }
-  [data-bb-plugin="scott-workspace"] .tp-head .crumb,
-  [data-bb-plugin="scott-workspace"] .tp-prop,
-  [data-bb-plugin="scott-workspace"] .tp-ib,
-  [data-bb-plugin="scott-workspace"] .subtask-plus {
-    min-height: 44px;
-    min-width: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-check {
-    width: 44px;
-    height: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-title,
-  [data-bb-plugin="scott-workspace"] .subtasks .subtask-field,
-  [data-bb-plugin="scott-workspace"] .subtasks .subtask-add {
-    min-height: 44px;
-  }
-  /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
-  [data-bb-plugin="scott-workspace"] .subtasks .subtask-field {
-    padding-block: 12px;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-subhead {
-    min-height: 52px;
-  }
   [data-bb-plugin="scott-workspace"] .qa .qc,
   [data-bb-plugin="scott-workspace"] .qa .btn,
   [data-bb-plugin="scott-workspace"] .qa .tog {
@@ -3027,5 +3023,38 @@
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
+  }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  /* The task page's controls a finger taps, on a phone however its pointer reports. */
+  [data-bb-plugin="scott-workspace"] .tp-head .crumb,
+  [data-bb-plugin="scott-workspace"] .tp-ib,
+  [data-bb-plugin="scott-workspace"] .tp-side .tp-prop,
+  [data-bb-plugin="scott-workspace"] .subtask-plus {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-title {
+    min-height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-subhead {
+    min-height: 52px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-check {
+    width: 44px;
+    height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .subtasks .chk .subtask-field,
+  [data-bb-plugin="scott-workspace"] .subtasks .chk.subtask-add {
+    min-height: 44px;
+  }
+  /* The add row grows to hold its 44px plus and field instead of a fixed 36px the plus spills out of. */
+  [data-bb-plugin="scott-workspace"] .tp-subs .chk.subtask-add {
+    height: auto;
+    padding-block: 0;
+  }
+  /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
+  [data-bb-plugin="scott-workspace"] .subtasks .chk .subtask-field {
+    padding-block: 12px;
   }
 }

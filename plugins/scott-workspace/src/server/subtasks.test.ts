@@ -4,6 +4,7 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import type { ChecklistItem, TaskFields } from "../shared/types";
+import { rebaseUndo } from "../shared/sync";
 import { MIGRATIONS } from "./docs";
 import { createWorkspace } from "./server";
 
@@ -55,7 +56,7 @@ describe("persisted subtask dates", () => {
     const changed = [{ ...dated[0]!, date: "2026-10-16" }, dated[1]!];
     const edited = ws.run({ kind: "updateTask", id, patch: { checklist: changed } });
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(changed);
-    ws.restore(edited.undo);
+    rebaseUndo([added.undo], edited.undo, ws.restore(edited.undo).revs);
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(dated);
     ws.restore(added.undo);
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(legacy);

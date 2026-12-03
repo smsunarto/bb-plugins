@@ -214,10 +214,12 @@ export default {
   "tasks.save.keepMine": "Keep mine",
   "tasks.save.useTheirs": "Use theirs",
   "tasks.save.gone":
-    "A task you were editing was deleted in another window. Your unsaved text is kept.",
+    "A task you were editing was deleted or moved to the trash. Your unsaved text is kept.",
   "tasks.save.copy": "Copy text",
   "tasks.save.dismiss": "Dismiss",
   "tasks.save.undoUnsaved": "Can't undo: this task has text that isn't saved yet",
+  "tasks.save.noRoom":
+    "Browser storage is full, so this {what} can't be kept beside your unsaved one. Copy it before you leave.",
   "tasks.detail.properties": "Properties",
   "tasks.detail.setPriority": "Set priority",
   "tasks.detail.ofSession": "of a {length} session",
@@ -280,6 +282,17 @@ export default {
   "tasks.display.comfortable": "Comfortable",
   "tasks.display.properties": "Display properties",
   "tasks.display.reset": "Reset to default",
+  "tasks.lockedRow": "Undo or Redo is saving this task. Try again when it's done",
+  "tasks.trash.open": "Recently removed or replaced",
+  "tasks.trash.search": "Search removed and replaced…",
+  "tasks.trash.empty": "Nothing removed or replaced",
+  "tasks.trash.restore": "Restore",
+  "tasks.trash.restoreVersion": "Restore version",
+  "tasks.trash.replaced": "{name}, the version an undo or redo replaced",
+  "tasks.trash.restoreDraft": "Restore with text",
+  "tasks.trash.withDraft": "{name}, with unsaved text you typed in it",
+  "tasks.trash.loading": "Loading…",
+  "tasks.trash.more": "Show more",
 
   // Workspace (bb): the same, from the context menu.
   "tasks.session.offCalendar": "Clear date",

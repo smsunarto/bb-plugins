@@ -26,10 +26,10 @@ import {
   subtaskStatusMenu,
   type PickKind,
 } from "./actions";
-import { act, useModel } from "./data";
+import { act, isLocked, useLocked, useModel } from "./data";
 import { openExternal } from "./integrationsData";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
-import { setUI, useUI, type MenuSpec } from "./store";
+import { setUI, toast, useUI, type MenuSpec } from "./store";
 import { goBack, openTask } from "./Tabs";
 import {
   movedSubtask,
@@ -41,7 +41,15 @@ import { Offline, useLoadState } from "./Connection";
 import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
 import { SaveState } from "./SaveState";
-import { edit, flush as flushDraft, reopen, useDraft } from "./saver";
+import {
+  edit,
+  flush as flushDraft,
+  reopen,
+  shownOf,
+  useDraft,
+  useRowText,
+  type Shown,
+} from "./saver";
 import type { Editor } from "@tiptap/react";
 import "./subtasks.css";
 import "./TaskPage.css";
@@ -52,27 +60,37 @@ const autosize = (el: HTMLTextAreaElement | null) => {
   el.style.height = el.scrollHeight + "px";
 };
 
-/** A text field that edits live but doesn't fight the user while focused. */
+/**
+ * A text field that edits live but doesn't fight the user while focused. `sync` runs whenever it takes the value (and
+ * whenever `version` moves), so the caller can capture what the field now shows.
+ */
 function useLiveText(
   id: string,
   value: string,
+  version: string | undefined,
+  sync: () => void,
 ): [string, (v: string) => void, React.RefObject<HTMLTextAreaElement | null>] {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(value);
+  const synced = useRef(sync);
+  synced.current = sync;
   useEffect(() => {
-    if (document.activeElement !== ref.current) setText(value);
-  }, [id, value]);
+    if (document.activeElement === ref.current) return;
+    setText(value);
+    synced.current();
+  }, [id, value, version]);
   return [text, setText, ref];
 }
 
 const setChecklist = (t: Task, checklist: ChecklistItem[], msg?: string) =>
-  void act({ kind: "updateTask", id: t._id, patch: { checklist } }, msg);
+  act({ kind: "updateTask", id: t._id, patch: { checklist } }, msg);
 
 /** Right-click on a subtask, on the task page or nested under its task in the list. */
 export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
   const it = t.checklist[i];
   return {
     placeholder: tr("tasks.subtask.actions"),
+    rows: [t._id],
     items: (q) =>
       [
         { label: tr("tasks.subtask.rename"), icon: I.pencil, run: rename },
@@ -96,7 +114,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: it.done ? tr("tasks.subtask.reopenIt") : tr("tasks.subtask.completeIt"),
           icon: I.check,
           run: () =>
-            setChecklist(
+            void setChecklist(
               t,
               t.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)),
             ),
@@ -105,7 +123,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: tr("tasks.subtask.duplicate"),
           icon: I.plus,
           run: () =>
-            setChecklist(
+            void setChecklist(
               t,
               [...t.checklist.slice(0, i + 1), { ...it, done: false }, ...t.checklist.slice(i + 1)],
               tr("tasks.subtask.duplicated"),
@@ -115,7 +133,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: tr("tasks.subtask.delete"),
           icon: I.x,
           run: () =>
-            setChecklist(
+            void setChecklist(
               t,
               t.checklist.filter((_, j) => j !== i),
               tr("tasks.subtask.deleted"),
@@ -166,9 +184,18 @@ function Crumbs({ t: task }: { t?: Task }) {
 function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null> }) {
   const t = useT();
   const id = task._id;
+  const locked = useLocked(id);
   // The saver keeps what was typed until the server confirms it, so a failed save leaves the text and says so.
-  const typed = useDraft(id, "title", (d) => d?.notes);
-  const [title, setTitle, titleRef] = useLiveText(id, typed ?? task.title);
+  // A blank inline rename left as a draft isn't the title; the list's rename reopens on it.
+  const typed = useDraft(id, "title", (d) => (d?.invalid ? undefined : d?.notes));
+  // What the field shows, with its version or the draft it holds: what the next keystroke is typed over.
+  const base = useRef<Shown>(shownOf(id, "title"));
+  const [title, setTitle, titleRef] = useLiveText(
+    id,
+    typed ?? task.title,
+    task._v?.title,
+    () => (base.current = shownOf(id, "title")),
+  );
   useEffect(() => {
     reopen(id, "title");
     return () => flushDraft(id, "title");
@@ -182,13 +209,15 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
         ref={titleRef}
         className="tp-title"
         aria-label={t("tasks.taskTitle")}
+        // An Undo or Redo of this task is out: nothing is typed over what it's about to write.
+        readOnly={locked}
         rows={1}
         spellCheck={false}
         value={title}
         onChange={(e) => {
           const v = e.target.value.replace(/\n/g, " ");
-          // `title` is what the field showed before this change: typed over even if another window saved since.
-          edit(id, "title", v, title);
+          // Typed over what the field showed, even if another window saved since: the server decides by its version.
+          base.current = edit(id, "title", v, base.current) ?? base.current;
           setTitle(v);
         }}
         onBlur={() => flushDraft(id, "title")}
@@ -199,7 +228,14 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
           else e.currentTarget.blur();
         }}
       />
-      <SaveState id={id} field="title" onTheirs={() => setTitle(task.title)} />
+      <SaveState
+        id={id}
+        field="title"
+        onTheirs={() => {
+          setTitle(task.title);
+          base.current = shownOf(id, "title");
+        }}
+      />
     </>
   );
 }
@@ -208,8 +244,33 @@ export function TaskBody({ t: task }: { t: Task }) {
   const t = useT();
   const m = useModel();
   const b = m.sessionOf(task);
-  const [item, setItem] = useState("");
-  const [editingSubtask, setEditingSubtask] = useState<number | null>(null);
+  // The subtask editors' text lives in the saver's local store (keepLocal), stored as it's typed, so the row can go
+  // under them without losing it; and like every editor of the row they take no typing while it's busy.
+  const id = task._id;
+  const adding = useRowText(id, "subtask");
+  const busy = adding.busy;
+  const item = adding.kept?.text ?? "";
+  const setItem = (text: string) => adding.keep({ text });
+  const subRename = useRowText(id, "subtask-edit");
+  const renaming = subRename.kept;
+  const [editing, setEditingSubtask] = useState<number | null>(null);
+  // A rename kept from before (a reload, a Restore) opens again on the subtask it was typed over, if it's still there.
+  const editingSubtask =
+    editing ??
+    (renaming?.at !== undefined && task.checklist[renaming.at]?.text === renaming.opened
+      ? renaming.at
+      : null);
+  // A kept rename whose subtask changed or went since (a peer's edit, a reload on an older list) has no field to open
+  // in: its text moves to the add field, where it can be added or cleared, rather than stay kept where nothing shows it.
+  const orphan =
+    renaming !== undefined &&
+    editing === null &&
+    (renaming.at === undefined || task.checklist[renaming.at]?.text !== renaming.opened);
+  useEffect(() => {
+    if (!orphan || !renaming) return;
+    adding.keep({ text: [adding.kept?.text, renaming.text].filter(Boolean).join(" ") });
+    subRename.drop();
+  });
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   useEffect(() => void loadOwners().catch(() => undefined), []);
   const list = useRef<HTMLDivElement>(null),
@@ -229,11 +290,12 @@ export function TaskBody({ t: task }: { t: Task }) {
     if (edit) setEditingSubtask(index);
   }, [task._id]);
   const pk = (kind: PickKind) => () => {
+    if (isLocked(task._id)) return void toast(tr("tasks.lockedRow"), false, "error");
     setUI({ sel: { kind: "task", id: task._id } });
     pick(kind);
   };
   const setSubtaskDate = (index: number, date: string) => {
-    setChecklist(
+    void setChecklist(
       task,
       task.checklist.map((x, i) => {
         if (i !== index) return x;
@@ -245,9 +307,10 @@ export function TaskBody({ t: task }: { t: Task }) {
     );
   };
   const addSubtask = () => {
-    if (!item.trim()) return false;
-    setChecklist(task, [...task.checklist, { text: item.trim(), done: false }]);
-    setItem("");
+    // While the row is busy the text stays in the field (and the store) for when it's done.
+    if (!item.trim() || isLocked(id)) return false;
+    void setChecklist(task, [...task.checklist, { text: item.trim(), done: false }]);
+    adding.drop();
     return true;
   };
   const progress = subtaskProgress(task.checklist),
@@ -277,7 +340,13 @@ export function TaskBody({ t: task }: { t: Task }) {
         <div className="tp-main">
           <TaskTitle task={task} notes={notes} />
           {Notes ? (
-            <Notes key={task._id} id={task._id} notes={task.notes} editorRef={notes} />
+            <Notes
+              key={task._id}
+              id={task._id}
+              notes={task.notes}
+              version={task._v?.notes}
+              editorRef={notes}
+            />
           ) : (
             <div className="docs-prose tp-notes" aria-label={t("tasks.detail.description")}>
               <p className="is-editor-empty" data-placeholder={t("tasks.detail.descriptionHint")} />
@@ -337,7 +406,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                   e.stopPropagation();
                   setDrag(null);
                   if (drag.to === drag.from || drag.to === drag.from + 1) return;
-                  setChecklist(task, movedSubtask(task.checklist, drag.from, drag.to));
+                  void setChecklist(task, movedSubtask(task.checklist, drag.from, drag.to));
                 }}
                 onDragEnd={() => setDrag(null)}
                 onContextMenu={(e) => {
@@ -353,7 +422,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                   aria-label={t("tasks.subtask.nth", { n: i + 1, title: it.text })}
                   className="tp-check"
                   onClick={() =>
-                    setChecklist(
+                    void setChecklist(
                       task,
                       task.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)),
                     )
@@ -366,11 +435,16 @@ export function TaskBody({ t: task }: { t: Task }) {
                     rows={1}
                     className="subtask-field"
                     autoFocus
+                    readOnly={busy}
                     aria-label={t("tasks.subtask.title")}
-                    defaultValue={it.text}
+                    defaultValue={
+                      renaming?.at === i && renaming.opened === it.text ? renaming.text : it.text
+                    }
                     onChange={(e) => {
-                      if (e.currentTarget.value) return;
-                      setChecklist(
+                      const text = e.currentTarget.value;
+                      if (text) return subRename.keep({ text, opened: it.text, at: i });
+                      subRename.drop();
+                      void setChecklist(
                         task,
                         task.checklist.filter((_, j) => j !== i),
                       );
@@ -379,11 +453,14 @@ export function TaskBody({ t: task }: { t: Task }) {
                     }}
                     onBlur={(e) => {
                       const text = e.currentTarget.value.trim();
+                      // While the row is busy the rename stays in the store, and opens again when it's done.
+                      if (isLocked(id)) return setEditingSubtask(null);
                       if (text && text !== it.text)
-                        setChecklist(
+                        void setChecklist(
                           task,
                           task.checklist.map((x, j) => (j === i ? { ...x, text } : x)),
                         );
+                      subRename.drop();
                       setEditingSubtask(null);
                     }}
                     onKeyDown={(e) => {
@@ -394,6 +471,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                       }
                       if (e.key === "Escape") {
                         e.currentTarget.value = it.text;
+                        subRename.drop();
                         e.currentTarget.blur();
                       }
                     }}
@@ -462,6 +540,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                 className="subtask-field"
                 aria-label={t("tasks.subtask.title")}
                 placeholder={t("tasks.subtask.addHint")}
+                readOnly={busy}
                 value={item}
                 onChange={(e) => setItem(e.target.value)}
                 onKeyDown={(e) => {
@@ -473,7 +552,11 @@ export function TaskBody({ t: task }: { t: Task }) {
             </div>
           </div>
         </div>
-        <aside className="tp-side" aria-label={t("tasks.detail.properties")}>
+        <aside
+          className="tp-side"
+          aria-label={t("tasks.detail.properties")}
+          aria-busy={busy || undefined}
+        >
           <div className="tp-lab">{t("tasks.detail.properties")}</div>
           <button type="button" className="tp-prop" onClick={pk("status")}>
             <StatusIcon s={task.status} />

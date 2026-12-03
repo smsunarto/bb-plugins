@@ -60,6 +60,10 @@ export interface MenuItem {
   /** Nesting depth, as in a folder tree. */
   indent?: number;
   run: () => void;
+  /** The full text, shown on hover when the label is cut short. */
+  title?: string;
+  /** Picking it runs it and leaves the menu open (More, a row still loading). */
+  stay?: true;
   /** A value picker that opens beside the menu on hover instead of running `run`. */
   submenu?: () => Picker | undefined;
 }
@@ -85,6 +89,17 @@ export interface MenuSpec {
   bare?: boolean;
   /** A search field: a magnifier before the input, and no list until you type unless there are items to show. */
   search?: boolean;
+  /** Hears each query typed, as `items` gets it: for items the menu asks a server for. */
+  onQuery?: (q: string) => void;
+  /** Items that change without the workspace changing: the menu draws again whenever `subscribe` calls back. */
+  watch?: { subscribe: (fn: () => void) => () => void; version: () => number };
+  /** Rows a finger can hit: at least 44px tall under a coarse pointer. */
+  touch?: boolean;
+  /**
+   * The tasks it edits. While an Undo or Redo of any of them is out (data.ts busy), a pick is refused and the menu stays
+   * open with what was typed in it, as the row's other editors keep theirs.
+   */
+  rows?: string[];
 }
 
 /** A prefilled task for quick add to confirm or edit, e.g. from an inbox message; `onCreated` hears the new task's id. */
@@ -131,6 +146,8 @@ export interface Toast {
   leaving?: boolean;
   /** A button beside the message, like Reveal in Finder. */
   action?: { label: string; run: () => void };
+  /** What its Undo does, when it isn't ⌘Z: undo only the action it reports. */
+  onUndo?: () => unknown;
 }
 
 export interface Display {
@@ -514,15 +531,16 @@ let toastId = 0;
 const toastTimers = createToastTimers(closeToast);
 
 /**
- * Shows a toast. The same words while that toast is still up (⌘Z pressed three times on nothing) don't stack another
+ * Shows a toast, and answers its id (for `closeToast`). The same words while that toast is still up (⌘Z pressed three times on nothing) don't stack another
  * copy: the one showing moves to the front with the newest action and restarts its countdown.
  */
 export function toast(
   msg: ReactNode,
-  undoable = false,
+  undoable: false | (() => unknown) = false,
   tone: Toast["tone"] = "info",
   action?: Toast["action"],
-): void {
+): number {
+  const offers = typeof undoable === "function";
   const same =
     typeof msg === "string"
       ? state.toasts.find(
@@ -530,18 +548,33 @@ export function toast(
             !t.leaving &&
             t.msg === msg &&
             t.tone === tone &&
-            t.undoable === undoable &&
+            t.undoable === offers &&
             t.action?.label === action?.label,
         )
       : undefined;
   const id = same?.id ?? ++toastId;
   const all = [
     ...state.toasts.filter((t) => t !== same),
-    { id, msg, undoable, tone, ...(action ? { action } : {}) },
+    {
+      id,
+      msg,
+      undoable: offers,
+      tone,
+      ...(typeof undoable === "function" ? { onUndo: undoable } : {}),
+      ...(action ? { action } : {}),
+    },
   ];
   for (const dropped of all.slice(0, -3)) toastTimers.clear(dropped.id);
   setUI({ toasts: all.slice(-3) });
-  toastTimers.start(id, toastDuration(tone, undoable || !!action));
+  toastTimers.start(id, toastDuration(tone, offers || !!action));
+  return id;
+}
+
+/** Shows a toast with no countdown, until `closeToast`: a wait, as long as it lasts. */
+export function holdToast(msg: string): number {
+  const id = toast(msg);
+  toastTimers.clear(id);
+  return id;
 }
 
 /** Plays the exit animation, then removes the toast. */
@@ -562,5 +595,7 @@ export const setToastsPaused = (paused: boolean): void => toastTimers.setPaused(
 
 export function invalidateToastUndo(): void {
   if (!state.toasts.some((t) => t.undoable)) return;
-  setUI((s) => ({ toasts: s.toasts.map((t) => (t.undoable ? { ...t, undoable: false } : t)) }));
+  setUI((s) => ({
+    toasts: s.toasts.map((t) => (t.undoable ? { ...t, undoable: false, onUndo: undefined } : t)),
+  }));
 }
