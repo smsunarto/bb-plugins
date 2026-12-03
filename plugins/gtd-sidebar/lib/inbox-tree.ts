@@ -31,8 +31,6 @@ export interface InboxThreadNode {
   pinOrderKey: string | null;
   statusThread: PluginSidebarThread;
   hasUnread: boolean;
-  matchesSearch: boolean;
-  matchesTitle: boolean;
 }
 
 export interface VisibleInboxRow {
@@ -158,12 +156,10 @@ function shelfEnteredAt(
 function createInboxNode(
   thread: PluginSidebarThread,
   lifecycleFor: (thread: PluginSidebarThread) => InboxLifecycle,
-  normalizedQuery: string,
   sort: ResolvedSort,
 ): InboxThreadNode {
   const lifecycle = thread.isArchived ? "settled" : lifecycleFor(thread);
   const shelf = ownShelf(thread, lifecycle, sort.captainIds);
-  const matchesTitle = thread.displayTitle.toLowerCase().includes(normalizedQuery);
   return {
     thread,
     lifecycle,
@@ -174,8 +170,6 @@ function createInboxNode(
     pinOrderKey: thread.isPinned ? thread.pinSortKey : null,
     statusThread: thread,
     hasUnread: thread.isUnread,
-    matchesSearch: matchesTitle,
-    matchesTitle,
   };
 }
 
@@ -232,7 +226,6 @@ function aggregateFamilies(roots: readonly InboxThreadNode[]): void {
   for (let index = preorder.length - 1; index >= 0; index--) {
     const node = preorder[index]!;
     for (const child of node.children) {
-      node.matchesSearch ||= child.matchesSearch;
       // Long-lived threads (Captains) coordinate crew that report back to them
       // rather than directly to the user; a crew thread left unread by a
       // recovered error (e.g. host restart) must not pin a permanent dot on
@@ -339,10 +332,8 @@ function comparePinOrderKeys(a: string | null, b: string | null): number {
 export function buildInboxTree(
   threads: readonly PluginSidebarThread[],
   lifecycleFor: (thread: PluginSidebarThread) => InboxLifecycle,
-  query = "",
   sort: InboxSort = {},
 ): InboxThreadNode[] {
-  const normalizedQuery = query.trim().toLowerCase();
   const resolved: ResolvedSort = {
     arrivals: sort.arrivals ?? createShelfArrivals(),
     snoozedAtFor: sort.snoozedAtFor ?? (() => null),
@@ -350,10 +341,7 @@ export function buildInboxTree(
     captainIds: sort.captainIds ?? NO_CAPTAINS,
   };
   const nodes = new Map(
-    threads.map((thread) => [
-      thread.id,
-      createInboxNode(thread, lifecycleFor, normalizedQuery, resolved),
-    ]),
+    threads.map((thread) => [thread.id, createInboxNode(thread, lifecycleFor, resolved)]),
   );
   const parents = linkedParentIds(nodes, resolved.captainIds);
   const roots: InboxThreadNode[] = [];
@@ -367,15 +355,31 @@ export function buildInboxTree(
   return roots.sort(familyComparator());
 }
 
+type PendingInboxRow = Omit<VisibleInboxRow, "expanded" | "statusThread" | "isUnread"> & {
+  underLongLived: boolean;
+};
+
+/**
+ * A row's unread dot. Expanded crew rows match their Captain parent: crew
+ * threads left unread by recovered errors do not show one.
+ */
+function rowIsUnread(node: InboxThreadNode, expanded: boolean, underLongLived: boolean): boolean {
+  if (underLongLived) return false;
+  return expanded ? node.thread.isUnread : node.hasUnread;
+}
+
+/** The tree guides a child of `row` draws: one digit per open ancestor. */
+function childGuides(row: PendingInboxRow): string {
+  if (row.depth === 0) return "";
+  return row.guides + (row.lastChild ? "0" : "1");
+}
+
 export function visibleInboxRows(
   roots: readonly InboxThreadNode[],
   collapsed: ReadonlySet<string>,
-  query = "",
 ): VisibleInboxRow[] {
-  const searching = query.trim().length > 0;
   const rows: VisibleInboxRow[] = [];
   const stack = roots
-    .filter((node) => node.matchesSearch)
     .map((node) => ({
       node,
       depth: 0,
@@ -383,38 +387,31 @@ export function visibleInboxRows(
       parentProjectId: null,
       guides: "",
       lastChild: false,
-      ancestorMatches: false,
       underLongLived: false,
     }))
-    .reverse() as (Omit<VisibleInboxRow, "expanded" | "statusThread" | "isUnread"> & {
-    ancestorMatches: boolean;
-    underLongLived: boolean;
-  })[];
+    .reverse() as PendingInboxRow[];
   while (stack.length) {
     const row = stack.pop()!;
-    const ancestorMatches = row.ancestorMatches || row.node.matchesTitle;
-    const children = row.node.children.filter((child) => ancestorMatches || child.matchesSearch);
-    const expanded = children.length > 0 && (searching || !collapsed.has(row.node.thread.id));
-    const { underLongLived, ancestorMatches: _ancestorMatches, ...visibleRow } = row;
+    const children = row.node.children;
+    const expanded = children.length > 0 && !collapsed.has(row.node.thread.id);
+    const { underLongLived, ...visibleRow } = row;
     rows.push({
       ...visibleRow,
       expanded,
       statusThread: expanded ? row.node.thread : row.node.statusThread,
-      // Keep expanded crew rows consistent with their Captain parent: crew
-      // threads left unread by recovered errors do not show an unread dot.
-      isUnread: underLongLived ? false : expanded ? row.node.thread.isUnread : row.node.hasUnread,
+      isUnread: rowIsUnread(row.node, expanded, underLongLived),
     });
     if (!expanded) continue;
     const childUnderLongLived = underLongLived || isLongLivedThread(row.node.thread);
+    const guides = childGuides(row);
     for (let index = children.length - 1; index >= 0; index--) {
       stack.push({
-        ancestorMatches,
         underLongLived: childUnderLongLived,
         node: children[index]!,
         depth: row.depth + 1,
         parentId: row.node.thread.id,
         parentProjectId: row.node.thread.projectId,
-        guides: row.depth === 0 ? "" : row.guides + (row.lastChild ? "0" : "1"),
+        guides,
         lastChild: index === children.length - 1,
       });
     }

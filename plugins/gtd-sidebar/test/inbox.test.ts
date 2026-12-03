@@ -315,7 +315,7 @@ describe("inbox families", () => {
       });
       const threads = [captain, crew, grandchild];
       const captainIds = new Set(threads.filter(isLongLivedThread).map((t) => t.id));
-      const tree = buildInboxTree(threads, active, "", { captainIds });
+      const tree = buildInboxTree(threads, active, { captainIds });
       // Only the root Captain lands on Captains; crew nests under it even when captain-origin.
       assert.deepEqual(
         tree.map((node) => [node.thread.id, node.shelf]),
@@ -336,7 +336,7 @@ describe("inbox families", () => {
 
       // When the Captain itself has an unread response, it still shows unread while crew stay quiet.
       const unreadCaptain = thread({ id: "captain", originPluginId: "captain", isUnread: true });
-      const unreadTree = buildInboxTree([unreadCaptain, crew], active, "", { captainIds });
+      const unreadTree = buildInboxTree([unreadCaptain, crew], active, { captainIds });
       assert.equal(visibleInboxRows(unreadTree, new Set(["captain"]))[0]?.isUnread, true);
       assert.deepEqual(
         visibleInboxRows(unreadTree, new Set()).map((row) => [row.node.thread.id, row.isUnread]),
@@ -354,7 +354,7 @@ describe("inbox families", () => {
         hasPendingInteraction: true,
         indicator: "waiting-for-input",
       });
-      const blockedTree = buildInboxTree([captain, blockedCrew], active, "", { captainIds });
+      const blockedTree = buildInboxTree([captain, blockedCrew], active, { captainIds });
       assert.equal(
         visibleInboxRows(blockedTree, new Set(["captain"]))[0]?.statusThread,
         blockedCrew,
@@ -479,7 +479,6 @@ describe("inbox families", () => {
           thread({ id: "b", originPluginId: "slopcop", updatedAt: 200, latestAttentionAt: 200 }),
         ],
         active,
-        "",
         { arrivals, now },
       ).map((node) => node.thread.id);
     assert.deepEqual(build(1_000, true), ["b", "a"]);
@@ -498,28 +497,6 @@ describe("inbox families", () => {
     assert.deepEqual(ids(visibleInboxRows(tree, new Set())), ["root", "child", "other"]);
     assert.equal(tree[0]?.shelf, "pinned");
     assert.equal(tree[0]?.thread.isPinned, false);
-  });
-
-  it("reveals matching descendants with ancestors and preserves a matching parent's family", () => {
-    const input = [
-      thread({ id: "root", title: "Project" }),
-      thread({ id: "child", title: null, titleFallback: "Needle", parentThreadId: "root" }),
-      thread({ id: "sibling", title: "Elsewhere", parentThreadId: "root" }),
-    ];
-    assert.deepEqual(
-      ids(
-        visibleInboxRows(buildInboxTree(input, active, " NEEDLE "), new Set(["root"]), " NEEDLE "),
-      ),
-      ["root", "child"],
-    );
-    assert.deepEqual(
-      ids(visibleInboxRows(buildInboxTree(input, active, "project"), new Set(["root"]), "project")),
-      ["root", "child", "sibling"],
-    );
-    assert.deepEqual(
-      ids(visibleInboxRows(buildInboxTree(input, active, "   "), new Set(), "   ")),
-      ["root", "child", "sibling"],
-    );
   });
 
   it("keeps stable creation and id ties without mutating the roster", () => {
@@ -593,7 +570,6 @@ describe("Captains shelf", () => {
         thread({ id: "crew-standalone", projectId: "proj_other", indicator: "runtime" }),
       ],
       active,
-      "",
       { captainIds: new Set(["cap-pinned", "cap-working", "cap-nested"]) },
     );
     assert.deepEqual(
@@ -628,7 +604,6 @@ describe("Captains shelf", () => {
         }),
       ],
       (item) => (item.id === "cap-snoozed" ? "snoozed" : "active"),
-      "",
       { captainIds: new Set(["cap-live", "cap-snoozed", "cap-archived"]) },
     );
     assert.deepEqual(
@@ -674,7 +649,6 @@ describe("Captains shelf", () => {
         }),
       ],
       active,
-      "",
       { captainIds: new Set(["cap-asking", "cap-blocked-crew", "cap-quiet"]) },
     );
     assert.deepEqual(
@@ -728,7 +702,6 @@ describe("shelf arrival order", () => {
         thread({ id: "w", indicator: "runtime", updatedAt: 100 }),
       ],
       active,
-      "",
       { arrivals },
     );
     assert.deepEqual(ids(first), ["a", "b", "w"]);
@@ -741,7 +714,6 @@ describe("shelf arrival order", () => {
         thread({ id: "w", indicator: "runtime", updatedAt: 8_888 }),
       ],
       active,
-      "",
       { arrivals },
     );
     assert.deepEqual(ids(bumped), ["a", "b", "w"]);
@@ -766,7 +738,6 @@ describe("shelf arrival order", () => {
         thread({ id: "b", indicator: "runtime", updatedAt: 200 }),
       ],
       active,
-      "",
       { arrivals },
     );
     // a starts a new turn: nextAction -> waiting is a shelf move, so it lands
@@ -777,7 +748,6 @@ describe("shelf arrival order", () => {
         thread({ id: "b", indicator: "runtime", updatedAt: 900 }),
       ],
       active,
-      "",
       { arrivals, now: 1_000 },
     );
     assert.deepEqual(ids(tree), ["a", "b"]);
@@ -792,17 +762,12 @@ describe("shelf arrival order", () => {
       snoozedAtFor: (item: PluginSidebarThread) => snoozedAt[item.id] ?? null,
     };
     const snoozeAll = () => "snoozed" as const;
-    const tree = buildInboxTree([thread({ id: "s1" }), thread({ id: "s2" })], snoozeAll, "", sort);
+    const tree = buildInboxTree([thread({ id: "s1" }), thread({ id: "s2" })], snoozeAll, sort);
     assert.deepEqual(ids(tree), ["s2", "s1"]);
 
     // A re-snooze rewrites snoozedAt, and the live key lands the row on top.
     snoozedAt["s1"] = 300;
-    const resnoozed = buildInboxTree(
-      [thread({ id: "s1" }), thread({ id: "s2" })],
-      snoozeAll,
-      "",
-      sort,
-    );
+    const resnoozed = buildInboxTree([thread({ id: "s1" }), thread({ id: "s2" })], snoozeAll, sort);
     assert.deepEqual(ids(resnoozed), ["s1", "s2"]);
   });
 
@@ -832,7 +797,6 @@ describe("shelf arrival order", () => {
         }),
       ],
       active,
-      "",
       { arrivals },
     );
     assert.deepEqual(ids(tree), ["a", "f"]);

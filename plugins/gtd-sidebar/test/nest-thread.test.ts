@@ -84,7 +84,6 @@ describe("nestDropAllowed", () => {
         thread("other"),
       ],
       () => "active",
-      "",
       { captainIds: new Set(["captain", "rpc-captain"]) },
     );
     const captainIds = new Set(["captain", "rpc-captain"]);

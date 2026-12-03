@@ -13,7 +13,7 @@ import type {
   PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { PointerEvent } from "react";
+import type { PointerEvent, ReactNode } from "react";
 import { toast } from "sonner";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import { archiveCascade } from "../lib/optimistic-settles.ts";
@@ -130,7 +130,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   };
   const { act, cleanup, configure, fireEvent, screen, waitFor, within } =
     await import("@testing-library/react");
-  const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+  const { installTestPluginRuntime, loadPluginApp, renderSlot } =
+    await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
   const { createContext, createElement, startTransition, Suspense, useContext } =
     await import("react");
@@ -316,7 +317,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   );
   const { ThreadInbox } = await import("../components/inbox/thread-inbox.tsx");
   const { CapyNavigation } = await import("../components/nav/capy-navigation.tsx");
-  const { HeaderSettle } = await import("../components/header/header-settle.tsx");
+  const { newThreadHeaderAction, settleHeaderAction } = await import("../lib/header-actions.ts");
+  const { CompactViewportOverrideProvider } =
+    await import("@bb-plugins/ui/hooks/use-compact-viewport");
   const { useCommittedEvent } = await import("../hooks/use-committed-event.ts");
   const {
     canSettleThread,
@@ -1984,7 +1987,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       act(() => rowButton(view.slot, "snoozed", "Wake now").blur());
     });
 
-    it("reveals a matching descendant through a collapsed family without changing collapse state", () => {
+    it("ignores the host's deprecated searchQuery and keeps families folded", () => {
       const view = mount(
         hostState([
           thread("root"),
@@ -1995,10 +1998,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
       fireEvent.click(rowButton(view.slot, "root", "Collapse children of root"));
       assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
+      // bb 0.51 always passes "" (the quick palette owns thread search); a
+      // stray value must neither filter rows nor unfold a family.
       view.updateInbox({ searchQuery: "needle" });
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "needle"]);
-      view.updateInbox({ searchQuery: "" });
       assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
+      fireEvent.click(rowButton(view.slot, "root", "Expand children of root"));
+      assert.deepEqual(rowIds(view.slot), ["root", "child", "needle", "unrelated"]);
     });
 
     it("keeps a family with a working child in Waiting and settles through visible rows", () => {
@@ -2042,38 +2047,141 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   });
 
-  describe("phone header New thread", () => {
-    function Header({ host, threadId = "a" }: { host: HostState; threadId?: string }) {
+  /** Runs Settle's `useData` as bb's registry does, recording every result. */
+  function settleData(threadIds: readonly string[], compact = true) {
+    const seen: ReadonlySet<string>[] = [];
+    function Collector({ ids }: { ids: readonly string[] }) {
+      seen.push(settleHeaderAction.useData!({ threadIds: ids }));
+      return null;
+    }
+    function Probe({ ids, isCompact }: { ids: readonly string[]; isCompact: boolean }) {
       return createElement(
-        HostContext.Provider,
-        { value: host },
-        createElement(HeaderSettle, { threadId, projectId: "one", isCompactViewport: true }),
+        CompactViewportOverrideProvider as (props: {
+          isCompactViewport: boolean;
+          children?: ReactNode;
+        }) => ReactNode,
+        { isCompactViewport: isCompact },
+        createElement(Collector, { ids }),
       );
     }
+    const probe = renderSlot({ component: Probe }, { ids: threadIds, isCompact: compact });
+    return {
+      seen,
+      latest: () => seen.at(-1)!,
+      rerender: (ids = threadIds, isCompact = compact) =>
+        probe.lifecycle.rerender(createElement(Probe, { ids, isCompact })),
+    };
+  }
 
-    it("opens the composer on the open thread's project", async () => {
-      const host = hostState([]);
-      const slot = renderSlot({ component: Header }, { host });
-      await act(async () => {});
-      fireEvent.click(slot.getByRole("button", { name: "New thread" }));
-      assert.deepEqual(host.actions.openNewThread.mock.calls[0], [
-        { projectId: "one", focusPrompt: true },
-      ]);
+  describe("phone header actions", () => {
+    type HeaderItemInput = Parameters<typeof newThreadHeaderAction.item>[0];
+    type RunInput = Parameters<
+      NonNullable<ReturnType<typeof newThreadHeaderAction.item>>["run"]
+    >[0];
+    const target = (id: string, archivedAt: number | null = null) =>
+      ({ id, projectId: "one", archivedAt }) as HeaderItemInput["thread"];
+    const toCompose = mock(() => {});
+    const itemInput = <Data>(id: string, data: Data, archivedAt: number | null = null) => ({
+      thread: target(id, archivedAt),
+      data,
+      sdk: {} as HeaderItemInput["sdk"],
+      navigate: { toCompose } as unknown as HeaderItemInput["navigate"],
+      experimental_panel: {} as HeaderItemInput["experimental_panel"],
     });
 
-    it("hides Settle for a root Captain and shows it for a Captain-origin crew child", async () => {
-      const host = hostState([
-        thread("captain", { originPluginId: "captain" }),
-        thread("captain-crew", { parentThreadId: "captain", originPluginId: "captain" }),
-      ]);
-      const captainSlot = renderSlot({ component: Header }, { host, threadId: "captain" });
-      await act(async () => {});
-      assert.equal(captainSlot.queryByRole("button", { name: "Settle" }), null);
-      cleanup();
+    it("registers New thread then Settle as header actions from the app entry", async () => {
+      const app = await loadPluginApp(() => import("../app.tsx"));
+      const header = app.threadActions.filter((action) => action.placement === "header");
+      assert.deepEqual(
+        header.map((action) => [action.id, action.order]),
+        [
+          ["header-new-thread", 0],
+          ["header-settle", 1],
+        ],
+      );
+      assert.equal(header[0]!.group, header[1]!.group);
+      assert.equal(app.threadHeaderActions.length, 0);
+    });
 
-      const crewSlot = renderSlot({ component: Header }, { host, threadId: "captain-crew" });
-      await act(async () => {});
-      assert.ok(crewSlot.getByRole("button", { name: "Settle" }));
+    it("shows nothing at desktop width, so the desktop header is bb's own", () => {
+      mount(hostState([thread("a")]));
+      const data = settleData(["a"], false);
+      assert.equal(data.latest().size, 0);
+      assert.equal(settleHeaderAction.item(itemInput("a", data.latest())), null);
+      assert.equal(newThreadHeaderAction.item(itemInput("a", false)), null);
+    });
+
+    it("opens the composer on the open thread's project", async () => {
+      toCompose.mockClear();
+      const action = newThreadHeaderAction.item(itemInput("a", true));
+      assert.equal(action?.label, "New thread");
+      await action!.run({} as RunInput);
+      assert.deepEqual(toCompose.mock.calls, [[{ projectId: "one", focusPrompt: true }]]);
+    });
+
+    it("settles through the mounted inbox and advances like a row's Settle", async () => {
+      const currentActions = actions();
+      const host = {
+        ...hostState([
+          thread("a", { latestAttentionAt: 30 }),
+          thread("b", { latestAttentionAt: 20 }),
+        ]),
+        actions: currentActions,
+      };
+      mount(host, { activeThreadId: "a" });
+      const action = settleHeaderAction.item(itemInput("a", settleData(["a"]).latest()));
+      assert.equal(action?.label, "Settle");
+      await act(async () => {
+        await action!.run({} as RunInput);
+      });
+      assert.deepEqual(currentActions.open.mock.calls, [["b"]]);
+      assert.deepEqual(currentActions.archive.mock.calls, [["a"]]);
+    });
+
+    it("offers Settle once a roster that arrives late lists the thread", () => {
+      const view = mount(hostState([]), { activeThreadId: "a" });
+      const data = settleData(["a"]);
+      assert.equal(settleHeaderAction.item(itemInput("a", data.latest())), null);
+      view.update({ host: hostState([thread("a")]) });
+      assert.equal(settleHeaderAction.item(itemInput("a", data.latest()))?.label, "Settle");
+    });
+
+    it("keeps the same data object while nothing it holds changes", () => {
+      const view = mount(hostState([thread("a"), thread("b")]));
+      const desktop = settleData(["a"], false);
+      const empty = desktop.latest();
+      desktop.rerender();
+      view.update({ host: hostState([thread("a"), thread("b"), thread("c")]) });
+      desktop.rerender();
+      assert.ok(desktop.seen.length >= 3);
+      assert.ok(desktop.seen.every((data) => Object.is(data, empty)));
+
+      const phone = settleData(["a"]);
+      const first = phone.latest();
+      phone.rerender();
+      view.update({ host: hostState([thread("a"), thread("b"), thread("d")]) });
+      phone.rerender();
+      assert.ok(phone.seen.every((data) => Object.is(data, first)));
+      phone.rerender(["b"]);
+      assert.ok(!Object.is(phone.latest(), first));
+      assert.deepEqual([...phone.latest()], ["b"]);
+    });
+
+    it("leaves bb's Archive for a Captain, a settled thread, or no mounted inbox", () => {
+      mount(
+        hostState([
+          thread("captain", { originPluginId: "captain" }),
+          thread("captain-crew", { parentThreadId: "captain", originPluginId: "captain" }),
+          settledThread("old"),
+        ]),
+      );
+      const data = settleData(["captain", "captain-crew", "old", "unlisted"]).latest();
+      assert.equal(settleHeaderAction.item(itemInput("captain", data)), null);
+      assert.ok(settleHeaderAction.item(itemInput("captain-crew", data)));
+      assert.equal(settleHeaderAction.item(itemInput("old", data, 100)), null);
+      assert.equal(settleHeaderAction.item(itemInput("unlisted", data)), null);
+      cleanup();
+      assert.equal(settleData(["captain-crew"]).latest().size, 0);
     });
   });
 
@@ -3353,6 +3461,28 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
         assert.deepEqual(bb.requested(), ["a"]);
         assert.equal(settledCount(bb.view.slot), 1);
+      });
+
+      it("drops the phone header's Settle while the row's Settle waits for bb", async () => {
+        let reply: (value: unknown) => void = () => {};
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const sdk = fakeSdk(bb.currentActions);
+        sdk.system.config = () =>
+          new Promise((resolve) => {
+            reply = resolve;
+          });
+        const header = settleData(["a"]);
+        assert.deepEqual([...header.latest()], ["a"]);
+        fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        await act(async () => {});
+        assert.equal(waits(bb.view.slot, "a", "Settle"), true);
+        // The roster has not changed; only the pending request has.
+        assert.equal(header.latest().size, 0);
+        const pending = header.latest();
+        header.rerender();
+        assert.ok(Object.is(header.latest(), pending));
+        await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
+        assert.equal(header.latest().has("a"), false);
       });
 
       it("waits on Un-settle while the archive is on its way, even once bb's list shows it", async () => {

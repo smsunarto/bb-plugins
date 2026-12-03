@@ -8,6 +8,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay } from "@dnd-kit/core";
@@ -46,7 +47,12 @@ import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity"
 import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
-import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
+import {
+  forgetSettleableThreads,
+  forgetSidebarActions,
+  publishSettleableThreads,
+  publishSidebarActions,
+} from "../../lib/sidebar-actions-bridge";
 import {
   ARCHIVE_ACTION_KEY,
   PIN_ACTION_KEY,
@@ -201,7 +207,6 @@ function InboxList({
   activeProjectId,
   isCompactViewport,
   onNavigate,
-  searchQuery,
   onRetry,
 }: PluginThreadListProps & { onRetry: () => void }) {
   const sidebar = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
@@ -237,7 +242,6 @@ function InboxList({
   const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,
-    searchQuery,
     captainIds,
   );
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
@@ -246,7 +250,6 @@ function InboxList({
     [shelves.captains, needsYou],
   );
   const shelvedTotal = shelvedCount(shelves);
-  const searching = searchQuery.trim().length > 0;
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed, toggleGroup } = useCollapsedGroups();
   const { orderedProjectIds, onProjectDrop, moveProject } = useProjectReorder(projectOrder);
@@ -260,7 +263,6 @@ function InboxList({
   const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen } = useShelfWindow(
     groupedShelves,
     grouped,
-    searching,
     isGroupCollapsed,
   );
   const visibleActiveRows = useMemo(
@@ -274,7 +276,6 @@ function InboxList({
           ["slopcop", slopcopOpen ? slopcop : []],
         ],
         grouped,
-        searching,
         isGroupCollapsed,
       ),
     [
@@ -286,7 +287,6 @@ function InboxList({
       waitingOpen,
       slopcop,
       slopcopOpen,
-      searching,
       grouped,
       isGroupCollapsed,
     ],
@@ -414,7 +414,7 @@ function InboxList({
           name={projectNameById.get(group.projectId) ?? "Unknown project"}
           families={group.families}
           attention={group.attention}
-          expanded={searching || !isGroupCollapsed(key)}
+          expanded={!isGroupCollapsed(key)}
           onToggle={() => toggleGroup(key)}
           onNewThread={onNewThread}
           {...projectMoveProps(group.projectId, groupIds, orderedProjectIds, moveProject)}
@@ -499,7 +499,6 @@ function InboxList({
                   status={status}
                   ready={isListReady(lifecycle, sidebar)}
                   count={shelvedTotal}
-                  searchQuery={searchQuery}
                   isCompactViewport={isCompactViewport}
                   onRetry={onRetry}
                 >
@@ -758,24 +757,17 @@ interface ShelfView {
 function useShelfWindow(
   groupedShelves: Record<InboxShelf, readonly ProjectGroupRows[]>,
   grouped: boolean,
-  searching: boolean,
   isGroupCollapsed: (key: string) => boolean,
 ) {
-  const [showCaptains, setShowCaptains] = useState(true);
-  const [showSnoozed, setShowSnoozed] = useState(false);
-  const [showSettled, setShowSettled] = useState(false);
+  // Pinned and Next Action always show; the rest fold.
+  const [captainsOpen, setCaptainsOpen] = useState(true);
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const [settledOpen, setSettledOpen] = useState(false);
   // Waiting and SlopCop are the active shelves worth folding away: Waiting's
   // rows are work you cannot act on, SlopCop's are reviews no one asked for
   // in this list, and either can outnumber Next Action several times over.
-  const [showWaiting, setShowWaiting] = useState(true);
-  const [showSlopcop, setShowSlopcop] = useState(false);
-  // Pinned and Next Action always show; the rest fold, and a search opens
-  // them all.
-  const captainsOpen = showCaptains || searching;
-  const waitingOpen = showWaiting || searching;
-  const slopcopOpen = showSlopcop || searching;
-  const snoozedOpen = showSnoozed || searching;
-  const settledOpen = showSettled || searching;
+  const [waitingOpen, setWaitingOpen] = useState(true);
+  const [slopcopOpen, setSlopcopOpen] = useState(false);
   // Every shelf in the order it draws. Captains sit right below Pinned so
   // explicit pins stay first while long-lived Captains stay above Next Action.
   const shelfViews: readonly ShelfView[] = [
@@ -783,28 +775,28 @@ function useShelfWindow(
     {
       shelf: "captains",
       label: "Captains",
-      fold: { expanded: captainsOpen, onToggle: () => setShowCaptains((open) => !open) },
+      fold: { expanded: captainsOpen, onToggle: () => setCaptainsOpen((open) => !open) },
     },
     { shelf: "nextAction", label: "Next Action" },
     {
       shelf: "waiting",
       label: "Waiting",
-      fold: { expanded: waitingOpen, onToggle: () => setShowWaiting((open) => !open) },
+      fold: { expanded: waitingOpen, onToggle: () => setWaitingOpen((open) => !open) },
     },
     {
       shelf: "slopcop",
       label: "SlopCop",
-      fold: { expanded: slopcopOpen, onToggle: () => setShowSlopcop((open) => !open) },
+      fold: { expanded: slopcopOpen, onToggle: () => setSlopcopOpen((open) => !open) },
     },
     {
       shelf: "snoozed",
       label: "Snoozed",
-      fold: { expanded: snoozedOpen, onToggle: () => setShowSnoozed((open) => !open) },
+      fold: { expanded: snoozedOpen, onToggle: () => setSnoozedOpen((open) => !open) },
     },
     {
       shelf: "settled",
       label: "Settled",
-      fold: { expanded: settledOpen, onToggle: () => setShowSettled((open) => !open) },
+      fold: { expanded: settledOpen, onToggle: () => setSettledOpen((open) => !open) },
     },
   ];
   const windowLayout = useMemo(
@@ -820,7 +812,7 @@ function useShelfWindow(
           { shelf: "settled", expanded: settledOpen, groups: groupedShelves.settled },
         ],
         grouped,
-        (key) => searching || !isGroupCollapsed(key),
+        (key) => !isGroupCollapsed(key),
       ),
     [
       groupedShelves,
@@ -830,7 +822,6 @@ function useShelfWindow(
       snoozedOpen,
       settledOpen,
       grouped,
-      searching,
       isGroupCollapsed,
     ],
   );
@@ -1051,15 +1042,11 @@ function useGroupedShelves(
 function collectVisibleActiveRows(
   entries: readonly (readonly [ActiveThreadShelf, readonly ProjectGroupRows[]])[],
   grouped: boolean,
-  searching: boolean,
   isGroupCollapsed: (key: string) => boolean,
 ) {
   return entries.flatMap(([shelf, groups]) =>
     groups.flatMap((group) =>
-      grouped &&
-      !group.ungrouped &&
-      !searching &&
-      isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
+      grouped && !group.ungrouped && isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
         ? []
         : group.rows.map((row) => ({ shelf, row })),
     ),
@@ -1242,6 +1229,35 @@ function useRowCommands({
     return () => forgetSidebarActions(published);
   }, [settle, canSettle, openNewCaptain]);
 
+  // The phone header's Settle reads this set, so it appears once the roster
+  // arrives and leaves while a request for the thread is under way, as the
+  // row's Settle waits. The owner's snapshot is a new map after every change,
+  // so a pending request republishes the set even when the roster does not.
+  const settleEntries = useSyncExternalStore(settleOwner.subscribe, settleOwner.snapshot);
+  const settleableKey = useMemo(
+    () =>
+      threads
+        .flatMap((entry) =>
+          entry.isArchived || isLongLivedThread(entry) || settleOwner.isBusy(entry.id)
+            ? []
+            : [entry.id],
+        )
+        .join("\n"),
+    // `settleEntries` is what `isBusy` reads.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    [threads, settleOwner, settleEntries],
+  );
+  // One set per distinct membership, so a roster update that changes nothing
+  // here republishes nothing.
+  const settleable = useMemo(
+    () => new Set(settleableKey === "" ? [] : settleableKey.split("\n")),
+    [settleableKey],
+  );
+  useLayoutEffect(() => {
+    publishSettleableThreads(settleable);
+    return () => forgetSettleableThreads(settleable);
+  }, [settleable]);
+
   const command = useCommittedEvent((command: RowCommand) => {
     switch (command.kind) {
       case "open":
@@ -1287,7 +1303,6 @@ function runActionIfPresent(
 function useInboxTree(
   threads: readonly PluginSidebarThread[],
   lifecycle: LifecycleApi,
-  searchQuery: string,
   captainIds: ReadonlySet<string>,
 ) {
   // Folded families are the backend's `expandedThreads` preference, kept
@@ -1311,21 +1326,19 @@ function useInboxTree(
       buildInboxTree(
         threads,
         (thread) => (lifecycle.shelfFor(thread) === "snoozed" ? "snoozed" : "active"),
-        searchQuery,
         {
           arrivals,
           snoozedAtFor: lifecycle.snoozedAtFor,
           captainIds,
         },
       ),
-    [lifecycle, searchQuery, threads, arrivals, captainIds],
+    [lifecycle, threads, arrivals, captainIds],
   );
   const shelves = useMemo(() => {
     const rows = (shelf: (typeof tree)[number]["shelf"]) =>
       visibleInboxRows(
         tree.filter((node) => node.shelf === shelf),
         collapsedThreads,
-        searchQuery,
       );
     return {
       pinned: rows("pinned"),
@@ -1336,7 +1349,7 @@ function useInboxTree(
       snoozed: rows("snoozed"),
       settled: rows("settled"),
     };
-  }, [collapsedThreads, searchQuery, tree]);
+  }, [collapsedThreads, tree]);
   // A row dropped into a folded family would vanish; the drop opens it.
   const revealFamily = useCommittedEvent((threadId: string) => {
     if (collapsedThreads.has(threadId)) toggleThread(threadId);
@@ -1376,7 +1389,6 @@ function InboxContent({
   status,
   ready,
   count,
-  searchQuery,
   isCompactViewport,
   onRetry,
   children,
@@ -1384,7 +1396,6 @@ function InboxContent({
   status: ReturnType<typeof useSidebarThreads>["status"];
   ready: boolean;
   count: number;
-  searchQuery: string;
   isCompactViewport: boolean;
   onRetry: () => void;
   children: React.ReactNode;
@@ -1407,7 +1418,7 @@ function InboxContent({
     return <InboxPlaceholder isCompactViewport={isCompactViewport} />;
   }
   if (count === 0) {
-    return <InboxStatus message={searchQuery.trim() ? "No threads found" : "No threads yet"} />;
+    return <InboxStatus message="No threads yet" />;
   }
   return children;
 }

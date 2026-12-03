@@ -59,6 +59,39 @@ export function useHasSidebarActions(): boolean {
   return useSyncExternalStore(subscribeBridge, hasSidebarActions, hasSidebarActions);
 }
 
+/**
+ * The threads the mounted inbox can settle right now: listed, active, and not
+ * staying open (lib/long-lived). Null while no inbox is mounted. Republished
+ * whenever the roster changes, so a header action evaluated before the roster
+ * arrived picks it up.
+ */
+let settleable: ReadonlySet<string> | null = null;
+const settleableListeners = new Set<() => void>();
+
+export function publishSettleableThreads(ids: ReadonlySet<string>): void {
+  settleable = ids;
+  for (const listener of settleableListeners) listener();
+}
+
+export function forgetSettleableThreads(ids: ReadonlySet<string>): void {
+  if (settleable !== ids) return;
+  settleable = null;
+  for (const listener of settleableListeners) listener();
+}
+
+const subscribeSettleable = (listener: () => void) => {
+  settleableListeners.add(listener);
+  return () => {
+    settleableListeners.delete(listener);
+  };
+};
+const readSettleable = () => settleable;
+
+/** {@link publishSettleableThreads}'s current set, or null without an inbox. */
+export function useSettleableThreads(): ReadonlySet<string> | null {
+  return useSyncExternalStore(subscribeSettleable, readSettleable, readSettleable);
+}
+
 // The palette row still asks for archiveThread; a settle is an archive plus
 // advancing to the next visible row.
 export const archiveThread = settleThread;

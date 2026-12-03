@@ -23,8 +23,6 @@ function row(id: string, projectId = "p1"): VisibleInboxRow {
       pinOrderKey: null,
       statusThread: thread,
       hasUnread: false,
-      matchesSearch: true,
-      matchesTitle: true,
     },
     depth: 0,
     parentId: null,
