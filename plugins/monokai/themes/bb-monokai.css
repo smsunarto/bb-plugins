@@ -204,10 +204,6 @@
   --control-background: #ebebec0a;
   --control-primary: #ebebec24;
   --control-primary-hover: #ebebec33;
-  --control-primary-active: #ebebec47;
-  --control-outline-active: #ebebec33;
-  --control-quiet-active: #ebebec24;
-  --control-ghost-open-active: #ebebec47;
   --control-primary-foreground: var(--foreground);
   --surface-recessed: #ebebec0a;
   --surface-recessed-solid: #1b1b1c;
@@ -1542,11 +1538,8 @@
 
 .dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[data-state="on"],
 .dark button[data-bb-control="outline"][data-state="on"],
-.dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"]):active:not(:disabled),
-.dark button.border.bg-card:active:not(:disabled),
 .dark button.border-input:not([role="checkbox"], [role="radio"][data-state="checked"], [role="radio"][data-state="unchecked"])[data-state="open"],
 .dark button.border.bg-card[data-state="open"],
-.dark button[data-bb-control="outline"]:active:not(:disabled),
 .dark button[data-bb-control="outline"][data-state="open"] {
   background-color: var(--surface-selected);
 }
@@ -1966,34 +1959,6 @@
   }
 }
 
-/* Shared @bb-plugins/ui filled actions press on touch. Their fills above are
- * unlayered, so the kit's own coarse-pointer press cannot show through. Each
- * press lightens one step past the fill's hover or open state: primary 20% to
- * 28%, secondary 8% to the 14% selected layer, and an open or toggled-on
- * outline 14% to the 20% active layer through --control-outline-active, which
- * popovers and menus do not remap the way they remap --state-active. Ghosts
- * and role-less outlines take the kit's press, which reads the
- * --control-quiet-active and --control-ghost-open-active tokens. bb's own
- * buttons keep bb's press, and desktop keeps none. */
-@media (pointer: coarse) {
-  .dark button[data-bb-control="outline"][data-state="open"]:active:not(:disabled),
-  .dark button[data-bb-control="outline"][data-state="on"]:active:not(:disabled),
-  /* A caller's border-input matches bb's border-input press above, which
-   * outranks the plain role selector; these tie it and come later. */
-  .dark button[data-bb-control="outline"].border-input[data-state="open"]:active:not(:disabled),
-  .dark button[data-bb-control="outline"].border-input[data-state="on"]:active:not(:disabled) {
-    background-color: var(--control-outline-active);
-  }
-
-  .dark button[data-bb-control="primary"]:active:not(:disabled) {
-    background-color: var(--control-primary-active);
-  }
-
-  .dark button[data-bb-control="secondary"]:active:not(:disabled) {
-    background-color: var(--surface-selected);
-  }
-}
-
 /* Tooltips use the same bg-primary utility as action buttons upstream, but
  * they are neutral informational surfaces. Keep the accent for links and
  * mentions; render tooltip content as an elevated dark control instead.
@@ -2004,13 +1969,32 @@
   color: var(--foreground);
 }
 
+/* A press paints nothing, in either appearance. bb's active: utilities fill a
+ * pressed sidebar button, menu item, or icon button a step past its hover on
+ * a mouse, and from rest on a phone, where bb's hover: utilities never apply.
+ * Here the pressed value waits out the press: a transition whose delay no
+ * press outlasts keeps the pre-press fill and ink showing, and on release the
+ * value they return to is the one still showing, so nothing moves. A trigger
+ * that opens on pointerdown leaves the rule, so its open fill shows at once.
+ * Captain's banner keeps its own press (another Captain's plugin). */
+.active\:bg-sidebar-accent:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:bg-sidebar-border:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:bg-state-active:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:bg-state-hover:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:bg-destructive\/20:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:text-destructive:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:text-foreground:active:not([data-state="open"], [data-bb-plugin="captain"] *),
+.active\:text-sidebar-accent-foreground:active:not([data-state="open"], [data-bb-plugin="captain"] *) {
+  transition:
+    background-color 0s 999999s,
+    color 0s 999999s;
+}
+
 /* Menu navigation highlights are quiet selections, not pressed actions.
  * Share the same mapping across model/reasoning popovers and all menus. */
 .dark .bg-popover,
 .dark [role="menu"] {
   --state-active: var(--state-hover);
-  /* An open ghost rests at the 8% hover layer here, so its press takes 14%. */
-  --control-ghost-open-active: var(--surface-selected);
 }
 
 /* bb draws menu dividers with bg-muted, which this palette maps to the 14%
@@ -2457,7 +2441,7 @@
   }
 
   /* No end padding: the first and last 44px buttons sit concentric with the
-   * pill's rounded ends, so a pressed fill keeps an even ring of pill. */
+   * pill's rounded ends, so a hover or open fill keeps an even ring of pill. */
   .dark [data-split-pane-id] > header [data-testid="app-page-header-content-row"] > div + div {
     gap: 0;
   }
@@ -2757,7 +2741,7 @@
     height: 44px;
   }
 
-  /* A pressed, active, or hovered control inside a pill fills a 36px circle
+  /* An open, active, or hovered control inside a pill fills a 36px circle
    * centred in its 44px target, leaving an even 4px of pill on every side;
    * a full-size fill met the pill's top and bottom but not its ends. A pinned
    * view paints its fill on the tab pill around its button, so the pill
@@ -4306,16 +4290,6 @@ diffs-container {
     .dark [role="menuitem"] {
       -webkit-user-select: none;
       user-select: none;
-    }
-
-    /* Filled composer submit, primary voice, and stop discs respond with a small press scale. */
-    @media (prefers-reduced-motion: no-preference) {
-      .dark button[data-t3-composer-submit-kind]:active:not(:disabled),
-      .dark button[data-t3-composer-voice].bg-foreground:active:not(:disabled),
-      .dark button[data-t3-composer-stop]:active:not(:disabled) {
-        scale: 0.96;
-        transition-duration: 0ms;
-      }
     }
   }
 }

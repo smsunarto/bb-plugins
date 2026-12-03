@@ -9,7 +9,6 @@ const themeCss = await readFile(new URL("../themes/bb-monokai.css", import.meta.
 const CLS_TOUCH_NONE = ["touch", "none"].join("-");
 const CLS_SELECT_TEXT = ["select", "text"].join("-");
 const CLS_BG_FOREGROUND = ["bg", "foreground"].join("-");
-const CLS_ACTIVE_SCALE = "fx-active-scale";
 
 let browser: Browser;
 
@@ -35,7 +34,6 @@ function fixtureHtml(): string {
       .${CLS_TOUCH_NONE} { touch-action: none; }
       .${CLS_SELECT_TEXT} { user-select: text; -webkit-user-select: text; }
       .${CLS_BG_FOREGROUND} { background-color: var(--foreground); }
-      .${CLS_ACTIVE_SCALE}:active { scale: 0.92; }
     }
     body { margin: 0; padding: 24px; background: var(--background); display: flex; flex-direction: column; gap: 20px; }
     .fx-disc { width: 44px; height: 48px; border-radius: 9999px; color: var(--background); }
@@ -72,11 +70,10 @@ function fixtureHtml(): string {
   <textarea id="composer-textarea">Editable textarea</textarea>
   <div id="editable-div" contenteditable="true">Rich text</div>
 
-  <!-- Composer filled submit, primary voice, stop, utility-scaled, disabled, and transparent mic buttons -->
+  <!-- Composer filled submit, primary voice, stop, disabled, and transparent mic buttons -->
   <button id="send-disc" type="button" class="fx-disc ${CLS_BG_FOREGROUND}" data-t3-composer-submit-kind="ArrowUp">Send</button>
   <button id="voice-disc" type="button" class="fx-disc ${CLS_BG_FOREGROUND}" data-t3-composer-voice="">Voice</button>
   <button id="stop-disc" type="button" class="fx-stop" data-t3-composer-stop="">Stop</button>
-  <button id="custom-scale-send" type="button" class="fx-disc ${CLS_BG_FOREGROUND} ${CLS_ACTIVE_SCALE}" data-t3-composer-submit-kind="ArrowUp">Custom</button>
   <button id="disabled-send" type="button" disabled class="fx-disc ${CLS_BG_FOREGROUND}" data-t3-composer-submit-kind="ArrowUp">Disabled</button>
   <button id="transparent-mic" type="button" class="fx-mic" data-t3-composer-voice="">Mic</button>
 </body>
@@ -113,7 +110,7 @@ describe("bb Monokai touch feel (coarse pointer)", () => {
     expect(themeCss).not.toMatch(/bbui-[0-9a-f]{8,}-/);
   });
 
-  test("applies tap highlight, layered touch-action/user-select, and press scale on filled Send/Voice/Stop only at 390px", async () => {
+  test("applies tap highlight and layered touch-action/user-select at 390px, and no composer press", async () => {
     const ctx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 3,
@@ -166,19 +163,15 @@ describe("bb Monokai touch feel (coarse pointer)", () => {
       expect(checks.textareaSelect).toBe("auto");
       expect(checks.editableSelect).toBe("auto");
 
-      // Filled Send, primary Voice, and Stop discs scale 0.96 without changing fill.
-      for (const selector of ["#send-disc", "#voice-disc", "#stop-disc"]) {
-        const { rest, active } = await readActiveStyle(page, selector);
-        expect(active.bg).toBe(rest.bg);
-        expect(active.scale).toBe("0.96");
-      }
-
-      // Utility-owned active scale beats @layer base.
-      const customScale = await readActiveStyle(page, "#custom-scale-send");
-      expect(customScale.active.scale).toBe("0.92");
-
-      // Transparent mic, disabled Send, and plain buttons never scale or change fill.
-      for (const selector of ["#transparent-mic", "#disabled-send", "#plain-btn"]) {
+      // A press paints nothing: no composer disc, mic, or plain button scales or changes fill.
+      for (const selector of [
+        "#send-disc",
+        "#voice-disc",
+        "#stop-disc",
+        "#transparent-mic",
+        "#disabled-send",
+        "#plain-btn",
+      ]) {
         const { rest, active } = await readActiveStyle(page, selector);
         expect(active.bg).toBe(rest.bg);
         expect(active.scale).toBe("none");
