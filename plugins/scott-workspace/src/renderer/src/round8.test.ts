@@ -1,7 +1,7 @@
-// BBP-250 round 8 review: the reviewer's repros, in real tabs (testing/windows.ts). Row versions known to hold the same
-// content (an undo's put-back, a rename saved again over its own revision) are recorded once per document and followed
-// by every step, whatever order replies come in; a step keeps nothing from later undos, answered or not; and an undo
-// builds its revision lookup once.
+// BBP-250 round 8 review: the reviewer's repros, in real tabs (testing/windows.ts), as of round 10's Undo on settled
+// state: a rename saved again as it was is a step that changed nothing, undone on the way to the one below; an undo
+// waits for every reply, so a failed action leaves no step and an unanswered one holds Undo; and an undo builds its
+// revision lookup once.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pause, resetServer, server, settle, window } from "./testing/windows";
 
@@ -59,49 +59,53 @@ describe("round 8, finding 1: a rename saved again carries the row's own transit
     expect(w.held.length).toBe(1);
     w.mode = "online";
     await w.data.act({ kind: "setPriority", ids: [id], priority: 3 });
-    expect(await w.data.undo()).toBe(true);
-    expect(row().priority).toBe(0);
+    // Round 10: the undo waits for the resave's answer, then undoes the priority.
+    const first = w.data.undo();
+    await settle();
+    expect(row().priority).toBe(3);
     await w.release();
+    expect(await first).toBe(true);
+    expect(row().priority).toBe(0);
     await w.sync();
     expect(await w.data.undo()).toBe(true);
     expect(row().title).toBe("Base");
   });
 });
 
-describe("round 8, finding 2: a failed or unanswered step keeps nothing from later undos", () => {
-  for (const mode of ["offline", "holdReply"] as const)
-    it(`after ${mode}, 90 undos of another task leave the step as it was`, async () => {
-      // The reviewer's repro.
-      const ws = resetServer();
-      const id = ws.run({ kind: "createTask", task: make("A") }).taskId!;
-      const other = ws.run({ kind: "createTask", task: make("B", "x".repeat(4096)) }).taskId!;
-      const w = await window("review");
-      w.mode = mode;
-      const pending = w.data.act({ kind: "setPriority", ids: [id], priority: 2 });
-      await settle();
-      if (mode === "offline") expect(await pending).toBeNull();
-      w.mode = "online";
-      for (let i = 0; i < 90; i++) {
-        await w.data.act({ kind: "setStatus", ids: [other], status: "done" });
-        expect(await w.data.undo()).toBe(true);
-      }
-      const kept = w.data.undoRetained();
-      const first = kept.steps[0];
-      if (mode === "offline") {
-        // Definitively failed: it may be gone; kept, it holds nothing from the undos since.
-        if (first) expect(first).toMatchObject({ known: false, logged: 0 });
-        expect(first?.bytes ?? 0).toBeLessThan(100);
-        expect(kept.logs).toBe(0);
-      } else {
-        // Unanswered: still there, holding only the 90 transitions' ids and versions for its answer.
-        expect(first).toMatchObject({ known: false });
-        expect(first!.bytes).toBeLessThan(100);
-        expect(first!.logged).toBeLessThanOrEqual(90);
-        expect(kept.logs).toBe(1);
-      }
-      await w.release();
-      await pending;
-    });
+describe("round 8, finding 2, as of round 10: a failed step goes, an unanswered one holds Undo", () => {
+  it("after offline, the failed action leaves nothing to undo however many undos follow", async () => {
+    const ws = resetServer();
+    const id = ws.run({ kind: "createTask", task: make("A") }).taskId!;
+    const other = ws.run({ kind: "createTask", task: make("B", "x".repeat(4096)) }).taskId!;
+    const w = await window("review");
+    w.mode = "offline";
+    expect(await w.data.act({ kind: "setPriority", ids: [id], priority: 2 })).toBeNull();
+    w.mode = "online";
+    for (let i = 0; i < 90; i++) {
+      await w.data.act({ kind: "setStatus", ids: [other], status: "done" });
+      expect(await w.data.undo()).toBe(true);
+    }
+    expect(await w.data.undo()).toBe(false);
+    expect(ws.snapshot().tasks.find((t) => t._id === id)?.priority).toBe(0);
+  });
+
+  it("after holdReply, Undo waits for the answer, says so, then undoes it", async () => {
+    const ws = resetServer();
+    const id = ws.run({ kind: "createTask", task: make("A") }).taskId!;
+    const w = await window("review");
+    w.mode = "holdReply";
+    const pending = w.data.act({ kind: "setPriority", ids: [id], priority: 2 });
+    await settle();
+    w.mode = "online";
+    const undone = w.data.undo();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(w.toasts.map((t) => t[0])).toContain("Waiting for save…");
+    expect(ws.snapshot().tasks.find((t) => t._id === id)?.priority).toBe(2);
+    await w.release();
+    await pending;
+    expect(await undone).toBe(true);
+    expect(ws.snapshot().tasks.find((t) => t._id === id)?.priority).toBe(0);
+  });
 });
 
 describe("round 8, finding 3: a bulk undo builds its revision lookup once", () => {

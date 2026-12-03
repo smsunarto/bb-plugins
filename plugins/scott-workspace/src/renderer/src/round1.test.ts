@@ -201,7 +201,9 @@ describe("round 1, finding 6: a rename's retry keeps its callbacks", () => {
     expect(conflict).toHaveBeenCalled();
   });
 
-  it("a failed attempt leaves nothing on the undo stack", async () => {
+  it("a failed attempt is one step, answered by its resend: Undo waits for it, then undoes the rename", async () => {
+    // Round 10: a failure with no refusal may have reached the server, so its step waits for the saver's resend, which
+    // the undo's read prompts.
     const a = await window("A");
     a.mode = "offline";
     a.saver.save(task, "title", "Rename", a.seen(task, "title"), {
@@ -209,6 +211,9 @@ describe("round 1, finding 6: a rename's retry keeps its callbacks", () => {
     });
     await pause();
     a.mode = "online";
+    expect(await a.data.undo()).toBe(true);
+    await pause();
+    expect(serverText(task).title).toBe("Base");
     expect(await a.data.undo()).toBe(false);
   });
 });
