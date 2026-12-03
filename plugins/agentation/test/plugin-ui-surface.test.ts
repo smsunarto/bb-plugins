@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import test from "node:test";
 
 import { pluginUiSurfaceFor } from "../lib/plugin-ui-surface.ts";
@@ -76,6 +77,8 @@ test("every bb plugin component boundary maps to its public SDK surface", () => 
   for (const [slotKind, surface] of [
     ["composerAction", "composer.actions"],
     ["threadContextSegment/summary", "experimental_threadContextSegment.summary"],
+    ["threadRail", "experimental_threadRail"],
+    ["threadRailOutline", "experimental_threadRailOutline"],
   ] as const) {
     const target = withFiber(new FakeElement(), {
       return: {
@@ -88,6 +91,25 @@ test("every bb plugin component boundary maps to its public SDK surface", () => 
       surfaceId: "example",
     });
   }
+});
+
+test("every role file a boundary names exists for Plugin prompts to edit", () => {
+  for (const surface of Object.values(PUBLIC_SURFACE_BY_SLOT_KIND)) {
+    const context = pluginUiSurfacePromptContext(surface);
+    if ("roleFile" in context) {
+      assert.ok(
+        existsSync(new URL(`../instructions/${context.roleFile}.md`, import.meta.url)),
+        context.roleFile,
+      );
+    }
+  }
+});
+
+test("the retired thread header action still names its registration", () => {
+  assert.equal(
+    pluginUiSurfacePromptContext("experimental_threadHeaderAction").registration,
+    "app.slots.experimental_threadHeaderAction",
+  );
 });
 
 test("a sidebar navigation row names both the drawing plugin and the entry", () => {

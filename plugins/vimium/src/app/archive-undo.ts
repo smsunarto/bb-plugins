@@ -1,15 +1,19 @@
-// BB 0.41–0.42 expose archive restoration and navigation only through these
-// toast controls. Keep core responsible for restoring the thread and children.
+// bb exposes archive restoration and navigation only through these toast
+// controls. Keep core responsible for restoring the thread and children.
 const TOAST_SELECTOR = "[data-sonner-toast].bb-app-toast";
+// bb's AppToastContent marks its title and description; Undo is the toast's
+// cancel action, laid out apart from both (bb 0.51).
+const TITLE_SELECTOR = '[data-testid="app-toast-title"]';
+const OPEN_SELECTOR = '[data-testid="app-toast-description"] button[title]';
+// bb titles it "Thread archived" since bb#5103 and "Thread Archived" before.
+const ARCHIVED_TITLE = "thread archived";
 
 function archiveControls(toast: Element) {
-  const content = toast.querySelector(":scope > div > div > div:nth-child(2)");
-  if (content?.firstElementChild?.textContent?.trim() !== "Thread Archived") return null;
-  const details = content.children[1];
-  const open = details?.querySelector<HTMLButtonElement>(":scope > div button[title]");
-  const undo = [...(details?.children ?? [])].find(
-    (element): element is HTMLButtonElement =>
-      element instanceof HTMLButtonElement && element.textContent?.trim() === "Undo",
+  const title = toast.querySelector(TITLE_SELECTOR)?.textContent?.trim().toLowerCase();
+  if (title !== ARCHIVED_TITLE) return null;
+  const open = toast.querySelector<HTMLButtonElement>(OPEN_SELECTOR);
+  const undo = [...toast.querySelectorAll("button")].find(
+    (button) => button !== open && button.textContent?.trim() === "Undo",
   );
   return open && undo && !undo.disabled ? { open, undo } : null;
 }

@@ -19,15 +19,20 @@ function mount() {
   return controller;
 }
 
-// BB's custom AppToastContent markup, including the thread title's own button.
-function toast(title = "Thread Archived", threadTitle = "Archived thread") {
+// bb 0.51's AppToastContent markup for a single archived thread, trimmed from
+// a live toast: the title, the thread title's own button in the description,
+// Undo in its own action row, and Sonner's close button.
+function toast(title = "Thread archived", threadTitle = "Archived thread") {
   const element = document.createElement("li");
   element.className = "bb-app-toast";
   element.setAttribute("data-sonner-toast", "");
-  element.innerHTML = `<div><div><div></div><div><div><div></div></div><div><div data-testid="app-toast-description"><span><button title="Open thread"></button></span></div><button>Undo</button></div></div><button aria-label="Dismiss notification">×</button></div></div>`;
-  element.querySelector("div > div > div:nth-child(2) > div > div")!.textContent = title;
-  const open = element.querySelector<HTMLButtonElement>("button[title]")!;
-  open.textContent = threadTitle;
+  element.innerHTML = `<div><div><div></div><div><div><div><div data-testid="app-toast-title"></div></div></div><div><div><div data-testid="app-toast-description"><span><button type="button"><span class="bb-thread-title"></span></button></span></div></div><div><button type="button">Undo</button></div></div></div></div><button type="button" aria-label="Close toast">×</button></div>`;
+  element.querySelector('[data-testid="app-toast-title"]')!.textContent = title;
+  const open = element.querySelector<HTMLButtonElement>(
+    '[data-testid="app-toast-description"] button',
+  )!;
+  open.title = threadTitle;
+  open.querySelector(".bb-thread-title")!.textContent = threadTitle;
   const undo = [...element.querySelectorAll("button")].find(
     (button) => button !== open && button.textContent === "Undo",
   )!;
@@ -53,7 +58,7 @@ function press(target: EventTarget = window, extra: KeyboardEventInit = {}) {
 }
 
 test("clicking Undo restores then opens that exact thread, even when its title is Undo", () => {
-  const archived = toast("Thread Archived", "Undo");
+  const archived = toast("Thread archived", "Undo");
   mount();
   archived.undo.click();
   expect(archived.restore).toHaveBeenCalledTimes(1);
@@ -77,6 +82,14 @@ test("Shift+E chooses the newest archive and skips consumed and removed toasts",
   expect(unrelated.restore).not.toHaveBeenCalled();
   press();
   expect(removed.restore).not.toHaveBeenCalled();
+});
+
+test("Shift+E still matches the older Thread Archived casing", () => {
+  const archived = toast("Thread Archived");
+  mount();
+  expect(press()).toBe(false);
+  expect(archived.restore).toHaveBeenCalledTimes(1);
+  expect(archived.navigate).toHaveBeenCalledTimes(1);
 });
 
 test("Shift+E leaves editable fields and modified keys alone", () => {
