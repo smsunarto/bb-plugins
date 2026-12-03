@@ -121,7 +121,7 @@ export function Toolbar({
             />
           </ToolButton>
         ) : null}
-        <Separator orientation="vertical" className="mx-1 h-6" />
+        <Separator orientation="vertical" className="mx-1 h-6 self-center" />
         <ToolButton
           label="Undo"
           hint={UNDO}
@@ -222,7 +222,7 @@ function ColourRow({ color, onDone }: { color: ColorId; onDone: (color: ColorId 
       >
         <Icon name="ArrowLeft" aria-hidden />
       </Button>
-      <Separator orientation="vertical" className="mx-1 h-6" />
+      <Separator orientation="vertical" className="mx-1 h-6 self-center" />
       <Swatches color={color} onColor={onDone} onTap={onDone} onKeyDown={onKeyDown} />
     </div>
   );
