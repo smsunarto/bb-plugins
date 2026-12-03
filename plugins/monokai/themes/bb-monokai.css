@@ -632,6 +632,13 @@
   background-color: transparent;
 }
 
+/* An empty split's right panel ("This pane has no right panel") sits on bb's
+ * page --background, so with no divider it ran into the thread beside it.
+ * It takes the right panel's --sidebar ground instead. */
+.dark [data-testid="split-workspace-empty-panel-state"] {
+  background-color: var(--sidebar);
+}
+
 /* Info tab text: names and values in foreground, labels and icons muted, and
  * the faint tier only for "where" text and the "N more" toggles. bb's
  * thread-storage folder rows fade the name itself, so a folder read fainter

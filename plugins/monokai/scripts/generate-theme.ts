@@ -706,8 +706,16 @@ const requiredRules: Array<{
     declarations: { "border-color": "transparent" },
   },
   {
+    selector: ".dark #thread-detail-secondary-panel-handle",
+    declarations: { width: "0", "background-color": "transparent" },
+  },
+  {
     selector: ".dark #split-workspace-empty-secondary-panel-handle",
     declarations: { width: "0", "background-color": "transparent" },
+  },
+  {
+    selector: '.dark [data-testid="split-workspace-empty-panel-state"]',
+    declarations: { "background-color": "var(--sidebar)" },
   },
   {
     selector: ".dark #thread-detail-secondary-panel-handle > span + span",
