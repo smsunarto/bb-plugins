@@ -47,7 +47,10 @@ const STATUS_LABEL: Readonly<Record<string, string>> = {
 export type ActiveTaskTone = "active" | "warning" | "destructive" | "success" | "muted";
 
 export type ActiveTaskState = {
+  /** The row's short status, about 12 characters, such as "Ready" or "Needs Captain". */
   label: string;
+  /** The full wording for tooltips and accessible names, such as "Implement waiting on Captain". */
+  full: string;
   tone: ActiveTaskTone;
 };
 
@@ -67,33 +70,35 @@ export function activeWorkTasks(tasks: readonly CaptainTaskItem[] | undefined): 
 }
 
 /**
- * Concise crew / task state for one active task in the Captain banner,
- * such as "Implement working", "Review running", or "Waiting on ship".
+ * One active task's state in the Captain banner: a short label that fits a
+ * one-line row ("Ready", "Needs Captain") and the full wording, naming
+ * the crew's role, for its tooltip and accessible name.
  */
 export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
-  if (isWaitingOnShip(task)) return { label: "Waiting on ship", tone: "success" };
+  if (isWaitingOnShip(task))
+    // "Ready" alone: the row's leading merge glyph and its PR link already say ship.
+    return { label: "Ready", full: "Waiting on ship", tone: "success" };
   const crew = task.crew;
   if (crew !== null) {
     const role = crew.role ?? "Crew";
     switch (crew.state) {
       case "needs-input":
-        return { label: `${role} needs input`, tone: "warning" };
+        return { label: "Needs you", full: `${role} needs input`, tone: "warning" };
       case "errored":
-        return { label: `${role} errored`, tone: "destructive" };
+        return { label: "Errored", full: `${role} errored`, tone: "destructive" };
       case "working":
-        return {
-          label: role === "Review" ? "Review running" : `${role} working`,
-          tone: "active",
-        };
+        return role === "Review"
+          ? { label: "Reviewing", full: "Review running", tone: "active" }
+          : { label: "Working", full: `${role} working`, tone: "active" };
       case "idle":
         // It reported since it was last told: the Captain holds the next move.
         return crewWaitingOn(crew) === "captain"
-          ? { label: `${role} waiting on Captain`, tone: "active" }
-          : { label: `${role} idle`, tone: "muted" };
+          ? { label: "Needs Captain", full: `${role} waiting on Captain`, tone: "active" }
+          : { label: "Idle", full: `${role} idle`, tone: "muted" };
     }
   }
-  if (task.status === "in_review") return { label: "In review", tone: "muted" };
-  return { label: "In progress", tone: "muted" };
+  if (task.status === "in_review") return { label: "In review", full: "In review", tone: "muted" };
+  return { label: "In progress", full: "In progress", tone: "muted" };
 }
 
 /** Route to a task in the Tasks plugin. */
@@ -116,7 +121,9 @@ function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem
   const onCaptain = taskWaitingOn(task) === "captain";
   return {
     name: waitingOnShip ? "GitMerge" : onCaptain ? "Clock" : CREW_GLYPH[crew.state].icon,
-    showOnMobile: crew.state === "errored" || crew.state === "needs-input" || waitingOnShip,
+    // On phones the row's leading merge glyph already says ready to ship, so
+    // only a crew that errored or needs input spends width on its own glyph.
+    showOnMobile: crew.state === "errored" || crew.state === "needs-input",
   };
 }
 
@@ -235,7 +242,7 @@ function BannerTaskRow({
   const role = crew?.role ?? "Crew";
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
-  const tooltip = `${task.key} ${task.title}\n${state.label}${waitingLine(task)}`;
+  const tooltip = `${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
   const waitingOnShip = isWaitingOnShip(task);
   const icon = crew === null ? null : bannerCrewIcon(task, crew);
   // A task waiting on ship opens its change, as the ship ask's links card does.
@@ -253,23 +260,39 @@ function BannerTaskRow({
         className={cn(
           TAP,
           surface.bannerHover,
-          "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "flex min-w-36 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
         )}
       >
         <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
-        <span className="flex min-w-0 flex-1 flex-col-reverse gap-0.5 sm:flex-row sm:items-center sm:gap-1.5">
-          <span className="shrink-0 font-mono text-2xs leading-3.5 text-muted-foreground tabular-nums">
+        {/*
+          One line: the key stays whole beside the title, and the title takes
+          the ellipsis. The link never narrows below min-w-36, which leaves a
+          long key a few title characters; past that the state label truncates.
+        */}
+        <span
+          data-testid="captain-task-row-line"
+          className="flex min-w-0 flex-1 items-baseline gap-1.5 whitespace-nowrap"
+        >
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {task.key}
           </span>
-          <span className="min-w-0 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext] sm:flex-1">
+          <span className="min-w-0 flex-1 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext]">
             {task.title}
           </span>
         </span>
         {crew === null ? (
-          <span className={cn("ms-2 shrink-0 text-2xs whitespace-nowrap", toneClass)}>
-            {state.label}
-          </span>
+          <>
+            {/* Shows the short state; the link's accessible name takes the full one. */}
+            <span
+              aria-hidden
+              title={state.full}
+              className={cn("ms-2 shrink-0 text-2xs whitespace-nowrap", toneClass)}
+            >
+              {state.label}
+            </span>
+            <span className="sr-only">, {state.full}</span>
+          </>
         ) : null}
       </UrlLink>
       {crew === null || icon === null ? null : (
@@ -277,12 +300,12 @@ function BannerTaskRow({
           type="button"
           size="xs"
           variant="ghost"
-          aria-label={`Open ${task.key}'s ${role} thread, ${state.label}`}
-          title={`Open ${task.key}'s ${role} thread · ${state.label}`}
+          aria-label={`Open ${task.key}'s ${role} thread, ${state.full}`}
+          title={`Open ${task.key}'s ${role} thread · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
           className={cn(
             TAP,
             surface.bannerHover,
-            "me-1.5 shrink-0 gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
+            "me-1.5 min-w-0 shrink gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
             toneClass,
           )}
           onClick={() => onOpenCrew(crew.threadId)}
@@ -292,8 +315,8 @@ function BannerTaskRow({
             aria-hidden
             className={cn("size-3 shrink-0", !icon.showOnMobile && "max-sm:hidden")}
           />
-          <span>{state.label}</span>
-          {waitingOnShip ? null : <CrewClock crew={crew} className="opacity-75" />}
+          <span className="min-w-0 truncate">{state.label}</span>
+          {waitingOnShip ? null : <CrewClock crew={crew} compact className="opacity-75" />}
         </CompactButton>
       )}
       {firstPr === null ? null : <RowPrLinks first={firstPr} prs={prs} />}
@@ -306,9 +329,9 @@ function BannerTaskRow({
  * in Tasks (in the banner, a task waiting on ship opens its change instead,
  * and links its PR on GitHub beside it)
  * and its crew thread from the trailing control; Overview keeps an
- * icon-only thread button while the banner pairs the shared crew glyph with the
- * active state label and stacks the key under the title on phones so long and
- * RTL titles stay readable.
+ * icon-only thread button while the banner pairs the shared crew glyph with a
+ * short state label on one line: key, title, state, PR. The title truncates
+ * first; the full state wording is in the tooltip and accessible name.
  */
 export function TaskRow({
   task,

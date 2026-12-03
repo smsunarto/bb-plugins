@@ -235,7 +235,7 @@ export function InProgressLoadingRow({
               )}
             >
               <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted motion-reduce:animate-none" />
-              <span className="flex min-w-0 flex-1 flex-col-reverse gap-0.5 sm:flex-row sm:items-center sm:gap-1.5">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
                 <span className="h-3.5 w-12 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
                 <span className="h-4 w-3/5 animate-pulse rounded bg-muted motion-reduce:animate-none" />
               </span>

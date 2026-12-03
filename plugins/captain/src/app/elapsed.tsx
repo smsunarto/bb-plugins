@@ -4,7 +4,7 @@
  * A surface that stays mounted while hidden, such as the Overview tab, wraps
  * its rows in `ClockLive value={visible}` so they stop the clock.
  */
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 import { cn } from "@bb-plugins/ui/utils";
 import { crewWaitingOn, formatElapsed, type CrewActivity } from "../contract/crew-activity.ts";
 import { age } from "../contract/queue.ts";
@@ -71,12 +71,26 @@ export function Elapsed({ since, className }: { since: number; className?: strin
   );
 }
 
-/** `12m ago` since `at`, on the same clock; it re-renders once a minute. */
-export function Ago({ at, className }: { at: number; className?: string }) {
+/** `12m ago` since `at`, on the same clock; it re-renders once a minute. `compact` drops the "ago": `12m`, or `now`. */
+export function Ago({
+  at,
+  compact = false,
+  className,
+}: {
+  at: number;
+  compact?: boolean;
+  className?: string;
+}) {
   const minutes = useMinutesSince(at);
+  const text =
+    minutes === 0
+      ? compact
+        ? "now"
+        : "just now"
+      : `${age(at + minutes * 60_000, at)}${compact ? "" : " ago"}`;
   return (
     <time dateTime={new Date(at).toISOString()} className={cn("tabular-nums", className)}>
-      {minutes === 0 ? "just now" : `${age(at + minutes * 60_000, at)} ago`}
+      {text}
     </time>
   );
 }
@@ -84,14 +98,33 @@ export function Ago({ at, className }: { at: number; className?: string }) {
 /**
  * What a crew row adds after its state: how long a working crew has been at
  * it, or how long ago a crew waiting on the Captain reported. Nothing otherwise.
+ * `compact` leads with a `·` separator and drops the "ago", for the banner's
+ * one-line rows: `Needs Captain · 6d`.
  */
-export function CrewClock({ crew, className }: { crew: CrewActivity; className?: string }) {
-  if (!useContext(ClockLive)) return null;
+export function CrewClock({
+  crew,
+  compact = false,
+  className,
+}: {
+  crew: CrewActivity;
+  compact?: boolean;
+  className?: string;
+}) {
+  const live = useContext(ClockLive);
+  if (!live) return null;
+  let clock: ReactNode = null;
   if (crew.state === "working" && crew.since != null) {
-    return <Elapsed since={crew.since} className={className} />;
+    clock = <Elapsed since={crew.since} className={className} />;
+  } else if (crewWaitingOn(crew) === "captain" && crew.reportedAt != null) {
+    clock = <Ago at={crew.reportedAt} compact={compact} className={className} />;
   }
-  if (crewWaitingOn(crew) === "captain" && crew.reportedAt != null) {
-    return <Ago at={crew.reportedAt} className={className} />;
-  }
-  return null;
+  if (clock === null || !compact) return clock;
+  return (
+    <>
+      <span aria-hidden className={className}>
+        ·
+      </span>
+      {clock}
+    </>
+  );
 }

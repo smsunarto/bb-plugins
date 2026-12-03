@@ -855,7 +855,7 @@ export type CaptainTaskItem = z.infer<typeof captainTask>;
 
 /**
  * A ready task whose crew, if any, sits idle: only shipping is left. The
- * banner labels it "Waiting on ship" and opens its change; the server looks
+ * banner labels it "Ready" (in full, "Waiting on ship") and opens its change; the server looks
  * up `sourceControl` only for these rows.
  */
 export function isWaitingOnShip(task: Pick<CaptainTaskItem, "ready" | "crew">): boolean {
