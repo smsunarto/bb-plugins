@@ -22,22 +22,24 @@
  * system font, so it only confirms that.
  *
  * `apply` targets an instance made by scripts/test-instance.ts (default
- * BB_THREAD_ID; that script is not on main yet, see BBP-289). Before writing
- * anything it checks that the instance's `bb` wrapper reaches the instance's
- * own loopback port and data dir, and that bb Monokai loads from the
- * instance's source copy. It then installs or enables bb Monokai, selects the
- * bb Monokai theme, and sets `uiFont` to SF Pro. Run it after every `up` and
- * `sync`: a sync disables plugins it did not install itself.
+ * BB_THREAD_ID; that script is not on main yet, see BBP-289). Before it
+ * installs fonts or writes anything, it checks that the instance's `bb`
+ * wrapper reaches the instance's own loopback port and data dir, that its
+ * plugin list is readable, and that bb Monokai's source is physically inside
+ * the instance's source copy. It then installs host fonts, installs or
+ * enables bb Monokai, selects the bb Monokai theme, and sets `uiFont` to SF
+ * Pro. Run it after every `up` and `sync`: a sync disables plugins it did not
+ * install itself.
  *
- * `check` reads which fonts Chrome drew (DevTools `CSS.getPlatformFontsForNode`)
- * for every element with text that is visible in the viewport, whatever its
- * CSS font-family, except code and monospace text, which has its own
- * typography. `document.fonts.check` is no use: it answers true for fonts that
- * do not exist. It exits 1, naming the fonts that drew instead, when the
- * page's UI font stack is not the expected one or when any counted glyph came
- * from another text font (emoji, symbol, math, and CJK fallbacks excepted).
- * phone-shot.ts runs the same
- * check before every capture.
+ * `check` catches a wrong setup, not every glyph on screen. It fails when
+ * (a) the page's UI font stack (`--font-sans`) is not the expected one,
+ * (b) a few known bb UI elements (a sidebar row, the page header, a button, a
+ * settings label; those not drawn are skipped) draw their own Latin text in
+ * another font, or (c) a probe element it inserts with the expected stack
+ * falls back, which means the font is not installed. It reads the fonts
+ * Chrome drew (DevTools `CSS.getPlatformFontsForNode`); `document.fonts.check`
+ * is no use, as it answers true for fonts that do not exist. phone-shot.ts
+ * runs the same check before every capture.
  *
  * Known limit: bb core's mobile E2E harness (apps/mobile/e2e) runs core's
  * own backend with its default Inter, which this script does not configure.
@@ -51,6 +53,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -73,12 +76,6 @@ const RENDERED: Record<UiFont, RegExp> = {
   "SF Pro": /^(SF Pro|\.SF|System Font|\.AppleSystemUIFont)/i,
   "Inter (Default)": /^Inter\b/i,
 };
-
-/** Fallback fonts for glyphs SF Pro and Inter do not have, which may draw beside them. */
-const GLYPH_FALLBACK = /emoji|symbol|math|cjk/i;
-
-/** Text with its own typography, which the UI font does not apply to. */
-const EXEMPT_SELECTOR = "code, pre, kbd, samp, .xterm, .monaco-editor, .cm-editor";
 
 // ---------------------------------------------------------------- host fonts
 
@@ -233,27 +230,40 @@ function verifiedSfPro(): string {
       verifyDigest(join(unpacked, file), sha);
       renameSync(join(unpacked, file), join(faces, file));
     }
-    // A damaged cache is moved aside, not deleted in place, so a reader never sees it half gone.
-    if (existsSync(published)) renameSync(published, `${published}.invalid-${process.pid}`);
-    try {
-      renameSync(faces, published);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
-      // Another installer published first; use its copy once it checks out.
-    }
+    publishFaces(faces, published, SF_PRO_PIN.faces);
     if (!cacheIsValid(published, SF_PRO_PIN.faces)) {
       throw new Error(`${published} does not match ${PIN_PATH} after publishing`);
     }
     return published;
   } finally {
     rmSync(staging, { recursive: true, force: true });
-    for (const entry of readdirSync(root)) {
-      if (entry.startsWith(`${SF_PRO_PIN.sha256}.invalid-${process.pid}`)) {
-        rmSync(join(root, entry), { recursive: true, force: true });
-      }
-    }
   }
+}
+
+/**
+ * Publishes verified faces from `staged` at `published` by rename. A valid
+ * cache already there, such as one a concurrent installer just published,
+ * stays in place untouched ("kept"). Only an invalid one is moved aside and
+ * replaced ("replaced"). `staged` is consumed unless kept.
+ */
+export function publishFaces(
+  staged: string,
+  published: string,
+  faces: Record<string, string>,
+): "published" | "kept" | "replaced" {
+  try {
+    renameSync(staged, published);
+    return "published";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+  }
+  if (cacheIsValid(published, faces)) return "kept";
+  const aside = `${published}.invalid-${process.pid}-${Date.now()}`;
+  renameSync(published, aside);
+  renameSync(staged, published);
+  rmSync(aside, { recursive: true, force: true });
+  return "replaced";
 }
 
 /** Why this host cannot draw SF Pro, or null when it can. Reads only. */
@@ -322,70 +332,72 @@ function pinFrom(dmg: string): string {
 
 // ---------------------------------------------------------------- in-browser check
 
-export type RenderedFace = {
-  family: string;
-  postScriptName: string;
-  custom: boolean;
-  glyphs: number;
-  weight: string;
+/** Known bb UI elements whose own Latin text must draw in the UI font; absent or undrawn ones are skipped. */
+const KNOWN_ELEMENTS = {
+  "sidebar row": '[data-sidebar-thread-id], [data-sidebar="menu-item"], [data-footer-item]',
+  "page header": '[data-testid="app-page-header-content-row"]',
+  button: "button",
+  "settings label": "h2, label",
 };
-/** `nodes` elements counted; `exempt` visible elements skipped as code or monospace. */
+
+/** Glyph counts by the platform font family that drew them. */
+export type Drawn = Record<string, number>;
 export type Probe = {
   font: UiFont;
+  /** The page's `--font-sans`, its UI font stack. */
   stack: string;
-  nodes: number;
-  exempt: number;
-  faces: RenderedFace[];
+  elements: Array<{ name: string; text: string; drawn: Drawn }>;
+  /** What an inserted element styled with the expected stack drew in. */
+  probe: Drawn;
 };
 
 const norm = (stack: string) => stack.replace(/["'\s]/g, "").toLowerCase();
-
-/** Pass or fail, with one line per finding. Pure, so tests can feed it probes. */
-export function judge(probe: Probe): { ok: boolean; lines: string[] } {
-  const want = UI_FONT_STACKS[probe.font];
-  if (norm(probe.stack) !== norm(want)) {
-    return {
-      ok: false,
-      lines: [
-        `UI font stack is ${probe.stack || "(unset)"}, not ${probe.font}'s ${want}`,
-        `fix: select the bb Monokai theme and set its uiFont to "${probe.font}" (<bb cli> plugin config monokai set uiFont "${probe.font}"); on a test-instance.ts instance, bun scripts/ui-font.ts apply does both`,
-      ],
-    };
-  }
-  if (!probe.nodes) return { ok: false, lines: ["no visible UI text in the viewport to probe"] };
-  const total = probe.faces.reduce((sum, face) => sum + face.glyphs, 0);
-  const byFamily = new Map<string, number>();
-  for (const face of probe.faces)
-    byFamily.set(face.family, (byFamily.get(face.family) ?? 0) + face.glyphs);
-  const matched = [...byFamily].filter(([family]) => RENDERED[probe.font].test(family));
-  const share = total ? matched.reduce((sum, [, glyphs]) => sum + glyphs, 0) / total : 0;
-  const breakdown = [...byFamily]
-    .sort((a, b) => b[1] - a[1])
+const show = (drawn: Drawn) =>
+  Object.entries(drawn)
     .map(([family, glyphs]) => `${family} ${glyphs}`)
-    .join(", ");
-  const lines = [
-    `${probe.nodes} visible text element(s), ${total} glyph(s): ${breakdown || "none"}; ${(share * 100).toFixed(1)}% ${probe.font}; ${probe.exempt} code/mono element(s) exempt`,
-    `faces by CSS weight: ${[...new Set(probe.faces.map((face) => `${face.weight}:${face.postScriptName}`))].join(", ")}`,
-  ];
-  const fallback = [...byFamily].filter(
-    ([family]) => !RENDERED[probe.font].test(family) && !GLYPH_FALLBACK.test(family),
-  );
-  if (!matched.length || fallback.length) {
-    lines.push(
-      `visible text drew in ${fallback.map(([family]) => family).join(", ") || "no text font"} instead of ${probe.font}`,
-      process.platform === "linux"
-        ? "fix: bun scripts/ui-font.ts install, then reload the page; for text styled with another family, find it and fix its CSS"
-        : "fix: install the font on the host that runs the browser, then reload the page",
+    .join(", ") || "nothing";
+
+/** Pass or fail, failures first. Catches a wrong setup, not every glyph. Pure, so tests can feed it probes. */
+export function judge(probe: Probe): { ok: boolean; lines: string[] } {
+  const { font } = probe;
+  const isFont = (drawn: Drawn) => {
+    const families = Object.keys(drawn);
+    return families.length > 0 && families.every((family) => RENDERED[font].test(family));
+  };
+  const failures: string[] = [];
+  if (norm(probe.stack) !== norm(UI_FONT_STACKS[font])) {
+    failures.push(
+      `UI font stack is ${probe.stack || "(unset)"}, not ${font}'s ${UI_FONT_STACKS[font]}`,
+      `fix: select the bb Monokai theme and set its uiFont to "${font}"; on a test-instance.ts instance, bun scripts/ui-font.ts apply does both`,
     );
-    return { ok: false, lines };
   }
-  return { ok: true, lines };
+  if (!isFont(probe.probe)) {
+    failures.push(
+      `${font} is not installed or not resolvable: a probe styled with its stack drew in ${show(probe.probe)}`,
+      `fix: ${process.platform === "linux" ? "bun scripts/ui-font.ts install" : "install the font where the browser runs"}, then reload the page`,
+    );
+  }
+  const drawn = probe.elements.filter((element) => Object.keys(element.drawn).length);
+  const wrong = drawn.filter((element) => !isFont(element.drawn)).map((element) => element.name);
+  if (wrong.length) failures.push(`${wrong.join(", ")} drew in another font than ${font}`);
+  if (!drawn.length) failures.push("none of the known bb UI elements is drawn on this page");
+  const absent = Object.keys(KNOWN_ELEMENTS).filter((name) => !drawn.some((e) => e.name === name));
+  return {
+    ok: !failures.length,
+    lines: [
+      ...failures,
+      `probe drew in ${show(probe.probe)}`,
+      ...drawn.map((element) => `${element.name} "${element.text}" drew in ${show(element.drawn)}`),
+      ...(absent.length ? [`not drawn on this page: ${absent.join(", ")}`] : []),
+    ],
+  };
 }
 
 /**
- * Probes the text visible in the viewport of the page on `cdp`. Waits up to
- * `timeoutMs` for the page's `--font-sans` to become the font's stack: Monokai
- * sets it after its settings load. Leaves the page as it found it.
+ * Probes the page on `cdp`: its UI font stack, the known elements' own text
+ * nodes, and a probe element it inserts and removes. Waits up to `timeoutMs`
+ * for `--font-sans` to become the font's stack: Monokai sets it after its
+ * settings load.
  */
 export async function probeUiFont(
   cdp: Pick<Cdp, "send">,
@@ -393,92 +405,62 @@ export async function probeUiFont(
   timeoutMs = 5000,
 ): Promise<Probe> {
   const key = "__bbUiFontProbe";
-  const select = `(async (stack, timeoutMs, exemptSelector) => {
+  const select = `(async (stack, timeoutMs, known) => {
     const norm = (value) => value.replace(/["'\\s]/g, "").toLowerCase();
     const sansOf = () => getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim();
     const deadline = Date.now() + timeoutMs;
     while (norm(sansOf()) !== norm(stack) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    const ownText = (element) => element.checkVisibility() && [element, ...element.querySelectorAll("*")]
+      .flatMap((el) => [...el.childNodes])
+      .find((node) => node.nodeType === Node.TEXT_NODE && /^[ -~]*[A-Za-z]{2}[ -~]*$/.test(node.data.trim()));
+    const found = Object.entries(known).flatMap(([name, selector]) => {
+      const text = [...document.querySelectorAll(selector)].map(ownText).find(Boolean);
+      return text ? [{ name, text }] : [];
+    });
+    const probe = document.createElement("span");
+    probe.setAttribute("data-ui-font-probe", "");
+    probe.style.cssText = "position:fixed;left:-9999px;top:0;font-family:" + stack;
+    probe.textContent = "Hamburgefonstiv 0123";
+    document.body.append(probe);
     await document.fonts.ready;
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const inViewport = (node) => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      return [...range.getClientRects()].some((rect) => rect.width > 0 && rect.height > 0 &&
-        rect.right > 0 && rect.bottom > 0 && rect.left < innerWidth && rect.top < innerHeight);
-    };
-    const elements = [];
-    const exempt = new Set();
-    const seen = new Set();
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node && elements.length < 400; node = walker.nextNode()) {
-      const element = node.parentElement;
-      if (!element || seen.has(element) || !/[A-Za-z]/.test(node.data)) continue;
-      if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-      if (!inViewport(node)) continue;
-      seen.add(element);
-      if (element.closest(exemptSelector) || /monospace/i.test(getComputedStyle(element).fontFamily)) {
-        exempt.add(element);
-        continue;
-      }
-      elements.push(element);
-    }
-    window[${JSON.stringify(key)}] = elements;
-    return {
-      sans: sansOf() || getComputedStyle(document.body).fontFamily,
-      exempt: exempt.size,
-      weights: elements.map((element) => getComputedStyle(element).fontWeight),
-    };
-  })(${JSON.stringify(UI_FONT_STACKS[font])}, ${timeoutMs}, ${JSON.stringify(EXEMPT_SELECTOR)})`;
+    window[${JSON.stringify(key)}] = [probe.firstChild, ...found.map((entry) => entry.text)];
+    return { stack: sansOf(), found: found.map(({ name, text }) => ({ name, text: text.data.trim().slice(0, 40) })) };
+  })(${JSON.stringify(UI_FONT_STACKS[font])}, ${timeoutMs}, ${JSON.stringify(KNOWN_ELEMENTS)})`;
   const selected = await cdp.send("Runtime.evaluate", {
     expression: select,
     awaitPromise: true,
     returnByValue: true,
   });
   if (selected.exceptionDetails) {
-    throw new Error(
-      `font probe failed: ${selected.exceptionDetails.exception?.description ?? selected.exceptionDetails.text}`,
-    );
+    throw new Error(`font probe failed: ${selected.exceptionDetails.exception?.description}`);
   }
-  const { sans, exempt, weights } = selected.result.value as {
-    sans: string;
-    exempt: number;
-    weights: string[];
+  const { stack, found } = selected.result.value as {
+    stack: string;
+    found: Array<{ name: string; text: string }>;
   };
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   try {
     await cdp.send("DOM.getDocument", { depth: 0 });
-    const list = await cdp.send("Runtime.evaluate", {
-      expression: `window[${JSON.stringify(key)}]`,
-    });
-    const { result: properties } = await cdp.send("Runtime.getProperties", {
-      objectId: list.result.objectId,
-      ownProperties: true,
-    });
-    const faces: RenderedFace[] = [];
-    for (const property of properties as Array<{ name: string; value?: { objectId?: string } }>) {
-      const index = Number(property.name);
-      if (!Number.isInteger(index) || !property.value?.objectId) continue;
-      const { nodeId } = await cdp.send("DOM.requestNode", { objectId: property.value.objectId });
+    const drawn: Drawn[] = [];
+    for (let index = 0; index <= found.length; index++) {
+      const node = await cdp.send("Runtime.evaluate", { expression: `${key}[${index}]` });
+      const { nodeId } = await cdp.send("DOM.requestNode", { objectId: node.result.objectId });
       const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-      for (const used of fonts as Array<{
-        familyName: string;
-        postScriptName?: string;
-        isCustomFont: boolean;
-        glyphCount: number;
-      }>) {
-        faces.push({
-          family: used.familyName,
-          postScriptName: used.postScriptName ?? used.familyName,
-          custom: used.isCustomFont,
-          glyphs: used.glyphCount,
-          weight: weights[index] ?? "",
-        });
-      }
+      const used = fonts as Array<{ familyName: string; glyphCount: number }>;
+      drawn.push(Object.fromEntries(used.map((f) => [f.familyName, f.glyphCount])));
     }
-    return { font, stack: sans, nodes: weights.length, exempt, faces };
+    const elements = found.map(({ name, text }, index) => ({
+      name,
+      text,
+      drawn: drawn[index + 1]!,
+    }));
+    return { font, stack, elements, probe: drawn[0]! };
   } finally {
-    await cdp.send("Runtime.evaluate", { expression: `delete window[${JSON.stringify(key)}]` });
+    await cdp.send("Runtime.evaluate", {
+      expression: `document.querySelector("[data-ui-font-probe]")?.remove(); delete window.${key}`,
+    });
     await cdp.send("CSS.disable");
     await cdp.send("DOM.disable");
   }
@@ -492,21 +474,24 @@ type InstanceState = {
   serverPort: number;
   live: { serverUrl: string; dataDir: string };
 };
+type Plugin = { id: string; enabled: boolean; rootDir: string };
 
 /**
  * Why writes through this wrapper could reach something other than the
  * instance at `dir`. Empty when the wrapper targets the instance's own
- * loopback port, the server it reaches serves `dir/data`, and bb Monokai, if
- * installed, loads from `dir/src`. Pure, so tests can feed it.
+ * loopback port, the server it reaches serves `dir/data`, the plugin list was
+ * readable, and bb Monokai's source (installed, or the copy apply would
+ * install) is physically inside `dir/src`. Pure, so tests can feed it.
  */
 export function instanceProblems(input: {
   dir: string;
   state: InstanceState;
   wrapper: string;
   dataDir: string | null;
-  monokaiRootDir: string | null;
+  plugins: Plugin[] | null;
+  realpath: (path: string) => string;
 }): string[] {
-  const { dir, state, wrapper, dataDir, monokaiRootDir } = input;
+  const { dir, state, wrapper, dataDir, plugins, realpath } = input;
   const problems: string[] = [];
   const url = wrapper.match(/BB_SERVER_URL=(\S+)/)?.[1];
   if (!url) problems.push("the wrapper sets no BB_SERVER_URL");
@@ -521,23 +506,32 @@ export function instanceProblems(input: {
     }
   }
   const ownData = resolve(dir, "data");
-  if (!dataDir || resolve(dataDir) !== ownData) {
+  if (
+    !dataDir ||
+    resolve(dataDir) !== ownData ||
+    resolve(dataDir) === resolve(state.live.dataDir)
+  ) {
     problems.push(`the server serves data dir ${dataDir ?? "(unreadable)"}, not ${ownData}`);
   }
-  if (resolve(dataDir ?? "") === resolve(state.live.dataDir)) {
-    problems.push("the server's data dir is live's");
+  if (!plugins) {
+    problems.push("the instance's plugin list could not be read");
+    return problems;
   }
-  const ownSource = resolve(dir, "src") + sep;
-  if (monokaiRootDir && !resolve(monokaiRootDir).startsWith(ownSource)) {
-    problems.push(
-      `bb Monokai loads from ${monokaiRootDir}, outside the instance's source copy ${ownSource}`,
-    );
+  const src = resolve(dir, "src");
+  const source =
+    plugins.find((plugin) => plugin.id === "monokai")?.rootDir ?? join(src, "plugins", "monokai");
+  if (!resolve(source).startsWith(src + sep)) {
+    problems.push(`bb Monokai loads from ${source}, outside the instance's source copy ${src}`);
+  } else {
+    const physical = realpath(source);
+    if (!physical.startsWith(realpath(src) + sep)) {
+      problems.push(
+        `bb Monokai's source ${source} is physically ${physical}, outside the instance's source copy`,
+      );
+    }
   }
   return problems;
 }
-
-type Plugin = { id: string; enabled: boolean; rootDir: string };
-type Settings = { dataDir?: string; appearance?: { themeId?: string } };
 
 /** The instance's bb CLI and current state, after checking that writes through it reach only that instance. */
 function verifiedInstance(name: string) {
@@ -558,28 +552,41 @@ function verifiedInstance(name: string) {
       return null;
     }
   };
-  const plugins = readJson<{ plugins: Plugin[] }>(["plugin", "list", "--json"])?.plugins ?? [];
-  const monokai = plugins.find((plugin) => plugin.id === "monokai");
-  const settings = readJson<Settings>(["settings", "show", "--json"]);
+  const plugins = readJson<{ plugins: Plugin[] }>(["plugin", "list", "--json"])?.plugins ?? null;
+  const settings = readJson<{ dataDir?: string; appearance?: { themeId?: string } }>([
+    "settings",
+    "show",
+    "--json",
+  ]);
   const problems = instanceProblems({
     dir,
     state: JSON.parse(readFileSync(statePath, "utf8")) as InstanceState,
     wrapper: readFileSync(wrapper, "utf8"),
     dataDir: settings?.dataDir ?? null,
-    monokaiRootDir: monokai?.rootDir ?? null,
+    plugins,
+    realpath: (path) => (existsSync(path) ? realpathSync(path) : resolve(path)),
   });
   if (problems.length) {
     throw new Error(
       `refusing to change test instance ${name}:\n- ${problems.join("\n- ")}\nfix: bun scripts/test-instance.ts up`,
     );
   }
-  return { dir, testBb, readJson, monokai, themeId: settings?.appearance?.themeId };
+  return {
+    dir,
+    testBb,
+    readJson,
+    monokai: plugins!.find((plugin) => plugin.id === "monokai"),
+    themeId: settings?.appearance?.themeId,
+  };
 }
 
-/** Gives the test instance SF Pro. Verifies the instance before any write. Returns what it changed. */
-export function applyToInstance(name: string): string[] {
+/**
+ * Gives the test instance SF Pro. Checks the instance first, then runs
+ * `install` for the host's fonts, then writes. Returns what it did.
+ */
+export function applyToInstance(name: string, install: () => string = installSfPro): string[] {
   const { dir, testBb, readJson, monokai, themeId } = verifiedInstance(name);
-  const done: string[] = [];
+  const done = [install()];
   if (!monokai) {
     const source = join(dir, "src", "plugins", "monokai");
     if (!existsSync(source))
@@ -674,11 +681,9 @@ async function main(): Promise<number> {
   if (args.command === "apply") {
     const name = args.name ?? process.env.BB_THREAD_ID;
     if (!name) throw new Error("pass --name <instance> when BB_THREAD_ID is not set");
-    console.log(installSfPro());
     const done = applyToInstance(name);
-    console.log(
-      done.length ? done.join("\n") : `test instance ${name} already uses ${TEST_UI_FONT}`,
-    );
+    if (done.length === 1) done.push(`test instance ${name} already uses ${TEST_UI_FONT}`);
+    console.log(done.join("\n"));
     return 0;
   }
   const font = args.font ?? TEST_UI_FONT;
