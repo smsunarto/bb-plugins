@@ -282,6 +282,10 @@ export default {
   "tasks.display.comfortable": "Comfortable",
   "tasks.display.properties": "Display properties",
   "tasks.display.reset": "Reset to default",
+  "tasks.trash.open": "Recently trashed",
+  "tasks.trash.search": "Restore from the trash…",
+  "tasks.trash.empty": "Nothing in the trash",
+  "tasks.trash.restore": "Restore",
 
   // Workspace (bb): the same, from the context menu.
   "tasks.session.offCalendar": "Clear date",

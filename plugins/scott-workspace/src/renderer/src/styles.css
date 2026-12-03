@@ -1688,7 +1688,7 @@
 }
 [data-bb-plugin="scott-workspace"] .dfoot2 {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--b1);

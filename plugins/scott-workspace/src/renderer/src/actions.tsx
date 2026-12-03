@@ -47,11 +47,15 @@ import {
   actBatch,
   actMany,
   getModel,
+  errorText,
   projectAct,
+  recentTrash,
   run,
   tagAct,
   undo as undoData,
   undoable,
+  untrash,
+  type TrashEntry,
 } from "./data";
 import { save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
 import type { BatchOp } from "../../shared/sync";
@@ -1489,6 +1493,41 @@ export function toggleLayout(): void {
 export function manageTags(): void {
   closeBlockPop();
   pushLayer({ kind: "modal", type: "tags" });
+}
+
+/** How "Recently trashed" names a trashed copy: a task by its number and title, a project or tag by its name. */
+const trashLabel = (x: TrashEntry): string =>
+  x.table === "tasks" && x.num !== null ? `${idOf({ num: x.num })} ${x.name}` : x.name;
+
+/**
+ * "Recently trashed" (Display): what undo moved to the trash lately, newest first; picking one restores it. The way
+ * back that doesn't rest on a toast.
+ */
+export async function openTrash(): Promise<void> {
+  if (getUI().layers.at(-1)?.type === "display") closeTop();
+  let list: TrashEntry[];
+  try {
+    list = await recentTrash();
+  } catch (e) {
+    toast(errorText(e), false, "error");
+    return;
+  }
+  openMenu({
+    placeholder: tr("tasks.trash.search"),
+    items: (q) => {
+      const rows: MenuItem[] = list
+        .filter((x) => match(trashLabel(x), q))
+        .map((x) => ({
+          label: trashLabel(x),
+          icon: I.undo,
+          sub: tr("tasks.trash.restore"),
+          run: () => void untrash([{ table: x.table, id: x.id, seq: x.seq }]),
+        }));
+      return rows.length || q.trim()
+        ? rows
+        : [{ label: tr("tasks.trash.empty"), run: () => undefined }];
+    },
+  });
 }
 
 export function showKeys(): void {

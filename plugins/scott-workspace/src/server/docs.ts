@@ -101,6 +101,21 @@ export const MIGRATIONS = [
    UPDATE counters SET value = 0 WHERE name = 'resultBytes';`,
   // Documents an undo took away (undoing a create): kept whole, out of every view, until they're restored (`untrash`).
   `CREATE TABLE trash (id TEXT PRIMARY KEY, tbl TEXT NOT NULL, doc TEXT NOT NULL, trashed_at INTEGER NOT NULL);`,
+  // Each time a document goes to the trash it gets a row of its own (`seq`), so a second copy under one id never
+  // replaces the first. A trashed task keeps the ids of the tags it named (`tag_ids`), so Restore links each tag as it's
+  // named now and never a tag that took an old name. Rows from before name their tags as they're named at this
+  // migration.
+  `CREATE TABLE trash_items (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, tbl TEXT NOT NULL, doc TEXT NOT NULL, tag_ids TEXT, trashed_at INTEGER NOT NULL);
+   CREATE INDEX trash_items_by_id ON trash_items (id);
+   INSERT INTO trash_items (id, tbl, doc, tag_ids, trashed_at)
+     SELECT trash.id, trash.tbl, trash.doc,
+       CASE WHEN trash.tbl = 'tasks' THEN (
+         SELECT json_group_array(tags.id) FROM json_each(trash.doc, '$.tags') AS named
+         JOIN documents AS tags ON tags.tbl = 'tags' AND json_extract(tags.doc, '$.name') = named.value
+       ) END,
+       trash.trashed_at
+     FROM trash ORDER BY trash.trashed_at, trash.id;
+   DROP TABLE trash;`,
 ];
 
 /**
@@ -481,29 +496,88 @@ export class Docs {
     this.replace(table, id, next);
   }
 
-  /** Takes a document out of the store into the trash, whole, so `untrash` can put it back as it was. */
-  trash(table: Table, id: string): void {
+  /**
+   * Takes a document out of the store into the trash, whole, so `untrash` can put it back as it was. Answers its trash
+   * row: a new one every time, never over an earlier copy. `tagIds`: the tags a trashed task names, by id.
+   */
+  trash(table: Table, id: string, tagIds?: string[]): number | null {
     const doc = this.sql<[string, string], { doc: string }>(
       "SELECT doc FROM documents WHERE tbl = ? AND id = ?",
     ).get(table, id)?.doc;
-    if (doc === undefined) return;
-    this.sql(
-      "INSERT INTO trash (id, tbl, doc, trashed_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET tbl = excluded.tbl, doc = excluded.doc, trashed_at = excluded.trashed_at",
-    ).run(id, table, doc, Date.now());
+    if (doc === undefined) return null;
+    const seq = this.sql<[string, string, string, string | null, number], { seq: number }>(
+      "INSERT INTO trash_items (id, tbl, doc, tag_ids, trashed_at) VALUES (?, ?, ?, ?, ?) RETURNING seq",
+    ).get(id, table, doc, tagIds ? JSON.stringify(tagIds) : null, Date.now())!.seq;
     this.delete(table, id);
+    return seq;
   }
 
-  /** A trashed document, or null when `id` isn't in the trash. */
-  trashed<T>(id: string): { table: Table; fields: T } | null {
-    const row = this.sql<[string], { tbl: Table; doc: string }>(
-      "SELECT tbl, doc FROM trash WHERE id = ?",
+  /** A trashed copy of `id`: the row `seq` names, or without one the latest; null when there's none. */
+  trashed<T>(
+    id: string,
+    seq?: number,
+  ): { seq: number; table: Table; fields: T; tagIds: string[] | null } | null {
+    const row = this.sql<
+      unknown[],
+      { seq: number; tbl: Table; doc: string; tag_ids: string | null }
+    >(
+      seq === undefined
+        ? "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? ORDER BY seq DESC LIMIT 1"
+        : "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? AND seq = ?",
+    ).get(...(seq === undefined ? [id] : [id, seq]));
+    return row
+      ? {
+          seq: row.seq,
+          table: row.tbl,
+          fields: JSON.parse(row.doc) as T,
+          tagIds: row.tag_ids === null ? null : (JSON.parse(row.tag_ids) as string[]),
+        }
+      : null;
+  }
+
+  /** Whether any copy of `id` is in the trash. */
+  inTrash(id: string): boolean {
+    return !!this.sql<[string], { one: number }>(
+      "SELECT 1 AS one FROM trash_items WHERE id = ? LIMIT 1",
     ).get(id);
-    return row ? { table: row.tbl, fields: JSON.parse(row.doc) as T } : null;
   }
 
-  /** Forgets a trashed document: it was put back. */
-  untrashed(id: string): void {
-    this.sql("DELETE FROM trash WHERE id = ?").run(id);
+  /** Forgets one trashed copy: it was put back. */
+  untrashed(seq: number): void {
+    this.sql("DELETE FROM trash_items WHERE seq = ?").run(seq);
+  }
+
+  /** The latest `limit` trashed copies, newest first, with what names each (a task's number and title, or a name). */
+  recentTrash(limit: number): {
+    seq: number;
+    id: string;
+    table: Table;
+    name: string;
+    num: number | null;
+    trashedAt: number;
+  }[] {
+    return this.sql<
+      [number],
+      {
+        seq: number;
+        id: string;
+        tbl: Table;
+        name: string | null;
+        num: number | null;
+        trashed_at: number;
+      }
+    >(
+      "SELECT seq, id, tbl, COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name')) AS name, json_extract(doc, '$.num') AS num, trashed_at FROM trash_items ORDER BY seq DESC LIMIT ?",
+    )
+      .all(limit)
+      .map((r) => ({
+        seq: r.seq,
+        id: r.id,
+        table: r.tbl,
+        name: String(r.name ?? ""),
+        num: typeof r.num === "number" ? r.num : null,
+        trashedAt: r.trashed_at,
+      }));
   }
 
   delete(table: Table, id: string): void {
