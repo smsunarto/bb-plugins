@@ -147,11 +147,10 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlight = new Set<string>();
 /** Who redraws when a field's draft changes, by `${task}:${field}`. */
 const listeners = new Map<string, Set<() => void>>();
-/** What a save under a rename's callbacks wrote: its text, the field revision it left, and each document's version. */
+/** What a save under a rename's callbacks wrote: its text and the field revision it left. */
 interface Landed {
   text: string;
   rev: number;
-  after: Map<string, number>;
 }
 
 /**
@@ -773,21 +772,16 @@ async function send(k: string): Promise<void> {
       attempt.wid,
     );
     // A save of the text an earlier one under these callbacks wrote, over the revision it left, is no new step: the
-    // earlier one's Undo carries over the versions it leaves, unless the task changed in between.
+    // steps waiting on the row version it found carry over the one it leaves.
     const landed = on && hooks.get(k)?.landed;
     const resave =
       landed !== undefined && landed.text === attempt.text && landed.rev === attempt.base;
     if (!resave) on?.sent?.(p);
     const r = await p;
-    if (resave) carryUndo(r, landed.after);
+    if (resave) carryUndo(r);
     const rev = r.versions?.[id]?.[field];
     const h = hooks.get(k);
-    if (h && h.gen === d.gen && rev !== undefined)
-      h.landed = {
-        text: attempt.text,
-        rev,
-        after: new Map(r.undo.map((e) => [`${e.table}:${e.id}`, e.afterRev])),
-      };
+    if (h && h.gen === d.gen && rev !== undefined) h.landed = { text: attempt.text, rev };
     const now = drafts.get(k);
     // Only this draft's reply settles it: one that replaced it meanwhile (a rename over it) keeps its own.
     if (now && now.gen === d.gen) {

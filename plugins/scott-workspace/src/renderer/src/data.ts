@@ -17,7 +17,6 @@ import { opDeps, type Op } from "../../shared/ops";
 import {
   applyChanges,
   errorText,
-  rebaseUndo,
   optimisticOps,
   optimisticProject,
   optimisticTag,
@@ -192,6 +191,20 @@ const textIn = (v: TextRevisions | undefined): TextRevisions | undefined =>
 /** Test-only probe (BBP-250 finding 8): writes still held for their answer or the snapshot that confirms them. */
 export function retained(): { pending: number; creating: number } {
   return { pending: pending.length, creating: creating.size };
+}
+
+/**
+ * Test-only probe (BBP-250 round 8): what each undo step keeps besides its own entries (serialized length), and how
+ * many equivalent row versions are known (`same`).
+ */
+export function undoRetained(): { steps: { known: boolean; bytes: number }[]; versions: number } {
+  return {
+    steps: UNDO.map(({ entries, ready, ...rest }) => {
+      void ready;
+      return { known: entries !== null, bytes: JSON.stringify(rest).length };
+    }),
+    versions: same.size,
+  };
 }
 
 export function answerOf(wid: string): Promise<TextRevisions | undefined> | undefined {
@@ -387,19 +400,11 @@ export function uploadImage(_picked: File): Promise<string> {
   return Promise.reject(new Error(t("shell.noUploads")));
 }
 
-/** What an undo moved: each document it put back, from the version it was at to the one it's at now. */
-interface Moved {
-  undone: readonly UndoEntry[];
-  revs: readonly number[];
-}
-
 interface UndoItem {
   entries: UndoEntry[] | null;
   ready: Promise<void>;
   /** Its place among the page's actions: a step put back goes below every newer one (`putBack`). */
   seq: number;
-  /** Moves made while its write wasn't answered yet (no `entries`): applied once they arrive. */
-  missed?: Moved[];
   /** Taken by a press, but a newer step went back meanwhile: it goes back too, below it (`stepBack`). */
   deferred?: true;
   /** Taken by a press when the history outgrew its limit: dropped rather than put back. */
@@ -415,9 +420,9 @@ function remember(p: Promise<{ undo: UndoEntry[] }>): UndoItem {
   const item: UndoItem = { entries: null, ready: Promise.resolve(), seq: ++actions };
   item.ready = p.then(
     (r) => {
+      // Answered after undos or no-op writes moved its documents on: it follows them (`same`).
+      for (const e of r.undo) follow(e);
       item.entries = r.undo;
-      for (const m of item.missed ?? []) rebaseUndo([r.undo], m.undone, m.revs);
-      delete item.missed;
     },
     () => undefined,
   );
@@ -451,19 +456,40 @@ function putBack(item: UndoItem): void {
 }
 
 /**
- * Lets every step accept versions an undo or a no-op write moved documents to (`rebaseUndo`), the ones presses took
- * included; a step whose write isn't answered yet gets them when it is.
+ * Row versions known to hold the same content, by `table:id@from`: an undo put back at `to` what the document held at
+ * `from`, or a no-op write (a rename saved again over its own revision) moved it from `from` to `to` changing nothing.
+ * A step expecting `from` accepts `to`, and whatever that leads to in turn, in whatever order the replies came. The
+ * newest SAME_KEPT are kept: ids and versions only, shared by every step, whatever its write's state.
+ */
+const same = new Map<string, number>();
+const SAME_KEPT = 1000;
+
+/** Moves a step's entry along the versions known to hold what it left (`same`). */
+function follow(e: UndoEntry): void {
+  for (let to = same.get(`${e.table}:${e.id}@${e.afterRev}`); to !== undefined;) {
+    e.afterRev = to;
+    to = same.get(`${e.table}:${e.id}@${to}`);
+  }
+}
+
+/**
+ * Records that each of `undone`'s documents holds at `revs[i]` what it held at its `beforeRev`, and lets every step
+ * accept that (as rebaseUndo does), the ones presses took included; a step whose write isn't answered yet follows it
+ * when it is.
  */
 function rebaseAll(undone: readonly UndoEntry[], revs: readonly number[], except?: UndoItem): void {
-  const moved: Moved = {
-    undone: undone.map((e) => ({ ...e })),
-    revs: [...revs],
-  };
-  for (const x of [...UNDO, ...taken]) {
-    if (x === except) continue;
-    if (x.entries) rebaseUndo([x.entries], moved.undone, moved.revs);
-    else (x.missed ??= []).push(moved);
+  undone.forEach((e, i) => {
+    const to = revs[i];
+    if (to === undefined || to === e.beforeRev) return;
+    const k = `${e.table}:${e.id}@${e.beforeRev}`;
+    same.delete(k);
+    same.set(k, to);
+  });
+  for (const k of same.keys()) {
+    if (same.size <= SAME_KEPT) break;
+    same.delete(k);
   }
+  for (const x of [...UNDO, ...taken]) if (x !== except) for (const e of x.entries ?? []) follow(e);
 }
 
 const failed = (e: unknown): null => {
@@ -634,17 +660,14 @@ async function undoStep(item: UndoItem | undefined): Promise<boolean> {
 
 /**
  * A write that changed nothing a step would put back (a save of the text an earlier save of the same rename wrote, over
- * the revision that save left) moved the documents it touched to new versions: the steps left at the versions it found
- * accept them. `from` names, by `table:id`, the versions the earlier save left; a document the write found at any other
- * version changed in between, and no step is carried over it.
+ * the field revision that save left) moved the documents it touched from the versions it found to new ones: steps
+ * expecting the versions it found accept the new ones (`same`).
  */
-export function carryUndo(r: { undo: UndoEntry[] }, from: ReadonlyMap<string, number>): void {
-  const undone = r.undo.filter((e) => from.get(`${e.table}:${e.id}`) === e.beforeRev);
-  if (undone.length)
-    rebaseAll(
-      undone,
-      undone.map((e) => e.afterRev),
-    );
+export function carryUndo(r: { undo: UndoEntry[] }): void {
+  rebaseAll(
+    r.undo,
+    r.undo.map((e) => e.afterRev),
+  );
 }
 
 /**
