@@ -2,7 +2,7 @@
 //
 // The plugin's server spawns this process and owns its lifetime. It reads one JSON
 // message per line on stdin (`snapshot`, `refreshing`) and writes one per line on
-// stdout (`menuOpened`, `refresh`, `setBilling`, `openBb`, `quit`). It exits when stdin closes,
+// stdout (`menuOpened`, `refresh`, `openBb`, `quit`). It exits when stdin closes,
 // so it never outlives bb.
 //
 // The look follows CodexBar (https://github.com/steipete/CodexBar, MIT): one status
@@ -25,34 +25,6 @@ struct Provider: Decodable {
     let accounts: [Account]
     /// Why this provider's last read failed. Antigravity is read apart from Codex and Claude.
     let error: String?
-    /// Antigravity only: whether its turns bill a Google Cloud project instead of the plan.
-    let billing: Billing?
-    /// Antigravity only: what its Google Cloud project spent, from the billing export.
-    let cloudSpend: CloudSpend?
-}
-
-/// plugins/usage-bar/src/server/lib/cloud-spend.ts: `CloudSpendView`.
-struct CloudSpend: Decodable {
-    struct Amount: Decodable {
-        let cost: Double
-        /// What credits covered, as a positive amount.
-        let credits: Double
-    }
-
-    let project: String
-    /// Nil when nothing was billed in the last 7 days.
-    let currency: String?
-    let today: Amount
-    let week: Amount
-    let billedThrough: Double?
-    let observedAt: Double
-    let error: String?
-}
-
-/// plugins/usage-bar/src/server/lib/antigravity-billing.ts: `AntigravityBilling`.
-struct Billing: Decodable {
-    let enabled: Bool
-    let project: String
 }
 
 struct Account: Decodable {
@@ -245,10 +217,6 @@ final class Store: ObservableObject {
 enum Wire {
     static func send(_ type: String) {
         FileHandle.standardOutput.write(Data("{\"type\":\"\(type)\"}\n".utf8))
-    }
-
-    static func setBilling(_ enabled: Bool) {
-        FileHandle.standardOutput.write(Data("{\"type\":\"setBilling\",\"enabled\":\(enabled)}\n".utf8))
     }
 }
 
@@ -572,57 +540,6 @@ struct ExtraUsageRow: View {
     }
 }
 
-/// Gross Google Cloud spend for the project Antigravity bills. The billing export lags
-/// hours to a day behind usage, so the footnote says how far it reaches.
-struct CloudSpendSection: View {
-    let spend: CloudSpend
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Google Cloud · \(spend.project)")
-                .font(.subheadline)
-                .fontWeight(.semibold)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .accessibilityAddTraits(.isHeader)
-            if let currency = spend.currency {
-                ExtraRow(
-                    label: "Today",
-                    detail: Format.money(spend.today.cost, currency: currency),
-                    help: covered(spend.today, currency: currency))
-                ExtraRow(
-                    label: "Last 7 days",
-                    detail: Format.money(spend.week.cost, currency: currency),
-                    help: covered(spend.week, currency: currency))
-            } else {
-                ExtraRow(label: "No charges in the last 7 days", detail: nil)
-            }
-            Text(footnote)
-                .font(.footnote)
-                .foregroundStyle(spend.error == nil ? Color.secondary : Color(nsColor: .systemOrange))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func covered(_ amount: CloudSpend.Amount, currency: String) -> String? {
-        amount.credits > 0 ? "Credits covered \(Format.money(amount.credits, currency: currency))" : nil
-    }
-
-    private var footnote: String {
-        if let error = spend.error { return error }
-        var parts: [String] = []
-        if let through = date(spend.billedThrough) {
-            parts.append("Billed through \(through.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
-        }
-        if let currency = spend.currency, spend.week.credits > 0 {
-            parts.append("credits covered \(Format.money(spend.week.credits, currency: currency))")
-        }
-        return parts.isEmpty ? "From the Cloud Billing export" : parts.joined(separator: " · ")
-    }
-}
-
 struct AccountCard: View {
     @ObservedObject var store: Store
     let providerId: String
@@ -755,10 +672,6 @@ struct AccountCard: View {
                     if let webResets { WebResetCreditsRow(credits: webResets) }
                     if let extra = account.extraUsage { ExtraUsageRow(usage: extra, tint: tint) }
                 }
-            }
-            if let spend = provider.cloudSpend {
-                Divider().padding(.vertical, 12)
-                CloudSpendSection(spend: spend)
             }
         }
         .padding(.horizontal, cardInset)
@@ -949,8 +862,7 @@ final class ProviderItem: NSObject, NSMenuDelegate {
 
     private func shape(_ provider: Provider?) -> [String] {
         guard let provider else { return [] }
-        let billing = provider.billing.map { "\($0.enabled) \($0.project)" } ?? ""
-        return provider.accounts.map(\.id) + [provider.error == nil ? "" : "error", notice(provider) ?? "", billing]
+        return provider.accounts.map(\.id) + [provider.error == nil ? "" : "error", notice(provider) ?? ""]
     }
 
     private func build(_ menu: NSMenu) {
@@ -975,9 +887,6 @@ final class ProviderItem: NSObject, NSMenuDelegate {
             item.toolTip = "Claude Code does not expose full-reset inventory. Check the signed-in account in Claude."
             menu.addItem(item)
         }
-        if let billing = provider.billing {
-            menu.addItem(billingItem(billing))
-        }
         menu.addItem(action("Refresh", symbol: "arrow.clockwise", key: "r", selector: #selector(refresh)))
         menu.addItem(action("Open bb", symbol: "macwindow", key: "o", selector: #selector(openBb)))
         menu.addItem(action("Quit Usage Bar", symbol: "xmark.rectangle", key: "q", selector: #selector(quit)))
@@ -998,28 +907,6 @@ final class ProviderItem: NSObject, NSMenuDelegate {
         item.target = self
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         return item
-    }
-
-    /// Checked while Antigravity bills the Google Cloud project through Vertex AI.
-    private func billingItem(_ billing: Billing) -> NSMenuItem {
-        let title = billing.project.isEmpty ? "Bill to Google Cloud" : "Bill to \(billing.project)"
-        let item = action(title, symbol: "cloud", key: "", selector: #selector(toggleBilling))
-        item.state = billing.enabled ? .on : .off
-        if billing.project.isEmpty {
-            // No action, so the menu greys it out.
-            item.action = nil
-            item.toolTip = "Set a Google Cloud project in bb's Antigravity settings first."
-        } else {
-            item.toolTip = billing.enabled
-                ? "Antigravity bills \(billing.project) through Vertex AI. Threads switch back to the plan at their next turn after you turn this off."
-                : "Bill Antigravity to \(billing.project) through Vertex AI instead of the plan, from each thread's next turn. Gemini models only."
-        }
-        return item
-    }
-
-    @objc private func toggleBilling() {
-        guard let billing = store.provider(providerId)?.billing else { return }
-        Wire.setBilling(!billing.enabled)
     }
 
     @objc private func openClaudeUsage() {

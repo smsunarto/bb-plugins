@@ -22,13 +22,12 @@ export const menuHostContract = defineRpcContract({
   },
 });
 
-/** Menu commands that need the server: reading quota again, and flipping Antigravity billing. */
+/** Menu commands that need the server: reading quota again. */
 export const menuHostSignals = {
   menu: {
     payload: z.discriminatedUnion("type", [
       z.object({ type: z.literal("menuOpened") }),
       z.object({ type: z.literal("refresh") }),
-      z.object({ type: z.literal("setBilling"), enabled: z.boolean() }),
     ]),
   },
 };

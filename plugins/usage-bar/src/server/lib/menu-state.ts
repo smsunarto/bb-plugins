@@ -1,5 +1,3 @@
-import type { AntigravityBilling } from "./antigravity-billing.ts";
-import type { CloudSpendView } from "./cloud-spend.ts";
 import { type AccountExtras, type ExtrasUpdate, NO_EXTRAS } from "./extras.ts";
 import type { MenuProvider, MenuSnapshot } from "./pool.ts";
 import { menuBarPick } from "./smallest-scope.ts";
@@ -13,10 +11,6 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
   let source: Source | null = null;
   /** Read from its own CLI, so a Codex or Claude failure never hides or resets it. */
   let antigravity: MenuProvider | null = null;
-  /** Read from the Antigravity plugin, which owns the setting. */
-  let billing: AntigravityBilling | null = null;
-  /** Read from the billing export of the project Antigravity bills. */
-  let cloudSpend: CloudSpendView | null = null;
   let identity = "";
   let generation = 0;
   let error: string | null = null;
@@ -59,19 +53,6 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
       antigravity = next;
       changed();
     },
-    get billing() {
-      return billing;
-    },
-    setCloudSpend(next: CloudSpendView | null) {
-      if (JSON.stringify(next) === JSON.stringify(cloudSpend)) return;
-      cloudSpend = next;
-      if (antigravity) changed();
-    },
-    setBilling(next: AntigravityBilling | null) {
-      if (JSON.stringify(next) === JSON.stringify(billing)) return;
-      billing = next;
-      if (antigravity) changed();
-    },
     snapshot(): MenuSnapshot {
       const providers = antigravity
         ? [...(source?.providers ?? []), antigravity]
@@ -81,7 +62,7 @@ export function createMenuState(signal: AbortSignal, changed: () => void, now = 
         providers: (providers ?? []).map((provider) => {
           // Extras are keyed by source account id, which an Antigravity id could collide with.
           const own = provider === antigravity;
-          return Object.assign({}, provider, own ? { billing, cloudSpend } : undefined, {
+          return Object.assign({}, provider, {
             error: own ? (provider.error ?? null) : error,
             accounts: provider.accounts.map((account) =>
               Object.assign(
