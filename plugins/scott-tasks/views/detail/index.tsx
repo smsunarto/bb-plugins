@@ -79,7 +79,9 @@ function EditableTitle({ task, onSave }: { task: Task; onSave: (title: string) =
       suppressContentEditableWarning
       role="textbox"
       aria-label="Task title"
-      className="text-[1.75rem] font-semibold leading-tight tracking-tight outline-none focus-visible:underline focus-visible:decoration-ring focus-visible:underline-offset-4 @[45rem]:text-[2.125rem]"
+      title={task.title}
+      // One line at rest, like every title; the whole title while it is being edited.
+      className="min-w-0 truncate text-[1.75rem] font-semibold leading-tight tracking-tight outline-none focus:overflow-visible focus:whitespace-normal focus:text-clip focus-visible:underline focus-visible:decoration-ring focus-visible:underline-offset-4 @[45rem]:text-[2.125rem]"
       onKeyDown={(event) => {
         if (isNonImeKey(event, "Enter")) {
           event.preventDefault();

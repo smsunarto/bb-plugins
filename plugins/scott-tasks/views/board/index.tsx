@@ -464,7 +464,8 @@ const TaskCard = memo(function TaskCard({
       </span>
       <span
         dir="auto"
-        className="mt-1 line-clamp-2 wrap-anywhere text-start text-sm leading-snug font-medium text-foreground"
+        className="mt-1 block truncate text-start text-sm leading-snug font-medium text-foreground"
+        title={task.title}
       >
         {task.title}
       </span>

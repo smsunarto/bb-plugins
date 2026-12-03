@@ -220,7 +220,9 @@ function ThreadCard({
   const meta = THREAD_STATUS_META[thread.liveStatus];
   return (
     <div className="mb-2 min-w-0 rounded-md border border-border-hairline bg-card px-3 py-2">
-      <div className="wrap-anywhere text-sm font-medium">{thread.title}</div>
+      <div className="truncate text-sm font-medium" title={thread.title}>
+        {thread.title}
+      </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         <span className={cn("flex shrink-0 items-center gap-1 font-medium", meta.textClassName)}>
           <StatusDot tone={meta.dotTone} pulse={meta.pulse} size="sm" />
