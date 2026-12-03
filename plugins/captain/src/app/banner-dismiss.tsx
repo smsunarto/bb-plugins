@@ -45,16 +45,19 @@ function readOf(key: string): ItemRead {
  */
 export function DismissButton({
   onDismiss,
+  quiet = false,
   className,
 }: {
   onDismiss: () => void;
+  /** Borderless, like the ship row's Later and links. */
+  quiet?: boolean;
   className?: string;
 }) {
   return (
     <CompactButton
       type="button"
       size="sm"
-      variant="outline"
+      variant={quiet ? "ghost" : "outline"}
       className={cn(
         TAP,
         surface.bannerHover,

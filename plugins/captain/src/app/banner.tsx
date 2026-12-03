@@ -1867,7 +1867,9 @@ function SecondaryActions({
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
   const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
-  const dismissButton = <DismissButton onDismiss={onDismiss} className="max-sm:px-2" />;
+  const dismissButton = (
+    <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
+  );
   // The ship row's quiet actions sit at its end; on a phone they take the row below.
   if (compactShipRow) {
     return (
@@ -1964,11 +1966,10 @@ function AnswerRow({
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
   // Ship's quiet actions wrap below the answers when the row is too narrow for all four.
+  // On a phone the answers stack; Later and Dismiss share the row below them.
   const rowLayout = compactShipRow
     ? "flex-wrap items-center gap-y-1"
-    : singleInlineRow
-      ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
-      : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
+    : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
     <div
       data-captain-answer-row=""
