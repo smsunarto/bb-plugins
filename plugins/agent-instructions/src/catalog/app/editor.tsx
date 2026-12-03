@@ -765,7 +765,9 @@ function LoadedEditor(props: {
       )}
       <footer className="pe-editor-foot">
         {footMeta.length > 0 && <span className="pe-meta">{footMeta}</span>}
-        <span className="pe-meta pe-mono pe-wrap min-w-0">{f.relativePath}</span>
+        <span className="pe-meta pe-mono min-w-0 truncate" title={f.relativePath}>
+          {f.relativePath}
+        </span>
       </footer>
     </div>
   );
