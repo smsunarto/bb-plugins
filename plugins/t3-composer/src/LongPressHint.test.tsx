@@ -212,6 +212,31 @@ describe("LongPressHint", () => {
     expect(drawerRows(drawer!).map((row) => row.textContent)).toEqual(["Save draft"]);
   });
 
+  it("keeps a long file name header on one line and lets its description wrap", () => {
+    vi.useFakeTimers();
+    stubMatchMedia(PHONE_MEDIA);
+    const name = "customer onboarding platform reliability workstream final report v2.pdf";
+    render(
+      <LongPressHint
+        label={name}
+        actions={[{ key: "remove", label: "Remove", onSelect: () => {} }]}
+      >
+        <button type="button">tile</button>
+      </LongPressHint>,
+    );
+
+    touchHold(screen.getByRole("button"));
+
+    const header = drawerHeader(openDrawer()!)!;
+    const title = header.firstElementChild as HTMLElement;
+    expect(title.textContent).toBe(name);
+    expect(title.className.split(/\s+/)).toContain("truncate");
+    expect(title.title).toBe(name);
+    // The header itself no longer wraps its text.
+    expect(header.className).not.toContain("whitespace-pre-line");
+    expect(header.className).not.toContain("break-words");
+  });
+
   it("gives a disabled action its reason", () => {
     vi.useFakeTimers();
     stubMatchMedia(PHONE_MEDIA);
