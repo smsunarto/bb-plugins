@@ -444,9 +444,12 @@ const PLAN_OPEN_LINES = 12;
  */
 function planReserve(content: string, open: boolean): CSSProperties {
   const source = content.split("\n").filter((line) => line.trim() !== "");
-  // A heading's margins take about a line more than its text.
-  const slack = source.some((line) => /^#{1,6}\s/u.test(line.trim())) ? 1 : 0;
-  const reserve = (cap: number) => `${Math.min(source.length, cap) + slack}lh`;
+  // Each heading the box shows takes about a line more than its text, for its margins.
+  const reserve = (cap: number) => {
+    const shown = source.slice(0, cap);
+    const headings = shown.filter((line) => /^#{1,6}\s/u.test(line.trim())).length;
+    return `${shown.length + headings}lh`;
+  };
   return {
     "--plan-reserve": reserve(open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES),
     "--plan-reserve-sm": reserve(open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES_SM),
