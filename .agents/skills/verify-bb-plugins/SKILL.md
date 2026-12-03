@@ -20,7 +20,7 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
    - Note every `exceptions` line for the handoff.
-   - After every `up` and `sync`, run `bun scripts/ui-font.ts apply`. It installs SF Pro on the host when missing and gives the instance live's bb Monokai `uiFont`; a sync, or a run from a linked worktree, leaves the instance on Inter. Done means it exits 0.
+   - After every `up` and `sync`, run `bun scripts/ui-font.ts apply`. It installs SF Pro on the host when missing, then gives the instance bb Monokai, its theme, and `uiFont` SF Pro; a sync, or a run from a linked worktree, leaves the instance on Inter. It refuses, changing nothing, when the wrapper does not reach this instance. Done means it exits 0.
 
 2. Start a run once. This writes the run's variables to a file that every later shell loads:
 
@@ -63,7 +63,8 @@ Run the doctor before the first drive, after any bb restart, and after any drive
    ```
 
    - The instance mirrors live's theme, plugin settings, and keybindings, and skips onboarding. Confirm Dark and Monokai with the [bb Monokai](features/bb-monokai.md) baseline probe before judging any visual result.
-   - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It reads the fonts Chrome drew and exits 1 on a fallback such as Inter or Liberation Sans; run the `fix:` it prints. `phone-shot.ts shot` runs the same check itself.
+   - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It reads the fonts Chrome drew for all text visible in the viewport, except code and monospace, and exits 1 on a fallback such as Inter or Liberation Sans; run the `fix:` it prints. `phone-shot.ts shot` runs the same check itself.
+   - Known limit: bb core's mobile E2E harness (`apps/mobile/e2e` in bb core) runs core's own backend in Inter. This flow does not configure it, so an iOS-app E2E screenshot from that harness is not SF Pro evidence.
    - Run `agent-browser skills get core` once per thread for the current command reference.
 
 2. Read the [feature map](features/README.md) and follow the file for each feature the change touches. Drive every entry point the file lists for the changed behavior, not just the easiest one.

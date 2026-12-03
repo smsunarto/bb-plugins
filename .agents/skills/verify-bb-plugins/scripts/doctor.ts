@@ -14,7 +14,7 @@
  * and freshness is not checked.
  *
  * It also checks the UI font screenshots will draw: that this host has SF Pro
- * and that the instance's bb Monokai `uiFont` is live's (scripts/ui-font.ts).
+ * and that the instance's bb Monokai `uiFont` is SF Pro, live's (scripts/ui-font.ts).
  *
  * It talks to the test server only through the instance's `bb` wrapper and
  * writes nothing. Exit code 0 means every check passed.
@@ -25,7 +25,7 @@ import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { unitName } from "../../../../scripts/test-instance";
 
-import { hostFontProblem, liveUiFont } from "../../../../scripts/ui-font.ts";
+import { MONOKAI_THEME, TEST_UI_FONT, hostFontProblem } from "../../../../scripts/ui-font.ts";
 
 type State = {
   name: string;
@@ -139,19 +139,18 @@ else
   fail(`bb ${version} differs from recorded ${state.version}`, "bun scripts/test-instance.ts up");
 
 const theme = settings?.appearance?.themeId;
-if (theme === "plugin:monokai:bb-monokai") ok("theme bb Monokai");
-else fail(`theme is ${theme ?? "unset"}`, `${wrapper} theme set plugin:monokai:bb-monokai`);
+if (theme === MONOKAI_THEME) ok("theme bb Monokai");
+else fail(`theme is ${theme ?? "unset"}`, "bun scripts/ui-font.ts apply");
 
 const fontProblem = hostFontProblem();
 if (fontProblem) fail(`host cannot draw SF Pro: ${fontProblem}`, "bun scripts/ui-font.ts install");
 else ok("host has SF Pro");
-const wantFont = liveUiFont();
 const uiFont = testBb<{ values?: { uiFont?: string } }>(["plugin", "config", "monokai", "--json"])
   ?.values?.uiFont;
-if (uiFont === wantFont) ok(`UI font ${uiFont}, as live`);
+if (uiFont === TEST_UI_FONT) ok(`UI font ${uiFont}, as live`);
 else
   fail(
-    `UI font is ${uiFont ?? "unset (no bb Monokai)"}, live's is ${wantFont}`,
+    `UI font is ${uiFont ?? "unset (no bb Monokai)"}, live's is ${TEST_UI_FONT}`,
     "bun scripts/ui-font.ts apply",
   );
 
