@@ -26,10 +26,10 @@ import {
   subtaskStatusMenu,
   type PickKind,
 } from "./actions";
-import { act, useLocked, useModel } from "./data";
+import { act, isLocked, useLocked, useModel } from "./data";
 import { openExternal } from "./integrationsData";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
-import { setUI, useUI, type MenuSpec } from "./store";
+import { setUI, toast, useUI, type MenuSpec } from "./store";
 import { goBack, openTask } from "./Tabs";
 import {
   movedSubtask,
@@ -41,7 +41,17 @@ import { Offline, useLoadState } from "./Connection";
 import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
 import { SaveState } from "./SaveState";
-import { edit, flush as flushDraft, reopen, shownOf, useDraft, type Shown } from "./saver";
+import {
+  dropLocal,
+  edit,
+  flush as flushDraft,
+  keepLocal,
+  reopen,
+  shownOf,
+  useDraft,
+  useLocal,
+  type Shown,
+} from "./saver";
 import type { Editor } from "@tiptap/react";
 import "./subtasks.css";
 import "./TaskPage.css";
@@ -75,7 +85,7 @@ function useLiveText(
 }
 
 const setChecklist = (t: Task, checklist: ChecklistItem[], msg?: string) =>
-  void act({ kind: "updateTask", id: t._id, patch: { checklist } }, msg);
+  act({ kind: "updateTask", id: t._id, patch: { checklist } }, msg);
 
 /** Right-click on a subtask, on the task page or nested under its task in the list. */
 export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
@@ -105,7 +115,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: it.done ? tr("tasks.subtask.reopenIt") : tr("tasks.subtask.completeIt"),
           icon: I.check,
           run: () =>
-            setChecklist(
+            void setChecklist(
               t,
               t.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)),
             ),
@@ -114,7 +124,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: tr("tasks.subtask.duplicate"),
           icon: I.plus,
           run: () =>
-            setChecklist(
+            void setChecklist(
               t,
               [...t.checklist.slice(0, i + 1), { ...it, done: false }, ...t.checklist.slice(i + 1)],
               tr("tasks.subtask.duplicated"),
@@ -124,7 +134,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: tr("tasks.subtask.delete"),
           icon: I.x,
           run: () =>
-            setChecklist(
+            void setChecklist(
               t,
               t.checklist.filter((_, j) => j !== i),
               tr("tasks.subtask.deleted"),
@@ -235,8 +245,20 @@ export function TaskBody({ t: task }: { t: Task }) {
   const t = useT();
   const m = useModel();
   const b = m.sessionOf(task);
-  const [item, setItem] = useState("");
-  const [editingSubtask, setEditingSubtask] = useState<number | null>(null);
+  // The subtask editors' text lives in the saver's local store (keepLocal), stored as it's typed, so the row can go
+  // under them without losing it; and like every editor of the row they take no typing while it's busy.
+  const id = task._id;
+  const busy = useLocked(id);
+  const item = useLocal(id, "subtask")?.text ?? "";
+  const setItem = (text: string) => keepLocal(id, "subtask", { text });
+  const renaming = useLocal(id, "subtask-edit");
+  const [editing, setEditingSubtask] = useState<number | null>(null);
+  // A rename kept from before (a reload, a Restore) opens again on the subtask it was typed over, if it's still there.
+  const editingSubtask =
+    editing ??
+    (renaming?.at !== undefined && task.checklist[renaming.at]?.text === renaming.opened
+      ? renaming.at
+      : null);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   useEffect(() => void loadOwners().catch(() => undefined), []);
   const list = useRef<HTMLDivElement>(null),
@@ -256,11 +278,12 @@ export function TaskBody({ t: task }: { t: Task }) {
     if (edit) setEditingSubtask(index);
   }, [task._id]);
   const pk = (kind: PickKind) => () => {
+    if (isLocked(task._id)) return void toast(tr("tasks.lockedRow"), false, "error");
     setUI({ sel: { kind: "task", id: task._id } });
     pick(kind);
   };
   const setSubtaskDate = (index: number, date: string) => {
-    setChecklist(
+    void setChecklist(
       task,
       task.checklist.map((x, i) => {
         if (i !== index) return x;
@@ -272,9 +295,10 @@ export function TaskBody({ t: task }: { t: Task }) {
     );
   };
   const addSubtask = () => {
-    if (!item.trim()) return false;
-    setChecklist(task, [...task.checklist, { text: item.trim(), done: false }]);
-    setItem("");
+    // While the row is busy the text stays in the field (and the store) for when it's done.
+    if (!item.trim() || isLocked(id)) return false;
+    void setChecklist(task, [...task.checklist, { text: item.trim(), done: false }]);
+    dropLocal(id, "subtask");
     return true;
   };
   const progress = subtaskProgress(task.checklist),
@@ -370,7 +394,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                   e.stopPropagation();
                   setDrag(null);
                   if (drag.to === drag.from || drag.to === drag.from + 1) return;
-                  setChecklist(task, movedSubtask(task.checklist, drag.from, drag.to));
+                  void setChecklist(task, movedSubtask(task.checklist, drag.from, drag.to));
                 }}
                 onDragEnd={() => setDrag(null)}
                 onContextMenu={(e) => {
@@ -386,7 +410,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                   aria-label={t("tasks.subtask.nth", { n: i + 1, title: it.text })}
                   className="tp-check"
                   onClick={() =>
-                    setChecklist(
+                    void setChecklist(
                       task,
                       task.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)),
                     )
@@ -399,11 +423,17 @@ export function TaskBody({ t: task }: { t: Task }) {
                     rows={1}
                     className="subtask-field"
                     autoFocus
+                    readOnly={busy}
                     aria-label={t("tasks.subtask.title")}
-                    defaultValue={it.text}
+                    defaultValue={
+                      renaming?.at === i && renaming.opened === it.text ? renaming.text : it.text
+                    }
                     onChange={(e) => {
-                      if (e.currentTarget.value) return;
-                      setChecklist(
+                      const text = e.currentTarget.value;
+                      if (text)
+                        return keepLocal(id, "subtask-edit", { text, opened: it.text, at: i });
+                      dropLocal(id, "subtask-edit");
+                      void setChecklist(
                         task,
                         task.checklist.filter((_, j) => j !== i),
                       );
@@ -412,11 +442,14 @@ export function TaskBody({ t: task }: { t: Task }) {
                     }}
                     onBlur={(e) => {
                       const text = e.currentTarget.value.trim();
+                      // While the row is busy the rename stays in the store, and opens again when it's done.
+                      if (isLocked(id)) return setEditingSubtask(null);
                       if (text && text !== it.text)
-                        setChecklist(
+                        void setChecklist(
                           task,
                           task.checklist.map((x, j) => (j === i ? { ...x, text } : x)),
                         );
+                      dropLocal(id, "subtask-edit");
                       setEditingSubtask(null);
                     }}
                     onKeyDown={(e) => {
@@ -427,6 +460,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                       }
                       if (e.key === "Escape") {
                         e.currentTarget.value = it.text;
+                        dropLocal(id, "subtask-edit");
                         e.currentTarget.blur();
                       }
                     }}
@@ -495,6 +529,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                 className="subtask-field"
                 aria-label={t("tasks.subtask.title")}
                 placeholder={t("tasks.subtask.addHint")}
+                readOnly={busy}
                 value={item}
                 onChange={(e) => setItem(e.target.value)}
                 onKeyDown={(e) => {
@@ -506,7 +541,12 @@ export function TaskBody({ t: task }: { t: Task }) {
             </div>
           </div>
         </div>
-        <aside className="tp-side" aria-label={t("tasks.detail.properties")}>
+        <aside
+          className="tp-side"
+          aria-label={t("tasks.detail.properties")}
+          aria-busy={busy || undefined}
+          data-busy={busy || undefined}
+        >
           <div className="tp-lab">{t("tasks.detail.properties")}</div>
           <button type="button" className="tp-prop" onClick={pk("status")}>
             <StatusIcon s={task.status} />

@@ -2872,6 +2872,29 @@
     width: 44px;
     height: 44px;
   }
+  /* The task page's controls a finger taps, on a phone however its pointer reports: properties and subtask fields. */
+  [data-bb-plugin="scott-workspace"] .tp-prop,
+  [data-bb-plugin="scott-workspace"] .subtask-plus {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-check {
+    width: 44px;
+    height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .subtasks .chk .subtask-field,
+  [data-bb-plugin="scott-workspace"] .subtasks .chk.subtask-add {
+    min-height: 44px;
+  }
+  /* The add row grows to hold its 44px plus and field instead of a fixed 36px the plus spills out of. */
+  [data-bb-plugin="scott-workspace"] .tp-subs .chk.subtask-add {
+    height: auto;
+    padding-block: 0;
+  }
+  /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
+  [data-bb-plugin="scott-workspace"] .subtasks .chk .subtask-field {
+    padding-block: 12px;
+  }
 }
 @media (pointer: coarse) {
   [data-bb-plugin="scott-workspace"] .gh,
@@ -2995,24 +3018,12 @@
     background: none;
   }
   [data-bb-plugin="scott-workspace"] .tp-head .crumb,
-  [data-bb-plugin="scott-workspace"] .tp-prop,
-  [data-bb-plugin="scott-workspace"] .tp-ib,
-  [data-bb-plugin="scott-workspace"] .subtask-plus {
+  [data-bb-plugin="scott-workspace"] .tp-ib {
     min-height: 44px;
     min-width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .tp-check {
-    width: 44px;
-    height: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-title,
-  [data-bb-plugin="scott-workspace"] .subtasks .subtask-field,
-  [data-bb-plugin="scott-workspace"] .subtasks .subtask-add {
+  [data-bb-plugin="scott-workspace"] .tp-title {
     min-height: 44px;
-  }
-  /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
-  [data-bb-plugin="scott-workspace"] .subtasks .subtask-field {
-    padding-block: 12px;
   }
   [data-bb-plugin="scott-workspace"] .tp-subhead {
     min-height: 52px;

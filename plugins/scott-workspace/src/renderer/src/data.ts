@@ -719,8 +719,35 @@ export function guardUndo(fn: (entries: UndoEntry[]) => string | null): void {
   undoGuard = fn;
 }
 
+/** The tasks an op writes (session ops name sessions, not tasks). */
+const TASK_OPS = new Set<Op["kind"]>([
+  "updateTask",
+  "setStatus",
+  "setPriority",
+  "setLength",
+  "schedule",
+  "unschedule",
+  "setDay",
+  "attach",
+  "detach",
+  "deleteTask",
+]);
+const opTasks = (op: Op): string[] =>
+  !TASK_OPS.has(op.kind) ? [] : "ids" in op ? op.ids : "id" in op && op.id ? [op.id] : [];
+/**
+ * The one rule for a row an Undo or Redo of this page's is writing (`lockRows`): every action on it is refused, from
+ * any view, menu, picker or key, so nothing is written under the Undo or Redo. A step that names it is refused whole.
+ * Text typed meanwhile isn't an action: editors are read-only, and what gets in anyway is kept (saver.ts).
+ */
+function busy(ops: readonly Op[]): boolean {
+  if (!locked.size || !ops.some((op) => opTasks(op).some((id) => locked.has(id)))) return false;
+  toast(t("tasks.lockedRow"), false, "error");
+  return true;
+}
+
 /** Runs an undoable op (the mockup's commit()), optionally with a toast. */
 export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {
+  if (busy([op])) return Promise.resolve(null);
   const p = run(op);
   const item = remember(p);
   if (msg) toast(msg, undoOf(item));
@@ -743,6 +770,7 @@ const batchable = (ops: readonly Op[]): ops is BatchOp[] =>
  * step lands whole or not at all and its undo holds each task once (a drag into another group sets rank and status).
  */
 export function actMany(ops: Op[], msg?: ReactNode): Promise<(OpReturn | null)[]> {
+  if (busy(ops)) return Promise.resolve(ops.map(() => null));
   if (ops.length > 1 && batchable(ops)) return actBatch(ops, msg).then((r) => [r]);
   if (ops.length === 1) return act(ops[0]!, msg).then((r) => [r]);
   const ps = ops.map((op) => run(op));
@@ -759,7 +787,7 @@ export function actMany(ops: Op[], msg?: ReactNode): Promise<(OpReturn | null)[]
 
 /** A bulk action on picked rows: every edit in one batch call, one toast, one ⌘Z. */
 export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | null> {
-  if (!ops.length) return Promise.resolve(null);
+  if (!ops.length || busy(ops)) return Promise.resolve(null);
   invalidateToastUndo();
   if (!withinTaskLimit(ops))
     return Promise.resolve(failed(new Error(t("shell.tooManyTasks", { count: TASK_LIMIT }))));

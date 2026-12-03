@@ -60,7 +60,7 @@ import {
   untrash,
   type TrashEntry,
 } from "./data";
-import { draftOf, save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
+import { draftOf, hasLocal, save as saveText, shownOf, type SaveHooks, type Shown } from "./saver";
 import type { BatchOp } from "../../shared/sync";
 import {
   extend,
@@ -305,6 +305,10 @@ const STATUS_LETTERS: Record<Status, string> = {
 
 /** S, P, L, ⇧P, O, ⇧D, ⇧E: a value item's menu for the selection, or the picked rows. */
 export function pick(kind: PickKind): void {
+  // The selected task's Undo or Redo is out: none of its pickers opens (its actions are refused anyway, data.ts busy).
+  const sel = getUI().sel;
+  if (!getUI().picked.length && sel?.kind === "task" && isLocked(sel.id))
+    return void toast(tr("tasks.lockedRow"), false, "error");
   const p = pickMenu(kind);
   if (!p) return;
   if ("items" in p) return openMenu(p);
@@ -1518,10 +1522,11 @@ const trashLabel = (x: TrashEntry): string =>
 const typed = (x: TrashEntry): boolean =>
   x.table === "tasks" &&
   x.kind !== "replaced" &&
-  (["title", "notes"] as const).some((f) => {
-    const d = draftOf(x.id, f);
-    return !!d && !d.invalid;
-  });
+  (hasLocal(x.id) ||
+    (["title", "notes"] as const).some((f) => {
+      const d = draftOf(x.id, f);
+      return !!d && !d.invalid;
+    }));
 
 /** One query's pages of the trash, as far as they've been read. */
 interface TrashPages {

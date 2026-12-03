@@ -155,8 +155,11 @@ const inFlight = new Set<string>();
 const listeners = new Map<string, Set<() => void>>();
 /** A rename's callbacks, by the draft they were given for; they stay through retries until the draft is done. */
 const hooks = new Map<string, { gen: string; on: SaveHooks }>();
-/** Drafts for tasks the server has deleted that this page already told the person about. */
-const told = new Set<string>();
+/**
+ * Drafts for tasks the server has deleted that this page already told the person about, each with the edit it was told
+ * about: a newer one (typed on after a Restore, then deleted again) is told about again.
+ */
+const told = new Map<string, string>();
 /**
  * Without Web Locks: where each copied draft came from. The original stays (its tab may be alive) until this tab's copy
  * is saved, which loses nothing.
@@ -265,6 +268,71 @@ function changed(k: string): boolean {
   for (const l of listeners.get(k) ?? []) l();
   return ok;
 }
+
+/**
+ * Text typed in an editor whose text the saver doesn't send (a subtask being added or renamed), by `${task}:${slot}`.
+ * Stored on every change, under this tab like a draft and handed over the same way on a reload (`adopt`), so the row can
+ * go (an Undo, a Redo, a deletion anywhere) without losing it; the Undo guard counts it as unsaved text (`unsavedIn`).
+ * `opened` is what the editor opened on, `at` which item it edits.
+ */
+export interface LocalText {
+  text: string;
+  opened?: string;
+  at?: number;
+}
+const LOCAL_PREFIX = "scott-workspace.local:";
+const locals = new Map<string, LocalText>();
+const localListeners = new Set<() => void>();
+/** Without Web Locks: where each copied local text came from, removed once this tab's copy goes. */
+const localSources = new Map<string, string>();
+const localKey = (k: string) => `${LOCAL_PREFIX}${tabId}:${k}`;
+function localChanged(k: string): void {
+  const v = locals.get(k);
+  if (v) put(localKey(k), JSON.stringify(v));
+  else {
+    try {
+      store()?.removeItem(localKey(k));
+      const from = localSources.get(k);
+      if (from) store()?.removeItem(from);
+    } catch {
+      // Unavailable.
+    }
+    localSources.delete(k);
+  }
+  for (const l of localListeners) l();
+}
+/** Keeps what an editor of task `id` holds in `slot` now; nothing to keep (blank, or what it opened on) drops it. */
+export function keepLocal(id: string, slot: string, v: LocalText): void {
+  startSaver();
+  const k = `${id}:${slot}`;
+  if (!v.text.trim() || v.text === v.opened) {
+    if (locals.delete(k)) localChanged(k);
+    return;
+  }
+  // A new edit, as typing in a field is: Redo can't put an undone step back over it.
+  clearRedo();
+  locals.set(k, v);
+  localChanged(k);
+}
+/** The editor saved or cancelled what it held in `slot`. */
+export function dropLocal(id: string, slot: string): void {
+  const k = `${id}:${slot}`;
+  if (locals.delete(k) || localSources.has(k)) localChanged(k);
+}
+export const localOf = (id: string, slot: string): LocalText | undefined =>
+  locals.get(`${id}:${slot}`);
+/** Whether any editor of task `id` holds text kept here. */
+export const hasLocal = (id: string): boolean => {
+  for (const k of locals.keys()) if (k.slice(0, k.lastIndexOf(":")) === id) return true;
+  return false;
+};
+/** `localOf`, for an editor: re-renders when it changes (a reload's text adopted after the editor opened, too). */
+export const useLocal = (id: string, slot: string): LocalText | undefined =>
+  useSyncExternalStore(
+    (f) => (localListeners.add(f), () => void localListeners.delete(f)),
+    () => locals.get(`${id}:${slot}`),
+    () => undefined,
+  );
 
 /** Sets a field's draft, keeps its editors' view in step, and stores it. */
 function setDraft(k: string, d: Draft): boolean {
@@ -548,6 +616,23 @@ export function retryField(id: string, field: Field): void {
   void send(key(id, field));
 }
 
+/**
+ * Which draft a notification was made for: its generation and edit. A notification's action (Copy, Dismiss, Retry) acts
+ * only on that draft; once its task and field hold a newer one (typed on, restored, or made again), the action leaves it
+ * alone, and Copy still copies the text the notification was about.
+ */
+type DraftMark = { k: string; gen: string; edit: string | undefined; notes: string };
+const markOf = (k: string, d: Draft): DraftMark => ({
+  k,
+  gen: d.gen,
+  edit: d.edit,
+  notes: d.notes,
+});
+function stillDraft(m: DraftMark): boolean {
+  const d = drafts.get(m.k);
+  return !!d && d.gen === m.gen && d.edit === m.edit && d.notes === m.notes;
+}
+
 /** Drops a field's draft, keeping what the task holds. */
 export function discard(id: string, field: Field): void {
   const k = key(id, field);
@@ -767,15 +852,19 @@ function ask(k: string, d: Draft): void {
  * once per page. Where the clipboard isn't available the action only dismisses.
  */
 function goneElsewhere(k: string, d: Draft, field: Field): void {
-  if (told.has(k)) return;
-  told.add(k);
+  const stamp = `${d.gen}:${d.edit ?? ""}`;
+  if (told.get(k) === stamp) return;
+  told.set(k, stamp);
   const text = field === "notes" ? documentText(d.notes) : d.notes;
   const clipboard = globalThis.navigator?.clipboard;
+  const mark = markOf(k, d);
   toast(tr("tasks.save.gone"), false, "error", {
     label: tr(clipboard ? "tasks.save.copy" : "tasks.save.dismiss"),
     run: () =>
       void (clipboard ? clipboard.writeText(text) : Promise.resolve())
-        .then(() => discard(...parse(k)))
+        .then(() => {
+          if (stillDraft(mark)) discard(...parse(k));
+        })
         .catch(() => undefined),
   });
 }
@@ -802,7 +891,9 @@ async function send(k: string): Promise<void> {
   setDraft(k, d);
   inFlight.add(k);
   const on = hooksOf(k, d);
-  const again = () => retryField(id, field);
+  // Retry from a notification sends this draft again, never a newer one typed since (its own editor sends that).
+  const mark = markOf(k, d);
+  const again = () => void (stillDraft(mark) && retryField(id, field));
   try {
     const p = run(
       {
@@ -898,11 +989,13 @@ async function send(k: string): Promise<void> {
 /** Undo's guard: refuses an undo that would remove a task this tab holds unsaved text for (a blank rename isn't text). */
 function unsavedIn(entries: UndoEntry[]): string | null {
   for (const e of entries)
-    if (e.table === "tasks" && e.before === null)
+    if (e.table === "tasks" && e.before === null) {
+      if (hasLocal(e.id)) return tr("tasks.save.undoUnsaved");
       for (const field of ["title", "notes"] as const) {
         const d = drafts.get(key(e.id, field));
         if (d && !d.invalid) return tr("tasks.save.undoUnsaved");
       }
+    }
   return null;
 }
 
@@ -979,6 +1072,28 @@ function askIfRenaming(d: Draft): Draft {
  * lock may outlive the first pass); a live page never takes drafts later, so the tab that reopens is the one that gets
  * them back. A draft for a field this tab already has one for stays where it is until this tab's is settled.
  */
+/** Takes over a closed tab's local text (`keepLocal`) as `adopt` takes its drafts: moved with Web Locks, copied without. */
+function adoptLocal(s: Storage, name: string, live: Set<string> | null): void {
+  const parts = name.slice(LOCAL_PREFIX.length).split(":");
+  if (parts.length !== 3) return;
+  const [owner, id, slot] = parts as [string, string, string];
+  if (owner === tabId || live?.has(LOCK_PREFIX + owner)) return;
+  const k = `${id}:${slot}`;
+  if (locals.has(k)) return;
+  let v: LocalText;
+  try {
+    v = JSON.parse(s.getItem(name) ?? "") as LocalText;
+    if (typeof v?.text !== "string") throw new Error("not text");
+  } catch {
+    return;
+  }
+  locals.set(k, v);
+  const kept = put(localKey(k), JSON.stringify(v));
+  if (live !== null && kept) s.removeItem(name);
+  else if (live === null) localSources.set(k, name);
+  for (const l of localListeners) l();
+}
+
 async function adopt(): Promise<void> {
   const s = store();
   if (!s) return;
@@ -1000,6 +1115,7 @@ async function adopt(): Promise<void> {
     for (let i = 0; i < s.length; i++) {
       const name = s.key(i);
       if (name?.startsWith(PREFIX)) names.push(name);
+      else if (name?.startsWith(LOCAL_PREFIX)) adoptLocal(s, name, live);
     }
     const taken: string[] = [],
       renames: [string, Shown][] = [];
@@ -1088,6 +1204,7 @@ export function retained(): Record<string, number> {
     listeners: listeners.size,
     hooks: hooks.size,
     told: told.size,
+    locals: locals.size,
     sources: sources.size,
   };
 }
