@@ -1858,6 +1858,9 @@ describe("providers the model picker offers", () => {
       control,
       /** BB's realtime notice after Settings → Providers changed. */
       configChanged: () => act(() => emit("system:changed", { changes: ["config-changed"] })),
+      /** BB's notice that a checkout host connected again, as after it was away. */
+      hostConnected: () =>
+        act(() => emit("host:changed", { id: undefined, changes: ["host-connected"] })),
       /** BB's realtime connection dropping and coming back, with no notice of what changed meanwhile. */
       reconnect: () =>
         act(() => {
@@ -2077,6 +2080,76 @@ describe("providers the model picker offers", () => {
     } finally {
       b.slot.lifecycle.unmount();
       vi.useRealTimers();
+    }
+  });
+
+  it("applies no keyword for a provider disabled while no composer was mounted", async () => {
+    freshDevice();
+    const server = starServer([{ providerId: "codex", model: "gpt-6-luna" }]);
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const first = machine(OPUS_HIGH, () => listed);
+    const a = await mountComposer({}, undefined, { ...first.options, rpc: server.rpc });
+    try {
+      await openOnCodex(a.slot);
+    } finally {
+      a.slot.lifecycle.unmount();
+    }
+    await act(async () => {});
+    // Disabled in Settings while no composer was mounted; the next read is slow to answer.
+    listed = [{ id: "claude-code" }];
+    const second = machine(OPUS_HIGH, () => listed);
+    second.control.hold = () => true;
+    const b = await mountComposer({}, undefined, {
+      ...second.options,
+      text: "Try #luna please",
+      rpc: server.rpc,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(b.slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
+      second.control.hold = () => false;
+      await act(async () => second.control.release());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(b.slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
+    } finally {
+      b.slot.lifecycle.unmount();
+      freshDevice();
+    }
+  });
+
+  it("drops a provider's old confirmation when its checkout host connects again", async () => {
+    // Codex starts out listed by every read, then becomes request-only while the host is away.
+    let requestOnly = false;
+    const listed = (providerId?: string): Listed =>
+      !requestOnly || providerId === "codex"
+        ? [{ id: "claude-code" }, { id: "codex" }]
+        : [{ id: "claude-code" }];
+    const onClaude = machine(OPUS_HIGH, listed);
+    const a = await mountComposer({}, undefined, onClaude.options);
+    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
+    const b = await mountComposer({}, undefined, onCodex.options);
+    try {
+      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await openModelPicker(a.slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
+      requestOnly = true;
+      // Claude's re-read answers first; Codex's, which lists Codex as requested, after it.
+      const holdCodex = (args: { providerId?: string }) => args.providerId === "codex";
+      onClaude.control.hold = holdCodex;
+      onCodex.control.hold = holdCodex;
+      onClaude.hostConnected();
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      onClaude.control.hold = () => false;
+      onCodex.control.hold = () => false;
+      await act(async () => {
+        onClaude.control.release();
+        onCodex.control.release();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(railTabs()).toEqual(["claude-code"]);
+    } finally {
+      a.slot.lifecycle.unmount();
+      b.slot.lifecycle.unmount();
     }
   });
 

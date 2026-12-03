@@ -84,6 +84,7 @@ let readSeq = 0;
  * shared by every provider's tab on it, and never borrowed from another machine.
  */
 interface RouteEligibility {
+  routing: CatalogRouting;
   seq: number;
   epoch: number;
   providers: readonly CatalogProvider[];
@@ -97,6 +98,11 @@ interface RouteEligibility {
   requested: Map<string, { epoch: number; entry: CatalogProvider }>;
   /** Providers listed by a read of another provider, with that read's epoch. */
   vouched: Map<string, number>;
+  /**
+   * Only reads started at or after this sequence vouch: the machine's checkout host connected
+   * again before it, so an older read's listing may no longer hold.
+   */
+  vouchedSince: number;
   /** What each selected provider's composer is offered, kept so a list keeps its reference. */
   views: Map<string, readonly CatalogProvider[]>;
 }
@@ -372,17 +378,20 @@ function storeEligibility(
 ): boolean {
   const route = routingKey(routing);
   const record: RouteEligibility = eligibility.get(route) ?? {
+    routing,
     seq: -1,
     epoch: -1,
     providers: NO_PROVIDERS,
     readProvider: "",
     requested: new Map(),
     vouched: new Map(),
+    vouchedSince: 0,
     views: new Map(),
   };
   touchRoute(route, record);
   const requestedChanged = storeRequested(record, providerId, readEpoch, listed);
-  const vouchedChanged = storeVouched(record, providerId, readEpoch, listed);
+  const vouchedChanged =
+    seq >= record.vouchedSince && storeVouched(record, providerId, readEpoch, listed);
   // An older read than the one shown vouches only as above.
   const before =
     seq < record.seq ? undefined : storeLatest(record, providerId, seq, readEpoch, listed);
@@ -573,6 +582,23 @@ const PROVIDER_LIST_CHANGES = new Set<string>([
   "provider-registrations-changed",
 ]);
 
+/**
+ * A checkout host connected again, so what it offers may have changed while it was away, such
+ * as a provider now listed only on request: forget which providers its older reads vouched for.
+ */
+function supersedeVouched(onHost: (routing: CatalogRouting) => boolean) {
+  let changed = false;
+  for (const record of eligibility.values()) {
+    if (!onHost(record.routing)) continue;
+    record.vouchedSince = readSeq + 1;
+    if (record.vouched.size === 0) continue;
+    record.vouched.clear();
+    record.views.clear();
+    changed = true;
+  }
+  if (changed) notify();
+}
+
 /** Every machine's record is stale until a read started after this answers. */
 function raiseEpoch() {
   epoch += 1;
@@ -590,10 +616,12 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
     event: "host:changed",
     callback: (event) => {
       if (!event.changes.includes("host-connected")) return;
-      revalidate((routing) => {
+      const onHost = (routing: CatalogRouting) => {
         const hostId = routingHostId(routing);
         return hostId === null || event.id === undefined || hostId === event.id;
-      });
+      };
+      supersedeVouched(onHost);
+      revalidate(onHost);
     },
   });
   const stale = () => {
@@ -631,14 +659,18 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
 }
 
 /**
- * Stops listening once nothing is watched after the current commit. A composer switching
- * provider or machine unwatches and watches again in one commit, which misses nothing.
+ * Stops listening once nothing is watched after the current commit, and marks every machine's
+ * list unknown. A composer switching provider or machine unwatches and watches again in one
+ * commit, which misses nothing.
  */
 function stopWatchingWhenUnwatched() {
   queueMicrotask(() => {
     if (watched.size > 0 || !stopWatchingChanges) return;
     stopWatchingChanges();
     stopWatchingChanges = null;
+    // Unheard from here on, every machine's list is unknown until read again: a composer that
+    // mounts later, such as a restored draft's keyword, must not apply what it offered.
+    raiseEpoch();
   });
 }
 
