@@ -16,10 +16,10 @@ import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   findCatalogModel,
-  pickableModels,
   useModelCatalog,
   type CatalogModel,
   type ModelCatalog,
+  type ThreadIdentity,
 } from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
@@ -98,6 +98,58 @@ function isBorrowed(catalog: ModelCatalog, providerId: string | undefined) {
   return selected?.status === "loading" && selected.borrowed === true;
 }
 
+/**
+ * The provider after `providerId` among those the machine offers, with its default model
+ * once this machine has listed it; BB picks the default otherwise. None while the list is
+ * stale, as it may still name a provider just disabled.
+ */
+function nextProvider(
+  catalog: ModelCatalog,
+  providerId: string,
+  backward: boolean,
+): ComposerSelection | null {
+  if (!catalog.fresh) return null;
+  const next = cycleValue(
+    catalog.providers.filter((candidate) => candidate.available).map((candidate) => candidate.id),
+    providerId,
+    backward,
+  );
+  if (!next) return null;
+  const model = catalog.pickable(next).find((candidate) => candidate.isDefault);
+  return model ? { providerId: next, model: model.model } : { providerId: next };
+}
+
+/**
+ * An existing thread's own provider and model while BB's composer shows a substitute (see
+ * `ModelCatalog.threadIdentity`), until the user picks in this composer: then the pick shows.
+ */
+function useShownThreadIdentity(composer: PluginComposerApi, catalog: ModelCatalog) {
+  const [pickedFor, setPickedFor] = useState<string | null>(null);
+  return {
+    identity: pickedFor === composer.key ? null : catalog.threadIdentity,
+    notePick: (requested: ComposerSelection) => {
+      if (requested.providerId !== undefined) setPickedFor(composer.key);
+    },
+  };
+}
+
+/** The thread's own model; no effort or speed, which would be BB's substitute's. */
+function ThreadModelPicker(props: {
+  catalog: ModelCatalog;
+  identity: ThreadIdentity;
+  onSelect(providerId: string, model: string): void;
+}) {
+  return (
+    <ModelPicker
+      catalog={props.catalog}
+      providerId={props.identity.providerId}
+      model={props.identity.model ?? undefined}
+      emptyLabel="Agent default"
+      onSelect={props.onSelect}
+    />
+  );
+}
+
 function ModelControls(props: { hasFallback: boolean }) {
   const composer = usePickerComposer();
   const editable = hasEditablePickers(composer);
@@ -110,10 +162,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   const providerId = props.hasFallback && editable ? selection?.providerId : undefined;
   const provider = catalog.describe(providerId);
   const models = providerId ? catalog.catalogFor(providerId).models : [];
-  // Off the list once disabled in Settings: the pickers keep showing it but switch only away.
-  const cyclableModels = catalog.providers.some((candidate) => candidate.id === providerId)
-    ? models
-    : [];
+  const { identity, notePick } = useShownThreadIdentity(composer, catalog);
   const model = findCatalogModel(models, selection?.model);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
@@ -127,6 +176,7 @@ function ModelControls(props: { hasFallback: boolean }) {
       setError("Answer the agent's question first.");
       return Promise.resolve();
     }
+    notePick(requested);
     setPending(true);
     setError(null);
     return applySelection(composer, requested).then(({ applied, error }) => {
@@ -151,28 +201,20 @@ function ModelControls(props: { hasFallback: boolean }) {
     if (!command) return;
     event.preventDefault();
     event.stopPropagation();
+    // The model and effort shown are the thread's own; BB's substitute's are not for cycling.
+    if (identity && !command.startsWith("modelPicker.cycleProvider")) return;
     const backward = command.endsWith("Backward");
     if (command.startsWith("modelPicker.cycleModel")) {
+      // Off the list once disabled in Settings, or stale: only what is offered.
       const next = cycleValue(
-        cyclableModels.map((candidate) => candidate.model),
+        catalog.pickable(providerId).map((candidate) => candidate.model),
         model.model,
         backward,
       );
       if (next) void apply({ providerId, model: next });
     } else if (command.startsWith("modelPicker.cycleProvider")) {
-      const next = cycleValue(
-        catalog.providers
-          .filter((candidate) => candidate.available)
-          .map((candidate) => candidate.id),
-        providerId,
-        backward,
-      );
-      if (!next) return;
-      // Without this machine's list for the provider yet, BB picks its default model.
-      const nextModel = pickableModels(catalog.catalogFor(next)).find(
-        (candidate) => candidate.isDefault,
-      );
-      void apply(nextModel ? { providerId: next, model: nextModel.model } : { providerId: next });
+      const next = nextProvider(catalog, providerId, backward);
+      if (next) void apply(next);
     } else {
       const effort = buildTraits(provider, model, selection).effort;
       if (!effort) return;
@@ -198,6 +240,21 @@ function ModelControls(props: { hasFallback: boolean }) {
       {error}
     </span>
   ) : null;
+
+  if (identity) {
+    return (
+      <TooltipProvider>
+        <div ref={controlsRef} data-t3-model-controls="" className="contents">
+          <ThreadModelPicker
+            catalog={catalog}
+            identity={identity}
+            onSelect={(providerId, nextModel) => void apply({ providerId, model: nextModel })}
+          />
+          {errorNote}
+        </div>
+      </TooltipProvider>
+    );
+  }
 
   if (!providerId || !selection || !model || !ownPickers) {
     return (

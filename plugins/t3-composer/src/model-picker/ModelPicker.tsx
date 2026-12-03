@@ -23,7 +23,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-pl
 import { cn } from "@/lib/utils";
 import {
   findCatalogModel,
-  pickableModels,
+  listedModelName,
   type CatalogModel,
   type CatalogProvider,
   type ModelCatalog,
@@ -77,6 +77,8 @@ export function ModelPicker(props: {
   catalog: ModelCatalog;
   providerId: string | undefined;
   model: string | undefined;
+  /** The trigger's label without a model, such as a thread on its agent's default model. */
+  emptyLabel?: string;
   disabled?: boolean;
   onSelect(providerId: string, model: string): void;
 }) {
@@ -99,7 +101,12 @@ export function ModelPicker(props: {
   const activeModel = props.providerId
     ? findCatalogModel(catalog.catalogFor(props.providerId).models, props.model)
     : undefined;
-  const triggerLabel = activeModel?.displayName ?? props.model ?? "Choose model";
+  // A disabled provider lists no models, so its last listed name, or else the model's id.
+  const triggerLabel =
+    activeModel?.displayName ??
+    (props.model
+      ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
+      : (props.emptyLabel ?? "Choose model"));
   // Load while open, and again once a late routing or provider list arrives.
   const loadAll = useEffectEvent(() => catalog.loadAll());
   useEffect(() => {
@@ -204,11 +211,13 @@ function ModelPickerContent(props: {
       : undefined;
   // A provider the picker does not offer, such as one just disabled in Settings, has no tab:
   // the selected provider's shows instead, or the first, until it is offered again.
-  const tab: Tab =
-    offeredTab(chosenTab) ??
-    offeredTab(props.providerId) ??
-    catalog.providers[0]?.id ??
-    "favorites";
+  // Until the machine lists its providers, the chosen tab shows as loading.
+  const tab: Tab = !catalog.providersKnown
+    ? chosenTab
+    : (offeredTab(chosenTab) ??
+      offeredTab(props.providerId) ??
+      catalog.providers[0]?.id ??
+      "favorites");
   // The highlight follows a model, not a row, so re-sorting (favoriting) keeps it in place.
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -226,7 +235,7 @@ function ModelPickerContent(props: {
   );
   const allItems: PickerItem[] = selectableProviders.flatMap((provider) => {
     const entry = catalog.catalogFor(provider.id);
-    const disabled = pickableModels(entry).length === 0;
+    const disabled = catalog.pickable(provider.id).length === 0;
     return entry.models.map((model) => {
       const key = starKey(provider.id, model.model);
       return { key, provider, model, isFavorite: favorites.has(key), disabled };
