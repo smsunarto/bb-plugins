@@ -62,7 +62,7 @@ export function PanelIconButton(props: {
       disabled={props.disabled}
       data-disabled={props.disabled ? "" : undefined}
       onClick={props.onPress}
-      className="size-11 shrink-0 text-muted-foreground active:bg-state-active data-[active]:text-foreground"
+      className="size-11 shrink-0 text-muted-foreground data-[active]:text-foreground"
     >
       {props.children}
     </Button>

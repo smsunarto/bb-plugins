@@ -442,7 +442,7 @@ function SheetRow(props: {
       onClick={props.onPick}
       className={cn(
         "flex min-h-14 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left outline-none transition-colors",
-        "focus-visible:ring-1 focus-visible:ring-ring active:bg-foreground/[0.09]",
+        "focus-visible:ring-1 focus-visible:ring-ring",
         props.selected && "bg-foreground/[0.06]",
         props.disabled && "opacity-50",
       )}

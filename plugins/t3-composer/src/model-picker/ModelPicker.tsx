@@ -103,6 +103,7 @@ export function ModelPicker(props: {
   const loadAll = useEffectEvent(() => catalog.loadAll());
   useEffect(() => {
     if (open) loadAll();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- revision reloads once a late list arrives.
   }, [open, catalog.revision]);
 
   const trigger = (
@@ -560,7 +561,7 @@ function ModelRow(props: {
       className={cn(
         "group relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm",
         props.large
-          ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring active:bg-foreground/[0.09]"
+          ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring"
           : // A touch screen's popover rows fit the star's 44px target.
             "min-h-7 py-1 pointer-coarse:min-h-11",
         props.selected && "bg-foreground/[0.06] text-foreground",
@@ -657,6 +658,7 @@ function ProviderRail(props: {
       ...(contentRef.current?.querySelectorAll<HTMLElement>("[data-t3-rail-tab]") ?? []),
     ].find((element) => element.dataset.t3RailTab === props.tab);
     setIndicatorTop(selected ? selected.offsetTop + selected.offsetHeight / 2 - 10 : null);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- providers re-measure the rail when its tabs change.
   }, [props.providers, props.tab]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {

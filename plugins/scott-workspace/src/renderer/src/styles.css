@@ -2539,22 +2539,6 @@
   flex: none;
 }
 
-[data-bb-plugin="scott-workspace"] .btn,
-[data-bb-plugin="scott-workspace"] .ib,
-[data-bb-plugin="scott-workspace"] .tp-ib,
-[data-bb-plugin="scott-workspace"] .qc,
-[data-bb-plugin="scott-workspace"] .qx,
-[data-bb-plugin="scott-workspace"] .seg button {
-  transition: transform var(--dur-fast) var(--ease-enter);
-}
-[data-bb-plugin="scott-workspace"] .btn:not(:disabled):active,
-[data-bb-plugin="scott-workspace"] .ib:not(:disabled):active,
-[data-bb-plugin="scott-workspace"] .tp-ib:not(:disabled):active,
-[data-bb-plugin="scott-workspace"] .qc:not(:disabled):active,
-[data-bb-plugin="scott-workspace"] .qx:not(:disabled):active,
-[data-bb-plugin="scott-workspace"] .seg button:not(:disabled):active {
-  transform: scale(0.97);
-}
 [data-bb-plugin="scott-workspace"] .dp {
   transform-origin: top left;
 }
@@ -2574,14 +2558,6 @@
   [data-bb-plugin="scott-workspace"] .qin,
   [data-bb-plugin="scott-workspace"] .toast-slot {
     transition: none;
-  }
-  [data-bb-plugin="scott-workspace"] .btn:active,
-  [data-bb-plugin="scott-workspace"] .ib:active,
-  [data-bb-plugin="scott-workspace"] .tp-ib:active,
-  [data-bb-plugin="scott-workspace"] .qc:active,
-  [data-bb-plugin="scott-workspace"] .qx:active,
-  [data-bb-plugin="scott-workspace"] .seg button:active {
-    transform: none;
   }
 }
 /* the Tasks overview: project tabs, and on All each project's status groups in a section */

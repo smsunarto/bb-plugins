@@ -223,8 +223,8 @@ export function ThreadContextMenuItems({
 // Touch: the long-press sheet's items.
 
 const SHEET_ITEM_CLASS =
-  "relative flex min-h-[44px] cursor-default select-none items-center gap-3 px-4 text-[16px] font-normal leading-none tracking-[-0.01em] outline-none focus-visible:bg-state-hover active:bg-state-active aria-disabled:pointer-events-none aria-disabled:opacity-50";
-// A hairline across the sheet, edge to edge like an item's pressed fill.
+  "relative flex min-h-[44px] cursor-default select-none items-center gap-3 px-4 text-[16px] font-normal leading-none tracking-[-0.01em] outline-none focus-visible:bg-state-hover aria-disabled:pointer-events-none aria-disabled:opacity-50";
+// A hairline across the sheet, edge to edge like an item's focus fill.
 // Only a choice list's hint sits under one; the actions run as one list.
 const SHEET_SEPARATOR_CLASS = "my-1 h-0 border-0 border-t-[0.5px] border-solid border-border";
 const SHEET_ICON_CLASS = "flex size-[20px] shrink-0 items-center justify-center";

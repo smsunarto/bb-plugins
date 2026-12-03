@@ -57,7 +57,7 @@ export function AgentSwitchRow({ option, on, pending, large, onToggle }: AgentSw
         className={cn(
           "flex w-full min-w-0 items-center gap-3 rounded-lg",
           large ? "min-h-12 px-3" : "min-h-8 px-2",
-          disabled || pending ? "cursor-default" : "cursor-pointer active:bg-state-active",
+          disabled || pending ? "cursor-default" : "cursor-pointer",
         )}
       >
         <DaybreakGlyph

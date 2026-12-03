@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useMemo } from "react";
 import { eq, isNull } from "@tanstack/react-db";
 import type { Project, Task } from "../shared/contract.js";
 import { sortTasks } from "../shared/sort.js";
@@ -249,54 +249,14 @@ function ViewToggle({
   );
 }
 
-/**
- * Whether a finger is pressing the element, from the touch lifecycle itself. A phone does not
- * reliably select :active for a tap, so the press shows from pointerdown, follows the finger out
- * of the box and back, and ends on release or cancel. Mouse presses keep the hover and :active.
- */
-function useTouchPress() {
-  const [pressed, setPressed] = useState(false);
-  const boxRef = useRef<DOMRect | null>(null);
-  const end = () => {
-    boxRef.current = null;
-    setPressed(false);
-  };
-  return {
-    pressed,
-    handlers: {
-      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-        if (event.pointerType === "mouse" || !event.isPrimary) return;
-        boxRef.current = event.currentTarget.getBoundingClientRect();
-        setPressed(true);
-      },
-      // A touch stays captured by the button, so it gets no pointerleave on a slide-off.
-      onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-        const box = boxRef.current;
-        if (!box) return;
-        const { clientX: x, clientY: y } = event;
-        setPressed(x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
-      },
-      onPointerUp: end,
-      onPointerCancel: end,
-      onLostPointerCapture: end,
-    },
-  };
-}
-
-/**
- * New task: a toolbar button on desktop, a floating action button on a phone. The phone button
- * is recoloured to --primary, so it paints the kit's filled press for that fill itself.
- */
+/** New task: a toolbar button on desktop, a floating action button on a phone. */
 function NewTaskButton({ onNewTask }: { onNewTask: () => void }) {
-  const press = useTouchPress();
   return (
     <Hint label="New task (C)" side="bottom">
       <Button
         size="sm"
         variant="ghost"
-        data-pressed={press.pressed || undefined}
-        {...press.handlers}
-        className="h-7 gap-1 px-2 text-xs max-md:pointer-coarse:absolute max-md:pointer-coarse:bottom-[calc(1rem+var(--plugin-page-bottom-inset,0px))] max-md:pointer-coarse:right-4 max-md:pointer-coarse:z-30 max-md:pointer-coarse:h-12 max-md:pointer-coarse:rounded-full max-md:pointer-coarse:bg-primary max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-sm max-md:pointer-coarse:text-primary-foreground max-md:pointer-coarse:shadow-md max-md:pointer-coarse:[--filled-press-base:var(--primary)] max-md:pointer-coarse:data-pressed:bg-(--filled-press) max-md:pointer-coarse:data-pressed:duration-0"
+        className="h-7 gap-1 px-2 text-xs max-md:pointer-coarse:absolute max-md:pointer-coarse:bottom-[calc(1rem+var(--plugin-page-bottom-inset,0px))] max-md:pointer-coarse:right-4 max-md:pointer-coarse:z-30 max-md:pointer-coarse:h-12 max-md:pointer-coarse:rounded-full max-md:pointer-coarse:bg-primary max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-sm max-md:pointer-coarse:text-primary-foreground max-md:pointer-coarse:shadow-md"
         aria-label="New task"
         aria-keyshortcuts="C"
         onClick={onNewTask}
@@ -317,7 +277,7 @@ function RefreshTasksButton() {
         type="button"
         variant="ghost"
         size="icon"
-        className="size-7 shrink-0 text-muted-foreground hover:text-foreground active:bg-state-active active:text-foreground max-md:pointer-coarse:size-11"
+        className="size-7 shrink-0 text-muted-foreground hover:text-foreground max-md:pointer-coarse:size-11"
         aria-label={REFRESH_TASKS_LABEL}
         aria-busy={isRefreshing}
         disabled={isRefreshing}

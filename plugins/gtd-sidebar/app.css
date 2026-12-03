@@ -303,7 +303,7 @@
   border-radius: 6px;
 }
 /* Gated, because a touch screen keeps :hover on the last tapped header and
-   leaves it tinted like a selection. Touch gets :active instead, below. */
+   leaves it tinted like a selection. A press paints nothing. */
 @media (hover: hover) {
   .gtd-project-group-header:hover {
     background: var(--sidebar-accent);
@@ -433,13 +433,6 @@
   .gtd-project-group-new svg {
     width: 16px;
     height: 16px;
-  }
-  /* A press fills the toggle or the + while the finger is down, as rows do,
-     in the header's corner radius: 6px, or 12px on a compact viewport. */
-  .gtd-project-group-toggle:active,
-  .gtd-project-group-new:active {
-    background: var(--sidebar-accent);
-    border-radius: inherit;
   }
 }
 /* Touch has no hover reveal. Keep the action beside the toggle so the
