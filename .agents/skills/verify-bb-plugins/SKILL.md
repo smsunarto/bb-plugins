@@ -20,6 +20,7 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
    - Note every `exceptions` line for the handoff.
+   - After every `up` and `sync`, run `bun scripts/ui-font.ts apply`. It installs SF Pro on the host when missing, then makes sure the instance has bb Monokai, its theme, and `uiFont` SF Pro, which `sync` normally mirrors from live. It refuses, changing nothing, when the instance is not this launcher's running instance or the wrapper does not reach it. Done means it exits 0.
 
 2. Start a run once. This writes the run's variables to a file that every later shell loads:
 
@@ -45,7 +46,7 @@ Run the doctor before the first drive, after any bb restart, and after any drive
 .agents/skills/verify-bb-plugins/scripts/doctor.ts --plugin <id> [--plugin <id>]...
 ```
 
-- It is read-only. It checks that the instance process is alive and its server answers, that `"$TB"` reaches this instance's data dir, that the bb version matches `state.json`, and that the theme is bb Monokai.
+- It is read-only. It checks that the instance process is alive and its server answers, that `"$TB"` reaches this instance's data dir, that the bb version matches `state.json`, that the theme is bb Monokai, that the host has SF Pro, and that the instance's UI font is live's.
 - For each `--plugin`, it also checks that the plugin is enabled, running, and loaded from the instance's source copy, that the copy matches the checkout, and that the running build is newer than the copy. A stale build prints the `"$TB" plugin reload <id>` fix.
 - Exit 0 means drive. On any `FAIL` line, run the `fix:` it prints, then run the doctor again.
 - Without `--plugin` it checks every plugin loaded from the source copy, without the freshness check.
@@ -62,6 +63,8 @@ Run the doctor before the first drive, after any bb restart, and after any drive
    ```
 
    - The instance mirrors live's theme, plugin settings, and keybindings, and skips onboarding. Confirm Dark and Monokai with the [bb Monokai](features/bb-monokai.md) baseline probe before judging any visual result.
+   - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It catches a wrong setup: the page's UI font stack is not SF Pro's (uiFont Inter, or bb Monokai not applied), or an element it inserts with the SF Pro stack fell back because the font is missing. It exits 1 with the `fix:` to run. `phone-shot.ts shot` runs the same check itself.
+   - Known limit: bb core's mobile E2E harness (`apps/mobile/e2e` in bb core) runs core's own backend in Inter. This flow does not configure it, so an iOS-app E2E screenshot from that harness is not SF Pro evidence.
    - Run `agent-browser skills get core` once per thread for the current command reference.
 
 2. Read the [feature map](features/README.md) and follow the file for each feature the change touches. Drive every entry point the file lists for the changed behavior, not just the easiest one.

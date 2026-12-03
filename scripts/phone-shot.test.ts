@@ -26,6 +26,13 @@ describe("phone-shot", () => {
     expect(parseArgs(["start", "--session", "s"]).device).toBe("iphone-17-pro-max");
     expect(parseArgs(["shot", "--session", "s", "--out", "/tmp/x"]).out).toBe("/tmp/x");
     expect(parseArgs(["stop", "--session", "s"]).command).toBe("stop");
+    expect(parseArgs(["shot", "--session", "s", "--out", "/tmp/x"]).font).toBeUndefined();
+    expect(parseArgs(["shot", "--session", "s", "--out", "/tmp/x", "--font", "any"]).font).toBe(
+      "any",
+    );
+    expect(() =>
+      parseArgs(["shot", "--session", "s", "--out", "/tmp/x", "--font", "Arial"]),
+    ).toThrow("--font must be any or one of");
   });
 
   test("rejects missing or unknown input", () => {

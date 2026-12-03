@@ -131,6 +131,7 @@ Use BB's bundled `bb-plugin-authoring` skill and its `references/testing.md` for
 To drive a plugin in this thread's test instance and capture browser proof, read [verify-bb-plugins](.agents/skills/verify-bb-plugins/SKILL.md). It launches the instance, health-checks it, and maps each plugin's entry points.
 
 - Review UI and capture visual evidence in the test instance's web browser, not the desktop app. Enable the Monokai plugin, select the **bb Monokai** theme, and set appearance to **Dark** there. Confirm the rendered UI uses both before evaluating it.
+- **UI font:** screenshots draw live's bb Monokai UI font (SF Pro), at desktop and phone widths alike. `bun scripts/ui-font.ts apply` sets it on the instance and installs SF Pro on a Linux host that lacks it; `bun scripts/ui-font.ts check --session <id>` must pass before any screenshot. Never capture evidence in a fallback font.
 - Run focused tests with `@get-bb/plugin-sdk/testing`, `/testing/app`, or `/testing/host` for the affected contracts.
 - Use `bb plugin dev` on the test-owned source when the affected plugin is not already watched on that test instance. Inspect its source, status, logs, or RPC with commands routed to the same test server.
 - Confirm the test instance runs the intended plugin source and current task changes before exercising the flow; a successful check against the live plugin is not verification of the test build.

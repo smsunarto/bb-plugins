@@ -17,6 +17,11 @@
  * page closing), and `shot` only reads and captures. A reload or navigation
  * keeps the emulation; a new tab does not.
  *
+ * `shot` first checks, in the page, that the UI text drew in SF Pro
+ * (scripts/ui-font.ts check) and captures nothing when it fell back to another
+ * font. `--font "Inter (Default)"` expects Inter; `--font any` skips the check
+ * for pages that are not bb.
+ *
  * frames-cli (github.com/viticci/frames-cli) and its Apple Frames assets are
  * downloaded once, at a pinned commit, into ~/.cache/bb-plugins/phone-shot.
  * They need python3 with Pillow.
@@ -25,6 +30,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { UI_FONT_STACKS, type UiFont } from "../plugins/monokai/shared/ui-font.ts";
+import { browser, connect, pageTarget, run, type Cdp } from "./cdp.ts";
+import { TEST_UI_FONT, judge, probeUiFont } from "./ui-font.ts";
 
 export type Insets = { top: number; right: number; bottom: number; left: number };
 export type PhoneDevice = {
@@ -61,6 +69,8 @@ export type Args = {
   device?: string;
   session?: string;
   out?: string;
+  /** The UI font `shot` expects, or "any" to skip the check. Defaults to SF Pro. */
+  font?: UiFont | "any";
   insets: boolean;
   minutes: number;
 };
@@ -75,7 +85,13 @@ export function parseArgs(argv: string[]): Args {
     const flag = rest[i]!;
     if (flag === "--session") args.session = rest[++i];
     else if (flag === "--out") args.out = rest[++i];
-    else if (flag === "--no-insets") args.insets = false;
+    else if (flag === "--font") {
+      const font = rest[++i] ?? "";
+      if (font !== "any" && !(font in UI_FONT_STACKS)) {
+        throw new Error(`--font must be any or one of ${Object.keys(UI_FONT_STACKS).join(", ")}`);
+      }
+      args.font = font as Args["font"];
+    } else if (flag === "--no-insets") args.insets = false;
     else if (flag === "--minutes") args.minutes = Number(rest[++i]);
     else if (!flag.startsWith("--") && !args.device) args.device = flag;
     else throw new Error(`Unknown argument: ${flag}\n\n${usage()}`);
@@ -102,66 +118,9 @@ function usage(): string {
     "Usage:",
     "  bun scripts/phone-shot.ts devices",
     "  bun scripts/phone-shot.ts start <device> --session <id> [--no-insets] [--minutes 30]",
-    "  bun scripts/phone-shot.ts shot --session <id> --out <path without .png>",
+    '  bun scripts/phone-shot.ts shot --session <id> --out <path without .png> [--font "SF Pro" | "Inter (Default)" | any]',
     "  bun scripts/phone-shot.ts stop --session <id>",
   ].join("\n");
-}
-
-function run(cmd: string[], env?: Record<string, string>): string {
-  const result = Bun.spawnSync(cmd, { env: { ...process.env, ...env }, stderr: "pipe" });
-  if (result.exitCode !== 0) {
-    throw new Error(`${cmd.join(" ")} failed (${result.exitCode}):\n${result.stderr.toString()}`);
-  }
-  return result.stdout.toString().trim();
-}
-
-function browser(session: string, ...cmd: string[]): string {
-  // agent-browser prints a Chrome-version warning before some results.
-  const lines = run(["agent-browser", "--session", session, ...cmd]).split("\n");
-  return lines
-    .filter((line) => !line.startsWith("⚠"))
-    .join("\n")
-    .trim();
-}
-
-/** A minimal DevTools Protocol client for one page target. */
-async function connect(wsUrl: string) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise<void>((done, fail) => {
-    ws.addEventListener("open", () => done(), { once: true });
-    ws.addEventListener("error", () => fail(new Error(`Cannot open ${wsUrl}`)), { once: true });
-  });
-  let nextId = 0;
-  const pending = new Map<number, { done: (v: any) => void; fail: (e: Error) => void }>();
-  ws.addEventListener("message", (event) => {
-    const message = JSON.parse(String(event.data));
-    const waiter = pending.get(message.id);
-    if (!waiter) return;
-    pending.delete(message.id);
-    if (message.error) waiter.fail(new Error(`${message.error.message} (${message.error.code})`));
-    else waiter.done(message.result);
-  });
-  return {
-    send(method: string, params: object = {}): Promise<any> {
-      const id = ++nextId;
-      ws.send(JSON.stringify({ id, method, params }));
-      return new Promise((done, fail) => pending.set(id, { done, fail }));
-    },
-    close: () => ws.close(),
-    onClose: (listener: () => void) => ws.addEventListener("close", listener),
-  };
-}
-
-async function pageTarget(session: string): Promise<string> {
-  const browserWs = browser(session, "get", "cdp-url");
-  const pageUrl = browser(session, "get", "url");
-  const http = browserWs.replace(/^ws/, "http").replace(/\/devtools\/browser\/.*$/, "");
-  const targets: Array<{ type: string; url: string; webSocketDebuggerUrl: string }> = await (
-    await fetch(`${http}/json/list`)
-  ).json();
-  const page = targets.find((t) => t.type === "page" && t.url === pageUrl);
-  if (!page) throw new Error(`No page target at ${pageUrl} in session ${session}`);
-  return page.webSocketDebuggerUrl;
 }
 
 function cacheRoot(): string {
@@ -262,9 +221,22 @@ async function hold(args: Args): Promise<void> {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch() {
+    async fetch(request) {
       try {
-        return new Response(await capture(cdp, device));
+        const font = new URL(request.url).searchParams.get("font") ?? "any";
+        let fontReport: string[] = [];
+        if (font !== "any") {
+          const verdict = judge(await probeUiFont(cdp, font as UiFont));
+          fontReport = verdict.lines;
+          if (!verdict.ok) {
+            throw new Error(
+              `UI font is not ${font}; nothing captured.\n${verdict.lines.join("\n")}`,
+            );
+          }
+        }
+        return new Response(await capture(cdp, device), {
+          headers: { "x-ui-font": JSON.stringify(fontReport) },
+        });
       } catch (error) {
         return new Response((error as Error).message, { status: 409 });
       }
@@ -319,7 +291,7 @@ async function start(args: Args): Promise<object> {
   throw new Error(`phone-shot holder did not start for session ${args.session}`);
 }
 
-async function capture(cdp: Awaited<ReturnType<typeof connect>>, device: PhoneDevice) {
+async function capture(cdp: Cdp, device: PhoneDevice) {
   const { width, height, dpr } = device.viewport;
   const { result } = await cdp.send("Runtime.evaluate", {
     expression:
@@ -350,8 +322,19 @@ async function shot(args: Args): Promise<object> {
   const device = DEVICES[state.device]!;
   const out = resolve(args.out!);
   mkdirSync(dirname(out), { recursive: true });
-  const response = await fetch(`http://127.0.0.1:${state.port}/capture`);
+  const font = args.font ?? TEST_UI_FONT;
+  const response = await fetch(
+    `http://127.0.0.1:${state.port}/capture?font=${encodeURIComponent(font)}`,
+  );
   if (!response.ok) throw new Error(`Capture failed: ${await response.text()}`);
+  const fontHeader = response.headers.get("x-ui-font");
+  if (font !== "any" && fontHeader === null) {
+    // A holder started by an older phone-shot captures without checking the font.
+    throw new Error(
+      `The phone emulation on ${args.session} predates the UI font check. Run: bun scripts/phone-shot.ts start ${state.device} --session ${args.session}`,
+    );
+  }
+  const fontReport = JSON.parse(fontHeader ?? "[]") as string[];
   writeFileSync(`${out}.png`, Buffer.from(await response.arrayBuffer()));
 
   const frames = ensureFrames();
@@ -377,6 +360,7 @@ async function shot(args: Args): Promise<object> {
   return {
     device: state.device,
     insets: state.insets,
+    font: font === "any" ? "not checked" : [`ok ${font}`, ...fontReport],
     raw: `${out}.png`,
     framed: `${out}-framed.png`,
   };
