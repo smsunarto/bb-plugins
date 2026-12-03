@@ -69,7 +69,8 @@ export function useMenuItemHover(handlers?: MenuItemHoverHandlers): {
   const onPointerEnter = React.useCallback(
     (event: React.PointerEvent) => {
       handlersRef.current?.onPointerEnter?.(event);
-      setLastHovered(id);
+      // A finger has no hover: a tap must not leave its row marked once the menu stays open.
+      if (event.pointerType !== "touch") setLastHovered(id);
     },
     [id, setLastHovered],
   );
