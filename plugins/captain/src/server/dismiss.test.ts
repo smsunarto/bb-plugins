@@ -108,7 +108,7 @@ describe("Dismiss on an ask", () => {
     await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS - 1);
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
     host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(100);
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([
       "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend",
     ]);
@@ -146,7 +146,7 @@ describe("Dismiss on an ask", () => {
     // A second Dismiss starts its own window and wakes once.
     await rpc("dismiss", { captainId, key: "ask:a1" });
     host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS);
+    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS + 100);
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([
       "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend",
     ]);
@@ -176,6 +176,27 @@ describe("Dismiss on an ask", () => {
     expect(resend.exitCode).toBe(1);
     expect(resend.stderr).toContain("a1 was just dismissed");
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
+  });
+
+  test("a retyped Dismissed is a resend too, refused inside the window", async () => {
+    const { captainId, user, rpc } = await dismissHost();
+    await rpc("dismiss", { captainId, key: "ask:a1" });
+    const retyped = await user(["ask", "resolve", "a1", "--answer", " Dismissed "]);
+    expect(retyped.exitCode).toBe(1);
+    expect(retyped.stderr).toContain("a1 was just dismissed");
+  });
+
+  test("once a wake send failed, Retry resends at once rather than waiting on the backoff", async () => {
+    const { host, captainId, user, rpc, wakes } = await dismissHost();
+    await rpc("dismiss", { captainId, key: "ask:a1" });
+    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
+    host.sendFails.add(captainId);
+    await host.server.check.pass();
+    host.sendFails.delete(captainId);
+    expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1);
+    const retried = await user(["ask", "resolve", "a1"]);
+    expect(retried.exitCode).toBe(0);
+    expect(wakes().filter((text) => text.includes("a1 dismissed"))).toHaveLength(1);
   });
 
   test("a dismissed ask takes no answer, and dismissing an answered ask is refused", async () => {

@@ -129,7 +129,8 @@ function dismissHandlers(deps: CommandDeps) {
     const timer = setTimeout(() => {
       timers.delete(timer);
       void send();
-    }, DISMISS_WAKE_DELAY_MS);
+      // A little past the due time: a timer may fire a millisecond before the clock reads it.
+    }, DISMISS_WAKE_DELAY_MS + 50);
     timers.add(timer);
   };
   type Caller = { experimental_caller: { kind: string } };

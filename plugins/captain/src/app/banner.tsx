@@ -865,18 +865,13 @@ function useAskCardModel({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
-  const dismissal = useDismiss(captainId, {
+  const dismissal = useBannerDismiss(captainId, {
+    item,
+    root,
     setError: (value) => patchUi({ error: value }),
-    labelOf: title,
+    onDismissed,
     onRestored,
   });
-  /** Dismiss `items` (the shown item when omitted), keeping focus in the banner. */
-  const dismiss = (items: readonly QueueItem[] | undefined = item && [item]) => {
-    if (items === undefined || items.length === 0) return;
-    for (const each of items) onDismissed(each);
-    if (root?.contains(document.activeElement)) root.focus();
-    dismissal.dismiss(items);
-  };
   const disabled = sending || pending;
   const direct = useDirectContext(captainId, item, root, patchUi);
   const actions =
@@ -934,10 +929,8 @@ function useAskCardModel({
     onOpenPlan: () => patchUi({ planOpen: true }),
     answer,
     later,
-    dismiss,
-    /** The items the last Dismiss took off, while Undo is offered; null otherwise. */
-    dismissed: dismissal.dismissed,
-    undo: dismissal.undo,
+    /** Dismiss the given items, or the item on show; `dismissed` is what Undo offers back. */
+    ...dismissal,
     see: onSee,
     pending,
     focusOther,
@@ -958,6 +951,73 @@ function useAskCardModel({
     captainId,
     isPhone,
     sessionState: direct.session.state as SessionState,
+  };
+}
+
+/**
+ * Dismiss and Undo as the banner offers them: Dismiss takes the given items
+ * (the item on show when omitted) and lets the queue pick what shows next;
+ * both keep focus in the banner, since the button pressed goes away.
+ */
+function useBannerDismiss(
+  captainId: string,
+  {
+    item,
+    root,
+    setError,
+    onDismissed,
+    onRestored,
+  }: {
+    item: QueueItem | undefined;
+    root: HTMLElement | null;
+    setError: (value: string | null) => void;
+    onDismissed: (item: QueueItem) => void;
+    onRestored: (items: readonly QueueItem[]) => void;
+  },
+) {
+  const dismissal = useDismiss(captainId, { setError, labelOf: title, onRestored });
+  const keepFocus = () => {
+    if (root?.contains(document.activeElement)) root.focus();
+  };
+  return {
+    dismiss: (items: readonly QueueItem[] = item === undefined ? [] : [item]) => {
+      if (items.length === 0) return;
+      for (const each of items) onDismissed(each);
+      keepFocus();
+      dismissal.dismiss(items);
+    },
+    dismissed: dismissal.dismissed,
+    undo: () => {
+      keepFocus();
+      dismissal.undo();
+    },
+  };
+}
+
+/**
+ * What the queue shows after a Dismiss and after its Undo: the next note
+ * after a dismissed note, else the queue's first item; the restored item.
+ */
+function dismissSelection(
+  waiting: readonly QueueItem[],
+  tabs: readonly QueueItem[],
+  setSelected: (key: string | null) => void,
+  scrollTo: (key: string) => void,
+) {
+  return {
+    onDismissed: (gone: QueueItem) => {
+      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
+      setSelected(next);
+      // With no note left, the queue's first item shows; bring its tab into view too.
+      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
+      if (shown !== undefined) scrollTo(shown);
+    },
+    onRestored: (back: readonly QueueItem[]) => {
+      const first = back[0];
+      if (first === undefined) return;
+      setSelected(first.key);
+      scrollTo(first.key);
+    },
   };
 }
 
@@ -1086,19 +1146,7 @@ function Queue({
     consumeShortcutEvent,
     onClearSelected: () => setSelected(null),
     onSee: see,
-    onDismissed: (gone) => {
-      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
-      setSelected(next);
-      // With no note left, the queue's first item shows; bring its tab into view too.
-      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
-      if (shown !== undefined) scrollTo(shown);
-    },
-    onRestored: (back) => {
-      const first = back[0];
-      if (first === undefined) return;
-      setSelected(first.key);
-      scrollTo(first.key);
-    },
+    ...dismissSelection(waiting, tabs, setSelected, scrollTo),
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
   // Answers and results only inform; with two or more, one click clears them.

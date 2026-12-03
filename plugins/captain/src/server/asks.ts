@@ -919,6 +919,14 @@ function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | nu
 }
 
 /**
+ * Whether a dismissed ask's wake still waits out the undo window: no send
+ * has started and it is not due yet. Sending it now would beat an Undo.
+ */
+function inUndoWindow(ask: Ask, now: number): boolean {
+  return ask.dismissedAt !== null && ask.deliveryAttempts === 0 && (ask.nextDeliveryAt ?? 0) > now;
+}
+
+/**
  * Why `answer` cannot be recorded on `ask`, or sent again: null asks for the
  * recorded answer. The recorded answer itself, by id or retyped the same, is
  * only sent again, so an answer recorded under an older rule still delivers.
@@ -933,20 +941,23 @@ function resolveBlockers(
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
   }
+  // A resend, by id or by the recorded answer retyped (outer whitespace aside).
+  const resend =
+    ask.answer !== null && (answer === null || trimAnswer(answer) === trimAnswer(ask.answer));
+  if (resend && inUndoWindow(ask, now)) {
+    blockers.push({
+      reason: `${ask.id} was just dismissed; the Captain hears of it once Undo has expired`,
+      fix: "nothing to do",
+    });
+    return blockers;
+  }
   if (answer === null) {
     if (ask.answer === null) {
       blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
-    } else if (ask.dismissedAt !== null && (ask.nextDeliveryAt ?? 0) > now) {
-      // The wake waits out the undo window; sending it now would beat an Undo.
-      blockers.push({
-        reason: `${ask.id} was just dismissed; the Captain hears of it once Undo has expired`,
-        fix: "nothing to do",
-      });
     }
     return blockers;
   }
-  // The recorded answer again, retyped with other outer whitespace, is a retry.
-  if (ask.answer !== null && trimAnswer(answer) === trimAnswer(ask.answer)) return blockers;
+  if (resend) return blockers;
   const problem = answerProblem(answer);
   if (problem !== null) {
     blockers.push({
@@ -1188,8 +1199,9 @@ export async function sendDismissWake(
 ): Promise<string | null> {
   const ask = deps.store.ask(askId);
   if (ask === null || ask.answer === null || ask.dismissedAt === null) return null;
-  if (ask.answerDeliveredAt !== null || ask.deliveryAttempts > 0) return null;
   // A timer from a Dismiss that was undone and made again is early: the newer one sends.
-  if ((ask.nextDeliveryAt ?? 0) > deps.now()) return null;
+  if (ask.answerDeliveredAt !== null || ask.deliveryAttempts > 0 || inUndoWindow(ask, deps.now())) {
+    return null;
+  }
   return deliverAnswer(deps, { ...ask, answer: ask.answer });
 }
