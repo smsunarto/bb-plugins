@@ -25,6 +25,7 @@ export function normalizeAnswer(raw: string): string {
 export function answerLine(answer: string): { text: string; full: boolean } {
   if (answer.length <= INLINE_MAX && !answer.includes("\n")) return { text: answer, full: true };
   const first = answer.split("\n", 1)[0]!.trimEnd();
-  const cut = first.length > PREVIEW_MAX ? first.slice(0, PREVIEW_MAX).trimEnd() : first;
-  return { text: `${cut}…`, full: false };
+  const cut = first.length > PREVIEW_MAX ? first.slice(0, PREVIEW_MAX) : first;
+  // `…` stands for the rest, so the cut drops its own closing space or punctuation.
+  return { text: `${cut.replace(/[\s.,;:]+$/u, "")}…`, full: false };
 }

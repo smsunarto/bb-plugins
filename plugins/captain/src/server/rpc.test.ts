@@ -203,7 +203,7 @@ describe("answering from the banner", () => {
     const wake = host.sent.at(-1);
     expect(wake).toMatchObject({ threadId: captainId });
     expect(wake?.text).toBe(
-      '[captain] a1 answered "Keep the cache local because the shared workspace already gives every lane its own checkout and builds stay warm there.…"' +
+      '[captain] a1 answered "Keep the cache local because the shared workspace already gives every lane its own checkout and builds stay warm there…"' +
         " (full answer: bb captain ask show a1) · BBPLUGINS-1 Pick the cache backend",
     );
     expect(host.tasks.comments.at(-1)?.body).toBe(`Answered (a1):\n\n${answer}`);
@@ -218,9 +218,10 @@ describe("answering from the banner", () => {
     expect(JSON.parse(json.stdout).results[0].answer).toBe(answer);
   });
 
-  test("an answer past the limit is refused whole, by the RPC and by ask resolve", async () => {
+  test("an answer past the limit is refused whole by the RPC and ask resolve; the limit itself goes", async () => {
     const { host, rpc, asks } = await bannerHost();
-    const answer = longAnswer(ASK_ANSWER_MAX + 1);
+    const most = longAnswer(ASK_ANSWER_MAX);
+    const answer = `${most}x`;
     await expect(rpc("resolveAsk", { askId: "a1", answer })).rejects.toThrow();
     const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1", "--answer", answer]);
     expect(cli.exitCode).toBe(1);
@@ -231,6 +232,12 @@ describe("answering from the banner", () => {
     expect(host.tasks.comments.map((comment) => comment.body)).not.toContainEqual(
       expect.stringContaining("Answered"),
     );
+    // Exactly the limit goes whole.
+    expect(await rpc("resolveAsk", { askId: "a1", answer: most })).toEqual({
+      state: "answered",
+      warnings: [],
+    });
+    expect(host.tasks.comments.at(-1)?.body).toBe(`Answered (a1):\n\n${most}`);
   });
 
   test("option answers keep their one-line wake and comment", async () => {
@@ -243,7 +250,7 @@ describe("answering from the banner", () => {
   });
 
   test("a long answer's undelivered health row previews it and points Retry at the banner", async () => {
-    const { host, captainId, rpc, as } = await bannerHost();
+    const { host, captainId, rpc, as, asks } = await bannerHost();
     host.sendFails.add(captainId);
     const answer = longAnswer(1_000);
     for (let attempt = 0; attempt < ANSWER_MAX_ATTEMPTS; attempt += 1) {
@@ -252,6 +259,17 @@ describe("answering from the banner", () => {
     const status = await as(["status", "--all"]);
     expect(status.stdout).toContain("retry: Retry on the banner's row");
     expect(status.stdout).not.toContain(answer.slice(0, 200));
+    // The banner's health row carries the whole answer, so its Retry sends it whole.
+    expect(await asks()).toEqual([
+      expect.objectContaining({
+        kind: "health",
+        action: { kind: "retry-answer", askId: "a1", answer },
+      }),
+    ]);
+    host.sendFails.delete(captainId);
+    await rpc("resolveAsk", { askId: "a1", answer });
+    expect(await asks()).toEqual([]);
+    expect(host.sent.at(-1)?.text).toContain("(full answer: bb captain ask show a1)");
   });
 });
 

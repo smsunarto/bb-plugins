@@ -1574,6 +1574,36 @@ test("an answer past the limit keeps every character and refuses to send, saying
   expect(of("resolveAsk")).toHaveLength(0);
 });
 
+test("exactly 4,000 characters sends; on a touch keyboard Return is a new line", async () => {
+  const realMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("coarse"),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  try {
+    const { slot, of } = render(CAPTAIN, [decision]);
+    fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+    const answer = "b".repeat(4_000);
+    fireEvent.change(box, { target: { value: answer } });
+    expect(slot.getByText("4,000 / 4,000")).toBeDefined();
+    expect(box.hasAttribute("aria-invalid")).toBe(false);
+    // Return is the keyboard's own: it is not prevented and sends nothing.
+    expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(true);
+    expect(of("resolveAsk")).toHaveLength(0);
+    fireEvent.click(slot.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
+  } finally {
+    window.matchMedia = realMatchMedia;
+  }
+});
+
 function delayedAnswer() {
   type Acknowledgement = { state: "answered"; warnings: string[] };
   let resolve!: (result: Acknowledgement) => void;

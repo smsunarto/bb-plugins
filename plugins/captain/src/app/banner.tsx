@@ -2723,6 +2723,8 @@ export function OtherAnswer({
   className?: string;
 }) {
   const countId = useId();
+  // A touch keyboard has no Shift+Enter, so there Return starts a new line and Send sends.
+  const touch = useMediaQuery("(pointer: coarse)");
   // Counted as the server counts: trimmed, in UTF-16 units. Nothing is cut;
   // an answer over the limit stays as typed and Send refuses it.
   const length = value.trim().length;
@@ -2738,6 +2740,7 @@ export function OtherAnswer({
     if (
       event.key === "Enter" &&
       !event.shiftKey &&
+      !touch &&
       !event.nativeEvent.isComposing &&
       event.target instanceof HTMLTextAreaElement
     ) {
@@ -2765,7 +2768,7 @@ export function OtherAnswer({
         onSubmit(value.trim());
       }}
     >
-      <div className="flex min-w-0 items-end gap-1.5">
+      <div className={cn("flex min-w-0 items-end", showCancel ? "gap-1.5" : "gap-2")}>
         <Textarea
           ref={focusOnMount}
           rows={1}
@@ -2777,7 +2780,7 @@ export function OtherAnswer({
           readOnly={showCancel && pending}
           className={cn(
             TAP,
-            showCancel ? "min-h-7 py-1 text-xs" : "min-h-8 py-1.5",
+            showCancel ? "min-h-7 py-1 text-xs" : "min-h-8 py-1",
             "max-h-40 min-w-0 flex-1 resize-none [field-sizing:content]",
           )}
           onChange={(event) => onChange(event.target.value)}
