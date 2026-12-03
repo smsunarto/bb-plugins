@@ -45,51 +45,54 @@ const { act, cleanup, fireEvent } = await import("@testing-library/react");
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { PromptNavigator } = await import("../src/app/prompt-navigator/prompt-navigator.tsx");
 
-/** Row tops below the scroll viewport's top, which the test moves to stand in for scrolling. */
-const tops = new Map<string, number>();
-const scroll = { top: 5000, locked: false };
+/** Each row's or spacer's [top, height] below the scroll viewport's top; tests move them to scroll. */
+const boxes = new Map<string, [number, number]>();
+const scroll = { top: 5000 };
 
-/**
- * bb's pane around the rail: the scroll viewport with timeline rows, and the
- * overlay holding the rail. Rects come from `tops`, scrollTop from `scroll`;
- * writing scrollTop shifts every row like a real scroll.
- */
-function Pane(props: ThreadRailProps & { rowIds: string[] }) {
-  const { rowIds, ...rail } = props;
+/** Move every row by `-by` px, as scrolling down by `by` does, and fire bb's scroll event. */
+function scrollBy(by: number) {
+  scroll.top += by;
+  for (const [id, [top, height]] of boxes) boxes.set(id, [top - by, height]);
+  fireEvent.scroll(document.querySelector("[data-page-scroll-viewport]")!);
+}
+
+/** bb's pane around the rail: the scroll viewport's rows and spacers, and the overlay with the rail. */
+function Pane(props: ThreadRailProps & { ids: string[] }) {
+  const { ids, ...rail } = props;
+  const rect = (id: string) => () => {
+    const [top, height] = boxes.get(id) ?? [0, 0];
+    return { top, bottom: top + height } as DOMRect;
+  };
   return (
     <div>
       <div
         data-page-scroll-viewport=""
         ref={(element) => {
-          if (element === null || "scrollTopPatched" in element.dataset) return;
-          element.dataset.scrollTopPatched = "";
-          element.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
-          Object.defineProperty(element, "scrollTop", {
-            get: () => scroll.top,
-            set: (value: number) => {
-              const move = (to: number) => {
-                const delta = to - scroll.top;
-                scroll.top = to;
-                for (const [id, top] of tops) tops.set(id, top - delta);
-              };
-              const from = scroll.top;
-              move(value);
-              // bb undoing the scroll in its scroll handler while it follows the latest message.
-              if (scroll.locked) setTimeout(() => move(from), 0);
-            },
-          });
+          if (element === null || "patched" in element.dataset) return;
+          element.dataset.patched = "";
+          element.getBoundingClientRect = () => ({ top: 0, bottom: 1000 }) as DOMRect;
+          Object.defineProperty(element, "scrollTop", { get: () => scroll.top });
         }}
       >
-        {rowIds.map((id) => (
-          <div
-            key={id}
-            data-timeline-row-id={id}
-            ref={(element) => {
-              if (element)
-                element.getBoundingClientRect = () => ({ top: tops.get(id) ?? 0 }) as DOMRect;
-            }}
-          />
-        ))}
+        {ids.map((id) =>
+          id.startsWith("spacer") ? (
+            <div
+              key={id}
+              data-timeline-window-spacer=""
+              ref={(element) => {
+                if (element) element.getBoundingClientRect = rect(id);
+              }}
+            />
+          ) : (
+            <div
+              key={id}
+              data-timeline-row-id={id}
+              ref={(element) => {
+                if (element) element.getBoundingClientRect = rect(id);
+              }}
+            />
+          ),
+        )}
       </div>
       <div data-scroll-overlay="">
         <PromptNavigator {...rail} />
@@ -100,25 +103,29 @@ function Pane(props: ThreadRailProps & { rowIds: string[] }) {
 
 const PROPS = { threadId: "thr_1", projectId: "proj_1", environment: null, visible: true };
 
-function render(rowTops: Array<[string, number]>, props: Partial<ThreadRailProps> = {}) {
-  for (const [id, top] of rowTops) tops.set(id, top);
-  return renderSlot({ component: Pane }, { ...PROPS, ...props, rowIds: rowTops.map(([id]) => id) });
+/** Render rows and spacers given as [id, top, height = 100]. */
+function render(items: Array<[string, number, number?]>, props: Partial<ThreadRailProps> = {}) {
+  for (const [id, top, height = 100] of items) boxes.set(id, [top, height]);
+  return renderSlot({ component: Pane }, { ...PROPS, ...props, ids: items.map(([id]) => id) });
 }
 
-/** Let the first-frame measurement run. */
+/** Let the first-frame and settle measurements run. */
 async function settle() {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise((resolve) => setTimeout(resolve, 150));
   });
 }
 
 const button = (name: string) =>
   document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+const reveals = (slot: { navigateCalls: unknown[] }) =>
+  slot.navigateCalls.map(
+    (call) => (call as { options: { messageSeq: number } }).options.messageSeq,
+  );
 
 beforeEach(() => {
-  tops.clear();
+  boxes.clear();
   scroll.top = 5000;
-  scroll.locked = false;
   hooks.users = USERS;
   hooks.viewport = { visibleMessageIds: [], atLatest: false };
   hooks.viewportCalls = 0;
@@ -127,104 +134,136 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("PromptNavigator", () => {
-  // Review 6: a mounted target is scrolled into place by the navigator, with no
-  // bb reveal (and so no highlight).
-  test("review 6: a mounted target scrolls into place without bb's highlighting reveal", async () => {
+  test("every jump goes through bb's reveal", async () => {
     const slot = render([
       ["u2", -900],
-      ["a2", -800],
+      ["a2", -800, 1150],
       ["u4", 350],
     ]);
     await settle();
     fireEvent.click(button("Next prompt"));
-    expect(slot.navigateCalls).toEqual([]);
-    expect(tops.get("u4")).toBe(16);
-    fireEvent.click(button("Previous prompt"));
-    expect(slot.navigateCalls).toEqual([]);
-    expect(tops.get("u2")).toBe(16);
+    expect(slot.navigateCalls as unknown[]).toEqual([
+      { method: "toThread", threadId: "thr_1", options: { messageSeq: 40 } },
+    ]);
   });
 
-  test("when bb undoes the scroll (following the latest message), its reveal moves there", async () => {
+  test("round 2 #1: sparse rows with a pinned far reply anchor on the window", async () => {
     const slot = render([
-      ["u4", -900],
-      ["u5", -400],
+      ["a2", -1200, 300],
+      ["tool-a", -900, 1800],
+      ["spacer-1", 900, 13000],
+      ["a5", 15000],
     ]);
     await settle();
-    scroll.locked = true;
+    await settle(); // the window holds no prompt: read the replies, then measure again
+    fireEvent.click(button("Previous prompt"));
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([20, 40]);
+  });
+
+  test("round 2 #1: a prompt clicked earlier and pinned far above does not outrank a local reply", async () => {
+    const slot = render([
+      ["u1", -16000],
+      ["spacer-1", -15900, 14600],
+      ["a2", -1200, 300],
+      ["tool-a", -900, 1800],
+    ]);
+    await settle();
+    await settle();
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([40]);
+  });
+
+  test("a window with only tool rows never jumps by the opening guess", async () => {
+    const slot = render([
+      ["tool-a", -300, 1300],
+      ["spacer-1", 1000, 13000],
+      ["a5", 15000],
+    ]);
+    await settle();
+    await settle();
     fireEvent.click(button("Previous prompt"));
     expect(slot.navigateCalls).toEqual([]);
-    await settle();
-    expect(slot.navigateCalls as unknown[]).toEqual([
-      { method: "toThread", threadId: "thr_1", options: { messageSeq: 50 } },
-    ]);
   });
 
-  test("an unmounted target goes through bb's reveal, which loads it", async () => {
-    const slot = render([["u4", 16]]);
-    await settle();
-    fireEvent.click(button("Previous prompt"));
-    expect(slot.navigateCalls as unknown[]).toEqual([
-      { method: "toThread", threadId: "thr_1", options: { messageSeq: 20 } },
-    ]);
-  });
-
-  // Review 4: moving inside one long prompt keeps bb's viewport unchanged; the
-  // click measures the rows at that moment instead.
-  test("review 4: a click measures fresh geometry, with no settle in between", async () => {
-    render([
-      ["u2", -2000],
-      ["u4", 16],
-    ]);
-    await settle();
-    tops.set("u2", -2100);
-    tops.set("u4", -84);
-    fireEvent.click(button("Previous prompt"));
-    expect(tops.get("u4")).toBe(16);
-  });
-
-  test("rapid clicks step on from fresh geometry", async () => {
-    render([
-      ["u1", -3000],
-      ["u2", -900],
-      ["u4", 16],
-    ]);
-    await settle();
-    fireEvent.click(button("Previous prompt"));
-    expect(tops.get("u2")).toBe(16);
-    fireEvent.click(button("Previous prompt"));
-    expect(tops.get("u1")).toBe(16);
-  });
-
-  test("ends are aria-disabled after measuring, stay focusable, and do nothing", async () => {
+  // Round 2 #2: a stale disabled state must not swallow a valid press.
+  test("round 2 #2: disabled, then scroll, then press before the settle", async () => {
     const slot = render([
       ["u1", 16],
-      ["u2", 900],
+      ["a1", 116, 2400],
+    ]);
+    await settle();
+    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("true");
+    scrollBy(100);
+    fireEvent.click(button("Previous prompt"));
+    expect(reveals(slot)).toEqual([10]);
+  });
+
+  // Round 2 #3: two presses before bb reveals the first step on, and nothing reveals back later.
+  test("round 2 #3: two presses within one frame", async () => {
+    const slot = render([
+      ["u1", -3000],
+      ["a1", -2900, 2000],
+      ["u2", -900],
+      ["a2", -800, 816],
+      ["u4", 16],
+    ]);
+    await settle();
+    fireEvent.click(button("Previous prompt"));
+    fireEvent.click(button("Previous prompt"));
+    await settle();
+    expect(reveals(slot)).toEqual([20, 10]);
+  });
+
+  // Round 2 #4: at the scroll limit bb's reveal cannot move the view; Next still steps on.
+  test("round 2 #4: Next at the scroll limit with two short trailing prompts", async () => {
+    const slot = render([
+      ["a2", -600, 950],
+      ["u4", 350],
+      ["a4", 450],
+      ["u5", 550],
+      ["a5", 650],
+    ]);
+    await settle();
+    fireEvent.click(button("Next prompt"));
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([40, 50]);
+    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([40, 50]);
+  });
+
+  test("round 2 #4: bb's reveal scrolls partway to the limit; Next still steps on", async () => {
+    const slot = render([
+      ["a2", -600, 950],
+      ["u4", 700],
+      ["a4", 800],
+      ["u5", 900],
+      ["a5", 1000],
+    ]);
+    await settle();
+    fireEvent.click(button("Next prompt"));
+    scrollBy(300); // bb's reveal of u4 stops at the scroll limit, u4 still 400px down
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([40, 50]);
+  });
+
+  test("ends are aria-disabled but stay focusable", async () => {
+    render([
+      ["u1", 16],
+      ["a1", 116, 900],
     ]);
     await settle();
     const previous = button("Previous prompt");
     expect(previous.getAttribute("aria-disabled")).toBe("true");
     expect(previous.disabled).toBe(false);
     expect(button("Next prompt").getAttribute("aria-disabled")).toBe("false");
-    fireEvent.click(previous);
-    expect(slot.navigateCalls).toEqual([]);
-    expect(tops.get("u1")).toBe(16);
   });
 
-  // Review 5: at maximum scroll the last prompt can sit below the top; Next stays live.
-  test("review 5: Next stays enabled while a later prompt exists", async () => {
-    render([
-      ["u4", -600],
-      ["u5", 350],
-    ]);
-    await settle();
-    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("false");
-  });
-
-  // Review 7: a hidden or ineligible navigator subscribes to no viewport and reads no replies.
-  test("review 7: hidden or under three prompts, no viewport subscription and no reply read", async () => {
+  test("round 1 #7: hidden or under three prompts, no viewport subscription and no reply read", async () => {
     render([["u4", 16]], { visible: false });
-    hooks.users = USERS.slice(0, 2);
     cleanup();
+    hooks.users = USERS.slice(0, 2);
     render([["u1", 16]]);
     await settle();
     expect(document.querySelector("nav")).toBeNull();
@@ -232,20 +271,13 @@ describe("PromptNavigator", () => {
     expect(hooks.assistantEnabled).toEqual([]);
   });
 
-  test("replies are read only once no user row is mounted", async () => {
+  test("replies are read only once the window holds no prompt", async () => {
     render([
       ["u2", -900],
+      ["a2", -800, 1150],
       ["u4", 350],
     ]);
     await settle();
     expect(hooks.assistantEnabled.some(Boolean)).toBe(false);
-    cleanup();
-    hooks.assistantEnabled = [];
-    render([["a2", -200]]);
-    await settle(); // asks for the replies
-    await settle(); // measures again with them
-    expect(hooks.assistantEnabled.some(Boolean)).toBe(true);
-    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("false");
-    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("false");
   });
 });

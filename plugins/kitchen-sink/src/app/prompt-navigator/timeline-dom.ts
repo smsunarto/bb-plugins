@@ -1,95 +1,100 @@
 import type { OutlineItem } from "./sdk.ts";
-import { LANDING_OFFSET_PX, type MountedPrompt, type Placement } from "./targets.ts";
+import { topSequence, windowAtTop, type RowBox, type SpacerBox } from "./targets.ts";
 
 /*
  * Read-only use of bb's timeline DOM, which no SDK API exposes: the rail's
  * `[data-scroll-overlay]` host shares a parent with the conversation's scroll
- * viewport `[data-page-scroll-viewport]`, whose rows carry
- * `data-timeline-row-id` (a message's id for message rows).
+ * viewport `[data-page-scroll-viewport]`. Its rows carry `data-timeline-row-id`
+ * (a message's id for message rows), and `[data-timeline-window-spacer]`
+ * stands in for rows bb has not mounted.
  */
 const OVERLAY = "[data-scroll-overlay]";
 const SCROLLER = "[data-page-scroll-viewport]";
 const ROW = "[data-timeline-row-id]";
+const SPACER = "[data-timeline-window-spacer]";
 
 /** The conversation's scroll viewport beside the rail, or null. */
 export function scrollerBeside(rail: Element): HTMLElement | null {
   return rail.closest(OVERLAY)?.parentElement?.querySelector<HTMLElement>(SCROLLER) ?? null;
 }
 
-export interface MountedRow extends MountedPrompt {
-  element: HTMLElement;
+export interface TimelineBoxes {
+  rows: RowBox[];
+  spacers: SpacerBox[];
 }
 
-export interface Measurement {
-  scroller: HTMLElement;
-  /** Null when nothing mounted places the top (for example, only tool rows are mounted). */
-  placement: Placement | null;
-  /** The mounted user-message rows by id, for scrolling to one. */
-  rows: ReadonlyMap<string, MountedRow>;
-  /** No user-message row is mounted; the replies' sequences would place the top. */
+/** The mounted rows and window spacers, measured against the top of the scroll viewport now. */
+export function readTimeline(scroller: HTMLElement): TimelineBoxes {
+  const viewTop = scroller.getBoundingClientRect().top;
+  const rows: RowBox[] = [];
+  for (const element of scroller.querySelectorAll<HTMLElement>(ROW)) {
+    const id = element.dataset.timelineRowId;
+    if (id === undefined) continue;
+    const rect = element.getBoundingClientRect();
+    rows.push({ id, top: rect.top - viewTop, bottom: rect.bottom - viewTop });
+  }
+  const spacers: SpacerBox[] = [];
+  for (const element of scroller.querySelectorAll<HTMLElement>(SPACER)) {
+    const rect = element.getBoundingClientRect();
+    spacers.push({ top: rect.top - viewTop, bottom: rect.bottom - viewTop });
+  }
+  return { rows, spacers };
+}
+
+/** How long after a press a scroll counts as bb's reveal moving the view, not the person. */
+export const REVEAL_FOLLOW_MS = 600;
+
+/**
+ * The prompt the navigator last asked bb to reveal, the scroll position since,
+ * and when it asked. Scrolling within REVEAL_FOLLOW_MS of the press moves
+ * `scrollTop` along (bb's reveal); any later scroll ends it.
+ */
+export interface PendingReveal {
+  seq: number;
+  scrollTop: number;
+  at: number;
+}
+
+/** Let bb's reveal move the view without ending the pending reveal. */
+export function followReveal(
+  pending: PendingReveal | null,
+  scroller: HTMLElement,
+  now: number,
+): void {
+  if (pending !== null && now - pending.at < REVEAL_FOLLOW_MS)
+    pending.scrollTop = scroller.scrollTop;
+}
+
+export interface Located {
+  /** The top of the view as a message sequence, or null when nothing in the window places it. */
+  top: number | null;
+  /** The window holds no user prompt, so replies' sequences are needed to place the top. */
   needsReplies: boolean;
 }
 
 /**
- * Measure the mounted user-message rows against the top of the scroll
- * viewport, at call time. With none mounted, place the top by a mounted
- * reply's sequence when `replies` is given.
+ * Where the top of the view is now. Until the person scrolls after a reveal
+ * was asked for, the revealed prompt is the top: bb reveals a frame or more
+ * later, and stops short when the scroll reaches its limit, so a quick second
+ * click and a click at the limit both step on from it.
  */
-export function measureTimeline(
+export function locateTop(
   scroller: HTMLElement,
   users: readonly OutlineItem[],
   replies: readonly OutlineItem[] | null,
-): Measurement {
-  const viewTop = scroller.getBoundingClientRect().top;
-  const userIds = new Set(users.map((item) => item.id));
-  const rows = new Map<string, MountedRow>();
-  const mounted: MountedPrompt[] = [];
-  const elements = scroller.querySelectorAll<HTMLElement>(ROW);
-  for (const element of elements) {
-    const id = element.dataset.timelineRowId;
-    if (id === undefined || !userIds.has(id) || rows.has(id)) continue;
-    const top = element.getBoundingClientRect().top - viewTop;
-    rows.set(id, { id, top, element });
-    mounted.push({ id, top });
+  pending: PendingReveal | null,
+): Located {
+  if (pending !== null && scroller.scrollTop === pending.scrollTop) {
+    return { top: pending.seq, needsReplies: false };
   }
-  if (mounted.length > 0) {
-    return { scroller, placement: { kind: "rows", mounted }, rows, needsReplies: false };
-  }
-  if (replies === null) return { scroller, placement: null, rows, needsReplies: true };
-  const seqById = new Map(replies.map((item) => [item.id, item.messageSeq]));
-  for (const element of elements) {
-    const seq = seqById.get(element.dataset.timelineRowId ?? "");
-    if (seq !== undefined) {
-      return { scroller, placement: { kind: "sequence", seq }, rows, needsReplies: true };
-    }
-  }
-  return { scroller, placement: null, rows, needsReplies: true };
-}
-
-/**
- * Scroll so the mounted row starts just below the top, as bb's reveal places
- * it, with no highlight. Returns where the row should now start below the top;
- * a row near the end stops lower when the scroll reaches its limit.
- */
-export function scrollRowToTop(scroller: HTMLElement, row: MountedRow): number {
-  const before = scroller.scrollTop;
-  scroller.scrollTop = before + row.top - LANDING_OFFSET_PX;
-  return row.top - (scroller.scrollTop - before);
-}
-
-/**
- * Whether bb put the scroll back. While its timeline follows the latest
- * message, bb undoes a scroll that no wheel, key, or pointer input explains,
- * in its scroll handler before the next frame paints. The row's position is
- * compared rather than scrollTop, which bb also moves to hold rows in place
- * as others mount above them.
- */
-export function scrollWasUndone(
-  scroller: HTMLElement,
-  row: MountedRow,
-  expectedTop: number,
-): boolean {
-  if (!row.element.isConnected) return false;
-  const top = row.element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-  return Math.abs(top - expectedTop) > 8;
+  const { rows, spacers } = readTimeline(scroller);
+  const window = windowAtTop(rows, spacers);
+  const userSeq = new Map(users.map((item) => [item.id, item.messageSeq]));
+  const replySeq = new Map((replies ?? []).map((item) => [item.id, item.messageSeq]));
+  const top = topSequence(
+    window,
+    (id) => userSeq.get(id) ?? replySeq.get(id),
+    (id) => userSeq.has(id),
+  );
+  return { top, needsReplies: !window.some((row) => userSeq.has(row.id)) };
 }

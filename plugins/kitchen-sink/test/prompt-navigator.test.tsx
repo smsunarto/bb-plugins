@@ -5,10 +5,18 @@ import { threadRailSlot } from "../src/app/prompt-navigator/sdk.ts";
 import {
   openingTargets,
   promptTargets,
-  type MountedPrompt,
-  type Placement,
+  topSequence,
+  windowAtTop,
+  type RowBox,
+  type SpacerBox,
 } from "../src/app/prompt-navigator/targets.ts";
-import { measureTimeline, scrollerBeside } from "../src/app/prompt-navigator/timeline-dom.ts";
+import {
+  REVEAL_FOLLOW_MS,
+  followReveal,
+  locateTop,
+  readTimeline,
+  scrollerBeside,
+} from "../src/app/prompt-navigator/timeline-dom.ts";
 
 installDom();
 
@@ -25,88 +33,101 @@ const REPLIES: OutlineItem[] = [1, 2, 3, 4, 5].map((n) => ({
   messageSeq: n * 10 + 5,
   senderThreadId: null,
 }));
+const SEQ = new Map([...USERS, ...REPLIES].map((item) => [item.id, item.messageSeq]));
+const isPrompt = (id: string) => id.startsWith("u");
 
-const rows = (...mounted: Array<[string, number]>): Placement => ({
-  kind: "rows",
-  mounted: mounted.map(([id, top]): MountedPrompt => ({ id, top })),
-});
+/** Rows as [id, top, height]; heights default to 100. */
+const boxes = (...rows: Array<[string, number, number?]>): RowBox[] =>
+  rows.map(([id, top, height = 100]) => ({ id, top, bottom: top + height }));
 
-function targets(placement: Placement | null) {
-  const result = promptTargets(USERS, placement);
+/** The ids of the person's prompts either side of the top, from rows, spacers, and known sequences. */
+function targets(rows: RowBox[], spacers: SpacerBox[] = [], known = SEQ) {
+  const top = topSequence(windowAtTop(rows, spacers), (id) => known.get(id), isPrompt);
+  const result = promptTargets(USERS, top);
   return { previous: result.previous?.id ?? null, next: result.next?.id ?? null };
 }
 
-describe("promptTargets from measured rows", () => {
+describe("windowAtTop", () => {
+  test("drops rows bb keeps mounted far away, across a spacer or a wide gap", () => {
+    const rows = boxes(["u2", -400], ["a2", -300, 600], ["a5", 15000], ["u1", -9000]);
+    expect(windowAtTop(rows, []).map((row) => row.id)).toEqual(["u2", "a2"]);
+    const touching = boxes(["tool-1", -300, 400], ["a5", 100]);
+    const spacer = { top: 100, bottom: 100 }; // an empty spacer hides nothing
+    expect(windowAtTop(touching, [spacer]).map((row) => row.id)).toEqual(["tool-1", "a5"]);
+    expect(windowAtTop(touching, [{ top: 99, bottom: 101 }]).map((row) => row.id)).toEqual([
+      "tool-1",
+    ]);
+  });
+});
+
+describe("topSequence and promptTargets", () => {
   test("a prompt at the top (bb's 16px landing) steps to its neighbours", () => {
-    expect(targets(rows(["u1", -900], ["u2", 16], ["u4", 800]))).toEqual({
+    expect(targets(boxes(["a1", -900, 916], ["u2", 16], ["a2", 116, 900]))).toEqual({
       previous: "u1",
       next: "u4",
     });
   });
 
   test("skips messages other threads sent", () => {
-    expect(targets(rows(["u3", -400], ["u4", 16], ["u5", 700]))).toEqual({
-      previous: "u2",
-      next: "u5",
-    });
+    expect(targets(boxes(["u4", 16], ["a4", 116, 900]))).toEqual({ previous: "u2", next: "u5" });
   });
 
-  // Review 1: tool output between prompts 2 and 3 fills the view, so bb's
-  // viewport reports no message ids; the mounted rows still place the top.
-  test("review 1: tool output filling the view between u2 and u3", () => {
-    expect(targets(rows(["u1", -2400], ["u2", -900], ["u4", 1900]))).toEqual({
+  test("round 1 #1: tool output filling the view anchors on the turn's reply", () => {
+    expect(
+      targets(boxes(["u2", -2400], ["a2", -2300, 400], ["tool-a", -1900, 2400], ["u4", 500])),
+    ).toEqual({ previous: "u2", next: "u4" });
+  });
+
+  test("round 1 #2: a prompt scrolled 44px above the top is Previous", () => {
+    expect(targets(boxes(["u4", -44], ["a4", 56, 900]))).toEqual({ previous: "u4", next: "u5" });
+  });
+
+  test("round 1 #3: a prompt 350px below the top is Next", () => {
+    expect(targets(boxes(["a2", -900, 900], ["tool-a", 0, 350], ["u4", 350]))).toEqual({
       previous: "u2",
       next: "u4",
     });
   });
 
-  // Review 2: after revealing u4, scrolling 60px down puts its start 44px above
-  // the top; Previous reveals u4's start, not u2.
-  test("review 2: a revealed prompt scrolled 44px above the top is Previous", () => {
-    expect(targets(rows(["u2", -1200], ["u4", -44], ["u5", 900]))).toEqual({
+  test("round 1 #5: the last prompt below the top at maximum scroll is still Next", () => {
+    expect(targets(boxes(["a4", -600, 950], ["u5", 350], ["a5", 450]))).toEqual({
       previous: "u4",
       next: "u5",
     });
   });
 
-  // Review 3: the first prompt in view is 350px down; it is Next, not the one after it.
-  test("review 3: a prompt 350px below the top is Next", () => {
-    expect(targets(rows(["u2", -900], ["u4", 350], ["u5", 1400]))).toEqual({
-      previous: "u2",
-      next: "u4",
-    });
+  test("round 2 #1: sparse rows in U2's turn ignore a pinned far reply", () => {
+    const spacer = { top: 900, bottom: 14000 };
+    // The window holds a2 and tools; bb also keeps a5 mounted far below.
+    expect(
+      targets(boxes(["a2", -1200, 300], ["tool-a", -900, 1800], ["a5", 15000]), [spacer]),
+    ).toEqual({ previous: "u2", next: "u4" });
   });
 
-  // Review 4: 100px inside a long prompt, its start (-84px) is above the top.
-  test("review 4: inside a long prompt, Previous is that prompt's start", () => {
-    expect(targets(rows(["u2", -2000], ["u4", -84]))).toEqual({ previous: "u4", next: "u5" });
+  test("round 2 #1: a pinned far prompt does not outrank a local reply", () => {
+    const spacer = { top: -14000, bottom: -1300 };
+    expect(
+      targets(boxes(["u5", -15000], ["a2", -1200, 300], ["tool-a", -900, 1800]), [spacer]),
+    ).toEqual({ previous: "u2", next: "u4" });
   });
 
-  // Review 5: at maximum scroll with a short final reply, the last prompt sits
-  // below the top; Next keeps it.
-  test("review 5: the last prompt below the top at maximum scroll is still Next", () => {
-    expect(targets(rows(["u4", -600], ["u5", 350]))).toEqual({ previous: "u4", next: "u5" });
-  });
-
-  test("prompts not mounted take their side from outline order", () => {
-    // Only u4 mounted, 300px down: u1, u2 are above; u5 (unmounted) is after u4.
-    expect(targets(rows(["u4", 300]))).toEqual({ previous: "u2", next: "u4" });
-    expect(targets(rows(["u2", -3000]))).toEqual({ previous: "u2", next: "u4" });
+  test("a window with only tool rows has no place", () => {
+    const spacer = { top: 900, bottom: 14000 };
+    const top = topSequence(
+      windowAtTop(boxes(["tool-a", -300, 1200], ["a5", 15000]), [spacer]),
+      (id) => SEQ.get(id),
+      isPrompt,
+    );
+    expect(top).toBeNull();
+    expect(promptTargets(USERS, top)).toEqual({ previous: null, next: null });
   });
 
   test("ends have no target", () => {
-    expect(targets(rows(["u1", 16], ["u2", 900]))).toEqual({ previous: null, next: "u2" });
-    expect(targets(rows(["u4", -900], ["u5", 16]))).toEqual({ previous: "u4", next: null });
-  });
-
-  test("a turn with no mounted prompt is placed by a reply's sequence", () => {
-    expect(targets({ kind: "sequence", seq: 25 })).toEqual({ previous: "u2", next: "u4" });
-    expect(targets({ kind: "sequence", seq: 55 })).toEqual({ previous: "u5", next: null });
-  });
-
-  test("no placement has no targets", () => {
-    expect(targets(null)).toEqual({ previous: null, next: null });
-    expect(targets(rows(["x9", 0]))).toEqual({ previous: null, next: null });
+    expect(targets(boxes(["u1", 16], ["a1", 116, 900]))).toEqual({ previous: null, next: "u2" });
+    expect(targets(boxes(["a4", -900, 916], ["u5", 16], ["a5", 116]))).toEqual({
+      previous: "u4",
+      next: null,
+    });
   });
 
   test("a thread opens at its latest message", () => {
@@ -115,48 +136,63 @@ describe("promptTargets from measured rows", () => {
   });
 });
 
-describe("measureTimeline", () => {
-  /** A pane: rows in the scroll viewport, and the rail in the overlay beside it. */
-  function pane(rowTops: Array<[string, number]>) {
+describe("readTimeline and locateTop", () => {
+  /** A pane: rows and spacers in the scroll viewport, and the rail in the overlay beside it. */
+  function pane(items: Array<[string, number, number?]>) {
     document.body.innerHTML = `<div><div data-page-scroll-viewport></div><div data-scroll-overlay><nav></nav></div></div>`;
     const scroller = document.querySelector<HTMLElement>("[data-page-scroll-viewport]")!;
-    scroller.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
-    for (const [id, top] of rowTops) {
-      const row = document.createElement("div");
-      row.dataset.timelineRowId = id;
-      row.getBoundingClientRect = () => ({ top: 100 + top }) as DOMRect;
-      scroller.append(row);
+    scroller.getBoundingClientRect = () => ({ top: 100, bottom: 1100 }) as DOMRect;
+    for (const [id, top, height = 100] of items) {
+      const element = document.createElement("div");
+      if (id === "spacer") element.setAttribute("data-timeline-window-spacer", "");
+      else element.dataset.timelineRowId = id;
+      element.getBoundingClientRect = () =>
+        ({ top: 100 + top, bottom: 100 + top + height }) as DOMRect;
+      scroller.append(element);
     }
     return { scroller, rail: document.querySelector("nav")! };
   }
 
-  test("finds the scroll viewport beside the rail and measures user rows only", () => {
+  test("measures rows and spacers against the scroll viewport beside the rail", () => {
     const { scroller, rail } = pane([
-      ["a1", -1500],
       ["u2", -900],
-      ["tool-x", -300],
-      ["u4", 350],
+      ["spacer", -800, 600],
+      ["a2", -200, 900],
     ]);
     expect(scrollerBeside(rail)).toBe(scroller);
-    const measured = measureTimeline(scroller, USERS, null);
-    expect(measured.placement).toEqual(rows(["u2", -900], ["u4", 350]));
-    expect([...measured.rows.keys()]).toEqual(["u2", "u4"]);
-    expect(measured.needsReplies).toBe(false);
+    expect(readTimeline(scroller)).toEqual({
+      rows: boxes(["u2", -900], ["a2", -200, 900]),
+      spacers: [{ top: -800, bottom: -200 }],
+    });
   });
 
-  test("with no user row mounted it asks for replies, then places the top by one", () => {
+  test("asks for replies when the window holds no prompt, then places the top by one", () => {
     const { scroller } = pane([
-      ["tool-x", -300],
-      ["a2", -200],
+      ["a2", -200, 900],
+      ["spacer", 700, 9000],
+      ["u5", 9700],
     ]);
-    expect(measureTimeline(scroller, USERS, null)).toMatchObject({
-      placement: null,
-      needsReplies: true,
+    expect(locateTop(scroller, USERS, null, null)).toEqual({ top: null, needsReplies: true });
+    expect(locateTop(scroller, USERS, REPLIES, null)).toEqual({ top: 25, needsReplies: true });
+  });
+
+  test("bb's reveal moving the view soon after a press keeps the pending reveal", () => {
+    const { scroller } = pane([["u4", 16]]);
+    const pending = { seq: 20, scrollTop: 300, at: 1000 };
+    followReveal(pending, scroller, 1200);
+    expect(locateTop(scroller, USERS, null, pending).top).toBe(20);
+    const late = { seq: 20, scrollTop: 300, at: 1000 };
+    followReveal(late, scroller, 1000 + REVEAL_FOLLOW_MS);
+    expect(locateTop(scroller, USERS, null, late).top).toBe(40);
+  });
+
+  test("a pending reveal is the top until the scroll moves", () => {
+    const { scroller } = pane([["u4", 16]]);
+    expect(locateTop(scroller, USERS, null, { seq: 20, scrollTop: 0, at: 0 })).toEqual({
+      top: 20,
+      needsReplies: false,
     });
-    expect(measureTimeline(scroller, USERS, REPLIES).placement).toEqual({
-      kind: "sequence",
-      seq: 25,
-    });
+    expect(locateTop(scroller, USERS, null, { seq: 20, scrollTop: 300, at: 0 }).top).toBe(40);
   });
 });
 

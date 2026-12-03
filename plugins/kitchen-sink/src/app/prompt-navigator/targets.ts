@@ -3,30 +3,27 @@ import type { OutlineItem } from "./sdk.ts";
 /** bb's outline hides below three user messages; the arrows appear and hide with it. */
 export const MIN_PROMPTS = 3;
 
-/** Where a revealed prompt lands below the top of the view, matching bb's own reveal. */
-export const LANDING_OFFSET_PX = 16;
-
 /** A prompt whose start is more than this far above the top has scrolled above it. */
 export const ABOVE_EPSILON_PX = 4;
 
-/** A prompt whose start is within this distance below the top is at the top. */
+/** A row starting within this distance below the top is at the top (bb reveals 16px down). */
 export const AT_TOP_PX = 24;
 
-/** A mounted user-message row and how far its start sits below the view's top, in px. */
-export interface MountedPrompt {
+/** Rows further apart than this belong to different windows. */
+export const WINDOW_GAP_PX = 64;
+
+/** A timeline row's box, relative to the top of the scroll viewport, in px. */
+export interface RowBox {
   id: string;
   top: number;
+  bottom: number;
 }
 
-/**
- * Where the top of the view is, measured from bb's rows:
- * - `rows`: the user-message rows bb has mounted, in timeline order (at least one).
- * - `sequence`: no user-message row is mounted, so the view is inside one turn;
- *   `seq` is the sequence of a message at or above the top of that turn's rows.
- */
-export type Placement =
-  | { kind: "rows"; mounted: readonly MountedPrompt[] }
-  | { kind: "sequence"; seq: number };
+/** A window spacer's box, relative to the top of the scroll viewport, in px. */
+export interface SpacerBox {
+  top: number;
+  bottom: number;
+}
 
 export interface PromptTargets {
   previous: OutlineItem | null;
@@ -40,76 +37,106 @@ export function isOwnPrompt(item: OutlineItem): boolean {
   return item.senderThreadId === null;
 }
 
-/** The last own prompt with `above(item, index)` and the first with `below(item, index)`. */
-function pick(
-  users: readonly OutlineItem[],
-  above: (item: OutlineItem, index: number) => boolean,
-  below: (item: OutlineItem, index: number) => boolean,
-): PromptTargets {
-  let previous: OutlineItem | null = null;
-  let next: OutlineItem | null = null;
-  users.forEach((item, index) => {
-    if (!isOwnPrompt(item)) return;
-    if (above(item, index)) previous = item;
-    else if (next === null && below(item, index)) next = item;
-  });
-  return { previous, next };
+function breaksWindow(end: number, row: RowBox, spacers: readonly SpacerBox[]): boolean {
+  if (row.top - end > WINDOW_GAP_PX) return true;
+  return spacers.some(
+    (spacer) => spacer.bottom > spacer.top && spacer.top >= end - 1 && spacer.bottom <= row.top + 1,
+  );
 }
 
-/** The outline-order range of prompts above the top and below it, from the mounted rows. */
-function rowBounds(
-  users: readonly OutlineItem[],
-  mounted: readonly MountedPrompt[],
-): { aboveThrough: number; belowFrom: number } | null {
-  const order = new Map(users.map((item, index) => [item.id, index]));
-  const indexed = mounted.flatMap((row) => {
-    const index = order.get(row.id);
-    return index === undefined ? [] : [{ index, top: row.top }];
-  });
-  if (indexed.length === 0) return null;
-  const indexes = indexed.map((row) => row.index);
-  const above = indexed.filter((row) => row.top < -ABOVE_EPSILON_PX).map((row) => row.index);
-  const below = indexed.filter((row) => row.top > AT_TOP_PX).map((row) => row.index);
-  return {
-    aboveThrough: above.length > 0 ? Math.max(...above) : Math.min(...indexes) - 1,
-    belowFrom: below.length > 0 ? Math.min(...below) : Math.max(...indexes) + 1,
-  };
+function distanceFromTop(block: readonly RowBox[]): number {
+  const start = Math.min(...block.map((row) => row.top));
+  const end = Math.max(...block.map((row) => row.bottom));
+  if (start > 0) return start;
+  return end <= 0 ? -end : 0;
 }
 
 /**
- * The person's own prompts nearest the top of the view. Previous is the nearest
- * prompt that starts above the top, including the one being read once its
- * start has scrolled above it; Next is the nearest prompt that starts below the
- * top. Prompts bb has not mounted take their side from outline order: those
- * before the first mounted prompt are above, those after the last are below.
+ * The rows of the window around the top of the view. bb mounts a window of
+ * rows around the view and keeps a few others mounted far away (the final row,
+ * rows clicked earlier); a window spacer or a wide gap separates them. The
+ * window is the run of rows holding the top of the view, or the run nearest it.
  */
-export function promptTargets(
-  users: readonly OutlineItem[],
-  placement: Placement | null,
-): PromptTargets {
-  if (placement === null) return NO_TARGETS;
-  if (placement.kind === "sequence") {
-    const { seq } = placement;
-    return pick(
-      users,
-      (item) => item.messageSeq < seq,
-      (item) => item.messageSeq > seq,
-    );
+export function windowAtTop(rows: readonly RowBox[], spacers: readonly SpacerBox[]): RowBox[] {
+  const sorted = [...rows].sort((left, right) => left.top - right.top);
+  const blocks: RowBox[][] = [];
+  let current: RowBox[] = [];
+  let end = Number.NEGATIVE_INFINITY;
+  for (const row of sorted) {
+    if (current.length > 0 && breaksWindow(end, row, spacers)) {
+      blocks.push(current);
+      current = [];
+      end = Number.NEGATIVE_INFINITY;
+    }
+    current.push(row);
+    end = Math.max(end, row.bottom);
   }
-  const bounds = rowBounds(users, placement.mounted);
-  if (bounds === null) return NO_TARGETS;
-  return pick(
-    users,
-    (_item, index) => index <= bounds.aboveThrough,
-    (_item, index) => index >= bounds.belowFrom,
-  );
+  if (current.length > 0) blocks.push(current);
+  let best: RowBox[] = [];
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const block of blocks) {
+    const distance = distanceFromTop(block);
+    if (distance < bestDistance) {
+      best = block;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * Where the top of the view is, as a message sequence, from the window's rows
+ * whose sequence is known (`seqOf`): user prompts always, replies once read.
+ * Tool rows have none, so the nearest known row in the window stands in.
+ * - The last known row starting at or just below the top places it: a prompt
+ *   whose start has scrolled above the top counts as above it.
+ * - With every known row below the top, the top is just before the first.
+ * Null when the window holds no known row.
+ */
+export function topSequence(
+  window: readonly RowBox[],
+  seqOf: (id: string) => number | undefined,
+  isPrompt: (id: string) => boolean,
+): number | null {
+  let atOrAbove: { row: RowBox; seq: number } | null = null;
+  let firstBelow: { row: RowBox; seq: number } | null = null;
+  for (const row of window) {
+    const seq = seqOf(row.id);
+    if (seq === undefined) continue;
+    if (row.top <= AT_TOP_PX) {
+      if (atOrAbove === null || row.top > atOrAbove.row.top) atOrAbove = { row, seq };
+    } else if (firstBelow === null || row.top < firstBelow.row.top) {
+      firstBelow = { row, seq };
+    }
+  }
+  if (atOrAbove !== null) {
+    const { row, seq } = atOrAbove;
+    return isPrompt(row.id) && row.top < -ABOVE_EPSILON_PX ? seq + 0.25 : seq;
+  }
+  return firstBelow === null ? null : firstBelow.seq - 0.5;
+}
+
+/**
+ * The person's own prompts on either side of `top`: Previous is the last with
+ * a lower sequence, Next the first with a higher one.
+ */
+export function promptTargets(users: readonly OutlineItem[], top: number | null): PromptTargets {
+  if (top === null) return NO_TARGETS;
+  let previous: OutlineItem | null = null;
+  let next: OutlineItem | null = null;
+  for (const item of users) {
+    if (!isOwnPrompt(item)) continue;
+    if (item.messageSeq < top) previous = item;
+    else if (item.messageSeq > top && next === null) next = item;
+  }
+  return { previous, next };
 }
 
 export function sameTargets(left: PromptTargets, right: PromptTargets): boolean {
   return left.previous === right.previous && left.next === right.next;
 }
 
-/** The person's last own prompt: a thread opens at its latest message, so it is the first Previous. */
+/** A thread opens at its latest message, so the last own prompt is the first Previous. */
 export function openingTargets(users: readonly OutlineItem[]): PromptTargets {
   for (let index = users.length - 1; index >= 0; index -= 1) {
     const item = users[index];

@@ -16,12 +16,7 @@ import {
   sameTargets,
   type PromptTargets,
 } from "./targets.ts";
-import {
-  measureTimeline,
-  scrollRowToTop,
-  scrollWasUndone,
-  scrollerBeside,
-} from "./timeline-dom.ts";
+import { followReveal, locateTop, scrollerBeside, type PendingReveal } from "./timeline-dom.ts";
 
 /** Re-check the ends this long after scrolling stops, as bb's viewport does. */
 const SETTLE_MS = 120;
@@ -40,26 +35,28 @@ type Direction = keyof PromptTargets;
 function NavButton({
   label,
   icon,
-  enabled,
+  atEnd,
   onPress,
 }: {
   label: string;
   icon: string;
-  enabled: boolean;
+  atEnd: boolean;
   onPress: () => void;
 }) {
   const isCoarse = usePointerCoarse();
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        {/* aria-disabled, not disabled: a focused button stays focused at an end, and its tooltip still opens. */}
+        {/*
+         * aria-disabled, not disabled: a focused button stays focused at an end
+         * and its tooltip still opens. The end state can lag a scroll by the
+         * settle delay, so a press always re-checks and acts when a target exists.
+         */}
         <button
           type="button"
           aria-label={label}
-          aria-disabled={!enabled}
-          onClick={() => {
-            if (enabled) onPress();
-          }}
+          aria-disabled={atEnd}
+          onClick={onPress}
           className={BUTTON_CLASS}
         >
           <Icon name={icon} aria-hidden className="size-4" />
@@ -74,20 +71,21 @@ function NavButton({
  * The arrows, mounted only while the rail shows and the thread has enough
  * prompts, so a hidden navigator subscribes to nothing and reads no replies.
  *
- * Every click measures the mounted prompt rows at that moment and scrolls a
- * mounted target into place itself, without bb's reveal highlight. bb's reveal
- * (which loads history and highlights the row) is used only for a prompt bb
- * has not mounted, and when bb undoes the scroll because the timeline is
- * following its latest message.
+ * Every press measures where the top of the view is at that moment and jumps
+ * with bb's own reveal, which loads history as needed, lands the prompt just
+ * below the top, and handles the scroll limit and following the latest message.
  */
 function ShownNavigator({ threadId, users }: { threadId: string; users: readonly OutlineItem[] }) {
-  // bb's viewport changes when rows mount or the settled view moves; re-measure then.
+  // bb's viewport changes when rows mount or the settled view moves; re-check the ends then.
   const viewport = useTimelineViewport();
-  // Replies place the top only when no user-message row is mounted; read them from then on.
+  // Replies place the top only when the window holds no user prompt; read them from then on.
   const [readReplies, setReadReplies] = useState(false);
   const replies = useConversationOutline(threadId, "assistant", { enabled: readReplies }).items;
   const navigate = useBbNavigate() as unknown as { toThread: RevealMessage };
   const navRef = useRef<HTMLElement>(null);
+  const pending = useRef<PendingReveal | null>(null);
+  // The targets from the last time the window placed the top; the opening guess is not one.
+  const measured = useRef<PromptTargets | null>(null);
   const [targets, setTargets] = useState<PromptTargets>(() => openingTargets(users));
 
   useEffect(() => {
@@ -95,14 +93,16 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
     const scroller = rail === null || viewport === null ? null : scrollerBeside(rail);
     if (scroller === null) return;
     const update = () => {
-      const measured = measureTimeline(scroller, users, readReplies ? replies : null);
-      if (measured.needsReplies && !readReplies) setReadReplies(true);
-      if (measured.placement === null) return;
-      const next = promptTargets(users, measured.placement);
+      const located = locateTop(scroller, users, readReplies ? replies : null, pending.current);
+      if (located.needsReplies && !readReplies) setReadReplies(true);
+      if (located.top === null) return;
+      const next = promptTargets(users, located.top);
+      measured.current = next;
       setTargets((current) => (sameTargets(current, next) ? current : next));
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = () => {
+      followReveal(pending.current, scroller, performance.now());
       clearTimeout(timer);
       timer = setTimeout(update, SETTLE_MS);
     };
@@ -119,23 +119,23 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
     const rail = navRef.current;
     const scroller = rail === null ? null : scrollerBeside(rail);
     if (scroller === null) return;
-    const measured = measureTimeline(scroller, users, readReplies ? replies : null);
+    const located = locateTop(scroller, users, readReplies ? replies : null, pending.current);
+    if (located.needsReplies && !readReplies) setReadReplies(true);
+    // Only tool rows in the window: fall back to the last placed targets, never a guess.
     const target =
-      measured.placement === null
-        ? targets[direction]
-        : promptTargets(users, measured.placement)[direction];
+      located.top === null
+        ? (measured.current?.[direction] ?? null)
+        : promptTargets(users, located.top)[direction];
     if (target === null) return;
-    const reveal = () => navigate.toThread(threadId, { messageSeq: target.messageSeq });
-    const row = measured.rows.get(target.id);
-    if (row === undefined) {
-      reveal();
-      return;
-    }
-    const expectedTop = scrollRowToTop(scroller, row);
-    // Following the latest message, bb undoes our scroll; only its reveal moves it then.
-    requestAnimationFrame(() => {
-      if (scrollWasUndone(scroller, row, expectedTop)) reveal();
-    });
+    pending.current = {
+      seq: target.messageSeq,
+      scrollTop: scroller.scrollTop,
+      at: performance.now(),
+    };
+    const next = promptTargets(users, target.messageSeq);
+    measured.current = next;
+    setTargets((current) => (sameTargets(current, next) ? current : next));
+    navigate.toThread(threadId, { messageSeq: target.messageSeq });
   };
 
   return (
@@ -148,13 +148,13 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
         <NavButton
           label="Previous prompt"
           icon="ChevronUp"
-          enabled={targets.previous !== null}
+          atEnd={targets.previous === null}
           onPress={() => go("previous")}
         />
         <NavButton
           label="Next prompt"
           icon="ChevronDown"
-          enabled={targets.next !== null}
+          atEnd={targets.next === null}
           onPress={() => go("next")}
         />
       </nav>
