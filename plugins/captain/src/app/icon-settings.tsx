@@ -163,9 +163,11 @@ function CaptainIconRow({
   const typedName = normalizeIconName(value);
 
   return (
+    // flex-nowrap: a wrapping column sizes its line to the widest row, past the card, so a
+    // long name would run off it rather than truncate.
     // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- ItemGroup is a div with role="list", which cannot hold an <li>.
-    <Item role="listitem" size="sm" className="flex-col items-stretch gap-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <Item role="listitem" size="sm" className="flex-col flex-nowrap items-stretch gap-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <span className="flex min-w-0 flex-1 basis-48 items-center gap-2" title={name}>
           <StoredIcon icon={icon} />
           <span className="truncate text-sm font-medium">{name}</span>

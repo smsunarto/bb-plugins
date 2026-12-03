@@ -21,7 +21,7 @@ import { chromium, type Browser } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { onelineProbe, type OnelineReport } from "../../test/oneline-probe.ts";
+import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import { captainContract, type AdoptOptions } from "../contract/rpc.ts";
 import {
   access,
@@ -50,7 +50,13 @@ import {
   TASK_TITLE,
 } from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
+
+// Radix Select asks for pointer capture, which jsdom lacks.
+Element.prototype.hasPointerCapture ??= () => false;
 import { revealSnoozed } from "./snooze.tsx";
+
+/** An option from before options were capped at 12 columns. */
+const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
 
 // The phone branch: bb's phone breakpoints and a coarse pointer.
 const PHONE_WIDTH = 390;
@@ -160,6 +166,12 @@ const bannerSurface = (
 
 const SURFACES: Surface[] = [
   bannerSurface("banner: decision ask", { asks: [decision] }, ASK, [ASK]),
+  bannerSurface(
+    "banner: an older ask with long options",
+    { asks: [ask("a8", { options: [LEGACY_OPTION, "SQLite local"] })] },
+    ASK,
+    [ASK, LEGACY_OPTION],
+  ),
   bannerSurface("banner: access ask with a link", { asks: [access] }, ASK, [ASK]),
   bannerSurface("banner: improve ask", { asks: [improve] }, ASK, [ASK]),
   bannerSurface("banner: plan ask", { asks: [plan] }, ASK, [ASK]),
@@ -228,7 +240,7 @@ const SURFACES: Surface[] = [
   {
     name: "Overview tab: an ask open with option details, and Later",
     width: PANEL,
-    clips: [ASK],
+    clips: [ASK, "One cache every runner shares"],
     html: () => {
       revealSnoozed(CAPTAIN);
       return capture(
@@ -339,7 +351,7 @@ const SURFACES: Surface[] = [
   {
     name: "Settings: Captain icons",
     width: BANNER,
-    clips: [],
+    clips: ["Game studio production Captain"],
     html: () =>
       capture(
         renderSlot(captainIcons as never, {} as never, {
@@ -349,7 +361,7 @@ const SURFACES: Surface[] = [
               captains: [
                 {
                   threadId: CAPTAIN,
-                  name: "Game studio production Captain for every studio repo",
+                  name: "Game studio production Captain for every studio repo and the shared runners",
                   icon: { kind: "icon", name: "Star" },
                 },
               ],
@@ -395,6 +407,11 @@ const SURFACES: Surface[] = [
       return capture(slot, async (each) => {
         act(() => openAdopt("thr_side"));
         await each.findByRole("button", { name: "Adopt" });
+        // The Task picker open: its options name each task in full.
+        const trigger = each.getByLabelText("Task");
+        fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        await each.findAllByRole("option");
       });
     },
   },
@@ -456,6 +473,11 @@ function checkFixtures(): void {
 beforeAll(async () => {
   checkFixtures();
   for (const surface of SURFACES) markup.set(surface.name, await surface.html());
+  if (process.env.ONELINE_HTML) {
+    const { writeFileSync } = await import("node:fs");
+    for (const [name, html] of markup)
+      writeFileSync(`${process.env.ONELINE_HTML}/${name.replace(/\W+/gu, "-")}.html`, html);
+  }
   css =
     (await compileCss([...markup.values()].join("\n"))) +
     readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
@@ -481,7 +503,7 @@ async function probe(surface: Surface): Promise<OnelineReport> {
        </body></html>`,
     );
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    return await page.evaluate(`(${onelineProbe.toString()})(document.body)`);
+    return await page.evaluate(onelineProbeScript("document.body"));
   } finally {
     await context.close();
   }
@@ -504,6 +526,10 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
         expect(
           report.wrapped.map((each) => `${each.lines} lines: ${each.text} (${each.where})`),
           "non-paragraph text wraps",
+        ).toEqual([]);
+        expect(
+          report.overflowing.map((each) => `${each.text} (${each.where})`),
+          "text set to truncate spills past its parent instead",
         ).toEqual([]);
         for (const text of surface.clips) {
           expect(
