@@ -65,8 +65,8 @@ interface Layout {
   hidden: string[];
   /** Top-level cards that are rendered, ancestors included, by label. */
   shown: string[];
-  /** Pending-interaction parts (question rows, inline forms) that are not rendered. */
-  hiddenPending: number;
+  /** Each pending-interaction part (question row, inline form, needs-input icon): rendered, and its box size. */
+  pending: Array<[visible: boolean, width: number, height: number]>;
   nestedHidden: number;
   outsideShown: boolean;
   composerTop: number;
@@ -89,15 +89,17 @@ async function layout(html: string, width: number, drop: readonly string[] = [])
       const label = (el: Element) => el.getAttribute("aria-label") ?? "";
       const shownCards = cards.filter(visible);
       const pending = Array.from(
-        stack.querySelectorAll('[data-child-question-row], [data-presentation="inline"]'),
-      );
+        stack.querySelectorAll(
+          '[data-child-question-row], [data-presentation="inline"], [aria-label="Needs input"]',
+        ),
+      ).map((el): [boolean, number, number] => {
+        const box = el.getBoundingClientRect();
+        return [visible(el), Math.round(box.width), Math.round(box.height)];
+      });
       return {
         hidden: cards.filter((el) => !visible(el) && el.childElementCount > 0).map(label),
         shown: shownCards.map(label),
-        // Rows inside a collapsed disclosure are clipped by bb, not by this stylesheet,
-        // so a pending part counts as hidden only when its card is.
-        hiddenPending: pending.filter((el) => !visible(el.closest("section:not([aria-hidden])")!))
-          .length,
+        pending,
         nestedHidden: shownCards
           .flatMap((card) => Array.from(card.querySelectorAll("section")))
           .filter((el) => getComputedStyle(el).display === "none").length,
@@ -136,7 +138,8 @@ describe("t3-composer hides bb's passive prompt-stack activity", () => {
         // Every other card bb shows (plugin cards, thread context, queue, pending
         // interactions) is still rendered, ancestors included.
         expect(styled.shown).toEqual(bare.shown.filter((label) => !hidden.includes(label)));
-        expect(styled.hiddenPending).toBe(0);
+        // Each question row, inline form, and needs-input icon renders as it does unstyled.
+        expect(styled.pending).toEqual(bare.pending);
         expect(styled.nestedHidden).toBe(bare.nestedHidden);
         expect(styled.outsideShown).toBe(true);
 
