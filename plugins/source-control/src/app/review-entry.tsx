@@ -36,9 +36,10 @@ export function ReviewPanel({ subPath }: PanelProps) {
  */
 export function ReviewSidebar({ subPath }: PanelProps) {
   const compact = useIsCompactViewport();
-  const pageList = usePagePhoneList() && compact;
+  const pageList = usePagePhoneList(subPath) && compact;
   const root = useRef<HTMLDivElement>(null);
-  useSidebarColumnFill(root, compact);
+  // Only a drawer with the list in it has anything to fill the column with.
+  useSidebarColumnFill(root, compact && !pageList);
   return (
     <div ref={root} className="flex min-h-0 min-w-0 flex-col">
       {pageList ? null : <ChangesList subPath={subPath} variant="nav" drawer={compact} />}

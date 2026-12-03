@@ -4,7 +4,13 @@
  * own content and the sidebar in the drawer. The page publishes its list here; the sidebar steps
  * aside while it is mounted. Counted per mount, so a list that remounts never clears another's.
  */
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { parseReviewPath } from "../../core/review.ts";
+import { PHONE } from "./hooks.ts";
+
+/** The viewport the page can only fill below PHONE: the page is never wider than the window. */
+const PHONE_VIEWPORT = `(max-width: ${PHONE - 1}px)`;
 
 let mounted = 0;
 const listeners = new Set<() => void>();
@@ -34,7 +40,16 @@ export function usePublishPhoneList(): void {
   }, []);
 }
 
-/** True while a review page draws the Changes list itself. */
-export function usePagePhoneList(): boolean {
-  return useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+/**
+ * True while a review page draws the Changes list itself, or will on its next render. The page
+ * learns its width from a ResizeObserver, a render after the window's media queries change, so
+ * from the published mount alone the sidebar would show its list for those frames. With no Change
+ * picked and a viewport narrower than PHONE, the page can only be the list: answer from that in
+ * the same render as the media query.
+ */
+export function usePagePhoneList(subPath: string): boolean {
+  const published = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  const narrow = useMediaQuery(PHONE_VIEWPORT);
+  const picked = useMemo(() => parseReviewPath(subPath).key !== null, [subPath]);
+  return published || (narrow && !picked);
 }

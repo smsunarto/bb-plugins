@@ -542,31 +542,98 @@ test("late patches for A never draw in B's pane", async () => {
   expect(patchCalls.map((call) => (call.input as { key: string }).key)).toEqual([a.key, b.key]);
 });
 
-/** bb's compact query matches, as on a phone, where the sidebar is a drawer. Returns the restore. */
-function compactViewport(): () => void {
-  const matchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("max-width: 767px"),
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
-  return () => {
-    window.matchMedia = matchMedia;
+/**
+ * A window `width` px wide: media queries answer for that width and fire `change` when `resize`
+ * crosses them, and the page's ResizeObserver hears of the new width only on `deliver`, a render
+ * later, as in a browser.
+ */
+function stubViewport(width: number) {
+  const saved = {
+    innerWidth: window.innerWidth,
+    matchMedia: window.matchMedia,
+    ResizeObserver: globalThis.ResizeObserver,
+  };
+  let current = width;
+  const lists = new Set<{ query: string; matches: boolean; listeners: Set<() => void> }>();
+  const evaluate = (query: string) => {
+    const max = /max-width:\s*(\d+)px/.exec(query);
+    const min = /min-width:\s*(\d+)px/.exec(query);
+    if (!max && !min) return false;
+    return (!max || current <= Number(max[1])) && (!min || current >= Number(min[1]));
+  };
+  window.matchMedia = ((query: string) => {
+    const list = { query, matches: evaluate(query), listeners: new Set<() => void>() };
+    lists.add(list);
+    return {
+      get matches() {
+        return list.matches;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (_: string, listener: () => void) => list.listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => list.listeners.delete(listener),
+      addListener: (listener: () => void) => list.listeners.add(listener),
+      removeListener: (listener: () => void) => list.listeners.delete(listener),
+      dispatchEvent: () => false,
+    };
+  }) as unknown as typeof window.matchMedia;
+  const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>();
+  globalThis.ResizeObserver = class {
+    private readonly entry: { callback: ResizeObserverCallback; targets: Set<Element> };
+    constructor(callback: ResizeObserverCallback) {
+      this.entry = { callback, targets: new Set() };
+      observers.add(this.entry);
+    }
+    observe(target: Element) {
+      this.entry.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.entry.targets.delete(target);
+    }
+    disconnect() {
+      observers.delete(this.entry);
+    }
+  } as unknown as typeof ResizeObserver;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  return {
+    /** The window resizes: media queries change at once. */
+    resize(next: number) {
+      current = next;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: next });
+      for (const list of lists) {
+        const matches = evaluate(list.query);
+        if (matches === list.matches) continue;
+        list.matches = matches;
+        for (const listener of list.listeners) listener();
+      }
+    },
+    /** The ResizeObserver entries for the last resize arrive. */
+    deliver() {
+      for (const { callback, targets } of observers) {
+        const entries = [...targets].map(
+          (target) =>
+            ({ target, contentRect: { width: current, height: 800 } }) as ResizeObserverEntry,
+        );
+        if (entries.length > 0) callback(entries, {} as ResizeObserver);
+      }
+    },
+    restore() {
+      window.matchMedia = saved.matchMedia;
+      globalThis.ResizeObserver = saved.ResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: saved.innerWidth });
+    },
   };
 }
+
+const sidebarRows = (slot: ReturnType<typeof render>) =>
+  navRows(slot).length -
+  slot.getByTestId("sc-review-page").querySelectorAll("[data-testid=sc-nav-row]").length;
 
 test("on a phone with no Change chosen, the page renders the Changes list with full row titles", async () => {
   const title =
     "fix(cli/docker): absolutize projectDir in NewClientConfig to stop relative world_path resolving";
   // A phone-wide page: with no Change chosen, it is the Changes list.
-  const width = window.innerWidth;
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 402 });
-  const restore = compactViewport();
+  const viewport = stubViewport(402);
   try {
     const slot = render({
       inbox: () => ({ smsunarto: read([row("scott/long", { title })]) }),
@@ -582,8 +649,7 @@ test("on a phone with no Change chosen, the page renders the Changes list with f
       slot.getByTestId("sc-review-page").querySelector("[data-testid=sc-nav-row]"),
     ).not.toBeNull();
   } finally {
-    restore();
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    viewport.restore();
   }
 });
 
@@ -591,9 +657,6 @@ test("the sidebar keeps the Changes list unless it is a drawer beside the page's
   const width = window.innerWidth;
   const listed = row("scott/listed", { title: "Listed" });
   const inbox = () => ({ smsunarto: read([listed]) });
-  const sidebarRows = (slot: ReturnType<typeof render>) =>
-    navRows(slot).length -
-    slot.getByTestId("sc-review-page").querySelectorAll("[data-testid=sc-nav-row]").length;
   try {
     // A desktop sidebar beside a phone-narrow page stays inline, so it keeps its list.
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 402 });
@@ -604,18 +667,20 @@ test("the sidebar keeps the Changes list unless it is a drawer beside the page's
   } finally {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   }
-  const restore = compactViewport();
+  // Compact viewport but wider than a phone page: the page shows no list, so the drawer must.
+  const wideViewport = stubViewport(700);
   try {
-    // Compact viewport but wider than a phone page: the page shows no list, so the drawer must.
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 700 });
     const wide = render({ inbox });
     await waitFor(() => expect(navRows(wide)).toHaveLength(1));
     expect(wide.getByTestId("sc-review-empty")).toBeTruthy();
     expect(sidebarRows(wide)).toBe(1);
     wide.unmount();
-
-    // A phone with a Change open: the page shows the review, the drawer the list to switch from.
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 402 });
+  } finally {
+    wideViewport.restore();
+  }
+  // A phone with a Change open: the page shows the review, the drawer the list to switch from.
+  const phoneViewport = stubViewport(402);
+  try {
     const phone = render({ inbox });
     await waitFor(() => expect(navRows(phone)).toHaveLength(1));
     expect(sidebarRows(phone)).toBe(0);
@@ -626,8 +691,37 @@ test("the sidebar keeps the Changes list unless it is a drawer beside the page's
     await waitFor(() => expect(sidebarRows(phone)).toBe(0));
     expect(navRows(phone)).toHaveLength(1);
   } finally {
-    restore();
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    phoneViewport.restore();
+  }
+});
+
+test("resizing to a phone never shows the drawer's list before the page's own", async () => {
+  const inbox = () => ({ smsunarto: read([row("scott/listed", { title: "Listed" })]) });
+  const viewport = stubViewport(1440);
+  try {
+    // Both slots stay mounted throughout, as bb keeps them across a window resize.
+    const slot = render({ inbox });
+    await waitFor(() => expect(navRows(slot)).toHaveLength(1));
+    expect(slot.getByTestId("sc-review-empty")).toBeTruthy();
+    expect(sidebarRows(slot)).toBe(1);
+    for (let round = 0; round < 2; round += 1) {
+      // The media queries change first; the page still has its old width for this render.
+      act(() => viewport.resize(390));
+      expect(slot.getByTestId("sc-review-empty")).toBeTruthy();
+      expect(sidebarRows(slot)).toBe(0);
+      // The page hears its width a render later and draws the list: once, on the page.
+      act(() => viewport.deliver());
+      await waitFor(() => expect(navRows(slot)).toHaveLength(1));
+      expect(sidebarRows(slot)).toBe(0);
+      // Back to desktop: the inline sidebar has the list beside the placeholder.
+      act(() => viewport.resize(1440));
+      act(() => viewport.deliver());
+      await waitFor(() => expect(slot.getByTestId("sc-review-empty")).toBeTruthy());
+      expect(sidebarRows(slot)).toBe(1);
+      expect(navRows(slot)).toHaveLength(1);
+    }
+  } finally {
+    viewport.restore();
   }
 });
 
