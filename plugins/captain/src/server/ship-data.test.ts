@@ -415,6 +415,14 @@ describe("snapshot-only shipReview and shipDiff", () => {
     expect(asks.items[0]?.ship).not.toHaveProperty("commits");
     expect(asks.items[0]?.ship).not.toHaveProperty("files");
 
+    // A cut ship title's whole task title, read for this Captain's own ship ask only (BBP-282).
+    expect(await host.callRpc("shipTaskTitle", { captainId, askId: "a1" })).toEqual({
+      title: "Ship ask review",
+    });
+    expect(await host.callRpc("shipTaskTitle", { captainId, askId: "a99" })).toEqual({
+      title: null,
+    });
+
     // Even if PR moves to head2 and task's Drive/PR state mutates, review() never re-runs compare!
     livePrHead = head2;
     liveChecks = {

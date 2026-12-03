@@ -1,5 +1,5 @@
 /**
- * Compact links card inside the ship-ask banner:
+ * The ship ask's links row, flat on the banner under the path line:
  * 1. Source Control / GitHub link:
  *    - PR path: opens bb's Source Control review page via a deterministic `gh:` key
  *      (or GitHub PR URL if no deterministic key exists).
@@ -79,7 +79,7 @@ function SourceControlLinkItem({
         TAP,
         surface.bannerHover,
         TEXT_ACTION_PRESS,
-        "-ml-1.5 flex min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground no-underline focus-visible:outline-1 max-sm:-ml-1 max-sm:flex-1 max-sm:py-2",
+        "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground no-underline focus-visible:outline-1",
       )}
     >
       <Icon
@@ -87,13 +87,18 @@ function SourceControlLinkItem({
         aria-hidden
         className="size-3.5 shrink-0 text-muted-foreground"
       />
-      <span className="flex min-w-0 items-center gap-1.5 max-sm:flex-1 max-sm:flex-col max-sm:items-start max-sm:gap-0">
-        <span className="max-w-full shrink-0 truncate font-medium max-sm:leading-tight">
-          {heading}
+      {isChange || isPr ? (
+        <span className="shrink-0 font-medium">{heading}</span>
+      ) : (
+        // A phone says Compare: the icon and arrow already say it opens GitHub.
+        <span className="shrink-0 font-medium">
+          <span className="max-sm:hidden">{heading}</span>
+          <span className="sm:hidden">Compare</span>
         </span>
-        <span className="min-w-0 max-w-full truncate font-mono text-2xs text-muted-foreground max-sm:leading-tight">
-          {sourceControl.label}
-        </span>
+      )}
+      {/* The range or PR repeats the path line, so a phone drops it to keep both links on one line. */}
+      <span className="min-w-0 truncate font-mono text-muted-foreground max-sm:hidden" dir="ltr">
+        {sourceControl.label}
       </span>
       <Icon
         name={isChange ? "ChevronRight" : "ExternalLink"}
@@ -203,21 +208,18 @@ export function ShipLinksCard({
     item.shipPath === "pr" ||
     (preview !== null && preview.path !== "direct" && preview.pr !== null);
 
+  // A row of quiet links on the banner itself, not a box: they wrap as whole
+  // links on a narrow phone rather than squeeze side by side.
   return (
     <div
-      className={cn(
-        surface.edge,
-        "flex min-w-0 items-center gap-2 overflow-hidden rounded-md bg-background px-2.5 py-1 text-xs max-sm:gap-1.5 max-sm:px-2 max-sm:py-0",
-      )}
+      className="flex min-w-0 flex-wrap items-center gap-x-1 pl-3.5 text-xs"
       data-testid="ship-links-card"
     >
       {sourceControl !== null ? (
         <SourceControlLinkItem sourceControl={sourceControl} isPr={isPr} />
       ) : null}
 
-      {review !== null ? (
-        <ReviewLinkItem review={review} edge={sourceControl !== null ? "end" : "start"} />
-      ) : null}
+      {review !== null ? <ReviewLinkItem review={review} edge="inline" /> : null}
     </div>
   );
 }
