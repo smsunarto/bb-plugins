@@ -61,6 +61,7 @@ export default {
   "shell.toast.dismiss": "Dismiss notification",
   "shell.nothingToUndo": "Nothing to undo",
   "shell.undoWaiting": "Waiting for save…",
+  "shell.notConfirmed": "Can't undo: that save wasn't confirmed",
   "shell.undone": "Undone",
   // Workspace (bb): undo keeps fields changed after the action, and says how many tasks kept one.
   "shell.notConnected": "Not connected",

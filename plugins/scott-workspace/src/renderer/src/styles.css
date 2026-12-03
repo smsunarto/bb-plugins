@@ -2847,6 +2847,23 @@
     transform: translateY(10px);
   }
 }
+/* Touch, and phone-wide windows whatever the pointer: the toast's controls take a finger. */
+@media (pointer: coarse), (max-width: 640px) {
+  [data-bb-plugin="scott-workspace"] #toasts {
+    height: 60px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast {
+    min-height: 52px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast-action {
+    height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .toast-dismiss {
+    width: 44px;
+    height: 44px;
+  }
+}
 @media (pointer: coarse) {
   [data-bb-plugin="scott-workspace"] .gh,
   [data-bb-plugin="scott-workspace"] .bcol-h {
@@ -2879,20 +2896,6 @@
   [data-bb-plugin="scott-workspace"] .empty-state .btn {
     min-height: 44px;
     min-width: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] #toasts {
-    height: 60px;
-  }
-  [data-bb-plugin="scott-workspace"] .toast {
-    min-height: 52px;
-  }
-  [data-bb-plugin="scott-workspace"] .toast-action {
-    height: 44px;
-    min-width: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .toast-dismiss {
-    width: 44px;
-    height: 44px;
   }
   [data-bb-plugin="scott-workspace"] .pjtab,
   [data-bb-plugin="scott-workspace"] .pj-more {

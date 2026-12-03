@@ -1,8 +1,7 @@
 // BBP-250 round 10: Undo runs only on settled state. A press waits until every write this page sent has its answer
-// (saves, same-text resaves, earlier undos), then undoes with the versions those answers left. A step whose write
-// changed nothing (a title saved again as it was) is undone on the way to the step below it. The reviewer's round-10
-// repros, rewritten to that behaviour: each ends with Undo restoring once the replies land, or refusing only for a
-// real change since.
+// (saves, same-text resaves, earlier undos), then undoes with the versions those answers left. The reviewer's round-10
+// repros, as round 11 left them: a same-title resave folds into its rename, and a lost reply no longer holds Undo
+// (its cases are in round11.test.ts).
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Client } from "./data";
 import { pause, resetServer, server, settle, window } from "./testing/windows";
@@ -81,99 +80,6 @@ it("round 10, finding 1: undoes the rename after a priority undo whose reply cam
   expect(await w.data.undo()).toBe(true);
   expect(row()).toMatchObject({ title: "Base", priority: 0 });
 });
-
-for (const again of [false, true])
-  it(`round 10, lost reply: undoes a rename after its ${again ? "same-text resave" : "first save"}'s lost reply is resent`, async () => {
-    // The reviewer's uncoded transport-error repro: the save commits, its reply is lost, Retry replays the write id.
-    const id = resetServer().run({ kind: "createTask", task: make("Base") }).taskId!;
-    const w = await window("A");
-    const c = clientOf(w);
-    let lose!: () => void;
-    let sends = 0;
-    w.data.connect({
-      ...c,
-      ...reads(c),
-      run: async (op, wid) => {
-        if (op.kind === "updateTask" && op.patch.title) {
-          const seq = ++sends;
-          const actual = await c.run(op, wid);
-          if (seq === (again ? 2 : 1))
-            return new Promise(
-              (_, reject) => (lose = () => reject(new Error("Disconnected before reply"))),
-            );
-          return actual;
-        }
-        return c.run(op, wid);
-      },
-    });
-    await settle();
-    if (again) w.mode = "holdReply";
-    w.saver.save(id, "title", "Mine", w.seen(id, "title"), renamed(w));
-    await settle();
-    if (again) {
-      w.saver.save(id, "title", "Mine", w.saver.shownOf(id, "title", "rename"), renamed(w));
-      w.mode = "online";
-      await w.release();
-      await w.sync();
-      await pause();
-    }
-    expect(sends).toBe(again ? 2 : 1);
-    await w.data.act({ kind: "setPriority", ids: [id], priority: 3 });
-    const first = w.data.undo();
-    await settle();
-    readsDown.on = true;
-    lose();
-    await settle();
-    // A lost reply is no answer: Undo waits for the save to be sent again.
-    expect(w.saver.draftOf(id, "title")?.failed).toBeTruthy();
-    expect(row().priority).toBe(3);
-    w.saver.retryField(id, "title");
-    expect(await first).toBe(true);
-    readsDown.on = false;
-    expect(row().priority).toBe(0);
-    await w.sync();
-    await pause();
-    expect(w.saver.draftOf(id, "title")).toBeUndefined();
-    expect(await w.data.undo()).toBe(true);
-    expect(row().title).toBe("Base");
-  });
-
-for (const choice of ["keepMine", "discard"] as const)
-  it(`round 10, lost reply: letting the lost save go (${choice}) lets Undo run`, async () => {
-    const id = resetServer().run({ kind: "createTask", task: make("Base") }).taskId!;
-    const w = await window("A");
-    const c = clientOf(w);
-    let lose!: () => void;
-    let sends = 0;
-    w.data.connect({
-      ...c,
-      ...reads(c),
-      run: async (op, wid) => {
-        if (op.kind === "updateTask" && op.patch.title && ++sends === 1) {
-          await c.run(op, wid);
-          return new Promise(
-            (_, reject) => (lose = () => reject(new Error("Disconnected before reply"))),
-          );
-        }
-        return c.run(op, wid);
-      },
-    });
-    await settle();
-    w.saver.save(id, "title", "Mine", w.seen(id, "title"), renamed(w));
-    await settle();
-    await w.data.act({ kind: "setPriority", ids: [id], priority: 3 });
-    const first = w.data.undo();
-    await settle();
-    readsDown.on = true;
-    lose();
-    await settle();
-    expect(row().priority).toBe(3);
-    if (choice === "keepMine") await w.saver.keepMine(id, "title");
-    else w.saver.discard(id, "title");
-    expect(await first).toBe(true);
-    readsDown.on = false;
-    expect(row().priority).toBe(0);
-  });
 
 it("round 10, overlap: a bulk undo waits for 79 held actions and copies nothing for them", async () => {
   // The reviewer's 79-pending repro, counting the page's revision-pair insertions during the undo.
@@ -270,50 +176,7 @@ for (const again of [false, true])
     expect(row().title).toBe("Mine");
   });
 
-for (const pressed of ["after", "before"] as const)
-  it(`round 10, lost reply on the step a press takes (pressed ${pressed} the loss): Undo waits for the resend, then undoes it`, async () => {
-    const id = resetServer().run({ kind: "createTask", task: make("Base") }).taskId!;
-    const w = await window("A");
-    const c = clientOf(w);
-    let lose!: () => void;
-    let sends = 0;
-    w.data.connect({
-      ...c,
-      ...reads(c),
-      run: async (op, wid) => {
-        if (op.kind === "updateTask" && op.patch.title && ++sends === 1) {
-          await c.run(op, wid);
-          return new Promise(
-            (_, reject) => (lose = () => reject(new Error("Disconnected before reply"))),
-          );
-        }
-        return c.run(op, wid);
-      },
-    });
-    await settle();
-    w.saver.save(id, "title", "Mine", w.seen(id, "title"), renamed(w));
-    await settle();
-    let first: Promise<boolean>;
-    if (pressed === "before") first = w.data.undo();
-    await settle();
-    readsDown.on = true;
-    lose();
-    await settle();
-    if (pressed === "after") first = w.data.undo();
-    await settle();
-    expect(row().title).toBe("Mine");
-    w.saver.retryField(id, "title");
-    expect(await first!).toBe(true);
-    readsDown.on = false;
-    expect(row().title).toBe("Base");
-    await w.sync();
-    await pause();
-    expect(w.saver.draftOf(id, "title")).toBeUndefined();
-    // One step: nothing left to undo.
-    expect(await w.data.undo()).toBe(false);
-  });
-
-it("round 10, lost reply: a save that keeps failing with no answer is prompted once per press, not in a loop", async () => {
+it("round 10, lost reply: a save that keeps failing with no answer neither holds Undo nor makes it send again", async () => {
   const id = resetServer().run({ kind: "createTask", task: make("Base") }).taskId!;
   const w = await window("A");
   const c = clientOf(w);
