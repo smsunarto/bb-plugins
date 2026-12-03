@@ -99,9 +99,14 @@ export function shipAskTitle(
   return full.length > cut.length && full.startsWith(cut) ? full : text;
 }
 
+/** The title is cut: any overflow, even one pixel, hides text that only More shows. */
+export function shipTitleClipped(node: HTMLElement): boolean {
+  return node.scrollWidth > node.clientWidth;
+}
+
 /**
- * The ship ask's title, clamped to two lines; a longer one shows More, which
- * opens it in full. A cut title takes the task's whole title from the
+ * The ship ask's title, on one line; a longer one truncates and shows More,
+ * which opens it in full. A cut title takes the task's whole title from the
  * banner's `activeTasks` read, or, for a task outside it, from one
  * `shipTaskTitle` read. The ResizeObserver measures after layout and sets the
  * toggle's `hidden` before paint, as the banner's Detail does, so More paints
@@ -144,7 +149,7 @@ export function ShipTitle({
     if (node === null || toggle === null || open) return;
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => {
-      const fits = node.scrollHeight <= node.clientHeight + 1;
+      const fits = !shipTitleClipped(node);
       if (fits && toggle.contains(document.activeElement)) onToggleGone();
       toggle.hidden = fits;
     });
@@ -159,9 +164,11 @@ export function ShipTitle({
         id={id}
         dir="auto"
         data-testid="ship-title"
+        // More, below, shows the whole title.
+        data-captain-disclosed=""
         className={cn(
-          "m-0 w-full text-xs leading-snug font-medium wrap-anywhere text-foreground",
-          !open && "line-clamp-2",
+          "m-0 w-full text-xs leading-snug font-medium text-foreground",
+          open ? "wrap-anywhere" : "truncate",
         )}
       >
         {shown}
@@ -772,13 +779,19 @@ function DesktopWorkList({
 
 /**
  * Where the ask ships: the path in words with the reviewed short sha, and for
- * a PR its title on the next line. The title wraps in full rather than
- * truncating, so a long one is never cut mid-word.
+ * a PR its title on the next line. Each is one line that truncates, its whole
+ * text in its tooltip.
  */
 function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
   const { path, pr, targetBranch, head } = summary;
   const isDirect = path === "direct";
   const showPr = !isDirect && pr !== null;
+  const where = showPr
+    ? `Ships PR #${pr.number} into ${targetBranch}`
+    : isDirect
+      ? `Ships directly to ${targetBranch}, no PR`
+      : `Target ${targetBranch}`;
+  const headerTitle = `${where} · ${shortSha(head)}${showPr && pr.state === "draft" ? " · Draft" : ""}`;
   return (
     <div
       className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug"
@@ -794,7 +807,7 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
           aria-hidden
           className="size-3.5 shrink-0 text-muted-foreground"
         />
-        <p className="m-0 min-w-0 break-words text-foreground">
+        <p className="m-0 min-w-0 truncate text-foreground" title={headerTitle}>
           {showPr ? (
             <>
               Ships{" "}
@@ -831,7 +844,8 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
       {showPr ? (
         <p
           dir="auto"
-          className="m-0 min-w-0 break-words pl-5 text-muted-foreground"
+          title={pr.title}
+          className="m-0 min-w-0 truncate pl-5 text-muted-foreground"
           data-testid="ship-pr-title"
         >
           {pr.title}
@@ -883,14 +897,22 @@ function VerificationStrip({
           </span>
         ) : null}
         <span
-          className={cn("inline-flex min-w-0 items-start gap-1", TONE_CLASS[checkStatus.tone])}
-          title={checkStatus.tooltip}
+          className={cn(
+            "inline-flex max-w-full min-w-0 items-center gap-1",
+            TONE_CLASS[checkStatus.tone],
+          )}
+          // The label truncates, so the tooltip leads with it whole.
+          title={
+            checkStatus.tooltip === undefined
+              ? checkStatus.label
+              : `${checkStatus.label}\n${checkStatus.tooltip}`
+          }
           data-testid="ship-checks-badge"
           data-check-status={summary.checks.status}
           data-check-stale={effectiveStale ? "true" : undefined}
         >
-          <Icon name={checkStatus.icon} aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 break-words">{checkStatus.label}</span>
+          <Icon name={checkStatus.icon} aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">{checkStatus.label}</span>
         </span>
         {showRetry ? (
           <CompactButton
@@ -1599,7 +1621,9 @@ function DiffCommitsList({
             >
               {shortSha(commit.sha)}
             </code>
-            <span className="min-w-0 flex-1 wrap-anywhere text-foreground">{commit.subject}</span>
+            <span className="min-w-0 flex-1 truncate text-foreground" title={commit.subject}>
+              {commit.subject}
+            </span>
           </li>
         ))}
       </ul>

@@ -44,7 +44,6 @@ import {
   type AskItem,
   type QueueItem,
 } from "../contract/queue.ts";
-import { answerLine } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
 import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import {
@@ -56,6 +55,7 @@ import {
   bannerKind,
   isPlanAsk,
   itemActions,
+  sendingText,
   typedAnswerProblem,
   useItemCommands,
   useNow,
@@ -560,7 +560,10 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
         >
           <AskIcon item={item} />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="leading-5 font-medium break-words text-foreground [unicode-bidi:plaintext]">
+            <span
+              className="truncate leading-5 font-medium text-foreground [unicode-bidi:plaintext]"
+              title={title}
+            >
               {title}
             </span>
             <span className="truncate text-xs leading-4 text-muted-foreground" title={sub}>
@@ -687,10 +690,12 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
       data-testid="captain-overview-answer"
     >
       {detail ? (
-        <Markdown
-          content={detail}
-          className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
-        />
+        <div data-captain-prose="" className="contents">
+          <Markdown
+            content={detail}
+            className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
+          />
+        </div>
       ) : null}
       {other !== null && item.kind === "ask" && !sending ? (
         <AnswerEditor
@@ -755,11 +760,10 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
 /** The answer an ask sends, while it sends; nothing for other items. */
 function SendingNote({ item }: { item: QueueItem }) {
   if (item.kind !== "ask") return null;
+  const status = sendingText(item.answer);
   return (
-    <output className="max-w-full min-w-0 wrap-anywhere text-muted-foreground">
-      {item.answer === null
-        ? "Sending…"
-        : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
+    <output className="block max-w-full min-w-0 truncate text-muted-foreground" title={status}>
+      {status}
     </output>
   );
 }
@@ -811,10 +815,12 @@ function StepsAnswer({ id, captainId, item }: { id: string; captainId: string; i
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
     >
-      <Markdown
-        content={item.detail}
-        className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
-      />
+      <div data-captain-prose="" className="contents">
+        <Markdown
+          content={item.detail}
+          className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
+        />
+      </div>
       <GuidedSteps
         item={item}
         later={(until) => {

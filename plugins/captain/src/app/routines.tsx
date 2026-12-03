@@ -455,7 +455,7 @@ export function RoutinesBody({
       {listing.routines.length === 0 ? (
         creating ? null : (
           <div className="flex min-w-0 flex-col items-start gap-2 px-2 py-2">
-            <p className="m-0 text-xs leading-4 text-muted-foreground">
+            <p data-captain-prose="" className="m-0 text-xs leading-4 text-muted-foreground">
               Ask the Captain to set a routine, such as “every weekday at 9, sweep stalled crew”, or
               start from one of these.
             </p>
@@ -552,8 +552,13 @@ function PresetPicker({
             )}
             onClick={() => startNew(captainId, preset)}
           >
-            <span className="text-xs leading-4 font-medium">{preset.name}</span>
-            <span className="text-xs leading-4 font-normal text-muted-foreground">
+            <span className="max-w-full truncate text-xs leading-4 font-medium" title={preset.name}>
+              {preset.name}
+            </span>
+            <span
+              data-captain-prose=""
+              className="text-xs leading-4 font-normal text-muted-foreground"
+            >
               {preset.description}
             </span>
           </Button>
@@ -657,7 +662,10 @@ function RoutineRow({
               />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate leading-5 font-medium text-foreground [unicode-bidi:plaintext]">
+              <span
+                className="truncate leading-5 font-medium text-foreground [unicode-bidi:plaintext]"
+                title={routine.name}
+              >
                 {routine.name}
               </span>
               <span
@@ -778,22 +786,15 @@ function RoutineDetails({
         </div>
       )}
       <Detail label="Instruction">
-        <p className="m-0 min-w-0 break-words whitespace-pre-wrap text-foreground [unicode-bidi:plaintext]">
+        <p
+          data-captain-prose=""
+          className="m-0 min-w-0 break-words whitespace-pre-wrap text-foreground [unicode-bidi:plaintext]"
+        >
           {routine.instruction}
         </p>
       </Detail>
       <Detail label="When to run">
-        <p className="m-0 text-foreground">
-          {whenOf(routine)}
-          {"timezone" in routine.schedule ? (
-            <span className="text-muted-foreground"> · {routine.schedule.timezone}</span>
-          ) : null}
-        </p>
-        {routine.automation?.enabled === true && routine.automation.nextRunAt !== null ? (
-          <p className="m-0 text-muted-foreground">
-            Next run {formatWhen(routine.automation.nextRunAt)}
-          </p>
-        ) : null}
+        <WhenToRun routine={routine} />
       </Detail>
       <Detail label="Last runs">
         <RoutineRuns runs={runs} />
@@ -884,6 +885,50 @@ function RoutineDetails({
   );
 }
 
+/** An opened routine's schedule and next run, each one line with its whole text in its tooltip. */
+function WhenToRun({ routine }: { routine: RoutineView }) {
+  const zone = "timezone" in routine.schedule ? routine.schedule.timezone : null;
+  const next = routine.automation?.enabled === true ? routine.automation.nextRunAt : null;
+  const when = whenOf(routine);
+  return (
+    <>
+      <p
+        className="m-0 truncate text-foreground"
+        title={zone === null ? when : `${when} · ${zone}`}
+      >
+        {when}
+        {zone === null ? null : <span className="text-muted-foreground"> · {zone}</span>}
+      </p>
+      {next === null ? null : (
+        <p className="m-0 truncate text-muted-foreground">Next run {formatWhen(next)}</p>
+      )}
+    </>
+  );
+}
+
+/** The draft's schedule in words: a label, on one line; a problem is a sentence, so it wraps. */
+function RoutineWords({ words }: { words: { text: string; problem: boolean } }) {
+  return words.problem ? (
+    <output
+      aria-live="polite"
+      data-testid="captain-routine-words"
+      data-captain-prose=""
+      className="block min-w-0 break-words text-destructive"
+    >
+      {words.text}
+    </output>
+  ) : (
+    <output
+      aria-live="polite"
+      data-testid="captain-routine-words"
+      title={`When to run · ${words.text}`}
+      className="block min-w-0 truncate text-foreground"
+    >
+      When to run · {words.text}
+    </output>
+  );
+}
+
 function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -903,7 +948,7 @@ function runText(run: RoutineRun): string {
   return `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${reason}`;
 }
 
-/** An opened routine's last five runs, newest first, each wrapped whole. */
+/** An opened routine's last five runs, newest first, each one line with its whole text in its tooltip. */
 function RoutineRuns({ runs }: { runs: RunsRead }) {
   if (runs.data === undefined) {
     return runs.error === null ? (
@@ -921,17 +966,21 @@ function RoutineRuns({ runs }: { runs: RunsRead }) {
     return <p className="m-0 text-muted-foreground">None yet · a new routine waits for its time</p>;
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Last runs">
-      {runs.data.runs.map((run) => (
-        <li
-          key={run.id}
-          className={cn(
-            "min-w-0 break-words tabular-nums",
-            run.status === "failed" ? "text-destructive" : "text-foreground",
-          )}
-        >
-          {runText(run)}
-        </li>
-      ))}
+      {runs.data.runs.map((run) => {
+        const text = runText(run);
+        return (
+          <li
+            key={run.id}
+            title={text}
+            className={cn(
+              "min-w-0 truncate tabular-nums",
+              run.status === "failed" ? "text-destructive" : "text-foreground",
+            )}
+          >
+            {text}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -985,8 +1034,9 @@ function TestOutcome({
     <output
       aria-live="polite"
       data-testid="captain-routine-test"
+      title={text}
       className={cn(
-        "block min-w-0 break-words",
+        "block min-w-0 truncate",
         problem ? "text-destructive" : "text-muted-foreground",
       )}
     >
@@ -1270,16 +1320,7 @@ function DraftForm({
           </KitField>
         )}
       </fieldset>
-      <output
-        aria-live="polite"
-        data-testid="captain-routine-words"
-        className={cn(
-          "block min-w-0 break-words",
-          words.problem ? "text-destructive" : "text-foreground",
-        )}
-      >
-        {words.problem ? words.text : `When to run · ${words.text}`}
-      </output>
+      <RoutineWords words={words} />
       {draft.refusal.length === 0 ? null : (
         <Alert variant="destructive" role="alert" aria-label="Not saved">
           {draft.stale ? (

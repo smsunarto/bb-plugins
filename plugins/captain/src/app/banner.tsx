@@ -143,8 +143,7 @@ const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 const NO_ITEMS: QueueItem[] = [];
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
-const MOBILE_ANSWER =
-  "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4 max-sm:whitespace-normal";
+const MOBILE_ANSWER = "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-4";
 const ANSWER_ROW =
   "col-start-2 flex min-w-0 items-start gap-1.5 max-sm:col-span-2 max-sm:col-start-1";
 
@@ -533,6 +532,7 @@ function PlanPreview({
       ref={box}
       id={id}
       data-plan-preview=""
+      data-captain-prose=""
       className={cn(
         DETAIL_BOX,
         open
@@ -637,7 +637,7 @@ function QueueBody({
         />
       )}
       {item.kind === "blocked" && item.plan ? (
-        <p className="m-0 text-2xs leading-4 text-muted-foreground">
+        <p data-captain-prose="" className="m-0 text-2xs leading-4 text-muted-foreground">
           Approve or revise it in the thread’s own plan form; Captain never answers it.
         </p>
       ) : null}
@@ -650,7 +650,10 @@ function QueueBody({
 function FormRequestBody({ item }: { item: BlockedItem }) {
   const purpose = item.secret?.purpose ?? item.sudo?.purpose ?? null;
   return (
-    <div className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1">
+    <div
+      data-captain-prose=""
+      className="col-start-2 flex min-w-0 flex-col gap-0.5 text-xs leading-snug text-muted-foreground max-sm:col-span-2 max-sm:col-start-1"
+    >
       {item.sudo ? (
         <p className="m-0 wrap-anywhere">
           Runs <code dir="ltr">{item.sudo.command}</code>
@@ -1901,11 +1904,10 @@ function AnswerRow({
   plan: { id: string; open: boolean; toggle: () => void } | null;
 }) {
   if (item.kind === "ask" && (item.answer !== null || pending)) {
+    const status = sendingText(item.answer);
     return (
-      <output className="col-start-2 text-muted-foreground">
-        {item.answer === null
-          ? "Sending…"
-          : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
+      <output className="col-start-2 block min-w-0 truncate text-muted-foreground" title={status}>
+        {status}
       </output>
     );
   }
@@ -2287,6 +2289,7 @@ function QueueTabs({
           >
             {tabs.map((entry) => {
               const active = entry.key === selected.key;
+              const title = tabTitle(entry);
               return (
                 <TabPreview key={entry.key} item={entry} now={now}>
                   <Button
@@ -2315,9 +2318,10 @@ function QueueTabs({
                     />
                     <span
                       data-tab-title=""
-                      className="min-w-0 truncate [unicode-bidi:plaintext] max-sm:line-clamp-2 max-sm:wrap-anywhere max-sm:text-start max-sm:whitespace-normal"
+                      title={title}
+                      className="min-w-0 truncate [unicode-bidi:plaintext]"
                     >
-                      {tabTitle(entry)}
+                      {title}
                     </span>
                     {entry.since === null ? null : (
                       <span className="shrink-0 font-normal">{age(now, entry.since)}</span>
@@ -2503,7 +2507,8 @@ function Heading({
       ) : (
         <p
           dir="auto"
-          className="m-0 text-xs leading-snug font-medium wrap-anywhere text-foreground"
+          title={text}
+          className="m-0 truncate text-xs leading-snug font-medium text-foreground"
         >
           {text}
         </p>
@@ -2523,6 +2528,13 @@ function Heading({
       ) : null}
     </div>
   );
+}
+
+/** An ask's status while its answer is on the way to the Captain. */
+export function sendingText(answer: string | null): string {
+  return answer === null
+    ? "Sending…"
+    : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
 }
 
 /** A direct action opens with O; an answer takes its number among the answers. */
@@ -2573,7 +2585,7 @@ function actionButtonClass(
   className: string | undefined,
 ): string {
   if (!bannerKind) {
-    return cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start whitespace-normal", className);
+    return cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start", className);
   }
   return cn(
     TAP,
@@ -2592,9 +2604,10 @@ function actionButtonClass(
 }
 
 /**
- * One answer; the recommended one says so. A long answer wraps inside the
- * phone card (a new ask's options are capped at 12 columns, but older asks
- * may be longer). The Overview keeps "Recommended" whole.
+ * One answer; the recommended one says so. A long answer stays on one line
+ * and truncates, its whole label in the tooltip (a new ask's options are
+ * capped at 12 columns, but older asks may be longer). The Overview keeps
+ * "Recommended" whole.
  */
 export function ActionButton({
   action,
@@ -2623,6 +2636,8 @@ export function ActionButton({
     action.tooltip === undefined || prefill === undefined
       ? action.tooltip
       : `${action.tooltip} · Alt- or Shift-click to add a note first`;
+  // The label's own tooltip, unless the button's tooltip already covers it.
+  const labelTitle = bannerKind && tooltip !== undefined ? undefined : action.label;
   return (
     <Control
       ref={controlRef}
@@ -2659,22 +2674,32 @@ export function ActionButton({
           data-icon="inline-start"
         />
       ) : null}
-      <span
-        className={cn(
-          "min-w-0 text-start break-words [unicode-bidi:plaintext]",
-          bannerKind && "max-sm:wrap-anywhere",
-          action.host !== undefined && "shrink truncate",
-          !bannerKind && action.detail !== undefined && "flex flex-col",
-        )}
-      >
-        {action.label}
-        {/* Outside the banner there is room to say what each answer means. */}
-        {!bannerKind && action.detail !== undefined ? (
-          <span aria-hidden className="text-xs leading-4 font-normal opacity-70">
+      {/* Outside the banner there is room to say what each answer means. */}
+      {!bannerKind && action.detail !== undefined ? (
+        <span className="flex min-w-0 flex-col text-start [unicode-bidi:plaintext]">
+          <span className="truncate" title={labelTitle}>
+            {action.label}
+          </span>
+          {/* The explanation is a sentence, so it wraps; only the name truncates. */}
+          <span
+            aria-hidden
+            data-captain-prose=""
+            className="text-xs leading-4 font-normal whitespace-normal opacity-70"
+          >
             {action.detail}
           </span>
-        ) : null}
-      </span>
+        </span>
+      ) : (
+        <span
+          title={labelTitle}
+          className={cn(
+            "min-w-0 truncate text-start [unicode-bidi:plaintext]",
+            action.host !== undefined && "shrink",
+          )}
+        >
+          {action.label}
+        </span>
+      )}
       <LinkHost host={action.host} />
       {action.recommended ? (
         <span
@@ -2742,6 +2767,7 @@ function Detail({
           ref={box}
           id={id}
           data-detail-box=""
+          data-captain-prose=""
           className={cn(DETAIL_BOX, open ? "max-h-[10lh] overflow-y-auto" : PREVIEW)}
           onScroll={(event) => {
             if (!open) revealFocusedDetail(event.currentTarget, () => setOpen(true));

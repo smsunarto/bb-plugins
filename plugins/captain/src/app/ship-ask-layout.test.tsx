@@ -256,11 +256,13 @@ describe("ship ask layout", () => {
     expect(evidence.contains(slot.getByTestId("ship-work-summary"))).toBe(true);
   });
 
-  test("the PR title wraps in full and the facts all stay", async () => {
+  test("the PR title is one line with its whole text in its tooltip, and the facts all stay", async () => {
     const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
     const title = await slot.findByTestId("ship-pr-title");
     expect(title.textContent).toBe("fix(captain): clean up the ship ask banner");
-    expect(title.className).not.toMatch(/\btruncate\b/u);
+    // A label, so one line (BBP-286); the layout test checks it in Chromium.
+    expect(title.className).toMatch(/\btruncate\b/u);
+    expect(title.title).toBe("fix(captain): clean up the ship ask banner");
     const ask = slot.getByTestId("captain-ship-ask");
     for (const fact of [
       "Ships PR #402 into main",
@@ -301,7 +303,9 @@ describe("ship ask layout", () => {
     await waitFor(() =>
       expect(slot.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
     );
-    expect(slot.getByTestId("ship-title").className).toContain("line-clamp-2");
+    // One line that truncates (BBP-286); More opens it whole.
+    expect(slot.getByTestId("ship-title").className).toContain("truncate");
+    expect(slot.getByTestId("ship-title").className).not.toContain("line-clamp");
   });
 });
 
@@ -397,16 +401,16 @@ describe("ship ask layout, round 1", () => {
     let clipped = true;
     const previous = globalThis.ResizeObserver;
     const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
       configurable: true,
       get(this: HTMLElement) {
-        return isTitle(this) ? (clipped ? 72 : 36) : 0;
+        return isTitle(this) ? (clipped ? 640 : 320) : 0;
       },
     });
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
       configurable: true,
       get(this: HTMLElement) {
-        return isTitle(this) ? 36 : 0;
+        return isTitle(this) ? 320 : 0;
       },
     });
     globalThis.ResizeObserver = class {
@@ -435,7 +439,7 @@ describe("ship ask layout, round 1", () => {
       expect(more.hidden).toBe(false);
       act(() => more.focus());
       expect(document.activeElement).toBe(more);
-      // The banner widens: two lines now hold the whole title.
+      // The banner widens: one line now holds the whole title.
       clipped = false;
       act(() => {
         for (const each of observers) {
@@ -449,8 +453,51 @@ describe("ship ask layout, round 1", () => {
       expect(document.activeElement).toBe(card);
     } finally {
       globalThis.ResizeObserver = previous;
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    }
+  });
+
+  test("More shows when the title overflows by a single pixel", async () => {
+    // Chromium measured the reviewer's title at 319px in a 318px line.
+    const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? 319 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? 318 : 0;
+      },
+    });
+    const previous = globalThis.ResizeObserver;
+    // Measures once, on observe, as a first layout does.
+    globalThis.ResizeObserver = class {
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        this.callback([{ target } as ResizeObserverEntry], this as never);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const slot = renderShip(
+        summary(),
+        () => ({ summary: summary(), unavailableReason: null }),
+        `Ship ${TASK}: update release plan audit`,
+      );
+      const more = await slot.findByRole("button", { name: "More", hidden: true });
+      await waitFor(() => expect(more.hidden).toBe(false));
+    } finally {
+      globalThis.ResizeObserver = previous;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
     }
   });
 
