@@ -358,9 +358,12 @@ function clipVerdict(
     // A screen-reader-only box is 1px wide on purpose.
     if (outer.width <= 2 || outer.height <= 2) return "handled";
     const edge = outer.right - px(style.paddingRight);
-    // Text that starts past the edge is hidden whole, not cut.
-    if (right <= edge + slack || left >= edge) return "next";
-    return box === holder && style.textOverflow === "ellipsis" ? "handled" : "cut";
+    const ellipsis = style.textOverflow === "ellipsis";
+    if (right <= edge + slack) return "next";
+    // Text that starts past the edge is hidden whole, not cut. Past a box that
+    // ends in "…" (a size after a long name), the ellipsis already shows the cut.
+    if (left >= edge) return ellipsis ? "handled" : "next";
+    return box === holder && ellipsis ? "handled" : "cut";
   }
   // Text running out of a card or row it is drawn in reads as cut off too.
   const runsOut = right > box.getBoundingClientRect().right + slack;

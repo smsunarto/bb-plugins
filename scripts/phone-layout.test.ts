@@ -231,6 +231,17 @@ describe("clip", () => {
     ]);
   });
 
+  test("accepts a size that a truncated name pushes past its ellipsis", async () => {
+    // A treemap tile: "name · size" in one ellipsis line inside a clipped tile.
+    const issues = await issuesIn(`
+      <div style="width: 200px; overflow: hidden">
+        <span style="display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">
+          ${heading}<span> · 75 · 88%</span>
+        </span>
+      </div>`);
+    expect(issues).toEqual([]);
+  });
+
   test("reports a heading that fits its own box but an ancestor cuts off", async () => {
     const issues = await issuesIn(`
       <div style="width: 150px; overflow: hidden">
