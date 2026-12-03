@@ -248,10 +248,14 @@ export function GuidedSteps({
   useEffect(() => {
     if (!ready || !refocus.current) return;
     refocus.current = false;
+    // Only focus the sent form dropped or still holds: never pull it from where the user went since.
     const active = document.activeElement;
-    const lost = active === null || active === document.body || !root.current?.contains(active);
-    const onDisabled = active instanceof HTMLButtonElement && active.disabled;
-    if (lost || onDisabled || active instanceof HTMLInputElement) nextButton.current?.focus();
+    const dropped = active === null || active === document.body;
+    const stuck =
+      (active instanceof HTMLButtonElement || active instanceof HTMLInputElement) &&
+      active.disabled &&
+      root.current?.contains(active) === true;
+    if (dropped || stuck) nextButton.current?.focus();
   }, [ready]);
 
   return (

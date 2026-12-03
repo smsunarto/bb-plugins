@@ -242,6 +242,28 @@ test("a blocked pop-up does not mark the step opened: the user opens the link an
   opened.mockRestore();
 });
 
+test("after Send, focus the user moved elsewhere stays there when the step reads sent", async () => {
+  const { slot, server } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
+    secretSteps: [state("pending")],
+  });
+  const elsewhere = document.createElement("textarea");
+  document.body.append(elsewhere);
+  server.onRespond = () => {
+    // The user goes on typing in the composer before the server reads the request.
+    elsewhere.focus();
+    readsSent(server);
+  };
+  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
+  fireEvent.change(box, { target: { value: VALUE } });
+  const send = slot.getByRole("button", { name: /Send to secret request/u });
+  act(() => send.focus());
+  act(() => send.click());
+  await slot.findByText(SENT_LINE);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(document.activeElement).toBe(elsewhere);
+  elsewhere.remove();
+});
+
 test("a link bb opens in its own browser cannot be confirmed, so the step needs Done", async () => {
   const opened = vi.spyOn(window, "open");
   const [first, ...rest] = STEPS;

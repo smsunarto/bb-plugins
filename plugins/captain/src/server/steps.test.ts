@@ -694,6 +694,28 @@ describe("binding a secret step to its request", () => {
     const { host, captainId, open, as, asks } = await stepsHost();
     await open();
     host.interactions.set(captainId, [submitted(secretRequest(captainId, "pint_done"))]);
+    // bb lists pending requests only; the submitted one shows in its lifecycle events,
+    // whose payload bb trims to its title.
+    const trimmed = (record: ReturnType<typeof secretRequest>) => ({
+      ...record,
+      payload: { kind: "plugin", title: record.payload.title },
+    });
+    host.events.set(captainId, [
+      {
+        type: "system/interaction/lifecycle",
+        createdAt: 2_000,
+        data: { interaction: trimmed(secretRequest(captainId, "pint_done")) },
+      },
+      {
+        type: "system/interaction/lifecycle",
+        createdAt: 3_000,
+        data: { interaction: trimmed(submitted(secretRequest(captainId, "pint_done"))) },
+      },
+    ]);
+    // bb secret request prints no id, so a plain bind names the submitted one to pass.
+    const plain = refusal(await as(["ask", "bind", "a1", "--step", "4"]));
+    expect(plain).toContain("the user already submitted pint_done");
+    expect(plain).toContain("bind it with --interaction pint_done");
     const bound = await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_done"]);
     expect(bound.exitCode, bound.stdout + bound.stderr).toBe(0);
     expect(bound.stdout).toContain("step 4 → pint_done");
@@ -729,6 +751,33 @@ describe("binding a secret step to its request", () => {
     // The auto-pick still takes pending requests only.
     expect(refusal(await as(["ask", "bind", "a2", "--step", "4"]))).toContain(
       "has no pending secret request that fits",
+    );
+  });
+
+  test("two binds of one submitted request at once: only one lands", async () => {
+    const { host, captainId, open, as, path } = await stepsHost();
+    await open();
+    await as([
+      "ask",
+      "Set up Convex again",
+      "--kind",
+      "access",
+      "--task",
+      "BBPLUGINS-1",
+      "--detail",
+      "Again.",
+      "--steps-file",
+      path,
+      "--json",
+    ]);
+    host.interactions.set(captainId, [submitted(secretRequest(captainId, "pint_once"))]);
+    const bind = (ask: string) =>
+      as(["ask", "bind", ask, "--step", "4", "--interaction", "pint_once"]);
+    const results = await Promise.all([bind("a1"), bind("a2")]);
+    expect(results.map((each) => each.exitCode === 0).toSorted()).toEqual([false, true]);
+    const lost = results.find((each) => each.exitCode !== 0);
+    expect((lost?.stdout ?? "") + (lost?.stderr ?? "")).toContain(
+      "pint_once already fills step 4 of",
     );
   });
 

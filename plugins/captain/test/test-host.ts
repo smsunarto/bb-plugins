@@ -1300,7 +1300,10 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
       list: async ({ threadId }: { threadId: string }) => {
         state.interactionReads.push(threadId);
         await state.interactionListHolds.get(threadId);
-        return (state.interactions.get(threadId) ?? []) as never;
+        // As bb does: the list holds pending interactions only; `get` reads any by id.
+        return (state.interactions.get(threadId) ?? []).filter(
+          (each) => (each as { status?: unknown }).status === "pending",
+        ) as never;
       },
       /** One interaction by id, pending or resolved, from the thread's list. */
       get: async ({ threadId, interactionId }: { threadId: string; interactionId: string }) => {

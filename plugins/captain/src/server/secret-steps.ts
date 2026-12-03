@@ -189,13 +189,12 @@ async function checkoutOf(
   if (!environmentId) return null;
   const environment = await deps.bb.sdk.environments.get({ environmentId }).catch(() => null);
   if (!environment?.path) return null;
+  // bb's name for the host, or its id when bb gives none: never a label bb did not give.
   const hostId = environment.hostId;
-  const host = hostId
-    ? await deps.bb.sdk.hosts
-        .get({ hostId })
-        .then((each) => each.name || hostId)
-        .catch(() => hostId)
-    : "this machine";
+  const host = await deps.bb.sdk.hosts
+    .get({ hostId })
+    .then((each) => each.name || hostId)
+    .catch(() => hostId);
   return { cwd: environment.path, host };
 }
 
@@ -286,11 +285,59 @@ async function findRequest(
     );
   }
   const why = pending.map((each) => `${each.id}: ${fits(each)}`).join("; ");
+  // One the user already submitted in bb's own form binds by id: name it, since bb secret request prints none.
+  const submitted = (await submittedRequests(deps, threadId)).filter((each) => fits(each) === null);
+  if (submitted.length > 0) {
+    throw refuse(
+      `${threadId} has no pending secret request that fits, but the user already submitted ${submitted.map((each) => each.id).join(", ")}`,
+      `bind it with --interaction ${(submitted[0] as Interaction).id}; the step then reads sent`,
+    );
+  }
   throw refuse(
     `${threadId} has no pending secret request that fits${why === "" ? "" : ` (${why})`}`,
     "start bb secret request in the background first, then bind; a request just started may take a moment to show",
   );
 }
+
+/**
+ * Secret requests the user already submitted in `threadId`, newest first.
+ * `interactions.list` holds pending ones alone, and bb's lifecycle events
+ * carry a trimmed payload, so the events give the ids of the newest few
+ * submitted ones and `get` reads each in full. A failed read finds none.
+ */
+async function submittedRequests(
+  deps: Pick<CommandDeps, "bb">,
+  threadId: string,
+): Promise<Interaction[]> {
+  const signal = AbortSignal.timeout(SECRET_STEP_READ_MS);
+  const events = await deps.bb.sdk.threads.events
+    .list({
+      threadId,
+      types: ["system/interaction/lifecycle"],
+      order: "desc",
+      limit: "50",
+      signal,
+    })
+    .catch(() => []);
+  const ids = new Set<string>();
+  for (const event of events) {
+    const record = (event.data as { interaction?: Interaction } | null)?.interaction;
+    if (record !== undefined && statusOf(record) === "sent") ids.add(record.id);
+  }
+  const records = await mapLimit([...ids].slice(0, SUBMITTED_READ_MAX), 4, (interactionId) =>
+    deps.bb.sdk.threads.interactions
+      .get({ threadId, interactionId, signal })
+      .then((record) => record as unknown as Interaction)
+      .catch(() => null),
+  );
+  return records.filter(
+    (record): record is Interaction =>
+      record !== null && statusOf(record) === "sent" && secretRequestOf(record) !== null,
+  );
+}
+
+/** How many of a thread's newest submitted requests a refused bind reads to name. */
+const SUBMITTED_READ_MAX = 5;
 
 const FIT_FIX =
   "run bb secret request for the step's one variable, with its --write-env, from the checkout root";
@@ -338,30 +385,21 @@ export async function bindSecretStep(
     throw refuse(`bb gave no checkout for ${threadId}`, "retry; bind needs the thread's checkout");
   }
   const path = resolveHostPath({ rootPath: place.cwd, path: action.env }) ?? action.env;
-  // A request another step already holds is no candidate for the pick.
-  const held = new Map(
-    liveBindings(deps.store.openSecretStepAsks(ask.captainId))
-      .filter((each) => !(each.ask.id === ask.id && each.index === index))
-      .map((each) => [each.binding.interaction, `step ${each.index + 1} of ${each.ask.id}`]),
-  );
+  // A request any step ever held, of any ask, is no candidate for the pick.
   const found = await findRequest(deps, threadId, input.interaction, (each) => {
-    const id = (each as Interaction).id;
-    const holder = held.get(id) ?? deps.store.askHoldingInteraction(id, ask.id, index);
-    return holder == null ? requestProblem(each, action, place.cwd) : `it already fills ${holder}`;
+    const holder = deps.store.askHoldingInteraction((each as Interaction).id, ask.id, index);
+    return holder === null ? requestProblem(each, action, place.cwd) : `it already fills ${holder}`;
   });
   const interaction = found.id;
   // The destination the user sees beside the box, and bind prints: the host and the whole path.
   const binding: StepBinding = { threadId, interaction, host: place.host, path };
   // After the reads: bind from the progress stored now, and only a request no other step holds.
   const saved = deps.store.updateStepProgress(ask.id, (current) => {
-    const holder = liveBindings(deps.store.openSecretStepAsks(current.captainId)).find(
-      (each) =>
-        each.binding.interaction === interaction &&
-        !(each.ask.id === current.id && each.index === index),
-    );
-    if (holder !== undefined) {
+    // Any step that ever held it, sent ones included, so two binds of one submitted request cannot both land.
+    const holder = deps.store.askHoldingInteraction(interaction, current.id, index);
+    if (holder !== null) {
       throw refuse(
-        `${interaction} already fills step ${holder.index + 1} of ${holder.ask.id}`,
+        `${interaction} already fills ${holder}`,
         "run a new bb secret request for this step",
       );
     }
