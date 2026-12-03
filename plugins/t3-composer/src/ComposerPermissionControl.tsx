@@ -255,8 +255,9 @@ export function PermissionPicker(props: {
         <p
           id={titleId}
           aria-hidden={isSheet || undefined}
+          title={title}
           className={cn(
-            "text-balance text-center font-medium text-foreground",
+            "truncate text-center font-medium text-foreground",
             isSheet ? "px-4 text-base" : "px-3 pb-2 pt-1 text-xs",
           )}
         >
