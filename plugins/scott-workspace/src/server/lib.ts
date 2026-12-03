@@ -135,7 +135,10 @@ export function runOps(docs: Docs, given: Op[]): OpReturn {
     const { _id, _creationTime, ...fields } = t;
     void _id;
     void _creationTime;
+    const from = docs.rowRev("tasks", id);
     docs.replace("tasks", id, fields);
+    // It holds what it held: a copy an undo kept of what it wrote over still expects it (Redo).
+    docs.movedCopies("tasks", id, from, docs.rowRev("tasks", id));
     undo.push({ table: "tasks", id, before: fields });
   }
   return { undo, taskId: res.taskId && (ids.get(res.taskId) ?? res.taskId) };

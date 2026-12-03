@@ -29,21 +29,24 @@ function before10() {
 }
 const tagDoc = (name: string) => JSON.stringify({ name, color: "var(--ansi-2)", order: 0 });
 
-it("round 17, Redo: an undo answers what it wrote over, and restoring that puts the action back", () => {
+it("round 17, Redo: an undo keeps what it wrote over, and Redo puts the action back", () => {
   const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
   const db = bb.storage.database();
   bb.storage.migrate(db, MIGRATIONS);
   const ws = createWorkspace(db);
   const id = ws.run({ kind: "createTask", task: task("A") }).taskId!;
   const renamed = ws.run({ kind: "updateTask", id, patch: { title: "Typed" } });
-  const undone = ws.restore(renamed.undo);
+  const u1 = `wr_${ws.snapshot().revision}_00000000000000000001`;
+  ws.restore(renamed.undo, u1);
   expect(ws.snapshot().tasks[0]!.title).toBe("A");
-  expect(undone.undo).toHaveLength(1);
-  const redone = ws.restore(undone.undo!);
+  const redone = ws.redo(u1, `wr_${ws.snapshot().revision}_00000000000000000002`);
   expect(ws.snapshot().tasks[0]!.title).toBe("Typed");
   // Undo of the Redo, and Redo again.
-  ws.restore(redone.undo!);
+  const u2 = `wr_${ws.snapshot().revision}_00000000000000000003`;
+  ws.restore(redone.undo, u2);
   expect(ws.snapshot().tasks[0]!.title).toBe("A");
+  ws.redo(u2);
+  expect(ws.snapshot().tasks[0]!.title).toBe("Typed");
 });
 
 it("round 17, Redo: a restore reply kept before Redo (no `undo`) replays through the contract", async () => {

@@ -62,11 +62,11 @@ export function create(
 export function update(
   docs: Docs,
   a: { id: string; name?: string; color?: string; order?: number },
+  undo: UndoBefore[] = [],
 ): { undo: UndoBefore[] } {
   const cur = docs.get<TagFields>("tags", a.id);
   if (!cur) throw new WorkspaceError("That tag no longer exists");
   const patch: Partial<TagFields> = {};
-  const undo: UndoBefore[] = [];
   if (a.name !== undefined) {
     const name = cleanName(a.name);
     if (name !== cur.name) {

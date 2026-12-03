@@ -42,6 +42,7 @@ import {
   errorText,
   getConn,
   getModel,
+  clearRedo,
   guardUndo,
   landed,
   newWid,
@@ -340,6 +341,8 @@ export function edit(
   { editing = false, quiet = false }: { editing?: boolean; quiet?: boolean } = {},
 ): Shown | null {
   startSaver();
+  // A new edit, sent or not: Redo can't put an undone step back over it.
+  clearRedo();
   const k = key(id, field);
   let d = drafts.get(k);
   // Typing builds on a draft only when the editor showed it. Otherwise (a rename over a draft the task page holds, or a

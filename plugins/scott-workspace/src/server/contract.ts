@@ -34,7 +34,7 @@ const trashed = z.array(
     seq: z.number().int().optional(),
   }),
 );
-/** How many trashed copies "Recently trashed" lists. */
+/** How many copies "Recently removed" lists a page. */
 export const RECENT_TRASH = 20;
 
 const projectCall = z.discriminatedUnion("kind", [
@@ -90,18 +90,26 @@ export const workspaceRpcContract = defineRpcContract({
       revision: z.number(),
       revs: z.array(z.number()),
       trashed: trashed.optional(),
-      /** What it wrote over, for Redo. Optional: a reply kept before Redo (round 16) has none, and replays as kept. */
+      /** What it wrote over, as a round-17 server answered; a reply kept then replays as kept. Redo reads copies now. */
       undo: z.array(undoEntry).optional(),
       versions,
     }),
   },
-  /** Puts back documents undo moved to the trash; its undo moves them there again. */
+  /**
+   * Redoes undo `of` (its write id) from the copies it kept on the server, refused when it kept none or what it wrote
+   * over changed since; the copies stay then. Its undo takes the Redo back.
+   */
+  redo: {
+    input: z.object({ of: writeId, wid: writeId.optional() }),
+    output: z.object(written),
+  },
+  /** Puts back documents undo moved to the trash, or a replaced version over the document; its undo takes that back. */
   untrash: {
     input: z.object({ items: trashed.max(RESTORE_LIMIT), wid: writeId.optional() }),
     output: z.object(written),
   },
   /**
-   * Trashed copies, newest first, for "Recently trashed": a page at a time (`before`, the last `seq` shown), those whose
+   * Removed and replaced copies, newest first, for "Recently removed": a page at a time (`before`, the last `seq` shown), those whose
    * label holds every word of `q`. Reads only. Null asks for the newest page, as pages from before search sent.
    */
   trash: {
@@ -117,6 +125,8 @@ export const workspaceRpcContract = defineRpcContract({
           name: z.string(),
           num: z.number().nullable(),
           trashedAt: z.number(),
+          /** removed: taken out of the store; replaced: a version an undo or Redo wrote over. */
+          kind: z.enum(["removed", "replaced"]).optional(),
         }),
       ),
       /** Whether an older page is left. */

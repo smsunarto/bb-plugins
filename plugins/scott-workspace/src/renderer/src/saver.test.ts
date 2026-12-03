@@ -77,6 +77,7 @@ vi.mock("./data", () => ({
   confirmedTask: (id: string) => tasks.get(id),
   deletedBy: (id: string) => (tasks.has(id) ? null : ownDeleted.has(id) ? "here" : "elsewhere"),
   newWid: () => `w_${++wids}`,
+  clearRedo: () => undefined,
   guardUndo: () => undefined,
 }));
 vi.mock("./store", () => ({ toast: (...a: unknown[]) => toasts.push(a) }));

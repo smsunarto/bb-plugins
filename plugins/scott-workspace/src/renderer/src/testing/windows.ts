@@ -248,6 +248,7 @@ export class Win {
       run: (op: unknown, wid?: string) => this.write("run", { op, wid }),
       batch: (ops: unknown, wid?: string) => this.write("batch", { ops, wid }),
       restore: (entries: unknown, wid?: string) => this.write("restore", { entries, wid }),
+      redo: (of: string, wid?: string) => this.write("redo", { of, wid }),
       untrash: (items: unknown, wid?: string) => this.write("untrash", { items, wid }),
       trash: (input: { q?: string; before?: number }) => read(() => ws.trash(input))(),
       project: (call: unknown) => this.write("project", { call }),
@@ -276,11 +277,16 @@ export class Win {
               ? ws.batch(v.ops as Parameters<Ws["batch"]>[0], v.wid as string | undefined)
               : call === "restore"
                 ? ws.restore(v.entries as Parameters<Ws["restore"]>[0], v.wid as string | undefined)
-                : call === "untrash"
-                  ? ws.untrash(v.items as Parameters<Ws["untrash"]>[0], v.wid as string | undefined)
-                  : call === "project"
-                    ? ws.project(v.call as Parameters<Ws["project"]>[0])
-                    : ws.tag(v.call as Parameters<Ws["tag"]>[0]);
+                : call === "redo"
+                  ? ws.redo(v.of as string, v.wid as string | undefined)
+                  : call === "untrash"
+                    ? ws.untrash(
+                        v.items as Parameters<Ws["untrash"]>[0],
+                        v.wid as string | undefined,
+                      )
+                    : call === "project"
+                      ? ws.project(v.call as Parameters<Ws["project"]>[0])
+                      : ws.tag(v.call as Parameters<Ws["tag"]>[0]);
         if (text) watch.apply?.(this, text.field, was, serverText(text.id)[text.field]);
         return { ok: structuredClone(r) };
       } catch (e) {
