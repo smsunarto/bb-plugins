@@ -36,7 +36,7 @@ for (const ahead of [0, 20, 60_000])
     expect(() => current.run({ kind: "setPriority", ids: [id], priority: 2 }, previous)).toThrow(
       /no longer known/,
     );
-    const fresh = `w_${current.docs.revision()}x${"0a".repeat(10)}`;
+    const fresh = `wr_${current.docs.revision()}_${"0a".repeat(10)}`;
     const receipt = current.run({ kind: "setPriority", ids: [id], priority: 2 }, fresh);
     expect(current.run({ kind: "setPriority", ids: [id], priority: 2 }, fresh)).toEqual(receipt);
   });

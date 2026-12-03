@@ -52,6 +52,17 @@ export function resetServer(): Ws {
   return ws;
 }
 
+/**
+ * Points the windows at a store an earlier server version left (`db`), migrated by this one: an upgrade, where pages of
+ * the earlier version may have left drafts behind in `shared`.
+ */
+export function onUpgradedDatabase(db: Parameters<typeof createWorkspace>[0]): Ws {
+  const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
+  bb.storage.migrate(db, MIGRATIONS);
+  ws = createWorkspace(db);
+  return ws;
+}
+
 /** A task's text as the server holds it ("" for both when it's gone). */
 export function serverText(id: string): Text {
   const t = ws.snapshot().tasks.find((x) => x._id === id);

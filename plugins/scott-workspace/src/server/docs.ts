@@ -122,11 +122,12 @@ export interface WriteLimits {
 const utf8 = new TextEncoder();
 
 /**
- * The store revision a client write id says its page had read when it made the id (`w_<rev>x<random>`, data.ts
- * newWid), or null for an id without one (made by an earlier version).
+ * The store revision a client write id says its page had read when it made the id (`wr_<rev>_<random>`, data.ts
+ * newWid), or null for an id in any form an earlier server took (`w_…`, validators.ts writeId), which names none: a
+ * caller of that server may have chosen any id that form allows.
  */
 export function seenBy(wid: string): number | null {
-  const m = /^w_(\d{1,10})x[0-9a-f]{20}$/.exec(wid);
+  const m = /^wr_(\d{1,10})_[0-9a-f]{20}$/.exec(wid);
   return m ? Number(m[1]) : null;
 }
 

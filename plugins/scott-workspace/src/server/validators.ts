@@ -144,9 +144,11 @@ const typedOver = z.object({ title: versions.optional(), notes: versions.optiona
 
 /**
  * A client write id: the page names each write, so a resent request gets its first run's result back instead of
- * running again (server.ts), and a deletion's tombstone says which write made it (Docs.writer). Never a version.
+ * running again (server.ts), and a deletion's tombstone says which write made it (Docs.writer). Never a version. Pages
+ * make `wr_<rev>_<random>` (data.ts newWid, docs.ts seenBy); `w_…` is the form earlier servers took, still taken from
+ * pages loaded before them, and never read as naming a revision.
  */
-export const writeId = z.string().regex(/^w_[0-9a-z]{8,32}$/);
+export const writeId = z.string().regex(/^(?:w_[0-9a-z]{8,32}|wr_\d{1,10}_[0-9a-f]{20})$/);
 
 const taskPatch = z.object({
   title: z.string().optional(),

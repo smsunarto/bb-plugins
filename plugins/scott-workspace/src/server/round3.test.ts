@@ -28,7 +28,7 @@ it("round 3, finding 5: a deletion resent after its id was forgotten doesn't rem
   const ws = setup({ writes: 50, resultBytes: RESULT_KEPT, totalBytes: 1 << 20 });
   const id = ws.run({ kind: "createTask", task }).taskId!;
   const deletion = { kind: "deleteTask" as const, id };
-  const wid = `w_${ws.docs.revision()}x${"0".repeat(20)}`;
+  const wid = `wr_${ws.docs.revision()}_${"0".repeat(20)}`;
   const first = ws.run(deletion, wid);
   ws.restore(first.undo);
   ws.run({
@@ -75,7 +75,7 @@ it("round 3, finding 5: an id made within the window that was never used still r
   ws.docs.transaction(() => {
     for (let i = 0; i <= 200; i++) ws.docs.patch("tasks", other, { priority: i % 2 });
   });
-  const wid = `w_${ws.docs.revision()}x${"1".repeat(20)}`;
+  const wid = `wr_${ws.docs.revision()}_${"1".repeat(20)}`;
   expect(seenBy(wid)).toBe(ws.docs.revision());
   expect(ws.run({ kind: "createTask", task: { ...task, title: "New" } }, wid).taskId).toBeTruthy();
 });
@@ -87,7 +87,7 @@ it("round 3, finding 6: writes that change nothing still take a revision each, s
   for (let n = 0; n < 100; n++)
     ws.run(
       { kind: "setPriority", ids: [id], priority: 0 },
-      `w_${ws.docs.revision()}x${n.toString(16).padStart(20, "0")}`,
+      `wr_${ws.docs.revision()}_${n.toString(16).padStart(20, "0")}`,
     );
   // The reviewer's probe saw 100 ids at one revision.
   expect(count(ws, "SELECT count(*) AS n FROM writes WHERE rev = ?", start)).toBeLessThanOrEqual(1);

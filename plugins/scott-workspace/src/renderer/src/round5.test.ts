@@ -1,7 +1,7 @@
 // BBP-250 round 5 review: the reviewer's repros, in real tabs (testing/windows.ts), named after the finding each
-// reproduces. A read settles a newer edit only when it was sent after the reply that left it; an undo refused for its
-// write id alone stays where it was, without a read to find out why, and undos run one at a time; a kept rename from
-// the format-4 saver is submitted as a rename. The server's (5): src/server/round5.test.ts.
+// reproduces. A read never settles a newer edit (round 6: no read settles any); an undo refused for its write id alone
+// stays where it was, without a read to find out why, and undos run one at a time; a kept rename from the format-4
+// saver is submitted as a rename. The server's (5): src/server/round5.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   pause,
@@ -102,10 +102,15 @@ describe("round 5, finding 3: undos run one at a time", () => {
     a.mode = "online";
     await a.release();
     await a.release();
-    // The first is refused for its id and goes back on top; the second, run after it with a current read, undoes the
-    // status, the newer step; the next undo then takes the priority.
+    // The first is refused for its id and its step goes back where it was. The second took the older step when it was
+    // pressed (round 6, finding 2), so it goes back too, below it, rather than undo the older step first. The next two
+    // undos then walk back the status, then the priority.
     expect(await undo1).toBe(false);
-    expect(await undo2).toBe(true);
+    expect(await undo2).toBe(false);
+    await pause();
+    // Nothing was undone yet (marking it done cleared its priority).
+    expect(ws.snapshot().tasks[0]!).toMatchObject({ status: "done", priority: 0 });
+    expect(await a.data.undo()).toBe(true);
     await pause();
     expect(ws.snapshot().tasks[0]!).toMatchObject({ status: "todo", priority: 2 });
     expect(await a.data.undo()).toBe(true);

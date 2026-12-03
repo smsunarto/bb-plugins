@@ -59,9 +59,7 @@ vi.mock("./data", () => ({
     return out;
   },
   answerOf: () => undefined,
-  // The mock's snapshot is the server itself, always current: each read counts as one.
-  readsSent: () => refresh.mock.calls.length,
-  readThrough: () => refresh.mock.calls.length,
+  carryUndo: () => undefined,
   refresh,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   onServerReached: (fn: () => void) => reached.push(fn),

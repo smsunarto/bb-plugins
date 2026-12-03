@@ -107,16 +107,16 @@ export function confirmedTask(id: string): Task | undefined {
 }
 let confirmedIds: { snap: Snap; ids: Map<string, Task> } | null = null;
 
-/** A new client write id (validators.ts writeId): the server stamps it on the versions and tombstones a write leaves. */
 /**
- * A new client write id. It names the store revision this page has read (`w_<rev>x<random>`): any write it names lands
- * after that revision, so the server can tell an id too old for it to remember from one that never ran, and refuses the
- * former rather than run a long-delayed resend twice (server/docs.ts expired).
+ * A new client write id (validators.ts writeId). It names the store revision this page has read (`wr_<rev>_<random>`):
+ * any write it names lands after that revision, so the server can tell an id too old for it to remember from one that
+ * never ran, and refuses the former rather than run a long-delayed resend twice (server/docs.ts expired). Its `wr_`
+ * prefix is one no earlier server took, so no id an earlier caller chose can pass for one.
  */
 export function newWid(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(10));
   const random = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `w_${confirmed?.revision ?? 0}x${random}`;
+  return `wr_${confirmed?.revision ?? 0}_${random}`;
 }
 
 /** Ids of this page's writes that deleted tasks (a delete, or undoing a create), so it knows its own deletions. */
@@ -209,16 +209,6 @@ export function onServerReached(fn: () => void): () => void {
   return () => void reached.delete(fn);
 }
 
-/**
- * Reads are numbered when they're sent, not when they answer: a draft waiting for a read made after some moment (a
- * reply) records `readsSent()` then, and only a read sent later, and kept, counts (`readThrough()` past it). A read
- * already on its way may have been answered by the server before that moment.
- */
-let sentReads = 0;
-let keptThrough = 0;
-export const readsSent = (): number => sentReads;
-export const readThrough = (): number => keptThrough;
-
 let fetching: Promise<void> | null = null;
 let again = false;
 
@@ -247,7 +237,6 @@ export function refresh(): Promise<void> {
  * Kept when it's no older than the one held, and only while `c` is still the page's client.
  */
 async function load(c: Client): Promise<void> {
-  const seq = ++sentReads;
   try {
     let snap: Snap | null = null;
     let delta: WorkspaceChanges | null = null;
@@ -268,7 +257,6 @@ async function load(c: Client): Promise<void> {
         for (const t of delta.tasks) gone.delete(t._id);
       } else if (gone.size) for (const t of snap.tasks) gone.delete(t._id);
       confirmed = snap;
-      keptThrough = Math.max(keptThrough, seq);
     }
     conn = { ready: true, error: null };
     rebuild();
@@ -402,18 +390,30 @@ export function uploadImage(_picked: File): Promise<string> {
 interface UndoItem {
   entries: UndoEntry[] | null;
   ready: Promise<void>;
+  /** Its place among the page's actions: a step put back goes below every newer one (`putBack`). */
+  seq: number;
 }
+/** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
 const UNDO_MAX = 80;
+let actions = 0;
 
-function remember(p: Promise<{ undo: UndoEntry[] }>): void {
-  const item: UndoItem = { entries: null, ready: Promise.resolve() };
+function remember(p: Promise<{ undo: UndoEntry[] }>): UndoItem {
+  const item: UndoItem = { entries: null, ready: Promise.resolve(), seq: ++actions };
   item.ready = p.then(
     (r) => void (item.entries = r.undo),
     () => undefined,
   );
   UNDO.push(item);
   if (UNDO.length > UNDO_MAX) UNDO.shift();
+  return item;
+}
+
+/** Puts a step back on the stack where it was: above the older steps, below every action made after it. */
+function putBack(item: UndoItem): void {
+  const at = UNDO.findIndex((x) => x.seq > item.seq);
+  if (at < 0) UNDO.push(item);
+  else UNDO.splice(at, 0, item);
 }
 
 const failed = (e: unknown): null => {
@@ -428,15 +428,17 @@ const failed = (e: unknown): null => {
  */
 export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): void {
   invalidateToastUndo();
-  remember(p);
-  const item = UNDO[UNDO.length - 1];
+  const item = remember(p);
   p.then(
     () => toast(msg, true),
-    () => {
-      const at = UNDO.indexOf(item!);
-      if (at >= 0) UNDO.splice(at, 1);
-    },
+    () => forget(item),
   );
+}
+
+/** Takes a step off the stack: its write wasn't taken, so there's nothing to undo. */
+function forget(item: UndoItem): void {
+  const at = UNDO.indexOf(item);
+  if (at >= 0) UNDO.splice(at, 1);
 }
 
 /** Remembers a write that deletes tasks as this page's own, before it's sent. */
@@ -511,21 +513,38 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   return p.catch(failed);
 }
 
-/** Undos run one at a time, so a refused step goes back where it was before the next one is taken. */
+/**
+ * Undos run one at a time, in the order pressed. Each takes its step when it's pressed (`undo`), so one waiting behind
+ * another never picks up an action made after it was pressed.
+ */
 let undoing: Promise<unknown> = Promise.resolve();
+/** Steps taken by presses still waiting their turn: later undos' new revisions reach them too (`rebaseUndo`). */
+const taken = new Set<UndoItem>();
+/** How many undos were pressed; `putBackThrough` is that count when a step last went back unjudged. */
+let presses = 0;
+let putBackThrough = 0;
 
-/** ⌘Z: puts back the documents the latest action changed. */
+/** ⌘Z: puts back the documents the latest action changed when it was pressed. */
 export function undo(): Promise<boolean> {
   invalidateToastUndo();
-  const r = undoing.then(undoNext);
+  const item = UNDO.pop();
+  const press = ++presses;
+  if (item) taken.add(item);
+  const r = undoing.then(() => undoStep(item, press)).finally(() => item && taken.delete(item));
   undoing = r.catch(() => undefined);
   return r;
 }
 
-async function undoNext(): Promise<boolean> {
-  const item = UNDO.pop();
+async function undoStep(item: UndoItem | undefined, press: number): Promise<boolean> {
   if (!item || !client) {
+    if (item) putBack(item);
     toast(t("shell.nothingToUndo"));
+    return false;
+  }
+  // A press made before an earlier one's newer step went back, unjudged, waits for that step to be undone first: its
+  // own, older step goes back below it.
+  if (press <= putBackThrough) {
+    putBack(item);
     return false;
   }
   await item.ready;
@@ -537,7 +556,7 @@ async function undoNext(): Promise<boolean> {
   const refused = undoGuard?.(entries);
   if (refused) {
     // The step stays: once the text is saved or discarded, the server decides as usual.
-    UNDO.push(item);
+    stepBack(item);
     toast(refused, false, "error");
     return false;
   }
@@ -545,9 +564,10 @@ async function undoNext(): Promise<boolean> {
   if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
   try {
     const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
-    // What this undo put back is what older steps left, at a new version: let them accept it.
+    // What this undo put back is what older steps left, at a new version: let them accept it, the ones presses waiting
+    // their turn took included.
     rebaseUndo(
-      UNDO.map((x) => x.entries),
+      [...UNDO, ...taken].filter((x) => x !== item).map((x) => x.entries),
       entries,
       r.revs,
     );
@@ -556,8 +576,8 @@ async function undoNext(): Promise<boolean> {
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
     // where it was, for an undo after the read this starts.
     if (replayRefused(e)) {
-      UNDO.push(item);
-      // The next undo, queued behind this one, then names a current read (it reads nothing new when offline).
+      stepBack(item);
+      // The next press then names a current read (it reads nothing new when offline).
       await refresh();
       toast(errorText(e), false, "error");
       return false;
@@ -568,6 +588,27 @@ async function undoNext(): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+/**
+ * A write that changed nothing a step on the stack would put back (a save of the text a step's own save wrote) moved
+ * the documents it touched to new versions: those steps accept them, as after an undo.
+ */
+export function carryUndo(r: { undo: UndoEntry[] }): void {
+  rebaseUndo(
+    [...UNDO, ...taken].map((x) => x.entries),
+    r.undo,
+    r.undo.map((e) => e.afterRev),
+  );
+}
+
+/**
+ * A step goes back unjudged: to where it was among the page's actions, and every press already made goes back with it
+ * (`undoStep`), so none undoes an older step while this newer one waits.
+ */
+function stepBack(item: UndoItem): void {
+  putBack(item);
+  putBackThrough = presses;
 }
 
 /** Whether the server refused a write for its id alone (server/lib.ts ReplayRefused), saying so in the refusal. */
@@ -603,14 +644,13 @@ export async function tagAct(
 ): Promise<{ id: string | null; error: string | null }> {
   invalidateToastUndo();
   const p = write(optimisticTag(call), (c) => c.tag(call));
-  const item = UNDO.length;
-  remember(p);
+  const item = remember(p);
   try {
     const r = await p;
     if (msg) toast(msg, true);
     return { id: r.id ?? null, error: null };
   } catch (e) {
-    UNDO.splice(item, 1);
+    forget(item);
     return { id: null, error: errorText(e) };
   }
 }

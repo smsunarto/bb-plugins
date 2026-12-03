@@ -10,9 +10,10 @@
 // - Write ids are for idempotency only. A save sent without an answer stays the draft's `attempt` (its write id, text
 //   and base) and goes again under the same id before anything newer: the server answers a resent request with what its
 //   first run did, so the attempt's outcome is learned, never guessed.
-// - A draft is cleared only by its own save's reply, which names the revision the save left, or by a confirmed snapshot
-//   at or after the revision its latest answered save left (`wrote`), holding its text. A snapshot older than that (a
-//   read that hasn't caught up) decides nothing. A reply updates only the draft it was sent for (`gen`).
+// - A draft is cleared only by the reply to its own save of the very edit it holds (`edit`): a save the server checked
+//   against the field's revision and took. No read clears a draft, whatever text or revision it shows: a draft whose
+//   text the server already holds is sent anyway, and that save's reply clears it. A reply to an earlier edit only
+//   moves the draft's base on, and the newer edit is sent over it. A reply updates only the draft it was sent for (`gen`).
 // - Typed text is durable first. Every keystroke is stored, the inline rename's included (as an unsubmitted draft, so a
 //   row removed under it still offers the text). A rename the page lost before it was submitted (its row removed, the
 //   page reloaded) is submitted then by the same rules as Enter: trimmed, never blank (a blank one stays a draft that's
@@ -36,6 +37,7 @@ import { documentText } from "../../shared/documentContent";
 import type { UndoEntry } from "../../shared/sync";
 import {
   answerOf,
+  carryUndo,
   confirmedTask,
   deletedBy,
   errorText,
@@ -44,8 +46,6 @@ import {
   guardUndo,
   newWid,
   onServerReached,
-  readsSent,
-  readThrough,
   refresh,
   run,
   type Written,
@@ -77,15 +77,13 @@ export interface Draft {
   base: number | null;
   /** A save of this draft's whose outcome isn't known yet (see the header). */
   attempt?: Attempt;
-  /** The field revision this draft's latest answered save left: a snapshot at or after it may confirm the draft. */
-  wrote?: number;
   at: number;
   v?: number;
   /** Which draft this is: a save's reply, and an editor building on it, match it by this. */
   gen: string;
   /**
    * Which edit of the draft this text is: new on every change, typing back the same text included. A reply settles the
-   * draft only when it answers this edit; one that answers an earlier edit leaves it to its revisions (`decide`).
+   * draft only when it answers this edit; one that answers an earlier edit moves its base on, and this edit is sent.
    */
   edit?: string;
   /** Why the last save failed, until the next attempt. */
@@ -114,13 +112,6 @@ export interface Draft {
   shown?: Shown;
   /** In memory only: the base is the revision of a write of this page's still waiting for its reply. */
   waiting?: true;
-  /**
-   * In memory only: a reply answered an earlier edit than this one, and `wrote` is its revision. A snapshot settles
-   * this edit only when the read that brought it was sent after that reply (`readThrough` past this `readsSent`); a
-   * read already on its way may predate the edit. Until then only a save of it (the server's check) decides. A reloaded
-   * page reads before it decides anything, so this isn't stored.
-   */
-  readAfter?: number;
 }
 
 /**
@@ -156,8 +147,21 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlight = new Set<string>();
 /** Who redraws when a field's draft changes, by `${task}:${field}`. */
 const listeners = new Map<string, Set<() => void>>();
-/** A rename's callbacks, by the draft they were given for; they stay through retries until the draft is done. */
-const hooks = new Map<string, { gen: string; on: SaveHooks }>();
+/**
+ * A rename's callbacks, by the draft they were given for; they stay through retries until the draft is done. `landed` is
+ * the text a save under them last wrote: a later save of that same text (an edit typed back to it) is no new step.
+ */
+const hooks = new Map<string, { gen: string; on: SaveHooks; landed?: string }>();
+
+/** Gives draft `gen`'s saves callbacks `on`, keeping what a save under earlier ones for the same draft wrote. */
+function hook(k: string, gen: string, on: SaveHooks): void {
+  const was = hooks.get(k);
+  hooks.set(k, {
+    gen,
+    on,
+    ...(was?.gen === gen && was.landed !== undefined ? { landed: was.landed } : {}),
+  });
+}
 /** Drafts for tasks the server has deleted that this page already told the person about. */
 const told = new Set<string>();
 /**
@@ -228,9 +232,7 @@ function put(name: string, value: string, fresh = false): boolean {
 
 /** A draft as stored: without what lives in memory only. */
 const stored = (d: Draft): string =>
-  JSON.stringify(d, (k, v: unknown) =>
-    k === "shown" || k === "waiting" || k === "readAfter" ? undefined : v,
-  );
+  JSON.stringify(d, (k, v: unknown) => (k === "shown" || k === "waiting" ? undefined : v));
 
 /**
  * Stores one of this tab's drafts, or removes it once it's gone or set aside, and redraws the field. Answers whether
@@ -429,7 +431,7 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   // Left blank or unchanged over a draft it opened on (an unsaved title): that draft goes back, as Esc or Enter would
   // put it, and is sent as the rename it was, with the rename's Undo.
   if (opened.gen === d.gen && (!text || text === opened.text)) {
-    if (given && !hooksOf(k, d)) hooks.set(k, { gen: d.gen, on: given });
+    if (given && !hooksOf(k, d)) hook(k, d.gen, given);
     return cancel(id, field, opened);
   }
   if (!text) {
@@ -438,7 +440,7 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   }
   if (text === opened.text) return cancel(id, field, opened);
   setDraft(k, { ...rest, notes: text, edit: newGen() });
-  if (given) hooks.set(k, { gen: d.gen, on: given });
+  if (given) hook(k, d.gen, given);
   flush(id, field);
 }
 
@@ -489,7 +491,7 @@ export function save(
       );
     return;
   }
-  hooks.set(key(id, field), { gen: next.gen!, on });
+  hook(key(id, field), next.gen!, on);
   flush(id, field);
 }
 
@@ -638,7 +640,7 @@ function keepUnsure(id: string, field: Field, k: string, d: Draft): void {
   }
   setDraft(k, { ...rest, notes: text, edit: newGen() });
   const given = field === "title" ? renameHooks?.(id) : undefined;
-  if (given) hooks.set(k, { gen: rest.gen, on: given });
+  if (given) hook(k, rest.gen, given);
   void send(k);
 }
 
@@ -658,9 +660,9 @@ export function reopen(id: string, field: Field): Decision {
 }
 
 /**
- * Checks a draft against the server's confirmed snapshot before it's sent, by revision: drops it when the snapshot holds
- * its text at or after the revision its latest save left, sends it when the field may still be at the revision it was
- * typed over (the server checks), and asks when someone else saved since.
+ * Checks a draft against the server's confirmed snapshot before it's sent, by revision: sends it when the field may
+ * still be at the revision it was typed over (the server checks), and asks when someone else saved since. A read never
+ * drops a draft: only its own save's reply does (`send`).
  */
 function decide(k: string): Decision {
   const d = drafts.get(k);
@@ -697,11 +699,6 @@ function decide(k: string): Decision {
   if (d.attempt) return "apply";
   const at = revOf(held._v?.[field]);
   if (at === null) return "wait";
-  const fresh = d.readAfter === undefined || readThrough() > d.readAfter;
-  if (d.wrote !== undefined && fresh && at >= d.wrote && held[field] === d.notes) {
-    settled(k, at);
-    return "none";
-  }
   if (d.waiting) return "wait";
   // No revision to save over, or someone else saved since: the person decides. A stale snapshot (below the base)
   // decides nothing; the server checks.
@@ -750,7 +747,7 @@ async function send(k: string): Promise<void> {
     wid: newWid(),
     text: d0.notes,
     base: d0.base,
-    ...(d0.edit ? { edit: d0.edit } : {}),
+    edit: (d0.edit ??= newGen()),
   };
   const d = { ...d0, attempt, failed: undefined };
   setDraft(k, d);
@@ -767,8 +764,14 @@ async function send(k: string): Promise<void> {
       },
       attempt.wid,
     );
-    on?.sent?.(p);
+    // A save of the text an earlier one under these callbacks wrote is no new step: the earlier one's Undo carries over
+    // the version it leaves.
+    const resave = on !== undefined && hooks.get(k)?.landed === attempt.text;
+    if (!resave) on?.sent?.(p);
     const r = await p;
+    if (resave) carryUndo(r);
+    const h = hooks.get(k);
+    if (h && h.gen === d.gen) h.landed = attempt.text;
     const rev = r.versions?.[id]?.[field];
     const now = drafts.get(k);
     // Only this draft's reply settles it: one that replaced it meanwhile (a rename over it) keeps its own.
@@ -793,10 +796,9 @@ async function send(k: string): Promise<void> {
           if (now.shown) now.shown.base = base;
           settled(k, base);
         } else {
-          // Typed again since: the newer edit builds on this revision. Read, so it's decided against what's there now
-          // (`decide`): settled when that holds its text at or after this revision, asked about when a peer saved since.
-          setDraft(k, { ...rest, base, wrote: rev, readAfter: readsSent() });
-          void refresh();
+          // Typed again since (the same text included): the newer edit builds on this revision and is sent over it below,
+          // so the server decides it; its own reply clears it, or a peer's save since is asked about.
+          setDraft(k, { ...rest, base });
         }
       }
     }
@@ -829,8 +831,8 @@ async function send(k: string): Promise<void> {
     inFlight.delete(k);
     if (drafts.has(k)) changed(k);
   }
-  // Typed again while this one was out, or this was an earlier attempt resent: send the newest text, unless a pause
-  // timer will. Text typed back to what was sent waits for the read above, which settles it or asks.
+  // Typed again while this one was out, or this was an earlier attempt resent: send the newest edit, unless a pause
+  // timer will. Text typed back to what was sent goes too: only its own save's reply clears it.
   const next = drafts.get(k);
   if (
     next &&
@@ -839,7 +841,6 @@ async function send(k: string): Promise<void> {
     !next.unsubmitted &&
     !next.attempt &&
     next.edit !== attempt.edit &&
-    next.notes !== attempt.text &&
     !timers.has(k)
   )
     void send(k);
@@ -856,10 +857,36 @@ function unsavedIn(entries: UndoEntry[]): string | null {
   return null;
 }
 
+/**
+ * When the first format-5 saver went live (BBP-250 round 4's build, 2026-12-03 01:47:51 UTC). A format-5 draft typed
+ * before then was converted from format 4 by that build, which dropped an open rename's markers (`converted`).
+ */
+const FORMAT_5_LIVE = Date.UTC(2026, 11, 3, 1, 47, 51);
+
+/**
+ * Whether a format-5 title draft may be an open inline rename that round 4's build converted from format 4: it kept
+ * such a rename as a conflict but dropped what said it was one. Such a draft is one typed before format 5 went live (or
+ * stored with no time), waiting for Keep mine or Use theirs, and not marked as a rename. A draft from then that waits for
+ * an ordinary conflicting save matches too, and is kept as a rename: trimmed, never blank, with the rename's Undo.
+ */
+const converted = (d: Draft, field: Field): boolean =>
+  field === "title" &&
+  d.v === FORMAT &&
+  d.conflict === true &&
+  !d.unsubmitted &&
+  !d.unsure &&
+  !(typeof d.at === "number" && d.at >= FORMAT_5_LIVE);
+
 /** A draft stored by an earlier format, read as this one: format 3's versions and unsubmitted rename carry over. */
-function upgrade(raw: Draft & { sent?: string[]; editing?: true; base: unknown }): Draft {
+function upgrade(
+  raw: Draft & { sent?: string[]; editing?: true; base: unknown; wrote?: unknown },
+  field: Field,
+): Draft {
   // Stored before edits had ids: a new one, which no reply answers, so only its revisions settle it.
   raw.edit ??= newGen();
+  // Round 5 recorded the revision an earlier edit's save left, for a read to settle by; reads settle nothing now.
+  delete raw.wrote;
+  if (converted(raw, field)) return { ...raw, unsure: true };
   if (raw.v === FORMAT) return raw;
   if (raw.v === 4) return askIfRenaming({ ...raw, v: FORMAT });
   const out: Draft & { sent?: string[]; editing?: true } = { ...raw, base: null };
@@ -937,7 +964,7 @@ async function adopt(): Promise<void> {
       if (!raw) continue;
       let d: Draft;
       try {
-        d = upgrade(JSON.parse(raw) as Draft & { base: unknown });
+        d = upgrade(JSON.parse(raw) as Draft & { base: unknown }, parse(k)[1]);
       } catch {
         s.removeItem(name);
         continue;
