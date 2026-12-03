@@ -613,6 +613,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
     gate: null,
     waiting: 0,
   };
+  /** `interactions.list` for a thread here waits for its promise, as a hung bb would. */
+  const interactionListHolds = new Map<string, Promise<void>>();
   /** browser-automation's sessions by owning thread, as its `list` RPC returns them. */
   const browserSessions = new Map<string, Record<string, unknown>[]>();
   /** Thread metadata by `<threadId> <pluginId>`, as other plugins read it. */
@@ -685,6 +687,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     crewSnapshotHold,
     interactionReads,
     interactionGetHold,
+    interactionListHolds,
     browserSessions,
     metadata,
     queued,
@@ -1296,6 +1299,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
     interactions: {
       list: async ({ threadId }: { threadId: string }) => {
         state.interactionReads.push(threadId);
+        await state.interactionListHolds.get(threadId);
         return (state.interactions.get(threadId) ?? []) as never;
       },
       /** One interaction by id, pending or resolved, from the thread's list. */
@@ -1659,6 +1663,7 @@ export async function captainHost(options: FakeOptions = {}) {
     crewSnapshotHold: state.crewSnapshotHold,
     interactionReads: state.interactionReads,
     interactionGetHold: state.interactionGetHold,
+    interactionListHolds: state.interactionListHolds,
     browserSessions: state.browserSessions,
     metadata: state.metadata,
     queued: state.queued,

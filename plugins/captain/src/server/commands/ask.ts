@@ -16,6 +16,7 @@ import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../lin
 import { guard, Refusal, render } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
+import { destination } from "../../contract/steps.ts";
 import { answerLine } from "../../contract/ask-answer.ts";
 import { PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/plan.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
@@ -184,7 +185,7 @@ const STEPS_FILE_HELP = [
 export function askBindCommand(deps: CommandDeps) {
   return cliCommand({
     summary:
-      "Bind a steps ask's secret step to the pending bb secret request it fills; the banner hands the value to that request only",
+      "Bind a steps ask's secret step to the bb secret request it fills, and print where the value goes; the banner hands the value to that request only",
     positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
     options: {
       step: {
@@ -198,7 +199,7 @@ export function askBindCommand(deps: CommandDeps) {
         required: false,
         placeholder: "id",
         description:
-          "The request's interaction id; omit it to bind the one pending request in the thread that fits the step",
+          "The request's interaction id, pending or already submitted in bb's own form (the step then reads sent); omit it to bind the one pending request in the thread that fits the step",
       },
       thread: {
         type: "string",
@@ -228,9 +229,9 @@ export function askBindCommand(deps: CommandDeps) {
             {
               id: bound.ask.id,
               ok: true,
-              state: "bound",
-              detail: `step ${bound.step} → ${bound.interaction} in ${bound.threadId}`,
-              data: { step: bound.step, threadId: bound.threadId, interaction: bound.interaction },
+              state: bound.submitted ? "sent" : "bound",
+              detail: `step ${bound.step} → ${bound.binding.interaction} in ${bound.binding.threadId}; goes to ${destination(bound.binding)}${bound.submitted ? "; already submitted through bb's form, so the step reads sent" : ""}`,
+              data: { step: bound.step, submitted: bound.submitted, ...bound.binding },
             },
           ],
           json,

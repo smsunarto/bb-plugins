@@ -31,13 +31,23 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
-import { createContext, useContext, useId, useRef, useState, type RefObject } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import {
   checkStepLink,
   linkLabel,
   startProgress,
+  destination,
   stepBinding,
   stepsComplete,
   type SecretStepState,
@@ -100,11 +110,6 @@ function useSecretView(ask: StepsAsk, index: number): SecretView & { refetch: ()
 function pathTail(path: string): string {
   const MAX = 48;
   return path.length <= MAX ? path : `…${path.slice(-(MAX - 1))}`;
-}
-
-/** Where the value goes. */
-function formNote(path: string): string {
-  return `Goes straight to the request for ${pathTail(path)}. Captain never sees it.`;
 }
 
 /** The value rules the secrets plugin applies, checked first: a bad value would spend the request. */
@@ -238,6 +243,16 @@ export function GuidedSteps({
     }
   };
   const ready = outcome !== null;
+  // Set when a local submit took focus with it; spent once the step is done.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (!ready || !refocus.current) return;
+    refocus.current = false;
+    const active = document.activeElement;
+    const lost = active === null || active === document.body || !root.current?.contains(active);
+    const onDisabled = active instanceof HTMLButtonElement && active.disabled;
+    if (lost || onDisabled || active instanceof HTMLInputElement) nextButton.current?.focus();
+  }, [ready]);
 
   return (
     <section
@@ -280,6 +295,11 @@ export function GuidedSteps({
           outcome={outcome}
           onMark={mark}
           onError={onError}
+          onSubmitted={(hadFocus) => {
+            // The pressed Send goes disabled and the browser drops its focus; once the step
+            // is sent, focus moves to Next or Finish.
+            refocus.current = hadFocus;
+          }}
         />
       </div>
       <StepNav
@@ -441,6 +461,7 @@ function StepControl({
   outcome,
   onMark,
   onError,
+  onSubmitted,
 }: {
   ask: StepsAsk;
   index: number;
@@ -448,6 +469,8 @@ function StepControl({
   outcome: StepOutcome | null;
   onMark: (outcome: StepOutcome) => Promise<boolean>;
   onError: (message: string | null) => void;
+  /** A value was handed over; `hadFocus` says the form held focus when the user sent it. */
+  onSubmitted: (hadFocus: boolean) => void;
 }) {
   switch (action.kind) {
     case "link":
@@ -502,7 +525,13 @@ function StepControl({
       return outcome?.kind === "sent" ? (
         <DoneLine text={SENT_TEXT(action)} />
       ) : (
-        <SecretBox ask={ask} index={index} action={action} onError={onError} />
+        <SecretBox
+          ask={ask}
+          index={index}
+          action={action}
+          onError={onError}
+          onSubmitted={onSubmitted}
+        />
       );
   }
 }
@@ -523,7 +552,8 @@ function LinkControl({
   onError: (message: string | null) => void;
 }) {
   const navigate = useBbNavigate();
-  const [blocked, setBlocked] = useState(false);
+  // Why the open could not be confirmed, so Done is the user's to press; null until a click.
+  const [unconfirmed, setUnconfirmed] = useState<Unconfirmed | null>(null);
   const label = linkLabel(action);
   const check = checkStepLink(action.url);
   const host = check.ok ? check.host : action.url;
@@ -534,8 +564,8 @@ function LinkControl({
     }
     // Only a page that observably opened marks the step; otherwise the user confirms with Done.
     const opened = openStepPage(check.url, action.bbBrowser === true, navigate);
-    setBlocked(!opened);
-    if (opened && outcome === null) void onMark({ kind: "opened" });
+    setUnconfirmed(opened === "opened" ? null : opened);
+    if (opened === "opened" && outcome === null) void onMark({ kind: "opened" });
   };
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-1">
@@ -561,8 +591,13 @@ function LinkControl({
       </CompactButton>
       {outcome !== null ? (
         <DoneLine text={outcome.kind === "opened" ? "Opened" : "Done"} />
-      ) : blocked && check.ok ? (
-        <PopupBlocked url={check.url} host={host} onDone={() => void onMark({ kind: "done" })} />
+      ) : unconfirmed !== null && check.ok ? (
+        <ConfirmOpen
+          why={unconfirmed}
+          url={check.url}
+          host={host}
+          onDone={() => void onMark({ kind: "done" })}
+        />
       ) : (
         <CompactButton
           type="button"
@@ -579,34 +614,51 @@ function LinkControl({
   );
 }
 
+/** Why a link step cannot confirm its page opened: a blocked pop-up, or bb's own route took it. */
+type Unconfirmed = "blocked" | "handed";
+const UNCONFIRMED_TEXT: Record<Unconfirmed, string> = {
+  blocked: "Pop-up blocked.",
+  handed: "Opened through bb; press Done once the page is done.",
+};
+
 /**
- * Open a step's page and say whether it observably opened: bb opened it
- * (`bbBrowser`), or `window.open` returned the new page. A blocked pop-up
- * returns null, and so does a shell that opens links outside the page; either
- * way the step asks the user to confirm instead of assuming. The new page
- * gets no handle back to bb.
+ * Open a step's page and say whether it observably opened: only
+ * `window.open` returning the new page counts. bb's route (`bbBrowser`) and a
+ * shell that opens links outside the page cannot say, and a blocked pop-up
+ * returns null; then the step asks the user to confirm with Done. The new
+ * page gets no handle back to bb.
  */
 function openStepPage(
   url: string,
   bbBrowser: boolean,
   navigate: { openUrl: (url: string) => boolean },
-): boolean {
-  if (bbBrowser && navigate.openUrl(url)) return true;
+): "opened" | Unconfirmed {
+  if (bbBrowser && navigate.openUrl(url)) return "handed";
   const page = window.open(url, "_blank");
-  if (page === null) return false;
+  if (page === null) return "blocked";
   try {
     page.opener = null;
   } catch {
     // A cross-origin page may refuse the write; it was opened all the same.
   }
-  return true;
+  return "opened";
 }
 
 /** The page may not have opened: offer it as a plain link, and Done for the user to confirm. */
-function PopupBlocked({ url, host, onDone }: { url: string; host: string; onDone: () => void }) {
+function ConfirmOpen({
+  why,
+  url,
+  host,
+  onDone,
+}: {
+  why: Unconfirmed;
+  url: string;
+  host: string;
+  onDone: () => void;
+}) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground max-sm:grid max-sm:grid-cols-1">
-      <output>Pop-up blocked.</output>
+      <output>{UNCONFIRMED_TEXT[why]}</output>
       <a
         href={url}
         target="_blank"
@@ -666,35 +718,45 @@ function SecretBox({
   index,
   action,
   onError,
+  onSubmitted,
 }: {
   ask: StepsAsk;
   index: number;
   action: SecretAction;
   onError: (message: string | null) => void;
+  /** This box handed its value over; the stepper moves focus on once the step is sent. */
+  /** A value was handed over; `hadFocus` says the form held focus when the user sent it. */
+  onSubmitted: (hadFocus: boolean) => void;
 }) {
   const view = useSecretView(ask, index);
   // The request this box handed a value to; until the server reads it, the step says checking.
   const [handed, setHanded] = useState<string | null>(null);
+  const bound = view.kind === "bound" ? view : null;
+  const checking =
+    bound !== null && (bound.status === "checking" || handed === bound.binding.interaction);
+  const retry = useRecheck(
+    checking,
+    `${bound?.binding.interaction}:${bound?.status}:${handed}`,
+    view.refetch,
+  );
   if (view.kind === "unbound")
     return <StepNote icon="Lock">{SECRET_NOTE.unbound(action)}</StepNote>;
-  if (view.kind === "cancelled") {
+  if (view.kind === "cancelled" || bound?.status === "cancelled") {
     return <StepNote icon="CircleX">{SECRET_NOTE.cancelled(action)}</StepNote>;
   }
-  const { binding, status } = view;
-  if (status === "sent") return <DoneLine text={SENT_TEXT(action)} />;
-  if (status === "cancelled") {
-    return <StepNote icon="CircleX">{SECRET_NOTE.cancelled(action)}</StepNote>;
-  }
-  if (status === "checking" || handed === binding.interaction) {
-    return <StepNote icon="LoaderCircle">{SECRET_NOTE.checking()}</StepNote>;
-  }
+  if (bound === null) return null;
+  if (bound.status === "sent") return <DoneLine text={SENT_TEXT(action)} />;
+  // Checking keeps the same form, disabled, so the card holds its height and Back and Finish stay put.
   return (
     <SecretForm
-      key={`${index}:${binding.threadId}:${binding.interaction}`}
+      key={`${index}:${bound.binding.threadId}:${bound.binding.interaction}`}
       action={action}
-      binding={binding}
-      onHanded={() => {
-        setHanded(binding.interaction);
+      binding={bound.binding}
+      checking={checking}
+      onRetry={retry}
+      onHanded={(hadFocus) => {
+        setHanded(bound.binding.interaction);
+        onSubmitted(hadFocus);
         // The server reads the request by id and records sent; read it now.
         view.refetch();
       }}
@@ -703,16 +765,60 @@ function SecretBox({
   );
 }
 
+/** How long a visible step waits before each recheck of a request still unresolved: about a minute in all. */
+export const RECHECK_MS = [2_000, 5_000, 15_000, 30_000] as const;
+
+/**
+ * While `active`, read the step's request again on a bounded backoff, from
+ * the start whenever `key` changes. Returns a Retry that reads now and
+ * starts the backoff over.
+ */
+function useRecheck(active: boolean, key: string, refetch: () => void): () => void {
+  const latest = useRef(refetch);
+  useEffect(() => {
+    latest.current = refetch;
+  });
+  const [round, setRound] = useState(0);
+  // `key` and `round` only restart the backoff: a new request or status, or a Retry.
+  useEffect(() => {
+    if (!active) return;
+    let attempt = 0;
+    let timer: number | undefined;
+    const schedule = () => {
+      const delay = RECHECK_MS[attempt];
+      if (delay === undefined) return;
+      timer = window.setTimeout(() => {
+        attempt += 1;
+        latest.current();
+        schedule();
+      }, delay);
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- key and round are restart triggers.
+  }, [active, key, round]);
+  return () => {
+    latest.current();
+    setRound((current) => current + 1);
+  };
+}
+
 /** The masked box for the bound request; its value goes to that request and nowhere else. */
 function SecretForm({
   action,
   binding,
+  checking,
+  onRetry,
   onHanded,
   onError,
 }: {
   action: SecretAction;
   binding: StepBinding;
-  onHanded: () => void;
+  /** The request's status is not known yet: the form shows, disabled, with Retry. */
+  checking: boolean;
+  onRetry: () => void;
+  /** The value was handed over; `hadFocus` says the form held focus at submit. */
+  onHanded: (hadFocus: boolean) => void;
   onError: (message: string | null) => void;
 }) {
   const sdk = useSdk();
@@ -721,7 +827,7 @@ function SecretForm({
   const [shown, setShown] = useState(false);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const send = async () => {
+  const send = async (hadFocus: boolean) => {
     try {
       await sdk.threads.interactions.respond({
         threadId: binding.threadId,
@@ -733,24 +839,26 @@ function SecretForm({
       return "The secret request did not take it. It may have expired; ask Captain to run a new one and bind it.";
     }
     setValue("");
-    onHanded();
+    onHanded(hadFocus);
     return null;
   };
-  const submit = async (event: { preventDefault: () => void }) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Read before Send goes disabled: Chrome then drops focus to the page.
+    const hadFocus = event.currentTarget.contains(document.activeElement);
     const refused = valueProblem(value);
     setProblem(refused);
     if (refused !== null) return;
     setSending(true);
     onError(null);
     try {
-      setProblem(await send());
+      setProblem(await send(hadFocus));
     } finally {
       setSending(false);
     }
   };
-  const disabled = sending;
-  const path = action.env;
+  const disabled = sending || checking;
+  const where = destination(binding) || pathTail(action.env);
   return (
     <form
       onSubmit={(event) => void submit(event)}
@@ -791,18 +899,47 @@ function SecretForm({
           <Icon name={shown ? "EyeOff" : "Eye"} aria-hidden className="size-3.5!" />
         </CompactButton>
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-1">
-        <CompactButton type="submit" size="sm" className={cn(BUTTON, PRIMARY)} disabled={disabled}>
-          <Icon name="Lock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-          {sending ? "Sending…" : "Send to secret request"}
-        </CompactButton>
-        <p
-          id={`${formId}-note`}
-          title={path ?? undefined}
-          className="m-0 min-w-0 text-2xs leading-snug text-muted-foreground"
+      <p
+        id={`${formId}-note`}
+        data-captain-secret-destination=""
+        className="m-0 min-w-0 text-2xs leading-snug wrap-anywhere text-muted-foreground"
+      >
+        {`Goes to ${where}. Captain never sees it.`}
+      </p>
+      {/* Send and Retry share one row at every width, so checking adds no line and
+          Back and Finish below stay put. */}
+      <div
+        data-captain-secret-actions=""
+        className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto]"
+      >
+        <CompactButton
+          type="submit"
+          size="sm"
+          className={cn(BUTTON, PRIMARY, "min-w-0")}
+          disabled={disabled}
         >
-          {problem === null ? formNote(path) : <span className="text-destructive">{problem}</span>}
-        </p>
+          <Icon name="Lock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+          <span className="min-w-0 truncate">
+            {sending ? "Sending…" : checking ? "Checking…" : "Send to secret request"}
+          </span>
+        </CompactButton>
+        {checking ? (
+          <>
+            <output className="sr-only">{SECRET_NOTE.checking()}</output>
+            <CompactButton
+              type="button"
+              size="sm"
+              variant="ghost"
+              tone="muted"
+              className={cn(BUTTON, TEXT_ACTION_PRESS)}
+              onClick={onRetry}
+            >
+              Retry
+            </CompactButton>
+          </>
+        ) : problem === null ? null : (
+          <span className="min-w-0 text-2xs text-destructive max-sm:col-span-2">{problem}</span>
+        )}
       </div>
     </form>
   );

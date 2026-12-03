@@ -507,15 +507,27 @@ function oneLine(value: unknown, max: number): string | null {
   return line === "" ? null : line.slice(0, max);
 }
 
-/** Pending interactions of the blocked threads, one call each, in parallel. */
+/** How long one thread's pending-interaction list may take before the read moves on without it. */
+export const INTERACTIONS_READ_MS = 4_000;
+
+/**
+ * Pending interactions of the blocked threads, one call each, in parallel.
+ * Each call ends within `INTERACTIONS_READ_MS` or when `signal` aborts, so a
+ * thread whose list hangs reads as unreadable and holds no other thread back.
+ */
 export async function readInteractions(
   deps: Pick<CommandDeps, "bb" | "now">,
   threadIds: readonly string[],
+  signal?: AbortSignal,
 ): Promise<Map<string, Pending[]>> {
   const entries = await Promise.all(
     threadIds.map(async (threadId): Promise<[string, Pending[]]> => {
       try {
-        const list = await deps.bb.sdk.threads.interactions.list({ threadId });
+        const list = await withDeadline(
+          (sig) => deps.bb.sdk.threads.interactions.list({ threadId, signal: sig }),
+          INTERACTIONS_READ_MS,
+          signal,
+        );
         return [
           threadId,
           list

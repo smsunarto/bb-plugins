@@ -392,6 +392,27 @@ export function asksTables(db: Database) {
       ).run(...actionColumns(action), id);
     },
     /**
+     * The step, open or answered, whose progress holds `interaction`, other
+     * than `askId`'s step `index`, as "step N of aN"; null when none does. A
+     * request fills one step ever, so a submitted one is never bound twice.
+     */
+    askHoldingInteraction(interaction: string, askId: string, index: number): string | null {
+      const rows = db
+        .prepare<[string], { id: string; step_progress: string }>(
+          `SELECT id, step_progress FROM asks WHERE steps IS NOT NULL AND instr(step_progress, ?) > 0`,
+        )
+        .all(`"interaction":${JSON.stringify(interaction)}`);
+      for (const row of rows) {
+        const progress = parseColumn(stepProgressSchema, row.step_progress);
+        const at = (progress?.bindings ?? []).findIndex(
+          (binding, step) =>
+            binding?.interaction === interaction && !(row.id === askId && step === index),
+        );
+        if (at !== -1) return `step ${at + 1} of ${row.id}`;
+      }
+      return null;
+    },
+    /**
      * Change an open steps ask's progress from what it holds now. `change`
      * gets the ask as stored and returns the new progress, or null to leave
      * it; it may throw to refuse. The write is compare-and-set on the stored

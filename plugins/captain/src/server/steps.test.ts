@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { QueueItem } from "../contract/queue.ts";
 import { asksTag, crewTag } from "../contract/rpc.ts";
 import { answerProblem } from "../contract/ask-answer.ts";
+import { INTERACTIONS_READ_MS } from "./crew.ts";
 import { SECRET_STEP_READ_MS } from "./secret-steps.ts";
 import { HAS_OPEN_SECRET_STEP_SQL, OPEN_SECRET_STEP_ASKS_SQL } from "./store/asks.ts";
 import {
@@ -458,6 +459,8 @@ describe("walking a steps ask", () => {
     expect(item?.kind === "ask" && item.stepProgress?.bindings?.[3]).toEqual({
       threadId: captainId,
       interaction: "pint_gone",
+      host: "Local Mac",
+      path: "/repo/.env.local",
       cancelled: true,
     });
     // A cancelled binding is read no more, and a new request binds in its place.
@@ -665,20 +668,68 @@ describe("binding a secret step to its request", () => {
     );
   });
 
-  test("bind refuses a step that is not a secret step, a request not pending, and a stranger thread", async () => {
+  test("bind refuses a step that is not a secret step, a request neither pending nor submitted, and a stranger thread", async () => {
     const { host, captainId, open, as } = await stepsHost();
     await open();
     expect(refusal(await as(["ask", "bind", "a1", "--step", "2"]))).toContain(
       "step 2 of a1 is not a secret step",
     );
-    host.interactions.set(captainId, [submitted(secretRequest(captainId, "pint_done"))]);
+    host.interactions.set(captainId, [
+      {
+        ...secretRequest(captainId, "pint_gone"),
+        status: "interrupted",
+        statusReason: "request-aborted",
+      },
+    ]);
     expect(
-      refusal(await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_done"])),
-    ).toContain("pint_done is resolved, not pending");
+      refusal(await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_gone"])),
+    ).toContain("pint_gone is interrupted, neither pending nor submitted");
     host.interactions.set("thr_stranger", [secretRequest("thr_stranger", "pint_s")]);
     expect(
       refusal(await as(["ask", "bind", "a1", "--step", "4", "--thread", "thr_stranger"])),
     ).toContain("thr_stranger is neither a1's Captain nor crew on BBPLUGINS-1");
+  });
+
+  test("a request the user already submitted in bb's own form binds by id and reads sent", async () => {
+    const { host, captainId, open, as, asks } = await stepsHost();
+    await open();
+    host.interactions.set(captainId, [submitted(secretRequest(captainId, "pint_done"))]);
+    const bound = await as(["ask", "bind", "a1", "--step", "4", "--interaction", "pint_done"]);
+    expect(bound.exitCode, bound.stdout + bound.stderr).toBe(0);
+    expect(bound.stdout).toContain("step 4 → pint_done");
+    expect(bound.stdout).toContain("goes to Local Mac · /repo/.env.local");
+    expect(bound.stdout).toContain("already submitted");
+    const [item] = await asks();
+    expect(item?.kind === "ask" && item.stepProgress?.outcomes[3]).toEqual({ kind: "sent" });
+    // Submitted alone is not enough: the variable and file must still be this step's.
+    await as([
+      "ask",
+      "Set up Convex again",
+      "--kind",
+      "access",
+      "--task",
+      "BBPLUGINS-1",
+      "--detail",
+      "Again.",
+      "--steps-file",
+      join(host.storageRoot, "steps", "convex.json"),
+      "--json",
+    ]);
+    host.interactions.set(captainId, [
+      submitted(secretRequest(captainId, "pint_done")),
+      submitted(secretRequest(captainId, "pint_other", ["CONVEX_URL"])),
+      submitted(
+        secretRequest(captainId, "pint_elsewhere", ["CONVEX_DEPLOY_KEY"], "/repo/app/.env"),
+      ),
+    ]);
+    const bind = (id: string) => as(["ask", "bind", "a2", "--step", "4", "--interaction", id]);
+    expect(refusal(await bind("pint_done"))).toContain("it already fills step 4 of a1");
+    expect(refusal(await bind("pint_other"))).toContain("pint_other does not fit");
+    expect(refusal(await bind("pint_elsewhere"))).toContain("pint_elsewhere does not fit");
+    // The auto-pick still takes pending requests only.
+    expect(refusal(await as(["ask", "bind", "a2", "--step", "4"]))).toContain(
+      "has no pending secret request that fits",
+    );
   });
 
   test("a sent step releases its request: a later one for the same variable is not folded", async () => {
@@ -712,6 +763,22 @@ describe("binding a secret step to its request", () => {
     expect(claims(crew)).toEqual([{ key: "blocked:pint_other", claim: null }]);
     host.interactionGetHold.gate = null;
   });
+
+  test("a crew thread whose interaction list hangs holds no other row back", async () => {
+    const { host, captainId, open, as } = await stepsHost();
+    await open();
+    host.updateThread(captainId, { status: "idle" });
+    host.interactions.set(captainId, [secretRequest(captainId, "pint_ready", ["OTHER_KEY"])]);
+    const crewId = await crewOn(host, as, "BBPLUGINS-1");
+    host.interactionListHolds.set(crewId, new Promise(() => {}));
+    const started = Date.now();
+    const crew = await crewOf(host, captainId);
+    expect(Date.now() - started).toBeLessThan(INTERACTIONS_READ_MS + 1_500);
+    // The ready row goes out on time; the hung thread reads as unreadable beside it.
+    expect(claims(crew)).toContainEqual({ key: "blocked:pint_ready", claim: null });
+    expect(JSON.stringify(crew.items)).toContain("unreadable");
+    host.interactionListHolds.clear();
+  }, 15_000);
 
   test("a status read that lands late never undoes a move another device made meanwhile", async () => {
     const { host, captainId, open, as, asks } = await stepsHost();

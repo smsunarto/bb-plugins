@@ -24,6 +24,7 @@ import type { BlockedItem, HealthItem } from "../contract/queue.ts";
 import {
   stepBinding,
   type SecretStepState,
+  type StepBinding,
   type SecretStepStatus,
   type Step,
   type StepProgress,
@@ -178,13 +179,24 @@ async function readStatus(
   }
 }
 
-/** Where a thread's files are: its checkout's path, or null when bb does not say. */
-async function checkoutOf(deps: Pick<CommandDeps, "bb">, threadId: string): Promise<string | null> {
+/** Where a thread's files are: its checkout's path and its host's name, or null when bb does not say. */
+async function checkoutOf(
+  deps: Pick<CommandDeps, "bb">,
+  threadId: string,
+): Promise<{ cwd: string; host: string } | null> {
   const thread = await deps.bb.sdk.threads.get({ threadId }).catch(() => null);
   const environmentId = (thread as { environmentId?: string | null } | null)?.environmentId;
   if (!environmentId) return null;
   const environment = await deps.bb.sdk.environments.get({ environmentId }).catch(() => null);
-  return environment?.path ?? null;
+  if (!environment?.path) return null;
+  const hostId = environment.hostId;
+  const host = hostId
+    ? await deps.bb.sdk.hosts
+        .get({ hostId })
+        .then((each) => each.name || hostId)
+        .catch(() => hostId)
+    : "this machine";
+  return { cwd: environment.path, host };
 }
 
 /** Why `threadId` may not hold `ask`'s secret request, or null: it is the ask's Captain or its task's crew. */
@@ -229,13 +241,17 @@ export type BindInput = {
   interaction?: string | undefined;
 };
 
-/** A pending interaction in `threadId` by id, or the one secret request there `fits` takes. */
+/**
+ * An interaction in `threadId` by id, pending or already submitted through
+ * bb's own form; or, with no id, the one pending secret request there `fits`
+ * takes. Returns its id and whether bb shows it submitted.
+ */
 async function findRequest(
   deps: Pick<CommandDeps, "bb">,
   threadId: string,
   interaction: string | undefined,
   fits: (pending: unknown) => string | null,
-): Promise<string> {
+): Promise<{ id: string; submitted: boolean }> {
   const refuse = (reason: string, fix: string) => new Refusal([{ reason, fix }]);
   if (interaction !== undefined) {
     const record = (await deps.bb.sdk.threads.interactions
@@ -244,15 +260,16 @@ async function findRequest(
     if (record === null) {
       throw refuse(`${threadId} has no interaction ${interaction}`, "check the id and the thread");
     }
-    if (record.status !== "pending") {
+    const status = statusOf(record);
+    if (status !== "pending" && status !== "sent") {
       throw refuse(
-        `${interaction} is ${record.status}, not pending`,
+        `${interaction} is ${record.status}, neither pending nor submitted`,
         "run a new bb secret request",
       );
     }
     const problem = fits(record);
     if (problem !== null) throw refuse(`${interaction} does not fit: ${problem}`, FIT_FIX);
-    return interaction;
+    return { id: interaction, submitted: status === "sent" };
   }
   const list = (await deps.bb.sdk.threads.interactions.list({
     threadId,
@@ -261,7 +278,7 @@ async function findRequest(
     (each) => each.status === "pending" && secretRequestOf(each) !== null,
   );
   const fitting = pending.filter((each) => fits(each) === null);
-  if (fitting.length === 1) return (fitting[0] as Interaction).id;
+  if (fitting.length === 1) return { id: (fitting[0] as Interaction).id, submitted: false };
   if (fitting.length > 1) {
     throw refuse(
       `${threadId} has ${fitting.length} pending secret requests that fit: ${fitting.map((each) => each.id).join(", ")}`,
@@ -287,7 +304,12 @@ const FIT_FIX =
 export async function bindSecretStep(
   deps: Pick<CommandDeps, "bb" | "store">,
   input: BindInput,
-): Promise<{ ask: Ask; step: number; threadId: string; interaction: string }> {
+): Promise<{
+  ask: Ask;
+  step: number;
+  binding: StepBinding;
+  submitted: boolean;
+}> {
   const refuse = (reason: string, fix: string) => new Refusal([{ reason, fix }]);
   const ask = askOrRefuse(deps.store, input.address);
   const steps = ask.steps;
@@ -311,20 +333,25 @@ export async function bindSecretStep(
   }
   const notYours = await threadProblem(deps, ask, threadId);
   if (notYours !== null) throw refuse(notYours, FIT_FIX);
-  const cwd = await checkoutOf(deps, threadId);
-  if (cwd === null) {
+  const place = await checkoutOf(deps, threadId);
+  if (place === null) {
     throw refuse(`bb gave no checkout for ${threadId}`, "retry; bind needs the thread's checkout");
   }
+  const path = resolveHostPath({ rootPath: place.cwd, path: action.env }) ?? action.env;
   // A request another step already holds is no candidate for the pick.
   const held = new Map(
     liveBindings(deps.store.openSecretStepAsks(ask.captainId))
       .filter((each) => !(each.ask.id === ask.id && each.index === index))
       .map((each) => [each.binding.interaction, `step ${each.index + 1} of ${each.ask.id}`]),
   );
-  const interaction = await findRequest(deps, threadId, input.interaction, (each) => {
-    const holder = held.get((each as Interaction).id);
-    return holder === undefined ? requestProblem(each, action, cwd) : `it already fills ${holder}`;
+  const found = await findRequest(deps, threadId, input.interaction, (each) => {
+    const id = (each as Interaction).id;
+    const holder = held.get(id) ?? deps.store.askHoldingInteraction(id, ask.id, index);
+    return holder == null ? requestProblem(each, action, place.cwd) : `it already fills ${holder}`;
   });
+  const interaction = found.id;
+  // The destination the user sees beside the box, and bind prints: the host and the whole path.
+  const binding: StepBinding = { threadId, interaction, host: place.host, path };
   // After the reads: bind from the progress stored now, and only a request no other step holds.
   const saved = deps.store.updateStepProgress(ask.id, (current) => {
     const holder = liveBindings(deps.store.openSecretStepAsks(current.captainId)).find(
@@ -342,12 +369,15 @@ export async function bindSecretStep(
       at: 0,
       outcomes: steps.map(() => null),
     };
-    const next = bindProgress(steps, progress, index, { threadId, interaction });
+    const next = bindProgress(steps, progress, index, binding);
     if (typeof next === "string") throw refuse(next, "nothing to bind");
-    return next;
+    // Already submitted through bb's own form: the step is sent as it binds.
+    return found.submitted
+      ? (settleProgress(steps, next, index, interaction, "sent") ?? next)
+      : next;
   });
   if (saved === null) throw refuse(`${ask.id} is already answered`, "nothing to bind");
   // The step's progress, and the crew read that says what its request is now.
   deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId), crewTag(ask.captainId)]);
-  return { ask, step: input.step, threadId, interaction };
+  return { ask, step: input.step, binding, submitted: found.submitted };
 }

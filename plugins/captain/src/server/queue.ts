@@ -235,7 +235,7 @@ export async function crewRead(
   // costs no read.
   const [rows, interactions] = await Promise.all([
     crew.rows,
-    readInteractions(deps, waitingThreads(deps, captainId, own, threads)),
+    readInteractions(deps, waitingThreads(deps, captainId, own, threads), signal),
   ]);
   const now = deps.now();
   const members = joinCrew(deps, threads, rows);

@@ -135,6 +135,9 @@ export const stepBindingSchema = z
   .object({
     threadId: z.string().min(1).max(ID_MAX),
     interaction: z.string().min(1).max(ID_MAX),
+    /** Where the value goes, as bind verified it: the host's name and the file's whole path. */
+    host: z.string().max(ID_MAX).optional(),
+    path: z.string().max(4_000).optional(),
     cancelled: z.literal(true).optional(),
   })
   .strict();
@@ -160,6 +163,11 @@ export function startProgress(steps: readonly Step[]): StepProgress {
 /** A step's binding, or null. */
 export function stepBinding(progress: StepProgress | null, index: number): StepBinding | null {
   return progress?.bindings?.[index] ?? null;
+}
+
+/** Where a bound step's value goes, as the box and `bind` show it: "Dev PC · /home/…/.env.local". */
+export function destination(binding: StepBinding): string {
+  return [binding.host, binding.path].filter((part) => part !== undefined).join(" · ");
 }
 
 /**
