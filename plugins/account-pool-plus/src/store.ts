@@ -139,26 +139,38 @@ export class AccountStore {
     private readonly secretsDir: string,
   ) {}
 
+  /** Retired-account cleanup for this start; cleared when it fails, so a retry runs it again. */
+  private retiredDropped: Promise<void> | null = null;
+
   async initialize(): Promise<void> {
+    await this.ensureSecretsDir();
+    this.retiredDropped ??= this.dropRetiredAccounts().catch((error: unknown) => {
+      this.retiredDropped = null;
+      throw error;
+    });
+    await this.retiredDropped;
+  }
+
+  private async ensureSecretsDir(): Promise<void> {
     await fs.mkdir(this.secretsDir, { recursive: true, mode: 0o700 });
     await fs.chmod(this.secretsDir, 0o700);
-    await this.dropRetiredAccounts();
   }
 
   /**
-   * Once per start, rewrite the stored list without Antigravity accounts, which BBP-271
-   * retired, and delete their secret files. Those hold only the profile's host paths;
-   * the OAuth tokens stay in the profile directory on its host (see README).
+   * Once per start, drop Antigravity accounts, which BBP-271 retired: delete their secret
+   * files, then store the list without them, so an interrupted run is safe to repeat. The
+   * files hold only the profile's host paths; the OAuth tokens stay in the profile
+   * directory on its host (see README).
    */
   private async dropRetiredAccounts(): Promise<void> {
     const cleaned = withoutRetiredAccounts(await this.kv.get(ACCOUNTS_KEY));
     if (cleaned === null) return;
-    await this.kv.set(ACCOUNTS_KEY, cleaned.accounts);
     for (const id of cleaned.dropped) {
       if (z.string().uuid().safeParse(id).success) {
         await fs.rm(this.accountSecretPath(id), { force: true });
       }
     }
+    await this.kv.set(ACCOUNTS_KEY, cleaned.accounts);
   }
 
   async list(): Promise<Account[]> {
@@ -302,7 +314,7 @@ export class AccountStore {
   }
 
   async writeSecret(id: string, secret: AccountSecret): Promise<void> {
-    await this.initialize();
+    await this.ensureSecretsDir();
     const value = `${JSON.stringify(accountSecretSchema.parse(secret))}\n`;
     const destination = this.accountSecretPath(id);
     const temporary = `${destination}.${randomUUID()}.tmp`;

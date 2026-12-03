@@ -62,18 +62,27 @@ describe("AccountStore", () => {
     expect(await store.list()).toEqual([expect.objectContaining({ accountUuid: null })]);
   });
 
-  it("drops Antigravity profile accounts stored before BBP-271 once, at start", async () => {
+  it("drops Antigravity profile accounts stored before BBP-271 once per start, retrying after a failure", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-store-"));
     const host = createFakePluginHost({ pluginId: "account-pool", dataDir });
     const secretsDir = path.join(dataDir, "secrets");
     const kv = host.bb.storage.kv;
+    let reads = 0;
     let writes = 0;
+    let failWrite = true;
     const store = new AccountStore(
       {
-        get: (key) => kv.get(key),
-        set: (key, value) => {
+        get: (key) => {
+          if (key === "accounts:v1") reads++;
+          return kv.get(key);
+        },
+        set: async (key, value) => {
           writes++;
-          return kv.set(key, value);
+          if (failWrite) {
+            failWrite = false;
+            throw new Error("interrupted");
+          }
+          await kv.set(key, value);
         },
         delete: (key) => kv.delete(key),
         list: (prefix) => kv.list(prefix),
@@ -123,19 +132,32 @@ describe("AccountStore", () => {
       await fs.rm(dataDir, { recursive: true, force: true });
     });
 
+    // Interrupted after deleting the secret file: the next start finishes the job.
+    await expect(store.initialize()).rejects.toThrow("interrupted");
+    await expect(fs.access(profileSecret)).rejects.toThrow();
     await store.initialize();
+    expect(reads).toBe(2);
+    expect(writes).toBe(2);
+
+    // Once it has run, later calls and secret writes do not read the accounts again.
+    await store.initialize();
+    await store.writeSecret("33333333-3333-4333-8333-333333333333", {
+      kind: "api-key",
+      apiKey: "sk-test",
+    });
+    expect(reads).toBe(2);
+    expect(writes).toBe(2);
+
     const accounts = await store.list();
     expect(accounts.map(({ id, provider }) => ({ id, provider }))).toEqual([
       { id: "33333333-3333-4333-8333-333333333333", provider: "claude" },
     ]);
     expect(accounts[0]).not.toHaveProperty("antigravityHostId");
-    await expect(fs.access(profileSecret)).rejects.toThrow();
 
-    // A clean list is not written again on the next start or on reads.
-    expect(writes).toBe(1);
-    await store.initialize();
-    await store.list();
-    expect(writes).toBe(1);
+    // A new start finds nothing retired and keeps the cleaned list.
+    const restarted = new AccountStore(kv, secretsDir);
+    await restarted.initialize();
+    expect(await restarted.list()).toHaveLength(1);
   });
 
   it("preserves both accounts added concurrently", async () => {
