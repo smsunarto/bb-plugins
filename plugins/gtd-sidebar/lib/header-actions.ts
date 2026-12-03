@@ -6,7 +6,8 @@
 // returns null and the header is bb's own.
 import type { PluginThreadActionRegistration } from "@get-bb/plugin-sdk/app";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { canSettleThread, settleThread, useHasSidebarActions } from "./sidebar-actions-bridge";
+import { useMemo } from "react";
+import { settleThread, useSettleableThreads } from "./sidebar-actions-bridge";
 
 const HEADER_GROUP = "gtd-sidebar";
 
@@ -29,10 +30,25 @@ export const newThreadHeaderAction: PluginThreadActionRegistration<boolean> = {
       : null,
 };
 
-interface SettleData {
-  compact: boolean;
-  /** Whether a mounted inbox has published its settle; only it can advance. */
-  inbox: boolean;
+const NO_THREADS: ReadonlySet<string> = new Set();
+
+/**
+ * The header threads Settle shows for: on a phone, those the mounted inbox can
+ * settle. The same set object comes back while its members are unchanged, so a
+ * roster or viewport update that changes nothing republishes nothing.
+ */
+export function useSettleHeaderThreads({
+  threadIds,
+}: {
+  threadIds: readonly string[];
+}): ReadonlySet<string> {
+  const compact = useIsCompactViewport();
+  const settleable = useSettleableThreads();
+  const eligible =
+    compact && settleable !== null ? threadIds.filter((id) => settleable.has(id)) : [];
+  const key = eligible.join("\n");
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- `key` is `eligible`'s value.
+  return useMemo(() => (key === "" ? NO_THREADS : new Set(eligible)), [key]);
 }
 
 /**
@@ -41,16 +57,16 @@ interface SettleData {
  * can settle; a Captain (lib/long-lived), a settled thread, and a thread the
  * list does not know keep bb's own Archive row in the same menu.
  */
-export const settleHeaderAction: PluginThreadActionRegistration<SettleData> = {
+export const settleHeaderAction: PluginThreadActionRegistration<ReadonlySet<string>> = {
   id: "header-settle",
   title: "Settle",
   icon: "CircleCheck",
   group: HEADER_GROUP,
   order: 1,
   placement: "header",
-  useData: () => ({ compact: useIsCompactViewport(), inbox: useHasSidebarActions() }),
+  useData: useSettleHeaderThreads,
   item: ({ thread, data }) =>
-    data.compact && data.inbox && thread.archivedAt === null && canSettleThread(thread.id)
+    data.has(thread.id) && thread.archivedAt === null
       ? { label: "Settle", icon: "CircleCheck", run: () => settleThread(thread.id) }
       : null,
 };

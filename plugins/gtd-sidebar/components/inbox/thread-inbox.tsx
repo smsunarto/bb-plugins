@@ -46,7 +46,12 @@ import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity"
 import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
-import { forgetSidebarActions, publishSidebarActions } from "../../lib/sidebar-actions-bridge";
+import {
+  forgetSettleableThreads,
+  forgetSidebarActions,
+  publishSettleableThreads,
+  publishSidebarActions,
+} from "../../lib/sidebar-actions-bridge";
 import {
   ARCHIVE_ACTION_KEY,
   PIN_ACTION_KEY,
@@ -1222,6 +1227,22 @@ function useRowCommands({
     publishSidebarActions(published);
     return () => forgetSidebarActions(published);
   }, [settle, canSettle, openNewCaptain]);
+
+  // The phone header's Settle reads this set, so it appears once the roster
+  // arrives rather than only for threads listed when its menu first rendered.
+  const settleable = useMemo(
+    () =>
+      new Set(
+        threads.flatMap((entry) =>
+          entry.isArchived || isLongLivedThread(entry) ? [] : [entry.id],
+        ),
+      ),
+    [threads],
+  );
+  useLayoutEffect(() => {
+    publishSettleableThreads(settleable);
+    return () => forgetSettleableThreads(settleable);
+  }, [settleable]);
 
   const command = useCommittedEvent((command: RowCommand) => {
     switch (command.kind) {
