@@ -78,7 +78,10 @@ function hasErrorFallback(rowEl: Element, headerEls: readonly Element[], rowId: 
 
 function classifyRow(rowEl: Element): Map<Element, Map<string, string>> {
   const result = new Map<Element, Map<string, string>>();
-  if (rowEl.closest("[data-bb-plugin-root]") !== null) return result;
+  // Rows inside a plugin's mount (bb names every mount `data-bb-plugin`) are the plugin's own.
+  // Not `[data-bb-plugin-root]`: bb's build reads that literal as an unnamed root and falls back
+  // to the slower legacy style scope.
+  if (rowEl.closest("[data-bb-plugin]") !== null) return result;
   if (rowEl.querySelector(":scope > [data-message-column]") !== null) return result;
 
   const rowId = rowEl.getAttribute("data-timeline-row-id") ?? "";

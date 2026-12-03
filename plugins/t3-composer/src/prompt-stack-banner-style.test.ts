@@ -392,6 +392,49 @@ describe("mountPromptStackBannerStyle", () => {
     expect(document.querySelectorAll(`[${VALUE_ATTR}]`)).toHaveLength(0);
   });
 
+  it("leaves the bb 0.51 background-command Stop control and its duration unstyled", () => {
+    // ThreadBackgroundCommandsCard 1-item header at desktop-v0.51.0: summary, then a trailing
+    // duration · Stop span (BackgroundActivityTrailing).
+    document.body.innerHTML = `
+      <div data-promptbox-shell="">
+        <div>
+          <section aria-label="Background command" class="overflow-hidden">
+            <div class="bg-background/70 flex items-center rounded-none p-0">
+              <div aria-label="Running command: bun test · 12s">
+                <svg class="animate-shine-icon"></svg>
+                <span>
+                  <span class="text-muted-foreground">Running command</span>
+                  <span class="animate-shine text-foreground">bun test</span>
+                </span>
+                <span id="trailing" class="text-subtle-foreground">
+                  <span class="tabular-nums">12s</span>
+                  <span aria-hidden="true">·</span>
+                  <button id="stop" type="button" aria-label="Stop command: bun test">Stop</button>
+                </span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+    const dispose = mountPromptStackBannerStyle(document, new AbortController().signal);
+    const card = document.querySelector('section[aria-label="Background command"]')!;
+    expect(card.hasAttribute(CARD_ATTR)).toBe(true);
+    expect([...card.querySelectorAll(`[${LABEL_ATTR}]`)].map((el) => el.textContent)).toEqual([
+      "Running command",
+    ]);
+    expect([...card.querySelectorAll(`[${VALUE_ATTR}]`)].map((el) => el.textContent)).toEqual([
+      "bun test",
+    ]);
+    const trailing = document.getElementById("trailing")!;
+    for (const el of [trailing, ...trailing.querySelectorAll("*")]) {
+      for (const attr of [TOGGLE_ATTR, FLAT_ROW_ATTR, LABEL_ATTR, VALUE_ATTR]) {
+        expect(el.hasAttribute(attr)).toBe(false);
+      }
+    }
+    dispose();
+  });
+
   it("clears stale card marks when syncPromptStackCards runs after DOM moves", () => {
     const stack = document.createElement("div");
     const outer = document.createElement("section");

@@ -133,7 +133,7 @@ describe("bb Monokai shadcn Base UI AI Elements surfaces", () => {
               </div></div></div>
             </div>
           </div>
-          <div data-bb-plugin-root="">
+          <div data-bb-plugin-root="" data-bb-plugin="kitchen-sink">
             <div data-timeline-row-id="t:command:inside-plugin">
               <div class="rounded-md w-full"><div class="group/timeline-row"><button aria-expanded="true" class="px-0"></button></div></div>
             </div>

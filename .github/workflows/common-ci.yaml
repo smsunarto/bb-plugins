@@ -60,6 +60,11 @@ jobs:
       - name: Check shared component styles
         run: bun scripts/shared-ui-css-check.ts
 
+      # bb serves a plugin the faster owned-root style scope only when its built
+      # bundle names every data-bb-plugin-root; the rule measures built bytes.
+      - name: Check built apps name their plugin roots
+        run: bun scripts/unnamed-plugin-root.ts
+
       # `bb plugin build` temporarily rewrites bb.server/bb.app while bundling.
       # A dirty tree here means it did not restore the manifest afterwards.
       - name: Guard against a build leaving a manifest rewritten
