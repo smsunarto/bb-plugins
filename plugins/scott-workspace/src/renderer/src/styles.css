@@ -2872,11 +2872,19 @@
     width: 44px;
     height: 44px;
   }
-  /* The task page's controls a finger taps, on a phone however its pointer reports: properties and subtask fields. */
-  [data-bb-plugin="scott-workspace"] .tp-prop,
+  /* The task page's controls a finger taps, on a phone however its pointer reports. */
+  [data-bb-plugin="scott-workspace"] .tp-head .crumb,
+  [data-bb-plugin="scott-workspace"] .tp-ib,
+  [data-bb-plugin="scott-workspace"] .tp-side .tp-prop,
   [data-bb-plugin="scott-workspace"] .subtask-plus {
     min-height: 44px;
     min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-title {
+    min-height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"] .tp-subhead {
+    min-height: 52px;
   }
   [data-bb-plugin="scott-workspace"] .tp-check {
     width: 44px;
@@ -3016,17 +3024,6 @@
     min-height: 44px;
     box-shadow: none;
     background: none;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-head .crumb,
-  [data-bb-plugin="scott-workspace"] .tp-ib {
-    min-height: 44px;
-    min-width: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-title {
-    min-height: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .tp-subhead {
-    min-height: 52px;
   }
   [data-bb-plugin="scott-workspace"] .qa .qc,
   [data-bb-plugin="scott-workspace"] .qa .btn,
