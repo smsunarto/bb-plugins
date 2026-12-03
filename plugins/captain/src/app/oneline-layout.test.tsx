@@ -63,6 +63,8 @@ import { revealSnoozed } from "./snooze.tsx";
 
 /** An option from before options were capped at 12 columns. */
 const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
+/** An older option with no explanation, so its button holds only the name. */
+const LEGACY_PLAIN = "Skip the shared cache until the runners move to the new pool";
 
 // The phone branch: bb's phone breakpoints and a coarse pointer.
 const PHONE_WIDTH = 390;
@@ -261,7 +263,8 @@ const SURFACES: Surface[] = [
       ],
     },
     ASK,
-    [ASK],
+    // The selected item is the decision, so the note's text shows only in its tab.
+    [ASK, NOTE],
     async (slot) => {
       fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
     },
@@ -290,8 +293,8 @@ const SURFACES: Surface[] = [
   {
     name: "Overview tab: an ask open with option details, and Later",
     width: PANEL,
-    // The option's name truncates; its explanation is a sentence and wraps.
-    clips: [ASK],
+    // Each option's name truncates, with or without an explanation; an explanation is a sentence and wraps.
+    clips: [ASK, LEGACY_OPTION, LEGACY_PLAIN],
     html: () => {
       revealSnoozed(CAPTAIN);
       return capture(
@@ -301,6 +304,7 @@ const SURFACES: Surface[] = [
             asks: [
               {
                 ...decision,
+                options: [LEGACY_OPTION, "SQLite local", LEGACY_PLAIN],
                 optionDetails: [
                   "One cache every runner shares, so a dependency downloads once",
                   "Each runner keeps its own cache on disk",
