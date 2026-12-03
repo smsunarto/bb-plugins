@@ -1,0 +1,246 @@
+<div class="grid gap-2 grid-cols-[minmax(0,1fr)]">
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="captain"
+    data-bb-plugin-scope-captain=""
+    class="contents"
+  >
+    <section
+      aria-label="captain"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div data-bb-plugin-root="" data-bb-plugin="devin" data-bb-plugin-scope-devin="" class="contents">
+    <section
+      aria-label="devin"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="kitchen-sink"
+    data-bb-plugin-scope-kitchen-sink=""
+    class="contents"
+  >
+    <section
+      aria-label="kitchen-sink"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="kitchen-sink"
+    data-bb-plugin-scope-kitchen-sink=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="provider-codex"
+    data-bb-plugin-scope-provider-codex=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="scheduled-send"
+    data-bb-plugin-scope-scheduled-send=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="source-control"
+    data-bb-plugin-scope-source-control=""
+    class="contents"
+  >
+    <section
+      aria-label="source-control"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <section
+    aria-label="Child threads"
+    class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden"
+    style="min-height: 32px"
+  >
+    <button
+      type="button"
+      id="thread-prompt-banner-child-threads-toggle"
+      aria-label="Back to active child threads"
+      class="bg-background/70 shadow-xs ring-1 ring-border/60 flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-background/80 group/disclosure"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        color="currentColor"
+        class="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden="true"
+        data-icon="ChevronLeft"
+        data-icon-root=""
+      >
+        <path d=""></path></svg
+      ><span class="relative mr-1 inline-flex shrink-0"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          color="currentColor"
+          class="size-3.5 text-muted-foreground"
+          aria-hidden="true"
+          data-icon="ChildThread"
+          data-icon-root=""
+        >
+          <path d=""></path>
+          <path d=""></path>
+          <path d=""></path>
+          <path d=""></path></svg
+        ><span class="absolute -bottom-1.5 -right-1.5 inline-flex rounded-full bg-background"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            color="currentColor"
+            class="size-3 text-foreground/80"
+            aria-label="Needs input"
+            data-icon="CircleQuestion"
+            data-icon-root=""
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="10"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="1.5"
+            ></circle>
+            <path d=""></path>
+            <path d=""></path></svg></span></span
+      ><span class="animate-shine text-foreground min-w-0 flex-1 truncate text-left font-normal"
+        >Active child threads</span
+      >
+    </button>
+    <section
+      id="thread-prompt-banner-child-threads-body"
+      role="region"
+      aria-labelledby="thread-prompt-banner-child-threads-toggle"
+      aria-hidden="false"
+      class="grid overflow-hidden transition-[grid-template-rows,opacity,border-color] duration-200 ease-out grid-rows-[1fr] border-t border-border opacity-100"
+    >
+      <div class="overflow-hidden bg-popover">
+        <div class="px-3 pb-2 pt-2">
+          <div class="flex min-w-0 items-start justify-between gap-2">
+            <p
+              class="max-h-[calc(5lh+0.125rem)] min-w-0 flex-1 overflow-y-auto overscroll-contain break-words px-2.5 pt-0.5 text-xs text-foreground"
+            >
+              <a class="underline underline-offset-2" href="#" data-discover="true">Fixture text</a
+              >Fixture text <span class="text-muted-foreground">Fixture text</span>
+            </p>
+          </div>
+          <span aria-live="polite" class="sr-only"></span>
+          <div class="mt-1.5">
+            <section
+              aria-label="Approval needed"
+              data-testid="approval-banner"
+              data-presentation="inline"
+              class="flex min-h-0 min-w-0 flex-col text-xs text-muted-foreground"
+              data-sticky-footer-flex=""
+              style="max-height: 752px"
+            >
+              <div
+                class="-m-1 max-h-[40dvh] min-h-0 touch-pan-y overflow-y-auto overscroll-contain p-1"
+              >
+                <div>
+                  <ul
+                    class="min-w-0 max-w-full text-xs text-muted-foreground [overflow-wrap:anywhere] rounded-lg border border-border bg-card px-3 py-2"
+                  >
+                    <li>Fixture text</li>
+                    <li>Fixture text</li>
+                  </ul>
+                </div>
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <button
+                    class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active h-8 rounded-md px-3 text-xs mr-auto"
+                    type="button"
+                  >
+                    Fixture text</button
+                  ><button
+                    class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 border border-input bg-transparent hover:bg-state-hover hover:text-foreground h-8 rounded-md px-3 text-xs"
+                    type="button"
+                  >
+                    Fixture text</button
+                  ><button
+                    class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 bg-foreground text-background hover:bg-foreground/90 h-8 rounded-md px-3 text-xs"
+                    type="button"
+                  >
+                    Fixture text
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </section>
+  <section
+    aria-label="Thread context before sending"
+    class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden"
+    style="min-height: 35px"
+  >
+    <div class="flex items-center gap-0.5 text-xs text-muted-foreground p-1">
+      <div
+        data-bb-plugin-root=""
+        data-bb-plugin="source-control"
+        data-bb-plugin-scope-source-control=""
+        class="contents"
+      >
+        <span role="group" aria-label="Source Control" class="contents"
+          ><span
+            data-bb-plugin="source-control"
+            data-testid="sc-strip"
+            class="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap @max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1"
+            title="Fixture text"
+            data-bb-plugin-scope-source-control=""
+            ><span
+              class="flex max-w-full min-w-0 shrink-0 items-center gap-1.5 font-medium text-foreground max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]"
+              ><svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                color="currentColor"
+                class="size-3.5 shrink-0 text-foreground"
+                aria-hidden="true"
+                data-icon="GitBranch"
+                data-icon-root=""
+              >
+                <path d=""></path>
+                <path d=""></path>
+                <circle cx="5" cy="5" r="2" stroke="currentColor" stroke-width="1.5"></circle>
+                <circle cx="19" cy="5" r="2" stroke="currentColor" stroke-width="1.5"></circle>
+                <circle cx="5" cy="19" r="2" stroke="currentColor" stroke-width="1.5"></circle></svg
+              ><span class="min-w-0 truncate">Unpushed</span></span
+            ><span
+              class="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch"
+              ><span class="text-muted-foreground min-w-0 truncate">Fixture text</span
+              ><span class="text-(--tertiary-foreground) shrink-0">Fixture text</span></span
+            ></span
+          ></span
+        >
+      </div>
+      <div
+        data-bb-plugin-root=""
+        data-bb-plugin="source-control"
+        data-bb-plugin-scope-source-control=""
+        class="contents"
+      ></div>
+    </div>
+  </section>
+</div>

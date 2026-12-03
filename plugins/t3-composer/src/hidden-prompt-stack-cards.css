@@ -1,0 +1,36 @@
+/* The user's preference (BBP-276): hide bb's passive prompt-stack activity,
+ * the background activity card (bb labels it Background agents, Background
+ * commands, or Background activity) and the Active child threads card.
+ *
+ * Workaround t3-composer/hide-prompt-stack-activity. bb 0.51 renders each card
+ * as a PromptStackCard <section aria-label> and a direct child of the stack
+ * grid, [data-promptbox-shell] > div:first-child; a display:none grid item
+ * leaves no gap.
+ *
+ * Active child threads stays whenever it carries a child's pending question or
+ * permission: the needs-input icon (data-icon="CircleQuestion", aria-label
+ * "Needs input") in its header and rows, a question row
+ * ([data-child-question-row]), the open question's back header, or the inline
+ * interaction form ([data-presentation="inline"]).
+ *
+ * It ships in the plugin's stylesheet, which bb keeps attached, so a card that
+ * appears after load, or on a thread switch, is hidden from its first frame. On
+ * a cold page load bb attaches plugin stylesheets after it first paints the
+ * stack (10 to 19 frames in bb 0.51), so the cards show that long; only the
+ * theme's CSS arrives earlier, and that is public Monokai. */
+[data-promptbox-shell] > div:first-child > section[aria-label="Background agents"],
+[data-promptbox-shell] > div:first-child > section[aria-label="Background commands"],
+[data-promptbox-shell] > div:first-child > section[aria-label="Background activity"],
+[data-promptbox-shell]
+  > div:first-child
+  > section[aria-label="Child threads"]:not(
+    :has(
+      [data-icon="CircleQuestion"],
+      [aria-label="Needs input"],
+      [data-child-question-row],
+      [aria-label="Back to active child threads"],
+      [data-presentation="inline"]
+    )
+  ) {
+  display: none;
+}

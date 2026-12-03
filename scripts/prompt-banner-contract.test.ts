@@ -62,6 +62,18 @@ const PLUGIN_CARD_SELECTOR_ALLOWLIST = new Set<string>([
   "plugins/captain/src/app/overview-default.ts",
 ]);
 
+// workaround:t3-composer/hide-prompt-stack-activity begin
+/** The user asked to hide bb's background activity and Active child threads cards
+ *  (BBP-276). Only t3-composer's private stylesheet may select them, and only by these labels. */
+const HIDDEN_CORE_CARDS_CSS = "plugins/t3-composer/src/hidden-prompt-stack-cards.css";
+const HIDDEN_CORE_CARDS = new Map<string, RegExp>([
+  [
+    HIDDEN_CORE_CARDS_CSS,
+    /^(?:section)?\[aria-label="(?:Background agents|Background commands|Background activity|Child threads)"\]$/,
+  ],
+]);
+// workaround:t3-composer/hide-prompt-stack-activity end
+
 /** Single-card prompt-banner selectors that must never appear in plugin or theme code/CSS. */
 const SINGLE_CARD_PATTERNS: readonly { name: string; pattern: RegExp; cssOnly?: boolean }[] = [
   {
@@ -1807,6 +1819,9 @@ describe("prompt-stack banner contract", () => {
         }
         pattern.lastIndex = 0;
         for (const match of source.matchAll(pattern)) {
+          // workaround:t3-composer/hide-prompt-stack-activity begin
+          if (HIDDEN_CORE_CARDS.get(file)?.test(match[0])) continue;
+          // workaround:t3-composer/hide-prompt-stack-activity end
           const line = source.slice(0, match.index!).split("\n").length;
           violations.push(`${file}:${line} (${name}): ${lines[line - 1]?.trim()}`);
         }
@@ -1862,6 +1877,11 @@ describe("prompt-stack banner contract", () => {
         (file) =>
           file.endsWith(".css") && !file.includes("/themes/") && !file.includes("/scripts/"),
       )
+      // workaround:t3-composer/hide-prompt-stack-activity begin
+      // It hides the core activity cards whose chrome this contract checks;
+      // plugins/t3-composer/src/hidden-prompt-stack-cards.test.ts covers it.
+      .filter((file) => file !== HIDDEN_CORE_CARDS_CSS)
+      // workaround:t3-composer/hide-prompt-stack-activity end
       .sort();
     expect(pluginStylesheets).toContain("plugins/monokai/app/project-control.css");
     const injectedBbDomStyles = [

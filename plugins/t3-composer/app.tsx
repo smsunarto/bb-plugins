@@ -13,6 +13,9 @@ import { PromptBoxInternal } from "./src/PromptBoxInternal";
 import { useSettingKeywords } from "./src/composer-settings/useSettingKeywords";
 import "./src/composer.css";
 import "./app.css";
+// workaround:t3-composer/hide-prompt-stack-activity begin
+import "./src/hidden-prompt-stack-cards.css";
+// workaround:t3-composer/hide-prompt-stack-activity end
 
 /** Applies setting keywords typed in the draft; renders nothing. */
 function SettingKeywords() {

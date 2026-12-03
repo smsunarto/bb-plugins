@@ -125,6 +125,35 @@
       },
       "afterRemoval": ["cd plugins/t3-composer && bun run typecheck && bun run test"],
       "verify": "Open a thread with Captain, Source Control, bb--git changed files, Plan, Active child threads, and 1-item/2-item background agents across bb Monokai dark, default dark, and default light: every banner shares the same 32px height, crisp hairline, flat rest surface, disclosure divider, medium foreground labels, muted values (keeping 10px text-2xs badges), lightening hover without wiping :focus-visible rings or styling body buttons, and un-animated leading icons (preserving PluginAssetIcon masks)."
+    },
+    {
+      "id": "t3-composer/hide-prompt-stack-activity",
+      "defect": "bb 0.51 has no setting to hide the prompt stack's passive activity: the background activity card (aria-label Background agents, Background commands, or Background activity) and the Active child threads card (aria-label Child threads). The user hides both, so t3-composer's private stylesheet selects bb's markup: each card is a PromptStackCard <section aria-label> and a direct child of the stack grid, [data-promptbox-shell] > div:first-child. Active child threads stays while it holds a child's pending question or permission, marked by bb's needs-input icon (data-icon=\"CircleQuestion\", aria-label Needs input), [data-child-question-row], the Back to active child threads header, or an inline interaction [data-presentation=\"inline\"]. This is a user preference, not a bb defect: it breaks silently when bb renames those labels or markers, or wraps the stack or the cards.",
+      "verifiedOn": "0.51.0",
+      "files": [
+        "plugins/t3-composer/src/hidden-prompt-stack-cards.css",
+        "plugins/t3-composer/src/hidden-prompt-stack-cards.test.ts",
+        "scripts/fixtures/bb-0.51-prompt-stack/own.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/captain.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/queue.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/question.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/passive-child.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/agents-only.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/child-pending-collapsed.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/child-pending-expanded.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/child-question-open.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/child-permission-open.html",
+        "scripts/fixtures/bb-0.51-prompt-stack/bundle-excerpts.txt"
+      ],
+      "probe": {
+        "needed": "^(?=[\\s\\S]*?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\(0,\\w+\\.jsx\\)\\(\\`div\\`,\\{className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\w+\\}\\))(?=[\\s\\S]*?(\\w+)=\\(0,\\w+\\.jsxs\\)\\(\\`div\\`,\\{ref:\\w+,className:\\`grid gap-2 \\$\\{\\w+\\}\\`,children:\\[\\w+,\\w+\\]\\}\\)[\\s\\S]{0,600}?\"data-promptbox-shell\":\\`\\`,className:\\`space-y-2\\`,children:\\[\\1,)(?=[\\s\\S]*?\\(\\`section\\`,\\{ref:\\w+,\"aria-label\":\\w+,className:)(?=[\\s\\S]*?ariaLabel:\\`Child threads\\`)(?=[\\s\\S]*?\\`Background activity\\`:\\w+\\?\\`Background agents\\`:\\`Background commands\\`)(?=[\\s\\S]*?\"data-child-question-row\":)(?=[\\s\\S]*?\"aria-label\":\\`Needs input\\`)(?=[\\s\\S]*?\"aria-label\":\\`Back to active child threads\\`)(?=[\\s\\S]*?\"data-presentation\":\\`inline\\`)(?=[\\s\\S]*?name:\\`CircleQuestion\\`[^}]{0,120}\"aria-label\":\\`Needs input\\`)",
+        "fixed": null
+      },
+      "afterRemoval": [
+        "cd plugins/t3-composer && bun run typecheck && bun run test",
+        "bun test scripts/prompt-banner-contract.test.ts"
+      ],
+      "verify": "Run on every bb version change, whatever the probe reports: the probe proves only that bb's bundle still renders the shell with the stack grid as its direct child, the PromptStackCard section, the four labels, and the needs-input markers. On a test instance with live's plugins, open a thread with a running background command and a working child, and one with a running background agent: neither card shows after load, and the composer sits where it does in a thread with neither. Give a child a pending question and another a pending permission: the parent's Active child threads card shows collapsed, expanded, and with the question open. The Captain banner, thread context, queued messages, and the parent's own question cards still show. If anything differs, recapture the stacks into scripts/fixtures/bb-0.51-prompt-stack and update hidden-prompt-stack-cards.css."
     }
   ]
 }
