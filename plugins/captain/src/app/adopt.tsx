@@ -468,7 +468,9 @@ function GoalField({ value, onChange }: { value: string; onChange: (value: strin
         className={TOUCH}
         onChange={(event) => onChange(event.target.value.replace(/[\r\n]+/gu, " "))}
       />
-      <FieldDescription>The Captain gets this as soon as the thread is its crew.</FieldDescription>
+      <FieldDescription data-captain-prose="">
+        The Captain gets this as soon as the thread is its crew.
+      </FieldDescription>
     </KitField>
   );
 }
@@ -585,9 +587,13 @@ function Row({
 }) {
   return (
     <SelectItem value={value} disabled={disabled === true} className="[&>span]:min-w-0">
-      <span className="block truncate">{label}</span>
+      <span className="block truncate" title={label}>
+        {label}
+      </span>
       {note === undefined ? null : (
-        <span className="block truncate text-xs text-muted-foreground">{note}</span>
+        <span className="block truncate text-xs text-muted-foreground" title={note}>
+          {note}
+        </span>
       )}
     </SelectItem>
   );
