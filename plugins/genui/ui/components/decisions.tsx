@@ -168,9 +168,10 @@ function PlanRow({
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             <span
               className={cn(
-                "min-w-0 flex-1 basis-48 text-sm font-medium leading-5 [overflow-wrap:anywhere]",
+                "min-w-0 flex-1 basis-48 truncate text-sm font-medium leading-5",
                 checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/60",
               )}
+              title={step.title}
             >
               {step.title}
             </span>
@@ -555,7 +556,9 @@ export function Decision({ props }: { props: Props }) {
                   <TableHead key={index} scope="col" className="h-auto max-w-40 px-1 pb-2 text-center align-bottom text-foreground">
                     <span className="flex flex-col items-center gap-1">
                       {index === leader && !tiedLead ? <Pill tone="info">Leads</Pill> : null}
-                      <span className="[overflow-wrap:anywhere]">{option.name}</span>
+                      <span className="block max-w-40 truncate" title={option.name}>
+                        {option.name}
+                      </span>
                     </span>
                   </TableHead>
                 ))}
@@ -565,7 +568,9 @@ export function Decision({ props }: { props: Props }) {
               {model.criteria.map((criterion, criterionIndex) => (
                 <TableRow key={criterionIndex} className="border-b-0 border-t border-border hover:bg-transparent">
                   <TableHead scope="row" className="h-10 max-w-56 py-1 pl-0 pr-3 font-normal">
-                    <span className="block text-sm leading-5 text-foreground">{criterion.name}</span>
+                    <span className="block truncate text-sm leading-5 text-foreground" title={criterion.name}>
+                      {criterion.name}
+                    </span>
                     {criterion.note === null ? null : <span className="block text-xs leading-4 text-muted-foreground">{criterion.note}</span>}
                   </TableHead>
                   <TableCell className="h-10 py-1 pl-0 pr-3">{weightCell(criterionIndex)}</TableCell>
@@ -601,7 +606,9 @@ export function Decision({ props }: { props: Props }) {
           <ul aria-label="Pros and cons" className="m-0 hidden min-w-0 list-none grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-2 p-0 @lg:grid">
             {model.options.map((option, index) => (
               <li key={index} className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface-recessed px-3 py-3">
-                <span className="text-xs font-medium leading-4 text-foreground">{option.name}</span>
+                <span className="min-w-0 truncate text-xs font-medium leading-4 text-foreground" title={option.name}>
+                  {option.name}
+                </span>
                 <ProsCons pros={option.pros} cons={option.cons} note={option.note} />
               </li>
             ))}
@@ -613,9 +620,11 @@ export function Decision({ props }: { props: Props }) {
             <span className={CAPTION}>Weights</span>
             {model.criteria.map((criterion, index) => (
               <div key={index} className="flex min-w-0 items-center justify-between gap-3">
-                <span className="min-w-0 text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
-                  {criterion.name}
-                  {criterion.note === null ? null : <span className="block text-xs leading-4 text-muted-foreground">{criterion.note}</span>}
+                <span className="flex min-w-0 flex-col">
+                  <span className="min-w-0 truncate text-sm leading-5 text-foreground" title={criterion.name}>
+                    {criterion.name}
+                  </span>
+                  {criterion.note === null ? null : <span className="text-xs leading-4 text-muted-foreground">{criterion.note}</span>}
                 </span>
                 {weightCell(index)}
               </div>
@@ -628,7 +637,9 @@ export function Decision({ props }: { props: Props }) {
                 <li key={entry.index} className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface-recessed px-3 py-3">
                   <div className="flex min-w-0 items-baseline gap-2">
                     <span className="text-xs tabular-nums text-muted-foreground">#{position + 1}</span>
-                    <span className="min-w-0 flex-1 text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{option.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-foreground" title={option.name}>
+                      {option.name}
+                    </span>
                     {entry.index === leader && !tiedLead ? <Pill tone="info">Leads</Pill> : null}
                     <span className="text-[15px] font-semibold tabular-nums text-foreground">{formatNumber(entry.total)}</span>
                   </div>
@@ -766,9 +777,11 @@ function EstimateRow({
   return (
     <li ref={rise} className={cn(ESTIMATE_GRID, "items-center gap-y-1 py-2")}>
       <div className="flex min-w-0 flex-col">
-        <span className="text-sm leading-5 text-foreground [overflow-wrap:anywhere]">
-          {task.title}
-          {edited ? <span className="ml-1 text-[11px] text-muted-foreground">edited</span> : null}
+        <span className="flex min-w-0 items-baseline gap-1">
+          <span className="min-w-0 truncate text-sm leading-5 text-foreground" title={task.title}>
+            {task.title}
+          </span>
+          {edited ? <span className="shrink-0 text-[11px] text-muted-foreground">edited</span> : null}
         </span>
         {estimate.error === null ? null : <span className="text-xs leading-4 text-destructive">Not counted: {estimate.error}</span>}
       </div>

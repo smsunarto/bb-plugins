@@ -153,7 +153,7 @@ function CommitRow({ threadId, commit, now }: { threadId: string; commit: Commit
           )}
         />
         <span className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3">
-          <span className="min-w-0 flex-1 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere] sm:truncate" title={commit.subject}>
+          <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground" title={commit.subject}>
             {commit.subject}
           </span>
           <span className="flex shrink-0 items-baseline gap-2 text-[11px] leading-4 text-muted-foreground">

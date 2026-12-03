@@ -315,7 +315,12 @@ export function Checklist({ props }: { props: PropsOf<"Checklist"> }) {
               className="relative flex w-fit max-w-full items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <Checkbox id={id} checked={checked} onCheckedChange={() => toggle(option)} {...keepTyping} className="mt-0.5" />
-              <Label htmlFor={id} {...keepTyping} className={cn("min-w-0 cursor-pointer text-sm font-normal leading-5 text-foreground [overflow-wrap:anywhere]", ROW_TARGET)}>
+              <Label
+                htmlFor={id}
+                {...keepTyping}
+                title={option === null ? undefined : String(option)}
+                className={cn("min-w-0 cursor-pointer truncate text-sm font-normal leading-5 text-foreground", ROW_TARGET)}
+              >
                 {option === null ? "None" : String(option)}
               </Label>
             </div>

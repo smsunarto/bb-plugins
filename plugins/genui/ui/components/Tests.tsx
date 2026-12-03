@@ -409,7 +409,7 @@ function Failure({ test }: { test: TestCase }) {
               <Chevron open={open} />
               <StatusMark status="failed" />
             </span>
-            <span className="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground" title={test.name}>
               {test.name}
             </span>
             <Detail detail={test.detail} />
@@ -617,7 +617,7 @@ function Summary({ run, title }: { run: TestRun; title: string | null }) {
       <div className="flex min-w-0 items-start gap-2">
         <StatusMark status={failed > 0 ? "failed" : passed > 0 ? "passed" : "skipped"} className="mt-[3px] size-4" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+          <h3 className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground" title={title ?? verdict}>
             {title ?? verdict}
           </h3>
           {title === null ? null : <span className="text-xs leading-5 text-muted-foreground">{verdict}</span>}

@@ -115,7 +115,7 @@ export function KeyValue({ props }: { props: Props }) {
             key={index}
             className="col-span-full grid grid-cols-subgrid gap-y-1 border-b border-border/60 py-2 first:pt-0 last:border-b-0 last:pb-0"
           >
-            <dt className="min-w-0 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere] @sm:text-sm">
+            <dt className="min-w-0 truncate text-xs leading-5 text-muted-foreground @sm:text-sm" title={label}>
               {label}
             </dt>
             <dd className="m-0 min-w-0 text-foreground [overflow-wrap:anywhere]">
@@ -134,7 +134,7 @@ function TimelineItem({ entry, last, timed }: { entry: TimelineEntry; last: bool
     <li ref={ref} className="col-span-full grid grid-cols-subgrid">
       {/* Wide containers give times their own column; narrow ones put them above the title. */}
       {timed ? (
-        <span className="hidden text-xs leading-5 text-muted-foreground tabular-nums [overflow-wrap:anywhere] @sm:block">
+        <span className="hidden min-w-0 truncate text-xs leading-5 text-muted-foreground tabular-nums @sm:block" title={entry.time ?? undefined}>
           {entry.time}
         </span>
       ) : null}
@@ -144,10 +144,14 @@ function TimelineItem({ entry, last, timed }: { entry: TimelineEntry; last: bool
       </div>
       <div className={cn("flex min-w-0 flex-col gap-1", !last && "pb-4")}>
         {entry.time === null ? null : (
-          <span className="text-xs leading-4 text-muted-foreground tabular-nums @sm:hidden">{entry.time}</span>
+          <span className="min-w-0 truncate text-xs leading-4 text-muted-foreground tabular-nums @sm:hidden" title={entry.time}>
+            {entry.time}
+          </span>
         )}
         {entry.title === "" ? null : (
-          <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{entry.title}</span>
+          <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={entry.title}>
+            {entry.title}
+          </span>
         )}
         {entry.detail === null ? null : (
           <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{entry.detail}</span>

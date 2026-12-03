@@ -765,10 +765,16 @@ export function MapView({ props }: { props: Props }) {
                           {number(index)}
                         </span>
                         <span className="flex min-w-0 flex-col gap-1">
-                          <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{place.name}</span>
-                          {place.note === null ? null : <span className="text-xs leading-4 text-muted-foreground">{place.note}</span>}
+                          <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={place.name}>
+                            {place.name}
+                          </span>
+                          {place.note === null ? null : (
+                            <span data-slot="place-description" className="text-xs leading-4 text-muted-foreground">
+                              {place.note}
+                            </span>
+                          )}
                           {status === null ? null : (
-                            <span className={cn("text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")}>{status}</span>
+                            <span className={cn("truncate text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")}>{status}</span>
                           )}
                         </span>
                       </button>

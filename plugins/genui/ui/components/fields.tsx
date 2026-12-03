@@ -225,9 +225,11 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
             >
               <RadioGroupItem id={id} value={String(index)} {...keepTyping} className="mt-0.5 shrink-0" />
               <Label htmlFor={id} {...keepTyping} className={cn("flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-sm font-normal leading-5 text-foreground", ROW_TARGET)}>
-                <span className="[overflow-wrap:anywhere]">{itemText(option.value)}</span>
+                <span className="min-w-0 truncate" title={itemText(option.value)}>
+                  {itemText(option.value)}
+                </span>
                 {option.detail === null ? null : (
-                  <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+                  <span data-slot="option-description" className="whitespace-normal text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
                     {option.detail}
                   </span>
                 )}
@@ -389,9 +391,10 @@ function ListEditorRow({
           onClick={onEdit}
           aria-label={`${shown}, edit`}
           className={cn(
-            "min-w-0 flex-1 cursor-text rounded-md px-1 py-1 text-left text-sm leading-5 text-foreground transition-colors duration-150 [overflow-wrap:anywhere] hover:bg-surface-recessed",
+            "min-w-0 flex-1 cursor-text truncate rounded-md px-1 py-1 text-left text-sm leading-5 text-foreground transition-colors duration-150 hover:bg-surface-recessed",
             FOCUS_RING,
           )}
+          title={shown}
         >
           {shown}
         </button>

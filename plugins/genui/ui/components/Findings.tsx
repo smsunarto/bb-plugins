@@ -160,7 +160,7 @@ function Summary({
   return (
     <div ref={fade} className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-col">
-        <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{heading}</h3>
+        <h3 className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground" title={heading}>{heading}</h3>
         {caption === "" ? null : <span className="text-xs leading-5 text-muted-foreground">{caption}</span>}
       </div>
       {verdict === null ? null : (
@@ -361,7 +361,9 @@ function LifecycleView({ finding }: { finding: Finding }) {
     <div className="flex min-w-0 flex-col gap-1 rounded-md bg-surface-recessed px-3 py-2">
       <span className="flex min-w-0 items-start gap-1 text-xs font-medium leading-5 text-foreground">
         <span aria-hidden className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", TONE_DOT[style.tone])} />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{statusSentence(finding)}</span>
+        <span className="min-w-0 truncate" title={statusSentence(finding)}>
+          {statusSentence(finding)}
+        </span>
       </span>
       {finding.note === null ? null : (
         <p className="m-0 pl-2.5 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
@@ -421,7 +423,7 @@ function FindingRow({
               <SeverityMark severity={finding.severity} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className={cn("text-[13px] leading-5 [overflow-wrap:anywhere]", isResolved(finding) ? "text-muted-foreground" : "text-foreground", !open && "line-clamp-2")}>
+              <span className={cn("min-w-0 truncate text-[13px] leading-5", isResolved(finding) ? "text-muted-foreground" : "text-foreground")} title={finding.title}>
                 <ToolText text={finding.title} />
               </span>
               {mode !== "file" && where !== null ? (

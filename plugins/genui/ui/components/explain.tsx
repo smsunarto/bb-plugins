@@ -88,7 +88,7 @@ function DealtStep({ step, from }: { step: WalkthroughStep; from: number }) {
   return (
     <div ref={enter} className="flex min-w-0 flex-col gap-3">
       {step.title === "" ? null : (
-        <h4 className="m-0 text-[15px] font-medium leading-6 text-foreground [overflow-wrap:anywhere]">{step.title}</h4>
+        <h4 className="m-0 min-w-0 truncate text-[15px] font-medium leading-6 text-foreground" title={step.title}>{step.title}</h4>
       )}
       <StepContent step={step} />
     </div>
@@ -137,7 +137,9 @@ function AllSteps({ steps }: { steps: readonly WalkthroughStep[] }) {
           <div className={cn("flex min-w-0 flex-col gap-2", index < steps.length - 1 && "pb-5")}>
             <span className="sr-only">Step {index + 1}: </span>
             {step.title === "" ? null : (
-              <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{step.title}</span>
+              <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={step.title}>
+                {step.title}
+              </span>
             )}
             <StepContent step={step} />
           </div>
@@ -312,9 +314,13 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
         </span>
       )}
       <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{row.title}</span>
+        <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={row.title}>
+          {row.title}
+        </span>
         {row.detail === null ? null : (
-          <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{row.detail}</span>
+          <span data-slot="list-description" className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+            {row.detail}
+          </span>
         )}
       </span>
       <ListValue value={row.value} />
@@ -545,7 +551,9 @@ function DayEvents({ date, events, heading }: { date: Day; events: readonly Cale
           {events.map((event, index) => (
             <li key={`${dayKey(date)}:${index}`} className="flex min-w-0 items-start gap-2 text-sm leading-5 text-foreground">
               <span aria-hidden className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", TONE_DOT[event.tone])} />
-              <span className="min-w-0 [overflow-wrap:anywhere]">{event.title || "Untitled event"}</span>
+              <span className="min-w-0 truncate" title={event.title || undefined}>
+                {event.title || "Untitled event"}
+              </span>
             </li>
           ))}
         </ul>

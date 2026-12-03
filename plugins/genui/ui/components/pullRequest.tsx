@@ -55,9 +55,11 @@ export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
         {items.map((item, index) => (
           <li key={index} className="flex min-w-0 flex-wrap items-center gap-x-2">
             {item.url === null ? (
-              <span className="min-w-0 [overflow-wrap:anywhere]">{item.text}</span>
+              <span className="min-w-0 truncate" title={item.text}>
+                {item.text}
+              </span>
             ) : (
-              <UrlLink href={item.url} className={cn("min-w-0 rounded-sm [overflow-wrap:anywhere]", FOCUS_RING)}>
+              <UrlLink href={item.url} title={item.text} className={cn("min-w-0 truncate rounded-sm", FOCUS_RING)}>
                 {item.text}
               </UrlLink>
             )}

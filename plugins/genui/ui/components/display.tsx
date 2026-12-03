@@ -45,9 +45,10 @@ export function Metric({ props }: { props: Props }) {
       <span className="truncate text-xs text-muted-foreground">{text(props.label)}</span>
       <span
         className={cn(
-          "break-words text-xl font-semibold leading-7 tracking-[-0.02em] tabular-nums",
+          "min-w-0 truncate text-xl font-semibold leading-7 tracking-[-0.02em] tabular-nums",
           TONE_TEXT[tone(props.tone)] || "text-foreground",
         )}
+        title={text(props.value)}
       >
         {text(props.value)}
       </span>
@@ -76,7 +77,7 @@ export function Badge({ props }: { props: Props }) {
     );
   }
   return (
-    <BadgeView variant={TONE_BADGE[toneName]} className="w-fit max-w-full self-start whitespace-normal font-medium [overflow-wrap:anywhere]">
+    <BadgeView variant={TONE_BADGE[toneName]} title={label} className="w-fit max-w-full self-start font-medium">
       {label}
     </BadgeView>
   );

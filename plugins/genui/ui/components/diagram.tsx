@@ -267,7 +267,7 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
             ) : (
               <div key={detail.key} className="flex min-w-0 flex-col gap-2 pt-3">
                 <div className="flex min-w-0 items-start justify-between gap-3">
-                  <h4 className="m-0 min-w-0 text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+                  <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={title}>
                     {title}
                   </h4>
                   <IconButton label={`Close ${title}`} onClick={() => setSelected(null)} className="-my-0.5">

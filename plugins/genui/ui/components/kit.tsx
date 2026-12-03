@@ -120,7 +120,10 @@ export function Heading({
   return (
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
       <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col">
-        <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+        <h3
+          className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground"
+          title={typeof title === "string" ? title : undefined}
+        >
           {title}
         </h3>
         {meta === undefined || meta === null ? null : (

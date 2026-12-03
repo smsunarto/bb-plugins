@@ -261,7 +261,7 @@ function JobRow({ job, label, openId, span, opened, inline }: { job: PipelineJob
         </span>
         <span
           title={job.name}
-          className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]", job.status === "failure" && "font-medium")}
+          className={cn("min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground", job.status === "failure" && "font-medium")}
         >
           {label === job.name ? job.name : <><span className="sr-only">{job.name.slice(0, job.name.length - label.length)}</span>{label}</>}
         </span>
@@ -537,7 +537,7 @@ function Header({ run }: { run: PipelineRun }) {
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-start gap-2">
         <StatusMark status={run.status} className="mt-[3px] size-4" />
-        <h3 className="m-0 min-w-0 flex-1 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]">
+        <h3 className="m-0 min-w-0 flex-1 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground" title={title}>
           {title}
         </h3>
         {run.url === null ? null : <OutLink url={run.url} label="Open the run" />}

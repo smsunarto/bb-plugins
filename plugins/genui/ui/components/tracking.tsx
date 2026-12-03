@@ -104,7 +104,7 @@ function Frame({ label, children }: { label: string; children: ReactNode }) {
 function Heading({ title, meta }: { title: string; meta: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{title}</h3>
+      <h3 className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground" title={title}>{title}</h3>
       {meta === null ? null : <p className="m-0 text-xs leading-5 text-muted-foreground">{meta}</p>}
     </div>
   );
@@ -322,7 +322,9 @@ function Card({ card, today, open, onToggle }: { card: BoardCard; today: number;
         {card.agents > 0 ? <LiveDot agents={card.agents} /> : null}
         <Owners names={card.owners} />
       </span>
-      <span className="line-clamp-3 text-[13px] leading-[18px] text-foreground [overflow-wrap:anywhere]">{card.title}</span>
+      <span className="min-w-0 truncate text-[13px] leading-[18px] text-foreground" title={card.title}>
+        {card.title}
+      </span>
       {shownLabels.length > 0 || meta.length > 0 ? (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-4">
           {shownLabels.map((label) => (
@@ -707,7 +709,9 @@ function ItemDetail({ item, roadmap, onClose }: { item: RoadmapItem; roadmap: Ro
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-surface-recessed px-3 py-3">
       <div className="flex min-w-0 items-start gap-2">
-        <span className="min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{item.title}</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground" title={item.title}>
+          {item.title}
+        </span>
         <Pill tone={ROADMAP_TONE[item.status]}>{item.milestone ? "Milestone" : ROADMAP_STATUS_LABEL[item.status]}</Pill>
         {onClose === undefined ? null : (
           <IconButton label="Close" onClick={onClose} className="size-5">
@@ -1117,7 +1121,9 @@ function HealthRow({ item, today }: { item: HealthItem; today: number }) {
     >
       <li ref={rise}>
         <div className="col-start-1 row-start-1 flex min-w-0 flex-col gap-1">
-          <span className="text-[13px] font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{item.name}</span>
+          <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-foreground" title={item.name}>
+            {item.name}
+          </span>
           {item.note === null ? null : <Markdown content={item.note} className={cn(SMALL_PROSE, "text-muted-foreground")} />}
         </div>
         <Pill tone={tone} className="col-start-2 row-start-1 justify-self-end @xl:justify-self-start">

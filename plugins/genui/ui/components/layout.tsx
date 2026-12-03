@@ -20,8 +20,9 @@ function CardTitle({ title, nested }: { title: string | null; nested: boolean })
   if (title === null || title === "") return null;
   return (
     <h3
+      title={title}
       className={cn(
-        "m-0 text-balance text-foreground",
+        "m-0 min-w-0 truncate text-foreground",
         nested ? "text-sm font-medium leading-5" : "text-[17px] font-semibold leading-6 tracking-[-0.01em]",
       )}
     >
@@ -209,7 +210,9 @@ export function Details({ props }: { props: Props }) {
               open && "rotate-90",
             )}
           />
-          <span className="min-w-0 flex-1 text-balance [overflow-wrap:anywhere]">{text(props.title)}</span>
+          <span className="min-w-0 flex-1 truncate" title={text(props.title)}>
+            {text(props.title)}
+          </span>
         </CollapsibleTrigger>
         {/* Kept mounted once opened (forceMount), so a closed body keeps its state; hidden while closed. */}
         <CollapsibleContent
