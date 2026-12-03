@@ -130,7 +130,9 @@ function ProjectMenu({
         <Button variant={trigger.variant} className={cn("gap-2", trigger.className)}>
           <ProjectSwatch project={project} />
           <span className="sr-only">Project: </span>
-          <span className="truncate">{project?.name ?? "…"}</span>
+          <span className="truncate" title={project?.name}>
+            {project?.name ?? "…"}
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-56 p-0" align="start">
@@ -149,7 +151,9 @@ function ProjectMenu({
                   }}
                 >
                   <ProjectSwatch project={candidate} />
-                  <span className="flex-1 truncate">{candidate.name}</span>
+                  <span className="flex-1 truncate" title={candidate.name}>
+                    {candidate.name}
+                  </span>
                   {candidate.id === task.projectId ? (
                     <Icon name="Check" className="size-3.5" />
                   ) : (
@@ -219,7 +223,9 @@ function DispatchTargetMenu({
             <Icon name="ArrowUpRight" className="size-3.5 shrink-0" />
             <span className="sr-only">Dispatch target: </span>
             {linkedBbProjectId !== null ? (
-              <span className="truncate">{linkedName ?? linkedBbProjectId}</span>
+              <span className="truncate" title={linkedName ?? linkedBbProjectId}>
+                {linkedName ?? linkedBbProjectId}
+              </span>
             ) : (
               <span className="truncate text-muted-foreground">Link a bb project…</span>
             )}
@@ -452,7 +458,9 @@ export function PropertiesRail({
             {active.map((thread) => (
               <span key={thread.id} className="flex items-center gap-1 font-medium text-success">
                 <StatusDot tone="success" size="sm" pulse />
-                <span className="truncate">{activeWorkLabel([thread])}</span>
+                <span className="truncate" title={activeWorkLabel([thread])}>
+                  {activeWorkLabel([thread])}
+                </span>
               </span>
             ))}
           </div>

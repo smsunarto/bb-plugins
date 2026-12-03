@@ -236,7 +236,9 @@ export function RuleCard({
               aria-label={`Scope: ${scopeSummary(rule.when, targets)}`}
             >
               <Icon name="Filter" className="size-3.5 shrink-0" aria-hidden />
-              <span className="truncate">{scopeSummary(rule.when, targets)}</span>
+              <span className="truncate" title={scopeSummary(rule.when, targets)}>
+                {scopeSummary(rule.when, targets)}
+              </span>
               <Icon
                 name="ChevronDown"
                 className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}

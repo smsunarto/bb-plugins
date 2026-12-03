@@ -139,7 +139,9 @@ function SubTasksSection({
             >
               <StatusIcon status={subtask.status} />
               <span className="shrink-0 text-xs text-muted-foreground">{subtask.key}</span>
-              <span className="min-w-0 truncate">{subtask.title}</span>
+              <span className="min-w-0 truncate" title={subtask.title}>
+                {subtask.title}
+              </span>
             </button>
           </Item>
         ))}
@@ -374,7 +376,9 @@ function TaskDetail({ task }: { task: Task }) {
                   Sub-task of
                   <StatusIcon status={parentTask.status} className="size-3" />
                   <span className="font-medium text-foreground">{parentTask.key}</span>
-                  <span className="min-w-0 truncate">{parentTask.title}</span>
+                  <span className="min-w-0 truncate" title={parentTask.title}>
+                    {parentTask.title}
+                  </span>
                 </Button>
               ) : null}
               <SubTaskDonut

@@ -159,7 +159,9 @@ function LabelsSection() {
                     className="size-2.5 shrink-0 rounded-sm"
                     style={{ backgroundColor: project.color }}
                   />
-                  <span className="min-w-0 truncate">{project.name}</span>
+                  <span className="min-w-0 truncate" title={project.name}>
+                    {project.name}
+                  </span>
                 </span>
               </SelectItem>
             ))}
@@ -443,7 +445,9 @@ function FolderRow({
         </>
       ) : (
         <>
-          <span className="flex-1 truncate text-sm">{folder.name}</span>
+          <span className="flex-1 truncate text-sm" title={folder.name}>
+            {folder.name}
+          </span>
           <Select
             value={folder.parentFolderId ?? ROOT_PARENT}
             onValueChange={(value) => void onMove(value === ROOT_PARENT ? null : value)}

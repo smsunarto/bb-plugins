@@ -248,7 +248,9 @@ function MentionRow({
       ) : (
         <HugeiconsIcon icon={BubbleChatIcon} className="size-3.5 shrink-0 text-muted-foreground" />
       )}
-      <span className="min-w-0 flex-1 truncate">{item.title}</span>
+      <span className="min-w-0 flex-1 truncate" title={item.title}>
+        {item.title}
+      </span>
     </button>
   );
 }

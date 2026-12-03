@@ -99,7 +99,9 @@ const TreeRow = memo(function TreeRow({
             !open && "-rotate-90",
           )}
         />
-        <span className="min-w-0 truncate">{node.name}</span>
+        <span className="min-w-0 truncate" title={node.name}>
+          {node.name}
+        </span>
       </button>
     );
   const { file } = node;
@@ -119,7 +121,9 @@ const TreeRow = memo(function TreeRow({
       )}
     >
       <FileStatus kind={file.kind} />
-      <span className="min-w-0 flex-1 truncate">{node.name}</span>
+      <span className="min-w-0 flex-1 truncate" title={node.name}>
+        {node.name}
+      </span>
       {file.binary ? null : (
         <span className="shrink-0 font-mono text-[11px] text-(--tertiary-foreground) tabular-nums">
           <span className="text-success-foreground">+{file.additions}</span>{" "}

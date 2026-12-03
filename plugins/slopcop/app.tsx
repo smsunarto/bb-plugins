@@ -166,7 +166,9 @@ function Chip({
       className="max-w-full"
       title={typeof children === "string" ? children : undefined}
     >
-      <span className="truncate">{children}</span>
+      <span className="truncate" title={typeof children === "string" ? children : undefined}>
+        {children}
+      </span>
     </Badge>
   );
 }
@@ -277,7 +279,9 @@ function RulesList({
                 className="max-w-full font-mono text-muted-foreground"
                 title={rule.repo}
               >
-                <span className="truncate">{rule.repo}</span>
+                <span className="truncate" title={rule.repo}>
+                  {rule.repo}
+                </span>
               </Badge>
               {rule.mode === "shadow" ? (
                 <Chip tone="trigger">shadow</Chip>

@@ -342,7 +342,9 @@ function AccountPicker({
               ))}
             </span>
           )}
-          <span className="max-w-36 truncate">{label}</span>
+          <span className="max-w-36 truncate" title={label}>
+            {label}
+          </span>
           {accounts.length > 1 ? <Chevron /> : null}
         </Button>
       </DropdownMenuTrigger>

@@ -224,7 +224,11 @@ export const FindingsCard = memo(function FindingsCard({
         >
           {fixLabel(fix)}
         </CompactButton>
-        {fix.error ? <FieldError className="min-w-0 truncate">{fix.error}</FieldError> : null}
+        {fix.error ? (
+          <FieldError className="min-w-0 truncate" title={fix.error}>
+            {fix.error}
+          </FieldError>
+        ) : null}
         <span className="min-w-0 flex-1" />
         <CompactButton
           size="sm"

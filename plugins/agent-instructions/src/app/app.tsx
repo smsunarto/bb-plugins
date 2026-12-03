@@ -178,7 +178,9 @@ function PhoneBar({ subPath }: { subPath: string }) {
           onClick={() => navigate.toPluginPanel("instructions", { subPath: parent.subPath })}
         >
           <Icon name="ChevronLeft" className="size-4" aria-hidden />
-          <span className="truncate">{parent.label}</span>
+          <span className="truncate" title={parent.label}>
+            {parent.label}
+          </span>
         </Button>
       )}
     </nav>

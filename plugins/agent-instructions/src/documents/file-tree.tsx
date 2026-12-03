@@ -151,7 +151,9 @@ const TreeRow = memo(function TreeRow({
         aria-hidden
         className="size-3.5 shrink-0"
       />
-      <span className="min-w-0 flex-1 truncate">{node.name}</span>
+      <span className="min-w-0 flex-1 truncate" title={node.name}>
+        {node.name}
+      </span>
       {absent && <span className="shrink-0 text-[11px] text-muted-foreground">Not created</span>}
     </button>
   );

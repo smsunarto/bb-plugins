@@ -236,7 +236,9 @@ function NewTaskAttributesRow({
                     className="size-2.5 shrink-0 rounded-sm"
                     style={{ backgroundColor: entry.color }}
                   />
-                  <span className="min-w-0 truncate">{entry.name}</span>
+                  <span className="min-w-0 truncate" title={entry.name}>
+                    {entry.name}
+                  </span>
                 </span>
               </SelectItem>
             ))}

@@ -408,7 +408,9 @@ export function DispatchControl({
             <DropdownMenuLabel>Dispatch with preset (A)</DropdownMenuLabel>
             {(presets ?? []).map((preset) => (
               <DropdownMenuItem key={preset.id} onSelect={() => void pickPreset(preset)}>
-                <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+                <span className="min-w-0 flex-1 truncate" title={preset.name}>
+                  {preset.name}
+                </span>
                 <span className="text-xs text-muted-foreground">{preset.modelId}</span>
                 {preset.id === current?.id ? <Icon name="Check" className="size-3.5" /> : null}
               </DropdownMenuItem>

@@ -642,7 +642,9 @@ function LocalLine({
       {!name ? (
         <span className="text-muted-foreground">This thread has no branch of its own here</span>
       ) : pr ? (
-        <span className="min-w-0 truncate font-mono text-muted-foreground">{name}</span>
+        <span className="min-w-0 truncate font-mono text-muted-foreground" title={name}>
+          {name}
+        </span>
       ) : null}
       <span className="text-muted-foreground">
         {name && !pr ? "" : "· "}

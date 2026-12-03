@@ -149,7 +149,9 @@ export function AttachmentChip({
           className={cn("size-3", broken ? undefined : "text-muted-foreground")}
         />
       )}
-      <span className="max-w-40 truncate">{entry.file.name}</span>
+      <span className="max-w-40 truncate" title={entry.file.name}>
+        {entry.file.name}
+      </span>
       <span className={cn("text-2xs", broken ? "text-destructive/80" : "text-muted-foreground")}>
         {formatFileSize(entry.file.size)}
       </span>

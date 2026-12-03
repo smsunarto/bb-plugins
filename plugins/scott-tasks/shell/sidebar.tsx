@@ -140,7 +140,9 @@ function PresetsSection({
         {rows.map((preset) => (
           <SidebarRow key={preset.id} onClick={() => onOpen(preset)}>
             <Icon name="Bot" className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+            <span className="min-w-0 flex-1 truncate" title={preset.name}>
+              {preset.name}
+            </span>
             {preset.environmentKind === "new-worktree" ? (
               <Hint label="Spawns a new worktree" side="left">
                 <span

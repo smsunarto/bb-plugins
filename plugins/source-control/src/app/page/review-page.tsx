@@ -357,7 +357,9 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-4">
           <StatusMenu detail={detail} draft={draft} />
           <PrNumber number={row.number} />
-          <span className="min-w-0 truncate font-mono text-foreground">{row.branch}</span>
+          <span className="min-w-0 truncate font-mono text-foreground" title={row.branch}>
+            {row.branch}
+          </span>
           {row.baseRef ? (
             <>
               <ArrowRight />
