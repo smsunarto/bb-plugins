@@ -68,7 +68,7 @@ export const FILES: Ported[] = [
   r(
     "keyboard.test.ts",
     "adapted",
-    "Only the hover-targeting cases; the calendar, sidebar, agent, settings and In flight cases go with their features. Keys are aimed at the page root.",
+    "Only the hover-targeting cases; the calendar, sidebar, agent, settings and In flight cases go with their features. Keys are aimed at the page root. Adds the activation-key cases.",
   ),
   r("textField.test.ts", "verbatim"),
   r("keyHints.test.ts", "verbatim"),
@@ -80,7 +80,7 @@ export const FILES: Ported[] = [
   r(
     "Detail.tsx",
     "adapted",
-    "Task page without the session, owner and chat strip pieces; the title saves through saver.ts with the text it showed.",
+    "Task page without the session, owner and chat strip pieces; the title saves through saver.ts with the text it showed and sits on one line until focused.",
   ),
   r("Peek.tsx"),
   r("TitleText.tsx", "adapted", "Plain links; yoji's integrations link handling cut."),
@@ -123,7 +123,7 @@ export const FILES: Ported[] = [
   r(
     "keyboard.ts",
     "adapted",
-    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox. ⌘Z also works over the Tags sheet.",
+    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox. ⌘Z also works over the Tags sheet. A control the keyboard focused keeps Enter and Space for itself.",
   ),
   {
     from: "src/renderer/src/keyboard.ts",
@@ -341,6 +341,7 @@ const NOTES = [
   "  Departures: secondary text keeps bb's 55% tier (Monokai's 4.5:1 floor; yoji's is 34%), the toast is solid",
   "  (yoji's blur needs a raw colour mix), and corners over 8px other than pills use bb's 8px. Tomorrow and In",
   "  Progress use the theme's bright yellow, so Today and Tomorrow differ.",
+  "- A quick-added task's row is shown and scrolled to without yoji's reveal fill.",
   "- With no project yet, the project row is hidden as in yoji; the header's + starts the first project. On a",
   "  phone the header drops List and Board, which the Display popover also offers.",
   "- yoji `82cfcd4` was reviewed: its changes since `62f6881` are first run, inbox, chats and blossom, all cut here.",

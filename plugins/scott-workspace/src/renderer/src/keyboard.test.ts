@@ -103,6 +103,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("activation keys", () => {
+  // Workspace: a focused control, such as the header's New project, takes Enter and Space itself.
+  const control = (clicked: boolean) => ({
+    matches: (selector: string) => selector.includes("button"),
+    closest: (selector: string) =>
+      selector.includes("data-bb-plugin") || (clicked && selector === "[data-pointer]") ? {} : null,
+  });
+
+  it("lets a keyboard-focused control take Enter and Space", () => {
+    ui.page = "tasks";
+    for (const key of ["Enter", " "]) {
+      const e = press(key, { target: control(false) });
+      expect(e.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(commands.openSel).not.toHaveBeenCalled();
+  });
+
+  it("keeps Enter as the open key after a click", () => {
+    ui.page = "tasks";
+    press("Enter", { target: control(true) });
+    expect(commands.openSel).toHaveBeenCalled();
+  });
+});
+
 describe("hover targeting", () => {
   it("points single-key commands at the hovered task", () => {
     ui.page = "tasks";

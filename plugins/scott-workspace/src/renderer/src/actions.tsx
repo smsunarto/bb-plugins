@@ -1220,7 +1220,6 @@ export function goPage(p: "tasks"): void {
   setUI({ page: "tasks", sel: ui.sel?.kind === "block" ? null : ui.sel, picked: [] });
 }
 
-let flashN = 0;
 const scrollToTask = (id: string) =>
   afterRender(() => liveQuery(`.row[data-task="${id}"]`)?.scrollIntoView({ block: "nearest" }));
 
@@ -1238,7 +1237,7 @@ export function revealTask(t: Task | undefined): void {
   openTask(t._id);
 }
 
-/** After quick add: show where the new task went without selecting it. */
+/** After quick add: show where the new task went without selecting it. Workspace: no reveal flash on the row (a688). */
 export function showCreated(id: string): void {
   const ui = getUI(),
     m = getModel(),
@@ -1252,7 +1251,6 @@ export function showCreated(id: string): void {
       collapsed: g
         ? { ...ui.collapsed, [g.key]: false, ...(g.section ? { [g.section.key]: false } : {}) }
         : ui.collapsed,
-      flash: { id, n: ++flashN },
     });
     scrollToTask(id);
   }

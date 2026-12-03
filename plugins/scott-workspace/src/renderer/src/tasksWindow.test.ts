@@ -141,7 +141,6 @@ beforeEach(() => {
     page: "tasks",
     sel: null,
     editing: null,
-    flash: null,
     collapsed: {},
   });
   host = document.body.appendChild(document.createElement("div"));

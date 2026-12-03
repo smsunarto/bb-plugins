@@ -134,7 +134,7 @@
   accent-color: var(--acc-fill);
   cursor: pointer;
 }
-[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer])
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer]))
   .docs-prose
   ul[data-type="taskList"]
   li

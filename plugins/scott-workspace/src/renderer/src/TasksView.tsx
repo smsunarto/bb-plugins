@@ -320,8 +320,6 @@ interface RowProps {
   editing: boolean;
   open: boolean;
   foldable: boolean;
-  /** The flash count while this row flashes, else 0. */
-  flash: number;
 }
 
 const sameRow = (a: RowProps, b: RowProps): boolean =>
@@ -341,7 +339,6 @@ const Row = memo(function Row({
   editing,
   open,
   foldable,
-  flash,
 }: RowProps) {
   const t = useT();
   const [drop, setDrop] = useState<"above" | null>(null);
@@ -352,8 +349,7 @@ const Row = memo(function Row({
   };
   return (
     <div
-      key={flash ? `f${flash}` : "r"}
-      className={`row ${sel ? "sel" : ""} ${picked ? "picked" : ""} ${task.status === "done" ? "done" : ""} ${flash ? "flash" : ""} ${drop ? "drop-above" : ""}`}
+      className={`row ${sel ? "sel" : ""} ${picked ? "picked" : ""} ${task.status === "done" ? "done" : ""} ${drop ? "drop-above" : ""}`}
       data-task={task._id}
       aria-selected={sel || picked}
       draggable={!editing}
@@ -1270,7 +1266,6 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     ui.sel?.kind === "task" ? ui.sel.id : "",
     ui.editing,
     ui.peek,
-    ui.flash?.id,
     adding,
     adding && `+${adding}`,
     dragId,
@@ -1328,7 +1323,6 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
               editing={ui.editing === t._id}
               open={!ui.folded[t._id]}
               foldable={ui.showSubtasks && !ui.picked.length}
-              flash={ui.flash?.id === t._id ? ui.flash.n : 0}
             />,
           );
       }

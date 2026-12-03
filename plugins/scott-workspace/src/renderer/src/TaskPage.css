@@ -44,6 +44,10 @@
   overflow: hidden;
   cursor: text;
 }
+[data-bb-plugin="scott-workspace"] .tp-title:not(:focus) {
+  white-space: nowrap;
+  mask-image: linear-gradient(to left, transparent, currentColor 32px);
+}
 [data-bb-plugin="scott-workspace"] .docs-prose.tp-notes {
   width: 100%;
   margin-top: 18px;
@@ -146,7 +150,7 @@
     background: var(--sec);
   }
 }
-[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) .tp-check:focus-visible {
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) .tp-check:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 [data-bb-plugin="scott-workspace"] .tp-sub .subtask-text {

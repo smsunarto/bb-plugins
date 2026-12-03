@@ -78,6 +78,14 @@ function targetHovered() {
   if (sel && (cur?.kind !== sel.kind || cur.id !== sel.id)) setUI({ sel });
 }
 
+const CONTROL =
+  'button, a[href], summary, [role="button"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"]';
+
+function keyFocusedControl(target: EventTarget | null): boolean {
+  const el = target as Element | null;
+  return typeof el?.matches === "function" && el.matches(CONTROL) && !el.closest("[data-pointer]");
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (e.defaultPrevented || e.isComposing || !forPage(e.target)) return;
   const k = e.key,
@@ -110,6 +118,9 @@ function onKeyDown(e: KeyboardEvent) {
   // Workspace: the Tags sheet is yoji's Settings page as a modal, and its delete dialog offers ⌘Z, so undo works there.
   if (top && top.kind === "modal" && !(top.type === "tags" && (undoKey || redoKey))) return;
   if (inField) return;
+  // Workspace: a control the keyboard focused (the page holds no click mark, inputMode.ts) keeps Enter and Space for its
+  // own activation, so a keyboard-only user can press it. After a click they stay the open and peek keys.
+  if ((k === "Enter" || k === " ") && !mod && !e.shiftKey && keyFocusedControl(e.target)) return;
   if (undoKey || redoKey) {
     e.preventDefault();
     if (undoKey) undo();

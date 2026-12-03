@@ -132,7 +132,7 @@
     background: var(--sec);
   }
 }
-[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) .subc.fold:focus-visible {
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) .subc.fold:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 [data-bb-plugin="scott-workspace"] .subc.fold .chev {
@@ -209,7 +209,7 @@
     background: var(--sec);
   }
 }
-[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) .subck:focus-visible {
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) .subck:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 

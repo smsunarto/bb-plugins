@@ -220,7 +220,12 @@ function TaskTitle({ task, notes }: { task: Task; notes: RefObject<Editor | null
           base.current = edit(id, "title", v, base.current) ?? base.current;
           setTitle(v);
         }}
-        onBlur={() => flushDraft(id, "title")}
+        // Workspace: one line at rest, all of it while editing (TaskPage.css), so its height follows focus.
+        onFocus={(e) => autosize(e.currentTarget)}
+        onBlur={(e) => {
+          autosize(e.currentTarget);
+          flushDraft(id, "title");
+        }}
         onKeyDown={(e) => {
           if (e.key !== "Enter") return;
           e.preventDefault();

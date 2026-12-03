@@ -265,7 +265,6 @@ export interface UI {
   language: LanguagePref;
   /** Your profile: this device's copy of the one in Convex prefs (integrationsData useSharedPrefs). */
   profile: Profile;
-  flash: { id: string; n: number } | null;
   /** Bumped every 20 seconds so time-based labels refresh. */
   tick: number;
 }
@@ -422,7 +421,6 @@ let state: UI = {
   flightOffered: true,
   settingsSection: "general",
   toasts: [],
-  flash: null,
   tick: 0,
 };
 

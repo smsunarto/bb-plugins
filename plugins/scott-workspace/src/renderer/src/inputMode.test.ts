@@ -44,6 +44,23 @@ describe("input mode", () => {
     expect("pointer" in root.dataset).toBe(false);
   });
 
+  it("ignores ordinary keys outside the page and rewrites nothing unchanged", () => {
+    const writes: string[] = [];
+    const seen = new MutationObserver((records) =>
+      writes.push(...records.map((r) => r.attributeName!)),
+    );
+    seen.observe(root, { attributes: true });
+    for (let i = 0; i < 20; i++) key(outside, "a");
+    press(button);
+    press(button);
+    key(button, "Shift");
+    key(button, "Shift");
+    return Promise.resolve().then(() => {
+      seen.disconnect();
+      expect(writes).toEqual(["data-input", "data-pointer", "data-input"]);
+    });
+  });
+
   it("stops listening once uninstalled", () => {
     stop();
     press(button);
