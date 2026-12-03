@@ -455,7 +455,7 @@ export function sudoRequestOf(interaction: unknown): SudoRequestRef | null {
 
 /**
  * The plan a pending plan-mode request asks the user to approve: bb's
- * approval with a `plan` subject, whose `plan` is the Markdown. Cut to
+ * approval with a `plan` subject, whose `plan` is the Markdown, kept as given. Cut to
  * `PLAN_MAX_BYTES` at a line, with a note that the form holds the rest, so
  * every queue read stays small. Null for any other interaction.
  */
@@ -464,8 +464,9 @@ export function planReviewOf(interaction: unknown): string | null {
     payload?: { kind?: unknown; subject?: { kind?: unknown; plan?: unknown } };
   };
   if (payload?.kind !== "approval" || payload.subject?.kind !== "plan") return null;
-  const plan = typeof payload.subject.plan === "string" ? payload.subject.plan.trim() : "";
-  if (plan === "") return null;
+  // The Markdown as bb gives it: leading spaces can be an indented code block.
+  const plan = typeof payload.subject.plan === "string" ? payload.subject.plan : "";
+  if (plan.trim() === "") return null;
   if (Buffer.byteLength(plan) <= PLAN_MAX_BYTES) return plan;
   const cut = Buffer.from(plan).subarray(0, PLAN_MAX_BYTES).toString("utf8");
   const atLine = cut.lastIndexOf("\n");

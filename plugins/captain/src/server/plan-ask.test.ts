@@ -20,6 +20,9 @@ type Json = {
 const json = (stdout: string) => JSON.parse(stdout) as Json;
 
 const PLAN = "## Plan\n\n1. Add the `plan` kind.\n2. Render it in the banner.\n";
+/** A plan that opens with a four-space indented code block, which trimming would break. */
+const CODE_PLAN =
+  "    bb captain ask --kind plan\n    bb captain ask resolve a1\n\nThen ship it.\n";
 
 async function planHost() {
   const host = await captainHost();
@@ -68,15 +71,49 @@ describe("bb captain ask --kind plan", () => {
       expect.objectContaining({
         kind: "plan",
         text: "Approve the plan for plan asks",
-        detail: PLAN.trim(),
+        detail: PLAN,
         options: ["Approve", "Request changes", "Hold"],
       }),
     ]);
     expect(host.tasks.comments.find((c) => c.body.startsWith("Asked:"))?.body).toBe(
-      `Asked: Approve the plan for plan asks (a1)\n\n1. Approve\n2. Request changes\n3. Hold\n\n${PLAN.trim()}`,
+      `Asked: Approve the plan for plan asks (a1)\n\n1. Approve\n2. Request changes\n3. Hold\n\n${PLAN}`,
     );
     // No tip: a plan ask's answers are fixed, so option advice has nothing to say.
     expect(result.stdout).not.toContain("tip:");
+  });
+
+  test("keeps the plan's Markdown exactly, so a leading indented code block stays code", async () => {
+    const { host, captainId, file, openPlan } = await planHost();
+    const result = await openPlan(file("code.md", CODE_PLAN));
+
+    expect(result.exitCode).toBe(0);
+    expect(host.server.store.asksOf(captainId)[0]?.detail).toBe(CODE_PLAN);
+    // The queue the banner reads carries the same bytes.
+    const { items } = (await host.callRpc("asks", { captainId })) as {
+      items: { id: string; detail?: string }[];
+    };
+    expect(items.find((item) => item.id === "a1")?.detail).toBe(CODE_PLAN);
+    // A rerun with the same file matches it as written: no "ignored" note.
+    const rerun = await openPlan(file("code-again.md", CODE_PLAN));
+    expect(rerun.stdout).not.toContain("was ignored");
+  });
+
+  test("counts the plan's bytes as given: 65,536 is accepted, one more is refused", async () => {
+    const { host, captainId, file, openPlan } = await planHost();
+    const atLimit = "x".repeat(PLAN_MAX_BYTES);
+
+    const accepted = await openPlan(file("at-limit.md", atLimit));
+    host.server.store.answerAsk("a1", "Hold", "user", 1);
+    const refused = await openPlan(file("over-limit.md", `${atLimit}\n`));
+
+    expect(accepted.exitCode).toBe(0);
+    expect(host.server.store.asksOf(captainId)[0]?.detail).toBe(atLimit);
+    expect(json(refused.stdout).blockers).toEqual([
+      {
+        reason: `the plan is ${PLAN_MAX_BYTES + 1} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
+        fix: "shorten the plan; link longer notes from a Drive file",
+      },
+    ]);
   });
 
   test("refuses a missing, empty or oversize plan file", async () => {
@@ -392,7 +429,7 @@ describe("a crew thread's plan-mode request", () => {
     const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
     const crewId = String(json(thread.stdout).results[0]?.["thread"]);
     host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
-    host.interactions.set(crewId, [planReview(crewId, `  ${PLAN}  `)]);
+    host.interactions.set(crewId, [planReview(crewId, PLAN)]);
 
     const { items } = (await host.callRpc("crew", { captainId })) as { items: unknown[] };
 
@@ -404,9 +441,22 @@ describe("a crew thread's plan-mode request", () => {
         interactionKind: "approval",
         role: "Implement",
         task: "BBPLUGINS-1",
-        plan: PLAN.trim(),
+        plan: PLAN,
       }),
     ]);
+  });
+
+  test("keeps the plan's Markdown exactly, so a leading indented code block stays code", async () => {
+    const { host, captainId, as } = await planHost();
+    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const crewId = String(json(thread.stdout).results[0]?.["thread"]);
+    host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
+    host.interactions.set(crewId, [planReview(crewId, CODE_PLAN)]);
+
+    const { items } = (await host.callRpc("crew", { captainId })) as { items: { plan?: string }[] };
+
+    expect(planReviewOf(planReview(crewId, CODE_PLAN))).toBe(CODE_PLAN);
+    expect(items[0]?.plan).toBe(CODE_PLAN);
   });
 
   test("reads only a plan subject, and cuts a long plan at a line", () => {

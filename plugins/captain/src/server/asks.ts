@@ -147,7 +147,11 @@ export function askBlockers(
   return blockers;
 }
 
-/** A plan ask's plan: Markdown, not empty, at most `PLAN_MAX_BYTES`. */
+/**
+ * A plan ask's plan: Markdown, not blank, at most `PLAN_MAX_BYTES` as given.
+ * The plan is stored as written, since its leading spaces can be Markdown
+ * (an indented code block); trimming only tests that it is not blank.
+ */
 function planBlockers(plan: string): Blocker[] {
   if (plan.trim() === "") {
     return [
@@ -157,7 +161,7 @@ function planBlockers(plan: string): Blocker[] {
       },
     ];
   }
-  const bytes = Buffer.byteLength(plan.trim());
+  const bytes = Buffer.byteLength(plan);
   if (bytes > PLAN_MAX_BYTES) {
     return [
       {
@@ -448,7 +452,8 @@ function insertAsk(
     verdict: draft.verdict ?? null,
     shipPath: draft.shipPath ?? null,
     shipData: draft.shipData ?? null,
-    detail: draft.detail.trim(),
+    // A plan keeps its Markdown exactly; other details drop outer blank space.
+    detail: draft.kind === "plan" ? draft.detail : draft.detail.trim(),
     askedAt: deps.now(),
     link: draft.link ?? null,
     browser: draft.browser ?? null,
@@ -505,7 +510,7 @@ export async function openAsk(
   }
   notes.push(...ignoredOptions(existing, options));
   if (existing !== null && existing.kind === "plan" && typeof draft.detail === "string") {
-    if (draft.detail.trim() !== existing.detail) {
+    if (draft.detail !== existing.detail) {
       notes.push(
         `note: ${existing.id} is already open, so it keeps its plan; the new plan file was ignored`,
       );
