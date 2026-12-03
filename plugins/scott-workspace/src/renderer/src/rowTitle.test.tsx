@@ -20,6 +20,9 @@ import {
 } from "./testing/windows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// Each tab draws the real TasksView, whose first import transforms a large module graph in jsdom: seconds on a busy
+// machine (the pre-push hook runs every plugin's suite at once), more than the default 5 s.
+vi.setConfig({ testTimeout: 30_000 });
 type Views = typeof import("./TasksView");
 
 const newTask = {

@@ -12,7 +12,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import type { WorkspaceBatchOp, WorkspaceOp } from "../../server/contract";
 import { t } from "../../shared/i18n";
 import { Model } from "../../shared/model";
-import { TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
+import { TASK_LIMIT, WRITES_KEPT, withinTaskLimit } from "../../shared/limits";
 import { opDeps, type Op } from "../../shared/ops";
 import {
   applyChanges,
@@ -167,12 +167,14 @@ function withVersions(snap: Snap, versions: TextRevisions): Snap {
     ...snap,
     tasks: snap.tasks.map((t) => {
       const v = versions[t._id];
-      if (!v || !t._v) return t;
+      if (!v) return t;
+      // A row this page put back (an undo) shows no revision: the reply's fields get theirs, the others stay unknown
+      // ("" names none, so an editor on them asks rather than guesses).
       return {
         ...t,
         _v: {
-          title: v.title === undefined ? t._v.title : `r${v.title}`,
-          notes: v.notes === undefined ? t._v.notes : `r${v.notes}`,
+          title: v.title === undefined ? (t._v?.title ?? "") : `r${v.title}`,
+          notes: v.notes === undefined ? (t._v?.notes ?? "") : `r${v.notes}`,
         },
       };
     }),
@@ -206,6 +208,10 @@ export function onServerReached(fn: () => void): () => void {
   reached.add(fn);
   return () => void reached.delete(fn);
 }
+
+/** How many reads have reached the server: a draft waiting for a read after some moment compares against this. */
+let reads = 0;
+export const readCount = (): number => reads;
 
 let fetching: Promise<void> | null = null;
 let again = false;
@@ -257,6 +263,7 @@ async function load(c: Client): Promise<void> {
       confirmed = snap;
     }
     conn = { ready: true, error: null };
+    reads++;
     rebuild();
     for (const fn of reached) fn();
   } catch (e) {
@@ -530,12 +537,30 @@ export async function undo(): Promise<boolean> {
     );
     toast(t("shell.undone"), false, "success");
   } catch (e) {
+    // Refused only because this page's read was older than the server remembers write ids for (WRITES_KEPT): it
+    // judged nothing about the step, so the step stays, for an undo after the read this starts.
+    if (codeOf(e) === "conflict" && (await readTooOld(wid))) {
+      UNDO.push(item);
+      toast(errorText(e), false, "error");
+      return false;
+    }
     // All or nothing: the server refuses ("Can't undo: changed since") when anything changed after the action, and
     // the step is dropped, since it can't succeed later either.
     toast(errorText(e), false, "error");
     return false;
   }
   return true;
+}
+
+/** The server's refusal code, if `e` is one. */
+const codeOf = (e: unknown): unknown =>
+  typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
+
+/** Reads, then answers whether write id `wid` was made from a read more than WRITES_KEPT revisions behind the store. */
+async function readTooOld(wid: string): Promise<boolean> {
+  const seen = Number(/^w_(\d+)s/.exec(wid)?.[1] ?? 0);
+  await refresh();
+  return confirmed !== null && seen < confirmed.revision - WRITES_KEPT;
 }
 
 /** Project create, edit and delete: applied optimistically and undoable with ⌘Z. */

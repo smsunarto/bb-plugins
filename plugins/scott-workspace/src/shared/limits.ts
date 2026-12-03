@@ -3,6 +3,12 @@
 // whether it sends one op naming 401 tasks or 401 ops naming one each.
 import { opDeps, type Op } from "./ops";
 
+/**
+ * How many revisions a used client write id is remembered for (server/docs.ts). The page uses it to tell a refusal for
+ * an id older than that from one for what it asked (data.ts undo).
+ */
+export const WRITES_KEPT = 50_000;
+
 /** The most tasks one write may change. */
 export const TASK_LIMIT = 400;
 

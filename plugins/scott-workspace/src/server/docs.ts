@@ -16,6 +16,7 @@
 // (`writes`), and a request naming it again gets that result back and writes nothing, so a resent request learns what
 // its first run did. A tombstone keeps the id of the write that deleted the document, so a window can tell its own
 // deletions from another window's.
+import { WRITES_KEPT } from "../shared/limits";
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { FieldVersions } from "../shared/types";
@@ -92,13 +93,20 @@ export const MIGRATIONS = [
    INSERT INTO counters (name, value)
      SELECT 'resultBytes', COALESCE(SUM(LENGTH(CAST(result AS BLOB))), 0) FROM writes WHERE result IS NOT NULL
      ON CONFLICT (name) DO UPDATE SET value = excluded.value;`,
+  // Receipts kept before results were bounded (and before replies named only the fields a write wrote) are forgotten,
+  // safely: the revision moves past the whole window (WRITES_KEPT + 1) first, so every id made before now reads as too
+  // old to tell (Docs.expired) and its replay is refused rather than run again or answered in the old shape.
+  `UPDATE counters SET value = value + 50001 WHERE name = 'revision';
+   DELETE FROM writes;
+   UPDATE counters SET value = 0 WHERE name = 'resultBytes';`,
 ];
 
 /**
- * How many revisions a used client write id, and its result, is remembered for. Every write that names an id moves the
- * revision (`advance`), so this bounds how many ids are kept, not only how old they are.
+ * How many revisions a used client write id, and its result, is remembered for (shared/limits.ts). Every write that
+ * names an id moves the revision (`advance`), so this bounds how many ids are kept, not only how old they are.
+ * Migration 8 moves the revision by this plus one.
  */
-export const WRITES_KEPT = 50_000;
+export { WRITES_KEPT };
 /** The largest result kept for replays, in UTF-8 bytes; a write whose result is larger has its replays refused instead. */
 export const RESULT_KEPT = 64 * 1024;
 /** The most bytes of results kept in all; past it the oldest results go, and their writes' replays are refused. */
@@ -284,7 +292,7 @@ export class Docs {
     const row = this.sql<[string], { result: string | null }>(
       "SELECT result FROM writes WHERE wid = ?",
     ).get(wid);
-    if (!row) return this.expired(wid) ? null : undefined;
+    if (!row) return this.expired(wid) || this.ahead(wid) ? null : undefined;
     return row.result === null ? null : { result: JSON.parse(row.result) as unknown };
   }
 
@@ -295,6 +303,15 @@ export class Docs {
    */
   expired(wid: string): boolean {
     return (seenBy(wid) ?? 0) < this.revision() - this.limits.writes;
+  }
+
+  /**
+   * Whether `wid` names a read revision the store hasn't reached, as a page that read a store since restored from a
+   * backup does: the window can't vouch for it, so its first use is refused like an expired one.
+   */
+  ahead(wid: string): boolean {
+    const seen = seenBy(wid);
+    return seen !== null && seen > this.revision();
   }
 
   /**

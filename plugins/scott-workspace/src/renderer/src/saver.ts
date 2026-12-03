@@ -44,6 +44,7 @@ import {
   guardUndo,
   newWid,
   onServerReached,
+  readCount,
   refresh,
   run,
   type Written,
@@ -52,8 +53,12 @@ import { toast } from "./store";
 
 export type Field = "title" | "notes";
 
-/** The draft format this saver writes. Format 3 drafts are read with what they say; older ones only ask. */
-const FORMAT = 4;
+/**
+ * The draft format this saver writes. Format 5 records whether an inline rename opened on a draft (`openedOnDraft`);
+ * format 4 didn't, so its open renames are asked about rather than guessed. Format 3 drafts are read with what they
+ * say; older ones only ask.
+ */
+const FORMAT = 5;
 
 /** A save sent whose answer never came: sent again under the same write id before anything newer. */
 export interface Attempt {
@@ -103,6 +108,12 @@ export interface Draft {
   shown?: Shown;
   /** In memory only: the base is the revision of a write of this page's still waiting for its reply. */
   waiting?: true;
+  /**
+   * In memory only: a reply answered an earlier edit than this one, and `wrote` is its revision. A snapshot settles
+   * this edit only once read after that reply (`readCount` past this); until then only a save of it (the server's
+   * check) decides. A reloaded page reads before it decides anything, so this isn't stored.
+   */
+  readAfter?: number;
 }
 
 /**
@@ -210,7 +221,9 @@ function put(name: string, value: string, fresh = false): boolean {
 
 /** A draft as stored: without what lives in memory only. */
 const stored = (d: Draft): string =>
-  JSON.stringify(d, (k, v: unknown) => (k === "shown" || k === "waiting" ? undefined : v));
+  JSON.stringify(d, (k, v: unknown) =>
+    k === "shown" || k === "waiting" || k === "readAfter" ? undefined : v,
+  );
 
 /**
  * Stores one of this tab's drafts, or removes it once it's gone or set aside, and redraws the field. Answers whether
@@ -405,13 +418,19 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   void unsubmitted;
   void was;
   void openedOnDraft;
+  const given = on ?? (field === "title" ? renameHooks?.(id) : undefined);
+  // Left blank or unchanged over a draft it opened on (an unsaved title): that draft goes back, as Esc or Enter would
+  // put it, and is sent as the rename it was, with the rename's Undo.
+  if (opened.gen === d.gen && (!text || text === opened.text)) {
+    if (given && !hooksOf(k, d)) hooks.set(k, { gen: d.gen, on: given });
+    return cancel(id, field, opened);
+  }
   if (!text) {
     setDraft(k, { ...rest, invalid: true });
     return;
   }
   if (text === opened.text) return cancel(id, field, opened);
   setDraft(k, { ...rest, notes: text, edit: newGen() });
-  const given = on ?? (field === "title" ? renameHooks?.(id) : undefined);
   if (given) hooks.set(k, { gen: d.gen, on: given });
   flush(id, field);
 }
@@ -651,7 +670,8 @@ function decide(k: string): Decision {
   if (d.attempt) return "apply";
   const at = revOf(held._v?.[field]);
   if (at === null) return "wait";
-  if (d.wrote !== undefined && at >= d.wrote && held[field] === d.notes) {
+  const fresh = d.readAfter === undefined || readCount() > d.readAfter;
+  if (d.wrote !== undefined && fresh && at >= d.wrote && held[field] === d.notes) {
     settled(k, at);
     return "none";
   }
@@ -748,7 +768,7 @@ async function send(k: string): Promise<void> {
         } else {
           // Typed again since: the newer edit builds on this revision. Read, so it's decided against what's there now
           // (`decide`): settled when that holds its text at or after this revision, asked about when a peer saved since.
-          setDraft(k, { ...rest, base, wrote: rev });
+          setDraft(k, { ...rest, base, wrote: rev, readAfter: readCount() });
           void refresh();
         }
       }
@@ -814,6 +834,7 @@ function upgrade(raw: Draft & { sent?: string[]; editing?: true; base: unknown }
   // Stored before edits had ids: a new one, which no reply answers, so only its revisions settle it.
   raw.edit ??= newGen();
   if (raw.v === FORMAT) return raw;
+  if (raw.v === 4) return askIfRenaming({ ...raw, v: FORMAT });
   const out: Draft & { sent?: string[]; editing?: true } = { ...raw, base: null };
   delete out.sent;
   delete out.editing;
@@ -827,6 +848,25 @@ function upgrade(raw: Draft & { sent?: string[]; editing?: true; base: unknown }
     // Its saves sent without an answer were named by write ids, which name no revision now: the person decides.
     if (raw.sent?.length) out.conflict = true;
   }
+  return askIfRenaming(out);
+}
+
+/**
+ * An open inline rename stored before renames recorded what they opened on: it may hold the only copy of an unsaved
+ * title, so it's kept and asked about (Keep mine, Use theirs), never submitted or dropped by a guess. Left blank, the
+ * text it opened with is what's kept.
+ */
+function askIfRenaming(d: Draft): Draft {
+  if (!d.unsubmitted) return d;
+  const out: Draft = {
+    ...d,
+    notes: d.notes.trim() ? d.notes : (d.opened ?? d.notes),
+    conflict: true,
+  };
+  delete out.unsubmitted;
+  delete out.opened;
+  delete out.openedOnDraft;
+  if (!out.notes.trim()) out.invalid = true;
   return out;
 }
 

@@ -130,12 +130,15 @@ it("round 2, finding 4: a write id a v4 store kept beside a field can't stand fo
       patch: { title: "Mine" },
       from: { title: [from] },
     });
-  // The old alias names no version, even once the same id is used again for a new write.
+  // The old alias names no version. The id itself can't be used again either: migration 8 moved the revision past the
+  // window, so an id from before reads as too old to tell whether it ran.
   expect(save("w_00000000000000000001")).toThrow(/changed in another window/);
-  ws.run(
-    { kind: "updateTask", id: "t_00000000000000000001", patch: { notes: "n" } },
-    "w_00000000000000000001",
-  );
+  expect(() =>
+    ws.run(
+      { kind: "updateTask", id: "t_00000000000000000001", patch: { notes: "n" } },
+      "w_00000000000000000001",
+    ),
+  ).toThrow(/no longer known/);
   expect(save("w_00000000000000000001")).toThrow(/changed in another window/);
   expect(save("r6")).not.toThrow();
 });
