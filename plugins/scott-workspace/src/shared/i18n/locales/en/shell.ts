@@ -64,6 +64,9 @@ export default {
   "shell.notConfirmed": "Can't undo: that save wasn't confirmed",
   "shell.cantUndoChange": "That change can't be undone",
   "shell.undone": "Undone",
+  "shell.movedToTrash": "Moved to trash",
+  "shell.restoreTrashed": "Restore",
+  "shell.restoredTrashed": "Restored",
   // Workspace (bb): undo keeps fields changed after the action, and says how many tasks kept one.
   "shell.notConnected": "Not connected",
   // Workspace (bb): the cap one change has (shared/limits.ts).

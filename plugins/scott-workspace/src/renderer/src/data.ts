@@ -41,6 +41,12 @@ export type TextRevisions = Record<string, { title?: number; notes?: number }>;
 /** What a task write answers: its result, the revision it left and the field revisions of the text it wrote. */
 export type Written = OpReturn & { revision: number; versions?: TextRevisions };
 
+/** A document an undo moved to the trash (undoing a create), which `untrash` puts back. */
+export interface Trashed {
+  table: UndoEntry["table"];
+  id: string;
+}
+
 /** What the page hands over: its RPC client's calls, typed by the server contract. */
 export interface Client {
   snapshot(): Promise<Snap>;
@@ -50,7 +56,11 @@ export interface Client {
   restore(
     entries: UndoEntry[],
     wid: string,
-  ): Promise<{ revision: number; revs: number[]; versions?: TextRevisions }>;
+  ): Promise<{ revision: number; revs: number[]; trashed?: Trashed[]; versions?: TextRevisions }>;
+  untrash(
+    items: Trashed[],
+    wid: string,
+  ): Promise<{ undo: UndoEntry[]; revision: number; versions?: TextRevisions }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
@@ -748,7 +758,14 @@ async function restore(item: UndoItem): Promise<boolean> {
       entries,
       r.revs,
     );
-    toast(t("shell.undone"), false, "success");
+    // Undoing a create moved it to the trash: say so, with Restore, so an undo of the wrong step loses nothing.
+    if (r.trashed?.length) {
+      const items = r.trashed;
+      toast(t("shell.movedToTrash"), false, "success", {
+        label: t("shell.restoreTrashed"),
+        run: () => void untrash(items),
+      });
+    } else toast(t("shell.undone"), false, "success");
     return true;
   } catch (e) {
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
@@ -762,6 +779,26 @@ async function restore(item: UndoItem): Promise<boolean> {
     }
     // All or nothing: the server refuses ("Can't undo: changed since") when anything changed after the action, and
     // the step is dropped, since it can't succeed later either.
+    toast(errorText(e), false, "error");
+    return false;
+  }
+}
+
+/** Puts back what an undo moved to the trash, as one undoable action (its undo moves them to the trash again). */
+export async function untrash(items: Trashed[]): Promise<boolean> {
+  invalidateToastUndo();
+  const wid = newWid();
+  try {
+    const p = write(
+      (s) => s,
+      (c) => c.untrash(items, wid),
+      wid,
+    );
+    const item = remember(p);
+    await p;
+    toast(t("shell.restoredTrashed"), offer(item), "success");
+    return true;
+  } catch (e) {
     toast(errorText(e), false, "error");
     return false;
   }

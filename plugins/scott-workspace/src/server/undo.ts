@@ -53,20 +53,64 @@ export function finishUndo(docs: Docs, entries: UndoBefore[]): UndoEntry[] {
  * document now holds what it held at `beforeRev`, so the page lets an earlier action's undo accept it in that one's
  * place (rebaseUndo in shared/sync.ts), and undoing twice walks back two actions. Call it inside Docs.transaction.
  */
-export function restoreEntries(docs: Docs, entries: UndoEntry[]): number[] {
+export function restoreEntries(
+  docs: Docs,
+  entries: UndoEntry[],
+): { revs: number[]; trashed: Trashed[] } {
   for (const e of entries)
     if (docs.rowRev(e.table, e.id) !== e.afterRev) throw new WorkspaceError(CHANGED_SINCE);
   // Each document as the action left it, which the version check just proved it still is.
   const after = entries.map((e) => fieldsOf(docs, e.table, e.id));
+  const trashed: Trashed[] = [];
   for (const e of entries) {
     const exists = docs.get(e.table, e.id) !== null;
+    // Undoing a create never deletes: the document goes to the trash, whole, for `untrash`.
     if (e.before === null) {
-      if (exists) docs.delete(e.table, e.id);
+      if (exists) {
+        docs.trash(e.table, e.id);
+        trashed.push({ table: e.table, id: e.id });
+      }
     } else if (exists) docs.replace(e.table, e.id, e.before);
     else docs.insert(e.table, e.before, e.id);
   }
   checkRestored(docs, entries, after);
-  return entries.map((e) => docs.rowRev(e.table, e.id));
+  return { revs: entries.map((e) => docs.rowRev(e.table, e.id)), trashed };
+}
+
+/** A document an undo moved to the trash. */
+export interface Trashed {
+  table: Table;
+  id: string;
+}
+
+/**
+ * Puts trashed documents back as they were, at their old place in every list. A task keeps every field but a project
+ * or tag it names that's gone since, as deleting one does; a tag whose name another tag has taken since stays in the
+ * trash, refusing the whole restore. Answers undo entries that move them to the trash again. Call it inside
+ * Docs.transaction.
+ */
+export function untrash(docs: Docs, items: Trashed[]): { undo: UndoBefore[] } {
+  const undo: UndoBefore[] = [];
+  for (const { id } of items) {
+    const t = docs.trashed<Fields>(id);
+    if (!t) continue;
+    docs.untrashed(id);
+    if (docs.get(t.table, id)) continue;
+    let fields = t.fields;
+    if (t.table === "tags" && docs.all<TagFields>("tags").some((g) => g.name === fields.name))
+      throw new WorkspaceError(`A tag named "${String(fields.name)}" exists now`);
+    if (t.table === "tasks") {
+      const task = fields as unknown as TaskFields;
+      const names = new Set(docs.all<TagFields>("tags").map((g) => g.name));
+      const project =
+        task.project !== undefined && docs.get("projects", task.project) ? task.project : undefined;
+      fields = { ...fields, tags: task.tags.filter((g) => names.has(g)) };
+      if (project === undefined) delete fields.project;
+    }
+    docs.insert(t.table, fields, id);
+    undo.push({ table: t.table, id, before: null } as UndoBefore);
+  }
+  return { undo };
 }
 
 /**
