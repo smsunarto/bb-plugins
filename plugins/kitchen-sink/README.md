@@ -25,6 +25,14 @@ Kitchen Sink fades thread switches. A "Jump to latest event" palette command
 (Mod+Shift+J) scrolls the current thread to its live tail. See
 [thread switching](src/app/timeline-motion/README.md) for behavior and limitations.
 
+## Prompt navigator
+
+On BB 0.51 or later, up and down arrows sit under BB's thread outline at the
+right of the conversation. "Previous prompt" and "Next prompt" jump to your own
+prompt just above or below the top of the view, loading older history as
+needed; messages other threads sent are skipped. They show with the outline
+(three or more user messages, wide panes only) and have no keyboard shortcut.
+
 ## RPIV task list
 
 Kitchen Sink includes the [RPIV Todo renderer](https://github.com/ZhenHuangLab/bb-rpiv-todo-renderer)
