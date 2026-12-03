@@ -9,7 +9,7 @@ import type { ShipPath, ShipPreview } from "./ship.ts";
 
 export type { BrowserSessionRef, ItemLink };
 
-export const ASK_KINDS = ["decision", "ship", "access", "improve"] as const;
+export const ASK_KINDS = ["decision", "ship", "access", "improve", "plan"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 
 /** An open ask, or one answered and still `Sending…` to the Captain. */
@@ -29,6 +29,8 @@ export type AskItem = {
   since: number;
   /** Set once answered; the item stays, `Sending…`, until the Captain has it. */
   answer: string | null;
+  /** A plan ask's Request changes text, once answered; absent otherwise. */
+  feedback?: string | null;
   /** Full 40-hex commit id a ship ask covers; null or absent for other kinds. */
   head?: string | null;
   /** Review verdict a ship ask covers; null or absent for other kinds. */
@@ -85,6 +87,11 @@ export type BlockedItem = {
   secret?: SecretRequestRef | null;
   /** Set for a pending `bb secret sudo` approval, in a crew thread or the Captain's own. */
   sudo?: SudoRequestRef | null;
+  /**
+   * Set for a crew thread's pending plan-mode request: the plan's Markdown,
+   * which the banner shows. The user still answers it in the thread's form.
+   */
+  plan?: string | null;
   /** An open browser-automation session the thread owns, found on its own; absent when none. */
   browser?: BrowserSessionRef | null;
   /** Its place among the thread's pending interactions, the order bb shows their forms in. */
@@ -180,11 +187,12 @@ const RANK: Record<AskKind | NoteKind | "health" | "blocked", number> = {
   blocked: 1,
   access: 2,
   ship: 3,
-  decision: 4,
-  improve: 5,
-  blocker: 6,
-  answer: 7,
-  result: 8,
+  plan: 4,
+  decision: 5,
+  improve: 6,
+  blocker: 7,
+  answer: 8,
+  result: 9,
 };
 
 export function isSending(item: QueueItem): boolean {

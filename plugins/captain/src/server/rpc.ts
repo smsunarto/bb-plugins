@@ -179,7 +179,7 @@ export function registerRpc(
       live(captainId);
       return sinceYouLeft(deps, captainId);
     },
-    resolveAsk: async ({ askId, answer }, { experimental_caller: caller }) => {
+    resolveAsk: async ({ askId, answer, feedback }, { experimental_caller: caller }) => {
       try {
         // The banner is a bb client, the user's; another plugin never answers for them.
         if (caller.kind !== "client") {
@@ -187,7 +187,13 @@ export function registerRpc(
             { reason: "only the user answers an ask", fix: "answer it in the banner" },
           ]);
         }
-        const { state, notes } = await resolveAsk(deps, askId, answer ?? null, null);
+        const { state, notes } = await resolveAsk(
+          deps,
+          askId,
+          answer ?? null,
+          null,
+          feedback ?? null,
+        );
         return { state, warnings: notes };
       } catch (error) {
         if (error instanceof Refusal) throw new Error(error.message, { cause: error });

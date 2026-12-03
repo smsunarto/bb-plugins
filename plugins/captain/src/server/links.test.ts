@@ -674,6 +674,7 @@ describe("tables from before BBP-210", () => {
       "link_bb_browser",
       "browser_session",
       "option_details",
+      "feedback",
     ]);
   });
 });

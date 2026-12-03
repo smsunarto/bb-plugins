@@ -2,6 +2,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
 import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
 import { stripUnsafeText } from "../contract/link.ts";
+import { PLAN_MAX_BYTES } from "../contract/plan.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
@@ -394,6 +395,8 @@ export type Pending = {
   secret?: SecretRequestRef;
   /** Set for a `bb secret sudo` approval: its command, machine and purpose, never the password. */
   sudo?: SudoRequestRef;
+  /** Set for a plan-mode request: the plan's Markdown, cut to `PLAN_MAX_BYTES`. */
+  plan?: string;
 };
 
 /** Plugins whose forms are `bb secret request` and `bb secret sudo`: scott-secrets and bb's builtin. */
@@ -450,6 +453,25 @@ export function sudoRequestOf(interaction: unknown): SudoRequestRef | null {
   };
 }
 
+/**
+ * The plan a pending plan-mode request asks the user to approve: bb's
+ * approval with a `plan` subject, whose `plan` is the Markdown. Cut to
+ * `PLAN_MAX_BYTES` at a line, with a note that the form holds the rest, so
+ * every queue read stays small. Null for any other interaction.
+ */
+export function planReviewOf(interaction: unknown): string | null {
+  const { payload } = interaction as {
+    payload?: { kind?: unknown; subject?: { kind?: unknown; plan?: unknown } };
+  };
+  if (payload?.kind !== "approval" || payload.subject?.kind !== "plan") return null;
+  const plan = typeof payload.subject.plan === "string" ? payload.subject.plan.trim() : "";
+  if (plan === "") return null;
+  if (Buffer.byteLength(plan) <= PLAN_MAX_BYTES) return plan;
+  const cut = Buffer.from(plan).subarray(0, PLAN_MAX_BYTES).toString("utf8");
+  const atLine = cut.lastIndexOf("\n");
+  return `${(atLine > 0 ? cut.slice(0, atLine) : cut).replace(/\uFFFD$/u, "")}\n\n*The rest of the plan is in the thread's form.*`;
+}
+
 /** A pending form's data when the secrets plugin's `rendererId` renderer asks it; null otherwise. */
 function secretsFormData(interaction: unknown, rendererId: string): unknown {
   const { origin, payload } = interaction as {
@@ -498,6 +520,8 @@ export async function readInteractions(
               if (secret !== null) pending.secret = secret;
               const sudo = sudoRequestOf(interaction);
               if (sudo !== null) pending.sudo = sudo;
+              const plan = planReviewOf(interaction);
+              if (plan !== null) pending.plan = plan;
               return pending;
             }),
         ];

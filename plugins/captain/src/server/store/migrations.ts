@@ -358,6 +358,59 @@ export function migrationsFor(db: Database): string[] {
   return [...MIGRATIONS];
 }
 
+/** The `asks.kind` CHECK as the numbered migration wrote it, and as `plan` asks need it. */
+const ASK_KIND_CHECK_BEFORE = "kind IN ('decision', 'ship', 'access', 'improve')";
+const ASK_KIND_CHECK = "kind IN ('decision', 'ship', 'access', 'improve', 'plan')";
+
+/**
+ * Let `asks.kind` hold `plan` (BBP-268). SQLite cannot change a CHECK in
+ * place, so this rebuilds the table from its own stored definition, which
+ * includes every column added since, with only the CHECK widened, and copies
+ * each row with its rowid. One transaction; a table already widened is left
+ * alone. Throws when the stored definition has neither CHECK, rather than
+ * guess at a table it does not know.
+ */
+export function widenAskKinds(db: Database): void {
+  const table = db
+    .prepare<[], { sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'asks'",
+    )
+    .get();
+  // A table already widened, or one with no kind CHECK at all, takes `plan` as it is.
+  if (
+    table === undefined ||
+    table.sql.includes(ASK_KIND_CHECK) ||
+    !/\bkind IN \(/u.test(table.sql)
+  ) {
+    return;
+  }
+  if (!table.sql.includes(ASK_KIND_CHECK_BEFORE)) {
+    throw new Error("asks has an unknown kind CHECK; cannot add the plan kind");
+  }
+  const widened = table.sql
+    .replace(/^CREATE TABLE\s+"?asks"?/u, "CREATE TABLE asks_widened")
+    .replace(ASK_KIND_CHECK_BEFORE, ASK_KIND_CHECK);
+  const columns = db
+    .prepare<[], { name: string }>("PRAGMA table_info(asks)")
+    .all()
+    .map(({ name }) => `"${name}"`)
+    .join(", ");
+  const indexes = db
+    .prepare<[], { sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'asks' AND sql IS NOT NULL",
+    )
+    .all();
+  db.transaction(() => {
+    db.exec(widened);
+    db.exec(
+      `INSERT INTO asks_widened (rowid, ${columns}) SELECT rowid, ${columns} FROM asks ORDER BY rowid`,
+    );
+    db.exec("DROP TABLE asks");
+    db.exec("ALTER TABLE asks_widened RENAME TO asks");
+    for (const index of indexes) db.exec(index.sql);
+  })();
+}
+
 export function ensureUnnumberedTables(db: Database): void {
   // This independent table can be initialized in any order with the numbered migrations.
   db.exec(`CREATE TABLE IF NOT EXISTS pending_adoptions (
@@ -378,6 +431,11 @@ export function ensureUnnumberedTables(db: Database): void {
   // `bb captain ask --option "Label | detail"`: each option's explanation, as JSON aligned with options.
   if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "option_details")) {
     db.exec("ALTER TABLE asks ADD COLUMN option_details TEXT");
+  }
+  widenAskKinds(db);
+  // A plan ask's Request changes text, written with its answer (BBP-268).
+  if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "feedback")) {
+    db.exec("ALTER TABLE asks ADD COLUMN feedback TEXT");
   }
   // A fallback opened from an idle agy quota turn holds its thread as failed:
   // `held_seq` is that turn's `turn/completed` seq. `hold_released` is set once

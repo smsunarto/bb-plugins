@@ -13,6 +13,7 @@ import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
 import { BROWSER_SESSION_ID, checkLinkLabel, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
 import { ASK_KINDS, NOTE_KINDS } from "./queue.ts";
+import { PLAN_FEEDBACK_MAX } from "./plan.ts";
 import {
   shipDiffResultSchema,
   shipPathSchema,
@@ -88,6 +89,7 @@ const askItem = z
     task: z.string().nullable(),
     since: z.number(),
     answer: z.string().nullable(),
+    feedback: z.string().nullable().optional(),
     head: z.string().nullable().optional(),
     verdict: z.enum(["passed", "skipped"]).nullable().optional(),
     shipPath: shipPathSchema.nullable().optional(),
@@ -150,6 +152,7 @@ const blockedItem = z
     interactionKind: z.string(),
     secret: secretRequest.nullable().optional(),
     sudo: sudoRequest.nullable().optional(),
+    plan: z.string().nullable().optional(),
     browser: browserSession.nullable().optional(),
     formIndex: z.number().int().nonnegative().optional(),
     task: z.string().nullable(),
@@ -613,6 +616,8 @@ export const captainContract = defineRpcContract({
               ctx.addIssue({ code: "custom", message: describeAnswerProblem(problem) });
           })
           .optional(),
+        /** A plan ask's Request changes text; it may span lines. */
+        feedback: z.string().trim().min(1).max(PLAN_FEEDBACK_MAX).optional(),
       })
       .strict(),
     output: z

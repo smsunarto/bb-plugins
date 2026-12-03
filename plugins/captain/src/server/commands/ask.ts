@@ -14,6 +14,7 @@ import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { answerLine } from "../../contract/ask-answer.ts";
+import { PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/plan.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TrackerError } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
@@ -35,18 +36,18 @@ export function askCommand(deps: CommandDeps) {
         values: ASK_KINDS,
         default: "decision",
         description:
-          "decision, access or improve; a ship ask opens only through bb captain verdict --ship",
+          "decision, access, improve or plan; a plan ask reads its plan from --plan-file and answers Approve, Request changes or Hold; a ship ask opens only through bb captain verdict --ship",
       },
       task: {
         type: "string",
         placeholder: "key",
-        description: "The task it blocks; required for decision asks",
+        description: "The task it blocks; required for decision and plan asks",
       },
       option: {
         type: "string",
         repeatable: true,
         placeholder: "answer",
-        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
+        description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
       },
       detail: {
         type: "string",
@@ -59,11 +60,16 @@ export function askCommand(deps: CommandDeps) {
         placeholder: "path",
         description: "Read the detail from this UTF-8 file on the invoking machine",
       },
+      "plan-file": {
+        type: "string",
+        placeholder: "path",
+        description: `A plan ask's plan: a Markdown file of at most ${PLAN_MAX_BYTES / 1024} KB on the invoking machine; only with --kind plan, in place of --detail`,
+      },
       ...ACTION_OPTIONS,
       captain: CAPTAIN_OPTION,
       json: JSON_OPTION,
     },
-    constraints: [{ kind: "exactly-one", options: ["detail", "detail-file"] }],
+    constraints: [{ kind: "at-most-one", options: ["detail", "detail-file", "plan-file"] }],
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain ask", json, async () => {
@@ -81,6 +87,7 @@ export function askCommand(deps: CommandDeps) {
             },
           ]);
         }
+        refusePlanFlags(kind, input.options);
         const flags = actionFlags(input.options);
         refuseActionOn(flags, kind, { kind: "access", noun: "an access ask" });
         const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
@@ -88,7 +95,7 @@ export function askCommand(deps: CommandDeps) {
           deps,
           ctx,
           input.options.detail,
-          input.options["detail-file"],
+          input.options["detail-file"] ?? input.options["plan-file"],
           "--detail-stdin",
         ).catch((error: unknown) => {
           if (error instanceof Refusal) return error;
@@ -114,13 +121,37 @@ export function askCommand(deps: CommandDeps) {
         });
         // Advice for a new ask only; a rerun keeps the ask as first written.
         const tip =
-          item.state === "open" && typeof detail === "string"
+          item.state === "open" && typeof detail === "string" && kind !== "plan"
             ? askAdvice(input.positionals.text, detail, options)
             : null;
         return render([item], json, tip === null ? notes : [...notes, `tip: ${tip}`]);
       });
     },
   });
+}
+
+/** A plan ask takes its plan from --plan-file alone, and --plan-file opens only a plan ask. */
+function refusePlanFlags(
+  kind: AskKind,
+  options: {
+    detail?: string | undefined;
+    "detail-file"?: string | undefined;
+    "plan-file"?: string | undefined;
+  },
+): void {
+  if (kind === "plan" && (options.detail !== undefined || options["detail-file"] !== undefined)) {
+    throw new Refusal([
+      {
+        reason: "a plan ask's detail is its plan",
+        fix: "pass the plan as Markdown with --plan-file <path>, and drop --detail and --detail-file",
+      },
+    ]);
+  }
+  if (kind !== "plan" && options["plan-file"] !== undefined) {
+    throw new Refusal([
+      { reason: "--plan-file opens a plan ask", fix: "add --kind plan, or pass --detail-file" },
+    ]);
+  }
 }
 
 export function askResolveCommand(deps: CommandDeps) {
@@ -133,7 +164,12 @@ export function askResolveCommand(deps: CommandDeps) {
         required: false,
         placeholder: "words",
         description:
-          "The answer, usually one of the ask's options; omit it to send the recorded answer again",
+          "The answer, usually one of the ask's options; a plan ask takes Approve, Request changes or Hold; omit it to send the recorded answer again",
+      },
+      feedback: {
+        type: "string",
+        placeholder: "text",
+        description: `What to change, with a plan ask's Request changes, which needs it; at most ${PLAN_FEEDBACK_MAX} characters`,
       },
       json: JSON_OPTION,
     },
@@ -145,6 +181,7 @@ export function askResolveCommand(deps: CommandDeps) {
           input.positionals.id,
           input.options.answer ?? null,
           ctx.threadId ?? null,
+          input.options.feedback ?? null,
         );
         return render([askItem(ask, state)], json, notes);
       });
@@ -154,7 +191,8 @@ export function askResolveCommand(deps: CommandDeps) {
 
 export function askShowCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Print one ask's record: its kind, task, head, detail, answer and who answered it",
+    summary:
+      "Print one ask's record: its kind, task, head, detail, answer, feedback and who answered it",
     positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
     options: { json: JSON_OPTION },
     run(input) {
