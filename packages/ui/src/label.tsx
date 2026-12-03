@@ -24,7 +24,7 @@ const Label = React.forwardRef<
   <LabelPrimitive.Root
     ref={ref}
     asChild={asChild}
-    title={title ?? plainText(children)}
+    title={title ?? (asChild ? slottedText(children) : plainText(children))}
     className={cn(
       "inline-block min-w-0 max-w-full overflow-x-clip text-ellipsis whitespace-nowrap align-top text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70",
       CONTROL_ROW,
@@ -36,5 +36,16 @@ const Label = React.forwardRef<
   </LabelPrimitive.Root>
 ));
 Label.displayName = LabelPrimitive.Root.displayName;
+
+/**
+ * The fallback title for an `asChild` label: the slotted element's own plain
+ * text, unless that element already sets a title (the Slot keeps a child's props).
+ */
+function slottedText(children: React.ReactNode): string | undefined {
+  if (!React.isValidElement<{ children?: React.ReactNode; title?: string }>(children))
+    return undefined;
+  if (children.props.title !== undefined) return undefined;
+  return plainText(children.props.children);
+}
 
 export { Label };

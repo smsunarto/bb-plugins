@@ -154,6 +154,29 @@ describe("kit single-line text", () => {
     expect(labels[0]!.className).toContain("overflow-x-clip");
   });
 
+  test("asChild takes its fallback title from the slotted label's text and keeps an explicit one", () => {
+    const name = `${LONG} release readiness`;
+    render(
+      <>
+        <Label asChild>
+          <label htmlFor="env">{name}</label>
+        </Label>
+        <Label asChild>
+          <label htmlFor="own" title="Its own title">
+            {name}
+          </label>
+        </Label>
+        <Label asChild title="From the Label">
+          <label htmlFor="outer">{name}</label>
+        </Label>
+      </>,
+    );
+    const [fallback, own, outer] = document.querySelectorAll("label");
+    expect(fallback!.title).toBe(name);
+    expect(own!.title).toBe("Its own title");
+    expect(outer!.title).toBe("From the Label");
+  });
+
   test("a card title is one line in the kit's stylesheet", () => {
     render(<CardTitle>{LONG}</CardTitle>);
     expect(holder(LONG).className).toContain(styles["card-title"]);
