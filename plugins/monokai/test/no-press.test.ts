@@ -34,16 +34,18 @@ function fixture(dark: boolean) {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     @layer theme, base, components, utilities;
-    :root { --state-hover: rgb(0 0 0 / 0.06); --state-active: rgb(0 0 0 / 0.12); --foreground: rgb(30 30 30); --muted: rgb(120 120 120); --ring: rgb(0 0 200); }
+    :root { --state-hover: rgb(0 0 0 / 0.06); --state-active: rgb(0 0 0 / 0.12); --press: rgb(200 0 0 / 0.5); --foreground: rgb(30 30 30); --muted: rgb(120 120 120); --ring: rgb(0 0 200); }
     @layer base {
       button, input { all: unset; display: block; width: 160px; height: 36px; color: var(--muted); transition: background-color 150ms, color 150ms; }
     }
-    /* bb's utilities: hover: waits for a hovering pointer, active: does not. */
+    /* bb's utilities: hover: waits for a hovering pointer, active: does not. The press colour is distinct from the
+       open fill, so a press showing through can never pass for the open state. */
     @layer utilities {
       @media (hover: hover) { .${esc(HOVER)}:hover { background-color: var(--state-hover); } }
-      .${esc(OPEN)}[data-state="open"] { background-color: var(--state-active); }
-      .${esc(ACTIVE)}:active { background-color: var(--state-active); }
+      .${esc(ACTIVE)}:active { background-color: var(--press); }
       .${esc(ACTIVE_INK)}:active { color: var(--foreground); }
+      /* bb's sheet emits data-[state=open]: after active:, so an open trigger shows its open fill under a press. */
+      .${esc(OPEN)}[data-state="open"] { background-color: var(--state-active); }
       .${esc(FOCUS_RING)}:focus {
         --tw-ring-shadow: 0 0 0 1px rgb(0 0 200);
         box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000);
@@ -93,20 +95,34 @@ for (const dark of [true, false]) {
         await page.waitForTimeout(250);
         expect(await look(page, "row")).toEqual(hover);
 
-        // A trigger that opens on pointerdown takes its open fill while still held.
+        // A trigger that opens on pointerdown takes its open fill while still held, and keeps it on release.
         const trigger = await centre(page, "trigger");
         await page.mouse.move(trigger.x, trigger.y);
+        await page.waitForTimeout(250);
+        const closedHover = await look(page, "trigger");
+        const setOpen = (open: boolean) =>
+          page.evaluate((open) => {
+            const element = document.getElementById("trigger")!;
+            if (open) element.dataset.state = "open";
+            else delete element.dataset.state;
+          }, open);
+        await setOpen(true);
+        await page.waitForTimeout(250);
+        const openReference = await look(page, "trigger");
+        await setOpen(false);
+        await page.waitForTimeout(250);
+        expect(openReference.fill).not.toBe(closedHover.fill);
         await page.evaluate(() =>
           document.getElementById("trigger")!.addEventListener("pointerdown", (event) => {
             (event.currentTarget as HTMLElement).dataset.state = "open";
           }),
         );
-        const closedHover = await look(page, "trigger");
         await page.mouse.down();
         await page.waitForTimeout(250);
-        const open = await look(page, "trigger");
-        expect(open.fill).not.toBe(closedHover.fill);
+        expect(await look(page, "trigger")).toEqual(openReference);
         await page.mouse.up();
+        await page.waitForTimeout(250);
+        expect(await look(page, "trigger")).toEqual(openReference);
       } finally {
         await context.close();
       }
