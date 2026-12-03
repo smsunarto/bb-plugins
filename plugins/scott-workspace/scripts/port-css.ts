@@ -10,7 +10,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse, type ChildNode, type Container, type Declaration, type Rule } from "postcss";
+import {
+  AtRule,
+  parse,
+  type ChildNode,
+  type Container,
+  type Declaration,
+  type Rule,
+} from "postcss";
 
 const ROOT = '[data-bb-plugin="scott-workspace"]';
 const plugin = fileURLToPath(new URL("..", import.meta.url));
@@ -28,7 +35,10 @@ const SOURCES: { file: string; to?: string; keep?: [number, number][] }[] = [
       [357, 368], // round checkboxes
       [373, 555], // task page, popovers, quick add, toggles, toasts
       [702, 978], // board, menus, hover card, multi-select, bulk bar, empty states, peek, tooltips, date picker, projects
-      [988, 1015], // project crumbs and press feedback
+      [988, 1001], // project crumbs
+      // 1002-1003 and 1013-1014 are yoji's press feedback (scale(.97), a dimmed send): bb-plugins paints nothing on a press.
+      [1004, 1012], // transform origins, reduced motion
+      [1015, 1015],
       [1026, 1041], // overview
     ],
   },
@@ -439,6 +449,37 @@ function widthQueries(root: Container): void {
   });
 }
 
+/**
+ * Properties a hover paints or moves. A rule that only reveals (opacity, visibility) stays, so touch keeps its
+ * controls.
+ */
+const PAINT =
+  /^(?:background(?:-color|-image)?|color|box-shadow|border(?:-[a-z]+)*-color|outline-color|filter|text-decoration(?:-color)?|transform|scale)$/;
+
+/**
+ * Hover paint waits for a hovering pointer: a phone's tap leaves :hover on the control it hit (and Chrome applies it
+ * during the press), which would paint a fill under the finger. Keyboard focus styles are separate rules and stay.
+ */
+function hoverOnly(root: Container): void {
+  root.walkRules((rule) => {
+    if (!rule.selector.includes(":hover")) return;
+    if (!rule.some((n) => n.type === "decl" && PAINT.test(n.prop))) return;
+    for (let p = rule.parent; p && p.type !== "root"; p = p.parent)
+      if (p.type === "atrule" && (p as AtRule).params.replace(/\s+/g, "") === "(hover:hover)")
+        return;
+    const selectors = splitTop(rule.selector);
+    const hover = selectors.filter((sel) => sel.includes(":hover"));
+    const rest = selectors.filter((sel) => !sel.includes(":hover"));
+    const gated = rule.clone({ selector: hover.join(",") });
+    const media = new AtRule({ name: "media", params: "(hover:hover)" });
+    media.append(gated);
+    if (rest.length) {
+      rule.selector = rest.join(",");
+      rule.after(media);
+    } else rule.replaceWith(media);
+  });
+}
+
 function renameAnimations(root: Container): void {
   root.walkDecls(/^animation(?:-name)?$/, (d) => {
     d.value = d.value.replace(/[\w-]+/g, (w) => (keyframes.has(w) ? `ws-${w}` : w));
@@ -478,6 +519,9 @@ function port(yoji: string): Map<string, string> {
     widthQueries(root);
     let body = root.toString().replace(/\n{3,}/g, "\n\n");
     if (file === "styles.css") body = `${ROOT}{${TOKENS}\n}\n${PAGE}\n${body}\n${NARROW}`;
+    const gated = parse(body);
+    hoverOnly(gated);
+    body = gated.toString();
     for (const m of body.matchAll(RAW)) problems.push(`${file}: raw colour ${m[0]}`);
     out.set(file, header(file) + body.trim() + "\n");
   }

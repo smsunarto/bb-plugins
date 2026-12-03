@@ -48,8 +48,10 @@
   width: 300px;
   min-width: 0;
 }
-[data-bb-plugin="scott-workspace"] .st-in:hover {
-  border-color: var(--b2);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .st-in:hover {
+    border-color: var(--b2);
+  }
 }
 [data-bb-plugin="scott-workspace"] .st-in:focus {
   border-color: var(--b3);
@@ -91,8 +93,10 @@
 [data-bb-plugin="scott-workspace"] .st-tr + .st-tr {
   border-top: 1px solid var(--b1);
 }
-[data-bb-plugin="scott-workspace"] .st-tr:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .st-tr:hover {
+    background: var(--hover);
+  }
 }
 [data-bb-plugin="scott-workspace"] .st-tr.drag {
   opacity: 0.4;
@@ -137,8 +141,10 @@
   border-radius: 50%;
   background-color: var(--c);
 }
-[data-bb-plugin="scott-workspace"] .st-dot:hover {
-  background: var(--sec);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .st-dot:hover {
+    background: var(--sec);
+  }
 }
 [data-bb-plugin="scott-workspace"] .st-dot.off {
   pointer-events: none;
@@ -218,8 +224,10 @@
   background-color: var(--c);
   box-shadow: inset 0 0 0 1px var(--border);
 }
-[data-bb-plugin="scott-workspace"] .st-swatch:hover {
-  transform: scale(1.08);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .st-swatch:hover {
+    transform: scale(1.08);
+  }
 }
 [data-bb-plugin="scott-workspace"] .st-swatch.on {
   box-shadow:
@@ -270,8 +278,10 @@
   background: var(--destructive);
   color: var(--destructive-foreground);
 }
-[data-bb-plugin="scott-workspace"] .st .btn.st-danger:hover {
-  background: linear-gradient(var(--state-hover), var(--state-hover)), var(--destructive);
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .st .btn.st-danger:hover {
+    background: linear-gradient(var(--state-hover), var(--state-hover)), var(--destructive);
+  }
 }
 [data-bb-plugin="scott-workspace"] .st .btn.st-danger:focus-visible {
   background: var(--destructive);
