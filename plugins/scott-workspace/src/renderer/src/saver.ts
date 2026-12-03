@@ -721,8 +721,11 @@ function goneElsewhere(k: string, d: Draft, field: Field): void {
 }
 
 /** The server's refusal code (`conflict`, `not_found`, `invalid`, `forbidden`); none when the request didn't get an answer. */
-const codeOf = (e: unknown): unknown =>
-  typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
+/** Why the server refused a save; undefined when no answer came (the SDK's `transport_error` included). */
+const codeOf = (e: unknown): unknown => {
+  const code = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
+  return code === "transport_error" ? undefined : code;
+};
 
 async function send(k: string): Promise<void> {
   if (inFlight.has(k) || decide(k) !== "apply") return;
@@ -750,7 +753,8 @@ async function send(k: string): Promise<void> {
       },
       attempt.wid,
     );
-    on?.sent?.(p);
+    // A resend answers a save already on the undo history, or one Undo dropped as unconfirmed: never a new step.
+    if (!d0.attempt) on?.sent?.(p);
     const r = await p;
     const rev = r.versions?.[id]?.[field];
     const now = drafts.get(k);

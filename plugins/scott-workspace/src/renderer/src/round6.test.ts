@@ -128,8 +128,9 @@ describe("round 6, finding 2: an undo takes its step when it's pressed", () => {
     a.mode = "online";
     await a.data.act({ kind: "setPriority", ids: [other], priority: 3 });
     await a.release();
+    // Round 13: the second press came while the first was out, so it did nothing.
     expect(await u1).toBe(true);
-    expect(await u2).toBe(true);
+    expect(await u2).toBe(false);
     expect(
       server()
         .snapshot()
@@ -141,7 +142,7 @@ describe("round 6, finding 2: an undo takes its step when it's pressed", () => {
         .tasks.find((t) => t._id === task),
     ).toMatchObject({
       status: "todo",
-      priority: 0,
+      priority: 2,
     });
   });
 });
@@ -236,7 +237,7 @@ describe("round 6, finding 1: a rename typed back while its save is out is one U
     expect(serverText(task).title).toBe("Base");
   });
 
-  it("submitted again after the follow-up save failed offline: still one step", async () => {
+  it("submitted again after the follow-up save failed offline: the failed save is dropped, then the rename undoes", async () => {
     const a = await window("A");
     a.mode = "holdReply";
     a.saver.save(task, "title", "Mine", a.seen(task, "title"), renamed(a));
@@ -251,6 +252,9 @@ describe("round 6, finding 1: a rename typed back while its save is out is one U
     await pause();
     await a.sync();
     expect(a.saver.draftOf(task, "title")).toBeUndefined();
+    // Round 13: the follow-up save failed, so the Undo that reaches it says so and drops it; its resend adds nothing.
+    expect(await a.data.undo()).toBe(false);
+    expect(a.said()).toContain("Can't undo: that save wasn't confirmed");
     expect(await a.data.undo()).toBe(true);
     await pause();
     expect(serverText(task).title).toBe("Base");

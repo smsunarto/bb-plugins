@@ -59,12 +59,12 @@ describe("round 8, finding 1: a rename saved again carries the row's own transit
     expect(w.held.length).toBe(1);
     w.mode = "online";
     await w.data.act({ kind: "setPriority", ids: [id], priority: 3 });
-    // Round 10: the undo waits for the resave's answer, then undoes the priority.
-    const first = w.data.undo();
-    await settle();
+    // Round 13: a press while the resave is out does nothing; after its answer, Undo undoes the priority.
+    expect(await w.data.undo()).toBe(false);
     expect(row().priority).toBe(3);
     await w.release();
-    expect(await first).toBe(true);
+    await settle();
+    expect(await w.data.undo()).toBe(true);
     expect(row().priority).toBe(0);
     await w.sync();
     expect(await w.data.undo()).toBe(true);
@@ -72,7 +72,7 @@ describe("round 8, finding 1: a rename saved again carries the row's own transit
   });
 });
 
-describe("round 8, finding 2, as of round 10: a failed step goes, an unanswered one holds Undo", () => {
+describe("round 8, finding 2, as of round 13: a failed step goes; a press while a write is out does nothing", () => {
   it("after offline, the failed action leaves nothing to undo however many undos follow", async () => {
     const ws = resetServer();
     const id = ws.run({ kind: "createTask", task: make("A") }).taskId!;
@@ -89,7 +89,7 @@ describe("round 8, finding 2, as of round 10: a failed step goes, an unanswered 
     expect(ws.snapshot().tasks.find((t) => t._id === id)?.priority).toBe(0);
   });
 
-  it("after holdReply, Undo waits for the answer, says so, then undoes it", async () => {
+  it("after holdReply, a press does nothing and says to press again; once answered, Undo undoes it", async () => {
     const ws = resetServer();
     const id = ws.run({ kind: "createTask", task: make("A") }).taskId!;
     const w = await window("review");
@@ -97,13 +97,12 @@ describe("round 8, finding 2, as of round 10: a failed step goes, an unanswered 
     const pending = w.data.act({ kind: "setPriority", ids: [id], priority: 2 });
     await settle();
     w.mode = "online";
-    const undone = w.data.undo();
-    await vi.advanceTimersByTimeAsync(400);
-    expect(w.toasts.map((t) => t[0])).toContain("Waiting for save…");
+    expect(await w.data.undo()).toBe(false);
+    expect(w.toasts.map((t) => t[0])).toContain("Saving… press Undo again when it's done");
     expect(ws.snapshot().tasks.find((t) => t._id === id)?.priority).toBe(2);
     await w.release();
     await pending;
-    expect(await undone).toBe(true);
+    expect(await w.data.undo()).toBe(true);
     expect(ws.snapshot().tasks.find((t) => t._id === id)?.priority).toBe(0);
   });
 });

@@ -102,11 +102,12 @@ describe("round 5, finding 3: undos run one at a time", () => {
     a.mode = "online";
     await a.release();
     await a.release();
-    // The first is refused for its id and its step goes back where it was. The second chooses its step only once the
-    // first is answered (round 12), so it takes that step again, now with a current read, rather than the older one:
-    // the undos still walk back the status, then the priority.
+    // The first is refused for its id and its step goes back where it was. The second, pressed while the first was
+    // out, did nothing (round 13). The next presses walk back the status, then the priority.
     expect(await undo1).toBe(false);
-    expect(await undo2).toBe(true);
+    expect(await undo2).toBe(false);
+    await pause();
+    expect(await a.data.undo()).toBe(true);
     await pause();
     expect(ws.snapshot().tasks[0]!).toMatchObject({ status: "todo", priority: 2 });
     expect(await a.data.undo()).toBe(true);

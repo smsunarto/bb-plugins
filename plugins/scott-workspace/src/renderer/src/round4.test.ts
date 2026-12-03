@@ -150,8 +150,8 @@ describe("round 4, finding 5: an undo refused only because its read was too old 
   });
 });
 
-describe("round 4, finding 6: an unchanged rename recovered over a failed rename keeps its Undo", () => {
-  it("is undoable once the recovered rename lands", async () => {
+describe("round 4, finding 6: an unchanged rename recovered over a failed rename lands", () => {
+  it("lands from the next tab, which has no step for it (round 13: a resend never makes one)", async () => {
     const a = await window("A");
     a.mode = "offline";
     a.saver.save(task, "title", "Mine", a.seen(task, "title"), {
@@ -166,8 +166,8 @@ describe("round 4, finding 6: an unchanged rename recovered over a failed rename
     await b.sync();
     await pause();
     expect(serverText(task).title).toBe("Mine");
-    expect(await b.data.undo()).toBe(true);
+    expect(await b.data.undo()).toBe(false);
     await pause();
-    expect(serverText(task).title).toBe("Base");
+    expect(serverText(task).title).toBe("Mine");
   });
 });

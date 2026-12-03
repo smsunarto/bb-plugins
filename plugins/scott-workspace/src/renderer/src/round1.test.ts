@@ -166,15 +166,15 @@ describe("round 1, finding 5: retries keep the version the save was typed over",
     await pause();
     expect(serverText(task).title).toBe("Rename");
     expect(a.saver.draftOf(task, "title")).toBeUndefined();
-    // Round 10: every failed attempt was the one step, which the landed resend answers.
-    expect(await a.data.undo()).toBe(true);
+    // Round 13: the failed save was dropped from history, and a retry, landed or not, never adds it back.
+    expect(await a.data.undo()).toBe(false);
     await pause();
-    expect(serverText(task).title).toBe("Base");
+    expect(serverText(task).title).toBe("Rename");
   });
 });
 
 describe("round 1, finding 6: a rename's retry keeps its callbacks", () => {
-  it("a retried rename is undoable once it lands", async () => {
+  it("a retried rename lands, and isn't undoable (round 13: its save wasn't confirmed)", async () => {
     const a = await window("A");
     a.mode = "offline";
     a.saver.save(task, "title", "Rename", a.seen(task, "title"), {
@@ -185,9 +185,9 @@ describe("round 1, finding 6: a rename's retry keeps its callbacks", () => {
     a.saver.retryField(task, "title");
     await pause();
     expect(serverText(task).title).toBe("Rename");
-    expect(await a.data.undo()).toBe(true);
+    expect(await a.data.undo()).toBe(false);
     await pause();
-    expect(serverText(task).title).toBe("Base");
+    expect(serverText(task).title).toBe("Rename");
   });
 
   it("a failed rename that meets a conflict on reconnect opens Keep mine / Use theirs", async () => {

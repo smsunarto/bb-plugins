@@ -88,10 +88,11 @@ describe("round 7, finding 2: a step put back defers only older taken steps", ()
     a.mode = "online";
     await a.sync();
     const made = await a.data.act({ kind: "createTask", task: make("Newer") });
-    const undoNew = a.data.undo();
+    // Round 13: pressed while the old undo is out, it does nothing; pressed after, it undoes the newer action.
+    expect(await a.data.undo()).toBe(false);
     await a.release();
     expect(await old).toBe(false);
-    expect(await undoNew).toBe(true);
+    expect(await a.data.undo()).toBe(true);
     expect(ws.snapshot().tasks.find((t) => t._id === made!.taskId)).toBeUndefined();
     // The refused step is still there for the next press.
     expect(await a.data.undo()).toBe(true);
@@ -150,17 +151,13 @@ describe("round 7, also: a taken step whose write isn't answered yet accepts wha
     a.mode = "online";
     await a.data.act({ kind: "setStatus", ids: [task], status: "done" });
     await a.sync();
-    // Round 10 (Undo runs on settled state): both presses wait for the first action's answer, then walk back both.
-    const undo1 = a.data.undo();
-    const undo2 = a.data.undo();
-    let ran = false;
-    void undo1.then(() => (ran = true));
-    await settle();
-    expect(ran).toBe(false);
+    // Round 13: presses while the first action is out do nothing; after its answer, two presses walk back both.
+    expect(await a.data.undo()).toBe(false);
+    expect(server().snapshot().tasks[0]!.status).toBe("done");
     await a.release();
     await first;
-    expect(await undo1).toBe(true);
-    expect(await undo2).toBe(true);
+    expect(await a.data.undo()).toBe(true);
+    expect(await a.data.undo()).toBe(true);
     expect(server().snapshot().tasks[0]!.priority).toBe(0);
   });
 });

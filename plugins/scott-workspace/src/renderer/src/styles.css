@@ -1293,9 +1293,13 @@
   flex: none;
 }
 @media (hover: hover) {
-  [data-bb-plugin="scott-workspace"] .toast-action:hover {
+  [data-bb-plugin="scott-workspace"] .toast-action:not(:disabled):hover {
     background: var(--ink);
   }
+}
+[data-bb-plugin="scott-workspace"] .toast-action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 [data-bb-plugin="scott-workspace"] .toast-dismiss {
   width: 24px;

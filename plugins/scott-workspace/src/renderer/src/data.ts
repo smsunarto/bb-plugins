@@ -12,7 +12,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import type { WorkspaceBatchOp, WorkspaceOp } from "../../server/contract";
 import { t } from "../../shared/i18n";
 import { Model } from "../../shared/model";
-import { TASK_LIMIT, withinTaskLimit, WRITES_KEPT } from "../../shared/limits";
+import { TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
 import { opDeps, type Op } from "../../shared/ops";
 import {
   applyChanges,
@@ -190,8 +190,8 @@ const textIn = (v: TextRevisions | undefined): TextRevisions | undefined =>
  * text waits for. Undefined when no such write is waiting (it's answered and read already, or failed).
  */
 /** Test-only probe (BBP-250 finding 8): writes still held for their answer or the snapshot that confirms them. */
-export function retained(): { pending: number; creating: number; told: number } {
-  return { pending: pending.length, creating: creating.size, told: told.size };
+export function retained(): { pending: number; creating: number } {
+  return { pending: pending.length, creating: creating.size };
 }
 
 export function answerOf(wid: string): Promise<TextRevisions | undefined> | undefined {
@@ -305,13 +305,33 @@ function write<R extends { revision: number; versions?: TextRevisions }>(
     (r) => r.versions,
     () => undefined,
   );
-  outstanding.add(sent);
-  void p.answer.then(() => outstanding.delete(sent));
+  track(p.answer);
+  // A toast's Undo is for the latest action with no write out: none is, now.
+  invalidateToastUndo();
   return sent;
 }
 
-/** This page's writes still waiting for their answers: an undo runs only once there are none (`settled`). */
+/** This page's writes still waiting for their answers, and their steps: Undo runs only while there are none (`undo`). */
 const outstanding = new Set<Promise<unknown>>();
+const outListeners = new Set<() => void>();
+const outChanged = () => {
+  for (const f of outListeners) f();
+};
+/** Whether a write of this page's is out, so a toast's Undo waits (`undo`). */
+export const useWritesOut = (): boolean =>
+  useSyncExternalStore(
+    (f) => (outListeners.add(f), () => void outListeners.delete(f)),
+    () => outstanding.size > 0,
+  );
+function track(p: Promise<unknown>): void {
+  outstanding.add(p);
+  if (outstanding.size === 1) outChanged();
+  const answered = () => {
+    outstanding.delete(p);
+    if (!outstanding.size) drained();
+  };
+  p.then(answered, answered);
+}
 /** What each write run() sent was, for its undo step (`remember`). */
 const sentAs = new WeakMap<Promise<unknown>, { op: Op; wid: string }>();
 
@@ -388,6 +408,17 @@ export function run(raw: Op, wid = newWid()): Promise<Written> {
   deleting([op], wid);
   const p = write(optimisticOps([op], wid), (c) => ordered([op], () => c.run(sent, wid)), wid);
   sentAs.set(p, { op, wid });
+  // A save that changed nothing (a resend or a retry included) still moved its task to a new version.
+  if (op.kind === "updateTask")
+    track(
+      p.then(
+        (r) => {
+          if (changedNothing(op, r.undo))
+            for (const e of r.undo) noops.set(`${e.table}:${e.id}@${e.beforeRev}`, e.afterRev);
+        },
+        () => undefined,
+      ),
+    );
   return p;
 }
 
@@ -397,24 +428,12 @@ export function uploadImage(_picked: File): Promise<string> {
 }
 
 interface UndoItem {
+  /** What its write changed, once its answer comes. */
   entries: UndoEntry[] | null;
-  ready: Promise<void>;
   /** Its place among the page's actions: a step put back goes below every newer one (`putBack`). */
   seq: number;
-  /** The tasks its write can change, or null when that isn't known (`settleNoops`). */
-  rows: ReadonlySet<string> | null;
-  /** A save: a step only once its answer shows it changed something (`remember`). */
-  saved?: true;
-  /** A save's write id: the saver's resend under it answers for this step again. */
-  wid?: string;
-  /** A save whose answer shows it changed nothing: it only moved its task to a new version (`settleNoops`). */
-  noop?: true;
-  /** Its save failed, and may or may not have landed: the press that reaches it says so and stops (`undoStep`). */
+  /** Its write failed, and may or may not have landed: Undo says so and drops it (`undo`). */
   failed?: true;
-  /** Its write failed or was refused while a press waited: that press ends there, finding nothing to undo (`dropped`). */
-  gone?: true;
-  /** Version moves on its tasks made while it had no answer, applied once the saver's resend brings one (`moved`). */
-  missed?: [UndoEntry[], readonly number[]][];
 }
 /** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
@@ -422,65 +441,37 @@ const UNDO: UndoItem[] = [];
 const UNDO_MAX = 80;
 let actions = 0;
 
-/** The tasks an op's write can change, or null when that isn't known. */
-function rowsOf(op: Op | undefined): ReadonlySet<string> | null {
-  if (!op) return null;
-  if (op.kind === "createTask") return op.id ? new Set([op.id]) : null;
-  return op.kind === "createSession" ? new Set() : new Set(opDeps(op).tasks);
-}
-
 /**
- * Puts a sent write on the undo stack. A save (`saved`) counts as a step only once its answer shows it changed something;
- * one that changed nothing moves the steps that expected the version it found (`settleNoops`). The saver's resend of a
- * save under its write id answers for that step again. A write the server refused wrote nothing, and a one-shot action
- * that failed leaves nothing to undo; a save that failed marks its step, whose undo then says so (`undoStep`).
+ * Puts a sent write on the undo stack. A save (`saved`) whose answer shows it changed nothing isn't a step: it only
+ * moved its task to a new version, which the steps expecting the one it found take once no write is out (`drained`).
+ * A write the server refused wrote nothing, so its step goes; one that failed otherwise may have landed, so its step
+ * stays, marked, for Undo to say so.
  */
-function remember(p: Promise<{ undo: UndoEntry[] }>, saved = false): void {
-  const as = sentAs.get(p);
-  const again = saved && as ? UNDO.find((x) => x.wid === as.wid) : undefined;
-  const item: UndoItem = again ?? {
-    entries: null,
-    ready: Promise.resolve(),
-    seq: ++actions,
-    rows: rowsOf(as?.op),
-    ...(saved ? { saved: true, wid: as?.wid } : {}),
-  };
-  delete item.failed;
-  item.ready = p.then(
-    (r) => {
-      if (as) told.delete(as.wid);
-      item.entries = r.undo;
-      for (const [undone, revs] of item.missed ?? []) rebaseUndo([item.entries], undone, revs);
-      delete item.missed;
-      if (saved && as && changedNothing(as.op, r.undo)) item.noop = true;
-      settleNoops();
-      trim();
-    },
-    (e: unknown) => {
-      const code = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
-      const refused = code !== undefined && code !== "transport_error";
-      if (saved && !(refused && !again) && !told.has(as?.wid ?? "")) item.failed = true;
-      else dropped(item);
-      settleNoops();
-      trim();
-    },
-  );
-  if (again) return;
+function remember(p: Promise<{ undo: UndoEntry[] }>, saved = false): UndoItem {
+  const op = sentAs.get(p)?.op;
+  const item: UndoItem = { entries: null, seq: ++actions };
   UNDO.push(item);
-  trim();
+  track(
+    p.then(
+      (r) => {
+        if (saved && op && changedNothing(op, r.undo)) forget(item);
+        else item.entries = r.undo;
+        trim();
+      },
+      (e: unknown) => {
+        const code =
+          typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
+        if (code !== undefined && code !== "transport_error") forget(item);
+        else item.failed = true;
+        trim();
+      },
+    ),
+  );
+  return item;
 }
 
-/**
- * Saves a press said weren't confirmed: the saver's resends of them make a step again only once one lands, so the next
- * press reaches the step below. Kept while a replay can still answer them (WRITES_KEPT revisions).
- */
-const told = new Set<string>();
-function tell(wid: string): void {
-  told.add(wid);
-  const now = confirmed?.revision ?? 0;
-  for (const w of told)
-    if (Number(/^wr_(\d+)_/.exec(w)?.[1] ?? -Infinity) + WRITES_KEPT < now) told.delete(w);
-}
+/** Versions saves that changed nothing moved their tasks from and to, for the steps that expected the first. */
+const noops = new Map<string, number>();
 
 /** Whether a save found its task already holding everything it wrote. */
 function changedNothing(op: Op, undo: readonly UndoEntry[]): boolean {
@@ -492,52 +483,9 @@ function changedNothing(op: Op, undo: readonly UndoEntry[]): boolean {
   );
 }
 
-/**
- * Applies each save that changed nothing, once every earlier step on its tasks has its answer: steps that expected the
- * version it found take the one it left, and it leaves the stack.
- */
-function settleNoops(): void {
-  for (const n of UNDO.filter((x) => x.noop)) {
-    const ids = n.entries!.map((e) => e.id);
-    const below = UNDO.filter((x) => x.seq < n.seq);
-    const shares = (x: UndoItem) => !x.rows || ids.some((id) => x.rows!.has(id));
-    if (below.some((x) => shares(x) && (x.noop || (!x.entries && !x.failed && !x.gone)))) continue;
-    moved(
-      below,
-      n.entries!,
-      n.entries!.map((e) => e.afterRev),
-    );
-    forget(n);
-  }
-}
-
-/**
- * Steps that expected the version an undo or a save that changed nothing found take the one it left. A failed step,
- * with no answer yet, keeps the move for its tasks until the saver's resend brings one (`remember`).
- */
-function moved(steps: readonly UndoItem[], undone: UndoEntry[], revs: readonly number[]): void {
-  rebaseUndo(
-    steps.map((x) => x.entries),
-    undone,
-    revs,
-  );
-  for (const x of steps)
-    if (!x.entries && (!x.rows || undone.some((e) => x.rows!.has(e.id))))
-      (x.missed ??= []).push([undone, revs]);
-}
-
-/**
- * Takes off the stack a step whose write failed or was refused, so nothing is undone for it. While a press waits, it
- * stays as a marker that ends that press, so the press never passes it to an older action (`undoStep`).
- */
-function dropped(item: UndoItem): void {
-  if (presses) item.gone = true;
-  else forget(item);
-}
-
-/** Keeps at most UNDO_MAX steps, the oldest going. A save with no answer yet, or one that changed nothing, isn't one. */
+/** Keeps at most UNDO_MAX answered steps, the oldest going. */
 function trim(): void {
-  const counted = UNDO.filter((x) => !x.noop && !x.gone && (!x.saved || x.entries || x.failed));
+  const counted = UNDO.filter((x) => x.entries || x.failed);
   for (const x of counted.slice(0, Math.max(0, counted.length - UNDO_MAX))) forget(x);
 }
 
@@ -549,6 +497,19 @@ function putBack(item: UndoItem): void {
   trim();
 }
 
+/** The Undo a step's toast offers: that step only, while it's the latest and no write is out. */
+const undoOf =
+  (item: UndoItem): (() => unknown) =>
+  () =>
+    UNDO.at(-1) === item ? undo() : undefined;
+/** The toast's Undo, if `item` is still the latest action when the toast shows. */
+const offer = (item: UndoItem): false | (() => unknown) => UNDO.at(-1) === item && undoOf(item);
+/** The Undo for the action just taken (as `act` returns), for a toast that names it after the fact. */
+export const latestUndo = (): false | (() => unknown) => {
+  const top = UNDO.at(-1);
+  return !!top && undoOf(top);
+};
+
 const failed = (e: unknown): null => {
   invalidateToastUndo();
   toast(errorText(e), false, "error");
@@ -556,14 +517,14 @@ const failed = (e: unknown): null => {
 };
 
 /**
- * Puts a saver's write already sent on the undo stack, with a toast offering Undo once the server has taken it. A save
- * that changed nothing takes no step of its own (`remember`).
+ * Puts a saver's write already sent on the undo stack, with a toast once the server has taken it, offering Undo while
+ * it's still the latest action. A save that changed nothing takes no step (`remember`), so its toast offers none.
  */
 export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): void {
   invalidateToastUndo();
-  remember(p, true);
+  const item = remember(p, true);
   p.then(
-    () => toast(msg, true),
+    () => toast(msg, offer(item)),
     () => undefined,
   );
 }
@@ -591,8 +552,8 @@ export function guardUndo(fn: (entries: UndoEntry[]) => string | null): void {
 /** Runs an undoable op (the mockup's commit()), optionally with a toast. */
 export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {
   const p = run(op);
-  remember(p);
-  if (msg) toast(msg, true);
+  const item = remember(p);
+  if (msg) toast(msg, undoOf(item));
   return p.catch(failed);
 }
 
@@ -615,12 +576,12 @@ export function actMany(ops: Op[], msg?: ReactNode): Promise<(OpReturn | null)[]
   if (ops.length > 1 && batchable(ops)) return actBatch(ops, msg).then((r) => [r]);
   if (ops.length === 1) return act(ops[0]!, msg).then((r) => [r]);
   const ps = ops.map((op) => run(op));
-  remember(
+  const item = remember(
     Promise.allSettled(ps).then((rs) => ({
       undo: rs.flatMap((r) => (r.status === "fulfilled" ? r.value.undo : [])),
     })),
   );
-  if (msg) toast(msg, true);
+  if (msg) toast(msg, undoOf(item));
   return Promise.all(
     ps.map((p) => p.catch((e: unknown) => (toast(errorText(e), false, "error"), null))),
   );
@@ -641,103 +602,59 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   const wid = newWid();
   deleting(ops, wid);
   const p = write(optimisticOps(ops, wid), (c) => ordered(ops, () => c.batch(sent, wid)), wid);
-  remember(p);
-  if (msg) toast(msg, true);
+  const item = remember(p);
+  if (msg) toast(msg, undoOf(item));
   return p.catch(failed);
 }
 
-/**
- * Undos run one at a time, in the order pressed. Each chooses its step only once every write this page sent has its
- * answer (`settled`), so the answers have shown which saves changed nothing: the newest step made before it was pressed.
- */
-let undoing: Promise<unknown> = Promise.resolve();
-/** Presses not yet done: a step that goes meanwhile leaves a marker for them (`dropped`), cleared when none is left. */
-let presses = 0;
+/** The "Saving…" note a press made while a write was out, closed once none is (`drained`). */
+let busyNote: number | undefined;
 
-/** ⌘Z: puts back the documents the latest action made before the press changed. */
+/**
+ * ⌘Z: puts back the documents the latest action changed. It runs only while no write of this page's is out (a save, a
+ * resave, a retry, an earlier undo), so every step has its answer and the latest is the action it seems to be; a press
+ * meanwhile changes nothing and says to press again.
+ */
 export function undo(): Promise<boolean> {
   invalidateToastUndo();
-  const upTo = actions;
-  const wait = waiter();
-  presses++;
-  const r = undoing
-    .then(() => undoStep(upTo, wait))
-    .finally(() => {
-      wait(false);
-      if (--presses === 0) for (const x of UNDO.filter((x) => x.gone)) forget(x);
-    });
-  undoing = r.catch(() => undefined);
-  return r;
-}
-
-/** Presses waiting their turn or for answers: "Waiting for save…" shows while any has waited 300ms. */
-let waiters = 0;
-let waitTimer: ReturnType<typeof setTimeout> | undefined;
-let waitNote: number | undefined;
-/** A press's share of `waiters`, waiting from the press until its restore goes. */
-function waiter(): (on: boolean) => void {
-  let mine = false;
-  const set = (on: boolean) => {
-    if (on === mine) return;
-    mine = on;
-    waiters += on ? 1 : -1;
-    if (waiters && waitTimer === undefined && waitNote === undefined)
-      waitTimer = setTimeout(() => {
-        waitTimer = undefined;
-        waitNote = holdToast(t("shell.undoWaiting"));
-      }, 300);
-    if (waiters) return;
-    clearTimeout(waitTimer);
-    waitTimer = undefined;
-    if (waitNote !== undefined) closeToast(waitNote);
-    waitNote = undefined;
-  };
-  set(true);
-  return set;
-}
-
-/** Waits until every write of this page's has its answer and every step its own: an answer can send another write. */
-async function settled(): Promise<void> {
-  do {
-    await Promise.allSettled(outstanding);
-    await Promise.all(UNDO.map((x) => x.ready));
-  } while (outstanding.size);
-}
-
-/** Undoes the newest step made before the press (`upTo`), once every write is answered. */
-async function undoStep(upTo: number, wait: (on: boolean) => void): Promise<boolean> {
-  await settled();
-  wait(false);
-  settleNoops();
-  const item = UNDO.findLast((x) => x.seq <= upTo);
+  if (outstanding.size) {
+    // One note however often ⌘Z is pressed: the store shows the same words once, and any other note is closed.
+    const note = holdToast(t("shell.undoBusy"));
+    if (busyNote !== undefined && busyNote !== note) closeToast(busyNote);
+    busyNote = note;
+    return Promise.resolve(false);
+  }
+  const item = UNDO.pop();
   if (!item || !client) {
     toast(t("shell.nothingToUndo"));
-    return false;
+    return Promise.resolve(false);
   }
-  forget(item);
-  if (item.gone) {
-    toast(t("shell.nothingToUndo"));
-    return false;
-  }
-  // Its save may or may not have landed: this press ends here; the next one undoes the step below.
+  // Its save may or may not have landed: it's dropped, and a retry never brings it back.
   if (item.failed) {
-    if (item.wid) tell(item.wid);
     toast(t("shell.notConfirmed"), false, "error");
-    return false;
+    return Promise.resolve(false);
   }
   return restore(item);
 }
 
+/** Every write is answered: steps take the versions saves that changed nothing moved their tasks to. */
+function drained(): void {
+  for (const x of UNDO)
+    for (const e of x.entries ?? [])
+      for (let to; (to = noops.get(`${e.table}:${e.id}@${e.afterRev}`)) !== undefined;)
+        e.afterRev = to;
+  noops.clear();
+  if (busyNote !== undefined) closeToast(busyNote);
+  busyNote = undefined;
+  outChanged();
+}
+
 /**
- * Undoes one step, now that its write is answered: refused by the unsaved-text guard or for its write id alone, it
- * goes back where it was; refused for a change since, it's dropped.
+ * Undoes one step: refused by the unsaved-text guard or for its write id alone, it goes back where it was; refused for
+ * a change since, it's dropped.
  */
 async function restore(item: UndoItem): Promise<boolean> {
-  const entries = item.entries;
-  if (!entries) {
-    toast(t("shell.nothingToUndo"));
-    return false;
-  }
+  const entries = item.entries!;
   const guarded = undoGuard?.(entries);
   if (guarded) {
     // The step stays: once the text is saved or discarded, the server decides as usual.
@@ -750,7 +667,11 @@ async function restore(item: UndoItem): Promise<boolean> {
   try {
     const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
     // What this undo put back is what older steps left, at a new version: let them accept it.
-    moved(UNDO, entries, r.revs);
+    rebaseUndo(
+      UNDO.map((x) => x.entries),
+      entries,
+      r.revs,
+    );
     toast(t("shell.undone"), false, "success");
     return true;
   } catch (e) {
@@ -786,9 +707,9 @@ export async function projectAct(call: ProjectCall, msg?: ReactNode): Promise<st
   invalidateToastUndo();
   try {
     const p = write(optimisticProject(call), (c) => c.project(call));
-    remember(p);
+    const item = remember(p);
     const r = await p;
-    if (msg) toast(msg, true);
+    if (msg) toast(msg, offer(item));
     return r.id ?? null;
   } catch (e) {
     toast(errorText(e), false, "error");
@@ -803,10 +724,10 @@ export async function tagAct(
 ): Promise<{ id: string | null; error: string | null }> {
   invalidateToastUndo();
   const p = write(optimisticTag(call), (c) => c.tag(call));
-  remember(p);
+  const item = remember(p);
   try {
     const r = await p;
-    if (msg) toast(msg, true);
+    if (msg) toast(msg, offer(item));
     return { id: r.id ?? null, error: null };
   } catch (e) {
     return { id: null, error: errorText(e) };

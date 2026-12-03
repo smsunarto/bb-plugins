@@ -143,7 +143,7 @@ describe("round 2, finding 8: nothing is kept for drafts and editors that are do
       told: 0,
       sources: 0,
     });
-    expect(a.data.retained()).toEqual({ pending: 0, creating: 0, told: 0 });
+    expect(a.data.retained()).toEqual({ pending: 0, creating: 0 });
   });
 });
 
@@ -212,7 +212,7 @@ describe("Keep mine and an earlier save whose outcome wasn't known", () => {
 });
 
 describe("a save of the same text and an older undo", () => {
-  it("an autosave that typed and reverted the title still moves the task, so an older undo is refused", async () => {
+  it("an autosave that typed and reverted the title changed nothing, so an older undo still runs (round 13)", async () => {
     const a = await window("A");
     await a.data.act({ kind: "setPriority", ids: [task], priority: 2 });
     let shown = a.seen(task, "title");
@@ -220,8 +220,9 @@ describe("a save of the same text and an older undo", () => {
     a.type(task, "title", "Base", shown);
     await pause();
     await a.sync();
-    expect(await a.data.undo()).toBe(false);
+    expect(await a.data.undo()).toBe(true);
     await settle();
     expect(serverText(task).title).toBe("Base");
+    expect(server().snapshot().tasks[0]!.priority).toBe(0);
   });
 });
