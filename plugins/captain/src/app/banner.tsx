@@ -21,7 +21,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -431,29 +430,48 @@ function useShipAskReview(captainId: string, item: QueueItem | undefined) {
 
 /** The collapsed plan's clamp, on its Markdown text. */
 const PLAN_CLAMP = "line-clamp-5";
-/** Lines the collapsed plan shows on a phone and wider, and the open plan's box. */
-const PLAN_CLAMP_LINES = 5;
+/** Lines the collapsed plan shows from the `sm` width, and the open plan's box before it scrolls. */
 const PLAN_CLAMP_LINES_SM = 6;
 const PLAN_OPEN_LINES = 12;
+/** The most of a plan the loading reserve reads: more than its box can show at any width. */
+const PLAN_RESERVE_CHARS = 4000;
+
+/** One line of a plan's loading reserve: where it starts in the plan, its text, and whether it is a heading. */
+type PlanReserveLine = { at: number; text: string; heading: boolean };
 
 /**
- * The height to hold while bb's Markdown loads (it renders an empty
- * `aria-busy` box first), so the banner does not shrink and grow back as the
- * plan arrives: one line per non-empty source line, up to what the plan shows,
- * plus one when a heading's margins add to it.
+ * The lines that hold the plan's height while bb's Markdown loads (it renders
+ * an empty `aria-busy` box first), so the banner does not shrink and grow back
+ * as the plan arrives: the plan's first `lines` non-empty source lines. The
+ * box sets them as bb's collapsed Markdown sets its blocks, one block per line
+ * with headings keeping their margins, under the same clamp, so the browser
+ * wraps them at the box's real width. It reads only that prefix, at most
+ * `PLAN_RESERVE_CHARS`, however long the plan is.
  */
-function planReserve(content: string, open: boolean): CSSProperties {
-  const source = content.split("\n").filter((line) => line.trim() !== "");
-  // Each heading the box shows takes about a line more than its text, for its margins.
-  const reserve = (cap: number) => {
-    const shown = source.slice(0, cap);
-    const headings = shown.filter((line) => /^#{1,6}\s/u.test(line.trim())).length;
-    return `${shown.length + headings}lh`;
-  };
-  return {
-    "--plan-reserve": reserve(open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES),
-    "--plan-reserve-sm": reserve(open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES_SM),
-  } as CSSProperties;
+export function planReserve(content: string, lines: number): PlanReserveLine[] {
+  const shown: PlanReserveLine[] = [];
+  let start = 0;
+  let budget = PLAN_RESERVE_CHARS;
+  while (shown.length < lines && start < content.length && budget > 0) {
+    const newline = content.indexOf("\n", start);
+    const end =
+      newline === -1 || newline - start > budget
+        ? Math.min(content.length, start + budget)
+        : newline;
+    const at = start;
+    const line = content.slice(start, end);
+    start = end + 1;
+    budget -= line.length + 1;
+    const text = line.trim();
+    if (text === "") continue;
+    const marker = /^#{1,6}\s+/u.exec(text);
+    shown.push(
+      marker
+        ? { at, text: text.slice(marker[0].length), heading: true }
+        : { at, text, heading: false },
+    );
+  }
+  return shown;
 }
 
 function PlanPreview({
@@ -469,6 +487,10 @@ function PlanPreview({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const revealing = useRef(false);
+  const reserve = useMemo(
+    () => planReserve(content, open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES_SM),
+    [content, open],
+  );
   // Opening moves the scroll from the clamped text to this box, which starts
   // at its top: bring the link Tab revealed back into view once it lays out.
   useLayoutEffect(() => {
@@ -484,10 +506,8 @@ function PlanPreview({
       ref={box}
       id={id}
       data-plan-preview=""
-      style={planReserve(content, open)}
       className={cn(
         DETAIL_BOX,
-        "[&>[aria-busy=true]]:min-h-(--plan-reserve) sm:[&>[aria-busy=true]]:min-h-(--plan-reserve-sm)",
         open
           ? "max-h-[12lh] overflow-y-auto"
           : "[&_li]:my-0 [&_li+li]:mt-1 [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0",
@@ -511,6 +531,27 @@ function PlanPreview({
         content={content}
         className={cn(DETAIL_TEXT, !open && `${PLAN_CLAMP} sm:line-clamp-6`)}
       />
+      {/* Holds the plan's height only while bb's Markdown before it is still loading.
+          The clamp sets its own display, so the show/hide sits on this wrapper. */}
+      <div aria-hidden data-plan-reserve="" className="invisible hidden [[aria-busy=true]+&]:block">
+        <div
+          className={cn(
+            DETAIL_TEXT,
+            "break-words whitespace-pre-wrap",
+            open ? "line-clamp-12" : `${PLAN_CLAMP} sm:line-clamp-6`,
+          )}
+        >
+          {reserve.map((line) => (
+            // bb's Markdown gives a heading these margins; other blocks have none collapsed.
+            <div
+              key={line.at}
+              className={line.heading ? "mt-4 mb-2 font-semibold first:mt-0" : undefined}
+            >
+              {line.text}
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -982,8 +1023,13 @@ function Queue({
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
+  // Only a plan's header depends on this. While Tasks loads, keep the header
+  // the settled banner last had, and none on a first visit, so the header
+  // does not show and then drop when an empty read lands.
   const hasTasksToggle =
-    tasksRead.loading || tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null;
+    (tasksRead.loading && (bannerLayout?.hasHeader ?? false)) ||
+    tasksRead.tasks.length > 0 ||
+    tasksRead.degradedCue !== null;
   const model = useAskCardModel({
     captainId,
     id,

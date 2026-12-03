@@ -20,7 +20,7 @@ import {
 } from "../contract/ship.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
-import { useNow } from "./banner.tsx";
+import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
@@ -2951,8 +2951,13 @@ describe("a plan ask", () => {
     expect(card.textContent).toContain("BBP-268");
     const preview = card.querySelector<HTMLElement>("[data-plan-preview]");
     expect(preview?.textContent).toContain("Add the kind.");
-    // While bb's Markdown loads, the box holds the plan's lines: four, and one for the heading.
-    expect(preview?.style.getPropertyValue("--plan-reserve")).toBe("5lh");
+    // While bb's Markdown loads, a hidden copy of the shown lines holds the box's
+    // height; the browser wraps it at the box's width under the same clamp.
+    const reserve = preview?.querySelector("[data-plan-reserve]");
+    expect(reserve?.getAttribute("aria-hidden")).toBe("true");
+    expect(
+      [...(reserve?.firstElementChild?.children ?? [])].map((line) => line.textContent),
+    ).toEqual(["Plan", "1. Add the kind.", "2. Render the banner.", "3. Write the docs."]);
     for (const name of ["Approve", "Request changes", "Hold", "Read plan"]) {
       expect(slot.getByRole("button", { name })).toBeDefined();
     }
@@ -3137,5 +3142,36 @@ describe("a crew thread's plan-mode request", () => {
     expect(slot.getByRole("button", { name: "Read plan" })).toBeDefined();
     expect(slot.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(of("resolveAsk")).toEqual([]);
+  });
+});
+
+describe("a plan's loading reserve", () => {
+  test("holds the shown lines, headings marked so they keep bb's heading margins", () => {
+    const plan = "\n## Goal\n\nShip it.\n\n## Steps\n\n1. One\n2. Two\n3. Three\n4. Four\n";
+    expect(planReserve(plan, 5).map(({ text, heading }) => ({ text, heading }))).toEqual([
+      { text: "Goal", heading: true },
+      { text: "Ship it.", heading: false },
+      { text: "Steps", heading: true },
+      { text: "1. One", heading: false },
+      { text: "2. Two", heading: false },
+    ]);
+    // A long paragraph stays one line here; the browser wraps it at the box's width.
+    const long = "word ".repeat(200);
+    expect(planReserve(long, 5)).toEqual([{ at: 0, text: long.trim(), heading: false }]);
+  });
+
+  test("reads only the shown prefix, so a huge detail costs what a short one does", () => {
+    const head = "## Plan\n\n1. Add the kind.\n2. Render the banner.\n3. Write the docs.\n";
+    const huge = head + "- item\n".repeat(600_000); // about 4 MiB, the detail limit
+    expect(planReserve(huge, 6)).toEqual([
+      ...planReserve(head, 6),
+      { at: head.length, text: "- item", heading: false },
+      { at: head.length + 7, text: "- item", heading: false },
+    ]);
+    // One huge line is cut at the read budget instead of being copied whole.
+    expect(planReserve("x".repeat(4 * 1024 * 1024), 6)[0]?.text.length).toBeLessThanOrEqual(4000);
+    const started = performance.now();
+    for (let run = 0; run < 100; run += 1) planReserve(huge, 12);
+    expect((performance.now() - started) / 100).toBeLessThan(1);
   });
 });
