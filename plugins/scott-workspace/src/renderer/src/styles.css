@@ -1582,6 +1582,7 @@
   padding: 2px;
 }
 [data-bb-plugin="scott-workspace"] .dlay {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1606,11 +1607,19 @@
   margin-bottom: 4px;
 }
 [data-bb-plugin="scott-workspace"] .dlay .nm {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 550;
   color: var(--text-2);
 }
 [data-bb-plugin="scott-workspace"] .dlay .hint {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--text-3);
 }
@@ -2815,6 +2824,10 @@
   [data-bb-plugin="scott-workspace"] .row .meta .tag {
     display: none;
   }
+  /* The header's List and Board give way on a phone; the Display popover picks the same layout. */
+  [data-bb-plugin="scott-workspace"] .vh .seg {
+    display: none;
+  }
   [data-bb-plugin="scott-workspace"] .bulk {
     left: calc(var(--spacing) * 2);
     right: calc(var(--spacing) * 2);
@@ -2983,12 +2996,13 @@
   [data-bb-plugin="scott-workspace"] .row .pk {
     width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .subck {
+  /* subtasks.css and TaskPage.css load after this sheet, so a target sized there is raised here through the page root. */
+  [data-bb-plugin="scott-workspace"].ws-page .subck {
     width: 44px;
     height: 44px;
   }
   /* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
-  [data-bb-plugin="scott-workspace"] .row .sub-add {
+  [data-bb-plugin="scott-workspace"].ws-page .row .sub-add {
     opacity: 1;
     width: 44px;
     height: 44px;
@@ -3045,7 +3059,7 @@
   [data-bb-plugin="scott-workspace"] .tp-subhead {
     min-height: 52px;
   }
-  [data-bb-plugin="scott-workspace"] .tp-check {
+  [data-bb-plugin="scott-workspace"].ws-page .tp-check {
     width: 44px;
     height: 44px;
   }

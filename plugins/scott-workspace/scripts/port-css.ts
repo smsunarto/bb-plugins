@@ -140,6 +140,8 @@ ${ROOT} .row>.opt-col{display:none}
 ${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:calc(var(--spacing) * 2.5);padding:0 calc(var(--spacing) * 3)}
 ${ROOT} .gh,${ROOT} .vh{padding:0 calc(var(--spacing) * 2) 0 calc(var(--spacing) * 3)}
 ${ROOT} .row .meta .tag{display:none}
+/* The header's List and Board give way on a phone; the Display popover picks the same layout. */
+${ROOT} .vh .seg{display:none}
 ${ROOT} .bulk{left:calc(var(--spacing) * 2);right:calc(var(--spacing) * 2);bottom:calc(var(--spacing) * 2 + env(safe-area-inset-bottom));transform:none;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;animation-name:ws-bulk-in-narrow}
 ${ROOT} .bulk button{flex:none}
 ${ROOT} .bulk kbd{display:none}
@@ -181,9 +183,10 @@ ${ROOT} .vh{height:auto;min-height:60px}
 ${ROOT} .vh .btn,${ROOT} .vh .seg button,${ROOT} .hchip{min-height:44px;min-width:44px}
 ${ROOT} .row .subc{min-height:44px;border-color:transparent}
 ${ROOT} .row .pk{width:44px}
-${ROOT} .subck{width:44px;height:44px}
+/* subtasks.css and TaskPage.css load after this sheet, so a target sized there is raised here through the page root. */
+${ROOT}.ws-page .subck{width:44px;height:44px}
 /* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
-${ROOT} .row .sub-add{opacity:1;width:44px;height:44px}
+${ROOT}.ws-page .row .sub-add{opacity:1;width:44px;height:44px}
 /* Full-row target; drawn like the task page's add row, without the inline edit box a 44px input would clip. */
 ${ROOT} .sub-adding input{min-height:44px;box-shadow:none;background:none}
 ${ROOT} .qa .qc,${ROOT} .qa .btn,${ROOT} .qa .tog{min-height:44px;min-width:44px}
@@ -198,7 +201,7 @@ ${ROOT} .dprop,${ROOT} .dpop .tog,${ROOT} .dpop .seg button{min-height:44px;min-
 ${ROOT} .tp-head .crumb,${ROOT} .tp-ib,${ROOT} .tp-side .tp-prop,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
 ${ROOT} .tp-title{min-height:44px}
 ${ROOT} .tp-subhead{min-height:52px}
-${ROOT} .tp-check{width:44px;height:44px}
+${ROOT}.ws-page .tp-check{width:44px;height:44px}
 ${ROOT} .subtasks .chk .subtask-field,${ROOT} .subtasks .chk.subtask-add{min-height:44px}
 /* The add row grows to hold its 44px plus and field instead of a fixed 36px the plus spills out of. */
 ${ROOT} .tp-subs .chk.subtask-add{height:auto;padding-block:0}
@@ -352,6 +355,15 @@ const REWRITES: [string | RegExp, string][] = [
     ".card-title>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text}",
   ],
   [".pjtab{height:28px;", ".pjtab{max-width:15rem;height:28px;"],
+  [".dlay{display:flex;", ".dlay{min-width:0;display:flex;"],
+  [
+    ".dlay .nm{font-size:12.5px;",
+    ".dlay .nm{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;",
+  ],
+  [
+    ".dlay .hint{font-size:11px;",
+    ".dlay .hint{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;",
+  ],
   [
     /(\.pjtab\{[^}]*\})/,
     "$1\n/* A long project name ends in an ellipsis; the tab never wraps or runs off the strip. */\n.pjtab .pjname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
