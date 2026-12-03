@@ -3,7 +3,7 @@
 // Changed for bb; PORTING.md says how.
 // The Display popover: layout cards, grouping and ordering, filters and row properties.
 import type { ReactElement, ReactNode } from "react";
-import { goPage } from "../actions";
+import { goPage, openTrash } from "../actions";
 import type { Key } from "../../../shared/i18n";
 import { useT } from "../../../shared/i18n/react";
 import {
@@ -240,6 +240,9 @@ export function DisplayPop({ right, top }: { right: number; top: number }): Reac
         </div>
       </div>
       <div className="dfoot2">
+        <button type="button" className="linkbtn" onClick={() => void openTrash()}>
+          {t("tasks.trash.open")}
+        </button>
         <button
           type="button"
           className="linkbtn"

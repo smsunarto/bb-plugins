@@ -92,6 +92,12 @@ function checkTypedOver(
   }
 }
 
+/** Refuses a create naming an id that's taken: by a task, or by a copy in the trash, which is restored under it. */
+function checkNewId(docs: Docs, id: string): void {
+  if (docs.get("tasks", id)) throw new WorkspaceError("A task with that id already exists");
+  if (docs.inTrash(id)) throw new WorkspaceError("A task with that id is in the trash");
+}
+
 export interface OpReturn {
   undo: UndoBefore[];
   taskId?: string;
@@ -111,8 +117,7 @@ export function runOps(docs: Docs, given: Op[]): OpReturn {
   for (const op of ops) {
     let num: number | undefined;
     if (op.kind === "createTask") {
-      if (op.id !== undefined && docs.get("tasks", op.id))
-        throw new WorkspaceError("A task with that id already exists");
+      if (op.id !== undefined) checkNewId(docs, op.id);
       // Task numbers only rise: undo never gives one back, so no two tasks share a number.
       num = counter(docs) + 1;
       docs.setCounter("tasks", num);

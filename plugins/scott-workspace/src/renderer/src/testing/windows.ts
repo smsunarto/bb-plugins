@@ -110,6 +110,8 @@ export class Win {
   mode: Mode = "online";
   closed = false;
   toasts: unknown[][] = [];
+  /** Also show the toasts in the real store (a test of what stays on screen); their ids are the store's. */
+  liveToasts = false;
   /** The held toasts closed, by their place in `toasts` (from 1). */
   notesClosed: number[] = [];
   /** How often the toasts' Undo buttons were taken away. */
@@ -144,13 +146,19 @@ export class Win {
   async open(withLocks = true): Promise<void> {
     vi.resetModules();
     // The real store (a test may draw the tab's components), with the toasts kept for the test.
-    vi.doMock("../store", async (real: () => Promise<typeof import("../store")>) => ({
-      ...(await real()),
-      toast: (...a: unknown[]) => void this.toasts.push(a),
-      holdToast: (msg: string) => (this.toasts.push([msg]), this.toasts.length),
-      closeToast: (id: number) => void this.notesClosed.push(id),
-      invalidateToastUndo: () => void this.invalidated++,
-    }));
+    vi.doMock("../store", async (load: () => Promise<typeof import("../store")>) => {
+      const real = await load();
+      return {
+        ...real,
+        toast: (...a: unknown[]) => {
+          this.toasts.push(a);
+          return this.liveToasts ? real.toast(...(a as Parameters<typeof real.toast>)) : undefined;
+        },
+        holdToast: (msg: string) => (this.toasts.push([msg]), this.toasts.length),
+        closeToast: (id: number) => void this.notesClosed.push(id),
+        invalidateToastUndo: () => void this.invalidated++,
+      };
+    });
     vi.stubGlobal("localStorage", this.storage);
     vi.stubGlobal("navigator", withLocks ? { locks, clipboard: this.clipboard } : {});
     this.data = await import("../data");
@@ -241,6 +249,7 @@ export class Win {
       batch: (ops: unknown, wid?: string) => this.write("batch", { ops, wid }),
       restore: (entries: unknown, wid?: string) => this.write("restore", { entries, wid }),
       untrash: (items: unknown, wid?: string) => this.write("untrash", { items, wid }),
+      trash: () => read(() => ws.trash())(),
       project: (call: unknown) => this.write("project", { call }),
       tag: (call: unknown) => this.write("tag", { call }),
     } as unknown as import("../data").Client;

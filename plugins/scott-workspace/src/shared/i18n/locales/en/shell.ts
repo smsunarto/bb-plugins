@@ -65,6 +65,7 @@ export default {
   "shell.cantUndoChange": "That change can't be undone",
   "shell.undone": "Undone",
   "shell.movedToTrash": "Moved to trash",
+  "shell.movedNToTrash": "Moved {n} to trash",
   "shell.restoreTrashed": "Restore",
   "shell.restoredTrashed": "Restored",
   // Workspace (bb): undo keeps fields changed after the action, and says how many tasks kept one.

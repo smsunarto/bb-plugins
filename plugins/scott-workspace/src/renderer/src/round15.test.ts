@@ -84,8 +84,8 @@ it("round 15, Safe Undo: undoing a bulk create trashes every task, and one Resto
     expect(await w.data.undo()).toBe(true);
     await settle();
   }
-  const notes = w.toasts.filter((x) => x[0] === "Moved to trash");
-  // One action made both: one undo, one toast and one Restore for both.
+  const notes = w.toasts.filter((x) => x[0] === "Moved 2 to trash");
+  // One action made both: one undo, one toast and one Restore for both (round 16: the toast counts them).
   expect(notes).toHaveLength(1);
   (notes[0]![3] as Action).run();
   await settle();
@@ -158,14 +158,17 @@ async function titleConflict(field: "title" | "notes", long = false) {
 }
 
 for (const field of ["title", "notes"] as const)
-  it(`round 15, known limit 1: Keep mine on the task page (${field}), then Undo: the meeting is in the trash, restorable`, async () => {
+  // Fixed in round 16: the Keep mine is its own step, so Undo puts back the other window's text and the meeting stays.
+  it(`round 15, known limit 1 (fixed in round 16): Keep mine on the task page (${field}), then Undo puts back the other window's text`, async () => {
     const { a, id, other } = await titleConflict(field);
     await a.saver.keepMine(id, field);
     await pause();
     await a.sync();
     expect(task(id)?.[field]).toBe("Mine");
     await a.data.undo();
-    await inTrashThenRestore(a, other, "Only copy");
+    await a.sync();
+    expect(task(id)?.[field]).toBe("Remote");
+    expect(task(other)?.notes).toBe("Only copy");
   });
 
 for (const revert of [true, false])

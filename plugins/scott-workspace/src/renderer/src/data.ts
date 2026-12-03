@@ -12,7 +12,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import type { WorkspaceBatchOp, WorkspaceOp } from "../../server/contract";
 import { t } from "../../shared/i18n";
 import { Model } from "../../shared/model";
-import { TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
+import { RESTORE_LIMIT, TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
 import { opDeps, type Op } from "../../shared/ops";
 import {
   applyChanges,
@@ -31,7 +31,7 @@ import {
   type WorkspaceChanges,
 } from "../../shared/sync";
 import type { Task } from "../../shared/types";
-import { closeToast, holdToast, invalidateToastUndo, toast } from "./store";
+import { closeToast, dismissToast, getUI, holdToast, invalidateToastUndo, toast } from "./store";
 
 export { errorText, type OpReturn };
 
@@ -45,6 +45,18 @@ export type Written = OpReturn & { revision: number; versions?: TextRevisions };
 export interface Trashed {
   table: UndoEntry["table"];
   id: string;
+  /** Which trashed copy (server docs.ts `trash`); without it, the latest copy of `id`. */
+  seq?: number;
+}
+
+/** A trashed copy as "Recently trashed" lists it: a task's number and title, or a project's or tag's name. */
+export interface TrashEntry {
+  seq: number;
+  id: string;
+  table: UndoEntry["table"];
+  name: string;
+  num: number | null;
+  trashedAt: number;
 }
 
 /** What the page hands over: its RPC client's calls, typed by the server contract. */
@@ -61,6 +73,7 @@ export interface Client {
     items: Trashed[],
     wid: string,
   ): Promise<{ undo: UndoEntry[]; revision: number; versions?: TextRevisions }>;
+  trash(): Promise<{ items: TrashEntry[] }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
@@ -692,6 +705,15 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
 }
 
 /** The "Saving…" note a press made while a write was out, closed once none is (`drained`). */
+/**
+ * Puts a submitted save on the undo stack with no toast of its own: a Keep mine on the task page, which writes over
+ * another window's text, so the next Undo puts that text back rather than reaching an earlier step.
+ */
+export function step(p: Promise<{ undo: UndoEntry[] }>): void {
+  invalidateToastUndo();
+  remember(p, true);
+}
+
 let busyNote: number | undefined;
 
 /**
@@ -759,13 +781,8 @@ async function restore(item: UndoItem): Promise<boolean> {
       r.revs,
     );
     // Undoing a create moved it to the trash: say so, with Restore, so an undo of the wrong step loses nothing.
-    if (r.trashed?.length) {
-      const items = r.trashed;
-      toast(t("shell.movedToTrash"), false, "success", {
-        label: t("shell.restoreTrashed"),
-        run: () => void untrash(items),
-      });
-    } else toast(t("shell.undone"), false, "success");
+    if (r.trashed?.length) noteTrashed(r.trashed);
+    else toast(t("shell.undone"), false, "success");
     return true;
   } catch (e) {
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
@@ -784,7 +801,40 @@ async function restore(item: UndoItem): Promise<boolean> {
   }
 }
 
-/** Puts back what an undo moved to the trash, as one undoable action (its undo moves them to the trash again). */
+/** The "Moved to trash" toast showing, and everything its Restore puts back. */
+let trashNote: { id: number; items: Trashed[] } | undefined;
+
+/**
+ * Says what an undo moved to the trash, with Restore. While the last such toast is still up, it's replaced by one that
+ * counts both ("Moved 3 to trash") with one Restore for all, so no Restore is lost to a newer toast. "Recently trashed"
+ * (Display) lists them all, toast or not.
+ */
+function noteTrashed(items: Trashed[]): void {
+  const up =
+    trashNote !== undefined &&
+    getUI().toasts.some((x) => x.id === trashNote!.id && !x.leaving) &&
+    trashNote.items.length + items.length <= RESTORE_LIMIT;
+  const all = up ? [...trashNote!.items, ...items] : items;
+  if (up) dismissToast(trashNote!.id);
+  const id = toast(
+    all.length === 1 ? t("shell.movedToTrash") : t("shell.movedNToTrash", { n: all.length }),
+    false,
+    "success",
+    { label: t("shell.restoreTrashed"), run: () => void untrash(all) },
+  );
+  trashNote = { id, items: all };
+}
+
+/** The latest trashed copies, newest first, for "Recently trashed"; none while there's no connection. */
+export async function recentTrash(): Promise<TrashEntry[]> {
+  if (!client) return [];
+  return (await client.trash()).items;
+}
+
+/**
+ * Puts back what an undo moved to the trash, as one undoable action (its undo moves them to the trash again). A copy
+ * already put back is skipped. When it fails, the error toast keeps Restore, and "Recently trashed" still lists them.
+ */
 export async function untrash(items: Trashed[]): Promise<boolean> {
   invalidateToastUndo();
   const wid = newWid();
@@ -799,7 +849,10 @@ export async function untrash(items: Trashed[]): Promise<boolean> {
     toast(t("shell.restoredTrashed"), offer(item), "success");
     return true;
   } catch (e) {
-    toast(errorText(e), false, "error");
+    toast(errorText(e), false, "error", {
+      label: t("shell.restoreTrashed"),
+      run: () => void untrash(items),
+    });
     return false;
   }
 }

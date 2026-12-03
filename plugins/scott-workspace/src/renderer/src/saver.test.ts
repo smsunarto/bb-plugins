@@ -68,6 +68,7 @@ vi.mock("./data", () => ({
   }),
   landed: () => undefined,
   whenWritten: () => false,
+  step: () => undefined,
   refresh,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   onServerReached: (fn: () => void) => reached.push(fn),

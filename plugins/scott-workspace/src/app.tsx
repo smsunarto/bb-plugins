@@ -45,6 +45,7 @@ function useClient(): Client {
     batch: (ops, wid) => latest.current.call("batch", plain({ ops, wid })),
     restore: (entries, wid) => latest.current.call("restore", plain({ entries, wid })),
     untrash: (items, wid) => latest.current.call("untrash", plain({ items, wid })),
+    trash: () => latest.current.call("trash", null),
     project: (call) => latest.current.call("project", plain({ call })),
     tag: (call) => latest.current.call("tag", plain({ call })),
   }));

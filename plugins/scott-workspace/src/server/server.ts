@@ -1,6 +1,6 @@
 // The plugin's server: yoji's task functions on the plugin's own SQLite database, behind one RPC contract.
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { workspaceRpcContract } from "./contract";
+import { RECENT_TRASH, workspaceRpcContract } from "./contract";
 import { changes, init, snapshot } from "./data";
 import { Docs, MIGRATIONS, type WriteLimits } from "./docs";
 import { EditConflict, ReplayRefused, runOps, TaskGone, WorkspaceError } from "./lib";
@@ -79,6 +79,8 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
     restore: restoreWrite,
     /** Puts back what undo moved to the trash; undoing that moves it there again. */
     untrash: (items: Trashed[], wid?: string) => write(() => untrash(docs, items), wid),
+    /** The latest trashed copies, for "Recently trashed". */
+    trash: () => plain({ items: docs.recentTrash(RECENT_TRASH) }),
     project: (call: Parameters<typeof callProject>[1]) => write(() => callProject(docs, call)),
     tag: (call: Parameters<typeof callTag>[1]) => write(() => callTag(docs, call)),
   };
@@ -133,6 +135,7 @@ export default function plugin(bb: BbPluginApi): void {
     batch: ({ ops, wid }) => publish(() => ws.batch(ops, wid)),
     restore: ({ entries, wid }) => publish(() => ws.restore(entries, wid)),
     untrash: ({ items, wid }) => publish(() => ws.untrash(items, wid)),
+    trash: () => ws.trash(),
     project: ({ call }) => publish(() => ws.project(call)),
     tag: ({ call }) => publish(() => ws.tag(call)),
   });

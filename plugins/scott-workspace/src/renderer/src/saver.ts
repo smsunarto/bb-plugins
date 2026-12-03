@@ -50,6 +50,7 @@ import {
   refusalOf,
   run,
   submission,
+  step,
   whenWritten,
   type Submission,
   type Written,
@@ -635,10 +636,13 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   // Submitted now, before the read: Undo waits for it from the click. It waits for a send only after the read, which
   // may try (and refuse) the draft still asked about.
   const s = submission(k);
+  // A step of its own either way (the rename's, or a plain one): Undo then puts back what it writes over.
   (
-    hooksOf(k, d0) ??
-    (field === "title" && (d0?.unsure || d0?.unsubmitted) ? renameHooks?.(id) : undefined)
-  )?.sent?.(s.promise);
+    (
+      hooksOf(k, d0) ??
+      (field === "title" && (d0?.unsure || d0?.unsubmitted) ? renameHooks?.(id) : undefined)
+    )?.sent ?? step
+  )(s.promise);
   await refresh();
   awaitSend(k, s);
   const d = drafts.get(k),
