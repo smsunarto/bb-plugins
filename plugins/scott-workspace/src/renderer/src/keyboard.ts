@@ -289,39 +289,6 @@ function onContextMenu(e: MouseEvent) {
   pushLayer({ kind: "popover", type: "ctx", x: e.clientX, y: e.clientY });
 }
 
-/**
- * Focus rings show only after the keyboard moves focus (yoji's input mode). Chromium also rings a button you clicked
- * as soon as any key is pressed, so a hotkey would ring the control clicked before. The page root carries
- * `data-pointer` from the last click until a key moves focus (Tab, or arrows and J/K moving it in a menu or list), and
- * `data-input` naming the last input; styles.css gates rings and keyboard-opened popover motion on them. The listeners
- * sit on the root, capture phase, so only input aimed at the page counts. Returns the uninstaller.
- */
-export function installInputMode(root: HTMLElement): () => void {
-  let keyMoved = false;
-  let settle: ReturnType<typeof setTimeout> | undefined;
-  const onInput = (e: Event): void => {
-    const key = e.type === "keydown";
-    root.dataset.input = key ? "key" : "pointer";
-    if (!key) return void (root.dataset.pointer = "");
-    if ((e as KeyboardEvent).key === "Tab") delete root.dataset.pointer;
-    keyMoved = true;
-    clearTimeout(settle);
-    settle = setTimeout(() => (keyMoved = false));
-  };
-  const onFocusIn = (e: FocusEvent): void => {
-    if (keyMoved && !inTextField(e.target)) delete root.dataset.pointer;
-  };
-  root.addEventListener("keydown", onInput, true);
-  root.addEventListener("pointerdown", onInput, true);
-  root.addEventListener("focusin", onFocusIn, true);
-  return () => {
-    clearTimeout(settle);
-    root.removeEventListener("keydown", onInput, true);
-    root.removeEventListener("pointerdown", onInput, true);
-    root.removeEventListener("focusin", onFocusIn, true);
-  };
-}
-
 export function installKeyboard(): () => void {
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("contextmenu", onContextMenu);

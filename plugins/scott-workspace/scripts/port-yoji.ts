@@ -123,8 +123,14 @@ export const FILES: Ported[] = [
   r(
     "keyboard.ts",
     "adapted",
-    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox. ⌘Z also works over the Tags sheet. yoji's input mode (focus rings only after the keyboard moves focus) is installInputMode, marking the page root instead of the document.",
+    "Task keys only, scoped to the Workspace page; ⇧↵ opens the selected task in the side panel, which yoji opened only from Agents and Inbox. ⌘Z also works over the Tags sheet.",
   ),
+  {
+    from: "src/renderer/src/keyboard.ts",
+    to: "src/renderer/src/inputMode.ts",
+    kind: "adapted",
+    note: "yoji's input mode and focus-in rule from keyboard.ts (focus rings only after the keyboard moves focus), marking the page root instead of the document.",
+  },
   r("editorModules.ts", "shim", "No lazy chunk: bb builds one app file."),
   r(
     "TaskNotes.tsx",
