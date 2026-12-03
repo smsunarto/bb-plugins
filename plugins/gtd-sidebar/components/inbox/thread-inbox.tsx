@@ -8,6 +8,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay } from "@dnd-kit/core";
@@ -1229,15 +1230,28 @@ function useRowCommands({
   }, [settle, canSettle, openNewCaptain]);
 
   // The phone header's Settle reads this set, so it appears once the roster
-  // arrives rather than only for threads listed when its menu first rendered.
-  const settleable = useMemo(
+  // arrives and leaves while a request for the thread is under way, as the
+  // row's Settle waits. The owner's snapshot is a new map after every change,
+  // so a pending request republishes the set even when the roster does not.
+  const settleEntries = useSyncExternalStore(settleOwner.subscribe, settleOwner.snapshot);
+  const settleableKey = useMemo(
     () =>
-      new Set(
-        threads.flatMap((entry) =>
-          entry.isArchived || isLongLivedThread(entry) ? [] : [entry.id],
-        ),
-      ),
-    [threads],
+      threads
+        .flatMap((entry) =>
+          entry.isArchived || isLongLivedThread(entry) || settleOwner.isBusy(entry.id)
+            ? []
+            : [entry.id],
+        )
+        .join("\n"),
+    // `settleEntries` is what `isBusy` reads.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    [threads, settleOwner, settleEntries],
+  );
+  // One set per distinct membership, so a roster update that changes nothing
+  // here republishes nothing.
+  const settleable = useMemo(
+    () => new Set(settleableKey === "" ? [] : settleableKey.split("\n")),
+    [settleableKey],
   );
   useLayoutEffect(() => {
     publishSettleableThreads(settleable);

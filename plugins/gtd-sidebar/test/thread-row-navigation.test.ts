@@ -2047,6 +2047,32 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   });
 
+  /** Runs Settle's `useData` as bb's registry does, recording every result. */
+  function settleData(threadIds: readonly string[], compact = true) {
+    const seen: ReadonlySet<string>[] = [];
+    function Collector({ ids }: { ids: readonly string[] }) {
+      seen.push(settleHeaderAction.useData!({ threadIds: ids }));
+      return null;
+    }
+    function Probe({ ids, isCompact }: { ids: readonly string[]; isCompact: boolean }) {
+      return createElement(
+        CompactViewportOverrideProvider as (props: {
+          isCompactViewport: boolean;
+          children?: ReactNode;
+        }) => ReactNode,
+        { isCompactViewport: isCompact },
+        createElement(Collector, { ids }),
+      );
+    }
+    const probe = renderSlot({ component: Probe }, { ids: threadIds, isCompact: compact });
+    return {
+      seen,
+      latest: () => seen.at(-1)!,
+      rerender: (ids = threadIds, isCompact = compact) =>
+        probe.lifecycle.rerender(createElement(Probe, { ids, isCompact })),
+    };
+  }
+
   describe("phone header actions", () => {
     type HeaderItemInput = Parameters<typeof newThreadHeaderAction.item>[0];
     type RunInput = Parameters<
@@ -2062,32 +2088,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       navigate: { toCompose } as unknown as HeaderItemInput["navigate"],
       experimental_panel: {} as HeaderItemInput["experimental_panel"],
     });
-
-    /** Runs Settle's `useData` as bb's registry does, recording every result. */
-    function settleData(threadIds: readonly string[], compact = true) {
-      const seen: ReadonlySet<string>[] = [];
-      function Collector({ ids }: { ids: readonly string[] }) {
-        seen.push(settleHeaderAction.useData!({ threadIds: ids }));
-        return null;
-      }
-      function Probe({ ids, isCompact }: { ids: readonly string[]; isCompact: boolean }) {
-        return createElement(
-          CompactViewportOverrideProvider as (props: {
-            isCompactViewport: boolean;
-            children?: ReactNode;
-          }) => ReactNode,
-          { isCompactViewport: isCompact },
-          createElement(Collector, { ids }),
-        );
-      }
-      const probe = renderSlot({ component: Probe }, { ids: threadIds, isCompact: compact });
-      return {
-        seen,
-        latest: () => seen.at(-1)!,
-        rerender: (ids = threadIds, isCompact = compact) =>
-          probe.lifecycle.rerender(createElement(Probe, { ids, isCompact })),
-      };
-    }
 
     it("registers New thread then Settle as header actions from the app entry", async () => {
       const app = await loadPluginApp(() => import("../app.tsx"));
@@ -3461,6 +3461,28 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
         assert.deepEqual(bb.requested(), ["a"]);
         assert.equal(settledCount(bb.view.slot), 1);
+      });
+
+      it("drops the phone header's Settle while the row's Settle waits for bb", async () => {
+        let reply: (value: unknown) => void = () => {};
+        const bb = fakeArchive([thread("a"), thread("b")]);
+        const sdk = fakeSdk(bb.currentActions);
+        sdk.system.config = () =>
+          new Promise((resolve) => {
+            reply = resolve;
+          });
+        const header = settleData(["a"]);
+        assert.deepEqual([...header.latest()], ["a"]);
+        fireEvent.pointerDown(rowButton(bb.view.slot, "a", "Settle"));
+        await act(async () => {});
+        assert.equal(waits(bb.view.slot, "a", "Settle"), true);
+        // The roster has not changed; only the pending request has.
+        assert.equal(header.latest().size, 0);
+        const pending = header.latest();
+        header.rerender();
+        assert.ok(Object.is(header.latest(), pending));
+        await act(async () => reply({ generalSettings: { confirmThreadArchive: false } }));
+        assert.equal(header.latest().has("a"), false);
       });
 
       it("waits on Un-settle while the archive is on its way, even once bb's list shows it", async () => {
