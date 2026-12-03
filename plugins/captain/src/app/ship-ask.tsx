@@ -8,10 +8,17 @@
  */
 import {
   experimental_Diff as HostDiff,
-  UrlLink,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
@@ -30,11 +37,10 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { HORIZONTAL_SCROLL, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { GithubPrLink } from "./pr-link.tsx";
 import { ShipLinksCard } from "./ship-links-card.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
   Dialog,
@@ -65,13 +71,87 @@ type DiffTarget = { kind: "all" } | { kind: "commits" } | { kind: "file"; path: 
 
 function pickFocusReturnTarget(
   trigger: HTMLElement | null,
-  desktopViewDiff: HTMLButtonElement | null,
-  mobileViewDiff: HTMLButtonElement | null,
+  viewDiff: HTMLButtonElement | null,
 ): HTMLElement | null {
   if (trigger?.isConnected && trigger !== document.body) return trigger;
-  if (desktopViewDiff?.isConnected && desktopViewDiff.offsetParent !== null) return desktopViewDiff;
-  if (mobileViewDiff?.isConnected && mobileViewDiff.offsetParent !== null) return mobileViewDiff;
-  return desktopViewDiff ?? mobileViewDiff;
+  return viewDiff?.isConnected ? viewDiff : null;
+}
+
+/**
+ * The ship ask's title in full. The server cuts `Ship KEY: <title>` to an
+ * ask's 80 characters with a trailing `…`; when the banner's task read has
+ * that task's whole title, and the cut text is its start, show the whole one.
+ */
+export function shipAskTitle(
+  text: string,
+  taskKey: string | null,
+  taskTitle: string | undefined,
+): string {
+  if (taskKey === null || taskTitle === undefined || !text.endsWith("…")) return text;
+  const full = `Ship ${taskKey}: ${taskTitle.replace(/\s+/gu, " ").trim()}`;
+  const cut = text.slice(0, -1).trimEnd();
+  return full.length > cut.length && full.startsWith(cut) ? full : text;
+}
+
+/**
+ * The ship ask's title, clamped to two lines. A
+ * longer one shows More, which opens it in full. The ResizeObserver measures
+ * after layout and sets the toggle's `hidden` before paint, as the banner's
+ * Detail does, so More paints with the text it belongs to.
+ */
+export function ShipTitle({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const titleRef = useRef<HTMLParagraphElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    const node = titleRef.current;
+    const toggle = toggleRef.current;
+    if (node === null || toggle === null || open) return;
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(() => {
+      toggle.hidden = node.scrollHeight <= node.clientHeight + 1;
+    });
+    sizes.observe(node);
+    return () => sizes.disconnect();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new title is measured afresh.
+  }, [open, text]);
+  return (
+    <div className="flex min-w-0 flex-col items-start">
+      <p
+        ref={titleRef}
+        id={id}
+        dir="auto"
+        data-testid="ship-title"
+        className={cn(
+          "m-0 w-full text-xs leading-snug font-medium wrap-anywhere text-foreground",
+          !open && "line-clamp-2",
+        )}
+      >
+        {text}
+      </p>
+      <CompactButton
+        ref={toggleRef}
+        type="button"
+        size="xs"
+        variant="ghost"
+        tone="muted"
+        hidden
+        aria-controls={id}
+        aria-expanded={open}
+        className={cn(
+          TAP,
+          surface.bannerHover,
+          TEXT_ACTION_PRESS,
+          "-ml-1.5 h-6 gap-1 px-1.5 text-xs font-normal [&[hidden]]:hidden",
+        )}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {open ? "Less" : "More"}
+        <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3!" />
+      </CompactButton>
+    </div>
+  );
 }
 
 export type ShipReviewQueryState = {
@@ -100,8 +180,7 @@ export function ShipAskBody({
   const [showAllFiles, setShowAllFiles] = useState(false);
   const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
-  const desktopViewDiffRef = useRef<HTMLButtonElement | null>(null);
-  const mobileViewDiffRef = useRef<HTMLButtonElement | null>(null);
+  const viewDiffRef = useRef<HTMLButtonElement | null>(null);
   const wasDialogOpenRef = useRef(false);
 
   const selectDiff = (next: DiffTarget | null) => {
@@ -114,11 +193,7 @@ export function ShipAskBody({
   useEffect(() => {
     const isOpen = diffTarget !== null;
     if (wasDialogOpenRef.current && !isOpen) {
-      const target = pickFocusReturnTarget(
-        returnFocusRef.current,
-        desktopViewDiffRef.current,
-        mobileViewDiffRef.current,
-      );
+      const target = pickFocusReturnTarget(returnFocusRef.current, viewDiffRef.current);
       returnFocusRef.current = null;
       target?.focus();
     }
@@ -154,8 +229,7 @@ export function ShipAskBody({
           showAllCommits={showAllCommits}
           showAllFiles={showAllFiles}
           diffTarget={diffTarget}
-          desktopViewDiffRef={desktopViewDiffRef}
-          mobileViewDiffRef={mobileViewDiffRef}
+          viewDiffRef={viewDiffRef}
           onToggleCommits={() => setShowAllCommits((value) => !value)}
           onToggleFiles={() => setShowAllFiles((value) => !value)}
           onSelectDiff={selectDiff}
@@ -182,6 +256,12 @@ export function ShipAskBody({
   );
 }
 
+/**
+ * The ask reads top to bottom as where the work goes (path, sha, links), then
+ * the evidence (review, CI, what changed), then the banner's actions below.
+ * Nothing here draws its own box: the banner card is the one surface, and
+ * groups part by spacing and, on desktop, one hairline above the lists.
+ */
 function ShipAskLoaded({
   captainId,
   item,
@@ -193,8 +273,7 @@ function ShipAskLoaded({
   showAllCommits,
   showAllFiles,
   diffTarget,
-  desktopViewDiffRef,
-  mobileViewDiffRef,
+  viewDiffRef,
   onToggleCommits,
   onToggleFiles,
   onSelectDiff,
@@ -212,8 +291,7 @@ function ShipAskLoaded({
   showAllCommits: boolean;
   showAllFiles: boolean;
   diffTarget: DiffTarget | null;
-  desktopViewDiffRef: RefObject<HTMLButtonElement | null>;
-  mobileViewDiffRef: RefObject<HTMLButtonElement | null>;
+  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleCommits: () => void;
   onToggleFiles: () => void;
   onSelectDiff: (target: DiffTarget | null) => void;
@@ -226,15 +304,17 @@ function ShipAskLoaded({
   const openAll = () => onSelectDiff({ kind: "all" });
   return (
     <>
-      <ShipHeaderLine summary={preview} />
-      <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
-      <ShipLinksCard captainId={captainId} item={item} preview={preview} liveLinks={liveLinks} />
-      {preview.headMoved !== null ? (
-        <HeadMovedAlert moved={preview.headMoved} head={preview.head} hasFiles={fileCount > 0} />
-      ) : null}
-      {hasChanges ? (
-        <>
-          <CompactMobileSummaryBar
+      <div className={GROUP} data-ship-group="where">
+        <ShipHeaderLine summary={preview} />
+        <ShipLinksCard captainId={captainId} item={item} preview={preview} liveLinks={liveLinks} />
+      </div>
+      <div className={GROUP} data-ship-group="evidence">
+        <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+        {preview.headMoved !== null ? (
+          <HeadMovedNote moved={preview.headMoved} head={preview.head} hasFiles={fileCount > 0} />
+        ) : null}
+        {hasChanges ? (
+          <WorkSummaryRow
             commitCount={commitCount}
             commitsTruncated={preview.commitsTruncated}
             fileCount={fileCount}
@@ -242,34 +322,34 @@ function ShipAskLoaded({
             totalAdditions={preview.totalAdditions}
             totalDeletions={preview.totalDeletions}
             diffAvailable={preview.diffAvailable}
-            viewDiffRef={mobileViewDiffRef}
+            viewDiffRef={viewDiffRef}
             onOpenAll={openAll}
             onOpenCommits={() => onSelectDiff({ kind: "commits" })}
           />
-          <DesktopWorkArea
-            preview={preview}
-            summary={summary}
-            commitCount={commitCount}
-            fileCount={fileCount}
-            errorMessage={errorMessage}
-            showAllCommits={showAllCommits}
-            showAllFiles={showAllFiles}
-            viewDiffRef={desktopViewDiffRef}
-            onToggleCommits={onToggleCommits}
-            onToggleFiles={onToggleFiles}
-            onOpenAll={openAll}
-            onOpenFile={(path) => onSelectDiff({ kind: "file", path })}
-            onRetry={onRetry}
-          />
-        </>
-      ) : errorMessage !== null ? (
-        <UnavailableRow message={errorMessage} detail={item.detail} onRetry={onRetry} />
-      ) : (
-        <p className="m-0 text-xs leading-snug text-muted-foreground">
-          No file changes between <code className="font-mono">{preview.targetBranch}</code> and{" "}
-          <code className="font-mono">{shortSha(preview.head)}</code>.
-        </p>
-      )}
+        ) : errorMessage !== null ? (
+          <UnavailableRow message={errorMessage} detail={item.detail} onRetry={onRetry} />
+        ) : (
+          <p className="m-0 text-xs leading-snug text-muted-foreground">
+            No file changes between <code className="font-mono">{preview.targetBranch}</code> and{" "}
+            <code className="font-mono">{shortSha(preview.head)}</code>.
+          </p>
+        )}
+      </div>
+      {hasChanges ? (
+        <DesktopWorkArea
+          preview={preview}
+          summary={summary}
+          commitCount={commitCount}
+          fileCount={fileCount}
+          errorMessage={errorMessage}
+          showAllCommits={showAllCommits}
+          showAllFiles={showAllFiles}
+          onToggleCommits={onToggleCommits}
+          onToggleFiles={onToggleFiles}
+          onOpenFile={(path) => onSelectDiff({ kind: "file", path })}
+          onRetry={onRetry}
+        />
+      ) : null}
       {diffTarget !== null ? (
         <ShipDiffDialog
           captainId={captainId}
@@ -290,6 +370,15 @@ function ShipAskLoaded({
   );
 }
 
+/** One group of related lines: tight inside (4px), the ask's 8px gap between groups. */
+const GROUP = "flex min-w-0 flex-col gap-1";
+
+/**
+ * Desktop lists of commits and files, under one hairline instead of a box.
+ * Phones skip them: the counts row opens the same lists in the diff dialog.
+ */
+const DESKTOP_LISTS = cn(surface.divider, "flex min-w-0 flex-col gap-2 pt-2 max-sm:hidden");
+
 function DesktopWorkArea({
   preview,
   summary,
@@ -298,10 +387,8 @@ function DesktopWorkArea({
   errorMessage,
   showAllCommits,
   showAllFiles,
-  viewDiffRef,
   onToggleCommits,
   onToggleFiles,
-  onOpenAll,
   onOpenFile,
   onRetry,
 }: {
@@ -312,10 +399,8 @@ function DesktopWorkArea({
   errorMessage: string | null;
   showAllCommits: boolean;
   showAllFiles: boolean;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleCommits: () => void;
   onToggleFiles: () => void;
-  onOpenAll: () => void;
   onOpenFile: (path: string) => void;
   onRetry: () => void;
 }) {
@@ -325,185 +410,75 @@ function DesktopWorkArea({
         summary={summary}
         showAllCommits={showAllCommits}
         showAllFiles={showAllFiles}
-        viewDiffRef={viewDiffRef}
         onToggleCommits={onToggleCommits}
         onToggleFiles={onToggleFiles}
-        onOpenAll={onOpenAll}
         onOpenFile={onOpenFile}
       />
     );
   }
   if (errorMessage !== null) {
-    return (
-      <DesktopWorkListError
-        commitCount={commitCount}
-        commitsTruncated={preview.commitsTruncated}
-        fileCount={fileCount}
-        filesTruncated={preview.filesTruncated}
-        totalAdditions={preview.totalAdditions}
-        totalDeletions={preview.totalDeletions}
-        diffAvailable={preview.diffAvailable}
-        errorMessage={errorMessage}
-        viewDiffRef={viewDiffRef}
-        onOpenAll={onOpenAll}
-        onRetry={onRetry}
-      />
-    );
+    return <DesktopWorkListError errorMessage={errorMessage} onRetry={onRetry} />;
   }
   return (
     <DesktopWorkListSkeleton
       commitCount={commitCount}
-      commitsTruncated={preview.commitsTruncated}
       fileCount={fileCount}
       filesTruncated={preview.filesTruncated}
-      totalAdditions={preview.totalAdditions}
-      totalDeletions={preview.totalDeletions}
-      diffAvailable={preview.diffAvailable}
-      viewDiffRef={viewDiffRef}
-      onOpenAll={onOpenAll}
     />
   );
 }
 
-/** Shared head-moved warning used by both the banner card and the diff dialog. */
-function HeadMovedAlert({
-  moved,
-  head,
-  hasFiles,
-  inDialog = false,
-}: {
-  moved: ShipHeadMoved;
-  head: string;
-  hasFiles: boolean;
-  inDialog?: boolean;
-}) {
+/** Shared head-moved warning in the diff dialog. */
+function HeadMovedAlert({ moved, head }: { moved: ShipHeadMoved; head: string }) {
   const actor = moved.source === "pr" ? "PR" : "Branch";
-  const tail = inDialog
-    ? ` — this diff shows only reviewed ${shortSha(head)}.`
-    : hasFiles
-      ? ` · showing reviewed ${shortSha(head)} only`
-      : ` · reviewed ${shortSha(head)} needs re-review`;
   return (
-    <Alert
-      variant="warning"
-      role="none"
-      className={cn("px-2.5 py-1.5 text-xs", inDialog && "mt-1")}
-    >
+    <Alert variant="warning" role="none" className="mt-1 px-2.5 py-1.5 text-xs">
       <Icon name="AlertTriangle" aria-hidden className="size-3.5 shrink-0" />
       <AlertDescription className="text-xs leading-snug">
         {actor} moved to <code className="font-mono">{shortSha(moved.currentHead)}</code>
-        {tail}
+        {` — this diff shows only reviewed ${shortSha(head)}.`}
       </AlertDescription>
     </Alert>
   );
 }
 
-type WorkListStats = {
-  commitCount: number;
-  commitsTruncated: boolean;
-  fileCount: number;
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  diffAvailable: boolean;
-};
+/** The banner's head-moved warning: a tinted line among the evidence, not a nested box. */
+function HeadMovedNote({
+  moved,
+  head,
+  hasFiles,
+}: {
+  moved: ShipHeadMoved;
+  head: string;
+  hasFiles: boolean;
+}) {
+  const actor = moved.source === "pr" ? "PR" : "Branch";
+  const tail = hasFiles
+    ? ` · showing reviewed ${shortSha(head)} only`
+    : ` · reviewed ${shortSha(head)} needs re-review`;
+  return (
+    <p
+      className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-warning-text"
+      data-testid="ship-head-moved"
+    >
+      <Icon name="AlertTriangle" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 break-words">
+        {actor} moved to <code className="font-mono">{shortSha(moved.currentHead)}</code>
+        {tail}
+      </span>
+    </p>
+  );
+}
 
 function countLabel(count: number, singular: string, plural: string, truncated: boolean): string {
   return `${count}${truncated ? "+" : ""} ${count === 1 ? singular : plural}`;
 }
 
-/** Shared summary strip (commit/file counts, +/- totals, View diff) reused across mobile and desktop worklists. */
-function WorkListSummaryStrip({
-  commits,
-  fileCount,
-  filesTruncated,
-  totalAdditions,
-  totalDeletions,
-  showDiffButton,
-  diffButtonClassName = "h-5 gap-1 px-1.5 text-2xs",
-  viewDiffRef,
-  onOpenDiff,
-  trailingBeforeDiff,
-  className,
-  leftClassName = "gap-2",
-  testId,
-}: {
-  commits?: { count: number; truncated: boolean; onClick?: () => void };
-  fileCount: number;
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  showDiffButton: boolean;
-  diffButtonClassName?: string;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
-  onOpenDiff: () => void;
-  trailingBeforeDiff?: ReactNode;
-  className?: string;
-  leftClassName?: string;
-  testId?: string;
-}) {
-  return (
-    <div
-      className={cn(
-        "flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-2xs tabular-nums",
-        className,
-      )}
-      data-testid={testId}
-    >
-      <div className={cn("flex min-w-0 items-center", leftClassName)}>
-        {commits !== undefined ? (
-          commits.onClick !== undefined ? (
-            <CompactButton
-              type="button"
-              size="xs"
-              variant="ghost"
-              tone="muted"
-              className={cn(TAP, surface.bannerHover, "-ml-1.5 h-5 px-1.5 text-2xs font-normal")}
-              onClick={commits.onClick}
-            >
-              {countLabel(commits.count, "commit", "commits", commits.truncated)}
-            </CompactButton>
-          ) : (
-            <>
-              <span className="text-muted-foreground">
-                {countLabel(commits.count, "commit", "commits", commits.truncated)}
-              </span>
-              <span aria-hidden className="text-muted-foreground">
-                ·
-              </span>
-            </>
-          )
-        ) : null}
-        <span className="font-medium text-muted-foreground">
-          {countLabel(fileCount, "file", "files", filesTruncated)}
-        </span>
-        <span className="font-mono text-success">+{totalAdditions}</span>
-        <span className="font-mono text-destructive">−{totalDeletions}</span>
-      </div>
-      {trailingBeforeDiff !== undefined || showDiffButton ? (
-        <div className="flex shrink-0 items-center gap-1">
-          {trailingBeforeDiff}
-          {showDiffButton ? (
-            <CompactButton
-              ref={viewDiffRef}
-              type="button"
-              size="xs"
-              variant="outline"
-              className={cn(TAP, surface.bannerHover, diffButtonClassName)}
-              onClick={onOpenDiff}
-            >
-              <Icon name="FileDiff" aria-hidden className="size-3!" />
-              <span>View diff</span>
-            </CompactButton>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** Compact single-row summary shown on phones (`max-sm`) so commits/files open inside the dialog. */
-function CompactMobileSummaryBar({
+/**
+ * What changed, on one line at every width: commit and file counts, the
+ * line totals, and View diff. The commit count opens the dialog's Commits.
+ */
+function WorkSummaryRow({
   commitCount,
   commitsTruncated,
   fileCount,
@@ -514,167 +489,191 @@ function CompactMobileSummaryBar({
   viewDiffRef,
   onOpenAll,
   onOpenCommits,
-}: WorkListStats & {
+}: {
+  commitCount: number;
+  commitsTruncated: boolean;
+  fileCount: number;
+  filesTruncated: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+  diffAvailable: boolean;
   viewDiffRef: RefObject<HTMLButtonElement | null>;
   onOpenAll: () => void;
   onOpenCommits: () => void;
 }) {
+  const showDiffButton = diffAvailable || commitCount > 0;
   return (
-    <WorkListSummaryStrip
-      testId="ship-mobile-summary"
-      className={cn(surface.edge, "hidden rounded-md bg-background max-sm:flex")}
-      leftClassName="flex-wrap gap-x-2 gap-y-0.5"
-      commits={
-        commitCount > 0
-          ? { count: commitCount, truncated: commitsTruncated, onClick: onOpenCommits }
-          : undefined
-      }
-      fileCount={fileCount}
-      filesTruncated={filesTruncated}
-      totalAdditions={totalAdditions}
-      totalDeletions={totalDeletions}
-      showDiffButton={diffAvailable || commitCount > 0}
-      diffButtonClassName="shrink-0 gap-1 px-2 text-2xs"
-      viewDiffRef={viewDiffRef}
-      onOpenDiff={diffAvailable ? onOpenAll : onOpenCommits}
-    />
+    <div
+      className="flex min-w-0 items-center justify-between gap-2 text-xs tabular-nums"
+      data-testid="ship-work-summary"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+        {commitCount > 0 ? (
+          <>
+            <CompactButton
+              type="button"
+              size="xs"
+              variant="ghost"
+              tone="muted"
+              className={cn(
+                TAP,
+                surface.bannerHover,
+                TEXT_ACTION_PRESS,
+                "-ml-1.5 h-6 px-1.5 text-xs font-normal",
+              )}
+              onClick={onOpenCommits}
+            >
+              {countLabel(commitCount, "commit", "commits", commitsTruncated)}
+            </CompactButton>
+            <span aria-hidden>·</span>
+          </>
+        ) : null}
+        <span>{countLabel(fileCount, "file", "files", filesTruncated)}</span>
+        <span className="inline-flex items-center gap-1.5 font-mono">
+          <span className="text-success">+{totalAdditions}</span>
+          <span className="text-destructive">−{totalDeletions}</span>
+        </span>
+      </div>
+      {showDiffButton ? (
+        <CompactButton
+          ref={viewDiffRef}
+          type="button"
+          size="xs"
+          variant="ghost"
+          tone="muted"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            TEXT_ACTION_PRESS,
+            "-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground",
+          )}
+          onClick={diffAvailable ? onOpenAll : onOpenCommits}
+        >
+          <Icon name="FileDiff" aria-hidden className="size-3.5!" />
+          <span>View diff</span>
+        </CompactButton>
+      ) : null}
+    </div>
   );
 }
 
-/** Desktop work-list error panel shown when `shipReview` fails while a preview exists (never stays on a skeleton). */
+/** Desktop lists' error line when `shipReview` fails while a preview exists (never stays on a skeleton). */
 function DesktopWorkListError({
-  commitCount,
-  commitsTruncated,
-  fileCount,
-  filesTruncated,
-  totalAdditions,
-  totalDeletions,
-  diffAvailable,
   errorMessage,
-  viewDiffRef,
-  onOpenAll,
   onRetry,
-}: WorkListStats & {
+}: {
   errorMessage: string;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
-  onOpenAll: () => void;
   onRetry: () => void;
 }) {
   return (
     <div
       className={cn(
-        surface.edge,
-        "flex min-w-0 flex-col overflow-hidden rounded-md bg-background max-sm:hidden",
+        DESKTOP_LISTS,
+        "flex-row items-center justify-between gap-2 text-xs text-muted-foreground",
       )}
       data-testid="ship-worklist-error"
     >
-      <WorkListSummaryStrip
-        commits={{ count: commitCount, truncated: commitsTruncated }}
-        fileCount={fileCount}
-        filesTruncated={filesTruncated}
-        totalAdditions={totalAdditions}
-        totalDeletions={totalDeletions}
-        showDiffButton={diffAvailable}
-        viewDiffRef={viewDiffRef}
-        onOpenDiff={onOpenAll}
-      />
-      <div
-        className={cn(
-          surface.divider,
-          "flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-muted-foreground",
-        )}
+      <span className="min-w-0 break-words">Couldn’t load commits and files: {errorMessage}</span>
+      <CompactButton
+        type="button"
+        size="xs"
+        variant="ghost"
+        tone="muted"
+        className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "-mr-1.5 h-6 shrink-0 px-1.5")}
+        onClick={onRetry}
       >
-        <span className="min-w-0 truncate">Couldn’t load commits and files: {errorMessage}</span>
+        Retry
+      </CompactButton>
+    </div>
+  );
+}
+
+/** A list section's label and its Show all toggle, on a fixed-height line. */
+function ListHeading({
+  label,
+  count,
+  limit,
+  expanded,
+  onToggle,
+}: {
+  label: string;
+  count: number;
+  limit: number;
+  expanded?: boolean;
+  onToggle?: () => void;
+}) {
+  return (
+    <div className="flex h-6 items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+      <span>{label}</span>
+      {count > limit && onToggle !== undefined ? (
         <CompactButton
           type="button"
           size="xs"
-          variant="outline"
-          className={cn(TAP, surface.bannerHover, "h-5 shrink-0 px-1.5 text-2xs")}
-          onClick={onRetry}
+          variant="ghost"
+          tone="muted"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            TEXT_ACTION_PRESS,
+            "-mr-1.5 h-6 px-1.5 text-2xs font-normal",
+          )}
+          onClick={onToggle}
         >
-          Retry
+          {expanded ? "Show fewer" : `Show all ${count}`}
         </CompactButton>
-      </div>
+      ) : null}
     </div>
   );
 }
 
 /**
- * Desktop work-list placeholder shown immediately from `ShipPreview` before `shipReview` resolves.
+ * Desktop list placeholder shown immediately from `ShipPreview` before `shipReview` resolves.
  * Reserves the exact commit and file row count so hydrating `DesktopWorkList` causes no layout jump.
  */
 function DesktopWorkListSkeleton({
   commitCount,
-  commitsTruncated,
   fileCount,
   filesTruncated,
-  totalAdditions,
-  totalDeletions,
-  diffAvailable,
-  viewDiffRef,
-  onOpenAll,
-}: WorkListStats & {
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
-  onOpenAll: () => void;
+}: {
+  commitCount: number;
+  fileCount: number;
+  filesTruncated: boolean;
 }) {
   const commitRows = Math.min(commitCount, COMMITS_PREVIEW);
   const fileRows = Math.min(fileCount, FILES_PREVIEW);
+  const pulse = "animate-pulse rounded bg-muted motion-reduce:animate-none";
   return (
-    <div
-      className={cn(
-        surface.edge,
-        "flex min-w-0 flex-col overflow-hidden rounded-md bg-background max-sm:hidden",
-      )}
-      data-testid="ship-worklist-skeleton"
-      aria-busy="true"
-    >
+    <div className={DESKTOP_LISTS} data-testid="ship-worklist-skeleton" aria-busy="true">
       {commitRows > 0 ? (
-        <div className="flex min-w-0 flex-col px-2.5 py-1.5">
-          <div className="mb-1 flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-            <span>{countLabel(commitCount, "commit", "commits", commitsTruncated)}</span>
-            {commitCount > COMMITS_PREVIEW ? <span aria-hidden className="h-5" /> : null}
-          </div>
+        <div className="flex min-w-0 flex-col">
+          <ListHeading label="Commits" count={commitCount} limit={COMMITS_PREVIEW} />
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
             {Array.from({ length: commitRows }, (_, index) => (
               <li
                 key={`c-${index}`}
                 className="flex min-w-0 items-baseline gap-2 text-xs leading-snug"
               >
-                <span className="w-12 shrink-0 animate-pulse rounded bg-muted font-mono text-2xs motion-reduce:animate-none">
-                  &nbsp;
-                </span>
-                <span className="min-w-0 flex-1 animate-pulse rounded bg-muted motion-reduce:animate-none">
-                  &nbsp;
-                </span>
+                <span className={cn(pulse, "w-12 shrink-0 font-mono text-2xs")}>&nbsp;</span>
+                <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
               </li>
             ))}
           </ul>
         </div>
       ) : null}
       {fileRows > 0 ? (
-        <div className={cn(commitRows > 0 && surface.divider, "flex min-w-0 flex-col")}>
-          <WorkListSummaryStrip
-            fileCount={fileCount}
-            filesTruncated={filesTruncated}
-            totalAdditions={totalAdditions}
-            totalDeletions={totalDeletions}
-            showDiffButton={diffAvailable}
-            viewDiffRef={viewDiffRef}
-            onOpenDiff={onOpenAll}
+        <div className="flex min-w-0 flex-col">
+          <ListHeading
+            label={filesTruncated ? "Files (first ones)" : "Files"}
+            count={fileCount}
+            limit={FILES_PREVIEW}
           />
           <ul className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0">
             {Array.from({ length: fileRows }, (_, index) => (
               <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
-                <div className="flex min-w-0 items-center gap-2 px-2.5 py-1 text-xs">
-                  <span className="w-3 shrink-0 animate-pulse rounded bg-muted text-2xs motion-reduce:animate-none">
-                    &nbsp;
-                  </span>
-                  <span className="min-w-0 flex-1 animate-pulse rounded bg-muted motion-reduce:animate-none">
-                    &nbsp;
-                  </span>
-                  <span className="w-12 shrink-0 animate-pulse rounded bg-muted text-2xs motion-reduce:animate-none">
-                    &nbsp;
-                  </span>
+                <div className="flex min-w-0 items-center gap-2 py-1 text-xs">
+                  <span className={cn(pulse, "w-3 shrink-0 text-2xs")}>&nbsp;</span>
+                  <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
+                  <span className={cn(pulse, "w-12 shrink-0 text-2xs")}>&nbsp;</span>
                 </div>
               </li>
             ))}
@@ -689,32 +688,23 @@ function DesktopWorkList({
   summary,
   showAllCommits,
   showAllFiles,
-  viewDiffRef,
   onToggleCommits,
   onToggleFiles,
-  onOpenAll,
   onOpenFile,
 }: {
   summary: ShipSummary;
   showAllCommits: boolean;
   showAllFiles: boolean;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleCommits: () => void;
   onToggleFiles: () => void;
-  onOpenAll: () => void;
   onOpenFile: (path: string) => void;
 }) {
+  if (summary.commits.length === 0 && summary.files.length === 0) return null;
   return (
-    <div
-      className={cn(
-        surface.edge,
-        "flex min-w-0 flex-col overflow-hidden rounded-md bg-background max-sm:hidden",
-      )}
-    >
+    <div className={DESKTOP_LISTS} data-testid="ship-worklist">
       {summary.commits.length > 0 ? (
         <CommitsSection
           commits={summary.commits}
-          truncated={summary.commitsTruncated}
           expanded={showAllCommits}
           onToggle={onToggleCommits}
         />
@@ -723,14 +713,9 @@ function DesktopWorkList({
         <FilesSection
           files={summary.files}
           truncated={summary.filesTruncated}
-          totalAdditions={summary.totalAdditions}
-          totalDeletions={summary.totalDeletions}
-          hasCommitsAbove={summary.commits.length > 0}
           expanded={showAllFiles}
           diffAvailable={summary.diffAvailable}
-          viewDiffRef={viewDiffRef}
           onToggleExpanded={onToggleFiles}
-          onOpenAll={onOpenAll}
           onOpenFile={onOpenFile}
         />
       ) : null}
@@ -738,6 +723,11 @@ function DesktopWorkList({
   );
 }
 
+/**
+ * Where the ask ships: the path in words with the reviewed short sha, and for
+ * a PR its title on the next line. The title wraps in full rather than
+ * truncating, so a long one is never cut mid-word.
+ */
 function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
   const { path, pr, targetBranch, head } = summary;
   const isDirect = path === "direct";
@@ -747,15 +737,15 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
       className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug"
       data-testid="ship-path-line"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        {showPr ? (
-          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-            <Icon
-              name="GitPullRequest"
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-            <span>
+      <div className="flex min-w-0 items-start gap-1.5">
+        <Icon
+          name={showPr ? "GitPullRequest" : "GitBranch"}
+          aria-hidden
+          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+        />
+        <p className="m-0 min-w-0 break-words text-foreground">
+          {showPr ? (
+            <>
               Ships{" "}
               <GithubPrLink
                 pr={pr}
@@ -763,65 +753,54 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
                 className={cn(
                   TAP,
                   TEXT_ACTION_PRESS,
-                  "inline-flex items-center rounded-sm font-mono tabular-nums underline-offset-2 hover:underline",
+                  "inline-flex items-center rounded-sm font-mono font-medium tabular-nums underline underline-offset-2 decoration-muted-foreground/50 hover:decoration-foreground",
                 )}
                 title={`Open PR #${pr.number} on GitHub: ${pr.title}`}
               />{" "}
               into <code className="font-mono">{targetBranch}</code>
-            </span>
-          </span>
-        ) : isDirect ? (
-          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-            <Icon
-              name="GitBranch"
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-            <span>
+            </>
+          ) : isDirect ? (
+            <>
               Ships directly to <code className="font-mono">{targetBranch}</code>, no PR
-            </span>
-          </span>
-        ) : (
-          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-            <Icon
-              name="GitBranch"
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-            <span>
+            </>
+          ) : (
+            <>
               Target <code className="font-mono">{targetBranch}</code>
+            </>
+          )}
+          <span className="text-muted-foreground">
+            {" · "}
+            <span className="font-mono" title={head} data-testid="ship-head-sha">
+              {shortSha(head)}
             </span>
+            {showPr && pr.state === "draft" ? " · Draft" : null}
           </span>
-        )}
-        {showPr && pr.state === "draft" ? (
-          <Badge variant="outline" size="sm">
-            Draft
-          </Badge>
-        ) : null}
-        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground">
-          <span aria-hidden>·</span>
-          <span title={head} data-testid="ship-head-sha">
-            {shortSha(head)}
-          </span>
-        </span>
+        </p>
       </div>
       {showPr ? (
-        <UrlLink
-          href={pr.url}
-          target="_blank"
-          className={cn(
-            TAP,
-            "inline-flex min-w-0 items-center truncate pl-5 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
-          )}
-          title={`Open PR #${pr.number} on GitHub: ${pr.title}`}
+        <p
+          dir="auto"
+          className="m-0 min-w-0 break-words pl-5 text-muted-foreground"
+          data-testid="ship-pr-title"
         >
-          <span className="truncate">{pr.title}</span>
-        </UrlLink>
+          {pr.title}
+        </p>
       ) : null}
     </div>
   );
 }
 
+/** A status's text tone; the icon beside it carries the same meaning for color-blind readers. */
+type StatusTone = "success" | "warning" | "danger" | "muted";
+
+const TONE_CLASS: Record<StatusTone, string> = {
+  success: "text-success",
+  warning: "text-warning-text",
+  danger: "text-destructive",
+  muted: "text-muted-foreground",
+};
+
+/** Review verdict and CI as two tinted icon-and-text statuses, not pills. */
 function VerificationStrip({
   summary,
   errorMessage,
@@ -831,38 +810,39 @@ function VerificationStrip({
   errorMessage: string | null;
   onRetry: () => void;
 }) {
-  const verdictBadge = formatVerdict(summary.verdict, summary.reviewRounds);
+  const verdictStatus = formatVerdict(summary.verdict, summary.reviewRounds);
   const effectiveStale = summary.checksStale || errorMessage !== null;
-  const checkBadge = formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt);
+  const checkStatus = formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt);
   const showRetry = summary.checks.status === "unavailable" || effectiveStale;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-verification-strip">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {verdictBadge !== null ? (
-          <Badge variant={verdictBadge.variant} size="sm" className="gap-1">
-            <Icon name={verdictBadge.icon} aria-hidden className="size-3 shrink-0" />
-            <span>{verdictBadge.label}</span>
-          </Badge>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-snug">
+        {verdictStatus !== null ? (
+          <span
+            className={cn("inline-flex min-w-0 items-center gap-1", TONE_CLASS[verdictStatus.tone])}
+            data-testid="ship-verdict"
+          >
+            <Icon name={verdictStatus.icon} aria-hidden className="size-3.5 shrink-0" />
+            <span>{verdictStatus.label}</span>
+          </span>
         ) : null}
-        <Badge
-          variant={checkBadge.variant}
-          size="sm"
-          className="gap-1"
-          title={checkBadge.tooltip}
+        <span
+          className={cn("inline-flex min-w-0 items-start gap-1", TONE_CLASS[checkStatus.tone])}
+          title={checkStatus.tooltip}
           data-testid="ship-checks-badge"
           data-check-status={summary.checks.status}
           data-check-stale={effectiveStale ? "true" : undefined}
         >
-          <Icon name={checkBadge.icon} aria-hidden className="size-3 shrink-0" />
-          <span>{checkBadge.label}</span>
-        </Badge>
+          <Icon name={checkStatus.icon} aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{checkStatus.label}</span>
+        </span>
         {showRetry ? (
           <CompactButton
             type="button"
             size="xs"
             variant="ghost"
             tone="muted"
-            className={cn(TAP, surface.bannerHover, "h-5 px-1.5 text-2xs")}
+            className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "-ml-1.5 h-6 px-1.5")}
             onClick={onRetry}
           >
             Retry
@@ -870,7 +850,7 @@ function VerificationStrip({
         ) : null}
       </div>
       {errorMessage !== null ? (
-        <p className="m-0 text-2xs leading-snug text-warning-text" data-testid="ship-error-reason">
+        <p className="m-0 text-xs leading-snug text-warning-text" data-testid="ship-error-reason">
           {errorMessage}
         </p>
       ) : null}
@@ -881,18 +861,18 @@ function VerificationStrip({
 function formatVerdict(
   verdict: ShipSummary["verdict"],
   rounds: number | null,
-): { variant: BadgeProps["variant"]; icon: string; label: string } | null {
+): { tone: StatusTone; icon: string; label: string } | null {
   if (verdict === "passed") {
     const roundText = rounds === null ? null : `${rounds} ${rounds === 1 ? "round" : "rounds"}`;
     return {
-      variant: "success",
+      tone: "success",
       icon: "Check",
       label: roundText === null ? "Review passed" : `Review passed · ${roundText}`,
     };
   }
   if (verdict === "skipped") {
     return {
-      variant: "warning",
+      tone: "warning",
       icon: "AlertTriangle",
       label: "Review skipped",
     };
@@ -910,7 +890,7 @@ function formatChecks(
   stale: boolean,
   capturedAt: number | null,
 ): {
-  variant: BadgeProps["variant"];
+  tone: StatusTone;
   icon: string;
   label: string;
   tooltip: string | undefined;
@@ -919,11 +899,11 @@ function formatChecks(
     checks.items.length === 0
       ? undefined
       : checks.items.map((item) => `${item.name}: ${item.state}`).join("\n");
-  const base = baseChecksBadge(checks, details);
+  const base = baseChecksStatus(checks, details);
   if (!stale || checks.status === "unavailable") return base;
   const stamp = capturedAt === null ? "stale" : `stale · ${formatTime(capturedAt)}`;
   return {
-    variant: checks.status === "failed" ? "danger" : "outline",
+    tone: checks.status === "failed" ? "danger" : "muted",
     icon: base.icon,
     label: `${base.label} (${stamp})`,
     tooltip: base.tooltip
@@ -932,11 +912,11 @@ function formatChecks(
   };
 }
 
-function baseChecksBadge(
+function baseChecksStatus(
   checks: ShipChecks,
   details: string | undefined,
 ): {
-  variant: BadgeProps["variant"];
+  tone: StatusTone;
   icon: string;
   label: string;
   tooltip: string | undefined;
@@ -944,7 +924,7 @@ function baseChecksBadge(
   switch (checks.status) {
     case "passed":
       return {
-        variant: "success",
+        tone: "success",
         icon: "CircleCheck",
         label:
           checks.total > 0
@@ -954,7 +934,7 @@ function baseChecksBadge(
       };
     case "pending":
       return {
-        variant: "warning",
+        tone: "warning",
         icon: "Clock",
         label:
           checks.total > 0
@@ -968,17 +948,17 @@ function baseChecksBadge(
         .map((item) => item.name);
       const suffix = formatFailedCheckNames(failedNames);
       return {
-        variant: "danger",
+        tone: "danger",
         icon: "AlertCircle",
         label: `${checks.failed} ${checks.failed === 1 ? "check" : "checks"} failed${suffix}`,
         tooltip: details,
       };
     }
     case "none":
-      return { variant: "outline", icon: "Circle", label: "No CI checks", tooltip: undefined };
+      return { tone: "muted", icon: "Circle", label: "No CI checks", tooltip: undefined };
     case "unavailable":
       return {
-        variant: "outline",
+        tone: "muted",
         icon: "AlertTriangle",
         label: "Checks unavailable",
         tooltip: undefined,
@@ -994,36 +974,23 @@ function formatFailedCheckNames(names: readonly string[]): string {
 
 function CommitsSection({
   commits,
-  truncated,
   expanded,
   onToggle,
 }: {
   commits: readonly ShipSummary["commits"][number][];
-  truncated: boolean;
   expanded: boolean;
   onToggle: () => void;
 }) {
   const shown = expanded ? commits : commits.slice(0, COMMITS_PREVIEW);
   return (
-    <div className="flex min-w-0 flex-col px-2.5 py-1.5" data-testid="ship-commits">
-      <div className="mb-1 flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-        <span>
-          {commits.length}
-          {truncated ? "+" : ""} {commits.length === 1 ? "commit" : "commits"}
-        </span>
-        {commits.length > COMMITS_PREVIEW ? (
-          <CompactButton
-            type="button"
-            size="xs"
-            variant="ghost"
-            tone="muted"
-            className={cn(TAP, surface.bannerHover, "h-5 px-1.5 text-2xs font-normal")}
-            onClick={onToggle}
-          >
-            {expanded ? "Show fewer" : `Show all ${commits.length}`}
-          </CompactButton>
-        ) : null}
-      </div>
+    <div className="flex min-w-0 flex-col" data-testid="ship-commits">
+      <ListHeading
+        label="Commits"
+        count={commits.length}
+        limit={COMMITS_PREVIEW}
+        expanded={expanded}
+        onToggle={onToggle}
+      />
       <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
         {shown.map((commit) => (
           <li key={commit.sha} className="flex min-w-0 items-baseline gap-2 text-xs leading-snug">
@@ -1046,56 +1013,27 @@ function CommitsSection({
 function FilesSection({
   files,
   truncated,
-  totalAdditions,
-  totalDeletions,
-  hasCommitsAbove,
   expanded,
   diffAvailable,
-  viewDiffRef,
   onToggleExpanded,
-  onOpenAll,
   onOpenFile,
 }: {
   files: readonly ShipFile[];
   truncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  hasCommitsAbove: boolean;
   expanded: boolean;
   diffAvailable: boolean;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
   onToggleExpanded: () => void;
-  onOpenAll: () => void;
   onOpenFile: (path: string) => void;
 }) {
   const shown = expanded ? files : files.slice(0, FILES_PREVIEW);
   return (
-    <div
-      className={cn(hasCommitsAbove && surface.divider, "flex min-w-0 flex-col")}
-      data-testid="ship-files"
-    >
-      <WorkListSummaryStrip
-        fileCount={files.length}
-        filesTruncated={truncated}
-        totalAdditions={totalAdditions}
-        totalDeletions={totalDeletions}
-        showDiffButton={diffAvailable}
-        viewDiffRef={viewDiffRef}
-        onOpenDiff={onOpenAll}
-        trailingBeforeDiff={
-          files.length > FILES_PREVIEW ? (
-            <CompactButton
-              type="button"
-              size="xs"
-              variant="ghost"
-              tone="muted"
-              className={cn(TAP, surface.bannerHover, "h-5 px-1.5 text-2xs font-normal")}
-              onClick={onToggleExpanded}
-            >
-              {expanded ? "Show fewer" : `Show all ${files.length}`}
-            </CompactButton>
-          ) : undefined
-        }
+    <div className="flex min-w-0 flex-col" data-testid="ship-files">
+      <ListHeading
+        label={truncated ? "Files (first ones)" : "Files"}
+        count={files.length}
+        limit={FILES_PREVIEW}
+        expanded={expanded}
+        onToggle={onToggleExpanded}
       />
       <ul
         aria-label="Changed files"
@@ -1167,7 +1105,7 @@ function FileRow({
   );
 
   if (!diffAvailable) {
-    return <div className="flex min-w-0 items-center gap-2 px-2.5 py-1 text-xs">{content}</div>;
+    return <div className="flex min-w-0 items-center gap-2 py-1 text-xs">{content}</div>;
   }
   return (
     <button
@@ -1176,8 +1114,9 @@ function FileRow({
       aria-label={`Open diff for ${file.path}`}
       className={cn(
         TAP,
+        FOCUS_OUTLINE,
         surface.bannerHover,
-        "flex w-full min-w-0 cursor-pointer items-center gap-2 px-2.5 py-1 text-start text-xs transition-colors focus-visible:outline-1",
+        "-mx-1.5 flex w-[calc(100%+--spacing(3))] min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-start text-xs transition-colors motion-reduce:transition-none",
       )}
     >
       {content}
@@ -1185,26 +1124,52 @@ function FileRow({
   );
 }
 
+/**
+ * Before any preview is known: the reviewed head and verdict if the queue has
+ * them, and placeholders the height of the path line, the statuses and the
+ * counts row, so the loaded ask lands without moving the actions below.
+ */
 function ShipSkeleton({ head, verdict }: { head: string | null; verdict: ShipSummary["verdict"] }) {
+  const pulse = "animate-pulse rounded bg-muted motion-reduce:animate-none";
   return (
     <div
-      className="flex min-w-0 flex-col gap-1.5"
+      className="flex min-w-0 flex-col gap-2"
       aria-busy="true"
       aria-label="Loading ship review"
       data-testid="ship-loading"
     >
-      <div className="flex items-center gap-2">
-        {verdict !== null ? (
-          <Badge variant={verdict === "passed" ? "success" : "warning"} size="sm">
-            {verdict === "passed" ? "Review passed" : "Review skipped"}
-          </Badge>
-        ) : null}
-        {head !== null ? (
-          <span className="font-mono text-2xs text-muted-foreground">{shortSha(head)}</span>
-        ) : null}
-        <span className="h-4 w-28 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+      <div className={GROUP}>
+        <div className="flex h-[1lh] items-center gap-1.5 text-xs leading-snug">
+          <span className={cn(pulse, "size-3.5 shrink-0")} />
+          <span className={cn(pulse, "h-3 w-40")} />
+          {head !== null ? (
+            <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
+          ) : null}
+        </div>
       </div>
-      <div className="h-12 w-full animate-pulse rounded-md bg-muted/60 motion-reduce:animate-none" />
+      <div className={GROUP}>
+        <div className="flex h-[1lh] items-center gap-3 text-xs leading-snug">
+          {verdict !== null ? (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1",
+                verdict === "passed" ? "text-success" : "text-warning-text",
+              )}
+            >
+              <Icon
+                name={verdict === "passed" ? "Check" : "AlertTriangle"}
+                aria-hidden
+                className="size-3.5 shrink-0"
+              />
+              {verdict === "passed" ? "Review passed" : "Review skipped"}
+            </span>
+          ) : null}
+          <span className={cn(pulse, "h-3 w-24")} />
+        </div>
+        <div className="flex h-6 items-center pointer-coarse:h-11">
+          <span className={cn(pulse, "h-3 w-36")} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -1219,17 +1184,22 @@ function UnavailableRow({
   onRetry: () => void;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-testid="ship-unavailable">
+    <div className="flex min-w-0 flex-col gap-1" data-testid="ship-unavailable">
       <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <Icon name="AlertTriangle" aria-hidden className="size-3.5 shrink-0 text-warning-text" />
+        <span className="flex min-w-0 items-start gap-1.5">
+          <Icon
+            name="AlertTriangle"
+            aria-hidden
+            className="mt-0.5 size-3.5 shrink-0 text-warning-text"
+          />
           <span className="break-words">{message}</span>
         </span>
         <CompactButton
           type="button"
           size="xs"
-          variant="outline"
-          className={cn(TAP, surface.bannerHover, "h-5 shrink-0 px-1.5 text-2xs")}
+          variant="ghost"
+          tone="muted"
+          className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "-mr-1.5 h-6 shrink-0 px-1.5")}
           onClick={onRetry}
         >
           Retry
@@ -1306,12 +1276,7 @@ function DiffDialogHeader({
         <span className="font-mono text-destructive">−{preview.totalDeletions}</span>
       </DialogDescription>
       {preview.headMoved !== null ? (
-        <HeadMovedAlert
-          moved={preview.headMoved}
-          head={preview.head}
-          hasFiles={fileCount > 0}
-          inDialog
-        />
+        <HeadMovedAlert moved={preview.headMoved} head={preview.head} />
       ) : null}
     </DialogHeader>
   );

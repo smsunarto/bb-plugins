@@ -111,7 +111,7 @@ import {
 export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
-import { ShipAskBody } from "./ship-ask.tsx";
+import { ShipAskBody, shipAskTitle, ShipTitle } from "./ship-ask.tsx";
 import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
@@ -1277,7 +1277,20 @@ function QueueAskSections({
           aria-hidden
           className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
         />
-        <Heading item={item} asksError={asksError} crewError={crewError} />
+        <Heading
+          item={item}
+          asksError={asksError}
+          crewError={crewError}
+          shipTitle={
+            model.kind === "ship" && item.kind === "ask"
+              ? shipAskTitle(
+                  item.text,
+                  item.task,
+                  tasksRead.tasks.find((task) => task.key === item.task)?.title,
+                )
+              : undefined
+          }
+        />
         <QueueBody
           captainId={captainId}
           id={id}
@@ -1501,7 +1514,7 @@ function AnswerChoices({
   const oddLastAction =
     !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
   const layoutClass = compactShipRow
-    ? `${HORIZONTAL_SCROLL} ${ANSWERS_BASE} shrink-0`
+    ? `${ANSWERS_BASE} min-w-0`
     : singleInlineRow
       ? `${ANSWERS_BASE} ${ANSWERS_WRAP} max-sm:contents`
       : `${ANSWERS_BASE} ${ANSWERS_WRAP} ${ANSWERS_MOBILE_GRID}`;
@@ -1579,7 +1592,8 @@ function SecondaryActions({
         <CompactButton
           type="button"
           size="sm"
-          variant="outline"
+          variant={compactShipRow ? "ghost" : "outline"}
+          tone={compactShipRow ? "muted" : undefined}
           className={cn(
             TAP,
             surface.bannerHover,
@@ -1587,18 +1601,29 @@ function SecondaryActions({
             "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
             !compactShipRow && "max-sm:w-full max-sm:justify-center",
           )}
+          // A ship ask's Later is the quiet third action: its short label
+          // keeps Ship and Don't ship the row's weight, and the full name
+          // stays its accessible name.
+          aria-label={compactShipRow ? "Remind me later" : undefined}
           aria-keyshortcuts="L"
           aria-description="Hide without answering until a time you pick; L hides it for an hour"
           title="Remind me later — pick when it comes back (L: in 1 hour)"
           data-captain-snooze=""
         >
           <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-          <span>Remind me later</span>
+          <span>{compactShipRow ? "Later" : "Remind me later"}</span>
         </CompactButton>
       }
     />
   );
-  if (compactShipRow) return laterButton;
+  // The ship row's quiet actions sit at its end, with room for one more.
+  if (compactShipRow) {
+    return (
+      <div data-captain-secondary-actions="" className="ml-auto flex shrink-0 items-center gap-1">
+        {laterButton}
+      </div>
+    );
+  }
   const mobileLayout = singleInlineRow
     ? "max-sm:contents"
     : showOther
@@ -2230,17 +2255,27 @@ function Heading({
   item,
   asksError,
   crewError,
+  shipTitle,
 }: {
   item: QueueItem;
   asksError: string | undefined;
   crewError: string | undefined;
+  /** A ship ask's title, whole when the task read has it; it clamps to two lines. */
+  shipTitle?: string | undefined;
 }) {
-  const text = title(item);
+  const text = shipTitle ?? title(item);
   return (
     <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
-      <p dir="auto" className="m-0 text-xs leading-snug font-medium wrap-anywhere text-foreground">
-        {text}
-      </p>
+      {shipTitle !== undefined ? (
+        <ShipTitle text={shipTitle} />
+      ) : (
+        <p
+          dir="auto"
+          className="m-0 text-xs leading-snug font-medium wrap-anywhere text-foreground"
+        >
+          {text}
+        </p>
+      )}
       {item.task && !text.includes(item.task) ? (
         <span className="font-mono text-2xs text-muted-foreground">{item.task}</span>
       ) : null}
