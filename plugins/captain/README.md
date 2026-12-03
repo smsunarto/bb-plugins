@@ -158,8 +158,8 @@ bb captain routine run <id-or-name>      # a test run, now
 
 ## What `new` sets up
 
-- A Claude Code thread on the bb server's machine, pinned, carrying `pluginMetadata { captain: { name } }`, in the Captain's own bb project, **`<name> Captain`**. Its main folder, the thread's working folder, is `~/Captains/<slug>`: the name in lowercase with other characters as `-`, then `-2`, `-3`… when another Captain's project already holds that folder.
-- That project's extra folders (bb 0.51+ project folders): the Drive, and each repo's checkout on the bb server's machine. bb gives every turn read and write access to them and lists them in the thread's instructions; there is no read-only folder. A repo with no checkout on that machine is linked with a warning and no folder. `repo add` adds a repo's folder and `repo remove` removes the one it added. On bb without project folders, `new` warns and starts the Captain anyway.
+- A Claude Code thread on the bb server's machine, pinned, carrying `pluginMetadata { captain: { name } }`, in the Captain's own bb project, **`<name> Captain`**. Its main folder, the thread's working folder, is `~/Captains/<slug>`: the name in lowercase with other characters as `-`, then `-2`, `-3`… when any bb project already uses that folder or the folder holds files. One `new` or `migrate` at a time picks a folder, so two Captains named alike never share a project.
+- That project's extra folders (bb 0.51+ project folders): the Drive, and each repo's checkout on the bb server's machine. bb gives every turn read and write access to them and lists them in the thread's instructions; there is no read-only folder. Folders go on the project's source on that machine, whichever source is the default. A repo with no checkout on that machine is linked with a warning and no folder. `repo add` adds a repo's folder, also for a repo already linked, and records its path and source; when the checkout moves, the next sync removes the old folder before recording the new one. `repo remove` removes the recorded folder first and refuses, keeping the repo, until bb confirms it. A source at bb's folder limit (64) gets a warning and no folder. On bb without project folders, `new` warns and starts the Captain anyway.
 - Empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its thread storage, the Drive. They are created only when missing, so a rerun never overwrites them.
 - A linked Tasks project for each repo, linking the one already linked to that bb project or creating one.
 - Its push level set to `input-only` through Push notifications.
@@ -172,17 +172,21 @@ Crew still start in each repo's own bb project, with its worktrees, scripts and 
 
 ## Moving a Captain into its own project
 
-Captains started before BBP-292 live in one shared **Captains** project (`~/Captains`) and get no folders. `bb captain migrate --captain <thread-id-or-name>` recreates one, from the user's terminal or a Captain thread, never crew:
+Captains started before BBP-292 live in one shared **Captains** project (`~/Captains`) and get no folders. `bb captain migrate --captain <thread-id-or-name>` recreates one in a single fenced run, from the user's terminal or another thread, never crew:
 
-1. Creates `<name> Captain` and spawns a new Captain thread there, its first message held.
-2. Copies the Drive into the new thread's storage.
-3. Copies each routine's automation into the new project, disabled.
-4. Moves every row the Captain owns in `data.db` to the new thread in one transaction: repos, crew roles, asks, notes, task owners, crew rules, fallbacks, issue bindings, crew reports, adoptions, routines and its icon. The old row is archived with `migrated_to` set.
-5. Turns on the new automations that were on, and deletes the old ones.
-6. Restamps each live crew thread's `pluginMetadata.crew` and moves it under the new thread.
-7. Adds the folders, push level and GenUI mark, sends the first message, and archives the old thread.
+1. **Claim.** Takes the Captain's migration claim in `data.db`. A second run, at the same time or later, is refused while the first holds it.
+2. **Preconditions.** Refuses unless the old Captain and every live crew thread under it are idle.
+3. **Fence.** Records which old routine automations are on, then turns them all off.
+4. **Build.** Creates `<name> Captain` and spawns the new thread, recording both on the claim at once. bb's spawn always queues a first message; migrate deletes it, so no clock can start the new Captain.
+5. **Drive.** Copies the old Drive into the new thread's empty storage, with async I/O, 16 files at a time.
+6. **Routines.** Copies each fenced routine into the new project, disabled, from its current definition. A spent one-shot keeps its routine with no automation, and the run prints a note.
+7. **Recheck.** Rolls back if the old Captain ran a turn, a crew turn started, or the old Drive changed since the copy.
+8. **Commit.** Moves every row the Captain owns in `data.db` to the new thread in one transaction: repos, crew roles, asks, notes, task owners, crew rules, fallbacks, issue bindings, crew reports, adoptions, routines and its icon. The old row is archived with `migrated_to` set.
+9. **Hand-off.** Turns on the copies that were on and checks each, deletes each old automation still exactly Captain's (one changed in Automations is left with a note), restamps and re-parents live crew, adds folders, push level and GenUI mark, sends the first message, and archives the old thread.
 
-The old conversation does not carry over; the first message tells the new Captain to read its Drive and `bb captain status`. Each step is recorded, so rerunning the same command after a failure resumes where it stopped, and never spawns a second thread or automation. The old thread is archived only once no live crew remain under it, since bb's archive cascades to them. `--dry-run` prints the project, the Drive's size, the rows per table, the routines with their paused state and the crew it would move, and changes nothing. It refuses while the old thread has a turn running.
+A failure before the commit rolls back: it deletes the routine copies and the new project with its thread (or archives the thread and names the project `(abandoned migration)` when bb will not delete it), turns the old automations that were on back on, releases the claim, and prints each step it undid. The old Captain stays live, so a rerun starts clean. If an old automation will not turn back on, the claim stays and a rerun retries it. A run that stopped with the plugin server is undone the same way by the next run.
+
+After the commit, each hand-off step is retried in the run. One that still fails is printed by name and kept on the claim; rerunning the command, by the old or the new Captain's id or name, repeats only the hand-off, whose steps are each safe to repeat. The old conversation does not carry over; the first message tells the new Captain to read its Drive and `bb captain status`. `--dry-run` prints the project, the Drive's size, the rows per table, the routines with their state and the crew it would move, and changes nothing.
 
 Crew that still name the old Captain, by bb parent or crew stamp, reach the new one: Captain follows `migrated_to` for their reports, asks and instructions.
 

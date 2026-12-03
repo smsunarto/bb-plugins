@@ -5,6 +5,7 @@ import {
   describeSchedule,
   oneShotDelivered,
   oneShotFired,
+  scheduleSpent,
   routineFieldsSchema,
   routinesTag,
   type Routine,
@@ -206,7 +207,7 @@ function automationsRefused(error: unknown): Refusal {
 }
 
 function isSpent(ctx: RoutinesCtx, schedule: Schedule): boolean {
-  return "at" in schedule && schedule.at <= ctx.deps.now();
+  return scheduleSpent(schedule, ctx.deps.now());
 }
 
 function boundedThread<T>(ctx: RoutinesCtx, work: () => Promise<T>, what: string): Promise<T> {

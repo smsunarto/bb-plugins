@@ -141,6 +141,11 @@ export const routineSchema = routineFieldsSchema
   .strict();
 export type Routine = z.infer<typeof routineSchema>;
 
+/** A one-shot whose time has passed: Automations refuses a trigger at that time, even a disabled one. */
+export function scheduleSpent(schedule: Schedule, now: number): boolean {
+  return "at" in schedule && schedule.at <= now;
+}
+
 /** A one-shot whose time came and was fired, whatever the outcome: Automations disables it after that run. */
 export function oneShotFired(routine: Pick<Routine, "schedule" | "firedAt">): boolean {
   return (

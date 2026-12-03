@@ -267,6 +267,9 @@ type QueuedRow = {
   state: string;
   content: { type: "text"; text: string; mentions: [] }[];
   waitingOn: { kind: string; pluginId?: string; reason?: string };
+  model?: string;
+  reasoningLevel?: string;
+  permissionMode?: string;
 };
 export const queuedRow = (
   id: string,
@@ -278,6 +281,10 @@ export const queuedRow = (
   state: waitingOn.kind === "time" ? "scheduled" : "queued",
   content: [{ type: "text", text, mentions: [] }],
   waitingOn,
+  // As bb queues a spawn's first message: with the settings its turn will run on.
+  model: "claude-opus-5-5",
+  reasoningLevel: "high",
+  permissionMode: "full",
 });
 
 export type FakeAutomation = {
@@ -305,6 +312,8 @@ export function fakeAutomations(now: () => number = Date.now) {
     calls: [] as { method: string; input: unknown }[],
     /** Methods whose next call fails once. */
     failNext: new Set<string>(),
+    /** Methods whose every call fails while listed. */
+    failing: new Set<string>(),
     /** While set, calls to `methods` (every call when absent) wait for `until`, as a slow Automations would. */
     gate: null as { until: Promise<void>; methods?: ReadonlySet<string> } | null,
     /** Calls started and not yet answered. */
@@ -330,6 +339,11 @@ export function fakeAutomations(now: () => number = Date.now) {
     if (runAt !== undefined && runAt <= now())
       throw new Error("One-shot run time must be in the future");
   };
+  /** A failure a test asked for: once with `failNext`, every call with `failing`. */
+  const throwInjected = (method: string) => {
+    if (state.failNext.delete(method)) throw new Error(`${method} failed once`);
+    if (state.failing.has(method)) throw new Error(`${method} is failing`);
+  };
   async function call(method: string, input: Record<string, unknown>): Promise<unknown> {
     state.calls.push({ method, input });
     if (state.gate !== null && (state.gate.methods?.has(method) ?? true)) {
@@ -341,10 +355,7 @@ export function fakeAutomations(now: () => number = Date.now) {
       }
     }
     if (state.down) throw new Error("plugin automations is not running");
-    if (state.failNext.has(method)) {
-      state.failNext.delete(method);
-      throw new Error(`${method} failed once`);
-    }
+    throwInjected(method);
     if (input["trigger"] !== undefined) checkTrigger(input["trigger"]);
     switch (method) {
       case "automations_create": {
@@ -517,7 +528,13 @@ function createFakeHostState(options: FakeOptions, root: string) {
   };
   const pushes: { method: string; input: unknown }[] = [];
   /** Messages sent into threads, in order, with the sender exactly as the send passed it. */
-  const sent: { threadId: string; text: string; mode: string; senderThreadId?: string }[] = [];
+  const sent: {
+    threadId: string;
+    text: string;
+    mode: string;
+    senderThreadId?: string;
+    model?: string;
+  }[] = [];
   /** Permission mode per thread, as `threads.defaultExecutionOptions` reports it; `full` when unset. */
   const permissionModes = new Map<string, "accept-edits" | "auto" | "full">();
   /** Threads whose sends fail. */
@@ -596,7 +613,9 @@ function createFakeHostState(options: FakeOptions, root: string) {
   /** Threads whose `threads.update` rejects. */
   const updateFails = new Set<string>();
   /** Each project's extra folders, as `sources.experimental_folders` serves them. */
-  const projectFolders = new Map<string, { id: string; path: string }[]>();
+  const projectFolders = new Map<string, { id: string; path: string; sourceId: string }[]>();
+  /** Projects `projects.delete` removed, in order. */
+  const deletedProjects: string[] = [];
   /** Each bb project's kind, as `projects.get` serves it; `"standard"` by default. */
   const projectKinds = new Map<string, "standard" | "personal">();
   /** Default worktree base branch per `<projectId>:<hostId>` (or `<projectId>`), as `projects.branches` serves it. */
@@ -607,6 +626,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
   const sdkFailing = new Set<string>();
   /** How many times each of those reads ran. */
   const sdkReads = { hostsList: 0, projectsGet: 0 };
+  /** How many times `projects.list` ran. */
+  const projectLists = { count: 0 };
   /** The parent of every `threads.list` read, in order, to count crew polls. */
   const threadLists: (string | undefined)[] = [];
   /** While `gate` is set, Tasks' `crewSnapshot` waits for it. */
@@ -688,12 +709,15 @@ function createFakeHostState(options: FakeOptions, root: string) {
     projectSources,
     createdProjects,
     projectFolders,
+    deletedProjects,
+    folderLimit: 64,
     updateFails,
     projectKinds,
     projectBranches,
     connectedHosts,
     sdkFailing,
     sdkReads,
+    projectLists,
     threadLists,
     crewSnapshotHold,
     interactionReads,
@@ -1138,11 +1162,40 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
     },
     projects: {
       // Each repo project has a checkout on the server, `<root>/git/<name>`, unless `projectSources` says otherwise.
-      list: async () =>
-        state.bbProjects.map((project) => ({
-          ...project,
-          sources: repoSources(state, project.id, project.name),
-        })) as never,
+      list: async () => {
+        state.projectLists.count += 1;
+        if (state.sdkFailing.has("projects.list")) throw new Error("projects.list timed out");
+        return [
+          ...state.bbProjects.map((project) => ({
+            ...project,
+            sources: repoSources(state, project.id, project.name),
+          })),
+          ...[...state.createdProjects.entries()].map(([path, project]) => ({
+            id: project.id,
+            name: project.name,
+            sources: createdSources(state, path, project),
+          })),
+        ] as never;
+      },
+      update: async ({ projectId, name }: { projectId: string; name?: string }) => {
+        for (const project of state.createdProjects.values()) {
+          if (project.id === projectId && name !== undefined) project.name = name;
+        }
+        return { id: projectId } as never;
+      },
+      delete: async ({ projectId }: { projectId: string }) => {
+        if (state.sdkFailing.has("projects.delete")) throw new Error("projects.delete timed out");
+        for (const [path, project] of state.createdProjects) {
+          if (project.id === projectId) state.createdProjects.delete(path);
+        }
+        // As bb does: a project's threads go with it.
+        for (const [id, thread] of state.threads) {
+          if (thread.projectId === projectId) state.threads.delete(id);
+        }
+        state.projectFolders.delete(projectId);
+        state.deletedProjects.push(projectId);
+        return { ok: true } as never;
+      },
       get: async ({ projectId }: { projectId: string }) => {
         state.sdkReads.projectsGet += 1;
         if (state.sdkFailing.has("projects.get")) throw new Error("projects.get timed out");
@@ -1155,7 +1208,7 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
             id: project.id,
             name: project.name,
             kind: "standard",
-            sources: [{ id: `src_${project.id}`, hostId: project.hostId, path, isDefault: true }],
+            sources: createdSources(state, path, project),
           } as never;
         }
         return {
@@ -1172,39 +1225,59 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
           ? {}
           : {
               experimental_folders: {
-                list: async ({ projectId }: { projectId: string; sourceId: string }) =>
-                  [...(state.projectFolders.get(projectId) ?? [])] as never,
+                list: async ({ projectId, sourceId }: { projectId: string; sourceId: string }) =>
+                  (state.projectFolders.get(projectId) ?? [])
+                    .filter((folder) => folder.sourceId === sourceId)
+                    .map(({ id, path }) => ({ id, path })) as never,
                 add: async ({
                   projectId,
+                  sourceId,
                   path,
                 }: {
                   projectId: string;
                   sourceId: string;
                   path: string;
                 }) => {
+                  if (state.sdkFailing.has("folders.add")) throw new Error("folders.add timed out");
                   const folders = state.projectFolders.get(projectId) ?? [];
-                  if (folders.some((folder) => folder.path === path)) {
-                    throw Object.assign(new Error(`Folder ${path} is already listed`), {
+                  const mine = folders.filter((folder) => folder.sourceId === sourceId);
+                  // bb's two 409s: a listed path, and a source at its folder limit.
+                  if (mine.some((folder) => folder.path === path)) {
+                    throw Object.assign(new Error(`HTTP 409: Folder ${path} is already listed`), {
                       status: 409,
+                      code: "project_source_folder_conflict",
                     });
+                  }
+                  if (mine.length >= state.folderLimit) {
+                    throw Object.assign(
+                      new Error(
+                        `HTTP 409: A project checkout can have at most ${state.folderLimit} folders`,
+                      ),
+                      { status: 409, code: "invalid_request" },
+                    );
                   }
                   // Its own counter: thread and task ids other tests pin must not shift.
                   folderSerial += 1;
-                  const folder = { id: `fld_${folderSerial}`, path };
+                  const folder = { id: `fld_${folderSerial}`, path, sourceId };
                   state.projectFolders.set(projectId, [...folders, folder]);
-                  return folder as never;
+                  return { id: folder.id, path } as never;
                 },
                 remove: async ({
                   projectId,
+                  sourceId,
                   folderId,
                 }: {
                   projectId: string;
+                  sourceId: string;
                   folderId: string;
                 }) => {
+                  if (state.sdkFailing.has("folders.remove")) {
+                    throw new Error("folders.remove timed out");
+                  }
                   state.projectFolders.set(
                     projectId,
                     (state.projectFolders.get(projectId) ?? []).filter(
-                      (folder) => folder.id !== folderId,
+                      (folder) => folder.id !== folderId || folder.sourceId !== sourceId,
                     ),
                   );
                   return { ok: true } as never;
@@ -1251,6 +1324,27 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
       },
     },
   };
+}
+
+/** A first message sent to a thread that ran nothing: its turn starts, and in the fake ends at once. */
+function startTurn(state: FakeHostState, threadId: string) {
+  const thread = state.threads.get(threadId);
+  if (thread?.status === "pending") thread.status = "idle";
+}
+
+/** A Captain project's sources: any `projectSources` adds first, then its main folder on the machine it was made on. */
+function createdSources(
+  state: FakeHostState,
+  path: string,
+  project: { id: string; hostId: string },
+) {
+  const extra = (state.projectSources.get(project.id) ?? []).map((source) =>
+    Object.assign({ id: `src_${project.id}_${source.hostId}`, path }, source),
+  );
+  return [
+    ...extra,
+    { id: `src_${project.id}`, hostId: project.hostId, path, isDefault: extra.length === 0 },
+  ];
 }
 
 /** A repo project's sources with paths: `projectSources` when set, else one checkout on the server. */
@@ -1310,6 +1404,22 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
     queuedMessages: {
       list: async ({ threadId }: { threadId: string }) =>
         (state.queued.get(threadId) ?? []) as never,
+      delete: async ({
+        threadId,
+        queuedMessageId,
+      }: {
+        threadId: string;
+        queuedMessageId: string;
+      }) => {
+        if (state.sdkFailing.has("queuedMessages.delete")) {
+          throw new Error("queued message is claimed");
+        }
+        state.queued.set(
+          threadId,
+          (state.queued.get(threadId) ?? []).filter((entry) => entry.id !== queuedMessageId),
+        );
+        return { ok: true } as never;
+      },
       send: async ({
         threadId,
         queuedMessageId,
@@ -1330,6 +1440,7 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
           marked: state.metadata.has(`${threadId} genui`),
           registered: state.serverRef.current?.registry.get(threadId) !== null,
         });
+        startTurn(state, threadId);
         return { ok: true, delivery: "sent" } as never;
       },
     },
@@ -1383,7 +1494,9 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
         text,
         mode: args.mode,
         senderThreadId: args.senderThreadId,
+        ...(args.model === undefined ? {} : { model: args.model }),
       });
+      startTurn(state, args.threadId);
       if (args.mode === "queue-if-active" && state.busy.has(args.threadId)) {
         const row = queuedRow(`qm_${state.nextSerial()}`, text, { kind: "turn" });
         state.queued.set(args.threadId, [...(state.queued.get(args.threadId) ?? []), row]);
@@ -1769,6 +1882,11 @@ export async function captainHost(options: FakeOptions = {}) {
     createdProjects: state.createdProjects,
     /** Each project's extra folders, by project id. */
     projectFolders: state.projectFolders,
+    deletedProjects: state.deletedProjects,
+    /** How many folders one project source takes before bb refuses another (bb's is 64). */
+    setFolderLimit: (limit: number) => {
+      state.folderLimit = limit;
+    },
     /** Threads whose `threads.update` rejects. */
     updateFails: state.updateFails,
     projectKinds: state.projectKinds,
@@ -1776,6 +1894,7 @@ export async function captainHost(options: FakeOptions = {}) {
     connectedHosts: state.connectedHosts,
     sdkFailing: state.sdkFailing,
     sdkReads: state.sdkReads,
+    projectLists: state.projectLists,
     crewSnapshotHold: state.crewSnapshotHold,
     interactionReads: state.interactionReads,
     interactionGetHold: state.interactionGetHold,
@@ -1911,7 +2030,8 @@ function makeFakeSpawnedThread(
     projectId: args.projectId,
     providerId: args.providerId ?? "claude-code",
     title: args.title ?? null,
-    status: isCrew ? "starting" : "idle",
+    // As bb does: a thread whose first message is held has run nothing yet.
+    status: isCrew ? "starting" : args.sendAt === undefined ? "idle" : "pending",
     parentThreadId: args.parentThreadId ?? null,
     parentNotifications: args.parentNotifications ?? "auto",
     originPluginId: args.originPluginId ?? null,

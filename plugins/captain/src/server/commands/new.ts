@@ -20,7 +20,11 @@ import type { TasksPreset } from "../tasks-client.ts";
 import { TrackerError, type TrackerProject } from "../tracker.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
-import { ensureCaptainProject, syncCaptainFolders } from "../captain-project.ts";
+import {
+  ensureCaptainProject,
+  syncCaptainFolders,
+  type ProjectWithSources,
+} from "../captain-project.ts";
 import type { Captain } from "../registry.ts";
 
 /** What starting a Captain asks for; without `promptFile` the first message is `first-turn`. */
@@ -64,6 +68,8 @@ type Plan = {
   prompt: string;
   links: { project: BbProject; plan: LinkPlan }[];
   presets: TasksPreset[];
+  /** `projects.list` as the plan read it, reused for the folder sync. */
+  projects: readonly ProjectWithSources[];
 };
 
 export function newCommand(deps: CommandDeps) {
@@ -154,7 +160,8 @@ async function plan(
   const tasksProjects = await tasksRead(() => deps.tracker.listProjects(), blockers);
   const presets =
     tasksProjects === null ? null : await tasksRead(() => deps.tasks.listPresets(), blockers);
-  const links = await planLinks(deps, args.repos, tasksProjects, blockers);
+  const bbProjects = await listProjects(deps, args.repos);
+  const links = planLinks(bbProjects, args.repos, tasksProjects, blockers);
   let prompt = "";
   try {
     prompt =
@@ -174,7 +181,15 @@ async function plan(
   if (blockers.length > 0 || primaryHostId === null || storageRoot === null || presets === null) {
     return { blockers };
   }
-  return { name, hostId: primaryHostId, storageRoot, prompt, links, presets };
+  return {
+    name,
+    hostId: primaryHostId,
+    storageRoot,
+    prompt,
+    links,
+    presets,
+    projects: bbProjects as ProjectWithSources[],
+  };
 }
 
 async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promise<T | null> {
@@ -190,14 +205,17 @@ async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promis
   }
 }
 
-async function planLinks(
-  deps: CommandDeps,
+/** bb's projects, read only when there are repos to resolve. */
+async function listProjects(deps: CommandDeps, repos: readonly string[]) {
+  return repos.length === 0 ? [] : deps.bb.sdk.projects.list();
+}
+
+function planLinks(
+  bbProjects: readonly BbProject[],
   addresses: readonly string[],
   tasksProjects: readonly TrackerProject[] | null,
   blockers: Blocker[],
-): Promise<{ project: BbProject; plan: LinkPlan }[]> {
-  if (addresses.length === 0) return [];
-  const bbProjects = await deps.bb.sdk.projects.list();
+): { project: BbProject; plan: LinkPlan }[] {
   const used = new Set(tasksProjects?.map((project) => project.prefix));
   const links = new Map<string, { project: BbProject; plan: LinkPlan }>();
   for (const address of addresses) {
@@ -251,7 +269,12 @@ async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
   warnings.push(...createDriveFiles(deps, driveDir));
   // Before the first turn is released: bb applies a project's folders when a turn starts.
   warnings.push(
-    ...(await syncCaptainFolders(deps, captain, { hostId: plan.hostId, driveDir, source })),
+    ...(await syncCaptainFolders(deps, captain, {
+      hostId: plan.hostId,
+      driveDir,
+      source,
+      projects: plan.projects,
+    })),
   );
   // Started with its name as its title: nothing for the suffix rename to do.
   if (existing === null) deps.store.markNoticeSent(NOTICE.titleSuffix(threadId), deps.now());

@@ -1,33 +1,53 @@
 import { MESSAGE_SEQ_NONE } from "./asks.ts";
 import type { Database } from "./migrations.ts";
 
-/** One `bb captain migrate` run, by the old Captain's thread id; each mark is null until its step is done. */
+/**
+ * A `bb captain migrate` claim, by the old Captain's thread id. `running` is
+ * before the commit, where a failure rolls back; `rollback-failed` is a
+ * rollback that could not turn an old routine back on; `committed` is after
+ * the commit, where a rerun repeats only the hand-off; `done` is finished.
+ */
+export type MigrationState = "running" | "rollback-failed" | "committed" | "done";
+
 export type MigrationRow = {
   oldId: string;
+  token: string;
+  state: MigrationState;
   newId: string | null;
   projectId: string | null;
+  projectPath: string | null;
   startedAt: number;
-  driveCopiedAt: number | null;
-  rewrittenAt: number | null;
+  committedAt: number | null;
   finishedAt: number | null;
+  firstMessageSentAt: number | null;
+  failedStep: string | null;
+  lastError: string | null;
+  /** JSON of the new thread's first message settings, once migrate took them off its queue. */
+  firstMessage: string | null;
 };
 
-/** A routine's automation as migrate hands it over to the new project. */
+/** One old routine automation behind the fence, and its disabled copy once made. */
 export type MigrationRoutine = {
   routineId: string;
   oldAutomationId: string;
-  newAutomationId: string;
-  enabled: boolean;
+  wasEnabled: boolean;
+  newAutomationId: string | null;
 };
 
 type MigrationRecord = {
   old_id: string;
+  token: string;
+  state: MigrationState;
   new_id: string | null;
   project_id: string | null;
+  project_path: string | null;
   started_at: number;
-  drive_copied_at: number | null;
-  rewritten_at: number | null;
+  committed_at: number | null;
   finished_at: number | null;
+  first_message_sent_at: number | null;
+  failed_step: string | null;
+  last_error: string | null;
+  first_message: string | null;
 };
 
 /**
@@ -53,13 +73,33 @@ export const CAPTAIN_KEYED_TABLES = [
 
 const toMigration = (row: MigrationRecord): MigrationRow => ({
   oldId: row.old_id,
+  token: row.token,
+  state: row.state,
   newId: row.new_id,
   projectId: row.project_id,
+  projectPath: row.project_path,
   startedAt: row.started_at,
-  driveCopiedAt: row.drive_copied_at,
-  rewrittenAt: row.rewritten_at,
+  committedAt: row.committed_at,
   finishedAt: row.finished_at,
+  firstMessageSentAt: row.first_message_sent_at,
+  failedStep: row.failed_step,
+  lastError: row.last_error,
+  firstMessage: row.first_message,
 });
+
+const MARK_COLUMNS = {
+  state: "state",
+  newId: "new_id",
+  projectId: "project_id",
+  projectPath: "project_path",
+  finishedAt: "finished_at",
+  firstMessageSentAt: "first_message_sent_at",
+  failedStep: "failed_step",
+  lastError: "last_error",
+  firstMessage: "first_message",
+} as const;
+
+export type MigrationMarks = Partial<Pick<MigrationRow, keyof typeof MARK_COLUMNS>>;
 
 export function migrationTables(db: Database) {
   const tableExists = (name: string) =>
@@ -73,48 +113,52 @@ export function migrationTables(db: Database) {
           )
           .get(captainId)?.n ?? 0)
       : 0;
+  const read = (column: "old_id" | "new_id", id: string): MigrationRow | null => {
+    const row = db
+      .prepare<[string], MigrationRecord>(`SELECT * FROM captain_migrations WHERE ${column} = ?`)
+      .get(id);
+    return row === undefined ? null : toMigration(row);
+  };
 
   return {
-    migration(oldId: string): MigrationRow | null {
-      const row = db
-        .prepare<[string], MigrationRecord>("SELECT * FROM captain_migrations WHERE old_id = ?")
-        .get(oldId);
-      return row === undefined ? null : toMigration(row);
+    migration: (oldId: string): MigrationRow | null => read("old_id", oldId),
+    /** The claim that made this Captain, if migrate made it. */
+    migrationTo: (newId: string): MigrationRow | null => read("new_id", newId),
+    /** Take the claim for an old Captain; false when another run already holds one. */
+    claimMigration(oldId: string, token: string, at: number): boolean {
+      return (
+        db
+          .prepare(
+            `INSERT INTO captain_migrations (old_id, token, state, started_at)
+             VALUES (?, ?, 'running', ?) ON CONFLICT (old_id) DO NOTHING`,
+          )
+          .run(oldId, token, at).changes === 1
+      );
     },
-    /** The run that made this Captain, if migrate made it. */
-    migrationTo(newId: string): MigrationRow | null {
-      const row = db
-        .prepare<[string], MigrationRecord>("SELECT * FROM captain_migrations WHERE new_id = ?")
-        .get(newId);
-      return row === undefined ? null : toMigration(row);
+    /** Move a claim from a run that is gone to this one; false when another run took it first. */
+    takeOverMigration(oldId: string, from: string, to: string): boolean {
+      return (
+        db
+          .prepare("UPDATE captain_migrations SET token = ? WHERE old_id = ? AND token = ?")
+          .run(to, oldId, from).changes === 1
+      );
     },
-    startMigration(oldId: string, at: number): MigrationRow {
-      db.prepare(
-        "INSERT INTO captain_migrations (old_id, started_at) VALUES (?, ?) ON CONFLICT (old_id) DO NOTHING",
-      ).run(oldId, at);
-      return this.migration(oldId) as MigrationRow;
-    },
-    markMigration(
-      oldId: string,
-      marks: Partial<
-        Pick<MigrationRow, "newId" | "projectId" | "driveCopiedAt" | "rewrittenAt" | "finishedAt">
-      >,
-    ): void {
-      const columns = {
-        newId: "new_id",
-        projectId: "project_id",
-        driveCopiedAt: "drive_copied_at",
-        rewrittenAt: "rewritten_at",
-        finishedAt: "finished_at",
-      } as const;
-      for (const [key, column] of Object.entries(columns)) {
-        const value = marks[key as keyof typeof columns];
+    markMigration(oldId: string, marks: MigrationMarks): void {
+      for (const [key, column] of Object.entries(MARK_COLUMNS)) {
+        const value = marks[key as keyof typeof MARK_COLUMNS];
         if (value === undefined) continue;
         db.prepare(`UPDATE captain_migrations SET ${column} = ? WHERE old_id = ?`).run(
           value,
           oldId,
         );
       }
+    },
+    /** Drop a claim and its fence: the old Captain is free to migrate again. */
+    releaseMigration(oldId: string): void {
+      db.transaction(() => {
+        db.prepare("DELETE FROM captain_migration_routines WHERE old_id = ?").run(oldId);
+        db.prepare("DELETE FROM captain_migrations WHERE old_id = ?").run(oldId);
+      })();
     },
     migrationRoutines(oldId: string): MigrationRoutine[] {
       return db
@@ -123,31 +167,29 @@ export function migrationTables(db: Database) {
           {
             routine_id: string;
             old_automation_id: string;
-            new_automation_id: string;
-            enabled: number;
+            was_enabled: number;
+            new_automation_id: string | null;
           }
         >("SELECT * FROM captain_migration_routines WHERE old_id = ? ORDER BY rowid")
         .all(oldId)
         .map((row) => ({
           routineId: row.routine_id,
           oldAutomationId: row.old_automation_id,
+          wasEnabled: row.was_enabled === 1,
           newAutomationId: row.new_automation_id,
-          enabled: row.enabled === 1,
         }));
     },
-    putMigrationRoutine(oldId: string, routine: MigrationRoutine): void {
+    /** Record an old automation and whether it was on, before it is disabled. */
+    fenceRoutine(oldId: string, routine: Omit<MigrationRoutine, "newAutomationId">): void {
       db.prepare(
-        `INSERT INTO captain_migration_routines
-           (old_id, routine_id, old_automation_id, new_automation_id, enabled)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (old_id, routine_id) DO UPDATE SET enabled = excluded.enabled`,
-      ).run(
-        oldId,
-        routine.routineId,
-        routine.oldAutomationId,
-        routine.newAutomationId,
-        routine.enabled ? 1 : 0,
-      );
+        `INSERT INTO captain_migration_routines (old_id, routine_id, old_automation_id, was_enabled)
+         VALUES (?, ?, ?, ?) ON CONFLICT (old_id, routine_id) DO NOTHING`,
+      ).run(oldId, routine.routineId, routine.oldAutomationId, routine.wasEnabled ? 1 : 0);
+    },
+    setRoutineCopy(oldId: string, routineId: string, newAutomationId: string | null): void {
+      db.prepare(
+        "UPDATE captain_migration_routines SET new_automation_id = ? WHERE old_id = ? AND routine_id = ?",
+      ).run(newAutomationId, oldId, routineId);
     },
     /** How many rows each Captain-keyed table holds for a Captain, as the dry run prints them. */
     captainRowCounts(captainId: string): Record<string, number> {
@@ -165,34 +207,36 @@ export function migrationTables(db: Database) {
       return counts;
     },
     /**
-     * Hand every row of the old Captain to the new one in one transaction: the
-     * new `captains` row, the old one archived with `migrated_to`, each
-     * Captain-keyed table, the icon, the seeded-default notices, and each
-     * routine's new automation with the old one queued for deletion.
+     * The commit: hand every row of the old Captain to the new one in one
+     * transaction, and move the claim to `committed`. The new `captains` row,
+     * the old one archived with `migrated_to`, each Captain-keyed table, the
+     * icon, the seeded-default notices, and each fenced routine pointed at its
+     * copy (null when none was made) with its old automation queued for an
+     * owned-only delete. Throws, changing nothing, when `token` lost the claim.
      */
-    rewriteCaptain(args: {
+    commitMigration(args: {
       oldId: string;
+      token: string;
       newId: string;
       projectId: string;
       oldProjectId: string;
-      routines: readonly MigrationRoutine[];
       at: number;
     }): void {
       const { oldId, newId, at } = args;
       db.transaction(() => {
+        const claim = read("old_id", oldId);
+        if (claim?.token !== args.token || claim.state !== "running") {
+          throw new Error(`the migration claim on ${oldId} is no longer this run's`);
+        }
         const old = db
-          .prepare<[string], { name: string; created_at: number }>(
-            "SELECT name, created_at FROM captains WHERE thread_id = ?",
-          )
+          .prepare<[string], { name: string }>("SELECT name FROM captains WHERE thread_id = ?")
           .get(oldId);
         if (old === undefined) throw new Error(`no Captain ${oldId} to migrate`);
         db.prepare(
           `INSERT INTO captains (thread_id, name, home_project_id, created_at, own_project,
              merge_task_key, dream_task_key)
            SELECT ?, name, ?, created_at, 1, merge_task_key, dream_task_key
-           FROM captains WHERE thread_id = ?
-           ON CONFLICT (thread_id) DO UPDATE SET home_project_id = excluded.home_project_id,
-             own_project = 1, archived_at = NULL`,
+           FROM captains WHERE thread_id = ?`,
         ).run(newId, args.projectId, oldId);
         db.prepare(
           `UPDATE captains SET archived_at = COALESCE(archived_at, ?), migrated_to = ?
@@ -201,7 +245,7 @@ export function migrationTables(db: Database) {
         db.prepare("DELETE FROM served_instructions WHERE thread_id = ?").run(oldId);
         for (const table of CAPTAIN_KEYED_TABLES) {
           if (!tableExists(table)) continue;
-          // `OR REPLACE`: a row the new Captain already holds under the same key wins over none.
+          // `OR REPLACE`: a row the new thread already holds under the same key gives way.
           db.prepare(`UPDATE OR REPLACE ${table} SET captain_id = ? WHERE captain_id = ?`).run(
             newId,
             oldId,
@@ -229,7 +273,7 @@ export function migrationTables(db: Database) {
              first_seen, sent_at
            FROM notices WHERE key LIKE 'default-routine:' || ? || ':%'`,
         ).run(newId, oldId, oldId);
-        for (const routine of args.routines) {
+        for (const routine of this.migrationRoutines(oldId)) {
           db.prepare("UPDATE routines SET automation_id = ?, updated_at = ? WHERE id = ?").run(
             routine.newAutomationId,
             at,
@@ -246,10 +290,9 @@ export function migrationTables(db: Database) {
             at,
           );
         }
-        db.prepare("UPDATE captain_migrations SET rewritten_at = ? WHERE old_id = ?").run(
-          at,
-          oldId,
-        );
+        db.prepare(
+          "UPDATE captain_migrations SET state = 'committed', committed_at = ? WHERE old_id = ?",
+        ).run(at, oldId);
       })();
     },
   };

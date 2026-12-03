@@ -21,6 +21,7 @@ export {
 export {
   TASK_OWNER_SOURCES,
   type CaptainInput,
+  type RepoFolder,
   type CaptainRow,
   type Repo,
   type TaskOwnerSource,
@@ -43,7 +44,12 @@ export {
   type ReportDelivery,
 } from "./issues.ts";
 export { MIGRATIONS } from "./migrations.ts";
-export { CAPTAIN_KEYED_TABLES, type MigrationRoutine, type MigrationRow } from "./migrate.ts";
+export {
+  CAPTAIN_KEYED_TABLES,
+  type MigrationRoutine,
+  type MigrationRow,
+  type MigrationState,
+} from "./migrate.ts";
 export { type OwnedReport, type PostedReportInput } from "./reports.ts";
 export { type Cleanup } from "./routines.ts";
 

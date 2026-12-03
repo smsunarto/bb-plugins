@@ -7,6 +7,9 @@ export type TaskOwnerSource = (typeof TASK_OWNER_SOURCES)[number];
 
 export type Repo = { bbProjectId: string; tasksProjectKey: string };
 
+/** A repo's folder on its Captain's project: the path, and the project source it was added to. */
+export type RepoFolder = { path: string; sourceId: string | null };
+
 export type CaptainRow = {
   threadId: string;
   name: string;
@@ -118,20 +121,21 @@ export function captainsTables(db: Database) {
     putRepo(captainId: string, repo: Repo): void {
       putRepoRow(db, captainId, repo);
     },
-    /** The folder `repo add` put on the Captain's project for a repo; null when none. */
-    repoFolder(captainId: string, bbProjectId: string): string | null {
-      return (
-        db
-          .prepare<[string, string], { folder_path: string | null }>(
-            "SELECT folder_path FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?",
-          )
-          .get(captainId, bbProjectId)?.folder_path ?? null
-      );
+    /** The folder `repo add` put on the Captain's project for a repo, and its source; null when none. */
+    repoFolder(captainId: string, bbProjectId: string): RepoFolder | null {
+      const row = db
+        .prepare<[string, string], { folder_path: string | null; folder_source_id: string | null }>(
+          "SELECT folder_path, folder_source_id FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?",
+        )
+        .get(captainId, bbProjectId);
+      return row?.folder_path == null
+        ? null
+        : { path: row.folder_path, sourceId: row.folder_source_id };
     },
-    setRepoFolder(captainId: string, bbProjectId: string, path: string | null): void {
+    setRepoFolder(captainId: string, bbProjectId: string, folder: RepoFolder | null): void {
       db.prepare(
-        "UPDATE captain_repos SET folder_path = ? WHERE captain_id = ? AND bb_project_id = ?",
-      ).run(path, captainId, bbProjectId);
+        "UPDATE captain_repos SET folder_path = ?, folder_source_id = ? WHERE captain_id = ? AND bb_project_id = ?",
+      ).run(folder?.path ?? null, folder?.sourceId ?? null, captainId, bbProjectId);
     },
     removeRepo(captainId: string, bbProjectId: string): void {
       db.prepare("DELETE FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?").run(

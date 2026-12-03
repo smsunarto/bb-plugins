@@ -1,6 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
-import { removeFolder, syncCaptainFolders } from "../captain-project.ts";
+import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
 import type { Captain } from "../registry.ts";
@@ -34,16 +34,16 @@ export function repoAddCommand(deps: CommandDeps) {
         const { captain } = await actingFor(deps, ctx, {
           captain: input.options.captain,
         });
-        const resolved = resolveBbProject(
-          input.positionals.project,
-          await deps.bb.sdk.projects.list(),
-        );
+        const projects = await deps.bb.sdk.projects.list();
+        const resolved = resolveBbProject(input.positionals.project, projects);
         if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
         const { project } = resolved;
         const key = input.options.tasks?.trim().toUpperCase();
         const current = captain.repos.find((repo) => repo.bbProjectId === project.id);
         if (current !== undefined && (key === undefined || key === current.tasksProjectKey)) {
-          return render([repoItem(current, "exists", project.name)], json);
+          // Linked already, but an earlier add may have left its folder off: add it now.
+          const notes = await folderNotes(deps, captain, [current], projects);
+          return render([repoItem(current, "exists", project.name)], json, notes);
         }
         const tasksProjects = await tasksCall(() => deps.tracker.listProjects());
         const plan = planTasksLink(
@@ -60,7 +60,7 @@ export function repoAddCommand(deps: CommandDeps) {
           repo,
         ]);
         const notes = note === null ? [] : [note];
-        notes.push(...(await folderNotes(deps, captain, [repo])));
+        notes.push(...(await folderNotes(deps, captain, [repo], projects)));
         return render([repoItem(repo, "added", project.name)], json, notes);
       });
     },
@@ -104,30 +104,54 @@ export function repoRemoveCommand(deps: CommandDeps) {
           ]);
         }
         const removed = repo;
-        const folder = deps.store.repoFolder(captain.threadId, removed.bbProjectId);
-        deps.store.removeRepo(captain.threadId, removed.bbProjectId);
         const rest = captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId);
+        // The folder goes first, and the record only once bb confirms it: a
+        // record dropped first would leave the checkout writable with nothing to retry.
+        await removeRepoFolder(deps, captain, removed, rest);
+        deps.store.removeRepo(captain.threadId, removed.bbProjectId);
         deps.registry.setRepos(captain.threadId, rest);
-        // Another repo of this Captain may share the path; its folder stays.
-        const shared = rest.some(
-          (entry) => deps.store.repoFolder(captain.threadId, entry.bbProjectId) === folder,
-        );
-        const warnings =
-          captain.ownProject === true && folder !== null && !shared
-            ? await removeFolder(deps, captain.homeProjectId, folder)
-            : [];
-        return render(
-          [repoItem(removed, "removed", null)],
-          json,
-          warnings.map((warning) => `warning: ${warning}`),
-        );
+        return render([repoItem(removed, "removed", null)], json);
       });
     },
   });
 }
 
+/**
+ * Take a removed repo's folder off the Captain's project. Refuses, keeping the
+ * repo and its record, when bb does not confirm the removal. Another repo of
+ * this Captain with the same path keeps the folder.
+ */
+async function removeRepoFolder(
+  deps: CommandDeps,
+  captain: Captain,
+  removed: Repo,
+  rest: readonly Repo[],
+): Promise<void> {
+  const folder = deps.store.repoFolder(captain.threadId, removed.bbProjectId);
+  if (captain.ownProject !== true || folder === null) return;
+  const shared = rest.some(
+    (entry) => deps.store.repoFolder(captain.threadId, entry.bbProjectId)?.path === folder.path,
+  );
+  if (shared) return;
+  const { primaryHostId } = await deps.bb.sdk.system.config();
+  const removal = await removeFolder(deps, captain.homeProjectId, primaryHostId ?? "", folder);
+  if (!removal.removed) {
+    throw new Refusal([
+      {
+        reason: `${removed.tasksProjectKey} is still a folder of the Captain's project: ${removal.warning ?? "not confirmed"}`,
+        fix: `rerun bb captain repo remove ${removed.tasksProjectKey}`,
+      },
+    ]);
+  }
+}
+
 /** Add a repo's folder to the Captain's own project; a shared-project Captain gets a note instead. */
-async function folderNotes(deps: CommandDeps, captain: Captain, repos: Repo[]): Promise<string[]> {
+async function folderNotes(
+  deps: CommandDeps,
+  captain: Captain,
+  repos: Repo[],
+  projects: readonly ProjectWithSources[],
+): Promise<string[]> {
   if (captain.ownProject !== true) {
     return [
       "no folder added: this Captain lives in the shared Captains project; bb captain migrate moves it to its own",
@@ -139,7 +163,7 @@ async function folderNotes(deps: CommandDeps, captain: Captain, repos: Repo[]): 
   const warnings = await syncCaptainFolders(
     deps,
     { ...captain, repos },
-    { hostId: primaryHostId, drive: false },
+    { hostId: primaryHostId, drive: false, projects },
   );
   return warnings.map((warning) => `warning: ${warning}`);
 }
