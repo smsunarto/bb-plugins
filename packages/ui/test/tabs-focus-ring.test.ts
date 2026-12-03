@@ -170,6 +170,34 @@ for (const engine of ["chromium", "firefox"]) {
       }
     }, 30_000);
 
+    test("a middle-click on the selected tab, then Tab in from outside, renders the ring", async () => {
+      const { context, page } = await open(engine);
+      try {
+        await page.focus("[data-outside]");
+        const { x, y } = await centre(page, kit("Labels"));
+        await page.mouse.move(x, y);
+        await page.mouse.down({ button: "middle" });
+        await page.mouse.up({ button: "middle" });
+        await page.focus("[data-outside]");
+        await page.keyboard.press("Tab");
+        expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
+      } finally {
+        await context.close();
+      }
+    }, 30_000);
+
+    test("a Ctrl-click on the selected tab, then Shift+Tab in from the next control, renders the ring", async () => {
+      const { context, page } = await open(engine);
+      try {
+        await page.click(kit("Labels"), { modifiers: ["Control"] });
+        await page.focus("[data-after]");
+        await page.keyboard.press("Shift+Tab");
+        expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
+      } finally {
+        await context.close();
+      }
+    }, 30_000);
+
     test("Tab back in after a click on a tab renders the ring", async () => {
       const { context, page } = await open(engine);
       try {

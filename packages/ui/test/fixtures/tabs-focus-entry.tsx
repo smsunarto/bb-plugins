@@ -1,5 +1,5 @@
-// Browser fixture for tabs-focus-ring.test.ts: a button before the kit's tabs, and Radix's own
-// trigger after them.
+// Browser fixture for tabs-focus-ring.test.ts: the kit's tabs between two buttons, then Radix's
+// own trigger.
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import { createRoot } from "react-dom/client";
 import { Tabs, TabsList, TabsTrigger } from "../../src/tabs";
@@ -20,6 +20,9 @@ createRoot(document.getElementById("root")!).render(
         ))}
       </TabsList>
     </Tabs>
+    <button type="button" data-after="">
+      After
+    </button>
     <TabsPrimitive.Root defaultValue="Labels">
       <TabsPrimitive.List aria-label="Radix">
         {NAMES.map((name) => (
