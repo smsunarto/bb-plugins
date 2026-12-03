@@ -301,14 +301,32 @@ function write<R extends { revision: number; versions?: TextRevisions }>(
       throw e;
     },
   );
-  p.answer = sent.then(
+  const answer = (p.answer = sent.then(
     (r) => r.versions,
     () => undefined,
-  );
-  track(p.answer);
+  ));
+  track(answer);
+  writing.add(answer);
+  void answer.then(() => {
+    writing.delete(answer);
+    if (writing.size) return;
+    const fns = afterWriting;
+    afterWriting = [];
+    for (const fn of fns) fn();
+  });
   // A toast's Undo is for the latest action with no write out: none is, now.
   invalidateToastUndo();
   return sent;
+}
+
+/** This page's writes still out (not submissions waiting for one), and who waits until none is (`whenWritten`). */
+const writing = new Set<Promise<unknown>>();
+let afterWriting: (() => void)[] = [];
+/** Runs `fn` once no write of this page's is out; false, running nothing, when none is out now. */
+export function whenWritten(fn: () => void): boolean {
+  if (!writing.size) return false;
+  afterWriting.push(fn);
+  return true;
 }
 
 /** This page's writes still waiting for their answers, and their steps: Undo runs only while there are none (`undo`). */
@@ -432,8 +450,11 @@ interface UndoItem {
   entries: UndoEntry[] | null;
   /** Its place among the page's actions: a step put back goes below every newer one (`putBack`). */
   seq: number;
-  /** Its write failed, and may or may not have landed: Undo says so and drops it (`undo`). */
+  /** Its write failed, and may or may not have landed: a barrier Undo says so about and drops (`undo`). */
   failed?: true;
+  /** The draft its submission saved (`submission`), and whether that text has landed since (`landed`). */
+  tag?: string;
+  landed?: true;
 }
 /** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
@@ -442,32 +463,85 @@ const UNDO_MAX = 80;
 let actions = 0;
 
 /**
- * Puts a sent write on the undo stack. A save (`saved`) whose answer shows it changed nothing isn't a step: it only
+ * Puts a submitted write on the undo stack. A save (`saved`) whose answer shows it changed nothing isn't a step: it only
  * moved its task to a new version, which the steps expecting the one it found take once no write is out (`drained`).
- * A write the server refused wrote nothing, so its step goes; one that failed otherwise may have landed, so its step
- * stays, marked, for Undo to say so.
+ * A write the server refused wrote nothing, so its step goes; any other failure may have landed, so its step stays as a
+ * barrier, for Undo to say so.
  */
 function remember(p: Promise<{ undo: UndoEntry[] }>, saved = false): UndoItem {
-  const op = sentAs.get(p)?.op;
-  const item: UndoItem = { entries: null, seq: ++actions };
+  const item: UndoItem = { entries: null, seq: ++actions, tag: submittedFor.get(p) };
   UNDO.push(item);
   track(
     p.then(
       (r) => {
+        const op = sentAs.get(p)?.op;
         if (saved && op && changedNothing(op, r.undo)) forget(item);
         else item.entries = r.undo;
         trim();
       },
       (e: unknown) => {
-        const code =
-          typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
-        if (code !== undefined && code !== "transport_error") forget(item);
+        if (refusalOf(e)) forget(item);
         else item.failed = true;
         trim();
       },
     ),
   );
   return item;
+}
+
+/**
+ * The codes bb's RPC answers with when nothing ran or the server refused: nothing was written. Any other failure
+ * (transport_error, invalid_response, handler_error, invalid_output…) may have written, so its outcome isn't known.
+ */
+const REFUSALS = new Set([
+  "conflict",
+  "not_found",
+  "invalid",
+  "forbidden",
+  "invalid_json",
+  "invalid_input",
+  "unknown_method",
+]);
+/** Why the server refused a write, or undefined when its outcome isn't known. */
+export const refusalOf = (e: unknown): string | undefined => {
+  const code = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
+  return typeof code === "string" && REFUSALS.has(code) ? code : undefined;
+};
+
+/** A save the person submitted: out until it's answered (`follow`) or ends unsent (`fail`). */
+export interface Submission {
+  promise: Promise<Written>;
+  /** Takes the answer of the write that carries its text. */
+  follow(p: Promise<Written>): void;
+  /** No write will answer it. */
+  fail(why: unknown): void;
+}
+/** The draft each submission saves, for `landed`. */
+const submittedFor = new WeakMap<Promise<unknown>, string>();
+
+/**
+ * Starts a submission for the draft `tag`: out from the click or Enter on, a read before its write included, so Undo
+ * waits for it. Its step, if it's given one (`undoable`), is made now, above every earlier action.
+ */
+export function submission(tag: string): Submission {
+  let answer!: (r: Written) => void, fail!: (e: unknown) => void;
+  const promise = new Promise<Written>((a, b) => ((answer = a), (fail = b)));
+  submittedFor.set(promise, tag);
+  track(promise);
+  return {
+    promise,
+    follow: (p) => {
+      const sent = sentAs.get(p);
+      if (sent) sentAs.set(promise, sent);
+      p.then(answer, fail);
+    },
+    fail,
+  };
+}
+
+/** The draft `tag`'s text is on the server after all: its barriers say the change can't be undone. */
+export function landed(tag: string): void {
+  for (const x of UNDO) if (x.failed && x.tag === tag) x.landed = true;
 }
 
 /** Versions saves that changed nothing moved their tasks from and to, for the steps that expected the first. */
@@ -616,7 +690,7 @@ let busyNote: number | undefined;
  * meanwhile changes nothing and says to press again.
  */
 export function undo(): Promise<boolean> {
-  invalidateToastUndo();
+  // A press while a write is out does nothing else: the latest action's toast keeps its Undo.
   if (outstanding.size) {
     // One note however often ⌘Z is pressed: the store shows the same words once, and any other note is closed.
     const note = holdToast(t("shell.undoBusy"));
@@ -624,14 +698,15 @@ export function undo(): Promise<boolean> {
     busyNote = note;
     return Promise.resolve(false);
   }
+  invalidateToastUndo();
   const item = UNDO.pop();
   if (!item || !client) {
     toast(t("shell.nothingToUndo"));
     return Promise.resolve(false);
   }
-  // Its save may or may not have landed: it's dropped, and a retry never brings it back.
+  // A barrier: its save may or may not have landed (or landed on a retry, with no step to undo). Only it goes.
   if (item.failed) {
-    toast(t("shell.notConfirmed"), false, "error");
+    toast(t(item.landed ? "shell.cantUndoChange" : "shell.notConfirmed"), false, "error");
     return Promise.resolve(false);
   }
   return restore(item);
@@ -639,10 +714,11 @@ export function undo(): Promise<boolean> {
 
 /** Every write is answered: steps take the versions saves that changed nothing moved their tasks to. */
 function drained(): void {
-  for (const x of UNDO)
-    for (const e of x.entries ?? [])
-      for (let to; (to = noops.get(`${e.table}:${e.id}@${e.afterRev}`)) !== undefined;)
-        e.afterRev = to;
+  if (noops.size)
+    for (const x of UNDO)
+      for (const e of x.entries ?? [])
+        for (let to; (to = noops.get(`${e.table}:${e.id}@${e.afterRev}`)) !== undefined;)
+          e.afterRev = to;
   noops.clear();
   if (busyNote !== undefined) closeToast(busyNote);
   busyNote = undefined;

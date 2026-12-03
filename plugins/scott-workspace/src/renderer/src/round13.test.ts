@@ -309,6 +309,10 @@ it("round 13, finding 4 gone: a same-title save answered while a status undo is 
   expect(await first).toBe(true);
   await settle();
   await w.sync();
+  // Round 14: the save was asked about before it was sent (it was typed over the undo's unconfirmed version), so it's
+  // a barrier the next press reports and removes; the press after undoes the priority.
+  expect(await w.data.undo()).toBe(false);
+  expect(w.said().at(-1)).toBe("Can't undo: that save wasn't confirmed");
   expect(await w.data.undo()).toBe(true);
   expect(task(id)?.priority).toBe(0);
 });

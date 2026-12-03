@@ -62,6 +62,7 @@ export default {
   "shell.nothingToUndo": "Nothing to undo",
   "shell.undoBusy": "Saving… press Undo again when it's done",
   "shell.notConfirmed": "Can't undo: that save wasn't confirmed",
+  "shell.cantUndoChange": "That change can't be undone",
   "shell.undone": "Undone",
   // Workspace (bb): undo keeps fields changed after the action, and says how many tasks kept one.
   "shell.notConnected": "Not connected",
