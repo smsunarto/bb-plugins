@@ -91,9 +91,13 @@ function AgentSummary({
     ? `${value.providerId} · ${value.model} · ${String(value.reasoningLevel ?? "default")} reasoning`
     : "No model chosen.";
   return (
-    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-      <p className="break-words">{model}</p>
-      <p className="wrap-anywhere">{targetLabel}</p>
+    <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+      <p className="truncate" title={model}>
+        {model}
+      </p>
+      <p className="truncate" title={targetLabel}>
+        {targetLabel}
+      </p>
       {error !== undefined ? (
         <p id={errorId} className="text-destructive-text">
           {error}

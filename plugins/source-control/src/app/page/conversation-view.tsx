@@ -208,7 +208,9 @@ export function CommitLine({
         {subject(message)}
       </span>
       {author ? (
-        <span className="max-w-24 shrink-0 truncate text-subtle-foreground">{author}</span>
+        <span className="max-w-24 shrink-0 truncate text-subtle-foreground" title={author}>
+          {author}
+        </span>
       ) : null}
       <span className="ms-auto shrink-0">
         <When at={createdAt} />
@@ -308,7 +310,9 @@ function DescriptionCard({ description }: { description: Description }) {
         <h2 className={SECTION_LABEL}>Description</h2>
         <span className="ms-auto flex min-w-0 items-center gap-1 text-muted-foreground">
           <GitHubAvatar login={author.login} url={author.avatarUrl} className="size-4" />
-          <span className="truncate font-medium text-foreground">{author.login}</span>
+          <span className="truncate font-medium text-foreground" title={author.login}>
+            {author.login}
+          </span>
           <span aria-hidden>·</span>
           <When at={description.createdAt} href={description.url} />
         </span>

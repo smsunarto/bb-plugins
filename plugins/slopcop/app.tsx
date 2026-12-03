@@ -37,6 +37,7 @@ import { Switch } from "@bb-plugins/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import { ExecutionSettings } from "./execution-settings";
 import {
   DRAFT_ERROR_FIELDS,
@@ -165,7 +166,9 @@ function Chip({
       className="max-w-full"
       title={typeof children === "string" ? children : undefined}
     >
-      <span className="truncate">{children}</span>
+      <span className="truncate" title={typeof children === "string" ? children : undefined}>
+        {children}
+      </span>
     </Badge>
   );
 }
@@ -276,7 +279,9 @@ function RulesList({
                 className="max-w-full font-mono text-muted-foreground"
                 title={rule.repo}
               >
-                <span className="truncate">{rule.repo}</span>
+                <span className="truncate" title={rule.repo}>
+                  {rule.repo}
+                </span>
               </Badge>
               {rule.mode === "shadow" ? (
                 <Chip tone="trigger">shadow</Chip>
@@ -1140,21 +1145,26 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
           onCancel={onDone}
         />
       </form>
-      {rule ? (
-        <Collapsible className="mt-4 border-t border-border pt-4">
-          <SectionTrigger>Test this rule</SectionTrigger>
-          <CollapsibleContent className="mt-3">
-            {hasUnsavedChanges ? (
-              <p className="text-xs text-muted-foreground">
-                Save your changes before testing this rule.
-              </p>
-            ) : (
-              <RunOnTarget rule={rule} />
-            )}
-          </CollapsibleContent>
-        </Collapsible>
-      ) : null}
+      {rule ? <TestRuleSection rule={rule} unsaved={hasUnsavedChanges} /> : null}
     </section>
+  );
+}
+
+/** Runs a saved rule on one PR or issue; edits must be saved first. */
+function TestRuleSection({ rule, unsaved }: { rule: RuleView; unsaved: boolean }) {
+  return (
+    <Collapsible className="mt-4 border-t border-border pt-4">
+      <SectionTrigger>Test this rule</SectionTrigger>
+      <CollapsibleContent className="mt-3">
+        {unsaved ? (
+          <p className="text-xs text-muted-foreground">
+            Save your changes before testing this rule.
+          </p>
+        ) : (
+          <RunOnTarget rule={rule} />
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -1333,10 +1343,9 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
                         {comment.kind}
                       </span>
                       {comment.path !== null ? (
-                        <span className="min-w-0 font-mono wrap-anywhere text-foreground @max-[480px]:order-1 @max-[480px]:basis-full">
-                          {comment.path}
-                          {comment.line === null ? "" : `:${comment.line}`}
-                        </span>
+                        <TruncateStart className="font-mono text-foreground @max-[480px]:order-1 @max-[480px]:basis-full">
+                          {`${comment.path}${comment.line === null ? "" : `:${comment.line}`}`}
+                        </TruncateStart>
                       ) : null}
                       <span className="min-w-0 grow basis-48 text-muted-foreground @max-[480px]:order-2 @max-[480px]:basis-full">
                         {comment.bodyExcerpt}

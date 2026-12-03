@@ -38,7 +38,9 @@
   flex: 0 1 auto;
   margin-right: auto;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: text;
 }
 [data-bb-plugin="scott-workspace"] .subtasks .chk.on .subtask-text {

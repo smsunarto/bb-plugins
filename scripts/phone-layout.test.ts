@@ -118,6 +118,176 @@ describe("phoneLayoutIssues", () => {
   });
 });
 
+describe("wrap", () => {
+  const long = "Phone: keep titles and labels on one line across every plugin surface";
+
+  test("reports a title or control whose text wraps to a second line", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 200px">
+        <h2>${long}</h2>
+        <button class="control ghost" style="width: 200px">${long}</button>
+      </div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element.split(" ")[0]}`)).toEqual([
+      "wrap h2",
+      "wrap button",
+    ]);
+  });
+
+  test("counts a name split by <wbr> or inline spans as one run of text", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 160px">
+        <h3 style="overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere">
+          <span>scott/<wbr>refactor-the-onboarding-verification-flow</span>
+        </h3>
+      </div>`);
+    expect(issues.map(({ kind, detail }) => `${kind} ${detail.split(";")[0]}`)).toEqual([
+      'wrap "scott/refactor-the-onboarding-verificati" wraps to 2 lines',
+    ]);
+  });
+
+  test("accepts truncated, clamped, and fitting labels", async () => {
+    expect(
+      await issuesIn(`
+        <div style="width: 200px">
+          <h2 style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${long}</h2>
+          <h3 style="overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1">${long}</h3>
+          <span data-slot="badge">Draft</span>
+        </div>`),
+    ).toEqual([]);
+  });
+
+  test("lets a link inside prose wrap with it", async () => {
+    expect(
+      await issuesIn(`<p style="width: 200px">See <a href="#">${long}</a> for details.</p>`),
+    ).toEqual([]);
+  });
+
+  test("lets a row of badges flow onto a second row", async () => {
+    const badge = (name: string) =>
+      `<span data-slot="badge" style="display: inline-flex; white-space: nowrap">${name}</span> `;
+    expect(
+      await issuesIn(
+        `<div style="width: 160px">${["onboarding", "reliability", "phone", "labels"].map(badge).join("")}</div>`,
+      ),
+    ).toEqual([]);
+  });
+
+  test("lets a description inside a control wrap", async () => {
+    expect(
+      await issuesIn(`
+        <button class="control ghost" style="width: 200px; height: auto">
+          <span style="display: block; white-space: nowrap; overflow: hidden">Reload</span>
+          <p>${long}</p>
+        </button>`),
+    ).toEqual([]);
+  });
+
+  test("lists other wrapped text as wrap? only when asked", async () => {
+    const body = `<div style="width: 200px"><div>${long}</div></div>`;
+    expect(await issuesIn(body)).toEqual([]);
+    await page.setContent(`<div data-bb-plugin="fixture">${body}</div>`);
+    const json = await page.evaluate<string>(phoneLayoutScript('[data-bb-plugin="fixture"]', true));
+    const issues = JSON.parse(json) as PhoneLayoutIssue[];
+    expect(issues.map(({ kind }) => kind)).toEqual(["wrap?"]);
+  });
+});
+
+describe("clip", () => {
+  const long = "verify-Customer Onboarding Platform Reliability Workstream";
+
+  test("reports text cut off with no ellipsis or fade", async () => {
+    const issues = await issuesIn(
+      `<button class="control ghost" style="width: 160px; overflow: hidden; white-space: nowrap">${long}</button>`,
+    );
+    expect(issues.map(({ kind, detail }) => `${kind} ${detail}`)).toEqual([
+      'clip "verify-Customer Onboarding Platform Reli" is cut off with no ellipsis or fade; truncate it',
+    ]);
+  });
+
+  test("reports text that runs out of the card it is drawn in", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 160px; overflow-x: auto">
+        <div class="filled" style="width: 140px"><span style="white-space: nowrap">${long}</span></div>
+      </div>`);
+    expect(issues.map(({ kind }) => kind)).toEqual(["clip"]);
+  });
+
+  test("accepts an ellipsis, a fade, and a scroll region", async () => {
+    expect(
+      await issuesIn(`
+        <div style="width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${long}</div>
+        <div style="width: 160px; overflow: hidden; white-space: nowrap; mask-image: linear-gradient(90deg, #000 80%, transparent)">${long}</div>
+        <div style="width: 160px; overflow-x: auto; white-space: nowrap">${long}</div>`),
+    ).toEqual([]);
+  });
+
+  const heading = "Onboarding Platform";
+  const clipped = "width: 150px; overflow: hidden; white-space: nowrap";
+
+  test("reports a heading its own narrow box cuts off", async () => {
+    const issues = await issuesIn(`<h2 style="${clipped}">${heading}</h2>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      `clip h2 "${heading}"`,
+    ]);
+  });
+
+  test("accepts a size that a truncated name pushes past its ellipsis", async () => {
+    // A treemap tile: "name · size" in one ellipsis line inside a clipped tile.
+    const issues = await issuesIn(`
+      <div style="width: 200px; overflow: hidden">
+        <span style="display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">
+          ${heading}<span> · 75 · 88%</span>
+        </span>
+      </div>`);
+    expect(issues).toEqual([]);
+  });
+
+  test("reports a heading that fits its own box but an ancestor cuts off", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 150px; overflow: hidden">
+        <h2 style="width: 440px; overflow: hidden; white-space: nowrap">${heading}</h2>
+      </div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      `clip div "${heading}"`,
+    ]);
+    // An ellipsis on the outer box draws nothing on a block child's text.
+    const ellipsis = await issuesIn(`
+      <div style="width: 150px; overflow: hidden; text-overflow: ellipsis">
+        <h2 style="width: 440px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${heading}</h2>
+      </div>`);
+    expect(ellipsis.map(({ kind }) => kind)).toEqual(["clip"]);
+    const faded = "mask-image: linear-gradient(90deg, #000 80%, transparent)";
+    expect(
+      await issuesIn(`
+        <div style="width: 150px; overflow: hidden; ${faded}">
+          <h2 style="width: 440px; overflow: hidden; white-space: nowrap">${heading}</h2>
+        </div>`),
+    ).toEqual([]);
+  });
+
+  test("reports a heading cut off by more than 2,000 px", async () => {
+    const issues = await issuesIn(`<h2 style="${clipped}">${"Workstream ".repeat(40)}</h2>`);
+    const overflow = await page.evaluate(() => {
+      const h2 = document.querySelector("h2")!;
+      return h2.scrollWidth - h2.clientWidth;
+    });
+    expect(overflow).toBeGreaterThan(2000);
+    expect(issues.map(({ kind }) => kind)).toEqual(["clip"]);
+  });
+
+  test("reports an editable title cut off at rest, but not while it is being edited", async () => {
+    const issues = await issuesIn(`
+      <h2 contenteditable style="${clipped}">${heading}</h2>
+      <div role="textbox" contenteditable aria-label="Task title" style="${clipped}">${heading} Reliability</div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      `clip h2 "${heading}"`,
+      'clip div "Task title"',
+    ]);
+    await page.focus("h2");
+    expect((await fixtureIssues()).map(({ element }) => element)).toEqual(['div "Task title"']);
+  });
+});
+
 describe("uniqueIssues", () => {
   test("keeps one copy of an issue that nested plugin roots both report", () => {
     const issue: PhoneLayoutIssue = { kind: "target", element: "button", detail: "small" };
@@ -131,6 +301,7 @@ describe("parsePhoneLayoutArgs", () => {
       session: "s",
       plugin: "scott-tasks",
       json: false,
+      allWraps: false,
     });
     expect(() => parsePhoneLayoutArgs(["--session", "s"])).toThrow("Usage");
   });

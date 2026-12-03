@@ -157,7 +157,9 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
               {note ? <span className="shrink-0 whitespace-pre"> · {note}</span> : null}
             </span>
             {/* The title gives way first; the outcome truncates only when it alone overflows. */}
-            <span className={cx("min-w-0 shrink-[100000] truncate", tone)}>{watch.title}</span>
+            <span className={cx("min-w-0 shrink-[100000] truncate", tone)} title={watch.title}>
+              {watch.title}
+            </span>
             <span className={cx("shrink-0 tabular-nums", tone)} translate="no">
               #{watch.ref.number}
             </span>

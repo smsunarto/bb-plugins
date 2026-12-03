@@ -2,6 +2,7 @@ import * as React from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 
 import { cn } from "./utils";
+import { plainText } from "./single-line";
 import { usePortalScopeProps } from "./lib/portal-scope";
 import { buttonVariants } from "./button";
 
@@ -65,7 +66,8 @@ const AlertDialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <AlertDialogPrimitive.Title
     ref={ref}
-    className={cn("text-lg font-medium", className)}
+    title={plainText(props.children)}
+    className={cn("min-w-0 truncate text-lg font-medium", className)}
     {...props}
   />
 ));

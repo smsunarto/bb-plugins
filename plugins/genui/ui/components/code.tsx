@@ -140,7 +140,7 @@ export function Code({ props }: { props: Props }) {
   const sharePayload = useMemo(() => ({ title: language ?? "code", text: code }), [language, code]);
   return (
     <CodeFrame
-      caption={<span className="truncate">{language ?? "code"}</span>}
+      caption={<span className="truncate" title={language ?? "code"}>{language ?? "code"}</span>}
       actions={
         <span className="flex shrink-0 items-center gap-1">
           <ShareActionButton label="Share code" tooltip="Share code" payload={sharePayload} />
@@ -265,7 +265,7 @@ export function Diff({ props }: { props: Props }) {
     <CodeFrame
       caption={
         <>
-          <span className="truncate text-foreground">{path ?? "diff"}</span>
+          <span className="truncate text-foreground" title={path ?? "diff"}>{path ?? "diff"}</span>
           <span className="shrink-0 tabular-nums text-success">+{added}</span>
           <span className="shrink-0 tabular-nums text-destructive">−{removed}</span>
         </>

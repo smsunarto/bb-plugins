@@ -77,7 +77,9 @@ function TaskProjectCrumb({
             className="size-3 shrink-0 rounded-sm"
             style={{ backgroundColor: project.color }}
           />
-          <span className="truncate">{project.name}</span>
+          <span className="truncate" title={project.name}>
+            {project.name}
+          </span>
         </button>
       )}
     </span>
@@ -435,7 +437,9 @@ export function TasksTopbar({
             ) : (
               <Skeleton aria-hidden data-project-swatch="" className="size-3 shrink-0 rounded-sm" />
             )}
-            <span className="truncate font-semibold">{project?.name ?? "Project"}</span>
+            <span className="truncate font-semibold" title={project?.name ?? "Project"}>
+              {project?.name ?? "Project"}
+            </span>
             <Icon
               name="ChevronRight"
               className="size-3 shrink-0 text-muted-foreground max-md:pointer-coarse:hidden"

@@ -119,15 +119,22 @@ function LongPressItems(props: {
   return (
     <>
       {header === false ? null : (
-        // bb's thread drawer heads its rows with this label.
-        <DropdownMenuLabel className="whitespace-pre-line break-words text-sm">
-          {header.description === undefined ? (
-            header.title
-          ) : (
-            <>
-              <span className="block font-medium text-foreground">{header.title}</span>
-              <span className="block font-normal">{header.description}</span>
-            </>
+        // bb's thread drawer heads its rows with this label. The title (a file name, a
+        // model) stays on one line and ends in "…"; a description below it wraps.
+        <DropdownMenuLabel className="min-w-0 text-sm">
+          <span
+            className={cn(
+              "block truncate",
+              header.description !== undefined && "font-medium text-foreground",
+            )}
+            title={header.title}
+          >
+            {header.title}
+          </span>
+          {header.description === undefined ? null : (
+            <span className="block whitespace-pre-line break-words font-normal">
+              {header.description}
+            </span>
           )}
         </DropdownMenuLabel>
       )}

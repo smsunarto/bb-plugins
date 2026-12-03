@@ -104,7 +104,7 @@ export function Timer({ props }: { props: Props }) {
     <div role="group" aria-label={name} className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 flex-col gap-1">
         {label === null ? null : (
-          <span className="truncate text-xs leading-5 text-muted-foreground">{label}</span>
+          <span className="truncate text-xs leading-5 text-muted-foreground" title={label}>{label}</span>
         )}
         <div
           role="timer"

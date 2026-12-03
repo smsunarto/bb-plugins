@@ -306,7 +306,9 @@ function WorkingAgentsChip({ threads }: { threads: readonly TaskThread[] }) {
   return (
     <span className="flex min-w-0 items-center gap-1 font-medium text-foreground dark:text-success-foreground">
       <StatusDot tone="success" size="sm" pulse />
-      <span className="truncate">{label}</span>
+      <span className="truncate" title={label}>
+        {label}
+      </span>
     </span>
   );
 }
@@ -375,7 +377,9 @@ function TaskCardFooter({
       {visibleLabels.map((label) => (
         <Badge key={label.id} variant="outline" className="max-w-full gap-1">
           <StatusDot tone="current" size="sm" style={{ color: label.color }} />
-          <span className="truncate">{label.name}</span>
+          <span className="truncate" title={label.name}>
+            {label.name}
+          </span>
         </Badge>
       ))}
       {hiddenLabels.length > 0 ? (
@@ -464,7 +468,8 @@ const TaskCard = memo(function TaskCard({
       </span>
       <span
         dir="auto"
-        className="mt-1 line-clamp-2 wrap-anywhere text-start text-sm leading-snug font-medium text-foreground"
+        className="mt-1 block truncate text-start text-sm leading-snug font-medium text-foreground"
+        title={task.title}
       >
         {task.title}
       </span>

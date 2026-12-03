@@ -245,10 +245,10 @@ describe("list-row metadata rail", () => {
 
     await waitFor(() => expect(slot.getByText("+2")).toBeTruthy());
     expect(slot.getByText("+3")).toBeTruthy();
-    expect(slot.getByText("+2").getAttribute("title")).toBe(
+    expect(slot.getByText("+2").closest('[data-slot="badge"]')?.getAttribute("title")).toBe(
       "needs-design, very-long-label-name-that-truncates",
     );
-    expect(slot.getByText("+3").getAttribute("title")).toBe(
+    expect(slot.getByText("+3").closest('[data-slot="badge"]')?.getAttribute("title")).toBe(
       "frontend, needs-design, very-long-label-name-that-truncates",
     );
     expect(slot.queryByText("needs-design")).toBeNull();

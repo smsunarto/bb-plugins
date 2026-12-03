@@ -184,7 +184,9 @@ export function AttachmentsGrid({
           <Icon name="File" className="size-3.5" />
         </span>
         <span className="min-w-0">
-          <span className="block max-w-48 truncate">{attachment.fileName}</span>
+          <span className="block max-w-48 truncate" title={attachment.fileName}>
+            {attachment.fileName}
+          </span>
           <span className="block text-2xs text-muted-foreground">
             {formatFileSize(attachment.sizeBytes)}
           </span>

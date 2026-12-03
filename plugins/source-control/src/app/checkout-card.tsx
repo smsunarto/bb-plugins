@@ -61,7 +61,10 @@ function BranchCard({
               {plural(commits, "commit")}
             </span>
           </div>
-          <span className="min-w-0 text-[13px] leading-5 font-semibold break-words text-foreground">
+          <span
+            className="min-w-0 truncate text-[13px] leading-5 font-semibold text-foreground"
+            title={branch.commits[0]?.subject ?? branch.name}
+          >
             {branch.commits[0]?.subject ?? branch.name}
           </span>
           {/* The host and the checkout's folder, which tell checkouts apart; the full path on hover. */}

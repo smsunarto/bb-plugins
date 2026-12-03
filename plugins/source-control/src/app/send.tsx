@@ -724,7 +724,9 @@ const TrayDraft = memo(function TrayDraft({
           <span className="line-clamp-2 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere] group-hover/pick:underline">
             {draft.body}
           </span>
-          <span className="truncate text-[12px] leading-4 text-(--tertiary-foreground)">{on}</span>
+          <span className="truncate text-[12px] leading-4 text-(--tertiary-foreground)" title={on}>
+            {on}
+          </span>
         </TrayPick>
         <Button
           variant="link"
@@ -885,7 +887,12 @@ function TrayRecipient({
           data-testid="sc-tray-recipient"
         >
           <Robot size={12} />
-          <span className="min-w-0 truncate text-[12px] leading-4 font-semibold">{recipient}</span>
+          <span
+            className="min-w-0 truncate text-[12px] leading-4 font-semibold"
+            title={typeof recipient === "string" ? recipient : undefined}
+          >
+            {recipient}
+          </span>
         </span>
         <span className="min-w-0 flex-1" />
         {agent ? (
@@ -1250,7 +1257,9 @@ export function SendControls({
         </Popover>
       ) : null}
       {commands.error ? (
-        <FieldError className="min-w-0 truncate">{commands.error}</FieldError>
+        <FieldError className="min-w-0 truncate" title={commands.error}>
+          {commands.error}
+        </FieldError>
       ) : null}
     </div>
   );

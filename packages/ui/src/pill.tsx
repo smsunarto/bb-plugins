@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "./utils";
+import { plainText } from "./single-line";
 
 export type PillVariant = "secondary" | "destructive" | "outline" | "emphasis";
 
@@ -34,7 +35,9 @@ export function Pill({ variant, size = "default", className, children }: PillPro
         className,
       )}
     >
-      <span className="min-w-0 truncate">{children}</span>
+      <span className="min-w-0 truncate" title={plainText(children)}>
+        {children}
+      </span>
     </span>
   );
 }

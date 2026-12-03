@@ -39,6 +39,26 @@ test("flags hand-picked edges, colors, and universal-bucket utilities", () => {
   ).toEqual(["hairline-literal", "raw-color"]);
 });
 
+test("flags a wrapping heading whether its attributes share the tag's line or follow it", () => {
+  const tsx = "a.tsx";
+  const lineOf = (source: string) =>
+    scanFile(tsx, source).map(({ rule, line, source: text }) => [rule, line, text]);
+  expect(lineOf(`<h2 className="line-clamp-2">{title}</h2>`)).toEqual([
+    ["wrapping-heading", 1, `<h2 className="line-clamp-2">{title}</h2>`],
+  ]);
+  const multiLine = `<section>\n  <h2\n    id="title"\n    className="font-semibold text-balance"\n  >\n    {title}\n  </h2>\n</section>`;
+  expect(lineOf(multiLine)).toEqual([
+    ["wrapping-heading", 4, `className="font-semibold text-balance"`],
+  ]);
+  expect(
+    rulesIn(tsx, `<h2\n  className="truncate"\n>\n  <span className="text-balance" />\n</h2>`),
+  ).toEqual([]); // An editable heading may wrap while it is being edited.
+  expect(rulesIn(tsx, `<h1 className="truncate focus:whitespace-normal">{title}</h1>`)).toEqual([]);
+  expect(rulesIn(tsx, `<h1 className="truncate sm:whitespace-normal">{title}</h1>`)).toEqual([
+    "wrapping-heading",
+  ]);
+});
+
 test("leaves focus and selection rings, theme utilities, and comments alone", () => {
   const tsx = "a.tsx";
   expect(

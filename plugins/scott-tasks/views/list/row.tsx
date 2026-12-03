@@ -86,7 +86,9 @@ function LabelChip({ label }: { label: LabelSummary }) {
   return (
     <Badge variant="outline" size="sm" className="max-w-32 gap-1">
       <StatusDot tone="current" size="sm" style={{ color: label.color }} />
-      <span className="truncate">{label.name}</span>
+      <span className="truncate" title={label.name}>
+        {label.name}
+      </span>
     </Badge>
   );
 }

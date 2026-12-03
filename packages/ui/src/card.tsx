@@ -2,11 +2,19 @@ import * as React from "react";
 import { cn } from "./utils";
 import "./controls.css";
 import { styles } from "./styles";
+import { plainText } from "./single-line";
 
-function part(name: string, style: string) {
+/** `titled`: a one-line part whose text may end in "…" carries its full text in `title`. */
+function part(name: string, style: string, titled = false) {
   const Part = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
     ({ className, ...props }, ref) => (
-      <div ref={ref} data-slot={name} className={cn(style, className)} {...props} />
+      <div
+        ref={ref}
+        data-slot={name}
+        title={titled ? plainText(props.children) : undefined}
+        className={cn(style, className)}
+        {...props}
+      />
     ),
   );
   Part.displayName = name;
@@ -31,7 +39,7 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
 );
 Card.displayName = "card";
 export const CardHeader = part("card-header", styles["card-header"]);
-export const CardTitle = part("card-title", styles["card-title"]);
+export const CardTitle = part("card-title", styles["card-title"], true);
 export const CardDescription = part("card-description", styles["card-description"]);
 export const CardContent = part("card-content", styles["card-content"]);
 export const CardFooter = part("card-footer", styles["card-footer"]);

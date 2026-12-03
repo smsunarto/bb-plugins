@@ -140,7 +140,9 @@ function PresetsSection({
         {rows.map((preset) => (
           <SidebarRow key={preset.id} onClick={() => onOpen(preset)}>
             <Icon name="Bot" className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+            <span className="min-w-0 flex-1 truncate" title={preset.name}>
+              {preset.name}
+            </span>
             {preset.environmentKind === "new-worktree" ? (
               <Hint label="Spawns a new worktree" side="left">
                 <span
@@ -268,9 +270,11 @@ function ProjectsSection({
       <CollapsibleTrigger className="group mt-3 flex min-h-7 w-full items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-muted-foreground hover:text-foreground max-md:pointer-coarse:min-h-11">
         <Icon
           name="ChevronDown"
-          className="size-3 transition-transform group-data-[state=closed]:-rotate-90"
+          className="size-3 shrink-0 transition-transform group-data-[state=closed]:-rotate-90"
         />
-        {folder.name}
+        <span className="min-w-0 truncate text-left" title={folder.name}>
+          {folder.name}
+        </span>
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col">
         {allProjects.filter((p) => p.folderId === folder.id).map(projectRow)}

@@ -265,7 +265,7 @@ export function TooltipRow({ color, name, value }: { color?: string; name: strin
         {color === undefined ? null : (
           <span aria-hidden className="size-2 shrink-0 rounded-[2px]" style={{ background: color }} />
         )}
-        <span className="truncate">{name}</span>
+        <span className="truncate" title={name}>{name}</span>
       </span>
       <span className="font-medium tabular-nums text-foreground">{value}</span>
     </div>

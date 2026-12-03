@@ -115,6 +115,8 @@ function Comparisons({ report }: { report: CompareReport }) {
     <>
       <Heading
         title={parts.flatMap((part, index) => (index === 0 ? [part] : [<span key={`sep${index}`} className="text-muted-foreground"> · </span>, part]))}
+        // It explains the verdict in sentences, so it wraps.
+        metaProse
         meta={[
           overall,
           "a change under 1% or within the spread counts as noise",
@@ -186,7 +188,7 @@ function ComparisonRow({ row, max, words, shared }: { row: Comparison; max: numb
         <span className="truncate text-[13px] leading-5 text-foreground" title={row.name}>
           {row.name}
         </span>
-        {row.note === null ? null : <span className="truncate text-[11px] leading-4 text-muted-foreground">{row.note}</span>}
+        {row.note === null ? null : <span className="truncate text-[11px] leading-4 text-muted-foreground" title={row.note}>{row.note}</span>}
         {row.comparability === null ? null : <Conditions comparability={row.comparability} shared={shared} />}
       </div>
       <div aria-hidden className="col-span-2 row-start-2 flex min-w-0 flex-col gap-1 @lg:col-span-1 @lg:col-start-2 @lg:row-start-1">
@@ -529,6 +531,7 @@ function AllRuns({ report, persistId }: { report: AllRunsReport; persistId: stri
             ))}
           </>
         }
+        metaProse
         meta={[
           report.varying.length === 0 ? "Same conditions for every run" : `Conditions differ in ${report.varying.join(", ")}`,
           report.metrics.length === 0

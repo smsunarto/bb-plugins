@@ -50,6 +50,9 @@ export const FIELD = cn(
 /** The small caption above a control. */
 export const CAPTION = "text-xs leading-5 text-muted-foreground";
 
+/** A caption that names a control or a group: one line, ending in "…" when it doesn't fit. */
+export const CAPTION_LINE = `${CAPTION} block min-w-0 max-w-full truncate`;
+
 export function Slider({ props }: { props: PropsOf<"Slider"> }) {
   const { setValue } = useUiRuntime();
   const id = useId();
@@ -294,7 +297,7 @@ export function Checklist({ props }: { props: PropsOf<"Checklist"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}
@@ -315,7 +318,12 @@ export function Checklist({ props }: { props: PropsOf<"Checklist"> }) {
               className="relative flex w-fit max-w-full items-start gap-2 rounded-md px-1 py-1 pointer-coarse:py-3 transition-colors duration-150 hover:bg-surface-recessed"
             >
               <Checkbox id={id} checked={checked} onCheckedChange={() => toggle(option)} {...keepTyping} className="mt-0.5" />
-              <Label htmlFor={id} {...keepTyping} className={cn("min-w-0 cursor-pointer text-sm font-normal leading-5 text-foreground [overflow-wrap:anywhere]", ROW_TARGET)}>
+              <Label
+                htmlFor={id}
+                {...keepTyping}
+                title={option === null ? undefined : String(option)}
+                className={cn("min-w-0 cursor-pointer truncate text-sm font-normal leading-5 text-foreground", ROW_TARGET)}
+              >
                 {option === null ? "None" : String(option)}
               </Label>
             </div>

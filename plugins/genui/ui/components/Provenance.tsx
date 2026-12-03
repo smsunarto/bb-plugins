@@ -112,12 +112,12 @@ function FactChip({ fact, requested, quiet }: { fact: Fact; requested: boolean; 
             : "bg-surface-recessed text-foreground hover:bg-state-hover",
       )}
     >
-      <span className="flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1">
+      <span className="flex min-w-0 max-w-full items-baseline gap-x-1">
         <span className={cn("shrink-0", wrong ? "text-destructive/80" : "text-muted-foreground")}>{fact.label}</span>
-        <span className={cn("line-clamp-2 min-w-0 max-w-full [overflow-wrap:anywhere]", MONO_KEYS[fact.key] === true && "font-mono", wrong && "font-medium")}>{fact.short}</span>
+        <span className={cn("min-w-0 truncate", MONO_KEYS[fact.key] === true && "font-mono", wrong && "font-medium")}>{fact.short}</span>
         {requested && fact.confirmed ? <Icon name="Check" aria-hidden className="size-3 shrink-0 self-center text-success" /> : null}
       </span>
-      {other === null ? null : <span className="min-w-0 max-w-full truncate text-[10.5px] leading-4 text-destructive/80">{other}</span>}
+      {other === null ? null : <span className="min-w-0 max-w-full truncate text-[10.5px] leading-4 text-destructive/80" title={other}>{other}</span>}
     </button>
     </WithTooltip>
   );
@@ -194,9 +194,10 @@ function StageItem({
           <span className="flex min-w-0 max-w-full items-center gap-1">
             <span
               className={cn(
-                "min-w-0 text-[13px] font-medium leading-5 decoration-muted-foreground/60 underline-offset-2 [overflow-wrap:anywhere] group-hover:underline",
+                "min-w-0 truncate text-[13px] font-medium leading-5 decoration-muted-foreground/60 underline-offset-2 group-hover:underline",
                 missing ? "text-muted-foreground" : "text-foreground",
               )}
+              title={stage.name}
             >
               {stage.name}
             </span>
@@ -324,7 +325,8 @@ function ImageEvidence({ evidence, order }: { evidence: Extract<Evidence, { kind
   );
 }
 
-function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }) {
+/** Exported for tests. */
+export function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }) {
   if (evidence.kind === "file") return <FileEvidence evidence={evidence} />;
   if (evidence.kind === "image") return <ImageEvidence evidence={evidence} order={order} />;
   if (evidence.kind === "url") {
@@ -334,7 +336,10 @@ function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }
         className={cn("flex w-fit min-w-0 max-w-full items-center gap-1 rounded-sm text-xs leading-5 text-foreground no-underline hover:underline", FOCUS_RING)}
       >
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 truncate">{evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}</span>
+        {/* One line shows the label or the URL; the title holds both in full. */}
+        <span className="min-w-0 truncate" title={evidence.label === null ? evidence.url : `${evidence.label}\n${evidence.url}`}>
+          {evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}
+        </span>
         <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </UrlLink>
     );
@@ -389,7 +394,9 @@ function StageDetail({ stage, id, requested, onClose }: { stage: Stage; id: stri
       <div className="flex min-w-0 items-start gap-2">
         <StageMark stage={stage} wrong={wrong} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="text-[13px] font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{stage.name}</span>
+          <span className="min-w-0 truncate text-[13px] font-semibold leading-5 text-foreground" title={stage.name}>
+            {stage.name}
+          </span>
           <span className="text-[11px] leading-4 text-muted-foreground">{facts.join(" · ")}</span>
         </div>
         <IconButton label={`Close ${stage.name}`} tooltip="Close" onClick={onClose}>
@@ -433,7 +440,7 @@ function Header({ chain }: { chain: Chain }) {
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-start gap-2">
         <Icon name={icon.name} aria-hidden className={cn("mt-[3px] size-4 shrink-0", icon.className)} />
-        <h3 className="m-0 min-w-0 flex-1 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground [overflow-wrap:anywhere]">{verdict.title}</h3>
+        <h3 className="m-0 min-w-0 flex-1 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground" title={verdict.title}>{verdict.title}</h3>
       </div>
       {verdict.lines.length === 0 ? null : (
         <ul className="m-0 flex min-w-0 list-none flex-col gap-1 p-0 pl-6">

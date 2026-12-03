@@ -301,7 +301,9 @@ function LoadedDocumentEditor({
           <p className="text-xs text-muted-foreground">
             {file.scope === "global" ? "Global source" : "Project source"}
           </p>
-          <h2 className="break-all font-mono text-sm font-medium">{file.path}</h2>
+          <h2 className="m-0 min-w-0 truncate font-mono text-sm font-medium" title={file.path}>
+            {file.path}
+          </h2>
         </div>
         {!stored.readOnly && (
           <div className="flex flex-wrap gap-2">

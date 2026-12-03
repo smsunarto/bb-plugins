@@ -1,6 +1,7 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "./utils";
+import { plainText } from "./single-line";
 
 // shadcn's Vega Empty. `size="sm"` is a bb addition for empty panels and side tabs, which have
 // no room for Vega's 3rem padding.
@@ -74,8 +75,9 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="empty-title"
+      title={plainText(props.children)}
       className={cn(
-        "text-lg font-medium tracking-tight group-data-[size=sm]/empty:text-sm",
+        "max-w-full truncate text-lg font-medium tracking-tight group-data-[size=sm]/empty:text-sm",
         className,
       )}
       {...props}

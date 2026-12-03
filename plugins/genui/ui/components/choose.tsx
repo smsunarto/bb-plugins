@@ -161,9 +161,13 @@ function OptionCard({
             </span>
           )}
           <span className={cn("flex min-w-0 flex-1 flex-col gap-1", icon !== null && "self-center")}>
-            <span className="text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">{option.title}</span>
+            <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={option.title}>
+              {option.title}
+            </span>
             {option.detail === null ? null : (
-              <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{option.detail}</span>
+              <span data-slot="option-description" className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+                {option.detail}
+              </span>
             )}
           </span>
           {option.image === null ? <SelectionMark checked={checked} multiple={multiple} onImage={false} /> : null}
@@ -376,7 +380,9 @@ function SwatchChip({
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         {name === null ? null : (
-          <span className="line-clamp-2 text-[13px] font-medium leading-5 text-foreground break-words hyphens-auto">{name}</span>
+          <span className="truncate text-[13px] font-medium leading-5 text-foreground" title={name}>
+            {name}
+          </span>
         )}
         <span
           className={cn(
@@ -455,7 +461,9 @@ function FollowUpRow({ prompt, pressed, effect, onPick }: { prompt: string; pres
             pressed ? "font-medium text-foreground" : "text-muted-foreground",
           )}
         >
-          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{prompt}</span>
+          <span className="min-w-0 flex-1 truncate" title={prompt}>
+            {prompt}
+          </span>
           {pressed ? (
             <CheckMark className="size-3.5 shrink-0 text-[var(--color-timeline-accent,var(--primary))]" />
           ) : (

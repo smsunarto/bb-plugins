@@ -273,7 +273,9 @@ function EditorHeader(props: {
           <RenameForm open={open} doc={subject.doc} onDone={() => setRenaming(false)} />
         ) : (
           <div className="pe-status-row">
-            <h2 className={subject.kind === "skill" ? "pe-mono" : undefined}>{f.title}</h2>
+            <h2 className={subject.kind === "skill" ? "pe-mono" : undefined} title={f.title}>
+              {f.title}
+            </h2>
             {subject.kind === "doc" && (
               <Button
                 type="button"
@@ -765,7 +767,9 @@ function LoadedEditor(props: {
       )}
       <footer className="pe-editor-foot">
         {footMeta.length > 0 && <span className="pe-meta">{footMeta}</span>}
-        <span className="pe-meta pe-mono pe-wrap min-w-0">{f.relativePath}</span>
+        <span className="pe-meta pe-mono min-w-0 truncate" title={f.relativePath}>
+          {f.relativePath}
+        </span>
       </footer>
     </div>
   );

@@ -42,12 +42,13 @@ export function Metric({ props }: { props: Props }) {
   const note = optionalText(props.note);
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="truncate text-xs text-muted-foreground">{text(props.label)}</span>
+      <span className="truncate text-xs text-muted-foreground" title={text(props.label)}>{text(props.label)}</span>
       <span
         className={cn(
-          "break-words text-xl font-semibold leading-7 tracking-[-0.02em] tabular-nums",
+          "min-w-0 truncate text-xl font-semibold leading-7 tracking-[-0.02em] tabular-nums",
           TONE_TEXT[tone(props.tone)] || "text-foreground",
         )}
+        title={text(props.value)}
       >
         {text(props.value)}
       </span>
@@ -70,13 +71,16 @@ export function Badge({ props }: { props: Props }) {
     return (
       <span className="flex min-w-0 items-start gap-2 leading-5 text-foreground">
         <StatusDot size="sm" tone={TONE_STATUS_DOT[toneName]} className="mt-[7px]" />
-        {/* Short statuses ("1-2 days", "+50%") never break mid-value. */}
-        <span className={cn("min-w-0", label.length <= 16 && "whitespace-nowrap")}>{label}</span>
+        {/* A status stays on one line at any length; the cap keeps a long one from
+            widening its column, and the title holds the whole of it. */}
+        <span className="block min-w-0 max-w-48 truncate" title={label}>
+          {label}
+        </span>
       </span>
     );
   }
   return (
-    <BadgeView variant={TONE_BADGE[toneName]} className="w-fit max-w-full self-start whitespace-normal font-medium [overflow-wrap:anywhere]">
+    <BadgeView variant={TONE_BADGE[toneName]} title={label} className="w-fit max-w-full self-start font-medium">
       {label}
     </BadgeView>
   );
@@ -90,7 +94,7 @@ export function File({ props }: { props: Props }) {
   const content = (
     <>
       <Icon name="FileText" className="size-3.5 shrink-0" />
-      <span className="truncate">{label}</span>
+      <span className="truncate" title={label}>{label}</span>
     </>
   );
   if (openFile === null) {
@@ -134,7 +138,7 @@ export function Progress({ props }: { props: Props }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <div className="flex items-baseline justify-between gap-3 text-xs leading-4">
-        <span className="truncate text-muted-foreground">{label}</span>
+        <span className="truncate text-muted-foreground" title={label ?? undefined}>{label}</span>
         <span className="shrink-0 font-medium tabular-nums text-foreground">{readout}</span>
       </div>
       <ProgressBar

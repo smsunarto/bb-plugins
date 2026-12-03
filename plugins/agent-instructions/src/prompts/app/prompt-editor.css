@@ -88,10 +88,22 @@
   justify-content: space-between;
   gap: 16px;
 }
+/* The heading block shrinks with the panel; a long path ends in "…" (full path in title). */
+.pe-editor-head > div:first-child {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 12rem;
+}
+.pe-editor-head h2,
+.pe-status-row h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pe-editor-head h2 {
   font-size: 14px;
   font-weight: 600;
-  overflow-wrap: anywhere;
 }
 .pe-actions {
   display: flex;

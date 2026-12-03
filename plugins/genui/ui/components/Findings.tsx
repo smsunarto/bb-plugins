@@ -160,7 +160,7 @@ function Summary({
   return (
     <div ref={fade} className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-col">
-        <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">{heading}</h3>
+        <h3 className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground" title={heading}>{heading}</h3>
         {caption === "" ? null : <span className="text-xs leading-5 text-muted-foreground">{caption}</span>}
       </div>
       {verdict === null ? null : (
@@ -303,7 +303,7 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
               title={`${finding.rule} documentation`}
               className="group/link inline-flex min-w-0 items-center gap-1 rounded-sm font-mono text-[11px] text-primary underline-offset-2 hover:underline"
             >
-              <span className="truncate">{finding.rule}</span>
+              <span className="truncate" title={finding.rule}>{finding.rule}</span>
               <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0" />
             </UrlLink>
           )}
@@ -361,7 +361,9 @@ function LifecycleView({ finding }: { finding: Finding }) {
     <div className="flex min-w-0 flex-col gap-1 rounded-md bg-surface-recessed px-3 py-2">
       <span className="flex min-w-0 items-start gap-1 text-xs font-medium leading-5 text-foreground">
         <span aria-hidden className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", TONE_DOT[style.tone])} />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{statusSentence(finding)}</span>
+        <span className="min-w-0 truncate" title={statusSentence(finding)}>
+          {statusSentence(finding)}
+        </span>
       </span>
       {finding.note === null ? null : (
         <p className="m-0 pl-2.5 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
@@ -421,11 +423,11 @@ function FindingRow({
               <SeverityMark severity={finding.severity} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className={cn("text-[13px] leading-5 [overflow-wrap:anywhere]", isResolved(finding) ? "text-muted-foreground" : "text-foreground", !open && "line-clamp-2")}>
+              <span className={cn("min-w-0 truncate text-[13px] leading-5", isResolved(finding) ? "text-muted-foreground" : "text-foreground")} title={finding.title}>
                 <ToolText text={finding.title} />
               </span>
               {mode !== "file" && where !== null ? (
-                <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground">{where}</span>
+                <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground" title={where}>{where}</span>
               ) : null}
             </span>
             {finding.rule === null || mode === "area" ? null : (
@@ -501,7 +503,7 @@ function FileLink({ path, shown, className }: { path: string; shown: string; cla
         aria-hidden
         className="size-3.5 shrink-0 text-muted-foreground transition-colors duration-150 group-hover/file:text-foreground"
       />
-      <span className="truncate underline-offset-2 group-hover/file:underline">{shown}</span>
+      <span className="truncate underline-offset-2 group-hover/file:underline" title={shown}>{shown}</span>
     </>
   );
   const shape = cn("flex min-w-0 items-center gap-2 font-mono text-foreground", className);
@@ -536,7 +538,7 @@ function ReviewEvidence({ review, open, onToggle }: { review: Review; open: bool
           <span className="flex w-full min-w-0 items-center gap-2 py-1 text-xs leading-5">
             <Chevron open={open} />
             <span className="font-medium text-foreground">Review evidence</span>
-            <span className="truncate text-muted-foreground">{parts.join(" · ")}</span>
+            <span className="truncate text-muted-foreground" title={parts.join(" · ")}>{parts.join(" · ")}</span>
           </span>
         }
       >
@@ -565,7 +567,7 @@ function ReviewEvidence({ review, open, onToggle }: { review: Review; open: bool
                         )}
                       >
                         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{path}</span>
+                        <span className="truncate" title={path}>{path}</span>
                         <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0" />
                       </UrlLink>
                     ) : (

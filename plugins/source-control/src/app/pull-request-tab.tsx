@@ -178,7 +178,7 @@ function PullRequestTabView({
       className="h-full justify-center-safe overflow-auto"
     >
       <EmptyHeader className="w-full">
-        <EmptyTitle className="w-full [overflow-wrap:anywhere]" translate="no">
+        <EmptyTitle className="w-full" translate="no">
           {prKey(pr)}
         </EmptyTitle>
         {phase.at === "opened" ? (

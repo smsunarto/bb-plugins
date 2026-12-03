@@ -74,7 +74,7 @@ export function Gauge({ props }: { props: PropsOf<"Gauge"> }) {
         <span>{formatNumber(min)}</span>
         <span>{formatNumber(max)}</span>
       </div>
-      {label === null ? null : <span className="max-w-full truncate text-xs leading-5 text-muted-foreground">{label}</span>}
+      {label === null ? null : <span className="max-w-full truncate text-xs leading-5 text-muted-foreground" title={label}>{label}</span>}
     </div>
   );
 }
@@ -157,7 +157,7 @@ export function SegmentedBar({ props }: { props: Props }) {
             onPointerEnter={() => setHover(index)}
           >
             <span aria-hidden className="size-2 shrink-0 rounded-[2px]" style={{ background: part.color }} />
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{part.label}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={part.label}>{part.label}</span>
             <span className="font-medium tabular-nums text-foreground">{formatValue(part.value, unit)}</span>
             <span className="w-9 shrink-0 text-right tabular-nums text-muted-foreground">{share(index)}</span>
           </li>

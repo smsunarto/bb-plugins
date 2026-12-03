@@ -36,7 +36,9 @@ export function FileView({ host, path, onBack }: FileViewProps): ReactElement {
     return (
       <div className="flex min-h-0 flex-1 flex-col" aria-busy="true" aria-label={`Loading ${path}`}>
         <div className="flex min-h-11 items-center border-b border-border px-4 py-2">
-          <div className="truncate font-mono text-sm text-foreground">{path}</div>
+          <div className="truncate font-mono text-sm text-foreground" title={path}>
+            {path}
+          </div>
         </div>
         <DelayedLoading>
           <div className="flex flex-col gap-2 p-4">
@@ -121,7 +123,9 @@ function ReadyFileView({
               Files
             </Button>
           )}
-          <div className="min-w-0 flex-1 truncate font-mono text-sm text-foreground">{path}</div>
+          <div className="min-w-0 flex-1 truncate font-mono text-sm text-foreground" title={path}>
+            {path}
+          </div>
           <Badge
             aria-live="polite"
             variant={saveStatusVariant(editor)}

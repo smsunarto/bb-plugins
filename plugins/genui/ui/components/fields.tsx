@@ -35,7 +35,7 @@ import {
   stepperValue,
 } from "./fieldLogic";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION, FOCUS_RING, ROW_TARGET } from "./inputs";
+import { CAPTION, CAPTION_LINE, FOCUS_RING, ROW_TARGET } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { keepTyping } from "../keepTyping";
 
@@ -137,7 +137,7 @@ export function Stepper({ props }: { props: PropsOf<"Stepper"> }) {
     // Caption above the control, like the other fields, so a Row of fields lines up.
     <div className="flex min-w-0 flex-col items-start gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}
@@ -197,7 +197,7 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}
@@ -225,9 +225,11 @@ export function Radio({ props }: { props: PropsOf<"Radio"> }) {
             >
               <RadioGroupItem id={id} value={String(index)} {...keepTyping} className="mt-0.5 shrink-0" />
               <Label htmlFor={id} {...keepTyping} className={cn("flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-sm font-normal leading-5 text-foreground", ROW_TARGET)}>
-                <span className="[overflow-wrap:anywhere]">{itemText(option.value)}</span>
+                <span className="min-w-0 truncate" title={itemText(option.value)}>
+                  {itemText(option.value)}
+                </span>
                 {option.detail === null ? null : (
-                  <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+                  <span data-slot="option-description" className="whitespace-normal text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
                     {option.detail}
                   </span>
                 )}
@@ -389,9 +391,10 @@ function ListEditorRow({
           onClick={onEdit}
           aria-label={`${shown}, edit`}
           className={cn(
-            "min-w-0 flex-1 cursor-text rounded-md px-1 py-1 text-left text-sm leading-5 text-foreground transition-colors duration-150 [overflow-wrap:anywhere] hover:bg-surface-recessed",
+            "min-w-0 flex-1 cursor-text truncate rounded-md px-1 py-1 text-left text-sm leading-5 text-foreground transition-colors duration-150 hover:bg-surface-recessed",
             FOCUS_RING,
           )}
+          title={shown}
         >
           {shown}
         </button>
@@ -576,7 +579,7 @@ export function Rating({ props }: { props: PropsOf<"Rating"> }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {label === null ? null : (
-        <span id={labelId} className={CAPTION}>
+        <span id={labelId} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}

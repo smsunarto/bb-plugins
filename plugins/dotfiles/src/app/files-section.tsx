@@ -74,13 +74,19 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
       <div className="border-b border-border p-3">
         {ready !== undefined && (
           <div className="mb-1 flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
-            <span className="truncate">{ready.branch ?? "Unknown branch"}</span>
+            <span className="truncate" title={ready.branch ?? "Unknown branch"}>
+              {ready.branch ?? "Unknown branch"}
+            </span>
             <GitStatusBadge overview={ready} className="shrink-0" />
           </div>
         )}
         <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <HostPicker />
-          {ready !== undefined && <span className="min-w-0 truncate">{ready.repoPath}</span>}
+          {ready !== undefined && (
+            <span className="min-w-0 truncate" title={ready.repoPath}>
+              {ready.repoPath}
+            </span>
+          )}
         </div>
       </div>
       {props.workflows && (
@@ -282,7 +288,11 @@ function FileRowLabel({
     <>
       <ItemContent>
         <ItemTitle>{item.title}</ItemTitle>
-        {note !== undefined && <p className="truncate text-xs text-muted-foreground">{note}</p>}
+        {note !== undefined && (
+          <p className="truncate text-xs text-muted-foreground" title={note}>
+            {note}
+          </p>
+        )}
       </ItemContent>
       {!item.exists && <Badge variant="danger">missing</Badge>}
       {item.dirty && <StatusDot tone="warning" size="sm" aria-label="uncommitted changes" />}

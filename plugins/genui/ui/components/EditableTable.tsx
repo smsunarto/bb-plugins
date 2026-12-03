@@ -21,7 +21,7 @@ import {
 } from "../../core/choose-logic";
 import { ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { CAPTION } from "./inputs";
+import { CAPTION, CAPTION_LINE } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { Input } from "@bb-plugins/ui/input";
 import { Label } from "@bb-plugins/ui/label";
@@ -84,7 +84,7 @@ export function EditableTable({ props }: { props: PropsOf<"EditableTable"> }) {
   return (
     <div ref={root} className="@container flex min-w-0 flex-col gap-2">
       {label === null ? null : (
-        <span id={`${id}-label`} className={CAPTION}>
+        <span id={`${id}-label`} className={CAPTION_LINE} title={label}>
           {label}
         </span>
       )}

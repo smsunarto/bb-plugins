@@ -11,7 +11,7 @@ import {
   experimental_useTabVisible as useTabVisible,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { Fragment, memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   describeProblem,
   forgeIsBehind,
@@ -619,27 +619,6 @@ function headerNote(
   return notes.length > 0 ? notes.join(" ") : null;
 }
 
-/** "· #482 · 3 commits", the part of board B's second line after the branch. */
-/** A branch name that wraps after its slashes, never inside a segment. */
-function BranchName({ name }: { name: string }) {
-  const parts = name.split("/");
-  return (
-    <span translate="no">
-      {parts.map((part, index) => (
-        // oxlint-disable-next-line react/no-array-index-key -- segments repeat, and their order is fixed
-        <Fragment key={index}>
-          {part}
-          {index < parts.length - 1 ? (
-            <>
-              /<wbr />
-            </>
-          ) : null}
-        </Fragment>
-      ))}
-    </span>
-  );
-}
-
 /** Under the title: the branch (when the title is the pull request's), counts, size, and read state. */
 function LocalLine({
   name,
@@ -663,7 +642,9 @@ function LocalLine({
       {!name ? (
         <span className="text-muted-foreground">This thread has no branch of its own here</span>
       ) : pr ? (
-        <span className="min-w-0 truncate font-mono text-muted-foreground">{name}</span>
+        <span className="min-w-0 truncate font-mono text-muted-foreground" title={name}>
+          {name}
+        </span>
       ) : null}
       <span className="text-muted-foreground">
         {name && !pr ? "" : "· "}
@@ -815,12 +796,12 @@ function ThisThread({
           <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2">
             <PullRequestChip threadId={threadId} forge={pr} onGitHub={onGitHub} />
             <span
-              // Two lines, then clipped: the branch is not repeated below, so a narrow panel still shows it.
-              className="line-clamp-2 min-w-0 flex-1 text-[16px] leading-6 font-semibold break-words text-foreground"
+              // One line, ending in an ellipsis; the title attribute holds the full name.
+              className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
               data-testid="sc-title"
               title={pr ? pr.title : (name ?? undefined)}
             >
-              {pr ? pr.title : name ? <BranchName name={name} /> : "No branch"}
+              {pr ? pr.title : name ? <span translate="no">{name}</span> : "No branch"}
             </span>
           </div>
           <HeaderActions

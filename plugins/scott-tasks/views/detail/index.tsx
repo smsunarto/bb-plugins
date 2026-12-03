@@ -79,7 +79,9 @@ function EditableTitle({ task, onSave }: { task: Task; onSave: (title: string) =
       suppressContentEditableWarning
       role="textbox"
       aria-label="Task title"
-      className="text-[1.75rem] font-semibold leading-tight tracking-tight outline-none focus-visible:underline focus-visible:decoration-ring focus-visible:underline-offset-4 @[45rem]:text-[2.125rem]"
+      title={task.title}
+      // One line at rest, like every title; the whole title while it is being edited.
+      className="min-w-0 truncate text-[1.75rem] font-semibold leading-tight tracking-tight outline-none focus:overflow-visible focus:whitespace-normal focus:text-clip focus-visible:underline focus-visible:decoration-ring focus-visible:underline-offset-4 @[45rem]:text-[2.125rem]"
       onKeyDown={(event) => {
         if (isNonImeKey(event, "Enter")) {
           event.preventDefault();
@@ -137,7 +139,9 @@ function SubTasksSection({
             >
               <StatusIcon status={subtask.status} />
               <span className="shrink-0 text-xs text-muted-foreground">{subtask.key}</span>
-              <span className="min-w-0 truncate">{subtask.title}</span>
+              <span className="min-w-0 truncate" title={subtask.title}>
+                {subtask.title}
+              </span>
             </button>
           </Item>
         ))}
@@ -372,7 +376,9 @@ function TaskDetail({ task }: { task: Task }) {
                   Sub-task of
                   <StatusIcon status={parentTask.status} className="size-3" />
                   <span className="font-medium text-foreground">{parentTask.key}</span>
-                  <span className="min-w-0 truncate">{parentTask.title}</span>
+                  <span className="min-w-0 truncate" title={parentTask.title}>
+                    {parentTask.title}
+                  </span>
                 </Button>
               ) : null}
               <SubTaskDonut

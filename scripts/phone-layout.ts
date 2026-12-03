@@ -11,11 +11,31 @@
  * Run it in a session phone-shot has put in phone mode (touch, coarse pointer,
  * a phone viewport), on each screen the change touches. It reads only the
  * plugin's own DOM (`[data-bb-plugin="<id>"]`), prints one line per issue, and
- * exits 1 when there is any. Judgment calls stay with the reviewer: what the
+ * exits 1 when there is any. It also reports a title, label, control, tab or
+ * badge whose text wraps to a second line ("wrap"), and text cut off at a box's
+ * edge with neither an ellipsis nor a fade ("clip"): such text stays on one
+ * line and ends in an ellipsis or fade. `--all-wraps` adds every other wrapped
+ * text as "wrap?", for a reviewer to sort into prose and labels. Judgment calls stay with the reviewer: what the
  * screen repeats, what a row shows, and whether a fill reads as a selection.
+ *
+ * `wrap` and `clip` are heuristics, not a layout engine. Known blind spots,
+ * left on purpose (check these by eye in the screenshot):
+ * - An ellipsis that an outer clipping box hides. The walk stops at the first
+ *   box that ends the text in "…", so a 440px ellipsizing heading inside a
+ *   150px `overflow: hidden` wrapper reports nothing although the wrapper cuts
+ *   off the "…" with the tail.
+ * - Text that starts past a clipping box's edge counts as hidden, not cut, so
+ *   a label pushed wholly out of an `overflow: hidden` row reports nothing.
  */
 
-export type PhoneLayoutIssueKind = "spill" | "flush" | "target" | "named-color";
+export type PhoneLayoutIssueKind =
+  | "spill"
+  | "flush"
+  | "target"
+  | "named-color"
+  | "wrap"
+  | "wrap?"
+  | "clip";
 
 export interface PhoneLayoutIssue {
   kind: PhoneLayoutIssueKind;
@@ -190,7 +210,231 @@ function colorIssues(element: Element): PhoneLayoutIssue[] {
   });
 }
 
-function phoneLayoutIssues(rootSelector: string): PhoneLayoutIssue[] {
+/**
+ * Text a reader scans rather than reads, which stays on one line: controls,
+ * headings, tabs, labels, badges, and kit titles.
+ */
+function labelSelector(): string {
+  return [
+    "button",
+    "a[href]",
+    "summary",
+    "label",
+    "legend",
+    "th",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    '[role="button"]',
+    '[role="tab"]',
+    '[role="menuitem"]',
+    '[role="option"]',
+    '[role="heading"]',
+    '[data-slot="badge"]',
+    '[data-slot$="-title"]',
+  ].join(",");
+}
+
+/** Prose, which may wrap even inside a control: body copy, messages, descriptions. */
+function proseSelector(): string {
+  return 'p, blockquote, dd, pre, textarea, [contenteditable], [data-slot$="-description"]';
+}
+
+/** The box whose lines `text` flows in: its nearest ancestor that is not inline. */
+function lineBox(text: Text): Element | null {
+  let element = text.parentElement;
+  while (element && /^(inline|contents)$/.test(getComputedStyle(element).display)) {
+    element = element.parentElement;
+  }
+  return element;
+}
+
+/** The tops of the lines of `text` a reader sees, after clipping by its ancestors up to `root`. */
+function lineTops(text: Text, root: Element): number[] {
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  const clips: DOMRect[] = [];
+  for (let node = text.parentElement; node; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY !== "visible") clips.push(node.getBoundingClientRect());
+    if (node === root) break;
+  }
+  const tops: number[] = [];
+  for (const rect of range.getClientRects()) {
+    if (rect.width < 1 || rect.height < 1) continue;
+    const middle = rect.top + rect.height / 2;
+    if (clips.some((clip) => middle < clip.top || middle > clip.bottom)) continue;
+    tops.push(rect.top + rect.height / 2);
+  }
+  return tops;
+}
+
+/** How many lines the line midpoints `middles` fall on. */
+function lineCount(middles: readonly number[]): number {
+  const lines: number[] = [];
+  for (const middle of [...middles].sort((a, b) => a - b)) {
+    const last = lines.at(-1);
+    if (last === undefined || middle - last > 4) lines.push(middle);
+  }
+  return lines.length;
+}
+
+/** The label `parent`'s text belongs to, and whether that text is prose a label may wrap. */
+function textRole(parent: Element, root: Element): { owner: Element | null; prose: boolean } {
+  const label = parent.closest(labelSelector());
+  const owner = label && root.contains(label) ? label : null;
+  const proseElement = parent.closest(proseSelector());
+  if (!proseElement) return { owner, prose: false };
+  // A heading is a title even when it is editable, and a link inside prose is prose.
+  const heading = owner?.matches("h1, h2, h3, h4, h5, h6, [role=heading]") ?? false;
+  const nested = !owner || owner.contains(proseElement) || proseElement.contains(owner);
+  return { owner, prose: nested && !heading };
+}
+
+/** The visible text nodes under `root`, with the element each sits in. */
+function textNodes(root: Element): { text: Text; parent: Element }[] {
+  const found: { text: Text; parent: Element }[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node as Text;
+    const parent = text.parentElement;
+    if (parent && text.data.trim() && visible(parent)) found.push({ text, parent });
+  }
+  return found;
+}
+
+function quoted(text: string): string {
+  return text.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+/**
+ * One issue per box whose text wraps; `all` also reports text outside any label.
+ * Text nodes are grouped by the box they flow in, so a name split by `<wbr>` or
+ * inline spans counts as one run of text.
+ */
+function wrapIssues(root: Element, all: boolean): PhoneLayoutIssue[] {
+  type Run = { owner: Element | null; prose: boolean; quote: string; tops: number[] };
+  const runs = new Map<Element, Run>();
+  for (const { text, parent } of textNodes(root)) {
+    const box = lineBox(text);
+    const role = textRole(parent, root);
+    const isLabel = role.owner !== null && !role.prose;
+    if (!box || (!isLabel && !all)) continue;
+    const run = runs.get(box) ?? { ...role, quote: "", tops: [] };
+    run.quote += text.data;
+    run.tops.push(...lineTops(text, root));
+    runs.set(box, run);
+  }
+  const issues = new Map<Element, PhoneLayoutIssue>();
+  for (const [box, { owner, prose, quote, tops }] of runs) {
+    const lines = lineCount(tops);
+    const element = owner ?? box;
+    if (lines < 2 || issues.has(element)) continue;
+    const kind = owner && !prose ? "wrap" : "wrap?";
+    const detail = `"${quoted(quote)}" wraps to ${lines} lines; keep it on one line with an ellipsis or fade`;
+    issues.set(element, { kind, element: describe(element), detail });
+  }
+  return [...issues.values()];
+}
+
+/** Whether `element` or an ancestor up to `root` ends its text in a fade: a mask, as bb's rows use. */
+function fades(element: Element, root: Element): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if ((style.maskImage || style.webkitMaskImage || "none") !== "none") return true;
+    if (node === root) return false;
+  }
+  return false;
+}
+
+/**
+ * What one box does to text spanning `left` to `right`: cut it, end the walk
+ * ("handled"), or "next". An ellipsis shows only on `holder`, the box whose
+ * lines the text flows in; one on an outer box draws nothing.
+ */
+function clipVerdict(
+  box: Element,
+  holder: Element | null,
+  left: number,
+  right: number,
+): "cut" | "handled" | "next" {
+  const style = getComputedStyle(box);
+  const { slack } = limits();
+  if (style.overflowX === "hidden" || style.overflowX === "clip") {
+    const outer = box.getBoundingClientRect();
+    // A screen-reader-only box is 1px wide on purpose.
+    if (outer.width <= 2 || outer.height <= 2) return "handled";
+    const edge = outer.right - px(style.paddingRight);
+    const ellipsis = style.textOverflow === "ellipsis";
+    if (right <= edge + slack) return "next";
+    // Text that starts past the edge is hidden whole, not cut. Past a box that
+    // ends in "…" (a size after a long name), the ellipsis already shows the cut.
+    if (left >= edge) return ellipsis ? "handled" : "next";
+    return box === holder && ellipsis ? "handled" : "cut";
+  }
+  // Text running out of a card or row it is drawn in reads as cut off too.
+  const runsOut = right > box.getBoundingClientRect().right + slack;
+  if (style.overflowX === "visible" && painted(style) && runsOut) return "cut";
+  // A scroll region shows the rest by scrolling.
+  return style.overflowX === "visible" ? "next" : "handled";
+}
+
+/**
+ * The nearest box up to `root` that cuts `text` off: one that hides its overflow
+ * with no ellipsis, or a painted card the text runs out of. A box that fits the
+ * text does not end the walk, since an ancestor may still cut it.
+ */
+function cuttingBox(text: Text, parent: Element, root: Element): Element | null {
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  const rects = [...range.getClientRects()];
+  if (rects.length === 0) return null;
+  const left = Math.min(...rects.map((rect) => rect.left));
+  const right = Math.max(...rects.map((rect) => rect.right));
+  const holder = lineBox(text);
+  for (let box: Element | null = parent; box; box = box.parentElement) {
+    const verdict = clipVerdict(box, holder, left, right);
+    if (verdict === "cut") return box;
+    if (verdict === "handled" || box === root) return null;
+  }
+  return null;
+}
+
+/**
+ * Whether a reader is editing `parent`'s text, or it is prose: the caret scrolls
+ * a focused editor, and prose wraps. An editable title at rest still counts.
+ */
+function clipExempt(parent: Element): boolean {
+  if (parent.closest('p, blockquote, dd, pre, textarea, [data-slot$="-description"]')) return true;
+  const editor = parent.closest(
+    '[contenteditable]:not([contenteditable="false"]), [role="textbox"]',
+  );
+  const active = document.activeElement;
+  if (!editor || !active) return false;
+  // Focus sits on the editing host, which may be an outer editable element.
+  const host = active instanceof HTMLElement && active.isContentEditable;
+  return editor.contains(active) || (host && active.contains(editor));
+}
+
+/**
+ * Text cut off at the inline end of a box that hides overflow, with no ellipsis
+ * or fade to show the cut. Scroll regions are left alone.
+ */
+function clipIssues(root: Element): PhoneLayoutIssue[] {
+  const issues = new Map<Element, PhoneLayoutIssue>();
+  for (const { text, parent } of textNodes(root)) {
+    if (clipExempt(parent)) continue;
+    const box = cuttingBox(text, parent, root);
+    if (!box || issues.has(box) || fades(parent, root)) continue;
+    const detail = `"${quoted(text.data)}" is cut off with no ellipsis or fade; truncate it`;
+    issues.set(box, { kind: "clip", element: describe(box), detail });
+  }
+  return [...issues.values()];
+}
+
+function phoneLayoutIssues(rootSelector: string, allWraps = false): PhoneLayoutIssue[] {
   const roles = ["button", "tab", "checkbox", "radio", "switch", "menuitem", "combobox"];
   const controls = [
     "button",
@@ -211,6 +455,7 @@ function phoneLayoutIssues(rootSelector: string): PhoneLayoutIssue[] {
     for (const element of [...root.querySelectorAll("*")].filter(visible)) {
       issues.push(...colorIssues(element));
     }
+    issues.push(...wrapIssues(root, allWraps), ...clipIssues(root));
   }
   return issues;
 }
@@ -231,13 +476,28 @@ const PAGE_FUNCTIONS = [
   placementIssue,
   namedColor,
   colorIssues,
+  labelSelector,
+  proseSelector,
+  lineBox,
+  lineTops,
+  lineCount,
+  textRole,
+  textNodes,
+  quoted,
+  wrapIssues,
+  fades,
+  clipVerdict,
+  cuttingBox,
+  clipExempt,
+  clipIssues,
   phoneLayoutIssues,
 ];
 
 /** A page expression that evaluates to the issues under `rootSelector`, as a JSON string. */
-export function phoneLayoutScript(rootSelector: string): string {
+export function phoneLayoutScript(rootSelector: string, allWraps = false): string {
   const source = PAGE_FUNCTIONS.map(String).join("\n");
-  return `(() => {\n${source}\nreturn JSON.stringify(phoneLayoutIssues(${JSON.stringify(rootSelector)}));\n})()`;
+  const args = `${JSON.stringify(rootSelector)}, ${allWraps}`;
+  return `(() => {\n${source}\nreturn JSON.stringify(phoneLayoutIssues(${args}));\n})()`;
 }
 
 /** Plugin roots nest, so one element can be reached from two of them. */
@@ -255,6 +515,7 @@ export interface PhoneLayoutArgs {
   session: string;
   plugin: string;
   json: boolean;
+  allWraps: boolean;
 }
 
 export function parsePhoneLayoutArgs(argv: readonly string[]): PhoneLayoutArgs {
@@ -266,14 +527,20 @@ export function parsePhoneLayoutArgs(argv: readonly string[]): PhoneLayoutArgs {
   const plugin = value("--plugin");
   if (!session || !plugin) {
     throw new Error(
-      "Usage: bun scripts/phone-layout.ts --session <id> --plugin <plugin-id> [--json]",
+      "Usage: bun scripts/phone-layout.ts --session <id> --plugin <plugin-id> [--json] [--all-wraps]",
     );
   }
-  return { session, plugin, json: argv.includes("--json") };
+  return {
+    session,
+    plugin,
+    json: argv.includes("--json"),
+    allWraps: argv.includes("--all-wraps"),
+  };
 }
 
-function evaluate(session: string, plugin: string): PhoneLayoutIssue[] {
-  const script = phoneLayoutScript(`[data-bb-plugin="${plugin}"]`);
+function evaluate(args: PhoneLayoutArgs): PhoneLayoutIssue[] {
+  const { session, plugin } = args;
+  const script = phoneLayoutScript(`[data-bb-plugin="${plugin}"]`, args.allWraps);
   const result = Bun.spawnSync(["agent-browser", "--session", session, "eval", script], {
     stderr: "pipe",
   });
@@ -288,7 +555,7 @@ function evaluate(session: string, plugin: string): PhoneLayoutIssue[] {
 
 if (import.meta.main) {
   const args = parsePhoneLayoutArgs(process.argv.slice(2));
-  const issues = evaluate(args.session, args.plugin);
+  const issues = evaluate(args);
   if (args.json) console.log(JSON.stringify(issues, null, 2));
   else if (issues.length === 0) console.log(`phone layout: no issues in ${args.plugin}`);
   else {
@@ -296,5 +563,5 @@ if (import.meta.main) {
       console.log(`${issue.kind.padEnd(11)} ${issue.element}: ${issue.detail}`);
     }
   }
-  process.exit(issues.length === 0 ? 0 : 1);
+  process.exit(issues.some((issue) => issue.kind !== "wrap?") ? 1 : 0);
 }

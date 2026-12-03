@@ -175,7 +175,9 @@ export function StripSummary({
             className={cx("size-3.5 shrink-0", leadIcon.tone)}
             aria-hidden
           />
-          <span className="min-w-0 truncate">{first.text}</span>
+          <span className="min-w-0 truncate" title={first.text}>
+            {first.text}
+          </span>
         </span>
       )}
       {rest.length > 0 && (

@@ -267,7 +267,7 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
             ) : (
               <div key={detail.key} className="flex min-w-0 flex-col gap-2 pt-3">
                 <div className="flex min-w-0 items-start justify-between gap-3">
-                  <h4 className="m-0 min-w-0 text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+                  <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={title}>
                     {title}
                   </h4>
                   <IconButton label={`Close ${title}`} onClick={() => setSelected(null)} className="-my-0.5">
@@ -378,7 +378,7 @@ export function DiagramViewer({
                 className={cn("flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 py-1 text-left hover:bg-state-hover", FOCUS_RING)}
               >
                 <Icon name="ChevronDown" aria-hidden className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none", folded && "-rotate-90")} />
-                <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5">{title}</h4>
+                <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5" title={title}>{title}</h4>
               </CollapsibleTrigger>
               <IconButton label={`Close ${title}`} tooltipLayer={VIEWER_TOOLTIP_LAYER} onClick={() => setSelected(null)} className="size-7 [&_[data-icon-root]]:size-4">
                 <Icon name="X" aria-hidden />

@@ -399,7 +399,11 @@ export function TaskBody({ t: task }: { t: Task }) {
                     }}
                   />
                 ) : (
-                  <span className="subtask-text" onClick={() => setEditingSubtask(i)}>
+                  <span
+                    className="subtask-text"
+                    title={it.text}
+                    onClick={() => setEditingSubtask(i)}
+                  >
                     {it.text}
                   </span>
                 )}

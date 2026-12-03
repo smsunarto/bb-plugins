@@ -108,7 +108,8 @@ function SeverityPill({ severity }: { severity: Severity }) {
   return (
     <Badge
       variant={severity === "critical" ? "destructive" : TONE_BADGE[SEVERITY_TONE[severity]]}
-      className="w-[68px] justify-center h-5 px-1 py-0 uppercase tracking-[0.03em]"
+      // Sized in em to fit the longest severity, MODERATE, at the badge's touch and pointer type sizes.
+      className="w-[6.75em] justify-center h-5 px-1 py-0 uppercase tracking-[0.03em]"
     >
       {severity}
     </Badge>
@@ -117,7 +118,7 @@ function SeverityPill({ severity }: { severity: Severity }) {
 
 /** A package name, linking to its registry page where there is one. */
 function PackageName({ name, url }: { name: string; url: string | null }) {
-  const label = <span className="min-w-0 truncate font-mono text-[12.5px] leading-5 text-foreground">{name}</span>;
+  const label = <span className="min-w-0 truncate font-mono text-[12.5px] leading-5 text-foreground" title={name}>{name}</span>;
   if (url === null) return <span className="flex min-w-0" title={name}>{label}</span>;
   return (
     <UrlLink href={url} title={`Open ${name}'s page`} className={cn("flex min-w-0 rounded-sm no-underline hover:underline hover:underline-offset-2", FOCUS_RING)}>
@@ -259,11 +260,17 @@ function VulnerableRow({ item }: { item: VulnerablePackage }) {
                   <span aria-hidden className={cn("mt-[7px] size-1.5 shrink-0 rounded-full", TONE_DOT[SEVERITY_TONE[advisory.severity ?? item.severity]])} />
                   <span className="flex min-w-0 flex-1 flex-col">
                     {advisory.url === null ? (
-                      <span className="text-foreground [overflow-wrap:anywhere]">{advisory.title}</span>
-                    ) : (
-                      <UrlLink href={advisory.url} className={cn("w-fit rounded-sm text-foreground no-underline hover:underline hover:underline-offset-2 [overflow-wrap:anywhere]", FOCUS_RING)}>
+                      <span className="min-w-0 truncate text-foreground" title={advisory.title}>
                         {advisory.title}
-                        <Icon name="ExternalLink" aria-hidden className="ml-1 inline size-3 align-[-1px] text-muted-foreground" />
+                      </span>
+                    ) : (
+                      <UrlLink
+                        href={advisory.url}
+                        title={advisory.title}
+                        className={cn("flex w-fit min-w-0 max-w-full items-center rounded-sm text-foreground no-underline hover:underline hover:underline-offset-2", FOCUS_RING)}
+                      >
+                        <span className="min-w-0 truncate" title={advisory.title}>{advisory.title}</span>
+                        <Icon name="ExternalLink" aria-hidden className="ml-1 size-3 shrink-0 text-muted-foreground" />
                       </UrlLink>
                     )}
                     <span className="text-muted-foreground">

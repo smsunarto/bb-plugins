@@ -153,13 +153,15 @@ function LabelsSection() {
           <SelectGroup>
             {projectList.map((project) => (
               <SelectItem key={project.id} value={project.id}>
-                <span className="flex items-center gap-2">
+                <span className="flex min-w-0 items-center gap-2">
                   <span
                     aria-hidden
-                    className="size-2.5 rounded-sm"
+                    className="size-2.5 shrink-0 rounded-sm"
                     style={{ backgroundColor: project.color }}
                   />
-                  {project.name}
+                  <span className="min-w-0 truncate" title={project.name}>
+                    {project.name}
+                  </span>
                 </span>
               </SelectItem>
             ))}
@@ -187,13 +189,15 @@ function LabelsSection() {
                 }
               />
             ) : (
-              <div className="group flex flex-1 items-center gap-2">
+              <div className="group flex min-w-0 flex-1 items-center gap-2">
                 <span
                   aria-hidden
                   className="size-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: label.color }}
                 />
-                <span className="flex-1 text-sm">{label.name}</span>
+                <span className="min-w-0 flex-1 truncate text-sm" title={label.name}>
+                  {label.name}
+                </span>
                 <Button
                   size="icon-xs"
                   variant="ghost"
@@ -441,7 +445,9 @@ function FolderRow({
         </>
       ) : (
         <>
-          <span className="flex-1 truncate text-sm">{folder.name}</span>
+          <span className="flex-1 truncate text-sm" title={folder.name}>
+            {folder.name}
+          </span>
           <Select
             value={folder.parentFolderId ?? ROOT_PARENT}
             onValueChange={(value) => void onMove(value === ROOT_PARENT ? null : value)}

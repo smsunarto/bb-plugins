@@ -701,7 +701,9 @@ function ProjectSection({
       >
         <span className="chev">{I.chev}</span>
         <ProjectIcon c={p?.color} icon={p?.icon} size={16} />
-        <span>{p?.name ?? t("tasks.noProject")}</span>
+        <span className="pgname" title={p?.name}>
+          {p?.name ?? t("tasks.noProject")}
+        </span>
         {open ? <span className="n">{open}</span> : null}
       </div>
       {shut ? null : children}
@@ -927,7 +929,9 @@ function ProjectTabs() {
                   ) : (
                     <span className="pjall">{I.list}</span>
                   )}
-                  <span>{tab.name}</span>
+                  <span className="pjname" title={tab.name}>
+                    {tab.name}
+                  </span>
                 </button>
                 {p && on === p._id ? (
                   <button

@@ -107,24 +107,41 @@ export function Panel({
   );
 }
 
-/** A title with a quiet line under it; `aside` (a switch, a toggle) sits at the right, or under the title when the frame is narrow. */
+/**
+ * A title with a quiet line under it; `aside` (a switch, a toggle) sits at the right, or under the title when the frame is narrow.
+ * `meta` is a status line ("75 · 88% of src · 2 items") that stays on one line and ends in "…";
+ * pass `metaProse` when it explains in sentences, so it wraps like a paragraph.
+ */
 export function Heading({
   title,
   meta,
+  metaProse = false,
   aside,
 }: {
   title: ReactNode;
   meta?: ReactNode;
+  metaProse?: boolean;
   aside?: ReactNode;
 }) {
   return (
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
       <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col">
-        <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+        <h3
+          className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground"
+          title={typeof title === "string" ? title : undefined}
+        >
           {title}
         </h3>
         {meta === undefined || meta === null ? null : (
-          <p className="m-0 text-xs leading-5 text-muted-foreground">{meta}</p>
+          <p
+            className={cn(
+              "m-0 min-w-0 text-xs leading-5 text-muted-foreground",
+              !metaProse && "truncate",
+            )}
+            title={metaProse ? undefined : plainMeta(meta)}
+          >
+            {meta}
+          </p>
         )}
       </div>
       {aside}
@@ -923,4 +940,11 @@ export function Disclosure({
 /** A string list kept by usePersistedState: anything else stored is refused. */
 export function acceptStrings(stored: unknown): string[] | null {
   return Array.isArray(stored) && stored.every((item) => typeof item === "string") ? stored : null;
+}
+
+/** A heading's status line as plain text for its title, when it is all text. */
+function plainMeta(meta: ReactNode): string | undefined {
+  if (typeof meta === "string") return meta;
+  if (Array.isArray(meta) && meta.every((part) => typeof part === "string")) return meta.join("");
+  return undefined;
 }

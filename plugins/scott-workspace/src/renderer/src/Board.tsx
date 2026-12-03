@@ -66,7 +66,7 @@ function Card({ t: task, g, next, drop }: { t: Task; g: Group; next: string | nu
           <TitleEdit t={task} />
         ) : (
           <span
-            title={t("tasks.renameTask")}
+            title={`${task.title}\n${t("tasks.renameTask")}`}
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey) return;
               e.stopPropagation();

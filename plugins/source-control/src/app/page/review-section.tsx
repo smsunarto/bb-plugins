@@ -249,7 +249,11 @@ function SlopCopStatus({
     "min-w-0 truncate text-[11px] leading-4 whitespace-pre text-(--tertiary-foreground)";
   let status;
   if (message)
-    status = <span className="min-w-0 truncate text-[11px] leading-4 text-warning">{message}</span>;
+    status = (
+      <span className="min-w-0 truncate text-[11px] leading-4 text-warning" title={message}>
+        {message}
+      </span>
+    );
   else if (state.state === "running")
     status = (
       <>

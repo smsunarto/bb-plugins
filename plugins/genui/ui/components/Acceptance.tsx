@@ -218,7 +218,7 @@ function Heading({ report, verdict }: { report: AcceptanceReport; verdict: Verdi
   return (
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
       <p className={cn(CAPTION, "m-0")}>{meta.join(" · ")}</p>
-      <h3 className="m-0 text-balance text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
+      <h3 className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
         <span className={TONE_TEXT[verdict.tone]}>{verdict.headline}</span>
         {verdict.headline === "No criteria" ? null : <span>: {verdict.proven}</span>}
       </h3>
@@ -275,7 +275,9 @@ function NeedsYouBox({ items }: { items: readonly NeedsYou[] }) {
       <ul className="m-0 flex min-w-0 list-none flex-col gap-1 p-0">
         {items.map((item, index) => (
           <li key={index} className="flex min-w-0 flex-col">
-            <span className="text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]">{item.what === "" ? "Your input" : item.what}</span>
+            <span className="min-w-0 truncate text-[13px] leading-5 text-foreground" title={item.what === "" ? undefined : item.what}>
+              {item.what === "" ? "Your input" : item.what}
+            </span>
             <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]" title={needsPlaces(item)}>
               {needsPlaces(item, NEEDS_PLACES)}
             </span>
@@ -350,7 +352,7 @@ function EvidenceFile({ item, tone }: { item: Extract<Evidence, { kind: "file" }
     <>
       <Icon name="FileText" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 flex-1 flex-col">
-        {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground">{item.label}</span>}
+        {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground" title={item.label}>{item.label}</span>}
         <span
           className={cn(
             "truncate font-mono text-[11px] leading-5",
@@ -380,7 +382,8 @@ function EvidenceFile({ item, tone }: { item: Extract<Evidence, { kind: "file" }
   );
 }
 
-function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
+/** Exported for tests. */
+export function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
   let host = item.url;
   try {
     const url = new URL(item.url);
@@ -393,7 +396,8 @@ function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
       <UrlLink href={item.url} title={item.url}>
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col">
-          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground">{item.label}</span>}
+          {/* The label line carries its own full text; the host line inherits the link's full URL. */}
+          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground" title={item.label}>{item.label}</span>}
           <span className="truncate text-[11.5px] leading-5 text-primary group-hover/link:underline">{host}</span>
         </span>
         <Icon name="ExternalLink" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -513,7 +517,7 @@ function EvidencePanel({ criterion, column, check, onClose, id }: { criterion: C
       <div className="flex min-w-0 items-start gap-2">
         <StatusMark check={check} className="mt-[3px]" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className={cn("text-[13px] font-medium leading-5 [overflow-wrap:anywhere]", check.notApplicable ? "text-muted-foreground" : STATUS_INK[check.status])}>
+          <span className={cn("min-w-0 truncate text-[13px] font-medium leading-5", check.notApplicable ? "text-muted-foreground" : STATUS_INK[check.status])}>
             {rowLevel ? (criterion.own.notApplicable ? "Not applicable" : `${STATUS_LABEL[criterion.own.status]} overall`) : checkLabel(check)}
           </span>
           {criterion.cells === null ? null : (
@@ -595,7 +599,7 @@ function Cell({ criterion, column, check, open, controls, onToggle, wide }: { cr
       style={check.status === "claimed" && !check.notApplicable ? { backgroundImage: HATCH } : undefined}
     >
       <StatusMark check={check} />
-      {wide ? null : <span className="min-w-0 text-xs leading-4 text-foreground [overflow-wrap:anywhere]">{column}</span>}
+      {wide ? null : <span className="min-w-0 truncate text-xs leading-4 text-foreground" title={column}>{column}</span>}
       {check.evidence.length > 0 ? <span aria-hidden className={cn("absolute right-1 top-1 size-1 rounded-full bg-foreground/45", wide ? "" : "static ml-1 shrink-0")} /> : null}
     </button>
     </WithTooltip>
@@ -607,17 +611,26 @@ function RowName({ criterion, open, onToggle, controls }: { criterion: Criterion
     <span className="flex min-w-0 items-start gap-1">
       <StatusMark check={criterion.own} className="mt-[3px]" />
       <span className="flex min-w-0 flex-col">
-        <span className={cn("text-[13px] leading-5 text-foreground underline-offset-2 [overflow-wrap:anywhere]", onToggle !== null && "decoration-muted-foreground/60 group-hover/name:underline", open && "font-medium")}>
-          {criterion.name}
+        <span className="flex min-w-0 items-center gap-1">
+          <span
+            className={cn("min-w-0 truncate text-[13px] leading-5 text-foreground underline-offset-2", onToggle !== null && "decoration-muted-foreground/60 group-hover/name:underline", open && "font-medium")}
+            title={criterion.name}
+          >
+            {criterion.name}
+          </span>
           {criterion.required ? null : (
-            <Badge variant="secondary" size="sm" className="ml-1">
+            <Badge variant="secondary" size="sm" className="shrink-0">
               optional
             </Badge>
           )}
         </span>
-        {criterion.detail === null ? null : <span className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{criterion.detail}</span>}
+        {criterion.detail === null ? null : (
+          <span data-slot="criterion-description" className="text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+            {criterion.detail}
+          </span>
+        )}
         {criterion.stated === null ? null : (
-          <span className="text-xs leading-4 text-warning-text">
+          <span data-slot="criterion-description" className="text-xs leading-4 text-warning-text">
             Marked {STATUS_LABEL[criterion.stated].toLowerCase()}; its conditions say {STATUS_LABEL[criterion.own.status].toLowerCase()}
           </span>
         )}
@@ -706,7 +719,7 @@ function MatrixTable({ report, criteria, opened, toggle, drawerId }: { report: A
               Criterion
             </TableHead>
             {report.columns.map((column) => (
-              <TableHead key={column} scope="col" className="h-auto w-[4.75rem] px-1 pb-2 text-center align-bottom text-xs leading-4 text-foreground [overflow-wrap:anywhere]">
+              <TableHead key={column} scope="col" className="h-auto w-[4.75rem] max-w-[4.75rem] truncate px-1 pb-2 text-center align-bottom text-xs leading-4 text-foreground" title={column}>
                 {column}
               </TableHead>
             ))}
@@ -782,19 +795,23 @@ function CheckRow({ criterion, open, onToggle }: { criterion: Criterion; open: b
           <span className="flex w-full min-w-0 items-start gap-2 py-2">
             <StatusMark check={check} className="mt-[3px]" />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className={cn("text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]", !open && "line-clamp-2")}>
-                {criterion.name}
-                {criterion.required ? null : <span className="ml-1 rounded-sm bg-surface-recessed px-1 text-[10.5px] text-muted-foreground">optional</span>}
+              <span className="flex min-w-0 items-center gap-1">
+                <span className="min-w-0 truncate text-[13px] leading-5 text-foreground" title={criterion.name}>
+                  {criterion.name}
+                </span>
+                {criterion.required ? null : <span className="shrink-0 rounded-sm bg-surface-recessed px-1 text-[10.5px] text-muted-foreground">optional</span>}
               </span>
               {check.needs !== null ? (
-                <span className="text-xs leading-4 text-warning-text [overflow-wrap:anywhere]">Needs you: {check.needs || (check.note ?? "your input")}</span>
+                <span data-slot="check-description" className="text-xs leading-4 text-warning-text [overflow-wrap:anywhere]">
+                  Needs you: {check.needs || (check.note ?? "your input")}
+                </span>
               ) : !open && check.note !== null ? (
-                <span className="truncate text-xs leading-4 text-muted-foreground">{check.note}</span>
+                <span className="truncate text-xs leading-4 text-muted-foreground" title={check.note}>{check.note}</span>
               ) : null}
             </span>
             <span className="flex shrink-0 flex-col items-end">
               <StatusText check={check} />
-              {by === null ? null : <span className="max-w-[9rem] truncate text-[11px] leading-4 text-muted-foreground">{by}</span>}
+              {by === null ? null : <span className="max-w-[9rem] truncate text-[11px] leading-4 text-muted-foreground" title={by}>{by}</span>}
             </span>
           </span>
         }

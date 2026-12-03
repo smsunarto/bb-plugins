@@ -7,14 +7,23 @@
  *
  * Shared UI components live in `packages/ui/src` and are imported directly from
  * `@bb-plugins/ui/*`; plugins must not keep local copies of exported kit files.
+ *
+ * The rules are regular expressions over source text, not a JSX or CSS parser.
+ * Known blind spots of `wrapping-heading`, left on purpose:
+ * - A `>` inside an attribute before `className` (an arrow function such as
+ *   `onClick={() => select(42)}`) ends the tag early, so the heading passes.
+ * - A wrapping style set outside the tag's class string (a CSS rule on `h2`,
+ *   a class built in a variable, or one on a component the heading renders).
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 export interface Rule {
   id: string;
-  /** Matches one occurrence on a comment-stripped line. */
+  /** Matches one occurrence on a comment-stripped line, or in the whole file when `multiline`. */
   pattern: RegExp;
+  /** Match across line breaks, such as a JSX tag whose attributes sit on the lines after it. */
+  multiline?: boolean;
   extensions: readonly string[];
   fix: string;
 }
@@ -56,6 +65,15 @@ export const rules: readonly Rule[] = [
       /(?<![\w&$/-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?|oklch|oklab|color-mix)\(/g,
     extensions: [".tsx", ".css"],
     fix: "Use a theme color variable. Add a missing color to plugins/monokai first (CLAUDE.md, Dev Preferences).",
+  },
+  {
+    id: "wrapping-heading",
+    pattern:
+      /<h[1-6]\b[^>]*?(?<![\w-])(?<!focus(?:-visible|-within)?:)(?:text-balance|text-pretty|line-clamp-[2-9]|whitespace-normal|break-words|break-all|wrap-anywhere|\[overflow-wrap:anywhere\])(?![\w-])/g,
+    extensions: [".tsx"],
+    multiline: true,
+    // A focus: variant is exempt: an editable heading may wrap while it is being edited.
+    fix: "Keep a heading on one line: use truncate (with min-w-0 in a flex row) and a title attribute for the full text; only paragraph text wraps.",
   },
   {
     id: "universal-bucket",
@@ -130,17 +148,26 @@ export function stripComments(source: string, file: string): string {
   return out;
 }
 
+/** The 1-based lines a rule matches on: per line, or, for a multiline rule, the line each match ends on. */
+function matchedLines(rule: Rule, stripped: string, lines: readonly string[]): number[] {
+  if (!rule.multiline)
+    return lines.flatMap((text, index) => [...text.matchAll(rule.pattern)].map(() => index + 1));
+  // The match ends on the offending class token, so report that line, as a one-line tag does.
+  return [...stripped.matchAll(rule.pattern)].map(
+    (match) => stripped.slice(0, match.index + match[0].length).split("\n").length,
+  );
+}
+
 export function scanFile(file: string, source: string): Violation[] {
   const found: Violation[] = [];
   const ext = file.slice(file.lastIndexOf("."));
   const original = source.split("\n");
-  const lines = stripComments(source, file).split("\n");
+  const stripped = stripComments(source, file);
+  const lines = stripped.split("\n");
   for (const rule of rules) {
     if (!rule.extensions.includes(ext)) continue;
-    lines.forEach((text, index) => {
-      for (const _ of text.matchAll(rule.pattern))
-        found.push({ file, rule: rule.id, line: index + 1, source: original[index]!.trim() });
-    });
+    for (const line of matchedLines(rule, stripped, lines))
+      found.push({ file, rule: rule.id, line, source: original[line - 1]!.trim() });
   }
   return found;
 }

@@ -234,8 +234,9 @@ function Section({
       <div className="flex min-w-0 flex-col gap-1">
         {heading === null ? null : (
           <h3
+            title={heading}
             className={cn(
-              "m-0 font-mono font-semibold text-destructive [overflow-wrap:anywhere]",
+              "m-0 min-w-0 truncate font-mono font-semibold text-destructive",
               top ? "text-[13px] leading-5" : "text-[12.5px] leading-5",
             )}
           >
@@ -282,7 +283,7 @@ function Header({ trace, title }: { trace: Trace; title: string | null }) {
     <div ref={fade} className="flex min-w-0 items-start gap-2">
       <Icon name="Bug" aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
       <div className="flex min-w-0 flex-1 flex-col">
-        {title === null ? null : <h2 className="m-0 text-[13px] font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{title}</h2>}
+        {title === null ? null : <h2 className="m-0 min-w-0 truncate text-[13px] font-semibold leading-5 text-foreground" title={title}>{title}</h2>}
         <p className="m-0 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{facts.join(" · ") || "Stack trace"}</p>
       </div>
       <span className="flex shrink-0 items-center gap-1">

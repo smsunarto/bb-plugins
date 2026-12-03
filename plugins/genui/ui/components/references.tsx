@@ -256,13 +256,16 @@ export function Entity({ props }: { props: Props }) {
               <button
                 type="button"
                 aria-label={KIND_LABEL[kind] === "" ? name : `${name}, ${KIND_LABEL[kind].toLowerCase()}`}
-                className="min-w-0 cursor-pointer text-left font-medium leading-5 text-foreground [overflow-wrap:anywhere] after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
+                title={name}
+                className="min-w-0 cursor-pointer text-left font-medium leading-5 text-foreground after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
               >
-                {name}
+                <span className="block truncate" title={name}>{name}</span>
               </button>
             </DialogTrigger>
           ) : (
-            <span className="min-w-0 font-medium leading-5 [overflow-wrap:anywhere]">{name}</span>
+            <span className="min-w-0 truncate font-medium leading-5" title={name}>
+              {name}
+            </span>
           )}
         </div>
         {note === null ? null : (
@@ -334,7 +337,7 @@ export function Entity({ props }: { props: Props }) {
                     {KIND_LABEL[kind]}
                   </span>
                 )}
-                <DialogTitle className="text-[17px] font-semibold leading-6 tracking-[-0.01em] [overflow-wrap:anywhere]">
+                <DialogTitle className="text-[17px] font-semibold leading-6 tracking-[-0.01em]" title={name}>
                   {name}
                 </DialogTitle>
                 {note === null ? null : (
@@ -392,7 +395,7 @@ function SourceRow({ link, onOpen }: { link: Extract<SourceLink, { ok: true }>; 
             {link.number}
           </span>
           <span className="flex min-w-0 flex-col gap-1">
-            <span className="truncate text-sm font-medium leading-5 underline-offset-2 group-hover/source:underline">
+            <span className="truncate text-sm font-medium leading-5 underline-offset-2 group-hover/source:underline" title={link.title}>
               {link.title}
             </span>
             <span className="flex min-w-0 items-center gap-1 text-xs leading-4 text-muted-foreground">
@@ -400,7 +403,9 @@ function SourceRow({ link, onOpen }: { link: Extract<SourceLink, { ok: true }>; 
               <span className="truncate">{link.path === null ? link.domain : `${link.domain}/${link.path}`}</span>
             </span>
             {link.note === null ? null : (
-              <span className="line-clamp-2 text-xs leading-4 text-muted-foreground">{link.note}</span>
+              <span data-slot="source-description" className="line-clamp-2 text-xs leading-4 text-muted-foreground">
+                {link.note}
+              </span>
             )}
           </span>
           <Icon
@@ -420,7 +425,7 @@ function SourceChip({ link, onOpen }: { link: Extract<SourceLink, { ok: true }>;
     <li ref={ref} className="flex min-w-0 max-w-full">
       <a
         href={link.href}
-        title={link.path === null ? link.href : `${link.domain}/${link.path}`}
+        title={`${link.title}\n${link.path === null ? link.href : `${link.domain}/${link.path}`}`}
         onClick={onOpen}
         className={cn(
           "inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full bg-surface-recessed pl-1.5 pr-3 text-xs text-foreground no-underline transition-colors duration-150 hover:bg-state-hover hover:duration-0 motion-reduce:transition-none",
@@ -428,7 +433,7 @@ function SourceChip({ link, onOpen }: { link: Extract<SourceLink, { ok: true }>;
         )}
       >
         <span className={cn(MARKER, "bg-background text-muted-foreground")}>{link.number}</span>
-        <span className="truncate">{link.title}</span>
+        <span className="truncate" title={link.title}>{link.title}</span>
       </a>
     </li>
   );
@@ -707,7 +712,7 @@ export function Hotspots({ props }: { props: Props }) {
                       >
                         {point.number}
                       </span>
-                      <span className="min-w-0 flex-1 text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-foreground" title={point.title}>
                         {point.title}
                       </span>
                       {point.text === null ? null : (

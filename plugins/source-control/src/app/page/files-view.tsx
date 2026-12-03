@@ -1001,7 +1001,9 @@ function FileJump({
             data-testid="sc-mobile-file-jump"
             className="max-w-full gap-2 text-xs font-medium"
           >
-            <span className="truncate">{current ? current : "Jump to file"}</span>
+            <span className="truncate" title={current ? current : "Jump to file"}>
+              {current ? current : "Jump to file"}
+            </span>
             <span className="shrink-0 text-muted-foreground">({files.length})</span>
           </Button>
         </DropdownMenuTrigger>
@@ -1012,7 +1014,9 @@ function FileJump({
               onSelect={() => onPick(file.path)}
               className="flex items-center justify-between gap-2"
             >
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{file.path}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>
+                {file.path}
+              </span>
               <FileStatus kind={file.kind} />
             </DropdownMenuItem>
           ))}
