@@ -233,7 +233,9 @@ export function keptTagIds(
   const placed: string[] = [];
   for (const name of new Set(named)) {
     const kept = out.find((g) => byId.get(g)!.name === name);
-    const found = kept ? [kept] : tags.filter((g) => g.name === name && then(g)).map((g) => g.id);
+    const found = kept
+      ? [kept]
+      : [...new Set(tags.filter((g) => g.name === name && then(g)).map((g) => g.id))];
     if (found.length === 1 && !placed.includes(found[0]!)) placed.push(found[0]!);
   }
   return [...placed, ...out.filter((g) => !placed.includes(g))];

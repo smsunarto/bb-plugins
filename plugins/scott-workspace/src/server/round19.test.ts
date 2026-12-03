@@ -93,7 +93,9 @@ function upgradedStore(
   const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
   const db = bb.storage.database();
   bb.storage.migrate(db, MIGRATIONS.slice(0, 11));
-  const tomb = db.prepare("INSERT INTO tombstones (id, tbl, rev, created_at) VALUES (?, ?, ?, ?)");
+  const tomb = db.prepare(
+    "INSERT OR REPLACE INTO tombstones (id, tbl, rev, created_at) VALUES (?, ?, ?, ?)",
+  );
   for (const [id, name, made = 1, rev = made] of live)
     db.prepare(
       "INSERT INTO documents (id, tbl, doc, created_at, rev) VALUES (?, 'tags', ?, ?, ?)",
@@ -225,4 +227,17 @@ it("round 20, #3: a name two tags could have held, or only one made after the ta
       ],
     ),
   ).toEqual([[], []]);
+});
+
+it("round 20, #3: one tag trashed twice (two trash rows, one id) is one candidate, not two", () => {
+  expect(
+    upgraded(
+      [],
+      [[["alpha"], []]],
+      [
+        [g(1), "alpha", 12],
+        [g(1), "alpha", 14],
+      ],
+    ),
+  ).toEqual([[g(1)]]);
 });

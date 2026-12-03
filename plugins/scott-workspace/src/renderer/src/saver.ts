@@ -43,6 +43,7 @@ import {
   getConn,
   getModel,
   clearRedo,
+  useLocked,
   guardUndo,
   landed,
   newWid,
@@ -333,6 +334,21 @@ export const useLocal = (id: string, slot: string): LocalText | undefined =>
     () => locals.get(`${id}:${slot}`),
     () => undefined,
   );
+
+/**
+ * A subtask editor of task `id` (the task page's or the list's): what it holds in `slot`, kept as it's typed, and
+ * whether its row is busy (an Undo or Redo of it is out), when it takes no typing. The one hook those editors read.
+ */
+export function useRowText(id: string, slot: string) {
+  const kept = useLocal(id, slot);
+  const busy = useLocked(id);
+  return {
+    kept,
+    busy,
+    keep: (v: LocalText) => keepLocal(id, slot, v),
+    drop: () => dropLocal(id, slot),
+  };
+}
 
 /** Sets a field's draft, keeps its editors' view in step, and stores it. */
 function setDraft(k: string, d: Draft): boolean {

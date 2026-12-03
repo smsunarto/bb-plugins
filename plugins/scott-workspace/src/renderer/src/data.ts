@@ -527,11 +527,11 @@ function lockRows<T>(ids: readonly string[], p: Promise<T>): Promise<T> {
 }
 /** Whether an Undo or Redo of this page's is writing task `id` now. */
 export const isLocked = (id: string): boolean => locked.has(id);
-/** `isLocked`, for an editor: re-renders when it changes. */
-export const useLocked = (id: string): boolean =>
+/** `isLocked`, for an editor of task `ids` (or of any of them): re-renders when it changes. The one hook every editor reads. */
+export const useLocked = (ids: string | readonly string[] | undefined): boolean =>
   useSyncExternalStore(
     (f) => (lockListeners.add(f), () => void lockListeners.delete(f)),
-    () => locked.has(id),
+    () => (typeof ids === "string" ? locked.has(ids) : !!ids?.some((id) => locked.has(id))),
   );
 const taskIds = (entries: readonly UndoEntry[]): string[] =>
   entries.flatMap((e) => (e.table === "tasks" ? [e.id] : []));
@@ -740,10 +740,16 @@ const opTasks = (op: Op): string[] =>
  * Text typed meanwhile isn't an action: editors are read-only, and what gets in anyway is kept (saver.ts).
  */
 function busy(ops: readonly Op[]): boolean {
-  if (!locked.size || !ops.some((op) => opTasks(op).some((id) => locked.has(id)))) return false;
+  return busyIds(ops.flatMap(opTasks));
+}
+/** Refuses, saying why, when an Undo or Redo of this page's is writing any of tasks `ids` (`busy`). */
+function busyIds(ids: readonly string[]): boolean {
+  if (!locked.size || !ids.some((id) => locked.has(id))) return false;
   toast(t("tasks.lockedRow"), false, "error");
   return true;
 }
+/** `busy` for a menu over rows (MenuSpec `rows`): a pick is refused, and the menu keeps what was typed in it. */
+export const busyRows = (spec: { rows?: string[] }): boolean => busyIds(spec.rows ?? []);
 
 /** Runs an undoable op (the mockup's commit()), optionally with a toast. */
 export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {

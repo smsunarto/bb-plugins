@@ -324,6 +324,12 @@ const spec = (s: MenuSpec): MenuSpec => s;
 
 /** A value item's picker, for its hover card in a context menu or as a menu of its own (`pick`). */
 export function pickMenu(kind: PickKind): Picker | undefined {
+  const p = pickerFor(kind);
+  if (p && "items" in p) p.rows = selTargets().map((x) => x._id);
+  return p;
+}
+
+function pickerFor(kind: PickKind): Picker | undefined {
   const ui = getUI(),
     m = getModel();
   if (ui.picked.length) return pickBulk(kind);
@@ -1312,6 +1318,7 @@ export function renameTask(t: Task): void {
   openMenu({
     ctx: <Id t={t} />,
     placeholder: tr("tasks.taskTitle"),
+    rows: [t._id],
     text: { initial: shown.text },
     items: (q) =>
       q && q !== shown.text

@@ -42,14 +42,12 @@ import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
 import { SaveState } from "./SaveState";
 import {
-  dropLocal,
   edit,
   flush as flushDraft,
-  keepLocal,
   reopen,
   shownOf,
   useDraft,
-  useLocal,
+  useRowText,
   type Shown,
 } from "./saver";
 import type { Editor } from "@tiptap/react";
@@ -92,6 +90,7 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
   const it = t.checklist[i];
   return {
     placeholder: tr("tasks.subtask.actions"),
+    rows: [t._id],
     items: (q) =>
       [
         { label: tr("tasks.subtask.rename"), icon: I.pencil, run: rename },
@@ -248,10 +247,12 @@ export function TaskBody({ t: task }: { t: Task }) {
   // The subtask editors' text lives in the saver's local store (keepLocal), stored as it's typed, so the row can go
   // under them without losing it; and like every editor of the row they take no typing while it's busy.
   const id = task._id;
-  const busy = useLocked(id);
-  const item = useLocal(id, "subtask")?.text ?? "";
-  const setItem = (text: string) => keepLocal(id, "subtask", { text });
-  const renaming = useLocal(id, "subtask-edit");
+  const adding = useRowText(id, "subtask");
+  const busy = adding.busy;
+  const item = adding.kept?.text ?? "";
+  const setItem = (text: string) => adding.keep({ text });
+  const subRename = useRowText(id, "subtask-edit");
+  const renaming = subRename.kept;
   const [editing, setEditingSubtask] = useState<number | null>(null);
   // A rename kept from before (a reload, a Restore) opens again on the subtask it was typed over, if it's still there.
   const editingSubtask =
@@ -259,6 +260,17 @@ export function TaskBody({ t: task }: { t: Task }) {
     (renaming?.at !== undefined && task.checklist[renaming.at]?.text === renaming.opened
       ? renaming.at
       : null);
+  // A kept rename whose subtask changed or went since (a peer's edit, a reload on an older list) has no field to open
+  // in: its text moves to the add field, where it can be added or cleared, rather than stay kept where nothing shows it.
+  const orphan =
+    renaming !== undefined &&
+    editing === null &&
+    (renaming.at === undefined || task.checklist[renaming.at]?.text !== renaming.opened);
+  useEffect(() => {
+    if (!orphan || !renaming) return;
+    adding.keep({ text: [adding.kept?.text, renaming.text].filter(Boolean).join(" ") });
+    subRename.drop();
+  });
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   useEffect(() => void loadOwners().catch(() => undefined), []);
   const list = useRef<HTMLDivElement>(null),
@@ -298,7 +310,7 @@ export function TaskBody({ t: task }: { t: Task }) {
     // While the row is busy the text stays in the field (and the store) for when it's done.
     if (!item.trim() || isLocked(id)) return false;
     void setChecklist(task, [...task.checklist, { text: item.trim(), done: false }]);
-    dropLocal(id, "subtask");
+    adding.drop();
     return true;
   };
   const progress = subtaskProgress(task.checklist),
@@ -430,9 +442,8 @@ export function TaskBody({ t: task }: { t: Task }) {
                     }
                     onChange={(e) => {
                       const text = e.currentTarget.value;
-                      if (text)
-                        return keepLocal(id, "subtask-edit", { text, opened: it.text, at: i });
-                      dropLocal(id, "subtask-edit");
+                      if (text) return subRename.keep({ text, opened: it.text, at: i });
+                      subRename.drop();
                       void setChecklist(
                         task,
                         task.checklist.filter((_, j) => j !== i),
@@ -449,7 +460,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                           task,
                           task.checklist.map((x, j) => (j === i ? { ...x, text } : x)),
                         );
-                      dropLocal(id, "subtask-edit");
+                      subRename.drop();
                       setEditingSubtask(null);
                     }}
                     onKeyDown={(e) => {
@@ -460,7 +471,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                       }
                       if (e.key === "Escape") {
                         e.currentTarget.value = it.text;
-                        dropLocal(id, "subtask-edit");
+                        subRename.drop();
                         e.currentTarget.blur();
                       }
                     }}
@@ -545,7 +556,6 @@ export function TaskBody({ t: task }: { t: Task }) {
           className="tp-side"
           aria-label={t("tasks.detail.properties")}
           aria-busy={busy || undefined}
-          data-busy={busy || undefined}
         >
           <div className="tp-lab">{t("tasks.detail.properties")}</div>
           <button type="button" className="tp-prop" onClick={pk("status")}>
