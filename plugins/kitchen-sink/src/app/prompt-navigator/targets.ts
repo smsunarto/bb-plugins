@@ -135,21 +135,27 @@ export function promptTargets(users: readonly OutlineItem[], top: number | null)
 }
 
 /**
- * Targets when the window holds no row with a known sequence (only tool rows):
- * the tools sit between the nearest known rows before and after the window in
- * document order. `lower` is above the top and `upper` below it; prompts with
- * a sequence between them could be on either side, so neither arrow goes to
- * one. With no known row before the window, Previous has no target.
+ * Targets when the window holds no row with a known sequence (only tool rows).
+ * Tool rows carry no sequence and nothing that maps them to a turn in the
+ * outline, so the tools sit somewhere between the nearest known rows before
+ * and after the window in document order (`lower`, `upper`; null where there
+ * is none). An own prompt with a sequence between them is unmounted, and may
+ * be above or below the top: then either arrow could skip it, so neither has
+ * a target. Otherwise Previous is the last own prompt at or before `lower`
+ * and Next the first at or after `upper`.
  */
 export function boundedTargets(
   users: readonly OutlineItem[],
   lower: number | null,
   upper: number | null,
 ): PromptTargets {
+  const low = lower ?? Number.NEGATIVE_INFINITY;
+  const high = upper ?? Number.POSITIVE_INFINITY;
   let previous: OutlineItem | null = null;
   let next: OutlineItem | null = null;
   for (const item of users) {
     if (!isOwnPrompt(item)) continue;
+    if (item.messageSeq > low && item.messageSeq < high) return NO_TARGETS;
     if (lower !== null && item.messageSeq <= lower) previous = item;
     else if (upper !== null && item.messageSeq >= upper && next === null) next = item;
   }
@@ -159,9 +165,10 @@ export function boundedTargets(
 /**
  * The person's own prompts either side of the top of the view, from the
  * mounted rows and window spacers in document order, and the sequences known
- * for rows (`seqOf`: prompts, and replies once read). Null while the window
- * holds no known row and replies are not loaded (`repliesKnown`): the window
- * may be replies, so rows around it cannot stand in yet.
+ * for rows (`seqOf`: prompts, and replies bb has loaded). Null while the
+ * window holds no known row and the thread's replies are not all loaded
+ * (`repliesKnown`): its rows may be replies not loaded yet, so rows around it
+ * cannot stand in.
  */
 export function targetsFromTimeline(
   users: readonly OutlineItem[],

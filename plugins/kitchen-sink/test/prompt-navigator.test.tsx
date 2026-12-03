@@ -12,6 +12,7 @@ import {
   type SpacerBox,
 } from "../src/app/prompt-navigator/targets.ts";
 import {
+  NO_REPLIES,
   locateTargets,
   readTimeline,
   scrollerBeside,
@@ -121,17 +122,31 @@ describe("topSequence and promptTargets", () => {
   });
 
   // Round 3 #1: the tools sit between the nearest known rows before and after them in the DOM.
-  test("round 3 #1: a tool-only window is placed by the known rows around it in document order", () => {
+  test("round 3 #1: a tool-only window between adjacent known rows is placed by them", () => {
     const above = { top: -14000, bottom: -400 };
     const below = { top: 1000, bottom: 14000 };
-    // u2 pinned far above, tools of u4's turn at the top, a5 pinned far below.
+    // u4 pinned far above, tools of u4's turn at the top, u5 pinned far below.
     expect(
-      targets(boxes(["u2", -15000], ["tool-a", -300, 1300], ["a5", 15000]), [above, below]),
-    ).toEqual({ previous: "u2", next: null });
-    // Replies known: a2 above, u5 below; u4 lies between them and could be on either side.
+      targets(boxes(["u4", -15000], ["tool-a", -300, 1300], ["u5", 15000]), [above, below]),
+    ).toEqual({ previous: "u4", next: "u5" });
+    // a2 above and u4 below: only u3, another thread's, lies between them.
+    expect(
+      targets(boxes(["a2", -15000], ["tool-a", -300, 1300], ["u4", 15000]), [above, below]),
+    ).toEqual({ previous: "u2", next: "u4" });
+  });
+
+  // Round 4 #1: an unmounted own prompt between the bounds may be above or below the top.
+  test("round 4 #1: an unmounted own prompt between the bounds leaves both arrows without a target", () => {
+    const above = { top: -14000, bottom: -400 };
+    const below = { top: 1000, bottom: 14000 };
+    // u1 pinned above, tools of u2's turn at the top, a5 pinned below: u2, u4 and u5 are unmounted.
+    expect(
+      targets(boxes(["u1", -15000], ["tool-a", -300, 1300], ["a5", 15000]), [above, below]),
+    ).toEqual({ previous: null, next: null });
+    // a2 above, u5 below: u4 is unmounted between them.
     expect(
       targets(boxes(["a2", -15000], ["tool-a", -300, 1300], ["u5", 15000]), [above, below]),
-    ).toEqual({ previous: "u2", next: "u5" });
+    ).toEqual({ previous: null, next: null });
   });
 
   test("round 3 #1: Previous never moves forward from a tool-only window", () => {
@@ -228,8 +243,17 @@ describe("readTimeline and locateTargets", () => {
       ["spacer", 700, 9000],
       ["u5", 9700],
     ]);
-    expect(locateTargets(scroller, USERS, null)).toEqual({ targets: null, needsReplies: true });
-    expect(ids(locateTargets(scroller, USERS, REPLIES))).toEqual({
+    expect(locateTargets(scroller, USERS, NO_REPLIES)).toEqual({
+      targets: null,
+      needsReplies: true,
+    });
+    // A loaded reply places the top even while the whole-thread read is incomplete.
+    expect(ids(locateTargets(scroller, USERS, { items: REPLIES, complete: false }))).toEqual({
+      previous: "u2",
+      next: "u4",
+      needsReplies: true,
+    });
+    expect(ids(locateTargets(scroller, USERS, { items: REPLIES, complete: true }))).toEqual({
       previous: "u2",
       next: "u4",
       needsReplies: true,
@@ -242,13 +266,13 @@ describe("readTimeline and locateTargets", () => {
       ["u4", 350],
       ["u5", 550],
     ]);
-    expect(ids(locateTargets(scroller, USERS, null))).toEqual({
+    expect(ids(locateTargets(scroller, USERS, NO_REPLIES))).toEqual({
       previous: "u2",
       next: "u4",
       needsReplies: false,
     });
     Object.defineProperty(scroller, "scrollHeight", { value: 21000 });
-    expect(ids(locateTargets(scroller, USERS, null))).toEqual({
+    expect(ids(locateTargets(scroller, USERS, NO_REPLIES))).toEqual({
       previous: "u2",
       next: null,
       needsReplies: false,

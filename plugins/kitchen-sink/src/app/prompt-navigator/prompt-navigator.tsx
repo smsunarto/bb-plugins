@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
@@ -10,7 +10,7 @@ import {
   type ThreadRailProps,
 } from "./sdk.ts";
 import { MIN_PROMPTS, openingTargets, sameTargets, type PromptTargets } from "./targets.ts";
-import { locateTargets, scrollerBeside } from "./timeline-dom.ts";
+import { NO_REPLIES, locateTargets, scrollerBeside, type Replies } from "./timeline-dom.ts";
 
 /** Re-check the ends this long after scrolling stops, as bb's viewport does. */
 const SETTLE_MS = 120;
@@ -76,8 +76,13 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
   // Replies place the top only when the window holds no user prompt; read them from then on.
   const [readReplies, setReadReplies] = useState(false);
   const assistant = useConversationOutline(threadId, "assistant", { enabled: readReplies });
-  // Null until loaded: an empty list while loading would read as "no replies".
-  const replies = readReplies && assistant.status === "ready" ? assistant.items : null;
+  // Loaded replies place the top even if the whole-thread read fails; only a
+  // complete read may bound a window of tool rows.
+  const replies = useMemo<Replies>(
+    () =>
+      readReplies ? { items: assistant.items, complete: assistant.status === "ready" } : NO_REPLIES,
+    [readReplies, assistant.items, assistant.status],
+  );
   const navigate = useBbNavigate() as unknown as { toThread: RevealMessage };
   const navRef = useRef<HTMLElement>(null);
   const [targets, setTargets] = useState<PromptTargets>(() => openingTargets(users));
@@ -114,7 +119,7 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
     const located = locateTargets(scroller, users, replies);
     if (located.needsReplies && !readReplies) setReadReplies(true);
     const next = located.targets;
-    // The window's replies are still loading: a jump now could skip prompts.
+    // Only tool rows in the window, and not every reply is loaded: a jump now could skip prompts.
     if (next === null) return;
     setTargets((current) => (sameTargets(current, next) ? current : next));
     const target = next[direction];

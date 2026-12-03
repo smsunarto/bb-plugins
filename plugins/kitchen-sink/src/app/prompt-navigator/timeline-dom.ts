@@ -57,26 +57,35 @@ export interface Located {
   needsReplies: boolean;
 }
 
+/** The replies bb has loaded, and whether that is every reply in the thread. */
+export interface Replies {
+  items: readonly OutlineItem[];
+  complete: boolean;
+}
+
+export const NO_REPLIES: Replies = { items: [], complete: false };
+
 /**
  * The person's own prompts either side of the top of the view now, from fresh
- * geometry. `replies` is null until the assistant outline has loaded. At the
- * scroll limit nothing below the top can move up, so Next has no target.
+ * geometry. A loaded reply places the top whatever the whole-thread read's
+ * status; bounding a window of tool rows waits for every reply. At the scroll
+ * limit nothing below the top can move up, so Next has no target.
  */
 export function locateTargets(
   scroller: HTMLElement,
   users: readonly OutlineItem[],
-  replies: readonly OutlineItem[] | null,
+  replies: Replies,
 ): Located {
   const { rows, spacers } = readTimeline(scroller);
   const userSeq = new Map(users.map((item) => [item.id, item.messageSeq]));
-  const replySeq = new Map((replies ?? []).map((item) => [item.id, item.messageSeq]));
+  const replySeq = new Map(replies.items.map((item) => [item.id, item.messageSeq]));
   const placed = targetsFromTimeline(
     users,
     rows,
     spacers,
     (id) => userSeq.get(id) ?? replySeq.get(id),
     (id) => userSeq.has(id),
-    replies !== null,
+    replies.complete,
   );
   const atLimit = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= AT_LIMIT_PX;
   const targets = placed !== null && atLimit ? { ...placed, next: null } : placed;

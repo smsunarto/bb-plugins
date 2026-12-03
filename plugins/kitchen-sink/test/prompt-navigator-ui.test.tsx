@@ -21,16 +21,17 @@ const REPLIES: OutlineItem[] = USERS.map((item) => ({
   senderThreadId: null,
 }));
 
+type Status = "loading" | "ready" | "error";
 const hooks = {
   users: USERS as readonly OutlineItem[],
   viewport: { visibleMessageIds: [], atLatest: false } as TimelineViewport | null,
   viewportCalls: 0,
   assistantEnabled: [] as boolean[],
-  repliesStatus: "ready" as "loading" | "ready",
+  repliesStatus: "ready" as Status,
   listeners: new Set<() => void>(),
 };
 /** Change what the replies outline reports, re-rendering its readers as bb's store would. */
-function setRepliesStatus(status: "loading" | "ready") {
+function setRepliesStatus(status: Status) {
   hooks.repliesStatus = status;
   for (const listener of hooks.listeners) listener();
 }
@@ -47,9 +48,8 @@ void mock.module("../src/app/prompt-navigator/sdk.ts", () => ({
     if (role === "assistant") hooks.assistantEnabled.push(options?.enabled ?? true);
     if (role === "user") return { status: "ready", items: hooks.users };
     const status = useSyncExternalStore(subscribe, () => hooks.repliesStatus);
-    return status === "ready"
-      ? { status: "ready", items: REPLIES }
-      : { status: "loading", items: [] };
+    // A failed whole-thread read still reports the replies bb loaded in the pane.
+    return { status, items: status === "loading" ? [] : REPLIES };
   },
   useTimelineViewport: () => {
     hooks.viewportCalls += 1;
@@ -195,19 +195,49 @@ describe("PromptNavigator", () => {
     expect(reveals(slot)).toEqual([40]);
   });
 
-  test("round 3 #1: a tool-only window jumps by the known rows around it in document order", async () => {
+  test("round 3 #1: a tool-only window jumps by the adjacent known rows around it", async () => {
     const slot = render([
-      ["u2", -15000],
+      ["u4", -15000],
       ["spacer-1", -14900, 14600],
       ["tool-a", -300, 1300],
       ["spacer-2", 1000, 13000],
-      ["a5", 15000],
+      ["u5", 15000],
     ]);
     await settle();
     await settle(); // the window holds no prompt: read the replies, then measure again
     fireEvent.click(button("Previous prompt"));
-    expect(reveals(slot)).toEqual([20]);
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([40, 50]);
+  });
+
+  // Round 4 #1 (the reviewer's case): tools between 2 and 3, with 1 and the last reply mounted.
+  test("round 4 #1: unmounted own prompts between the bounds disable both arrows", async () => {
+    hooks.users = USERS.map((item) => ({ ...item, senderThreadId: null }));
+    const slot = render([
+      ["u1", -15000],
+      ["spacer-start", -14900, 14600],
+      ["tool-in-turn-2", -300, 1300],
+      ["spacer-end", 1000, 13900],
+      ["a5", 15000],
+    ]);
+    await settle();
+    await settle();
+    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("true");
     expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button("Previous prompt"));
+    fireEvent.click(button("Next prompt"));
+    expect(slot.navigateCalls).toEqual([]);
+  });
+
+  // Round 4 #2 (the reviewer's case): the whole-thread read failed, but the pane's reply is known.
+  test("round 4 #2: a loaded reply places the top when the whole-thread read fails", async () => {
+    hooks.repliesStatus = "error";
+    const slot = render([["a2", -500, 1000]]);
+    await settle();
+    await settle();
+    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("false");
+    fireEvent.click(button("Previous prompt"));
+    expect(reveals(slot)).toEqual([20]);
   });
 
   // Known limit: no known row before the tools, so nothing tells which prompts are above them.
