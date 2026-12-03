@@ -12,12 +12,14 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@bb-plugins/ui/field";
+import { Icon } from "@bb-plugins/ui/icon";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
 } from "@bb-plugins/ui/input-group";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 type SubmitEvent = { preventDefault(): void };
 type Busy = "submit" | "cancel" | null;
@@ -63,8 +65,8 @@ function describedBy(...ids: Array<string | false | null | undefined>): string |
   return present.length > 0 ? present.join(" ") : undefined;
 }
 
-/** Wide enough for an iPhone tap: 44px on a coarse pointer in the compact layout. */
-const TOUCH = "max-md:pointer-coarse:min-h-11";
+/** Tall enough for a finger: 44px on any coarse pointer, landscape phones above md included. */
+const TOUCH = "pointer-coarse:min-h-11";
 
 function InvalidRequest({ cancel, what }: { cancel: () => Promise<void>; what: string }) {
   return (
@@ -115,6 +117,41 @@ function Actions({
   );
 }
 
+/**
+ * An icon button inside a secret field: the kit's input-group button, 44px on a coarse pointer, with
+ * its short name in a tooltip and the field's name in its accessible name.
+ */
+function FieldAction(props: {
+  hint: string;
+  label: string;
+  /** A bb icon name, or this plugin's declared `scott-secrets/<name>` glyph. */
+  icon: string;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <InputGroupButton
+          type="button"
+          size="icon-xs"
+          // 44px on any coarse pointer, landscape phones and tablets above md included.
+          className="pointer-coarse:size-11"
+          aria-label={props.label}
+          // The press leaves focus in the field, so a phone keeps its keyboard up.
+          onPointerDown={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={props.onPress}
+          disabled={props.disabled}
+        >
+          <Icon name={props.icon} aria-hidden />
+        </InputGroupButton>
+      </TooltipTrigger>
+      <TooltipContent>{props.hint}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function SecretField(props: {
   id: string;
   /** The form field's `name`. */
@@ -147,7 +184,7 @@ function SecretField(props: {
   };
 
   return (
-    <InputGroup>
+    <InputGroup className="pointer-coarse:h-11">
       <InputGroupInput
         id={props.id}
         name={props.name}
@@ -172,36 +209,30 @@ function SecretField(props: {
         }}
         onChange={(event) => props.onChange(event.target.value)}
         disabled={props.disabled}
-        className="font-mono"
+        // The kit grows a field and its 16px text for touch only below md; a landscape
+        // phone is wider, so match it on every coarse pointer.
+        className="font-mono pointer-coarse:h-11 pointer-coarse:text-base"
       />
       <InputGroupAddon align="inline-end">
-        {canPaste ? (
-          <InputGroupButton
-            type="button"
-            aria-label={`Paste ${props.label}`}
-            className="relative max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-2.5 max-md:pointer-coarse:after:content-['']"
-            onPointerDown={(event) => event.preventDefault()}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => void pasteValue()}
+        <TooltipProvider delayDuration={300}>
+          {canPaste ? (
+            <FieldAction
+              hint="Paste"
+              label={`Paste ${props.label}`}
+              icon="scott-secrets/clipboard-paste"
+              disabled={props.disabled}
+              onPress={() => void pasteValue()}
+            />
+          ) : null}
+          {/* The name flips with the state, so it carries it; no aria-pressed. */}
+          <FieldAction
+            hint={visible ? "Hide" : "Show"}
+            label={`${visible ? "Hide" : "Show"} ${props.label}`}
+            icon={visible ? "EyeOff" : "Eye"}
             disabled={props.disabled}
-          >
-            Paste
-          </InputGroupButton>
-        ) : null}
-        {/* The name flips with the visible text, so it carries the state; no aria-pressed.
-            On a phone an ::after extends the 24px button to a 44px tap target. */}
-        <InputGroupButton
-          type="button"
-          aria-label={`${visible ? "Hide" : "Show"} ${props.label}`}
-          className="relative max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-2.5 max-md:pointer-coarse:after:content-['']"
-          // The press leaves focus in the field, so a phone keeps its keyboard up.
-          onPointerDown={(event) => event.preventDefault()}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setVisible((shown) => !shown)}
-          disabled={props.disabled}
-        >
-          {visible ? "Hide" : "Show"}
-        </InputGroupButton>
+            onPress={() => setVisible((shown) => !shown)}
+          />
+        </TooltipProvider>
       </InputGroupAddon>
     </InputGroup>
   );
@@ -304,6 +335,7 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
               type="button"
               size="sm"
               variant="outline"
+              className={TOUCH}
               disabled={busy !== null}
               onClick={() => void pasteDotenvBlock()}
             >
