@@ -77,8 +77,6 @@ export function ModelPicker(props: {
   catalog: ModelCatalog;
   providerId: string | undefined;
   model: string | undefined;
-  /** The trigger's label without a model, such as a thread on its agent's default model. */
-  emptyLabel?: string;
   disabled?: boolean;
   onSelect(providerId: string, model: string): void;
 }) {
@@ -106,7 +104,7 @@ export function ModelPicker(props: {
     activeModel?.displayName ??
     (props.model
       ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
-      : (props.emptyLabel ?? "Choose model"));
+      : "Choose model");
   // Load while open, and again once a late routing or provider list arrives.
   const loadAll = useEffectEvent(() => catalog.loadAll());
   useEffect(() => {
@@ -251,7 +249,7 @@ function ModelPickerContent(props: {
       rowsByTab.set("favorites", [...(rowsByTab.get("favorites") ?? []), TWO_LINE_ROW_UNITS]);
   }
   // Fit the tallest tab so switching tabs never resizes the popup under the cursor.
-  const minHeightUnits = tabHeightUnits(rowsByTab);
+  const minHeightUnits = useHeldHeight(catalog.providersKnown, tabHeightUnits(rowsByTab));
 
   const visibleItems = isSearching
     ? rankModelSearch(allItems, query, (item) => ({
@@ -276,7 +274,7 @@ function ModelPickerContent(props: {
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const tabCatalog = !isSearching && tab !== "favorites" ? catalog.catalogFor(tab) : null;
+  const tabCatalog = noticeCatalog(catalog, props.providerId, isSearching ? null : tab);
 
   const [resetFor, setResetFor] = useState(`${tab}\u0000${query}`);
   if (resetFor !== `${tab}\u0000${query}`) {
@@ -370,7 +368,8 @@ function ModelPickerContent(props: {
         )}
         style={sheet ? undefined : { minHeight: `calc(${minHeightUnits} * 4px + 1px)` }}
       >
-        {!isSearching && catalog.providers.length > 0 ? (
+        {/* While the machine's list is read again, the rail keeps its place with no provider. */}
+        {!isSearching && (catalog.providers.length > 0 || !catalog.providersKnown) ? (
           <ProviderRail
             providers={catalog.providers}
             sheet={sheet}
@@ -472,6 +471,7 @@ function ModelPickerContent(props: {
           <ListNotice
             visibleCount={visibleItems.length}
             tabCatalog={tabCatalog}
+            loading={!catalog.providersKnown}
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
             }
@@ -490,9 +490,27 @@ function ModelPickerContent(props: {
   );
 }
 
+/** The popup's height, held while the machine's list is read again and offers nothing. */
+function useHeldHeight(known: boolean, units: number) {
+  const [held, setHeld] = useState(units);
+  if (known && held !== units) setHeld(units);
+  return known ? units : held;
+}
+
+/**
+ * The read whose state the list's notice shows: the open provider tab's, or, while the
+ * machine's list is read again, the selected provider's, which is the read under way.
+ */
+function noticeCatalog(catalog: ModelCatalog, providerId: string | undefined, tab: Tab | null) {
+  if (!catalog.providersKnown) return providerId ? catalog.catalogFor(providerId) : null;
+  return tab && tab !== "favorites" ? catalog.catalogFor(tab) : null;
+}
+
 function ListNotice(props: {
   visibleCount: number;
   tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
+  /** The machine's list is being read: nothing is offered until it answers. */
+  loading: boolean;
   emptyLabel: string;
   emptyHint: string | null;
   onRetry(): void;
@@ -515,7 +533,7 @@ function ListNotice(props: {
     );
   }
   if (props.visibleCount > 0) return null;
-  if (tabCatalog?.status === "loading") {
+  if (props.loading || tabCatalog?.status === "loading") {
     return <p className="p-2 text-center text-sm text-muted-foreground">Loading models…</p>;
   }
   return (
