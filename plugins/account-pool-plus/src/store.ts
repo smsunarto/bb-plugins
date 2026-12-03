@@ -29,26 +29,41 @@ const RETIRED_ACCOUNT_FIELDS = new Set([
   "antigravityAppDataDir",
 ]);
 
+/** Whether a stored account belongs to, or carries fields of, the retired Antigravity provider. */
+function isRetired(account: unknown): boolean {
+  if (typeof account !== "object" || account === null) return false;
+  return (
+    (account as { provider?: unknown }).provider === "antigravity" ||
+    Object.keys(account).some((field) => RETIRED_ACCOUNT_FIELDS.has(field))
+  );
+}
+
 /**
- * Drop stored Antigravity profile accounts and their fields. Their provider is gone,
- * and the strict account schema would otherwise reject the whole list.
+ * The stored accounts without retired Antigravity accounts and fields, and the ids
+ * it dropped, or null when nothing stored is retired. The strict account schema
+ * would otherwise reject the whole list.
  */
-function withoutRetiredAccounts(value: unknown): unknown {
-  if (!Array.isArray(value)) return value;
-  return value
-    .filter(
-      (account) =>
-        typeof account !== "object" ||
-        account === null ||
-        (account as { provider?: unknown }).provider !== "antigravity",
-    )
-    .map((account) =>
-      typeof account === "object" && account !== null
-        ? Object.fromEntries(
-            Object.entries(account).filter(([field]) => !RETIRED_ACCOUNT_FIELDS.has(field)),
-          )
-        : account,
+function withoutRetiredAccounts(value: unknown): { accounts: unknown[]; dropped: string[] } | null {
+  if (!Array.isArray(value) || !value.some(isRetired)) return null;
+  const accounts: unknown[] = [];
+  const dropped: string[] = [];
+  for (const account of value) {
+    if (!isRetired(account)) {
+      accounts.push(account);
+      continue;
+    }
+    const stored = account as Record<string, unknown>;
+    if (stored.provider === "antigravity") {
+      if (typeof stored.id === "string") dropped.push(stored.id);
+      continue;
+    }
+    accounts.push(
+      Object.fromEntries(
+        Object.entries(stored).filter(([field]) => !RETIRED_ACCOUNT_FIELDS.has(field)),
+      ),
     );
+  }
+  return { accounts, dropped };
 }
 const HUB_TOKEN_PREFIX = "hub-token-";
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
@@ -127,12 +142,29 @@ export class AccountStore {
   async initialize(): Promise<void> {
     await fs.mkdir(this.secretsDir, { recursive: true, mode: 0o700 });
     await fs.chmod(this.secretsDir, 0o700);
+    await this.dropRetiredAccounts();
+  }
+
+  /**
+   * Once per start, rewrite the stored list without Antigravity accounts, which BBP-271
+   * retired, and delete their secret files. Those hold only the profile's host paths;
+   * the OAuth tokens stay in the profile directory on its host (see README).
+   */
+  private async dropRetiredAccounts(): Promise<void> {
+    const cleaned = withoutRetiredAccounts(await this.kv.get(ACCOUNTS_KEY));
+    if (cleaned === null) return;
+    await this.kv.set(ACCOUNTS_KEY, cleaned.accounts);
+    for (const id of cleaned.dropped) {
+      if (z.string().uuid().safeParse(id).success) {
+        await fs.rm(this.accountSecretPath(id), { force: true });
+      }
+    }
   }
 
   async list(): Promise<Account[]> {
     const value = await this.kv.get(ACCOUNTS_KEY);
     if (value === undefined) return [];
-    return accountsSchema.parse(withoutRetiredAccounts(value));
+    return accountsSchema.parse(value);
   }
 
   async get(id: string): Promise<Account | null> {
@@ -739,6 +771,17 @@ export class PoolAffinityStore {
       .run(provider, accountId);
   }
 }
+
+/**
+ * Named versions of the quota database: version N has the first N `QUOTA_MIGRATIONS`
+ * applied. Upgrade tests seed a database at one of these.
+ */
+export const QUOTA_SCHEMA_VERSION = {
+  /** Claude's five-hour and seven-day quota still live in their own columns. */
+  claudeWindowColumns: 6,
+  /** Antigravity routing rows may remain from before BBP-271. */
+  antigravityRouting: 7,
+} as const;
 
 export const QUOTA_MIGRATIONS = [
   `CREATE TABLE account_quota (
