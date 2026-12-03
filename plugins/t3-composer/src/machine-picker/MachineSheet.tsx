@@ -452,11 +452,18 @@ function SheetRow(props: {
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-base text-foreground">{props.title}</span>
+          <span className="truncate text-base text-foreground" title={props.title}>
+            {props.title}
+          </span>
           {props.badge}
         </span>
         {props.detail ? (
-          <span className="truncate text-sm text-muted-foreground">{props.detail}</span>
+          <span
+            className="truncate text-sm text-muted-foreground"
+            title={typeof props.detail === "string" ? props.detail : undefined}
+          >
+            {props.detail}
+          </span>
         ) : null}
       </span>
       <span className="flex size-5 shrink-0 items-center justify-center">

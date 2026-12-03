@@ -153,7 +153,11 @@ function getCommandIcon(
 }
 
 function MutedTrailing({ children }: { children: string }) {
-  return <span className="truncate text-subtle-foreground [flex-shrink:9999]">{children}</span>;
+  return (
+    <span className="truncate text-subtle-foreground [flex-shrink:9999]" title={children}>
+      {children}
+    </span>
+  );
 }
 
 function MutedTrailingPath({ children }: { children: string }) {

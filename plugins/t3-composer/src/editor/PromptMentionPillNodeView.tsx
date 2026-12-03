@@ -95,7 +95,9 @@ export function PromptMentionPillNodeView({ node, decorations }: NodeViewProps) 
       onKeyDown={handleKeyDown}
     >
       <PromptMentionIcon mention={mention} className="size-4 shrink-0 self-center" />
-      <span className={cn("truncate", activate && "group-hover:underline")}>{mention.label}</span>
+      <span className={cn("truncate", activate && "group-hover:underline")} title={mention.label}>
+        {mention.label}
+      </span>
     </NodeViewWrapper>
   );
 }

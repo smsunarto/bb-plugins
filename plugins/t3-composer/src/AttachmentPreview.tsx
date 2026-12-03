@@ -103,7 +103,11 @@ function ImageUploadPreview({ file }: { file: File }) {
 
 function FileAttachmentName({ name, open }: { name: string; open: (() => void) | null }) {
   if (!open) {
-    return <span className="truncate">{name}</span>;
+    return (
+      <span className="truncate" title={name}>
+        {name}
+      </span>
+    );
   }
   return (
     <Button
@@ -197,7 +201,9 @@ function FileUploadPreview({ file }: { file: File }) {
         name={file.name}
         footer={
           <>
-            <span className="min-w-0 flex-1 truncate">{file.name}</span>
+            <span className="min-w-0 flex-1 truncate" title={file.name}>
+              {file.name}
+            </span>
             <Icon
               name="Loading"
               className="size-3 shrink-0 animate-spin motion-reduce:animate-none"
