@@ -24,14 +24,6 @@ export const IOS_LONG_PRESS_MS = 200;
  */
 export const IOS_LONG_PRESS_ALLOWABLE_MOVEMENT_PX = 10;
 
-/**
- * How long a touch rests before the row tints, so a scroll flick never flashes
- * the row it starts on. Android's `ViewConfiguration` tap timeout: the wait to
- * see whether a touch is a tap or a scroll.
- * https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/view/ViewConfiguration.java
- */
-export const TOUCH_PRESS_FEEDBACK_MS = 100;
-
 /** A hold that landed: the element it started on and where the finger is. */
 export interface LongPress<Target> {
   target: Target;
@@ -49,8 +41,6 @@ interface LongPressOptions<Target> {
   resolve: (element: Element) => Target | null;
   /** Whether a held primary mouse button counts, as on a narrow desktop window. */
   mouse?: boolean;
-  /** The target under a resting finger, for press feedback; null once it lifts. */
-  onPressChange?: (target: Target | null) => void;
 }
 
 /**
@@ -58,8 +48,7 @@ interface LongPressOptions<Target> {
  * the pointer drifts more than 10 px, a second finger lands, or the press
  * ends.
  *
- * `onPressChange` reports the target after 100 ms of touch (the native tap
- * timeout, so scroll flicks don't flash) and at once for a mouse.
+ * A held press paints nothing: the menu or sheet it opens is the feedback.
  *
  * After a fire, the tap's trailing `click` inside the element is swallowed so
  * the row's anchor does not also navigate. Only the element's own DOM subtree
@@ -68,13 +57,13 @@ interface LongPressOptions<Target> {
  */
 export function useIosLongPress<Target>(
   onLongPress: (press: LongPress<Target>) => void,
-  { enabled = true, resolve, mouse = true, onPressChange }: LongPressOptions<Target>,
+  { enabled = true, resolve, mouse = true }: LongPressOptions<Target>,
 ) {
   // The latest callbacks, read when a timer or event lands, so the handlers
   // below keep one identity for the life of the element.
-  const latest = useRef({ onLongPress, resolve, onPressChange });
+  const latest = useRef({ onLongPress, resolve });
   useLayoutEffect(() => {
-    latest.current = { onLongPress, resolve, onPressChange };
+    latest.current = { onLongPress, resolve };
   });
 
   const press = useRef<{
@@ -82,34 +71,29 @@ export function useIosLongPress<Target>(
     x: number;
     y: number;
     fire: ReturnType<typeof setTimeout>;
-    feedback: ReturnType<typeof setTimeout> | null;
   } | null>(null);
   const fired = useRef(false);
   const clearFired = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handlers = useMemo(() => {
-    // Every path that ends a press goes through here, so a pending tint or
-    // fire can never land after the finger has gone.
+    // Every path that ends a press goes through here, so a pending fire can
+    // never land after the finger has gone.
     const end = () => {
       const current = press.current;
       if (current === null) return;
       press.current = null;
       clearTimeout(current.fire);
-      if (current.feedback !== null) clearTimeout(current.feedback);
-      latest.current.onPressChange?.(null);
     };
 
-    const begin = (element: Element, x: number, y: number, feedbackDelay: number) => {
+    const begin = (element: Element, x: number, y: number) => {
       end();
       fired.current = false;
       const target = latest.current.resolve(element);
       if (target === null) return;
-      const showFeedback = () => latest.current.onPressChange?.(target);
       press.current = {
         target,
         x,
         y,
-        feedback: feedbackDelay > 0 ? setTimeout(showFeedback, feedbackDelay) : null,
         fire: setTimeout(() => {
           const current = press.current;
           if (current === null) return;
@@ -121,7 +105,6 @@ export function useIosLongPress<Target>(
           end();
         }, IOS_LONG_PRESS_MS),
       };
-      if (feedbackDelay === 0) showFeedback();
     };
 
     const move = (x: number, y: number) => {
@@ -146,7 +129,7 @@ export function useIosLongPress<Target>(
         onTouchStart: (event: TouchEvent<HTMLElement>) => {
           if (event.touches.length !== 1) return end();
           const touch = event.touches[0]!;
-          begin(event.target as Element, touch.clientX, touch.clientY, TOUCH_PRESS_FEEDBACK_MS);
+          begin(event.target as Element, touch.clientX, touch.clientY);
         },
         onTouchMove: (event: TouchEvent<HTMLElement>) => {
           const touch = event.touches[0];
@@ -173,7 +156,7 @@ export function useIosLongPress<Target>(
         },
       },
       onMouseDown: (event: MouseEvent<HTMLElement>) => {
-        if (event.button === 0) begin(event.target as Element, event.clientX, event.clientY, 0);
+        if (event.button === 0) begin(event.target as Element, event.clientX, event.clientY);
       },
     };
   }, []);

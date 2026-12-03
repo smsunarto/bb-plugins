@@ -326,7 +326,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     openNewCaptain: triggerNewCaptain,
     settleThread,
   } = await import("../lib/sidebar-actions-bridge.ts");
-  const { TOUCH_PRESS_FEEDBACK_MS } = await import("../hooks/use-ios-long-press.ts");
 
   interface EventProbeProps {
     callback: () => void;
@@ -668,10 +667,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   }
 
-  /** Holds a touch past the tap delay, when a resting finger tints its row. */
-  async function restPastTapDelay() {
+  /** Holds a press for most of a long press, short of the menu opening. */
+  async function restShortOfMenu() {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, TOUCH_PRESS_FEEDBACK_MS + 20));
+      await new Promise((resolve) => setTimeout(resolve, 150));
     });
   }
 
@@ -1453,27 +1452,53 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("tints a touched row only once the finger rests, never on a scroll flick", async () => {
+    it("paints nothing on a held row or project header before its menu opens", async () => {
       const host = hostState([thread("card"), thread("snoozed")]);
       host.lifecycle = lifecycle(["snoozed"]);
       const view = mount(host, { isCompactViewport: true });
       fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
+      const fill = (element: Element) =>
+        ["bg-sidebar-accent", "bg-state-hover", "bg-state-active"].filter((name) =>
+          element.classList.contains(name),
+        );
       // One finger, one row: the list runs a single recognizer for its rows.
       for (const id of ["card", "snoozed"]) {
         const target = row(view.slot, id).parentElement!;
-        const tinted = () => target.classList.contains("bg-sidebar-accent");
+        const rest = fill(target);
         fireEvent.touchStart(target, { touches: [{ clientX: 0, clientY: 0 }] });
-        fireEvent.touchMove(target, { touches: [{ clientX: 0, clientY: -30 }] });
-        await restPastTapDelay();
-        assert.equal(tinted(), false);
+        await restShortOfMenu();
+        assert.deepEqual(fill(target), rest);
         fireEvent.touchEnd(target);
+        assert.deepEqual(fill(target), rest);
 
-        fireEvent.touchStart(target, { touches: [{ clientX: 0, clientY: 0 }] });
-        assert.equal(tinted(), false);
-        await restPastTapDelay();
-        assert.equal(tinted(), true);
-        fireEvent.touchEnd(target);
-        assert.equal(tinted(), false);
+        // A compact window's mouse holds too, and paints nothing either.
+        fireEvent.mouseDown(target, { button: 0 });
+        await restShortOfMenu();
+        assert.deepEqual(fill(target), rest);
+        fireEvent.mouseUp(target, { button: 0 });
+        assert.deepEqual(fill(target), rest);
+      }
+    });
+
+    it("paints nothing on a held project header before its sheet opens", async () => {
+      const base = dom.window.matchMedia;
+      dom.window.matchMedia = (query) => ({
+        ...base(query),
+        matches: query === "(pointer: coarse)" ? true : base(query).matches,
+      });
+      try {
+        const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
+          isCompactViewport: true,
+        });
+        const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
+        assert.ok(header);
+        const rest = header.className;
+        fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
+        await restShortOfMenu();
+        assert.equal(header.className, rest);
+        fireEvent.touchEnd(header);
+      } finally {
+        dom.window.matchMedia = base;
       }
     });
 
@@ -1517,7 +1542,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
     });
 
-    it("lifts a row into the touch menu with the fill it had, selected or pressed", async () => {
+    it("lifts a row into the touch menu with the fill it had at rest or selected", async () => {
       const host = hostState([thread("a"), thread("b"), thread("snoozed")]);
       host.lifecycle = lifecycle(["snoozed"]);
       const view = mount(host, { activeThreadId: "a", isCompactViewport: true });
@@ -1539,7 +1564,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         return [fill, hidden];
       };
       const ACTIVE_LIFT = [["bg-state-active"], true];
-      const RESTING_LIFT = [["bg-sidebar-accent"], true];
+      const RESTING_LIFT = [[], true];
       assert.deepEqual([await lifted("a"), await lifted("snoozed")], [ACTIVE_LIFT, RESTING_LIFT]);
       view.updateInbox({ activeThreadId: "snoozed" });
       assert.deepEqual([await lifted("snoozed"), await lifted("b")], [ACTIVE_LIFT, RESTING_LIFT]);

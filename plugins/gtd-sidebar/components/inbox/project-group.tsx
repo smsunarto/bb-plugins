@@ -75,12 +75,10 @@ export function ProjectGroup({
   const isCoarsePointer = usePointerCoarse();
   const useTouchSheet = isCompactViewport && isCoarsePointer;
   const [touchSheetOpen, setTouchSheetOpen] = useState(false);
-  const [touchPressed, setTouchPressed] = useState(false);
   const longPress = useIosLongPress<HTMLElement>(() => setTouchSheetOpen(true), {
     enabled: useTouchSheet,
     resolve: (element) => element.closest<HTMLElement>(".gtd-project-group-header"),
     mouse: false,
-    onPressChange: (target) => setTouchPressed(target !== null),
   });
   const hasReorderMenu = onMoveUp !== undefined || onMoveDown !== undefined;
   // Snoozed and Settled hold threads the user put away: their headers carry
@@ -97,7 +95,6 @@ export function ProjectGroup({
       expanded={expanded}
       isCompactViewport={isCompactViewport}
       useTouchSheet={useTouchSheet}
-      touchPressed={touchPressed}
       isDropOver={drop.isOver}
       hasReorderMenu={hasReorderMenu}
       onToggle={onToggle}
@@ -148,7 +145,6 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   expanded: boolean;
   isCompactViewport: boolean;
   useTouchSheet: boolean;
-  touchPressed: boolean;
   isDropOver: boolean;
   hasReorderMenu: boolean;
   onToggle: () => void;
@@ -169,7 +165,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       expanded,
       isCompactViewport,
       useTouchSheet,
-      touchPressed,
       isDropOver,
       hasReorderMenu,
       onToggle,
@@ -208,7 +203,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         className={cn(
           "gtd-project-group-header group/pg",
           isCompactViewport && "gtd-project-group-header-touch",
-          useTouchSheet && touchPressed && "bg-sidebar-accent",
         )}
         data-drop-target={isDropOver ? "true" : undefined}
         data-new-focus-visible={newFocusVisible}
