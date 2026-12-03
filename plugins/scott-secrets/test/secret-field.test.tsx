@@ -58,17 +58,23 @@ const secretPayload = {
   fields: [{ name: "API_TOKEN", description: null }],
 };
 
+/** The bb glyph a button draws, read from the host icon's `data-icon`. */
+function glyph(button: HTMLElement): string | null {
+  return button.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null;
+}
+
 test("Paste and Show are icon buttons named for their field", () => {
   const slot = form(SECRET_REQUEST_RENDERER, secretPayload);
-  for (const name of ["Paste API_TOKEN", "Show API_TOKEN"]) {
-    const button = slot.getByRole("button", { name });
-    // An icon, not a word: no visible text inside the button.
-    expect(button.textContent?.trim()).toBe("");
-    expect(button.querySelector("[aria-hidden=true], svg")).not.toBeNull();
-  }
+  const paste = slot.getByRole("button", { name: "Paste API_TOKEN" });
+  const show = slot.getByRole("button", { name: "Show API_TOKEN" });
+  // An icon, not a word: no visible text inside either button.
+  expect(paste.textContent?.trim()).toBe("");
+  expect(show.textContent?.trim()).toBe("");
+  expect(glyph(paste)).toBe("scott-secrets/clipboard-paste");
+  expect(glyph(show)).toBe("Eye");
 });
 
-test("Show flips to Hide and unmasks the field", () => {
+test("Show flips to Hide, EyeOff and an unmasked field, and back", () => {
   const slot = form(SECRET_REQUEST_RENDERER, secretPayload);
   const input = slot.getByLabelText("API_TOKEN") as HTMLInputElement;
   expect(input.type).toBe("password");
@@ -76,8 +82,11 @@ test("Show flips to Hide and unmasks the field", () => {
   expect(input.type).toBe("text");
   const hide = slot.getByRole("button", { name: "Hide API_TOKEN" });
   expect(hide.textContent?.trim()).toBe("");
+  expect(glyph(hide)).toBe("EyeOff");
+  expect(slot.queryByRole("button", { name: "Show API_TOKEN" })).toBeNull();
   fireEvent.click(hide);
   expect(input.type).toBe("password");
+  expect(glyph(slot.getByRole("button", { name: "Show API_TOKEN" }))).toBe("Eye");
 });
 
 test("Paste fills the field from the clipboard on one line", async () => {
@@ -100,5 +109,6 @@ test("the sudo form's Show is an icon button too, with no Paste", () => {
   });
   const show = slot.getByRole("button", { name: "Show sudo password" });
   expect(show.textContent?.trim()).toBe("");
+  expect(glyph(show)).toBe("Eye");
   expect(slot.queryByRole("button", { name: /^Paste/u })).toBeNull();
 });

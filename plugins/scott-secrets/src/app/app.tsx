@@ -65,8 +65,8 @@ function describedBy(...ids: Array<string | false | null | undefined>): string |
   return present.length > 0 ? present.join(" ") : undefined;
 }
 
-/** Wide enough for an iPhone tap: 44px on a coarse pointer in the compact layout. */
-const TOUCH = "max-md:pointer-coarse:min-h-11";
+/** Tall enough for a finger: 44px on any coarse pointer, landscape phones above md included. */
+const TOUCH = "pointer-coarse:min-h-11";
 
 function InvalidRequest({ cancel, what }: { cancel: () => Promise<void>; what: string }) {
   return (
@@ -118,7 +118,7 @@ function Actions({
 }
 
 /**
- * An icon button inside a secret field: the kit's input-group button, 44px on a phone, with
+ * An icon button inside a secret field: the kit's input-group button, 44px on a coarse pointer, with
  * its short name in a tooltip and the field's name in its accessible name.
  */
 function FieldAction(props: {
@@ -135,6 +135,8 @@ function FieldAction(props: {
         <InputGroupButton
           type="button"
           size="icon-xs"
+          // 44px on any coarse pointer, landscape phones and tablets above md included.
+          className="pointer-coarse:size-11"
           aria-label={props.label}
           // The press leaves focus in the field, so a phone keeps its keyboard up.
           onPointerDown={(event) => event.preventDefault()}
@@ -182,7 +184,7 @@ function SecretField(props: {
   };
 
   return (
-    <InputGroup>
+    <InputGroup className="pointer-coarse:h-11">
       <InputGroupInput
         id={props.id}
         name={props.name}
@@ -207,7 +209,9 @@ function SecretField(props: {
         }}
         onChange={(event) => props.onChange(event.target.value)}
         disabled={props.disabled}
-        className="font-mono"
+        // The kit grows a field and its 16px text for touch only below md; a landscape
+        // phone is wider, so match it on every coarse pointer.
+        className="font-mono pointer-coarse:h-11 pointer-coarse:text-base"
       />
       <InputGroupAddon align="inline-end">
         <TooltipProvider delayDuration={300}>
@@ -331,6 +335,7 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
               type="button"
               size="sm"
               variant="outline"
+              className={TOUCH}
               disabled={busy !== null}
               onClick={() => void pasteDotenvBlock()}
             >
