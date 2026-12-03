@@ -166,6 +166,10 @@ describe("round 1, finding 5: retries keep the version the save was typed over",
     await pause();
     expect(serverText(task).title).toBe("Rename");
     expect(a.saver.draftOf(task, "title")).toBeUndefined();
+    // Round 10: every failed attempt was the one step, which the landed resend answers.
+    expect(await a.data.undo()).toBe(true);
+    await pause();
+    expect(serverText(task).title).toBe("Base");
   });
 });
 

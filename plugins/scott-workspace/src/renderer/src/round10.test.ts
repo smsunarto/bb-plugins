@@ -312,3 +312,62 @@ for (const pressed of ["after", "before"] as const)
     // One step: nothing left to undo.
     expect(await w.data.undo()).toBe(false);
   });
+
+it("round 10, lost reply: a save that keeps failing with no answer is prompted once per press, not in a loop", async () => {
+  const id = resetServer().run({ kind: "createTask", task: make("Base") }).taskId!;
+  const w = await window("A");
+  const c = clientOf(w);
+  let sends = 0;
+  w.data.connect({
+    ...c,
+    run: (op, wid) =>
+      op.kind === "updateTask" && op.patch.title
+        ? (++sends, Promise.reject(new Error("Disconnected before reply")))
+        : c.run(op, wid),
+  });
+  await settle();
+  w.saver.save(id, "title", "Mine", w.seen(id, "title"), renamed(w));
+  await settle();
+  const before = sends;
+  void w.data.undo();
+  for (let i = 0; i < 20; i++) await settle();
+  expect(sends - before).toBeLessThanOrEqual(1);
+});
+
+it("round 10, lost reply: typing a new title after a lost reply resends it first, and Undo walks both back", async () => {
+  const id = resetServer().run({ kind: "createTask", task: make("Base") }).taskId!;
+  const w = await window("A");
+  const c = clientOf(w);
+  let lose!: () => void;
+  let sends = 0;
+  w.data.connect({
+    ...c,
+    ...reads(c),
+    run: async (op, wid) => {
+      if (op.kind === "updateTask" && op.patch.title && ++sends === 1) {
+        await c.run(op, wid);
+        return new Promise(
+          (_, reject) => (lose = () => reject(new Error("Disconnected before reply"))),
+        );
+      }
+      return c.run(op, wid);
+    },
+  });
+  await settle();
+  w.saver.save(id, "title", "Mine", w.seen(id, "title"), renamed(w));
+  await settle();
+  readsDown.on = true;
+  lose();
+  await settle();
+  w.saver.save(id, "title", "Other", w.saver.shownOf(id, "title", "rename"), renamed(w));
+  await settle();
+  await pause();
+  readsDown.on = false;
+  await w.sync();
+  await pause();
+  expect(row().title).toBe("Other");
+  expect(await w.data.undo()).toBe(true);
+  expect(row().title).toBe("Mine");
+  expect(await w.data.undo()).toBe(true);
+  expect(row().title).toBe("Base");
+});

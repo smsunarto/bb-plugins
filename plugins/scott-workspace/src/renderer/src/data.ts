@@ -619,12 +619,14 @@ async function settled(): Promise<void> {
   const slow = setTimeout(() => (note = toast(t("shell.undoWaiting"))), 300);
   try {
     // An answer can send another write (the saver's next edit), and a lost reply waits for its resend, which the saver
-    // makes after a read that reaches the server: wait for those too, reading to prompt it.
+    // makes after a read that reaches the server: wait for those too, reading once to prompt it.
+    let prompted = false;
     for (;;) {
       if (outstanding.size) await Promise.allSettled(outstanding);
       else if (lostStep()) {
         const resent = new Promise<void>((r) => (lostChanged = r));
-        void refresh();
+        if (!prompted) void refresh();
+        prompted = true;
         await resent;
       } else break;
     }
