@@ -150,6 +150,12 @@ function render(
           };
         },
         resolveAsk: () => ({ state: "answered", warnings: [] }),
+        moveSteps: (input: { at: number; mark?: { index: number; outcome: unknown } }) => ({
+          progress: {
+            at: input.at,
+            outcomes: [input.mark?.index === 0 ? input.mark.outcome : null, null],
+          },
+        }),
         crew: () => ({ items: state.crew ?? [] }),
         defer: (input: unknown) => {
           state.deferred?.push(input);
@@ -272,6 +278,32 @@ test("rows and cards open their targets", async () => {
       },
     },
   ]);
+});
+
+test("a steps ask opens the same stepper as the banner, with no Other…", async () => {
+  const stepsAsk: QueueItem = {
+    ...decision,
+    key: "ask:a9",
+    id: "a9",
+    askKind: "access",
+    text: "Set up the Convex project",
+    options: [],
+    steps: [
+      { title: "Create a project named game-studio", action: { kind: "confirm" } },
+      { title: "Pick the region", action: { kind: "choice", options: ["EU", "US"] } },
+    ],
+  };
+  const { slot } = render({ ...seeded, asks: [stepsAsk] });
+  fireEvent.click(await slot.findByRole("button", { name: /Set up the Convex project/u }));
+  const answer = await slot.findByTestId("captain-overview-answer");
+  expect(answer.textContent).toContain("Step 1 of 2");
+  expect(within(answer).queryByRole("button", { name: "Other…" })).toBeNull();
+  fireEvent.click(within(answer).getByRole("button", { name: "Done" }));
+  await waitFor(() =>
+    expect(
+      slot.inspection.rpcCalls.filter((call) => call.method === "moveSteps").map((c) => c.input),
+    ).toEqual([{ askId: "a9", at: 0, mark: { index: 0, outcome: { kind: "done" } } }]),
+  );
 });
 
 test("without an external file target, ↗ shows bb's Info tab instead", async () => {

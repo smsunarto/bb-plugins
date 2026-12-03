@@ -5,6 +5,13 @@
  * tab shows; bb keeps a hidden tab mounted.
  */
 import {
+  GuidedSteps,
+  isStepsAsk,
+  StepRequestsProvider,
+  type StepRequests,
+  type StepsAsk,
+} from "./banner-steps.tsx";
+import {
   Markdown,
   experimental_Icon as Icon,
   useRealtimeConnectionState,
@@ -129,6 +136,21 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   );
   const listed = tasks.data;
   const drived = drive.data;
+  // Steps read their bound secret requests from this visibility-gated crew read.
+  const stepRequests = useMemo<StepRequests>(
+    () => ({
+      // Loaded with none bound is an empty list; not loaded yet is undefined, so a step says checking.
+      secretSteps: crew.data === undefined ? undefined : (crew.data.secretSteps ?? []),
+      failed: crew.error !== null,
+      // A handed-over value settles on the server: read the step's request and its progress again.
+      refetch: () => {
+        void crew.refetch();
+        void asks.refetch();
+      },
+    }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- refetch is stable per query
+    [crew.data, crew.error],
+  );
 
   return (
     // bb's tab container clips; the tab scrolls itself.
@@ -152,7 +174,9 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
               {asked === undefined ? null : asked.length === 0 ? (
                 <Empty>Nothing needs you.</Empty>
               ) : (
-                <NeedsYouRows captainId={threadId} items={asked} now={now} />
+                <StepRequestsProvider value={stepRequests}>
+                  <NeedsYouRows captainId={threadId} items={asked} now={now} />
+                </StepRequestsProvider>
               )}
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
             </ReadState>
@@ -550,7 +574,11 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
           )}
         </button>
       </Item>
-      {open ? <Answer id={panel} captainId={captainId} item={item} /> : null}
+      {!open ? null : isStepsAsk(item) && !isSending(item) ? (
+        <StepsAnswer id={panel} captainId={captainId} item={item} />
+      ) : (
+        <Answer id={panel} captainId={captainId} item={item} />
+      )}
     </li>
   );
 }
@@ -767,6 +795,41 @@ function OtherButton({ hasDraft, onOpen }: { hasDraft: boolean; onOpen: () => vo
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
       ) : null}
     </Button>
+  );
+}
+
+/** A steps ask's row opened: its detail and the same stepper the banner shows. */
+function StepsAnswer({ id, captainId, item }: { id: string; captainId: string; item: StepsAsk }) {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { later } = useItemCommands(captainId, item.key, root, setError);
+  return (
+    <div
+      id={id}
+      ref={setRoot}
+      tabIndex={-1}
+      className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
+      data-testid="captain-overview-answer"
+    >
+      <Markdown
+        content={item.detail}
+        className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
+      />
+      <GuidedSteps
+        item={item}
+        later={(until) => {
+          // The ask leaves the list; it comes back closed.
+          setOpenAsk(captainId, null);
+          later(until);
+        }}
+        onError={setError}
+      />
+      {error ? (
+        <Alert variant="destructive" role="none">
+          <AlertDescription className="break-words">{error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </div>
   );
 }
 

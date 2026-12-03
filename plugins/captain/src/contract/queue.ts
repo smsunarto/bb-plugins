@@ -6,6 +6,7 @@
 
 import type { BrowserSessionRef, ItemLink } from "./link.ts";
 import type { ShipPath, ShipPreview } from "./ship.ts";
+import type { Step, StepProgress } from "./steps.ts";
 
 export type { BrowserSessionRef, ItemLink };
 
@@ -47,6 +48,10 @@ export type AskItem = {
   link?: ItemLink | null;
   /** An access ask's browser-automation session, opened from the banner; absent when none. */
   browser?: BrowserSessionRef | null;
+  /** A steps ask's steps, which the banner walks one at a time; absent for any other ask. */
+  steps?: Step[];
+  /** Where the user is in `steps`, saved on the server; absent until the first move. */
+  stepProgress?: StepProgress;
   snoozedUntil: number | null;
   skipOrder: number | null;
 };
@@ -55,7 +60,14 @@ export type AskItem = {
  * What a pending secret request asks for: the variable names and the purpose,
  * never a value. Read from the request's own form data.
  */
-export type SecretRequestRef = { names: string[]; purpose: string | null };
+export type SecretRequestRef = {
+  names: string[];
+  purpose: string | null;
+  /** The dotenv file the request writes, so a secret step finds its request; absent on older reads. */
+  path?: string;
+  /** Every variable the request names, before `names` is capped for the banner. */
+  count?: number;
+};
 
 /**
  * What a pending `bb secret sudo` approval runs: the command, the machine and
@@ -85,6 +97,11 @@ export type BlockedItem = {
    * Captain's own (`threadId` is then the Captain's); absent otherwise.
    */
   secret?: SecretRequestRef | null;
+  /**
+   * The open steps ask and step this secret request is bound to (by
+   * `bb captain ask bind`, stored on the ask); the banner shows it inline there.
+   */
+  claim?: { askId: string; step: number } | null;
   /** Set for a pending `bb secret sudo` approval, in a crew thread or the Captain's own. */
   sudo?: SudoRequestRef | null;
   /**

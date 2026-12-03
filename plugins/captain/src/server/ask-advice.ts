@@ -5,13 +5,17 @@
  * are skipped, since the Captain marked or linked them on purpose.
  */
 
-export type AskAdviceCode = "prose_choices" | "raw_ids" | "wall_of_text";
+export type AskAdviceCode = "prose_choices" | "numbered_steps" | "raw_ids" | "wall_of_text";
 
 /** Highest priority first; only the first that fires is said. */
 const TIPS: ReadonlyArray<readonly [AskAdviceCode, string]> = [
   [
     "prose_choices",
     "the choices read as prose; give each as --option so they show as buttons the user clicks",
+  ],
+  [
+    "numbered_steps",
+    "the detail lists numbered steps for the user; give them with --steps-file so the banner walks them one at a time",
   ],
   [
     "raw_ids",
@@ -37,6 +41,8 @@ const PROSE_CHOICES = [
   /\b[A-D]\/[A-D]\b/u,
   /\(recommended\)/iu,
 ];
+/** Two or more numbered list lines: a manual task written out as prose steps. */
+const NUMBERED_LINE = /^[ \t]*\d{1,2}[.)][ \t]+\S/gmu;
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu;
 const HEX_RUN = /\b[0-9a-f]{12,}\b/iu;
 // bb and Captain internals: thread, project, environment ids and the like.
@@ -61,12 +67,21 @@ export function askAdviceCodes(
   text: string,
   detail: string,
   options: readonly string[],
+  /** `steps`: the ask already has `--steps-file`. */
+  context: { steps?: boolean } = {},
 ): AskAdviceCode[] {
   const line = prose(text);
   const body = prose(detail);
   const codes = new Set<AskAdviceCode>();
   if (options.length < 2 && PROSE_CHOICES.some((pattern) => pattern.test(`${line}\n${body}`))) {
     codes.add("prose_choices");
+  }
+  if (
+    !context.steps &&
+    options.length < 2 &&
+    (detail.slice(0, SCAN_LIMIT).match(NUMBERED_LINE)?.length ?? 0) >= 2
+  ) {
+    codes.add("numbered_steps");
   }
   if (UUID.test(line) || HEX_RUN.test(line) || INTERNAL_ID.test(line)) codes.add("raw_ids");
   const trimmed = detail.trim();
@@ -75,7 +90,12 @@ export function askAdviceCodes(
 }
 
 /** One tip for the ask's highest-priority issue, or null when it reads well. */
-export function askAdvice(text: string, detail: string, options: readonly string[]): string | null {
-  const first = askAdviceCodes(text, detail, options)[0];
+export function askAdvice(
+  text: string,
+  detail: string,
+  options: readonly string[],
+  context: { steps?: boolean } = {},
+): string | null {
+  const first = askAdviceCodes(text, detail, options, context)[0];
   return first === undefined ? null : (TIPS.find(([code]) => code === first)?.[1] ?? null);
 }

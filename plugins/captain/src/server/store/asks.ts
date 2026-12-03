@@ -1,7 +1,14 @@
+import type { z } from "zod";
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
 import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
+import {
+  stepProgressSchema,
+  stepsSchema,
+  type Step,
+  type StepProgress,
+} from "../../contract/steps.ts";
 import type { ShipVerdict } from "../roles.ts";
 import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
 import type { Database } from "./migrations.ts";
@@ -87,6 +94,10 @@ export type Ask = {
   browser: BrowserSessionRef | null;
   /** Each option's one-line explanation, aligned with `options`; empty when none has one. */
   optionDetails: (string | null)[];
+  /** A steps ask's steps, walked one at a time in the banner; null for any other ask. */
+  steps: Step[] | null;
+  /** Where the user is in `steps`; null until the first move, and for an ask without steps. */
+  stepProgress: StepProgress | null;
   askedAt: number;
   answer: string | null;
   /** A plan ask's Request changes text, written with its answer; null otherwise. */
@@ -115,6 +126,10 @@ type AskRecord = ActionRecord & {
   options: string | null;
   /** JSON array aligned with `options`; null when no option has a detail. */
   option_details: string | null;
+  /** JSON `Step[]`; null for an ask without steps. */
+  steps: string | null;
+  /** JSON `StepProgress`; null until the user first moves. */
+  step_progress: string | null;
   asked_at: number;
   answer: string | null;
   feedback: string | null;
@@ -144,6 +159,8 @@ function toAsk(row: AskRecord): Ask {
     ...actionOf(row),
     optionDetails:
       row.option_details === null ? [] : (JSON.parse(row.option_details) as (string | null)[]),
+    steps: parseColumn(stepsSchema, row.steps),
+    stepProgress: parseColumn(stepProgressSchema, row.step_progress),
     askedAt: row.asked_at,
     answer: row.answer,
     feedback: row.feedback ?? null,
@@ -156,6 +173,30 @@ function toAsk(row: AskRecord): Ask {
     skipOrder: row.skip_order,
   };
 }
+
+/** A JSON column read back through its schema; null when empty or unreadable. */
+function parseColumn<T>(schema: z.ZodType<T>, json: string | null): T | null {
+  if (json == null) return null;
+  try {
+    const parsed = schema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The open asks of one Captain with a secret step, and whether there is one.
+ * Both name `answer IS NULL AND steps IS NOT NULL`, so they search the
+ * `asks_open_steps` partial index rather than scan answered history.
+ */
+export const OPEN_SECRET_STEP_ASKS_SQL = `SELECT * FROM asks
+  WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
+    AND steps LIKE '%"kind":"secret"%'
+  ORDER BY asked_at, rowid`;
+export const HAS_OPEN_SECRET_STEP_SQL = `SELECT 1 AS one FROM asks
+  WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
+    AND steps LIKE '%"kind":"secret"%' LIMIT 1`;
 
 export function asksTables(db: Database) {
   const selectAsk = db.prepare<[string], AskRecord>("SELECT * FROM asks WHERE id = ?");
@@ -174,6 +215,19 @@ export function asksTables(db: Database) {
         )
         .all(captainId)
         .map(toAsk);
+    },
+    /**
+     * This Captain's open asks with a secret step, oldest first: only rows whose
+     * steps name one are read and parsed. The crew read binds their requests.
+     */
+    openSecretStepAsks(captainId: string): Ask[] {
+      return db.prepare<[string], AskRecord>(OPEN_SECRET_STEP_ASKS_SQL).all(captainId).map(toAsk);
+    },
+    /** Whether one of this Captain's open asks has a secret step, without reading the rows. */
+    hasOpenSecretStep(captainId: string): boolean {
+      return (
+        db.prepare<[string], { one: number }>(HAS_OPEN_SECRET_STEP_SQL).get(captainId) !== undefined
+      );
     },
     /** Open or undelivered asks for one Captain, oldest first (filtered in SQL). */
     pendingAsksOf(captainId: string): Ask[] {
@@ -279,12 +333,21 @@ export function asksTables(db: Database) {
         | "link"
         | "browser"
         | "optionDetails"
+        | "steps"
+        | "stepProgress"
         | keyof Defer
       > &
         Partial<
           Pick<
             Ask,
-            "head" | "verdict" | "shipPath" | "shipData" | "link" | "browser" | "optionDetails"
+            | "head"
+            | "verdict"
+            | "shipPath"
+            | "shipData"
+            | "link"
+            | "browser"
+            | "optionDetails"
+            | "steps"
           >
         >,
     ): Ask {
@@ -297,8 +360,8 @@ export function asksTables(db: Database) {
         const id = `a${(last ?? 0) + 1}`;
         db.prepare(
           `INSERT INTO asks (id, captain_id, task_key, kind, head, verdict, ship_path, ship_data, text, detail, options, option_details, asked_at,
-             link_url, link_label, link_bb_browser, browser_session)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             link_url, link_label, link_bb_browser, browser_session, steps)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id,
           ask.captainId,
@@ -316,6 +379,7 @@ export function asksTables(db: Database) {
             : null,
           ask.askedAt,
           ...actionColumns({ link: ask.link ?? null, browser: ask.browser ?? null }),
+          ask.steps == null ? null : JSON.stringify(ask.steps),
         );
         return toAsk(selectAsk.get(id) as AskRecord);
       })();
@@ -326,6 +390,36 @@ export function asksTables(db: Database) {
         `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ?
          WHERE id = ? AND answer IS NULL`,
       ).run(...actionColumns(action), id);
+    },
+    /**
+     * Change an open steps ask's progress from what it holds now. `change`
+     * gets the ask as stored and returns the new progress, or null to leave
+     * it; it may throw to refuse. The write is compare-and-set on the stored
+     * text, so progress built from an older read never lands: a lost race
+     * reads again and asks `change` again. Null once the ask is answered or
+     * gone. Call it after any await, never with progress read before one.
+     */
+    updateStepProgress(
+      id: string,
+      change: (ask: Ask) => StepProgress | null,
+    ): { progress: StepProgress | null; changed: boolean } | null {
+      const read = db.prepare<[string], AskRecord>(
+        "SELECT * FROM asks WHERE id = ? AND answer IS NULL AND steps IS NOT NULL",
+      );
+      const write = db.prepare(
+        "UPDATE asks SET step_progress = ? WHERE id = ? AND answer IS NULL AND step_progress IS ?",
+      );
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const row = read.get(id);
+        if (row === undefined) return null;
+        const ask = toAsk(row);
+        const next = change(ask);
+        if (next === null) return { progress: ask.stepProgress, changed: false };
+        if (write.run(JSON.stringify(next), id, row.step_progress).changes > 0) {
+          return { progress: next, changed: true };
+        }
+      }
+      throw new Error(`the progress of ${id} kept changing; try again`);
     },
     /** Persist a captured ship-review snapshot for a ship ask if none is stored yet; true when it wrote. */
     setAskShipData(id: string, shipData: string): boolean {

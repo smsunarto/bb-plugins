@@ -56,6 +56,7 @@ import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { PLAN_APPROVE, PLAN_CHANGES, PLAN_HOLD } from "../contract/plan.ts";
 import { PlanFeedback } from "./plan-feedback.tsx";
+import { foldClaimedSecrets } from "../contract/steps.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import {
   BrowserPreview,
@@ -72,6 +73,12 @@ import {
   type SessionState,
 } from "./banner-actions.tsx";
 import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
+import {
+  GuidedSteps,
+  isStepsAsk,
+  StepRequestsProvider,
+  type StepRequests,
+} from "./banner-steps.tsx";
 import {
   BannerLoadingPlaceholder,
   PreConfirmationPlaceholder,
@@ -285,13 +292,31 @@ function Banner({
   const now = useNow([asks.data?.items, crew.data?.items, notes.data?.items]);
   const allItems = useMemo(() => {
     const sessions = crew.data?.sessions;
-    return [
-      ...withTaskSessions(asks.data?.items ?? NO_ITEMS, sessions),
-      ...(crew.data?.items ?? NO_ITEMS),
-      ...withTaskSessions(notes.data?.items ?? NO_ITEMS, sessions),
-    ];
-  }, [asks.data, crew.data, notes.data]);
+    return foldClaimedSecrets(
+      [
+        ...withTaskSessions(asks.data?.items ?? NO_ITEMS, sessions),
+        ...(crew.data?.items ?? NO_ITEMS),
+        ...withTaskSessions(notes.data?.items ?? NO_ITEMS, sessions),
+      ],
+      now,
+    );
+  }, [asks.data, crew.data, notes.data, now]);
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
+  // Steps read their bound secret requests from this crew read, never one of their own.
+  const stepRequests = useMemo<StepRequests>(
+    () => ({
+      // Loaded with none bound is an empty list; not loaded yet is undefined, so a step says checking.
+      secretSteps: crew.data === undefined ? undefined : (crew.data.secretSteps ?? []),
+      failed: crew.error !== null,
+      // A handed-over value settles on the server: read the step's request and its progress again.
+      refetch: () => {
+        void crew.refetch();
+        void asks.refetch();
+      },
+    }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- refetch is stable per query
+    [crew.data, crew.error],
+  );
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const inProgress = useInProgressBannerState(
     captainId,
@@ -319,22 +344,24 @@ function Banner({
     (item) => item.snoozedUntil !== null && item.snoozedUntil > now,
   ).length;
   return (
-    <Queue
-      captainId={captainId}
-      items={items}
-      tasksRead={tasksRead}
-      inProgress={inProgress}
-      bannerLayout={bannerLayout}
-      onSaveBannerLayout={onSaveBannerLayout}
-      placeholderHeightRef={placeholderHeightRef}
-      laterCount={laterCount}
-      now={now}
-      crewReady={crew.data !== undefined}
-      notesReady={notesReady}
-      asksError={asks.error?.message}
-      crewError={crew.error?.message}
-      notesError={notesError}
-    />
+    <StepRequestsProvider value={stepRequests}>
+      <Queue
+        captainId={captainId}
+        items={items}
+        tasksRead={tasksRead}
+        inProgress={inProgress}
+        bannerLayout={bannerLayout}
+        onSaveBannerLayout={onSaveBannerLayout}
+        placeholderHeightRef={placeholderHeightRef}
+        laterCount={laterCount}
+        now={now}
+        crewReady={crew.data !== undefined}
+        notesReady={notesReady}
+        asksError={asks.error?.message}
+        crewError={crew.error?.message}
+        notesError={notesError}
+      />
+    </StepRequestsProvider>
   );
 }
 
@@ -352,7 +379,7 @@ function withTaskSessions<T extends QueueItem>(
   const byTask = new Map(sessions.map((each) => [each.task, each]));
   return items.map((item) => {
     if (item.kind !== "ask" && item.kind !== "note") return item;
-    if (item.kind === "ask" && item.askKind !== "access") return item;
+    if (item.kind === "ask" && (item.askKind !== "access" || isStepsAsk(item))) return item;
     if (item.kind === "note" && item.noteKind !== "blocker") return item;
     const held = item.task === null ? undefined : byTask.get(item.task);
     if (held === undefined) return item;
@@ -1507,6 +1534,8 @@ function QueueAskFooter({
             />
           ))}
         />
+      ) : isStepsAsk(item) && item.answer === null && !model.pending && !editing ? (
+        <GuidedSteps key={item.key} item={item} later={model.later} onError={model.setError} />
       ) : editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
           <BannerAnswerEditor
@@ -2649,7 +2678,11 @@ function Detail({
             if (!open) revealFocusedDetail(event.currentTarget, () => setOpen(true));
           }}
         >
-          <Markdown content={content} className={DETAIL_TEXT} />
+          {/* bb's Markdown fills in after mount: `min-h-lh` keeps a line so the reveal measures it. */}
+          <Markdown
+            content={content}
+            className={cn(DETAIL_TEXT, content.trim() !== "" && "min-h-lh")}
+          />
         </div>
       </div>
       <Button

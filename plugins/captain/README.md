@@ -28,6 +28,7 @@ bb captain tell --all --rule --message "Never push to main."
 bb captain tell --stalled --message-file nudge.md
 bb captain ask "Pick the Unity account" --task PLUG-19 --option Studio --option Personal --detail-file why.md
 bb captain ask --kind plan "Approve the plan for plan asks" --task PLUG-19 --plan-file plan.md
+bb captain ask "Set up the Convex project and deploy key" --kind access --task PLUG-21 --detail-file why.md --steps-file steps.json
 bb captain ask resolve a7 --answer Studio
 bb captain ask resolve a8 --answer "Request changes" --feedback "Split the store change out"
 bb captain ask show a7
@@ -50,6 +51,42 @@ Split the store change out
 Approve and Hold arrive as the ordinary one-line answer. An older decision ask whose text starts `Approve the plan` or `Review the plan` still shows its detail as a plan, with its own options.
 
 When a crew thread waits in bb's plan mode, its row shows that plan inline (from the interaction's `subject.plan`) with **Review in thread**, which opens the thread's own plan form. The user answers there; Captain never answers it.
+
+### Guided steps
+
+A manual task of two or more steps goes in as `--steps-file` on an access ask. The banner shows one step at a time: "Step 2 of 4", a progress bar, the step's title and Markdown body, its one control, and Back / Next. Next unlocks once the step is done. Progress is saved on the server, so a reload or another device resumes at the same step. The last step's Finish answers the ask with one line, such as `Finished 4 steps: 1 done · 2 done · 3 chose EU · 4 CONVEX_DEPLOY_KEY sent`. Every outcome is in the answer whole: the step caps keep the longest one under the answer limit, one-line surfaces preview it, and `bb captain ask show` prints it in full and lists each step's outcome. Nothing else answers an open steps ask: `bb captain ask resolve` and the answer box refuse it and list the steps not done.
+
+`--steps-file` takes a path on the calling machine, or `drive:<path>` for a file in the Captain's Drive, such as `drive:crew/BBP-12-steps.json`.
+
+```json
+{
+  "steps": [
+    {
+      "title": "Sign in to the Convex dashboard",
+      "body": "Use the **team** account.",
+      "action": { "kind": "link", "url": "https://dashboard.convex.dev", "label": "Open dashboard" }
+    },
+    { "title": "Create a project named game-studio", "action": { "kind": "confirm" } },
+    { "title": "Pick the region", "action": { "kind": "choice", "options": ["EU", "US"] } },
+    {
+      "title": "Paste the deploy key",
+      "action": { "kind": "secret", "name": "CONVEX_DEPLOY_KEY", "env": ".env.local" }
+    }
+  ]
+}
+```
+
+- 1 to 12 steps. A title is one line of ≤80 characters; a body is Markdown of ≤2000.
+- `link`: an `https:` URL (nothing else, loopback included, and no spaces), an optional `label` and `bbBrowser`. The steps file and the button check it the same way. The step unlocks once the page observably opened; when `window.open` returns nothing (a blocked pop-up), the step says so, offers the page as a plain link and waits for Done. Already done also unlocks it.
+- `confirm`: a Done button, with an optional `label`.
+- `choice`: 2 to 4 options, each one line of ≤32 characters with no `"`; the pick is recorded.
+- `secret`: a variable `name` and the dotenv file `env` it goes to. The step fills the one `bb secret request <name> --write-env <env>` bound to it.
+  - Binding: run the request in the background from the checkout root of the Captain or the task's crew thread, then `bb captain ask bind aN --step N` from that thread (the Captain binds a crew's with `--thread <crew>`). The server checks the request is pending, in the Captain's or the task's crew thread, for that one variable alone, and writes the file `env` resolves to in that checkout; no other step may hold it. The binding is stored on the ask and never changes. Nothing binds on its own: an unbound step says it is waiting for the request.
+  - Status: the crew read reads each bound request by its id, within its deadline. Pending shows the masked box; not read yet shows "Checking…"; submitted (through the box or bb's own form) records `sent`; cancelled or gone records the binding cancelled, and a new bind replaces it.
+  - Hand-off: the box hands the value straight to the bound request through bb's `threads.interactions.respond`, and says "Checking…" until the server reads it submitted. The box is keyed by the bound request, so a new binding starts empty. The secrets plugin writes the file after: whoever ran the request checks that command's exit status and summary before using the variable.
+  - The value never reaches Captain's RPCs, database, answers or task comments. The bound request's banner row is folded into the step while the ask shows, and comes back when the ask is snoozed.
+- A steps ask takes no `--option`, `--url` or `--browser-session`; its steps carry the buttons.
+- A plain ask whose detail lists numbered steps gets a `tip:` to use `--steps-file`; prose is never turned into steps.
 
 Long text goes through a file on the calling machine (`--message-file`, `--detail-file`). The stdin flags (`--message-stdin`, `--detail-stdin`) take one line only, as every bb plugin CLI stdin flag does.
 

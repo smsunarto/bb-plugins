@@ -409,10 +409,12 @@ const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 /** A request names at most this many variables on the banner; the form shows all. */
 const SECRET_NAMES_MAX = 20;
 const SECRET_PURPOSE_MAX = 300;
+const SECRET_PATH_MAX = 4_000;
 
 /**
  * What a pending secret request asks for, read from its form data: only each
- * field's `name` and the request's `purpose`. Nothing else in the payload is
+ * field's `name`, the request's `purpose`, and the dotenv `path` it writes,
+ * which a secret step matches on. Nothing else in the payload is
  * read, and a pending form holds no value; the values arrive only in the
  * resolution, which this never touches. Null for any other interaction.
  */
@@ -420,15 +422,23 @@ export function secretRequestOf(interaction: unknown): SecretRequestRef | null {
   const data = secretsFormData(interaction, SECRET_RENDERER) as {
     fields?: unknown;
     purpose?: unknown;
+    destination?: { path?: unknown } | null;
   } | null;
   if (data === null) return null;
   const fields = Array.isArray(data.fields) ? (data.fields as unknown[]) : [];
-  const names = fields
+  const valid = fields
     .map((field) => (field as { name?: unknown } | null)?.name)
-    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name))
-    .slice(0, SECRET_NAMES_MAX);
+    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name));
+  const names = valid.slice(0, SECRET_NAMES_MAX);
   if (names.length === 0) return null;
-  return { names, purpose: oneLine(data.purpose, SECRET_PURPOSE_MAX) };
+  const path = data.destination?.path;
+  return {
+    names,
+    // Every field, valid name or not: a secret step binds only a one-field request.
+    count: fields.length,
+    purpose: oneLine(data.purpose, SECRET_PURPOSE_MAX),
+    ...(typeof path === "string" && path !== "" && path.length <= SECRET_PATH_MAX ? { path } : {}),
+  };
 }
 
 /**
