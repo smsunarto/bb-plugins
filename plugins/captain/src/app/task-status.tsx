@@ -9,7 +9,7 @@ import {
 } from "../contract/ship.ts";
 import { crewWaitingOn } from "../contract/crew-activity.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import { GithubPrLink } from "./pr-link.tsx";
+import { GithubPrLink, githubPrLinkName } from "./pr-link.tsx";
 import { CrewClock } from "./elapsed.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
@@ -121,8 +121,9 @@ function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem
   const onCaptain = taskWaitingOn(task) === "captain";
   return {
     name: waitingOnShip ? "GitMerge" : onCaptain ? "Clock" : CREW_GLYPH[crew.state].icon,
-    // On phones the row's leading merge glyph already says ready to ship, so
-    // only a crew that errored or needs input spends width on its own glyph.
+    // On phones the label says the state, so only a crew that errored or needs
+    // input spends width on its own glyph, until the row is too narrow for the
+    // label and the glyph stands in for it.
     showOnMobile: crew.state === "errored" || crew.state === "needs-input",
   };
 }
@@ -145,12 +146,35 @@ const ROW_PR_LINK =
   "inline-flex h-5 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums no-underline outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
 
 /**
+ * How a banner row gives way as it narrows, by the row's own width (the row is
+ * an `@container`), so the title always keeps its first ten characters. Sized
+ * for bb's touch type scale (14px titles, 11px keys) and a 14-character key:
+ * 1. below 25rem the `+N` PR menu goes (the row still opens the change, which lists every PR);
+ * 2. below 22rem the PR link reads `#1234`, not `PR #1234`;
+ * 3. below 21rem the state shows only its glyph, its label in the tooltip and
+ *    name; a row with a PR link drops its crew control, since the row's
+ *    leading merge glyph already says ready (Overview still opens the thread).
+ * Every step keeps 44px touch targets and the whole key;
+ * in-progress-layout.test.tsx measures it in Chromium.
+ */
+const NARROW = {
+  hideOverflow: "@max-[25rem]:hidden",
+  overflowGoneEdge: "@max-[25rem]:me-1.5",
+  shortPr: "@max-[22rem]:hidden",
+  iconOnly: "@max-[21rem]:hidden",
+  iconOnlySrOnly: "@max-[21rem]:sr-only",
+  /** Keep a glyph hidden on phones until the row is icon-only. */
+  glyphOnPhone: "max-sm:@min-[21rem]:hidden",
+  crewBesidePr: "@max-[21rem]:hidden",
+} as const;
+
+/**
  * A waiting-on-ship row's GitHub PRs, the row's last controls: siblings of
  * the row link, so each is its own focus stop and a click never opens the
  * row's change too, and at the end so they line up whether or not a crew
  * control sits before them. The first PR is a link; any others sit behind a
- * compact `+N` menu of named links. They never shrink: the title truncates
- * first.
+ * compact `+N` menu of named links. They never shrink; see NARROW for how
+ * they give way on a narrow row.
  */
 function RowPrLinks({
   first,
@@ -164,21 +188,33 @@ function RowPrLinks({
     <>
       <GithubPrLink
         pr={first}
+        {...rowPrLinkNames(first)}
         data-testid="captain-task-pr-link"
         className={cn(
           TAP,
           surface.bannerHover,
           TEXT_ACTION_PRESS,
           ROW_PR_LINK,
-          rest.length === 0 ? "me-1.5" : "me-0.5",
+          rest.length === 0 ? "me-1.5" : cn("me-0.5", NARROW.overflowGoneEdge),
         )}
       >
         <Icon name="GitPullRequest" aria-hidden className="me-1 size-3 shrink-0 max-sm:hidden" />
-        PR #{first.number}
+        {/* One flex item, so the space after "PR" survives. */}
+        <span>
+          <span className={NARROW.shortPr}>{"PR "}</span>#{first.number}
+        </span>
       </GithubPrLink>
       {rest.length === 0 ? null : <RowPrOverflow prs={prs} more={rest.length} />}
     </>
   );
+}
+
+/**
+ * A row PR link's name starts with its visible label, `PR #1234`, so voice
+ * control finds it; the tooltip keeps the shared "Open PR #1234 on GitHub".
+ */
+function rowPrLinkNames(pr: ShipPullRequestLink) {
+  return { "aria-label": `PR #${pr.number} on GitHub`, title: githubPrLinkName(pr.number) };
 }
 
 /** `+N` opening every candidate PR as its own named link, a drawer on phones. */
@@ -194,8 +230,8 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
           type="button"
           size="xs"
           variant="plain"
-          aria-label={`Show ${label}`}
-          title={label}
+          aria-label={`+${label}`}
+          title={`Show ${label}`}
           data-testid="captain-task-pr-overflow"
           className={cn(
             TAP,
@@ -203,6 +239,7 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
             TEXT_ACTION_PRESS,
             ROW_PR_LINK,
             "me-1.5 font-normal",
+            NARROW.hideOverflow,
           )}
         >
           +{more}
@@ -211,7 +248,11 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
       <DropdownMenuContent align="end" mobileTitle="Pull requests" className="min-w-40">
         {prs.map((pr) => (
           <DropdownMenuItem key={pr.url} asChild className="pointer-coarse:min-h-11">
-            <GithubPrLink pr={pr} className="font-mono tabular-nums no-underline">
+            <GithubPrLink
+              pr={pr}
+              {...rowPrLinkNames(pr)}
+              className="font-mono tabular-nums no-underline"
+            >
               <Icon name="GitPullRequest" aria-hidden className="size-4 text-muted-foreground" />
               PR #{pr.number}
               <Icon
@@ -253,25 +294,27 @@ function BannerTaskRow({
   const prs = waitingOnShip ? (task.pullRequests ?? []) : [];
   const firstPr = prs[0] ?? null;
   return (
-    <li ref={rowRef} className={cn("flex min-w-0 items-center", divider && surface.divider)}>
+    <li
+      ref={rowRef}
+      className={cn("@container flex min-w-0 items-center", divider && surface.divider)}
+    >
       <UrlLink
         href={change?.href ?? taskUrl(task.key)}
         title={`${tooltip}${opens}`}
         className={cn(
           TAP,
           surface.bannerHover,
-          "flex min-w-36 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-32 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
+          "flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
         )}
       >
         <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
         {/*
           One line: the key stays whole beside the title, and the title takes
-          the ellipsis. The link never narrows below min-w-36, which leaves a
-          long key a few title characters; past that the state label truncates.
-          On touch the floor is min-w-32, since the 44px state, PR and +N
-          targets cannot shrink; it also replaces TAP's 44px floor, which
-          would otherwise win.
+          the ellipsis but keeps its first ten characters. Its width is 0 with a
+          10ch floor, so the link's min-content (min-w-min, which also replaces
+          TAP's 44px touch floor) is glyph, key and those ten characters; the
+          controls after it give way as NARROW describes.
         */}
         <span
           data-testid="captain-task-row-line"
@@ -280,22 +323,22 @@ function BannerTaskRow({
           <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {task.key}
           </span>
-          <span className="min-w-0 flex-1 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext]">
+          <span className="w-0 min-w-[10ch] flex-1 truncate text-left leading-4 text-foreground [unicode-bidi:plaintext]">
             {task.title}
           </span>
         </span>
         {crew === null ? (
-          <>
-            {/* Shows the short state; the link's accessible name takes the full one. */}
-            <span
-              aria-hidden
-              title={state.full}
-              className={cn("ms-2 shrink-0 text-2xs whitespace-nowrap", toneClass)}
-            >
-              {state.label}
-            </span>
-            <span className="sr-only">, {state.full}</span>
-          </>
+          // The leading glyph says the state when the row is too narrow for this label.
+          <span
+            title={state.full}
+            className={cn(
+              "ms-2 shrink-0 text-2xs whitespace-nowrap",
+              toneClass,
+              NARROW.iconOnlySrOnly,
+            )}
+          >
+            {state.label}
+          </span>
         ) : null}
       </UrlLink>
       {crew === null || icon === null ? null : (
@@ -303,23 +346,28 @@ function BannerTaskRow({
           type="button"
           size="xs"
           variant="ghost"
-          aria-label={`Open ${task.key}'s ${role} thread, ${state.full}`}
-          title={`Open ${task.key}'s ${role} thread · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
+          // The name starts with the visible label, so voice control finds it;
+          // the full wording is in the tooltip, which is also its description.
+          aria-label={`${state.label}: open ${task.key}'s ${role} thread`}
+          title={`${state.full} · Open ${task.key}'s ${role} thread${waitingLine(task).replace("\n", " · ")}`}
           className={cn(
             TAP,
             surface.bannerHover,
             "me-1.5 min-w-0 shrink gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
             toneClass,
+            firstPr !== null && NARROW.crewBesidePr,
           )}
           onClick={() => onOpenCrew(crew.threadId)}
         >
           <Icon
             name={icon.name}
             aria-hidden
-            className={cn("size-3 shrink-0", !icon.showOnMobile && "max-sm:hidden")}
+            className={cn("size-3 shrink-0", !icon.showOnMobile && NARROW.glyphOnPhone)}
           />
-          <span className="min-w-0 truncate">{state.label}</span>
-          {waitingOnShip ? null : <CrewClock crew={crew} compact className="opacity-75" />}
+          <span className={cn("min-w-0 truncate", NARROW.iconOnly)}>{state.label}</span>
+          {waitingOnShip ? null : (
+            <CrewClock crew={crew} compact className={cn("opacity-75", NARROW.iconOnly)} />
+          )}
         </CompactButton>
       )}
       {firstPr === null ? null : <RowPrLinks first={firstPr} prs={prs} />}
