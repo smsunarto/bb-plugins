@@ -542,26 +542,91 @@ test("late patches for A never draw in B's pane", async () => {
   expect(patchCalls.map((call) => (call.input as { key: string }).key)).toEqual([a.key, b.key]);
 });
 
+/** bb's compact query matches, as on a phone, where the sidebar is a drawer. Returns the restore. */
+function compactViewport(): () => void {
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("max-width: 767px"),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = matchMedia;
+  };
+}
+
 test("on a phone with no Change chosen, the page renders the Changes list with full row titles", async () => {
   const title =
     "fix(cli/docker): absolutize projectDir in NewClientConfig to stop relative world_path resolving";
   // A phone-wide page: with no Change chosen, it is the Changes list.
   const width = window.innerWidth;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 402 });
+  const restore = compactViewport();
   try {
     const slot = render({
       inbox: () => ({ smsunarto: read([row("scott/long", { title })]) }),
     });
-    // The sidebar's nav and the phone page's list.
-    await waitFor(() => expect(navRows(slot)).toHaveLength(2));
+    // The phone page's list only: the sidebar drawer leaves the list to the page.
+    await waitFor(() => expect(navRows(slot)).toHaveLength(1));
     for (const each of slot.getAllByTestId("sc-nav-row")) {
       const span = each.querySelector(`[title="${title}"]`);
       expect(span?.textContent).toBe(title);
     }
+    expect(slot.getAllByTestId("sc-nav-scroll")).toHaveLength(1);
     expect(
       slot.getByTestId("sc-review-page").querySelector("[data-testid=sc-nav-row]"),
     ).not.toBeNull();
   } finally {
+    restore();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  }
+});
+
+test("the sidebar keeps the Changes list unless it is a drawer beside the page's own list", async () => {
+  const width = window.innerWidth;
+  const listed = row("scott/listed", { title: "Listed" });
+  const inbox = () => ({ smsunarto: read([listed]) });
+  const sidebarRows = (slot: ReturnType<typeof render>) =>
+    navRows(slot).length -
+    slot.getByTestId("sc-review-page").querySelectorAll("[data-testid=sc-nav-row]").length;
+  try {
+    // A desktop sidebar beside a phone-narrow page stays inline, so it keeps its list.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 402 });
+    const inline = render({ inbox });
+    await waitFor(() => expect(navRows(inline)).toHaveLength(2));
+    expect(sidebarRows(inline)).toBe(1);
+    inline.unmount();
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  }
+  const restore = compactViewport();
+  try {
+    // Compact viewport but wider than a phone page: the page shows no list, so the drawer must.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 700 });
+    const wide = render({ inbox });
+    await waitFor(() => expect(navRows(wide)).toHaveLength(1));
+    expect(wide.getByTestId("sc-review-empty")).toBeTruthy();
+    expect(sidebarRows(wide)).toBe(1);
+    wide.unmount();
+
+    // A phone with a Change open: the page shows the review, the drawer the list to switch from.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 402 });
+    const phone = render({ inbox });
+    await waitFor(() => expect(navRows(phone)).toHaveLength(1));
+    expect(sidebarRows(phone)).toBe(0);
+    act(() => moveTo(reviewPath({ key: listed.key })));
+    await waitFor(() => expect(sidebarRows(phone)).toBe(1));
+    // Back to the list: the page draws it again and the sidebar steps aside.
+    act(() => moveTo(""));
+    await waitFor(() => expect(sidebarRows(phone)).toBe(0));
+    expect(navRows(phone)).toHaveLength(1);
+  } finally {
+    restore();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   }
 });
