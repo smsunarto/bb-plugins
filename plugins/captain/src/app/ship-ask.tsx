@@ -30,7 +30,8 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { HORIZONTAL_SCROLL, TAP } from "./banner-tokens.ts";
+import { HORIZONTAL_SCROLL, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { GithubPrLink } from "./pr-link.tsx";
 import { ShipLinksCard } from "./ship-links-card.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
@@ -756,16 +757,16 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
             />
             <span>
               Ships{" "}
-              <UrlLink
-                href={pr.url}
+              <GithubPrLink
+                pr={pr}
+                data-testid="ship-pr-link"
                 className={cn(
                   TAP,
-                  "inline-flex items-center font-mono tabular-nums underline-offset-2 hover:underline",
+                  TEXT_ACTION_PRESS,
+                  "inline-flex items-center rounded-sm font-mono tabular-nums underline-offset-2 hover:underline",
                 )}
-                title={`Open PR #${pr.number}: ${pr.title}`}
-              >
-                PR #{pr.number}
-              </UrlLink>{" "}
+                title={`Open PR #${pr.number} on GitHub: ${pr.title}`}
+              />{" "}
               into <code className="font-mono">{targetBranch}</code>
             </span>
           </span>
@@ -807,11 +808,12 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
       {showPr ? (
         <UrlLink
           href={pr.url}
+          target="_blank"
           className={cn(
             TAP,
             "inline-flex min-w-0 items-center truncate pl-5 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
           )}
-          title={`Open PR #${pr.number}: ${pr.title}`}
+          title={`Open PR #${pr.number} on GitHub: ${pr.title}`}
         >
           <span className="truncate">{pr.title}</span>
         </UrlLink>
@@ -1638,8 +1640,8 @@ function DiffDialogFooter({
     <DialogFooter className="shrink-0 items-center justify-between border-t border-border px-4 py-2.5 sm:justify-between">
       <div className="flex items-center gap-2">
         {pr !== null ? (
-          <UrlLink
-            href={pr.url}
+          <GithubPrLink
+            pr={pr}
             className={cn(
               TAP,
               "inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
@@ -1647,7 +1649,7 @@ function DiffDialogFooter({
           >
             <Icon name="ExternalLink" aria-hidden className="size-3.5" />
             <span>Open PR #{pr.number}</span>
-          </UrlLink>
+          </GithubPrLink>
         ) : null}
       </div>
       <div className="flex items-center gap-2">

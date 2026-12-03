@@ -162,9 +162,10 @@ async function readCaptainTasks(
 
 /**
  * The rows waiting on ship with the link to their change, built as the ship
- * ask's links card builds it, from each task's newest ship ask at its passed
- * review's full head; one store read for the whole list. A row without a full
- * review head, or with no ship ask at that head, keeps opening its task.
+ * ask's links card builds it, and the GitHub PR that snapshot pins, from each
+ * task's newest ship ask at its passed review's full head; one store read for
+ * the whole list. A row without a full review head, or with no ship ask at
+ * that head, keeps opening its task and shows no PR.
  */
 function withSourceControl(
   deps: Pick<CommandDeps, "store">,
@@ -186,7 +187,13 @@ function withSourceControl(
     if (head === undefined || !snapshots.has(task.key)) return task;
     const source = parseStoredShipLinkSource(snapshots.get(task.key) ?? null, head);
     const sourceControl = buildSourceControlLink(source);
-    return sourceControl === null ? task : { ...task, sourceControl };
+    const pr = source !== null && source.path !== "direct" ? source.pr : null;
+    if (sourceControl === null && pr === null) return task;
+    return {
+      ...task,
+      ...(sourceControl === null ? {} : { sourceControl }),
+      ...(pr === null ? {} : { pullRequests: [{ number: pr.number, url: pr.url }] }),
+    };
   });
 }
 

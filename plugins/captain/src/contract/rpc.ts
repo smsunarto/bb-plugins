@@ -17,6 +17,7 @@ import {
   shipPathSchema,
   shipPreviewSchema,
   shipReviewResultSchema,
+  shipPullRequestLinkSchema,
   shipSourceControlLinkSchema,
 } from "./ship.ts";
 import {
@@ -253,6 +254,13 @@ const captainTask = z
      * Only the banner's active read sets it; absent when no link resolves.
      */
     sourceControl: shipSourceControlLinkSchema.optional(),
+    /**
+     * The GitHub PRs a ready task may ship, the one to link first. One PR
+     * when the ship-ask snapshot at its reviewed head pins it; several when
+     * no single PR is known to match that head, each an open candidate. Only
+     * the banner's active read sets it; absent for a direct ship or no PR.
+     */
+    pullRequests: z.array(shipPullRequestLinkSchema).min(1).optional(),
   })
   .strict();
 

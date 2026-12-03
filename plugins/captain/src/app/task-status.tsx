@@ -2,11 +2,22 @@ import { surface } from "@bb-plugins/ui/surface";
 import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
 import { type CaptainTaskItem, type CrewState, isWaitingOnShip } from "../contract/rpc.ts";
-import { isGithubCompareUrl, sourceControlLinkTitle } from "../contract/ship.ts";
+import {
+  isGithubCompareUrl,
+  sourceControlLinkTitle,
+  type ShipPullRequestLink,
+} from "../contract/ship.ts";
 import { crewWaitingOn } from "../contract/crew-activity.ts";
-import { TAP } from "./banner-tokens.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { GithubPrLink } from "./pr-link.tsx";
 import { CrewClock } from "./elapsed.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@bb-plugins/ui/dropdown-menu";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
 
@@ -117,6 +128,98 @@ function waitingLine(task: CaptainTaskItem): string {
   return "";
 }
 
+/** The row link's end padding: room for its trailing state label, or a tighter edge before a control. */
+function rowLinkEndPadding(hasCrew: boolean, hasPr: boolean): string {
+  if (hasPr) return "pe-1.5";
+  return hasCrew ? "max-sm:pe-2" : "pe-3";
+}
+
+const ROW_PR_LINK =
+  "inline-flex h-5 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums no-underline outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
+
+/**
+ * A waiting-on-ship row's GitHub PRs, the row's last controls: siblings of
+ * the row link, so each is its own focus stop and a click never opens the
+ * row's change too, and at the end so they line up whether or not a crew
+ * control sits before them. The first PR is a link; any others sit behind a
+ * compact `+N` menu of named links. They never shrink: the title truncates
+ * first.
+ */
+function RowPrLinks({
+  first,
+  prs,
+}: {
+  first: ShipPullRequestLink;
+  prs: readonly ShipPullRequestLink[];
+}) {
+  const rest = prs.slice(1);
+  return (
+    <>
+      <GithubPrLink
+        pr={first}
+        data-testid="captain-task-pr-link"
+        className={cn(
+          TAP,
+          surface.bannerHover,
+          TEXT_ACTION_PRESS,
+          ROW_PR_LINK,
+          rest.length === 0 ? "me-1.5" : "me-0.5",
+        )}
+      >
+        <Icon name="GitPullRequest" aria-hidden className="me-1 size-3 shrink-0 max-sm:hidden" />
+        PR #{first.number}
+      </GithubPrLink>
+      {rest.length === 0 ? null : <RowPrOverflow prs={prs} more={rest.length} />}
+    </>
+  );
+}
+
+/** `+N` opening every candidate PR as its own named link, a drawer on phones. */
+function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; more: number }) {
+  const label = `${more} more ${more === 1 ? "PR" : "PRs"}: ${prs
+    .slice(1)
+    .map((pr) => `#${pr.number}`)
+    .join(", ")}`;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <CompactButton
+          type="button"
+          size="xs"
+          variant="plain"
+          aria-label={`Show ${label}`}
+          title={label}
+          data-testid="captain-task-pr-overflow"
+          className={cn(
+            TAP,
+            surface.bannerHover,
+            TEXT_ACTION_PRESS,
+            ROW_PR_LINK,
+            "me-1.5 font-normal",
+          )}
+        >
+          +{more}
+        </CompactButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" mobileTitle="Pull requests" className="min-w-40">
+        {prs.map((pr) => (
+          <DropdownMenuItem key={pr.url} asChild className="pointer-coarse:min-h-11">
+            <GithubPrLink pr={pr} className="font-mono tabular-nums no-underline">
+              <Icon name="GitPullRequest" aria-hidden className="size-4 text-muted-foreground" />
+              PR #{pr.number}
+              <Icon
+                name="ExternalLink"
+                aria-hidden
+                className="ms-auto size-3.5 text-muted-foreground"
+              />
+            </GithubPrLink>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function BannerTaskRow({
   task,
   divider,
@@ -140,6 +243,8 @@ function BannerTaskRow({
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
   const opens =
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
+  const prs = waitingOnShip ? (task.pullRequests ?? []) : [];
+  const firstPr = prs[0] ?? null;
   return (
     <li ref={rowRef} className={cn("flex min-w-0 items-center", divider && surface.divider)}>
       <UrlLink
@@ -149,7 +254,7 @@ function BannerTaskRow({
           TAP,
           surface.bannerHover,
           "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
-          crew === null ? "pe-3" : "max-sm:pe-2",
+          rowLinkEndPadding(crew !== null, firstPr !== null),
         )}
       >
         <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
@@ -191,13 +296,15 @@ function BannerTaskRow({
           {waitingOnShip ? null : <CrewClock crew={crew} className="opacity-75" />}
         </CompactButton>
       )}
+      {firstPr === null ? null : <RowPrLinks first={firstPr} prs={prs} />}
     </li>
   );
 }
 
 /**
  * One task row shared by Overview and the Captain banner. Both open the task
- * in Tasks (in the banner, a task waiting on ship opens its change instead)
+ * in Tasks (in the banner, a task waiting on ship opens its change instead,
+ * and links its PR on GitHub beside it)
  * and its crew thread from the trailing control; Overview keeps an
  * icon-only thread button while the banner pairs the shared crew glyph with the
  * active state label and stacks the key under the title on phones so long and
