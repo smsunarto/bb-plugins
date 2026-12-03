@@ -10,7 +10,7 @@ const Label = React.forwardRef<
   <LabelPrimitive.Root
     ref={ref}
     className={cn(
-      "min-w-0 truncate text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70",
+      "min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm font-medium leading-none has-[button,input,select,textarea]:overflow-x-visible peer-disabled:cursor-not-allowed peer-disabled:opacity-70",
       className,
     )}
     {...props}

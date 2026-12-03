@@ -39,9 +39,16 @@ function holder(text: string): HTMLElement {
   return matches[matches.length - 1]!;
 }
 
-/** Tailwind's `truncate`: one line, ellipsis. */
+/**
+ * One line with an ellipsis: Tailwind's `truncate`, or the same with `overflow-x-clip`, which
+ * leaves descenders under `leading-none` and focus rings of nested controls unclipped.
+ */
 function expectTruncated(element: HTMLElement) {
-  expect(element.className.split(/\s+/)).toContain("truncate");
+  const classes = element.className.split(/\s+/);
+  if (classes.includes("truncate")) return;
+  expect(classes).toEqual(
+    expect.arrayContaining(["overflow-x-clip", "text-ellipsis", "whitespace-nowrap"]),
+  );
 }
 
 describe("kit single-line text", () => {
@@ -73,6 +80,13 @@ describe("kit single-line text", () => {
     for (const kind of ["alert", "empty", "label", "dialog", "confirm", "drawer"]) {
       expectTruncated(holder(`${LONG} ${kind}`));
     }
+  });
+
+  test("a label holding a control does not clip the control's focus ring", () => {
+    render(<Label>{`${LONG} switch`}</Label>);
+    expect(holder(`${LONG} switch`).className).toContain(
+      "has-[button,input,select,textarea]:overflow-x-visible",
+    );
   });
 
   test("a card title is one line in the kit's stylesheet", () => {

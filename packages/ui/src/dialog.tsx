@@ -311,7 +311,10 @@ const DialogTitle = React.forwardRef<
   if (isCompactViewport) {
     const titleProps = {
       id: resolvedId,
-      className: cn("min-w-0 truncate font-medium leading-none", className),
+      className: cn(
+        "min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap font-medium leading-none",
+        className,
+      ),
       ...props,
     };
     if (asChild) {
@@ -332,7 +335,10 @@ const DialogTitle = React.forwardRef<
       ref={ref}
       asChild={asChild}
       {...(id === undefined ? {} : { id })}
-      className={cn("min-w-0 truncate font-medium leading-none", className)}
+      className={cn(
+        "min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap font-medium leading-none",
+        className,
+      )}
       {...props}
     >
       {children}
