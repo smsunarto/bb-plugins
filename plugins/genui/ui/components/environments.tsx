@@ -528,7 +528,7 @@ function Position({ status, environment }: { status: CheckoutStatus; environment
         <Icon name="ArrowDown" aria-hidden className="size-3" />
         {formatNumber(status.behind)}
       </span>
-      <span className="min-w-0 truncate font-mono" title={status.base}>{status.base}</span>
+      <span className="min-w-0 truncate font-mono">{status.base}</span>
       <span className="sr-only">{aheadBehindLabel(status)}</span>
       {moved ? <span className="min-w-0 truncate">· on {status.branch}</span> : null}
     </span>

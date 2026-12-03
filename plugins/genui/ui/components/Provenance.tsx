@@ -114,7 +114,7 @@ function FactChip({ fact, requested, quiet }: { fact: Fact; requested: boolean; 
     >
       <span className="flex min-w-0 max-w-full items-baseline gap-x-1">
         <span className={cn("shrink-0", wrong ? "text-destructive/80" : "text-muted-foreground")}>{fact.label}</span>
-        <span className={cn("min-w-0 truncate", MONO_KEYS[fact.key] === true && "font-mono", wrong && "font-medium")} title={fact.short}>{fact.short}</span>
+        <span className={cn("min-w-0 truncate", MONO_KEYS[fact.key] === true && "font-mono", wrong && "font-medium")}>{fact.short}</span>
         {requested && fact.confirmed ? <Icon name="Check" aria-hidden className="size-3 shrink-0 self-center text-success" /> : null}
       </span>
       {other === null ? null : <span className="min-w-0 max-w-full truncate text-[10.5px] leading-4 text-destructive/80" title={other}>{other}</span>}
@@ -335,7 +335,7 @@ function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }
         className={cn("flex w-fit min-w-0 max-w-full items-center gap-1 rounded-sm text-xs leading-5 text-foreground no-underline hover:underline", FOCUS_RING)}
       >
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 truncate" title={evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}>{evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}</span>
+        <span className="min-w-0 truncate" title={evidence.url}>{evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}</span>
         <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </UrlLink>
     );
@@ -466,7 +466,7 @@ function Header({ chain }: { chain: Chain }) {
                   )}
                 >
                   <span className={wrong ? "text-destructive/80" : "text-muted-foreground"}>{fact.label}</span>
-                  <span className={cn("min-w-0 truncate", MONO_KEYS[fact.key] === true && "font-mono")} title={fact.short}>{fact.short}</span>
+                  <span className={cn("min-w-0 truncate", MONO_KEYS[fact.key] === true && "font-mono")}>{fact.short}</span>
                   <span className="sr-only">, {state}</span>
                   {wrong ? (
                     <Icon name="X" aria-hidden className="size-3 shrink-0" />

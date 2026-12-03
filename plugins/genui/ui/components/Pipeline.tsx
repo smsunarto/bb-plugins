@@ -520,7 +520,7 @@ function Header({ run }: { run: PipelineRun }) {
       <span key="branch" className="flex min-w-0 items-center gap-1" title={run.branch}>
         <Icon name="GitBranch" aria-hidden className="size-3 shrink-0" />
         <span className="sr-only">Branch </span>
-        <span className="min-w-0 truncate rounded-sm bg-surface-recessed px-1 font-mono text-[11px]" title={run.branch}>{run.branch}</span>
+        <span className="min-w-0 truncate rounded-sm bg-surface-recessed px-1 font-mono text-[11px]">{run.branch}</span>
       </span>,
     );
   }

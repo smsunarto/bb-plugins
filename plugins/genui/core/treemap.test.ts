@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseDataFile } from "./data";
-import { findNode, layoutTreemap, packagePath, readTreemap, squarify, trail, visibleChildren, type Rect, type Treemap } from "./treemap";
+import { findNode, layoutTreemap, packagePath, readTreemap, shownTrail, squarify, trail, visibleChildren, type Rect, type Treemap } from "./treemap";
 import type { Value } from "./types";
 
 function fixture(name: string): Value {
@@ -199,5 +199,23 @@ describe("layout", () => {
       expect(tile.y).toBeGreaterThanOrEqual(groupA.y + 18 - 1e-9);
       expect(tile.x + tile.w).toBeLessThanOrEqual(groupA.x + groupA.w + 1e-9);
     }
+  });
+});
+
+describe("shownTrail", () => {
+  const names = (steps: ReturnType<typeof shownTrail<string>>) =>
+    steps.map((step) => (step.kind === "gap" ? `…(${step.hidden.join(">")})→${step.node}` : step.node));
+
+  it("shows up to four levels whole", () => {
+    expect(names(shownTrail(["All", "a", "b", "c"]))).toEqual(["All", "a", "b", "c"]);
+  });
+
+  it("folds the middle levels of a deep trail into one step that opens the deepest of them", () => {
+    expect(names(shownTrail(["root", "l1", "l2", "l3", "l4", "l5", "l6"]))).toEqual([
+      "root",
+      "…(l1>l2>l3>l4)→l4",
+      "l5",
+      "l6",
+    ]);
   });
 });

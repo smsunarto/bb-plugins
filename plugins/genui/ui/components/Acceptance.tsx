@@ -395,8 +395,8 @@ function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
       <UrlLink href={item.url} title={item.url}>
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col">
-          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground" title={item.label}>{item.label}</span>}
-          <span className="truncate text-[11.5px] leading-5 text-primary group-hover/link:underline" title={host}>{host}</span>
+          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground">{item.label}</span>}
+          <span className="truncate text-[11.5px] leading-5 text-primary group-hover/link:underline">{host}</span>
         </span>
         <Icon name="ExternalLink" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </UrlLink>
@@ -437,7 +437,7 @@ function EvidenceImage({ item, order }: { item: Extract<Evidence, { kind: "image
       )}
       <figcaption className="flex min-w-0 items-baseline gap-2 text-[11px] leading-4 text-muted-foreground" title={item.src}>
         {item.label === null ? null : <span className="shrink-0 text-xs text-foreground">{item.label}</span>}
-        <span className="min-w-0 truncate font-mono" title={item.src.split(/[\\/]/).pop() ?? item.src}>{item.src.split(/[\\/]/).pop() ?? item.src}</span>
+        <span className="min-w-0 truncate font-mono">{item.src.split(/[\\/]/).pop() ?? item.src}</span>
       </figcaption>
     </figure>
   );

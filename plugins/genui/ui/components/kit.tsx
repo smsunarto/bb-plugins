@@ -127,7 +127,13 @@ export function Heading({
           {title}
         </h3>
         {meta === undefined || meta === null ? null : (
-          <p className="m-0 text-xs leading-5 text-muted-foreground">{meta}</p>
+          // A status line ("75 · 88% of src · 2 items"): one line, the whole of it in title.
+          <p
+            className="m-0 min-w-0 truncate text-xs leading-5 text-muted-foreground"
+            title={plainMeta(meta)}
+          >
+            {meta}
+          </p>
         )}
       </div>
       {aside}
@@ -926,4 +932,11 @@ export function Disclosure({
 /** A string list kept by usePersistedState: anything else stored is refused. */
 export function acceptStrings(stored: unknown): string[] | null {
   return Array.isArray(stored) && stored.every((item) => typeof item === "string") ? stored : null;
+}
+
+/** A heading's status line as plain text for its title, when it is all text. */
+function plainMeta(meta: ReactNode): string | undefined {
+  if (typeof meta === "string") return meta;
+  if (Array.isArray(meta) && meta.every((part) => typeof part === "string")) return meta.join("");
+  return undefined;
 }

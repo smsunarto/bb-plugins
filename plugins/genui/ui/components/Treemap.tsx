@@ -10,7 +10,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { Progress } from "@bb-plugins/ui/progress";
 import { cn } from "@/lib/utils";
 import { formatAmount, formatShare } from "../../core/perf-units";
-import { findNode, GROUP_HEADER, layoutTreemap, readTreemap, trail, type Tile, type TreeNode } from "../../core/treemap";
+import { findNode, GROUP_HEADER, layoutTreemap, readTreemap, shownTrail, trail, type Tile, type TreeNode } from "../../core/treemap";
 import { ACCENT, optionalText, type Props } from "../values";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
@@ -62,6 +62,14 @@ function tint(group: number, amount: number): string {
   return `color-mix(in oklab, ${color} ${group < GROUP_COLORS.length ? amount : Math.round(amount * 0.6)}%, var(--background))`;
 }
 
+/** Width an ancestor crumb keeps beside the current level, in CSS px: its 1.5rem floor, a separator and two gaps. */
+const CRUMB_ROOM = 24 + 8 + 8;
+
+/** A level's name in the trail; the root of unnamed paths reads "All". */
+function crumbName(node: TreeNode): string {
+  return node.name === "" ? "All" : node.name;
+}
+
 function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | null; ignored: number }) {
   const [view, setView] = useState<View>("map");
   const [zoom, setZoom] = useState(root.path);
@@ -81,14 +89,20 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
         title={
           <Breadcrumb aria-label="Treemap level" className="min-w-0">
             <BreadcrumbList className="min-w-0 items-baseline gap-x-1 gap-y-0 text-[length:inherit] sm:gap-x-1">
-              {crumbs.map((node, index) => {
-                const last = index === crumbs.length - 1;
-                const name = node.name === "" ? "All" : node.name;
+              {shownTrail(crumbs).map((step, index, steps) => {
+                const last = index === steps.length - 1;
+                // Room the ancestors keep beside the current level: each one's 1.5rem floor, its separator and gaps.
+                const reserve = (steps.length - 1) * CRUMB_ROOM;
+                const name = step.kind === "gap" ? "…" : crumbName(step.node);
+                const full = step.kind === "gap" ? step.hidden.map(crumbName).join(" › ") : name;
                 return (
-                  <Fragment key={node.path}>
+                  <Fragment key={`${step.kind}:${step.node.path}`}>
                     <BreadcrumbItem
-                      // The root ("All") is short and never shrinks; deeper crumbs share the rest and end in "…".
-                      className={index === 0 ? "shrink-0" : "min-w-[3rem]"}
+                      // The current level keeps its whole width, up to what the ancestors need beside it.
+                      // The ancestors (a long root included) share the rest equally, each up to its own
+                      // width and down to 1.5rem, and end in "…".
+                      className={last ? "min-w-[3rem] shrink-0" : step.kind === "gap" ? "shrink-0" : "min-w-[1.5rem] max-w-max flex-1"}
+                      style={last ? { maxWidth: `calc(100% - ${reserve}px)` } : undefined}
                     >
                       {last ? (
                         <BreadcrumbPage className="truncate font-[inherit]" title={name}>
@@ -100,10 +114,11 @@ function TreemapView({ root, unit, ignored }: { root: TreeNode; unit: string | n
                             type="button"
                             variant="link"
                             size="sm"
-                            onClick={() => go(node.path)}
+                            aria-label={step.kind === "gap" ? `Up to ${crumbName(step.node)}` : undefined}
+                            onClick={() => go(step.node.path)}
                             className="h-auto min-w-0 shrink p-0 text-[length:inherit] font-normal text-muted-foreground hover:text-foreground"
                           >
-                            <span className="min-w-0 truncate" title={name}>{name}</span>
+                            <span className="min-w-0 truncate" title={full}>{name}</span>
                           </Button>
                         </BreadcrumbLink>
                       )}

@@ -86,7 +86,7 @@ function Divergence({ view }: { view: CommitsView }) {
       <span className="shrink-0 whitespace-nowrap">
         <span className="font-medium text-foreground">{formatNumber(view.behind ?? 0)}</span> behind
       </span>
-      <span className="min-w-0 truncate font-mono text-[11.5px]" title={view.base}>{view.base}</span>
+      <span className="min-w-0 truncate font-mono text-[11.5px]">{view.base}</span>
     </span>
   );
 }

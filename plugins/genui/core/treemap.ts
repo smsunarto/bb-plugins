@@ -290,6 +290,25 @@ export function trail(root: TreeNode, path: string): TreeNode[] {
   return chain;
 }
 
+/** A crumb shown in the level trail, or a "…" standing for the levels between the root and the parent. */
+export type TrailStep<T> = { kind: "crumb"; node: T } | { kind: "gap"; node: T; hidden: readonly T[] };
+
+/**
+ * The trail as a phone row can show it: up to four levels whole; deeper, the
+ * root, a "…" for the middle levels (it opens the deepest of them), the parent
+ * and the current level. The current level stays readable at any depth.
+ */
+export function shownTrail<T>(crumbs: readonly T[]): TrailStep<T>[] {
+  if (crumbs.length <= 4) return crumbs.map((node) => ({ kind: "crumb", node }));
+  const hidden = crumbs.slice(1, -2);
+  return [
+    { kind: "crumb", node: crumbs[0]! },
+    { kind: "gap", node: hidden[hidden.length - 1]!, hidden },
+    { kind: "crumb", node: crumbs[crumbs.length - 2]! },
+    { kind: "crumb", node: crumbs[crumbs.length - 1]! },
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Layout
 
