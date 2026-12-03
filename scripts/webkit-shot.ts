@@ -90,7 +90,7 @@ export function freeDisplay(taken: (display: number) => boolean, from = 140, to 
 }
 
 /** The gjs program: load, wait, evaluate, snapshot. Arguments arrive as one JSON string. */
-const GJS_PROGRAM = String.raw`
+export const GJS_PROGRAM = String.raw`
 imports.gi.versions.Gtk = "3.0";
 imports.gi.versions.WebKit2 = "4.1";
 const { Gtk, WebKit2, GLib } = imports.gi;
@@ -108,7 +108,11 @@ content.add_script(
     null,
   ),
 );
-const view = new WebKit2.WebView({ user_content_manager: content });
+// An ephemeral context keeps cookies, storage, caches and HSTS state in memory only.
+const view = new WebKit2.WebView({
+  web_context: WebKit2.WebContext.new_ephemeral(),
+  user_content_manager: content,
+});
 view.get_settings().set_user_agent(job.userAgent);
 view.set_size_request(job.width, job.height);
 const win = new Gtk.OffscreenWindow();
@@ -164,6 +168,31 @@ view.load_uri(job.url);
 Gtk.main();
 `;
 
+/**
+ * The environment gjs runs in. GTK, Mesa and gjs still write caches and data of
+ * their own, so every XDG directory points into the capture's scratch directory,
+ * which is removed afterwards.
+ */
+export function gjsEnv(
+  base: NodeJS.ProcessEnv,
+  scratch: string,
+  display: number,
+  dpr: number,
+): NodeJS.ProcessEnv {
+  return {
+    ...base,
+    XDG_CONFIG_HOME: join(scratch, "config"),
+    XDG_DATA_HOME: join(scratch, "data"),
+    XDG_CACHE_HOME: join(scratch, "cache"),
+    XDG_STATE_HOME: join(scratch, "state"),
+    DISPLAY: `:${display}`,
+    GDK_BACKEND: "x11",
+    GDK_SCALE: String(dpr),
+    // Without a GPU in Xvfb, accelerated compositing only prints EGL warnings.
+    WEBKIT_DISABLE_COMPOSITING_MODE: "1",
+  };
+}
+
 function requireTools(): void {
   if (process.platform !== "linux") {
     throw new Error(
@@ -187,6 +216,7 @@ export async function main(argv: string[]): Promise<number> {
   const display = freeDisplay((n) => existsSync(`/tmp/.X11-unix/X${n}`));
   const xvfb = spawn("Xvfb", [`:${display}`, "-screen", "0", "1600x1200x24", "-nolisten", "tcp"], {
     stdio: "ignore",
+    env: { ...process.env, XDG_CACHE_HOME: join(scratch, "cache") },
   });
   try {
     for (let i = 0; i < 50 && !existsSync(`/tmp/.X11-unix/X${display}`); i++) await Bun.sleep(100);
@@ -203,14 +233,7 @@ export async function main(argv: string[]): Promise<number> {
       userAgent: IPHONE_UA,
     };
     const run = spawnSync("gjs", [program, JSON.stringify(job)], {
-      env: {
-        ...process.env,
-        DISPLAY: `:${display}`,
-        GDK_BACKEND: "x11",
-        GDK_SCALE: String(device.viewport.dpr),
-        // Without a GPU in Xvfb, accelerated compositing only prints EGL warnings.
-        WEBKIT_DISABLE_COMPOSITING_MODE: "1",
-      },
+      env: gjsEnv(process.env, scratch, display, device.viewport.dpr),
       encoding: "utf8",
       timeout: 60_000,
     });
