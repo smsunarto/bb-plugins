@@ -55,6 +55,7 @@ import {
   redo as redoData,
   undo as undoData,
   undoable,
+  isLocked,
   onOpenRemoved,
   untrash,
   type TrashEntry,
@@ -1299,6 +1300,9 @@ export function renameTitle(id: string, title: string, shown: Shown): void {
 
 /** A small modal with the whole title to edit; Enter saves, Esc leaves it as it was. */
 export function renameTask(t: Task): void {
+  // An Undo or Redo of this task is out: no rename opens over what it's about to write (the inline editors turn
+  // read-only instead).
+  if (isLocked(t._id)) return void toast(tr("tasks.lockedRow"));
   // Opens on what the row shows: this tab's unsaved title, if any, so the rename builds on it, and replaces only that.
   const shown = shownOf(t._id, "title", "rename");
   openMenu({
