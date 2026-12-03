@@ -7,6 +7,13 @@
  *
  * Shared UI components live in `packages/ui/src` and are imported directly from
  * `@bb-plugins/ui/*`; plugins must not keep local copies of exported kit files.
+ *
+ * The rules are regular expressions over source text, not a JSX or CSS parser.
+ * Known blind spots of `wrapping-heading`, left on purpose:
+ * - A `>` inside an attribute before `className` (an arrow function such as
+ *   `onClick={() => select(42)}`) ends the tag early, so the heading passes.
+ * - A wrapping style set outside the tag's class string (a CSS rule on `h2`,
+ *   a class built in a variable, or one on a component the heading renders).
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";

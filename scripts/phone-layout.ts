@@ -17,6 +17,15 @@
  * line and ends in an ellipsis or fade. `--all-wraps` adds every other wrapped
  * text as "wrap?", for a reviewer to sort into prose and labels. Judgment calls stay with the reviewer: what the
  * screen repeats, what a row shows, and whether a fill reads as a selection.
+ *
+ * `wrap` and `clip` are heuristics, not a layout engine. Known blind spots,
+ * left on purpose (check these by eye in the screenshot):
+ * - An ellipsis that an outer clipping box hides. The walk stops at the first
+ *   box that ends the text in "…", so a 440px ellipsizing heading inside a
+ *   150px `overflow: hidden` wrapper reports nothing although the wrapper cuts
+ *   off the "…" with the tail.
+ * - Text that starts past a clipping box's edge counts as hidden, not cut, so
+ *   a label pushed wholly out of an `overflow: hidden` row reports nothing.
  */
 
 export type PhoneLayoutIssueKind =
