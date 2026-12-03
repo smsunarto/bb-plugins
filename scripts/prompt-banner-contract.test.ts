@@ -7,9 +7,6 @@ import { compile as compileTailwind } from "tailwindcss";
 import { chromium, type Page } from "playwright";
 import { installDom } from "@bb-plugins/testing";
 import { scanFile, scanSelectors, stripComments } from "./style-contract";
-// workaround:monokai/hide-prompt-stack-activity begin
-import { stripBlocks } from "./workarounds";
-// workaround:monokai/hide-prompt-stack-activity end
 import { CAPTAIN_EMPTY_HIDE_CSS } from "../plugins/captain/src/app/overview-default";
 import { FRAME_BORDER_CSS } from "../plugins/monokai/app/frame-border";
 import { NEW_TAB_LAUNCHER_CSS } from "../plugins/monokai/app/new-tab-launcher";
@@ -65,16 +62,17 @@ const PLUGIN_CARD_SELECTOR_ALLOWLIST = new Set<string>([
   "plugins/captain/src/app/overview-default.ts",
 ]);
 
-// workaround:monokai/hide-prompt-stack-activity begin
+// workaround:t3-composer/hide-prompt-stack-activity begin
 /** The user asked to hide bb's background activity and Active child threads cards
- *  (BBP-276). Only the theme may select them, and only by these labels. */
+ *  (BBP-276). Only t3-composer's private stylesheet may select them, and only by these labels. */
+const HIDDEN_CORE_CARDS_CSS = "plugins/t3-composer/src/hidden-prompt-stack-cards.css";
 const HIDDEN_CORE_CARDS = new Map<string, RegExp>([
   [
-    "plugins/monokai/themes/bb-monokai.css",
+    HIDDEN_CORE_CARDS_CSS,
     /^(?:section)?\[aria-label="(?:Background agents|Background commands|Background activity|Child threads)"\]$/,
   ],
 ]);
-// workaround:monokai/hide-prompt-stack-activity end
+// workaround:t3-composer/hide-prompt-stack-activity end
 
 /** Single-card prompt-banner selectors that must never appear in plugin or theme code/CSS. */
 const SINGLE_CARD_PATTERNS: readonly { name: string; pattern: RegExp; cssOnly?: boolean }[] = [
@@ -1821,9 +1819,9 @@ describe("prompt-stack banner contract", () => {
         }
         pattern.lastIndex = 0;
         for (const match of source.matchAll(pattern)) {
-          // workaround:monokai/hide-prompt-stack-activity begin
+          // workaround:t3-composer/hide-prompt-stack-activity begin
           if (HIDDEN_CORE_CARDS.get(file)?.test(match[0])) continue;
-          // workaround:monokai/hide-prompt-stack-activity end
+          // workaround:t3-composer/hide-prompt-stack-activity end
           const line = source.slice(0, match.index!).split("\n").length;
           violations.push(`${file}:${line} (${name}): ${lines[line - 1]?.trim()}`);
         }
@@ -1870,14 +1868,7 @@ describe("prompt-stack banner contract", () => {
           </div>`;
     const tailwindCss = await compileRealTailwindCss(bodyMarkup + coarseTodoCard);
     const controlsCss = readFileSync("packages/ui/src/controls.css", "utf8");
-    const monokaiCss = [readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8")]
-      // workaround:monokai/hide-prompt-stack-activity begin
-      // bb Monokai hides the background activity and Active child threads cards
-      // (plugins/monokai/test/prompt-stack-hidden-cards.test.ts covers that); drop
-      // the hide rule here so their chrome stays checked under the theme.
-      .map((css) => stripBlocks(css, "monokai/hide-prompt-stack-activity"))
-      // workaround:monokai/hide-prompt-stack-activity end
-      .join("");
+    const monokaiCss = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");
     // Load every tracked runtime plugin stylesheet (including plugins/monokai/app/*.css)
     // AND every exported content-script bb-DOM CSS constant so any plugin stylesheet
     // styling bb's DOM is exercised against the rendered prompt stack.
@@ -1886,6 +1877,11 @@ describe("prompt-stack banner contract", () => {
         (file) =>
           file.endsWith(".css") && !file.includes("/themes/") && !file.includes("/scripts/"),
       )
+      // workaround:t3-composer/hide-prompt-stack-activity begin
+      // It hides the core activity cards whose chrome this contract checks;
+      // plugins/t3-composer/src/hidden-prompt-stack-cards.test.ts covers it.
+      .filter((file) => file !== HIDDEN_CORE_CARDS_CSS)
+      // workaround:t3-composer/hide-prompt-stack-activity end
       .sort();
     expect(pluginStylesheets).toContain("plugins/monokai/app/project-control.css");
     const injectedBbDomStyles = [

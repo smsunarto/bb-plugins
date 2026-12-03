@@ -1,0 +1,10 @@
+# bb 0.51.0 app bundle excerpts that the workaround t3-composer/hide-prompt-stack-activity probe reads.
+"data-promptbox-shell":``,className:`space-y-2`,children:(0,Q.jsx)(`div`,{className:`grid gap-2 ${se}`,children:n})
+m=(0,Q.jsxs)(`div`,{ref:l,className:`grid gap-2 ${se}`,children:[p,u]}),t[6]=u,t[7]=l,t[8]=p,t[9]=m):m=t[9];let h;t[10]===r?h=t[11]:(h=(0,Q.jsx)(`div`,{"data-follow-up-composer-anchor":``,children:r}),t[10]=r,t[11]=h);let g;t[12]!==f||t[13]!==m||t[14]!==h?(g=(0,Q.jsxs)(`div`,{"data-app-composer":``,"data-app-composer-role":f,"data-promptbox-shell":``,className:`space-y-2`,children:[m,h]
+(`section`,{ref:a,"aria-label":r,className:e,style:o,onKeyDown:s,children:n})
+me,{rootRef:l,ariaLabel:`Child threads`
+return t&&n?`Background activity`:t?`Background agents`:`Background commands`
+"data-child-question-row":e.id
+name:`CircleQuestion`,className:`size-3.5 shrink-0 text-muted-foreground/75 no-underline`,"aria-label":`Needs input`
+"aria-label":`Back to active child threads`
+"data-presentation":`inline`
