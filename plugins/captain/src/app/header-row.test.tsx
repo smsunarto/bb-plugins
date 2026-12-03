@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { getResolvedHeaderBar, resetHeaderBarRegistry } from "@bb-plugins/header-bar";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import {
+  getResolvedHeaderBar,
+  resetHeaderBarRegistry,
+  setHeaderBarSegments,
+} from "@bb-plugins/header-bar";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
@@ -9,6 +13,8 @@ import { captainContract, type CrewRoster, type CrewRosterMember } from "../cont
 import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
+// The shared strip that draws the published segments, as bb shows it.
+import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const headerRow = app.threadHeaderRows.find((each) => each.id === "captain-crew")!;
@@ -50,6 +56,8 @@ type RenderOptions = {
   rosters?: Record<string, CrewRoster | Error>;
   panelOpen?: boolean;
   compactViewport?: boolean;
+  /** Also mount Kitchen Sink's shared strip, which renders the segments. */
+  withStrip?: boolean;
 };
 
 function renderHeader(threadId: string, options: RenderOptions = {}) {
@@ -59,14 +67,22 @@ function renderHeader(threadId: string, options: RenderOptions = {}) {
   const crewOfMap = options.crewOf ?? {};
   const rosters = options.rosters ?? {};
   const BaseComponent = headerRow.component;
+  const Row = options.withStrip
+    ? (props: ExperimentalThreadHeaderRowProps) => (
+        <>
+          <BaseComponent {...props} />
+          <HeaderStatusBar {...props} />
+        </>
+      )
+    : BaseComponent;
   const Wrapped =
     options.compactViewport === undefined
-      ? headerRow
+      ? { ...headerRow, component: Row }
       : {
           ...headerRow,
           component: (props: ExperimentalThreadHeaderRowProps) => (
             <CompactViewportOverrideProvider isCompactViewport={options.compactViewport!}>
-              <BaseComponent {...props} />
+              <Row {...props} />
             </CompactViewportOverrideProvider>
           ),
         };
@@ -197,7 +213,7 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
   });
 
   const resolved = getResolvedHeaderBar(CAPTAIN_A);
-  expect(resolved.slots.lineage?.label).toBe("Captain");
+  expect(resolved.slots.lineage).toBeUndefined();
   expect(resolved.slots.threads?.menu?.triggerLabel).toBe("1 crew");
   expect(resolved.slots.threads?.menu?.ariaLabel).toBe("1 crew thread — jump to thread");
   expect(resolved.slots.action?.label).toBe("Overview");
@@ -206,6 +222,109 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
     resolved.slots.action?.onClick?.();
   });
   expect(openTabs.at(-1)).toMatchObject({ tab: CAPTAIN_OVERVIEW_TAB });
+});
+
+const TASKS_INSTANCE = "test-scott-tasks";
+
+/** A Tasks `threads` menu as scott-tasks publishes it (priority 20). */
+function publishTasksThreads(threadId: string) {
+  setHeaderBarSegments(threadId, TASKS_INSTANCE, "scott-tasks", [
+    {
+      owner: "scott-tasks",
+      slot: "threads",
+      priority: 20,
+      testId: "tasks-hb-threads",
+      menu: {
+        triggerLabel: "2 threads",
+        ariaLabel: "Switch between 2 threads on BBP-1",
+        heading: "Threads on BBP-1",
+        testId: "tasks-hb-threads-trigger",
+        items: [{ id: "thr_sibling", label: "Sibling", onSelect: () => {} }],
+      },
+    },
+  ]);
+}
+
+function openMenu(trigger: HTMLElement) {
+  act(() => {
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+  });
+}
+
+test.each([
+  { count: 1, trigger: "1 crew" },
+  { count: 3, trigger: "3 crew" },
+])(
+  "the rendered Captain strip opens on the crew control with no Captain label ($count crew)",
+  async ({ count, trigger }) => {
+    const members = Array.from({ length: count }, (_, index) =>
+      member({ threadId: `thr_crew_${index + 1}`, title: `Worker ${index + 1}` }),
+    );
+    const { slot } = renderHeader(CAPTAIN_A, {
+      captains: [CAPTAIN_A],
+      panelOpen: true,
+      compactViewport: false,
+      withStrip: true,
+      rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", members) },
+    });
+
+    const crewTrigger = await waitFor(() => {
+      const found = slot.container.querySelector<HTMLElement>(
+        '[data-testid="captain-hb-threads-trigger"]',
+      );
+      expect(found?.textContent).toBe(trigger);
+      return found!;
+    });
+
+    const strip = slot.container.querySelector<HTMLElement>(
+      '[data-testid="thread-header-status-bar"]',
+    )!;
+    expect(strip.textContent).not.toMatch(/captain/i);
+    expect(strip.querySelector('[data-header-bar-slot="lineage"]')).toBeNull();
+    expect(strip.firstElementChild?.getAttribute("data-header-bar-slot")).toBe("threads");
+
+    openMenu(crewTrigger);
+    const pick = await screen.findByRole("menuitem", { name: new RegExp(`Worker ${count}`) });
+    act(() => {
+      fireEvent.click(pick);
+    });
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+      method: "toThread",
+      threadId: `thr_crew_${count}`,
+    });
+  },
+);
+
+test("captain thread with no crew keeps the note in lineage beside the Tasks threads menu", async () => {
+  publishTasksThreads(CAPTAIN_A);
+  const { slot } = renderHeader(CAPTAIN_A, {
+    captains: [CAPTAIN_A],
+    panelOpen: false,
+    compactViewport: false,
+    withStrip: true,
+    rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
+  });
+
+  await waitFor(() => {
+    expect(getResolvedHeaderBar(CAPTAIN_A).slots.action?.label).toBe("Overview");
+  });
+
+  const resolved = getResolvedHeaderBar(CAPTAIN_A);
+  expect(resolved.slots.lineage).toMatchObject({ owner: "captain", label: "No active crew" });
+  expect(resolved.slots.lineage?.glyph).toBeUndefined();
+  expect(resolved.slots.lineage?.onClick).toBeUndefined();
+  expect(resolved.slots.threads?.owner).toBe("scott-tasks");
+  expect(resolved.slots.threads?.menu?.triggerLabel).toBe("2 threads");
+
+  const strip = slot.container.querySelector<HTMLElement>(
+    '[data-testid="thread-header-status-bar"]',
+  )!;
+  expect(strip.textContent).not.toMatch(/captain/i);
+  expect(strip.querySelector('[data-testid="tasks-hb-threads-trigger"]')?.textContent).toBe(
+    "2 threads",
+  );
+  setHeaderBarSegments(CAPTAIN_A, TASKS_INSTANCE, "scott-tasks", []);
 });
 
 test("captain thread publishes nothing when crew is empty and desktop side panel is open", async () => {
