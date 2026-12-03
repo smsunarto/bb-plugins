@@ -83,7 +83,7 @@ bb slopcop rules edit|enable|disable|rm <rule>
 ### Ownership
 
 - For saved PR rules, use [orchestrator-role.md](references/orchestrator-role.md). Keep repository-specific tooling guidance in the rule's context section.
-- The Slopcop orchestrator is the only BB thread. It runs the profile's premise pass (P0–P5), launches the eleven lenses A,B,C,D,E,F,G,H,J,K,I as subagents inside its own thread, does the architecture assessment while they run, validates and merges their findings, and posts under the rule's live/shadow policy.
+- The SlopCop orchestrator is the only BB thread. It runs the profile's premise pass (P0–P5), launches the eleven lenses A,B,C,D,E,F,G,H,J,K,I as subagents inside its own thread, does the architecture assessment while they run, validates and merges their findings, and posts under the rule's live/shadow policy.
 - A verified premise failure skips the lenses and yields a premise-only review.
 - Lenses are leaves: they launch no subagents or threads and report through their final reply.
 
@@ -104,15 +104,15 @@ python3 <slopcop-skill-directory>/scripts/start_review.py \
 
 ### Reuse the orchestrator worktree
 
-- Slopcop's registered PR-worktree provider fetches GitHub's retained `refs/pull/<number>/head`, verifies the expected head SHA, and starts the orchestrator in a Git worktree at that commit. Every lens subagent reads that worktree; no agent creates a separate checkout.
+- SlopCop's registered PR-worktree provider fetches GitHub's retained `refs/pull/<number>/head`, verifies the expected head SHA, and starts the orchestrator in a Git worktree at that commit. Every lens subagent reads that worktree; no agent creates a separate checkout.
 - Pin the checked-out PR head for the run. Read base evidence with `git show` and `git grep` at the base revision without switching the worktree.
 - The retained PR ref supports forked PRs and deleted source branches. A head mismatch fails before review; the host provider owns worktree creation and removal, leaving the project checkout unchanged.
 
 ### Follow-up reviews
 
-- Slopcop keeps one review thread per rule and PR open until the PR closes, then settles it.
+- SlopCop keeps one review thread per rule and PR open until the PR closes, then settles it.
 - With `comment_matches` and a keyword such as `@slopcop`, every summary carries a line telling the author to comment the keyword after pushing. Each request comment gets its own review, whatever the rule's dedupe policy.
-- A request continues the existing thread: Slopcop moves its worktree to the new head, then sends a follow-up turn naming the previously reviewed head. The orchestrator reads its own earlier reviews and the replies to them, reviews `git diff <previous-head> <new-head>`, and reruns the lenses with `--since`.
+- A request continues the existing thread: SlopCop moves its worktree to the new head, then sends a follow-up turn naming the previously reviewed head. The orchestrator reads its own earlier reviews and the replies to them, reviews `git diff <previous-head> <new-head>`, and reruns the lenses with `--since`.
 - A request made while the thread is still reviewing waits for it. A thread that cannot continue (archived, missing environment, or a worktree that cannot advance) is replaced by a fresh review.
 
 ### Review evidence

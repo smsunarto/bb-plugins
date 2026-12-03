@@ -348,7 +348,7 @@ function usePageTitle({ subPath }: PluginNavPanelProps): ExperimentalPageTitle {
 export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "agent-instructions",
-    title: "Agent instructions",
+    title: "Agent Instructions",
     icon: "agent-instructions/plugin",
     path: "instructions",
     component: AgentInstructionsPage,

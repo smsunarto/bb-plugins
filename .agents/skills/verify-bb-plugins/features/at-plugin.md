@@ -11,13 +11,13 @@ Installed Plugin Mentions (`at-plugin`) adds a `#` mention provider to the compo
 - `at-insert` inserts a plugin pill labelled with the plugin's name.
 - `at-resolve` attaches the agent-only plugin reference at send, using the plugin's current name.
 - `at-send-blocked` blocks a send whose pill names a plugin that is now disabled (`… is not currently usable. Restore it in Plugins settings or remove #<name>, then retry.`) or uninstalled (`… is no longer installed. Reinstall it in Plugins settings or remove #<name>, then retry.`).
-- `at-prompt-editable` lets Agent instructions → Plugin prompts edit the reference template `instructions/installed-plugin.md`, which keeps the `{{name}}` and `{{pluginId}}` placeholders.
+- `at-prompt-editable` lets Agent Instructions → Plugin prompts edit the reference template `instructions/installed-plugin.md`, which keeps the `{{name}}` and `{{pluginId}}` placeholders.
 
 ## How to get to it (user POV)
 
 - In any composer (Home's new-thread composer or a thread's follow-up composer), type `#` followed by at least one character.
 - `#plugins` browses all usable plugins.
-- The reference text is edited at **Agent instructions → Plugin prompts → Installed Plugin Mentions → installed-plugin.md**. See [Agent Instructions](agent-instructions.md).
+- The reference text is edited at **Agent Instructions → Plugin prompts → Installed Plugin Mentions → installed-plugin.md**. See [Agent Instructions](agent-instructions.md).
 - There is no settings page, CLI, agent tool, or `@` trigger.
 
 ## Driving it with agent-browser

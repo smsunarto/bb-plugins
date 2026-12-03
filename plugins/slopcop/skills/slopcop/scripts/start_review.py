@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write one prompt file per Slopcop lens for the orchestrator's lens subagents."""
+"""Write one prompt file per SlopCop lens for the orchestrator's lens subagents."""
 
 import argparse
 import json

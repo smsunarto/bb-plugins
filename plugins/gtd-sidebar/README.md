@@ -66,9 +66,9 @@ reinstall.
 
 Installing makes GTD Sidebar your sidebar. bb's **Automatic** choice picks an
 installed thread list over its own. If you pinned a list under **Settings →
-Appearance → Sidebar**, choose **GTD Sidebar (inbox)** there.
+Appearance → Sidebar thread list**, choose **GTD Sidebar (Inbox)** there.
 
-<picture><img src="docs/media/enable.png" alt="bb's Appearance settings with GTD Sidebar (inbox) chosen for Sidebar" width="100%" /></picture>
+<picture><img src="docs/media/enable.png" alt="bb's Appearance settings with GTD Sidebar (Inbox) chosen for Sidebar thread list" width="100%" /></picture>
 
 bb's own Thread list comes back the moment you pick it there or disable the
 plugin.
@@ -303,7 +303,7 @@ accurate. GTD Sidebar never invokes an AI model or polls external services.
 ## Troubleshooting
 
 **My sidebar looks the same after installing.** An earlier choice in Settings →
-Appearance → Sidebar outranks Automatic. Choose GTD Sidebar (inbox) or Automatic
+Appearance → Sidebar thread list outranks Automatic. Choose GTD Sidebar (Inbox) or Automatic
 there. Another installed thread list can also win Automatic; pick one explicitly.
 
 **A snoozed thread came back early.** That is the design: a snoozed thread wakes when

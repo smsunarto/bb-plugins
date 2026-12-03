@@ -79,7 +79,7 @@ export const VIMIUM_COMMANDS: readonly VimiumCommand[] = [
   },
   {
     id: "cheatsheet",
-    title: "Open the Vimium cheatsheet",
+    title: "Open the Vimium Cheatsheet",
     section: "Navigation",
     action: { kind: "cheatsheet" },
   },
