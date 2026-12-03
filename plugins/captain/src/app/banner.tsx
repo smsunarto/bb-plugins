@@ -2289,6 +2289,7 @@ function QueueTabs({
           >
             {tabs.map((entry) => {
               const active = entry.key === selected.key;
+              const title = tabTitle(entry);
               return (
                 <TabPreview key={entry.key} item={entry} now={now}>
                   <Button
@@ -2317,10 +2318,10 @@ function QueueTabs({
                     />
                     <span
                       data-tab-title=""
-                      title={tabTitle(entry)}
+                      title={title}
                       className="min-w-0 truncate [unicode-bidi:plaintext]"
                     >
-                      {tabTitle(entry)}
+                      {title}
                     </span>
                     {entry.since === null ? null : (
                       <span className="shrink-0 font-normal">{age(now, entry.since)}</span>

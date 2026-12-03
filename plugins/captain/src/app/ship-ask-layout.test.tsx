@@ -458,6 +458,49 @@ describe("ship ask layout, round 1", () => {
     }
   });
 
+  test("More shows when the title overflows by a single pixel", async () => {
+    // Chromium measured the reviewer's title at 319px in a 318px line.
+    const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? 319 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? 318 : 0;
+      },
+    });
+    const previous = globalThis.ResizeObserver;
+    // Measures once, on observe, as a first layout does.
+    globalThis.ResizeObserver = class {
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        this.callback([{ target } as ResizeObserverEntry], this as never);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const slot = renderShip(
+        summary(),
+        () => ({ summary: summary(), unavailableReason: null }),
+        `Ship ${TASK}: update release plan audit`,
+      );
+      const more = await slot.findByRole("button", { name: "More", hidden: true });
+      await waitFor(() => expect(more.hidden).toBe(false));
+    } finally {
+      globalThis.ResizeObserver = previous;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    }
+  });
+
   test("an ask without a cached preview reserves its touch rows while it loads", async () => {
     const slot = renderShip(
       summary(DIRECT),

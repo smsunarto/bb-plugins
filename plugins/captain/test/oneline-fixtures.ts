@@ -76,7 +76,7 @@ export const plan = ask("a4", {
   ].join("\n"),
 });
 
-/** A 30-character confirm label with no spaces to break at (the reviewer's). */
+/** A 31-character confirm label with no spaces to break at (the reviewer's). */
 export const CONFIRM_LABEL = "確認所有部署環境和審核步驟已完成並獲得專案管理員授權後繼續執行";
 
 export const STEPS: Step[] = [
