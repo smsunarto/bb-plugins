@@ -190,3 +190,16 @@ it("round 19: the replaced version's tooltip names it without braces", async () 
     "WS-1 Typed, the version an undo or redo replaced",
   ]);
 });
+
+it("round 19, #1: the rename dialog doesn't open on a task while its Redo is out", async () => {
+  const { id, w } = await deletedAndUndone();
+  w.mode = "holdRequest";
+  const redo = w.data.redo();
+  await settle();
+  w.actions.renameTask(held(w, id));
+  expect(w.said().at(-1)).toBe("Undo or Redo is saving this task. Try again when it's done");
+  expect((await import("./store")).getUI().layers).toEqual([]);
+  w.mode = "online";
+  await w.release();
+  expect(await redo).toBe(true);
+});

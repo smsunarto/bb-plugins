@@ -282,6 +282,7 @@ export default {
   "tasks.display.comfortable": "Comfortable",
   "tasks.display.properties": "Display properties",
   "tasks.display.reset": "Reset to default",
+  "tasks.lockedRow": "Undo or Redo is saving this task. Try again when it's done",
   "tasks.trash.open": "Recently removed or replaced",
   "tasks.trash.search": "Search removed and replaced…",
   "tasks.trash.empty": "Nothing removed or replaced",
