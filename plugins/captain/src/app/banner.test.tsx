@@ -1971,11 +1971,11 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
 
   const list = slot.getByTestId("captain-in-progress-list");
   expect(list.textContent).toContain("BBP-155");
-  expect(list.textContent).toContain("Waiting on ship");
+  expect(within(list).getByTitle("Waiting on ship").textContent).toBe("Ready");
   expect(list.textContent).toContain("BBP-158");
-  expect(list.textContent).toContain("Review running");
+  expect(list.textContent).toContain("Reviewing");
   expect(list.textContent).toContain("BBP-162");
-  expect(list.textContent).toContain("Implement working");
+  expect(list.textContent).toContain("Working");
   expect(list.textContent).not.toContain("BBP-170");
 
   // Task link opens the task in Tasks.
@@ -1983,7 +1983,7 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   expect(taskLink.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-162");
 
   // Crew button opens the crew thread.
-  fireEvent.click(slot.getByRole("button", { name: /Open BBP-162's Implement thread/u }));
+  fireEvent.click(slot.getByRole("button", { name: /open BBP-162's Implement thread/u }));
   expect(slot.inspection.navigateCalls).toEqual([
     expect.objectContaining({ method: "toThread", threadId: "thr_impl_162" }),
   ]);
@@ -2061,7 +2061,7 @@ test("a waiting-on-ship row opens its change: the Source Control page for a PR, 
   fireEvent.click(pr);
   fireEvent.click(direct);
   // The crew control still opens the crew thread.
-  fireEvent.click(slot.getByRole("button", { name: /Open BBP-302's Implement thread/u }));
+  fireEvent.click(slot.getByRole("button", { name: /open BBP-302's Implement thread/u }));
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "openUrl", url: PR_CHANGE_HREF },
     { method: "openUrl", url: DIRECT_COMPARE_HREF },
@@ -2135,7 +2135,7 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
   await slot.findByTestId("captain-in-progress-list");
 
   const row = slot.getByRole("link", { name: /BBP-331/u });
-  const pr = slot.getByRole("link", { name: "Open PR #42 on GitHub" });
+  const pr = slot.getByRole("link", { name: "PR #42 on GitHub" });
   expect(pr.getAttribute("data-testid")).toBe("captain-task-pr-link");
   expect(isSdkUrlLink(pr)).toBe(true);
   // One PR: no overflow.
@@ -2162,8 +2162,8 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
 
   // With a crew, the PR link still ends the row, after the crew control.
   const crewRow = slot.getByRole("link", { name: /BBP-332/u });
-  const crewPr = slot.getByRole("link", { name: "Open PR #377 on GitHub" });
-  const crewButton = slot.getByRole("button", { name: /Open BBP-332's Implement thread/u });
+  const crewPr = slot.getByRole("link", { name: "PR #377 on GitHub" });
+  const crewButton = slot.getByRole("button", { name: /open BBP-332's Implement thread/u });
   expect(
     crewRow.compareDocumentPosition(crewButton) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
@@ -2185,12 +2185,12 @@ test("a row with several candidate PRs links the first and lists every one behin
   await slot.findByTestId("captain-in-progress-list");
 
   const row = slot.getByRole("link", { name: /BBP-335/u });
-  const first = slot.getByRole("link", { name: "Open PR #42 on GitHub" });
+  const first = slot.getByRole("link", { name: "PR #42 on GitHub" });
   expect(isSdkUrlLink(first)).toBe(true);
   expect(first.textContent).toBe("PR #42");
-  expect(slot.queryByRole("link", { name: "Open PR #43 on GitHub" })).toBeNull();
+  expect(slot.queryByRole("link", { name: "PR #43 on GitHub" })).toBeNull();
 
-  const more = slot.getByRole("button", { name: "Show 1 more PR: #43" });
+  const more = slot.getByRole("button", { name: "+1 more PR: #43" });
   expect(more.textContent).toBe("+1");
   expect(more.getAttribute("aria-haspopup")).toBe("menu");
   for (const token of `${TEXT_ACTION_PRESS} ${TAP}`.split(" ")) {
@@ -2205,8 +2205,8 @@ test("a row with several candidate PRs links the first and lists every one behin
   fireEvent.keyDown(more, { key: "Enter" });
   const items = within(document.body).getAllByRole("menuitem");
   expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
-    "Open PR #42 on GitHub",
-    "Open PR #43 on GitHub",
+    "PR #42 on GitHub",
+    "PR #43 on GitHub",
   ]);
   for (const [item, pr] of items.map((item, index) => [item, [PR_42, PR_43][index]!] as const)) {
     expect(isSdkUrlLink(item)).toBe(true);
@@ -2222,16 +2222,22 @@ test("a row with several candidate PRs links the first and lists every one behin
 
 test("the row's PR link takes the banner's text-action press and hover, and the title truncates before it", async () => {
   const { slot } = render(CAPTAIN, [], {
-    tasks: [waitingOnShip("BBP-333", { sourceControl: PR_LINK, pullRequests: [PR_42] })],
+    tasks: [
+      waitingOnShip("BBP-333", {
+        sourceControl: PR_LINK,
+        pullRequests: [PR_42],
+        crew: { threadId: "thr_s333", role: "Implement", state: "idle" },
+      }),
+    ],
   });
-  const pr = await slot.findByRole("link", { name: "Open PR #42 on GitHub" });
+  const pr = await slot.findByRole("link", { name: "PR #42 on GitHub" });
   for (const token of `${TEXT_ACTION_PRESS} ${TAP}`.split(" ")) {
     expect(pr.classList.contains(token)).toBe(true);
   }
   expect(pr.classList.contains("shrink-0")).toBe(true);
   const title = slot.getByText("BBP-333 waits on ship");
   expect(title.classList.contains("truncate")).toBe(true);
-  expect(title.classList.contains("min-w-0")).toBe(true);
+  // How much of the title stays on a narrow row is measured in Chromium: in-progress-layout.test.tsx.
 });
 
 test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link and keep their click", async () => {
@@ -2288,10 +2294,10 @@ test("when an ask is open, it takes priority and the in-progress task list stays
 
   const list = slot.getByTestId("captain-in-progress-list");
   expect(list.textContent).toContain("BBP-158");
-  expect(list.textContent).toContain("Review running");
+  expect(list.textContent).toContain("Reviewing");
   expect(slot.getByText("Pick the cache backend")).toBeDefined();
 
-  fireEvent.click(slot.getByRole("button", { name: /Open BBP-158's Review thread/u }));
+  fireEvent.click(slot.getByRole("button", { name: /open BBP-158's Review thread/u }));
   expect(slot.inspection.navigateCalls).toEqual([
     expect.objectContaining({ method: "toThread", threadId: "thr_review_158" }),
   ]);
@@ -2454,15 +2460,17 @@ test("active tasks preserve server order and label errored, needs-input, ship, a
     "/plugins/scott-tasks/tasks/task/BBP-201",
   ]);
   expect(
-    slot.getByRole("button", { name: "Open BBP-205's Implement thread, Implement errored" }),
+    slot.getByRole("button", { name: "Errored: open BBP-205's Implement thread" }),
   ).toBeDefined();
   expect(
-    slot.getByRole("button", { name: "Open BBP-204's Implement thread, Implement needs input" }),
+    slot.getByRole("button", { name: "Needs you: open BBP-204's Implement thread" }),
   ).toBeDefined();
-  expect(slot.getByText("Waiting on ship")).toBeDefined();
-  fireEvent.click(
-    slot.getByRole("button", { name: "Open BBP-202's Implement thread, Implement working" }),
-  );
+  // The short status shows; the full wording stays in its tooltip.
+  expect(slot.getByTitle("Waiting on ship").textContent).toBe("Ready");
+  expect(
+    slot.getByRole("link", { name: /^BBP-203 Ready to ship ?Ready$/u }).getAttribute("href"),
+  ).toBe("/plugins/scott-tasks/tasks/task/BBP-203");
+  fireEvent.click(slot.getByRole("button", { name: "Working: open BBP-202's Implement thread" }));
   expect(slot.inspection.navigateCalls).toEqual([
     expect.objectContaining({ method: "toThread", threadId: "thr_w" }),
   ]);
@@ -2928,8 +2936,79 @@ test("in the banner a working crew shows its elapsed time and a reported crew wa
   const { slot } = render(CAPTAIN, [], { tasks });
   const list = await slot.findByTestId("captain-in-progress-list");
   expect(list.querySelector("[data-captain-elapsed]")?.textContent).toMatch(/^2m 0\ds$/u);
-  const reported = within(list).getByRole("button", { name: /BBP-302's Review thread/u });
-  expect(reported.textContent).toContain("Review waiting on Captain");
+  const reported = within(list).getByRole("button", {
+    name: "Needs Captain: open BBP-302's Review thread",
+  });
+  // Short status with a compact age: "Needs Captain · 5m", never "5m ago".
+  expect(reported.textContent).toMatch(/^Needs Captain·(now|\d+[smhd])$/u);
+});
+
+test("each in-progress row is one line: key beside title, a short status, full wording in its label", async () => {
+  const long =
+    "Convex P0: foundations, auth bridge, and the schema migration that every later Convex task waits on";
+  const tasks: CaptainTaskItem[] = [
+    {
+      key: "GAMESTUDIO-37",
+      title: long,
+      status: "in_review",
+      ready: true,
+      crew: { threadId: "thr_ship", role: "Implement", state: "idle", since: NOW, reportedAt: NOW },
+      updatedAt: NOW,
+      pullRequests: [
+        { number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" },
+        { number: 378, url: "https://github.com/smsunarto/bb-plugins/pull/378" },
+      ],
+    },
+    {
+      key: "GAMESTUDIO-13",
+      title: "Agents can obtain a provider key without the user pasting it",
+      status: "in_progress",
+      ready: false,
+      crew: {
+        threadId: "thr_cap",
+        role: "Implement",
+        state: "idle",
+        since: NOW - 6 * 86_400_000,
+        reportedAt: NOW - 6 * 86_400_000,
+      },
+      updatedAt: NOW,
+    },
+  ];
+  const { slot } = render(CAPTAIN, [], { tasks });
+  const list = await slot.findByTestId("captain-in-progress-list");
+  const lines = within(list).getAllByTestId("captain-task-row-line");
+  expect(lines.map((line) => line.textContent)).toEqual([
+    `GAMESTUDIO-37${long}`,
+    "GAMESTUDIO-13Agents can obtain a provider key without the user pasting it",
+  ]);
+  // Whether they fit on one line is measured in Chromium: in-progress-layout.test.tsx.
+  // Each control's name starts with its visible label; the full wording is its tooltip.
+  const ship = within(list).getByRole("button", {
+    name: "Ready: open GAMESTUDIO-37's Implement thread",
+  });
+  expect(ship.textContent).toBe("Ready");
+  expect(ship.getAttribute("title")).toMatch(
+    /^Ready: open GAMESTUDIO-37's Implement thread · Waiting on ship/u,
+  );
+  const captain = within(list).getByRole("button", {
+    name: "Needs Captain: open GAMESTUDIO-13's Implement thread",
+  });
+  expect(captain.textContent).toMatch(/^Needs Captain·\d+d$/u);
+  expect(captain.getAttribute("title")).toMatch(
+    /^Needs Captain: open GAMESTUDIO-13's Implement thread · Implement waiting on Captain/u,
+  );
+  for (const control of within(list).getAllByRole("button")) {
+    const visible = control.textContent!.split("·")[0]!.trim();
+    expect(control.getAttribute("aria-label")?.startsWith(visible), visible).toBe(true);
+    expect(control.getAttribute("title")?.startsWith(visible), visible).toBe(true);
+  }
+  expect(within(list).getByRole("button", { name: "+1 more PR: #378" })).toBeDefined();
+  const prLink = within(list).getByTestId("captain-task-pr-link");
+  expect(prLink.getAttribute("aria-label")).toBe("PR #377 on GitHub");
+  expect(prLink.getAttribute("title")).toBe("Open PR #377 on GitHub");
+  // The PR link and its +N overflow still sit on the ready row.
+  expect(within(list).getByTestId("captain-task-pr-link").textContent).toContain("PR #377");
+  expect(within(list).getByTestId("captain-task-pr-overflow").textContent).toBe("+1");
 });
 
 describe("a plan ask", () => {
