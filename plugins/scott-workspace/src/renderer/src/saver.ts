@@ -724,8 +724,9 @@ function decide(k: string): Decision {
       // A blank rename holds nothing to offer.
       if (by === "elsewhere") drop(k);
     } else if (by === "here") {
-      // This page deleted it: keep the text in memory only, so undoing the delete brings it back and a reload lets it go.
-      if (!d.aside) setDraft(k, { ...d, aside: true });
+      // This page deleted it or moved it to the trash (an action, an Undo, a Redo): the text stays stored, as for a
+      // deletion elsewhere, so Restore or Undo brings it back, after a reload too. Recently removed says it's kept.
+      if (d.aside) setDraft(k, { ...d, aside: undefined });
     } else if (by === "elsewhere") goneElsewhere(k, d, field);
     return "wait";
   }
