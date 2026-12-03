@@ -154,7 +154,7 @@ CLI and RPC:
 - **Repair broken UI** defaults on. A deliberately broken block buys a second turn; on the fake agent it is free but answers with the same `reply.md`, so the repaired reply is broken again.
 - A pointer click in a thread reply can miss: bb re-pins the thread to the bottom between the snapshot and the click, so the control moves out from under the point (`click @ref` on `switch "Annual"` once landed on the Snippet's `diffs-container`). Scroll the target into view with the wheel or a touch first, or use focus plus `Space`.
 - The fake agent replays `$EV/reply.md` for every turn on its provider, including composer sends and repair prompts. Reset it to a plain line after each fixture spawn.
-- A test-instance `sync` resets provider-acp `customAgents` to live's value, dropping your fake agent. Re-register it before the next fake turn.
+- A test-instance `sync` never copies provider-acp `customAgents`, so a registered fake agent survives it.
 - Headless Chrome may deny clipboard writes, so a `Copy` error toast is not a product gap. Assert the toast text.
 - `OpenUrl` with an https link opens a new tab, or the Source Control review for a pull-request URL. Assert the tab or URL, not the toast.
 - The Gallery mounts off-screen examples only when they scroll near. Use one component's page per check, not the index.

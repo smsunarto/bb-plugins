@@ -104,7 +104,7 @@ Many features render only after an agent turn: a thread's environment, message d
 
 - `thread spawn --environment <checkout>` plus one fake turn gives a fixture thread its environment, which Source Control, Kitchen Sink, and other thread panels need. A `--send-at` thread has none until its first turn.
 - Point a plugin's background-agent setting at it, such as Source Control's `guideProvider`, before opening a surface that would start a hidden run. Restore it with `"$TB" plugin config <id> unset <key>`.
-- `sync` mirrors live's `customAgents` and reloads changed plugins, which removes the fake agent. Register it after each `sync`, never before.
+- `sync` never copies live's `customAgents`, so the fake agent survives it. Live's own custom agents are not on the test instance.
 - The fake agent proves plugin plumbing, not model behavior. A step that depends on what a real model decides stays unverified.
 
 ## Evidence
@@ -148,8 +148,10 @@ At the end of the thread's work, once it has shipped or been dropped, run `bun s
 
 - A bb restart stops a test server launched without the systemd scope above, and it stops this agent's background shells and subagents either way. The doctor then fails `instance … is not running`. Run `up` again in the scope; it relaunches on the kept data in about two minutes, and fixtures survive.
 - The test server stops by itself after four hours. `up` relaunches it.
+- After live upgrades bb, `sync` exits 1 with `test runs bb <old>, live <new>`. Run `up`, which relaunches the server at live's version on the kept data.
+- The server, its providers, and its plugins run with HOME and XDG under `$INST/home`. Provider logins and config on the host (`~/.codex`, `~/.pi`, `~/.config/devin`) are invisible there, so a real-provider turn may report it is not logged in. Use the fake agent below.
 - A relaunched browser session forgets `set viewport` and `set media dark`, and the app renders light. Run both again and reopen the page whenever agent-browser prints `launched browser`.
-- `up` and `sync` exit 1 when a plugin live has enabled is not running there, such as one in a build error: `live bb plugin config <id> --json failed`. The server can still be up, but plugins changed since the last good sync are not reloaded. Run the doctor with `--plugin <id>` and follow its `plugin reload` fix. Report the live plugin's state in the handoff.
+- `up` and `sync` exit 1 when a plugin live has enabled is not running there, such as one in a build error: `live bb plugin config <id> --json failed`. The server can still be up. Changed paths stay in `$INST/pending.json` until a run installs and reloads them, so the next `up` or `sync` retries them. Run the doctor with `--plugin <id>` and follow its `plugin reload` fix. Report the live plugin's state in the handoff.
 - Plugin keybindings register a few seconds after `New thread` renders. A bound key pressed earlier does nothing. See [Vimium](features/vimium.md).
 - Home autofocuses the composer, and composer drafts persist across reloads. A bare key pressed there types into the draft. Press `Escape` first, and clear a stray draft before capturing evidence.
 - A row's hover buttons in the sidebar sit under the row's full-size link, so `click @ref` refuses them. See [GTD Sidebar](features/gtd-sidebar.md).

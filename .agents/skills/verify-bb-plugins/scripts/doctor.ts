@@ -165,6 +165,8 @@ for (const plugin of checked) {
       "--exclude=/dist",
       "--exclude=node_modules",
       "--exclude=*.tsbuildinfo",
+      "--filter=-s .env",
+      "--filter=-s .env.*",
       `${join(state.checkout, "plugins", plugin.id)}/`,
       `${join(src, "plugins", plugin.id)}/`,
     ]);

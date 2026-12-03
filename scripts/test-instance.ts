@@ -24,19 +24,33 @@
  * data and source in seconds.
  *
  * Live is only ever read. Every write goes through `testBb`, which pins the
- * test server, drops the calling thread's BB_* variables, and refuses a target
- * that is live's.
+ * test server, drops the calling thread's BB_* variables (except the pooled
+ * login and `BB_TEST_*`/`BB_SKIP_*` opt-outs), and refuses a target that is
+ * live's. The server, its providers, and its plugins run with HOME and XDG
+ * directories under `home`, never the user's own.
+ *
+ * Every write stays inside the instance directory: `up`, `sync`, and `down`
+ * refuse a layout where `data`, `src`, or `home` is a link, and a copy with a
+ * symlink that resolves outside `src`. The copy compares file content, and
+ * leaves out `.env` and `.env.*` files at any depth. Copied changes stay in
+ * `pending.json` until dependencies install and every changed plugin reloads,
+ * so a failed or interrupted run leaves its work to the next one.
  *
  * What `sync` leaves different from live, and prints as exceptions:
- * - settings that hold a path, URL, or a live project/host/thread id;
+ * - settings that hold a path, URL, or a live project/host/thread id, and
+ *   provider-acp's custom agents;
  * - plugins whose settings default to a real path (such as a repository):
- *   they are installed but left disabled, so the test server cannot act on it;
+ *   bb cannot install a plugin disabled, so they are not installed; one
+ *   installed by hand is kept disabled;
+ * - a server at another bb version than live's: `up` relaunches it, `sync`
+ *   fails and says so;
  * - secrets, schedules, projects, threads, and plugin databases, never copied.
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -48,7 +62,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
@@ -65,7 +79,12 @@ export type State = {
   version: string;
   checkout: string;
   live: { serverUrl: string; dataDir: string };
+  /** LAUNCH_ENV of the running server; older launches shared the user's HOME. */
+  launchEnv?: number;
 };
+
+/** Bump when the launch environment changes, so a server started the old way relaunches. */
+const LAUNCH_ENV = 2;
 
 export type Plugin = {
   id: string;
@@ -80,9 +99,20 @@ export type PluginAction =
 export type SettingWrite = { args: string[]; label: string };
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-const dirs = (name: string) => {
-  const dir = join(ROOT, name);
-  return { dir, data: join(dir, "data"), src: join(dir, "src"), state: join(dir, "state.json") };
+export const dirs = (name: string, root = ROOT) => {
+  const dir = join(root, name);
+  return {
+    dir,
+    data: join(dir, "data"),
+    src: join(dir, "src"),
+    /** HOME and XDG directories of the server, its providers, and its plugins. */
+    home: join(dir, "home"),
+    state: join(dir, "state.json"),
+    /** Source paths copied but not yet installed and reloaded. */
+    pending: join(dir, "pending.json"),
+    /** Written once dependencies installed and postinstall succeeded. */
+    depsOk: join(dir, "deps-ok"),
+  };
 };
 const serverUrl = (state: State) => `http://127.0.0.1:${state.serverPort}`;
 
@@ -118,6 +148,85 @@ export function assertSeparate(
   }
   if (state.serverPort === state.daemonPort)
     throw new Error("refusing: server and daemon share a port");
+}
+
+/** Whether a path exists, counting a dangling symlink. */
+const present = (path: string) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Throws unless the instance directory and each directory it owns are real
+ * directories at their canonical place under `root`. A symlink anywhere in that
+ * layout would send a write, sync, or teardown outside the instance.
+ */
+export function assertOwnedLayout(name: string, root = ROOT): void {
+  const owned = dirs(name, root);
+  if (!present(owned.dir)) return;
+  const canonical = join(realpathSync(root), name);
+  if (lstatSync(owned.dir).isSymbolicLink() || realpathSync(owned.dir) !== canonical) {
+    throw new Error(`refusing: ${owned.dir} is not a directory of its own under ${root}`);
+  }
+  for (const sub of [owned.data, owned.src, owned.home]) {
+    if (!present(sub)) continue;
+    if (lstatSync(sub).isSymbolicLink() || realpathSync(sub) !== join(canonical, basename(sub))) {
+      throw new Error(`refusing: ${sub} is a link; the instance must own it`);
+    }
+  }
+}
+
+/**
+ * Throws if any symlink under `tree` resolves outside it. A linked plugin or
+ * parent directory would let a copy, install, or build write into its target,
+ * such as a sibling checkout. Dependency trees are skipped, but a `node_modules`
+ * that is itself a link is refused, since \`bun install\` would write through it.
+ */
+export function assertNoEscapingLinks(tree: string): void {
+  if (!existsSync(tree)) return;
+  const root = realpathSync(tree);
+  const walk = (folder: string) => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        let target = "";
+        try {
+          target = realpathSync(path);
+        } catch {
+          // A dangling link points nowhere a write could land.
+          continue;
+        }
+        if (entry.name === "node_modules" || inside(root, target) === null) {
+          let shown = "";
+          try {
+            shown = ` -> ${readlinkSync(path)}`;
+          } catch {
+            // Best-effort target display for the error message.
+          }
+          throw new Error(
+            `refusing: ${path} is a symlink${shown} out of the instance's copy; remove it so no install or build writes through it`,
+          );
+        }
+        continue;
+      }
+      if (entry.isDirectory() && entry.name !== "node_modules") walk(path);
+    }
+  };
+  walk(root);
+}
+
+/** Throws unless `path` resolves inside `root`; for a build or install target. */
+export function assertResolvesInside(root: string, path: string): void {
+  let existing = path;
+  while (!present(existing) && dirname(existing) !== existing) existing = dirname(existing);
+  const real = join(realpathSync(existing), relative(existing, path));
+  if (inside(realpathSync(root), real) === null) {
+    throw new Error(`refusing: ${path} resolves to ${real}, outside ${root}`);
+  }
 }
 
 /** A stable first guess per name, so reruns reuse it and two names rarely meet. */
@@ -222,6 +331,26 @@ function testSource(plugin: Plugin, input: PluginPlanInput): { source: string } 
   return { source: `path:${join(input.src, rel)}` };
 }
 
+/**
+ * A plugin whose settings default to a real path. bb has no disabled install:
+ * installing would run it against that path before it could be turned off. Leave
+ * it out; one a person installed by hand is kept disabled.
+ */
+function planIsolated(
+  id: string,
+  reason: string,
+  installed: Plugin | undefined,
+  actions: PluginAction[],
+  exceptions: string[],
+): void {
+  if (!installed) {
+    exceptions.push(`plugin ${id}: not installed, ${reason}`);
+    return;
+  }
+  exceptions.push(`plugin ${id}: left disabled, ${reason}`);
+  if (installed.enabled) actions.push({ kind: "disable", id });
+}
+
 export function planPlugins(input: PluginPlanInput): {
   actions: PluginAction[];
   exceptions: string[];
@@ -238,16 +367,15 @@ export function planPlugins(input: PluginPlanInput): {
     }
     const current = test.get(plugin.id);
     const installed = current?.source === target.source;
+    const reason = input.isolated.get(plugin.id);
+    if (reason) {
+      planIsolated(plugin.id, reason, installed ? current : undefined, actions, exceptions);
+      continue;
+    }
     if (!installed) {
       actions.push({ kind: "install", id: plugin.id, path: target.source.replace(/^path:/, "") });
     } else if (current.version !== plugin.version) {
       exceptions.push(`plugin ${plugin.id}: test ${current.version}, live ${plugin.version}`);
-    }
-    const reason = input.isolated.get(plugin.id);
-    if (reason) {
-      exceptions.push(`plugin ${plugin.id}: left disabled, ${reason}`);
-      if (!installed || current.enabled) actions.push({ kind: "disable", id: plugin.id });
-      continue;
     }
     wanted.add(plugin.id);
     if (installed && !current.enabled) actions.push({ kind: "enable", id: plugin.id });
@@ -384,6 +512,14 @@ export function planUi(
 }
 
 type PluginConfig = { schema: ConfigSchema; values: Record<string, Json> };
+
+/** Plugin settings never mirrored, whatever their values look like. */
+const PLUGIN_CONFIG_SKIP: Record<string, Record<string, string>> = {
+  // Agent definitions hold commands, paths, and environment variables, which
+  // can carry credentials, inside one opaque JSON string.
+  "provider-acp": { customAgents: "agent definitions can hold commands, paths and credentials" },
+};
+
 export function planPluginConfig(
   id: string,
   live: PluginConfig,
@@ -393,6 +529,11 @@ export function planPluginConfig(
   const exceptions: string[] = [];
   for (const [key, field] of Object.entries(live.schema)) {
     const value = live.values[key] ?? null;
+    const skip = PLUGIN_CONFIG_SKIP[id]?.[key];
+    if (skip) {
+      exceptions.push(`plugin ${id} setting ${key}: never copied, ${skip}`);
+      continue;
+    }
     if (!(key in test.schema) || same(value, test.values[key])) continue;
     if (
       field.type === "secret" ||
@@ -435,14 +576,52 @@ function liveRead<T>(args: string[]): T {
   return (args.at(-1) === "--json" ? JSON.parse(result.stdout) : result.stdout.trim()) as T;
 }
 
-/** The thread's own BB_* variables point at live; only the pooled login may cross. */
-function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const keep = new Set(["BB_ACCOUNT_POOL_PARENT_URL", "BB_ACCOUNT_POOL_PARENT_TOKEN"]);
+/**
+ * The thread's own BB_* variables point at live. Only the pooled login and the
+ * caller's test opt-outs (`BB_TEST_*`, `BB_SKIP_*`) cross.
+ */
+export function cleanEnv(
+  extra: Record<string, string> = {},
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const keep = /^BB_(ACCOUNT_POOL_PARENT_URL|ACCOUNT_POOL_PARENT_TOKEN|TEST_\w+|SKIP_\w+)$/;
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!key.startsWith("BB_") || keep.has(key)) env[key] = value;
+  for (const [key, value] of Object.entries(base)) {
+    if (!key.startsWith("BB_") || keep.test(key)) env[key] = value;
   }
   return { ...env, ...extra };
+}
+
+/**
+ * The environment of the test server and everything it starts. Providers and
+ * plugins resolve their config, sessions, and caches from HOME and XDG, so those
+ * point into the instance and never at the user's own.
+ */
+export function instanceEnv(
+  home: string,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return cleanEnv(
+    {
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      XDG_DATA_HOME: join(home, ".local", "share"),
+      XDG_CACHE_HOME: join(home, ".cache"),
+      XDG_STATE_HOME: join(home, ".local", "state"),
+    },
+    base,
+  );
+}
+
+/** Create the instance home, with a git identity so test threads can commit. */
+function prepareHome(state: State): string {
+  const { home } = dirs(state.name);
+  mkdirSync(home, { recursive: true });
+  const gitconfig = join(home, ".gitconfig");
+  if (!existsSync(gitconfig)) {
+    writeFileSync(gitconfig, "[user]\n\tname = bb test instance\n\temail = bb-test@localhost\n");
+  }
+  return home;
 }
 
 function appPaths(state: State) {
@@ -552,11 +731,12 @@ async function launch(state: State, hours: number): Promise<State> {
       String(state.daemonPort),
       String(seconds),
     ],
-    { detached: true, stdio: ["ignore", log, log], env: cleanEnv(), cwd: dir },
+    { detached: true, stdio: ["ignore", log, log], env: instanceEnv(prepareHome(state)), cwd: dir },
   );
   child.unref();
   const next: State = {
     ...state,
+    launchEnv: LAUNCH_ENV,
     pid: child.pid ?? null,
     startedAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + seconds * 1000).toISOString(),
@@ -571,11 +751,13 @@ async function launch(state: State, hours: number): Promise<State> {
 }
 
 function stop(state: State): void {
-  const { data } = dirs(state.name);
+  const { data, home } = dirs(state.name);
   // Read the group before the app stops: its leader exits with the app.
   const pid = runningPid(state);
   if (existsSync(data)) {
-    run("node", [appPaths(state).launcher, "stop", "--data-dir", data], { env: cleanEnv() });
+    run("node", [appPaths(state).launcher, "stop", "--data-dir", data], {
+      env: instanceEnv(home),
+    });
   }
   if (pid) {
     try {
@@ -587,11 +769,19 @@ function stop(state: State): void {
 }
 
 export function syncSource(src: string, checkout = CHECKOUT): string[] {
+  assertNoEscapingLinks(src);
   mkdirSync(src, { recursive: true });
   const result = run("rsync", [
     "-a",
     "--delete",
+    // Compare content, not size and mtime: an edit of the same length within
+    // one second would otherwise not be copied.
+    "--checksum",
     "--itemize-changes",
+    // Local credentials stay out of the copy at every depth. Sender-side only,
+    // so `--delete` also removes any a previous version copied.
+    "--filter=-s .env",
+    "--filter=-s .env.*",
     // A plugin's own build output is rebuilt by the test server. Vendored and
     // dependency `dist` directories are source and must be copied.
     // Omit trailing slashes on `dist` and `node_modules` so symlinks are
@@ -611,42 +801,20 @@ export function syncSource(src: string, checkout = CHECKOUT): string[] {
     `${src}/`,
   ]);
   if (!result.ok) throw new Error(`rsync failed: ${result.stderr}`);
+  assertNoEscapingLinks(src);
   return changedPaths(result.stdout);
 }
 
-/**
- * Throws if any `node_modules` entry under `src` is a symlink.
- * A symlinked `node_modules` would let `bun install` rewrite workspace links
- * outside the test instance's source copy.
- */
-export function assertNoNodeModulesSymlinks(src: string): void {
-  if (!existsSync(src)) return;
-  const walk = (folder: string) => {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      if (entry.name === "node_modules") {
-        if (entry.isSymbolicLink()) {
-          let target = "";
-          try {
-            target = ` -> ${readlinkSync(path)}`;
-          } catch {
-            // Best-effort target display for the error message.
-          }
-          throw new Error(
-            `refusing to install dependencies: ${path} is a symlink${target}; remove it so bun install cannot mutate another checkout`,
-          );
-        }
-        continue;
-      }
-      if (entry.isDirectory()) walk(path);
-    }
-  };
-  walk(src);
+/** Whether dependencies must be (re)installed: never completed, or a manifest is pending. */
+export function needsInstall(depsOk: boolean, pending: string[]): boolean {
+  return !depsOk || pending.some((path) => /(^|\/)(package\.json|bun\.lock)$/.test(path));
 }
 
-function installDependencies(src: string, changed: string[]): void {
-  const manifestChanged = changed.some((path) => /(^|\/)(package\.json|bun\.lock)$/.test(path));
-  if (existsSync(join(src, "node_modules")) && !manifestChanged) return;
+function installDependencies(name: string, pending: string[]): void {
+  const { src, depsOk } = dirs(name);
+  if (!needsInstall(existsSync(depsOk), pending)) return;
+  rmSync(depsOk, { force: true });
+  assertNoEscapingLinks(src);
   // Dependency install scripts stay off: lefthook's would repoint the checkout's git hooks.
   const install = run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
     cwd: src,
@@ -660,6 +828,18 @@ function installDependencies(src: string, changed: string[]): void {
     const post = run("bun", ["run", "postinstall"], { cwd: src, env: cleanEnv() });
     if (!post.ok) throw new Error(`postinstall failed in ${src}: ${post.stderr}`);
   }
+  assertNoEscapingLinks(src);
+  writeFileSync(depsOk, `${new Date().toISOString()}\n`);
+}
+
+/** Changed paths not yet installed and reloaded; kept until a run completes both. */
+export function readPending(path: string): string[] {
+  if (!existsSync(path)) return [];
+  const value = JSON.parse(readFileSync(path, "utf8")) as { paths?: unknown };
+  return Array.isArray(value.paths) ? value.paths.filter((p) => typeof p === "string") : [];
+}
+export function writePending(path: string, paths: string[]): void {
+  writeFileSync(path, `${JSON.stringify({ paths: [...new Set(paths)].sort() }, null, 2)}\n`);
 }
 
 function writeWrapper(state: State): string {
@@ -667,7 +847,7 @@ function writeWrapper(state: State): string {
   const lines = [
     "#!/usr/bin/env bash",
     `# The bb CLI routed to the ${state.name} test server. Written by scripts/test-instance.ts.`,
-    'for name in "${!BB_@}"; do case "$name" in BB_ACCOUNT_POOL_PARENT_URL|BB_ACCOUNT_POOL_PARENT_TOKEN) ;; *) unset "$name" ;; esac; done',
+    'for name in "${!BB_@}"; do case "$name" in BB_ACCOUNT_POOL_PARENT_URL|BB_ACCOUNT_POOL_PARENT_TOKEN|BB_TEST_*|BB_SKIP_*) ;; *) unset "$name" ;; esac; done',
     `export BB_SERVER_URL=${serverUrl(state)} BB_HOST_DAEMON_PORT=${state.daemonPort}`,
     `exec "${appPaths(state).cli}" "$@"`,
     "",
@@ -677,7 +857,14 @@ function writeWrapper(state: State): string {
   return path;
 }
 
-type Report = { reloaded: string[]; applied: string[]; failed: string[]; exceptions: string[] };
+type Report = {
+  reloaded: string[];
+  applied: string[];
+  failed: string[];
+  exceptions: string[];
+  /** A changed plugin did not rebuild; its paths stay pending. */
+  reloadFailed?: boolean;
+};
 
 type Mirror = { state: State; report: Report; liveConfigs: Map<string, PluginConfig> };
 
@@ -726,7 +913,7 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
     if (!key) continue;
     isolated.set(
       plugin.id,
-      `its ${key} setting defaults to a real path; point it at a disposable copy before enabling`,
+      `its ${key} setting defaults to a real path; install it by hand only to test it, and point ${key} at a disposable copy before enabling it`,
     );
   }
   const plan = planPlugins({
@@ -742,6 +929,9 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
   const installed = new Set<string>();
   for (const action of plan.actions) {
     const install = action.kind === "install";
+    if (install && !action.path.startsWith("builtin:")) {
+      assertResolvesInside(dirs(state.name).src, action.path);
+    }
     const args = install
       ? ["plugin", "install", "--yes", action.path]
       : ["plugin", action.kind, action.id];
@@ -771,7 +961,9 @@ function reloadChanged(
     // bb rebuilds only when a source file is newer than the bundle. A restored
     // or deleted file is not, so drop the copy's bundle to force the build.
     if (plugin.rootDir.startsWith(src + sep)) {
-      rmSync(join(plugin.rootDir, "dist"), { recursive: true, force: true });
+      const dist = join(plugin.rootDir, "dist");
+      assertResolvesInside(src, dist);
+      rmSync(dist, { recursive: true, force: true });
     }
     // A reload whose rebuild failed still exits 0 and keeps serving the old bundle.
     const result = testBb(state, ["plugin", "reload", plugin.id]);
@@ -779,7 +971,10 @@ function reloadChanged(
       result.stdout + result.stderr,
     )?.[0];
     if (result.ok && !error) report.reloaded.push(plugin.id);
-    else report.failed.push(`reload ${plugin.id}${error ? `: ${error.replace(/\s+/g, " ")}` : ""}`);
+    else {
+      report.failed.push(`reload ${plugin.id}${error ? `: ${error.replace(/\s+/g, " ")}` : ""}`);
+      report.reloadFailed = true;
+    }
   }
 }
 
@@ -853,8 +1048,27 @@ function print(state: State, report: Report, wrapper: string): void {
   console.log(lines.join("\n"));
 }
 
+/**
+ * What to do with an instance that is already running. One started at another
+ * bb version than live's, or the old way, is relaunched by `up` and reported by
+ * `sync`, which never relaunches.
+ */
+export function reuseAction(
+  state: Pick<State, "version" | "launchEnv">,
+  liveVersion: string,
+  canLaunch: boolean,
+): { kind: "keep" } | { kind: "relaunch" | "report"; reason: string } {
+  const reasons: string[] = [];
+  if (state.version !== liveVersion)
+    reasons.push(`test runs bb ${state.version}, live ${liveVersion}`);
+  if ((state.launchEnv ?? 1) < LAUNCH_ENV) reasons.push("launched with the user's HOME");
+  if (!reasons.length) return { kind: "keep" };
+  return { kind: canLaunch ? "relaunch" : "report", reason: reasons.join("; ") };
+}
+
 async function up(name: string, hours: number, launchIfStopped: boolean): Promise<number> {
   const live = readLive();
+  assertOwnedLayout(name);
   let state = readState(name);
   if (!state) {
     if (!launchIfStopped) throw new Error(`no instance ${name}; run \`up\` first`);
@@ -872,12 +1086,23 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
     writeState(state);
   }
   assertSeparate(state, live.settings.hostDaemonPort);
-  const src = dirs(name).src;
-  const changed = syncSource(src);
-  assertNoNodeModulesSymlinks(src);
-  installDependencies(src, changed);
-  if (!runningPid(state) || !(await healthy(state))) {
-    if (!launchIfStopped) throw new Error(`instance ${name} is not running; run \`up\``);
+  const owned = dirs(name);
+  let running = Boolean(runningPid(state)) && (await healthy(state));
+  // Check before copying anything, so a refused sync leaves no half-applied delta.
+  if (!running && !launchIfStopped) throw new Error(`instance ${name} is not running; run \`up\``);
+  const reuse: ReturnType<typeof reuseAction> = running
+    ? reuseAction(state, live.version, launchIfStopped)
+    : { kind: "keep" };
+  if (reuse.kind === "relaunch") {
+    stop(state);
+    running = false;
+  }
+  // Paths stay pending until they are installed and every changed plugin reloads,
+  // so an interrupted or failed run hands its work to the next one.
+  const pending = [...readPending(owned.pending), ...syncSource(owned.src)];
+  writePending(owned.pending, pending);
+  installDependencies(name, pending);
+  if (!running) {
     stop(state);
     if (state.version !== live.version) state = { ...state, version: live.version };
     if (!(await portFree(state.serverPort)) || !(await portFree(state.daemonPort))) {
@@ -885,13 +1110,16 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
     }
     state = await launch(state, hours);
   }
-  const report = mirror(state, changed);
+  const report = mirror(state, pending);
+  if (reuse.kind === "report") report.failed.push(`${reuse.reason}; run \`up\` to relaunch`);
+  if (!report.reloadFailed) writePending(owned.pending, []);
   print(state, report, writeWrapper(state));
   return report.failed.length ? 1 : 0;
 }
 
 function remove(state: State): void {
   const { dir } = dirs(state.name);
+  assertOwnedLayout(state.name);
   stop(state);
   // bb copies read-only skill files into its data directory.
   run("chmod", ["-R", "u+w", dir]);
@@ -936,8 +1164,12 @@ function gc(): number {
       archived = /thread_not_found|Thread not found/.test((error as Error).message);
     }
     if (!archived) continue;
-    remove(state);
-    console.log(`removed ${name} (owner ${state.owner} is archived or gone)`);
+    try {
+      remove(state);
+      console.log(`removed ${name} (owner ${state.owner} is archived or gone)`);
+    } catch (error) {
+      console.log(`kept ${name}: ${(error as Error).message}`);
+    }
   }
   return 0;
 }

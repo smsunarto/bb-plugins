@@ -34,7 +34,7 @@ Dotfiles turns one git-tracked dotfiles repository into an editing console. A **
 
 Preconditions:
 
-- Live has Dotfiles enabled, so the test instance installed it from the source copy and left it disabled: `"$TB" plugin list --json | jq -c '.plugins[] | select(.id=="dotfiles") | {enabled,status,source}'` prints `enabled:false`, `status:"disabled"`, and `source:"path:$INST/src/plugins/dotfiles"`. If live lacks it, install it with `"$TB" plugin install --yes "$INST/src/plugins/dotfiles"`. <!-- unverified: the install route, not needed here -->
+- The test instance does not install Dotfiles, and its `exceptions` list says so: the `repoPath` default is a real path, and bb cannot install a plugin disabled. Build the fixture below first, then install it from the source copy and point it at the fixture in one shell line, as **Enable and point at the fixture** explains: `"$TB" plugin install --yes "$INST/src/plugins/dotfiles" && "$TB" plugin config dotfiles set repoPath "$DF"`. <!-- unverified: the install route after BBP-289 -->
 - `mise` and `git` are on PATH in the test host daemon's login shell (fish here). Tasks fail with exit 127 otherwise.
 - **The fixture repository.** Build a disposable repo in the plugin's layout whose `mise` tasks only echo. Do not clone `~/git/dotfiles`: its real `render`, `sync:pull`, and `install:*` tasks write into the user's home and push to GitHub. `.dotfiles/.config/starship.toml` is left out on purpose, so its row reads `missing`.
 
