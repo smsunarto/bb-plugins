@@ -39,7 +39,7 @@ Captain makes a bb thread a long-lived director: it starts a pinned Claude Code 
 Preconditions:
 
 - The doctor passes with `--plugin captain --plugin scott-tasks --plugin gtd-sidebar`. Captain refuses `new` and `repo add` while Tasks (`scott-tasks`) does not answer, and refuses `routine add` while bb's built-in Automations does not answer. Without Push notifications, `new` prints a warning and continues. <!-- unverified: from source; these refusals need Tasks or Automations stopped -->
-- **`bb captain new` itself is paid and writes the real home directory.** `new` (and the sidebar dialog's `Start Captain`, which runs the same server path) spawns the thread with provider `claude-code` and permission mode `full` fixed in code, sends its first message at once, runs `mkdir -p $HOME/Captains`, and makes the test `Captains` project point at it. A rerun that converges runs the same steps, so it is not free either. Never run `new` or a filled `Start Captain` in a verification run.
+- **`bb captain new` itself is paid and writes the server's home directory.** `new` (and the sidebar dialog's `Start Captain`, which runs the same server path) spawns the thread with provider `claude-code` and permission mode `full` fixed in code, sends its first message at once, runs `mkdir -p $HOME/Captains`, and makes the test `Captains` project point at it. A rerun that converges runs the same steps, so it is not free either. Never run `new` or a filled `Start Captain` in a verification run.
 - **Use the seeded stand-in Captain instead (test only, not `bb captain new`).** It is a fake-provider thread registered straight into Captain's test database, so every turn sent to it is free. Steps marked **(stand-in)** were driven against it on bb 0.50.1. Register the fake agent first ([SKILL.md](../SKILL.md) **Free agent turns**), write `ready` into `$EV/reply.md`, then:
 
   ```bash
@@ -151,7 +151,7 @@ Preconditions:
 
 ## Gotchas
 
-- `new` creates `~/Captains` in the server's home directory and points the test `Captains` project at it. The test server inherits the real `HOME`, and no CLI flag or plugin setting moves the folder, so a `new` Captain shares `~/Captains` with live's Captains. Never delete that folder. The Drive is not there: it is the Captain thread's own thread storage, `$INST/data/thread-storage/<captain-id>/`.
+- `new` creates `~/Captains` in the server's home directory, `$INST/home`, and points the test `Captains` project at it. <!-- unverified: re-check on a new instance; this read the real HOME before BBP-289 --> `down` deletes it with the instance. The Drive is not there: it is the Captain thread's own thread storage, `$INST/data/thread-storage/<captain-id>/`.
 - The fake agent cannot be the Captain `new` starts, which is fixed to `claude-code`. It can be the seeded stand-in, and then answers, `tell`, routine tests and adopt wakes go to the fake provider for free. On a real Captain each of those is a paid turn.
 - The stand-in has no `pluginMetadata.captain` and no `originPluginId`: no Captain instructions, no sidebar Captain icon, and Settle and Snooze stay enabled on its row. Do not report those as product gaps.
 - Adopt and `dispatch` refuse with `Tasks has no Implement preset` (or `Review`) until those presets exist; `new` creates them on `claude-code`. A real dispatch creates `Captain <Role> · <n>` presets from the Crew models ladder, whose default rungs are `claude-code` and `codex`, so it is paid even on the stand-in.

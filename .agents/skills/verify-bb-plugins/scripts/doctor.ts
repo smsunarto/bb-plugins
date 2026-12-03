@@ -20,11 +20,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { unitName } from "../../../../scripts/test-instance";
 
 type State = {
   name: string;
   serverPort: number;
-  pid: number | null;
   expiresAt: string | null;
   version: string;
   checkout: string;
@@ -101,9 +101,11 @@ if (!existsSync(statePath) || !existsSync(wrapper)) {
 }
 const state = JSON.parse(readFileSync(statePath, "utf8")) as State;
 
-const pidArgs = state.pid ? run("ps", ["-o", "args=", "-p", String(state.pid)]).stdout : "";
-if (pidArgs.includes(data)) ok(`process ${state.pid} serves ${data}`);
-else fail(`instance ${name} is not running`, "bun scripts/test-instance.ts up");
+const unit = unitName(name, root);
+const serves = run("systemctl", ["--user", "show", "-p", "ExecStart", "--value", unit]).stdout;
+if (run("systemctl", ["--user", "is-active", "--quiet", unit]).ok && serves.includes(data)) {
+  ok(`unit ${unit} serves ${data}`);
+} else fail(`instance ${name} is not running`, "bun scripts/test-instance.ts up");
 
 const url = `http://127.0.0.1:${state.serverPort}`;
 const answered = await fetch(url, { signal: AbortSignal.timeout(3000) }).then(
@@ -162,9 +164,11 @@ for (const plugin of checked) {
       "-anc",
       "--delete",
       "--itemize-changes",
-      "--exclude=/dist/",
-      "--exclude=node_modules/",
+      "--exclude=/dist",
+      "--exclude=node_modules",
       "--exclude=*.tsbuildinfo",
+      "--filter=-s .env",
+      "--filter=-s .env.*",
       `${join(state.checkout, "plugins", plugin.id)}/`,
       `${join(src, "plugins", plugin.id)}/`,
     ]);
