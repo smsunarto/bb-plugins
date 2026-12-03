@@ -90,6 +90,82 @@ test("the favorite model cycle steps through this provider's favorites and wraps
   ).toBeNull();
 });
 
+test("the provider switch skips providers disabled in bb Settings", () => {
+  const favorites = [
+    fav("codex", "gpt-6-astra"),
+    fav("pi", "pi-large"),
+    fav("claude-code", "claude-opus-5-5"),
+  ];
+  // pi is disabled: the machine, as bb's picker lists it, offers only these.
+  const offered = new Set(["claude-code", "codex"]);
+  expect(targetProvider({ providerId: "codex" }, favorites)).toBe("pi");
+  expect(targetProvider({ providerId: "codex" }, favorites, offered)).toBe("claude-code");
+  expect(targetProvider({ providerId: "claude-code" }, favorites, offered)).toBe("codex");
+  // A thread still on a disabled provider can switch away from it.
+  expect(targetProvider({ providerId: "pi" }, favorites, offered)).toBe("claude-code");
+  // Nor does the Codex and Claude Code swap land on a disabled one.
+  expect(targetProvider({ providerId: "codex" }, [], new Set(["codex"]))).toBeNull();
+});
+
+test("registered SDK overlay switches only to a provider bb offers on the machine", async () => {
+  window.localStorage.setItem(
+    "bb-plugin:t3-composer:model-favorites",
+    JSON.stringify([
+      "codex\u0000gpt-6-astra",
+      "pi\u0000pi-large",
+      "claude-code\u0000claude-fable-5-1",
+    ]),
+  );
+  const app = await loadPluginApp(() => import("../src/app/app.tsx"));
+  const asked: (string | undefined)[] = [];
+  const slot = renderSlot(
+    app.appOverlays.find(({ id }) => id === "thread-navigation")!,
+    {},
+    {
+      composer: {
+        scope: { kind: "new-thread", projectId: null },
+        selection: { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" },
+      },
+      sdk: {
+        providers: {
+          // pi is disabled in Settings, so bb's provider list leaves it out.
+          list: async () => [{ id: "claude-code" }, { id: "codex" }],
+          models: async (args: { providerId?: string }) => {
+            asked.push(args.providerId);
+            return {
+              modelLoadError: null,
+              permissionCeiling: "full",
+              providers: [],
+              selectedOnlyModels: [],
+              models: [model("claude-fable-5-1")],
+            };
+          },
+        },
+      } as never,
+    },
+  );
+  const controller = new window.AbortController();
+  const dispose = mountLinkHints({ pluginId: "vimium", generation: 1, signal: controller.signal });
+  await act(async () => {
+    press("Escape");
+    press("m");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(asked).toEqual(["claude-code"]);
+  expect(slot.inspection.composer.selections).toEqual([
+    {
+      providerId: "claude-code",
+      model: "claude-fable-5-1",
+      reasoningLevel: "high",
+      serviceTier: "default",
+    },
+  ]);
+  window.localStorage.removeItem("bb-plugin:t3-composer:model-favorites");
+  slot.lifecycle.unmount();
+  void dispose();
+  controller.abort();
+});
+
 test("the favorite provider cycle visits providers with favorites, at the same model size", () => {
   const favorites = [
     fav("codex", "gpt-6-astra"),
@@ -215,6 +291,7 @@ test("registered SDK overlay applies model pairing to the real composer handle",
       },
       sdk: {
         providers: {
+          list: async () => [{ id: "codex" }, { id: "claude-code" }],
           models: async () => ({
             modelLoadError: null,
             permissionCeiling: "full",
@@ -223,7 +300,7 @@ test("registered SDK overlay applies model pairing to the real composer handle",
             models: [model("claude-fable-5-1")],
           }),
         },
-      },
+      } as never,
     },
   );
   const controller = new window.AbortController();
@@ -319,7 +396,12 @@ test("late provider discovery cannot write after leaving the composer", async ()
           },
         },
       },
-      sdk: { providers: { models: async () => catalog } },
+      sdk: {
+        providers: {
+          list: async () => [{ id: "codex" }, { id: "claude-code" }],
+          models: async () => catalog,
+        },
+      } as never,
     },
   );
   const controller = new window.AbortController();

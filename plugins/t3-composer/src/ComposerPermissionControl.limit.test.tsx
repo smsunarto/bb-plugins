@@ -489,19 +489,42 @@ describe("ComposerPermissionControl's machine limit", () => {
     expect(server.reads).toHaveLength(1);
   });
 
-  it("keeps a ready model list when a re-read after a reconnect fails", async () => {
-    renderControl();
-    render(<CatalogProbe />);
-    await waitFor(() => expect(probe.status).toBe("ready"));
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+  it("treats the model list as stale after a reconnect, and retries a failed re-read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
+      renderControl();
+      render(<CatalogProbe />);
+      await waitFor(() => expect(probe.status).toBe("ready"));
       server.failNext = 1;
       await reconnect();
       await settle(100);
       expect(server.reads).toHaveLength(2);
-      expect(probe.status).toBe("ready");
+      // A change may have been missed while disconnected, so the failure is kept, not dropped.
+      expect(probe.status).toBe("error");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitFor(() => expect(probe.status).toBe("ready"));
+      expect(server.reads).toHaveLength(3);
     } finally {
-      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps and retries a failed re-read after a machine connects again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderControl();
+      render(<CatalogProbe />);
+      await waitFor(() => expect(probe.status).toBe("ready"));
+      server.failNext = 1;
+      await hostConnected("mac");
+      await settle(100);
+      expect(server.reads).toHaveLength(2);
+      expect(probe.status).toBe("error");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitFor(() => expect(probe.status).toBe("ready"));
+      expect(server.reads).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -550,6 +573,8 @@ describe("ComposerPermissionControl's machine limit", () => {
       await settle(5);
       expect(server.hostListeners.size).toBe(1);
       view.unmount();
+      // Listening stops once the commit that unwatched leaves nothing watched.
+      await settle(0);
       expect(server.hostListeners.size).toBe(0);
       expect(server.connectionListeners.size).toBe(0);
     }
@@ -566,6 +591,7 @@ describe("ComposerPermissionControl's machine limit", () => {
     expect(server.hostListeners.size).toBe(1);
     expect(server.connectionListeners.size).toBe(1);
     strict.unmount();
+    await settle(0);
     expect(server.hostListeners.size).toBe(0);
     expect(server.connectionListeners.size).toBe(0);
   });

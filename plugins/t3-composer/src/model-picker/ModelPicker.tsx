@@ -23,7 +23,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-pl
 import { cn } from "@/lib/utils";
 import {
   findCatalogModel,
-  pickableModels,
+  listedModelName,
   type CatalogModel,
   type CatalogProvider,
   type ModelCatalog,
@@ -94,11 +94,17 @@ export function ModelPicker(props: {
   };
   // Close when BB hides the composer, as it does while the agent waits on a question.
   const triggerRef = useCloseWhenAnchorDetaches<HTMLButtonElement>(null, open, setOpen);
-  const activeProvider = catalog.providers.find((provider) => provider.id === props.providerId);
+  // Named from the directory too: a provider disabled in Settings keeps the thread's trigger.
+  const activeProvider = catalog.describe(props.providerId);
   const activeModel = props.providerId
     ? findCatalogModel(catalog.catalogFor(props.providerId).models, props.model)
     : undefined;
-  const triggerLabel = activeModel?.displayName ?? props.model ?? "Choose model";
+  // A disabled provider lists no models, so its last listed name, or else the model's id.
+  const triggerLabel =
+    activeModel?.displayName ??
+    (props.model
+      ? ((props.providerId && listedModelName(props.providerId, props.model)) ?? props.model)
+      : "Choose model");
   // Load while open, and again once a late routing or provider list arrives.
   const loadAll = useEffectEvent(() => catalog.loadAll());
   useEffect(() => {
@@ -194,11 +200,22 @@ function ModelPickerContent(props: {
   const { catalog, sheet } = props;
   const { keys: favorites, toggle, notice: starNotice } = useStarredModels();
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<Tab>(() =>
-    favorites.size > 0
-      ? "favorites"
-      : (props.providerId ?? catalog.providers[0]?.id ?? "favorites"),
+  const [chosenTab, setTab] = useState<Tab>(() =>
+    favorites.size > 0 ? "favorites" : (props.providerId ?? "favorites"),
   );
+  const offeredTab = (candidate: Tab | undefined) =>
+    candidate === "favorites" || catalog.providers.some((provider) => provider.id === candidate)
+      ? candidate
+      : undefined;
+  // A provider the picker does not offer, such as one just disabled in Settings, has no tab:
+  // the selected provider's shows instead, or the first, until it is offered again.
+  // Until the machine lists its providers, the chosen tab shows as loading.
+  const tab: Tab = !catalog.providersKnown
+    ? chosenTab
+    : (offeredTab(chosenTab) ??
+      offeredTab(props.providerId) ??
+      catalog.providers[0]?.id ??
+      "favorites");
   // The highlight follows a model, not a row, so re-sorting (favoriting) keeps it in place.
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -216,7 +233,7 @@ function ModelPickerContent(props: {
   );
   const allItems: PickerItem[] = selectableProviders.flatMap((provider) => {
     const entry = catalog.catalogFor(provider.id);
-    const disabled = pickableModels(entry).length === 0;
+    const disabled = catalog.pickable(provider.id).length === 0;
     return entry.models.map((model) => {
       const key = starKey(provider.id, model.model);
       return { key, provider, model, isFavorite: favorites.has(key), disabled };
@@ -232,7 +249,7 @@ function ModelPickerContent(props: {
       rowsByTab.set("favorites", [...(rowsByTab.get("favorites") ?? []), TWO_LINE_ROW_UNITS]);
   }
   // Fit the tallest tab so switching tabs never resizes the popup under the cursor.
-  const minHeightUnits = tabHeightUnits(rowsByTab);
+  const minHeightUnits = useHeldHeight(catalog.providersKnown, tabHeightUnits(rowsByTab));
 
   const visibleItems = isSearching
     ? rankModelSearch(allItems, query, (item) => ({
@@ -257,7 +274,7 @@ function ModelPickerContent(props: {
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const tabCatalog = !isSearching && tab !== "favorites" ? catalog.catalogFor(tab) : null;
+  const tabCatalog = noticeCatalog(catalog, props.providerId, isSearching ? null : tab);
 
   const [resetFor, setResetFor] = useState(`${tab}\u0000${query}`);
   if (resetFor !== `${tab}\u0000${query}`) {
@@ -351,7 +368,8 @@ function ModelPickerContent(props: {
         )}
         style={sheet ? undefined : { minHeight: `calc(${minHeightUnits} * 4px + 1px)` }}
       >
-        {!isSearching && catalog.providers.length > 0 ? (
+        {/* While the machine's list is read again, the rail keeps its place with no provider. */}
+        {!isSearching && (catalog.providers.length > 0 || !catalog.providersKnown) ? (
           <ProviderRail
             providers={catalog.providers}
             sheet={sheet}
@@ -453,6 +471,7 @@ function ModelPickerContent(props: {
           <ListNotice
             visibleCount={visibleItems.length}
             tabCatalog={tabCatalog}
+            loading={!catalog.providersKnown}
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
             }
@@ -471,9 +490,27 @@ function ModelPickerContent(props: {
   );
 }
 
+/** The popup's height, held while the machine's list is read again and offers nothing. */
+function useHeldHeight(known: boolean, units: number) {
+  const [held, setHeld] = useState(units);
+  if (known && held !== units) setHeld(units);
+  return known ? units : held;
+}
+
+/**
+ * The read whose state the list's notice shows: the open provider tab's, or, while the
+ * machine's list is read again, the selected provider's, which is the read under way.
+ */
+function noticeCatalog(catalog: ModelCatalog, providerId: string | undefined, tab: Tab | null) {
+  if (!catalog.providersKnown) return providerId ? catalog.catalogFor(providerId) : null;
+  return tab && tab !== "favorites" ? catalog.catalogFor(tab) : null;
+}
+
 function ListNotice(props: {
   visibleCount: number;
   tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
+  /** The machine's list is being read: nothing is offered until it answers. */
+  loading: boolean;
   emptyLabel: string;
   emptyHint: string | null;
   onRetry(): void;
@@ -496,7 +533,7 @@ function ListNotice(props: {
     );
   }
   if (props.visibleCount > 0) return null;
-  if (tabCatalog?.status === "loading") {
+  if (props.loading || tabCatalog?.status === "loading") {
     return <p className="p-2 text-center text-sm text-muted-foreground">Loading models…</p>;
   }
   return (

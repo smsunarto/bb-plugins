@@ -14,13 +14,7 @@ import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
-import {
-  findCatalogModel,
-  pickableModels,
-  useModelCatalog,
-  type CatalogModel,
-  type ModelCatalog,
-} from "./catalog";
+import { findCatalogModel, useModelCatalog, type CatalogModel, type ModelCatalog } from "./catalog";
 import { ModelPicker } from "./ModelPicker";
 import { TraitsPicker } from "./TraitsPicker";
 import {
@@ -98,6 +92,27 @@ function isBorrowed(catalog: ModelCatalog, providerId: string | undefined) {
   return selected?.status === "loading" && selected.borrowed === true;
 }
 
+/**
+ * The provider after `providerId` among those the machine offers, with its default model
+ * once this machine has listed it; BB picks the default otherwise. None while the list is
+ * being read again, as a provider may just have been disabled.
+ */
+function nextProvider(
+  catalog: ModelCatalog,
+  providerId: string,
+  backward: boolean,
+): ComposerSelection | null {
+  if (!catalog.providersKnown) return null;
+  const next = cycleValue(
+    catalog.providers.filter((candidate) => candidate.available).map((candidate) => candidate.id),
+    providerId,
+    backward,
+  );
+  if (!next) return null;
+  const model = catalog.pickable(next).find((candidate) => candidate.isDefault);
+  return model ? { providerId: next, model: model.model } : { providerId: next };
+}
+
 function ModelControls(props: { hasFallback: boolean }) {
   const composer = usePickerComposer();
   const editable = hasEditablePickers(composer);
@@ -108,7 +123,7 @@ function ModelControls(props: { hasFallback: boolean }) {
   const controlsRef = useRef<HTMLDivElement>(null);
   const selection = composer.selection;
   const providerId = props.hasFallback && editable ? selection?.providerId : undefined;
-  const provider = catalog.providers.find((candidate) => candidate.id === providerId);
+  const provider = catalog.describe(providerId);
   const models = providerId ? catalog.catalogFor(providerId).models : [];
   const model = findCatalogModel(models, selection?.model);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
@@ -149,26 +164,16 @@ function ModelControls(props: { hasFallback: boolean }) {
     event.stopPropagation();
     const backward = command.endsWith("Backward");
     if (command.startsWith("modelPicker.cycleModel")) {
+      // Off the list once disabled in Settings, or stale: only what is offered.
       const next = cycleValue(
-        models.map((candidate) => candidate.model),
+        catalog.pickable(providerId).map((candidate) => candidate.model),
         model.model,
         backward,
       );
       if (next) void apply({ providerId, model: next });
     } else if (command.startsWith("modelPicker.cycleProvider")) {
-      const next = cycleValue(
-        catalog.providers
-          .filter((candidate) => candidate.available)
-          .map((candidate) => candidate.id),
-        providerId,
-        backward,
-      );
-      if (!next) return;
-      // Without this machine's list for the provider yet, BB picks its default model.
-      const nextModel = pickableModels(catalog.catalogFor(next)).find(
-        (candidate) => candidate.isDefault,
-      );
-      void apply(nextModel ? { providerId: next, model: nextModel.model } : { providerId: next });
+      const next = nextProvider(catalog, providerId, backward);
+      if (next) void apply(next);
     } else {
       const effort = buildTraits(provider, model, selection).effort;
       if (!effort) return;

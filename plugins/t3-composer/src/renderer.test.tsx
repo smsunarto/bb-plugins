@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerDraftSnapshot,
@@ -22,6 +22,7 @@ import {
   type StarredModelsChange,
 } from "./starred-models/contract";
 import { resetStarredModelsForTest } from "./starred-models/useStarredModels";
+import * as catalogStore from "./model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
 
@@ -50,6 +51,9 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
 });
 
 type SlotOptions = NonNullable<Parameters<typeof renderSlot>[2]>;
+
+// The catalog is one store per page; each test starts from a page that has read nothing.
+beforeEach(() => catalogStore.forgetCatalogs());
 
 const STAR_CACHE_KEY = "bb-plugin:t3-composer:model-favorites";
 
@@ -364,6 +368,8 @@ function FakeBbPicker(props: { withSwitch?: boolean }) {
   );
 }
 
+const PERMISSION_MODES = ["accept-edits", "auto", "full"];
+
 const PROVIDERS = [
   {
     id: "claude-code",
@@ -376,14 +382,26 @@ const PROVIDERS = [
       { id: "max", label: "Max" },
     ],
     // As the live provider does: Fast declared for the provider, no per-model list.
-    capabilities: { supportsServiceTier: true },
+    capabilities: { supportsServiceTier: true, permissionModes: PERMISSION_MODES },
     serviceTiers: [
       { id: "default", label: "Default" },
       { id: "fast", label: "Fast" },
     ],
   },
-  { id: "codex", displayName: "Codex", available: true, logoUrl: null },
-  { id: "devin", displayName: "Devin", available: true, logoUrl: null },
+  {
+    id: "codex",
+    displayName: "Codex",
+    available: true,
+    logoUrl: null,
+    capabilities: { permissionModes: PERMISSION_MODES },
+  },
+  {
+    id: "devin",
+    displayName: "Devin",
+    available: true,
+    logoUrl: null,
+    capabilities: { permissionModes: PERMISSION_MODES },
+  },
 ];
 
 function catalogModel(model: string, displayName: string, extra: object = {}) {
@@ -483,7 +501,8 @@ function pickerOptions(selection: ComposerSelection, sdk: Record<string, unknown
         models: async (args?: { providerId?: string }) => ({
           models: MODELS[args?.providerId ?? ""] ?? [],
           modelLoadError: null,
-          providers: [],
+          // The machine's providers, as BB's own picker lists them.
+          providers: PROVIDERS,
           permissionCeiling: "full",
           selectedOnlyModels: [],
         }),
@@ -1775,5 +1794,489 @@ describe("long-press drawers in the composer", () => {
       slot.lifecycle.unmount();
       freshDevice();
     }
+  });
+});
+
+describe("providers the model picker offers", () => {
+  type Listed = { id: string; available?: boolean }[];
+  type Models = (args: { providerId?: string }) => Promise<Record<string, unknown>>;
+
+  /**
+   * A machine that lists `listed` as its providers, as BB's server answers `providers.models`:
+   * disabled providers left out, the rest in Settings' order. The provider directory still
+   * holds every provider, as `experimental_useProviders` does for a disabled one.
+   */
+  function machine(
+    selection: ComposerSelection,
+    listed: (providerId?: string) => Listed,
+    sdk: Record<string, unknown> = {},
+  ) {
+    const emitters = new Map<string, (event: never) => void>();
+    const options = pickerOptions(selection, {
+      subscribe: (args: { event: string; callback: (event: never) => void }) => {
+        emitters.set(args.event, args.callback);
+        return () => {
+          if (emitters.get(args.event) === args.callback) emitters.delete(args.event);
+        };
+      },
+      ...sdk,
+    });
+    const emit = (event: string, payload: unknown) => emitters.get(event)?.(payload as never);
+    /**
+     * `reject`: the machine's reads fail, as with HTTP down; `hold`: reads that wait for
+     * `release` (or never answer, if never released).
+     */
+    const control = {
+      reject: false,
+      hold: (_args: { providerId?: string }) => false,
+      held: [] as (() => void)[],
+      release() {
+        for (const answerHeld of control.held.splice(0)) answerHeld();
+      },
+    };
+    const providers = (options.sdk as { providers: { models: Models } }).providers;
+    const models = providers.models;
+    providers.models = async (args) => {
+      if (control.reject) throw new Error("Failed to fetch");
+      if (control.hold(args)) {
+        return new Promise((resolve) => control.held.push(() => resolve(answer(args))));
+      }
+      return answer(args);
+    };
+    const answer = async (args: { providerId?: string }) => ({
+      ...(await models(args)),
+      providers: listed(args.providerId).map((entry) =>
+        Object.assign(
+          {},
+          PROVIDERS.find((provider) => provider.id === entry.id),
+          entry,
+        ),
+      ),
+    });
+    return {
+      options,
+      control,
+      /** BB's realtime notice after Settings → Providers changed. */
+      configChanged: () => act(() => emit("system:changed", { changes: ["config-changed"] })),
+      /** BB's notice that a checkout host connected again, as after it was away. */
+      hostConnected: () =>
+        act(() => emit("host:changed", { id: undefined, changes: ["host-connected"] })),
+      /** BB's realtime connection dropping and coming back, with no notice of what changed meanwhile. */
+      reconnect: () =>
+        act(() => {
+          emit("realtime:connection", { state: "disconnected" });
+          emit("realtime:connection", { state: "connected" });
+        }),
+    };
+  }
+
+  /** The provider tabs down the picker's rail, which BB portals out of the composer. */
+  function railTabs() {
+    return [...document.querySelectorAll<HTMLElement>("[data-t3-rail-tab]")]
+      .map((tab) => tab.dataset.t3RailTab)
+      .filter((tab) => tab !== "favorites");
+  }
+
+  it("leaves out a provider disabled in bb Settings, and its models", async () => {
+    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      const search = await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
+      fireEvent.change(search, { target: { value: "luna" } });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("orders providers as bb Settings does", async () => {
+    const { options } = machine(OPUS_HIGH, () => [
+      { id: "devin" },
+      { id: "claude-code" },
+      { id: "codex" },
+    ]);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code", "codex"]));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("follows a provider disabled, reordered, and enabled again while the picker is open", async () => {
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
+    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex", "devin"]));
+      listed = [{ id: "devin" }, { id: "claude-code" }];
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
+      listed = [{ id: "codex" }, { id: "devin" }, { id: "claude-code" }];
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["codex", "devin", "claude-code"]));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("moves an open picker off the tab of a provider just disabled", async () => {
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
+      expect(await slot.findByText("GPT-6-Luna")).toBeTruthy();
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      // The selected provider's tab shows instead of an empty one.
+      expect(await slot.findByText("Sonnet 5.5")).toBeTruthy();
+      expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("enables a provider's tab once bb reports it ready", async () => {
+    let listed: Listed = [{ id: "claude-code" }, { id: "devin", available: false }];
+    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      const notReady = await slot.findByRole("button", { name: "Devin: Not ready." });
+      expect((notReady as HTMLButtonElement).disabled).toBe(true);
+      listed = [{ id: "claude-code" }, { id: "devin", available: true }];
+      configChanged();
+      const ready = await slot.findByRole("button", { name: "Devin" });
+      expect((ready as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("shows core's selection for an existing thread whose provider is disabled, as bb's picker does", async () => {
+    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }], {
+      threads: {
+        get: async () => ({ id: "t-on-codex", environmentId: "env-on-codex", providerId: "codex" }),
+      },
+    });
+    // BB's composer hands the thread its first enabled provider instead: OPUS_HIGH.
+    const { slot } = await mountComposer({}, { kind: "thread", threadId: "t-on-codex" }, options);
+    try {
+      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
+      expect(await slot.findByRole("button", { name: "Effort: High" })).toBeTruthy();
+      expect(slot.queryByRole("button", { name: "gpt-6-luna" })).toBeNull();
+      await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  /** Opens the picker on Codex's tab and waits for its models. */
+  async function openOnCodex(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
+    await openModelPicker(slot);
+    fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
+    return slot.findByText("GPT-6-Luna");
+  }
+
+  /** Whether Codex, or any of its models, shows or can be picked. */
+  async function expectCodexGone(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(railTabs()).not.toContain("codex");
+    expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+    fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
+  }
+
+  it("hides a provider on the settings event itself, before its refresh answers", async () => {
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openOnCodex(slot);
+      control.hold = () => true;
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      await expectCodexGone(slot);
+      control.hold = () => false;
+      await act(async () => control.release());
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("hides a just-disabled provider while its refresh fails, until a retry answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
+    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openOnCodex(slot);
+      control.reject = true;
+      listed = [{ id: "devin" }, { id: "claude-code" }];
+      configChanged();
+      await expectCodexGone(slot);
+      control.reject = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
+    } finally {
+      slot.lifecycle.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears a kept failure once a later refresh succeeds, before the retry is due", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openOnCodex(slot);
+      control.reject = true;
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      expect(await slot.findByRole("button", { name: "Retry" })).toBeTruthy();
+      control.reject = false;
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      await waitFor(() => expect(slot.queryByRole("button", { name: "Retry" })).toBeNull());
+    } finally {
+      slot.lifecycle.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-reads a machine before offering anything once no composer watched it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const first = machine(OPUS_HIGH, () => listed);
+    const a = await mountComposer({}, undefined, first.options);
+    try {
+      await openOnCodex(a.slot);
+    } finally {
+      a.slot.lifecycle.unmount();
+    }
+    // Disabled in Settings while no composer was mounted to hear it, then the refresh fails.
+    listed = [{ id: "claude-code" }];
+    const second = machine(OPUS_HIGH, () => listed);
+    second.control.reject = true;
+    const b = await mountComposer({}, undefined, second.options);
+    try {
+      await openModelPicker(b.slot);
+      await expectCodexGone(b.slot);
+      expect(b.slot.getByRole("button", { name: "Retry" })).toBeTruthy();
+      second.control.reject = false;
+      // Opening the picker asked once more, which spaced the next retry out to 10s.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+    } finally {
+      b.slot.lifecycle.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies no keyword for a provider disabled while no composer was mounted", async () => {
+    freshDevice();
+    const server = starServer([{ providerId: "codex", model: "gpt-6-luna" }]);
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const first = machine(OPUS_HIGH, () => listed);
+    const a = await mountComposer({}, undefined, { ...first.options, rpc: server.rpc });
+    try {
+      await openOnCodex(a.slot);
+    } finally {
+      a.slot.lifecycle.unmount();
+    }
+    await act(async () => {});
+    // Disabled in Settings while no composer was mounted; the next read is slow to answer.
+    listed = [{ id: "claude-code" }];
+    const second = machine(OPUS_HIGH, () => listed);
+    second.control.hold = () => true;
+    const b = await mountComposer({}, undefined, {
+      ...second.options,
+      text: "Try #luna please",
+      rpc: server.rpc,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(b.slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
+      second.control.hold = () => false;
+      await act(async () => second.control.release());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(b.slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
+    } finally {
+      b.slot.lifecycle.unmount();
+      freshDevice();
+    }
+  });
+
+  it("drops a provider's old confirmation when its checkout host connects again", async () => {
+    // Codex starts out listed by every read, then becomes request-only while the host is away.
+    let requestOnly = false;
+    const listed = (providerId?: string): Listed =>
+      !requestOnly || providerId === "codex"
+        ? [{ id: "claude-code" }, { id: "codex" }]
+        : [{ id: "claude-code" }];
+    const onClaude = machine(OPUS_HIGH, listed);
+    const a = await mountComposer({}, undefined, onClaude.options);
+    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
+    const b = await mountComposer({}, undefined, onCodex.options);
+    try {
+      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await openModelPicker(a.slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
+      requestOnly = true;
+      // Claude's re-read answers first; Codex's, which lists Codex as requested, after it.
+      const holdCodex = (args: { providerId?: string }) => args.providerId === "codex";
+      onClaude.control.hold = holdCodex;
+      onCodex.control.hold = holdCodex;
+      onClaude.hostConnected();
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      onClaude.control.hold = () => false;
+      onCodex.control.hold = () => false;
+      await act(async () => {
+        onClaude.control.release();
+        onCodex.control.release();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(railTabs()).toEqual(["claude-code"]);
+    } finally {
+      a.slot.lifecycle.unmount();
+      b.slot.lifecycle.unmount();
+    }
+  });
+
+  it("re-reads a machine before offering anything after a realtime reconnect", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, control, reconnect } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openOnCodex(slot);
+      // Disabled while the connection was down, so no settings event arrives; the re-read fails.
+      control.reject = true;
+      listed = [{ id: "claude-code" }];
+      reconnect();
+      await expectCodexGone(slot);
+      control.reject = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+    } finally {
+      slot.lifecycle.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a provider the server lists for one composer's read off another composer's rail", async () => {
+    // Codex is enabled but hidden: the server adds it only to a read that asks for it.
+    const listed = (providerId?: string): Listed =>
+      providerId === "codex" ? [{ id: "claude-code" }, { id: "codex" }] : [{ id: "claude-code" }];
+    const onClaude = machine(OPUS_HIGH, listed);
+    const a = await mountComposer({}, undefined, onClaude.options);
+    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
+    const b = await mountComposer({}, undefined, onCodex.options);
+    try {
+      // Codex's own read has answered: its trigger names the model.
+      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await openModelPicker(a.slot);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(railTabs()).toEqual(["claude-code"]);
+    } finally {
+      a.slot.lifecycle.unmount();
+      b.slot.lifecycle.unmount();
+    }
+  });
+
+  it("shares a provider every read lists, though the latest read was that provider's own", async () => {
+    const listed = (): Listed => [{ id: "claude-code" }, { id: "codex" }];
+    const onClaude = machine(OPUS_HIGH, listed);
+    const a = await mountComposer({}, undefined, onClaude.options);
+    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
+    const b = await mountComposer({}, undefined, onCodex.options);
+    try {
+      await b.slot.findByRole("button", { name: "GPT-6-Luna" });
+      await openModelPicker(a.slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
+    } finally {
+      a.slot.lifecycle.unmount();
+      b.slot.lifecycle.unmount();
+    }
+  });
+
+  it("keeps a provider disabled on one tab's read off every tab of that machine", async () => {
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
+    const first = machine(OPUS_HIGH, () => listed);
+    const a = await mountComposer({}, undefined, first.options);
+    try {
+      await openModelPicker(a.slot);
+      fireEvent.click(await a.slot.findByRole("button", { name: "Codex" }));
+      expect(await a.slot.findByText("GPT-6-Luna")).toBeTruthy();
+      listed = [{ id: "claude-code" }, { id: "codex" }];
+      first.configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
+    } finally {
+      a.slot.lifecycle.unmount();
+    }
+    // A composer on Codex, on the same machine, whose own read has not answered yet.
+    const second = machine({ providerId: "codex", model: "gpt-6-luna" }, () => listed);
+    second.control.hold = (args) => args.providerId === "codex";
+    const b = await mountComposer({}, undefined, second.options);
+    try {
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      fireEvent.click(await b.slot.findByRole("button", { name: "GPT-6-Luna" }));
+      await b.slot.findByPlaceholderText("Search models...");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // No composer watched the machine meanwhile, so nothing is offered until it answers.
+      expect(railTabs()).toEqual([]);
+      second.control.hold = () => false;
+      await act(async () => second.control.release());
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
+    } finally {
+      b.slot.lifecycle.unmount();
+    }
+  });
+
+  it("offers no model of a just-disabled provider while the refresh fails, and retries it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
+      const luna = await slot.findByText("GPT-6-Luna");
+      control.reject = true;
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      fireEvent.click(luna);
+      fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(slot.composer.selections).toEqual([]);
+      // The failed refresh is tried again, without a reconnect.
+      control.reject = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+    } finally {
+      slot.lifecycle.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a bounded number of machines' provider lists", async () => {
+    const sdk = pickerOptions(OPUS_HIGH).sdk as Parameters<typeof catalogStore.readForTest>[0];
+    for (let index = 0; index < 100; index += 1) {
+      await catalogStore.readForTest(sdk, { kind: "host", hostId: `host-${index}` }, "claude-code");
+    }
+    expect(catalogStore.catalogSizesForTest().routes).toBeLessThanOrEqual(32);
   });
 });
