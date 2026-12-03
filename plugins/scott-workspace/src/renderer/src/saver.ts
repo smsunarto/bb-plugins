@@ -284,8 +284,11 @@ export interface LocalText {
 const LOCAL_PREFIX = "scott-workspace.local:";
 const locals = new Map<string, LocalText>();
 const localListeners = new Set<() => void>();
-/** Without Web Locks: where each copied local text came from, removed once this tab's copy goes. */
-const localSources = new Map<string, string>();
+/**
+ * Without Web Locks: every key a local text was copied from (its tab may be alive, so the original stays), each holding
+ * the same text; all of them go once this tab's copy does, so a reload never adopts a text that was already added.
+ */
+const localSources = new Map<string, Set<string>>();
 const localKey = (k: string) => `${LOCAL_PREFIX}${tabId}:${k}`;
 function localChanged(k: string): void {
   const v = locals.get(k);
@@ -293,8 +296,7 @@ function localChanged(k: string): void {
   else {
     try {
       store()?.removeItem(localKey(k));
-      const from = localSources.get(k);
-      if (from) store()?.removeItem(from);
+      for (const from of localSources.get(k) ?? []) store()?.removeItem(from);
     } catch {
       // Unavailable.
     }
@@ -1095,7 +1097,6 @@ function adoptLocal(s: Storage, name: string, live: Set<string> | null): void {
   const [owner, id, slot] = parts as [string, string, string];
   if (owner === tabId || live?.has(LOCK_PREFIX + owner)) return;
   const k = `${id}:${slot}`;
-  if (locals.has(k)) return;
   let v: LocalText;
   try {
     v = JSON.parse(s.getItem(name) ?? "") as LocalText;
@@ -1103,10 +1104,16 @@ function adoptLocal(s: Storage, name: string, live: Set<string> | null): void {
   } catch {
     return;
   }
+  const mine = locals.get(k);
+  if (mine) {
+    // Another copy of the same text goes with this tab's; a different one waits for a later pass.
+    if (live === null && mine.text === v.text) localSources.get(k)?.add(name);
+    return;
+  }
   locals.set(k, v);
   const kept = put(localKey(k), JSON.stringify(v));
   if (live !== null && kept) s.removeItem(name);
-  else if (live === null) localSources.set(k, name);
+  else if (live === null) localSources.set(k, new Set([name]));
   for (const l of localListeners) l();
 }
 

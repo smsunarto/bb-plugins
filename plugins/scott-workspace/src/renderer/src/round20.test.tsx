@@ -477,3 +477,73 @@ it("round 20, #1: a kept subtask rename whose subtask changed moves to the add f
     throw e;
   }
 });
+
+for (const notes of ["", "kept"])
+  it(`round 20, #1: a task page opened while its Redo is out is read-only from the start (description ${notes ? "set" : "empty"})`, async () => {
+    const ws = resetServer();
+    const id = ws.run({ kind: "createTask", task: { ...card(), notes } }).taskId!;
+    const w = await window("W");
+    await w.data.act({ kind: "deleteTask", id });
+    await w.sync();
+    expect(await w.data.undo()).toBe(true);
+    await w.sync();
+    w.mode = "holdRequest";
+    const p = w.data.redo();
+    await settle();
+    const { host, done } = await page(w, id);
+    try {
+      await act(async () => {
+        await settle();
+      });
+      const desc = host.querySelector<HTMLElement>(".tp-notes")!;
+      expect(desc.getAttribute("contenteditable")).toBe("false");
+      expect(host.querySelector<HTMLTextAreaElement>(".tp-title")!.readOnly).toBe(true);
+      expect(host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.readOnly).toBe(true);
+      await act(async () => {
+        w.mode = "online";
+        await w.release();
+        expect(await p).toBe(true);
+      });
+    } finally {
+      done();
+    }
+  });
+
+for (const withLocks of [true, false])
+  it(`round 20, #1: kept subtask text survives reloads and goes once added (${withLocks ? "Web Locks" : "no Web Locks"})`, async () => {
+    const ws = resetServer();
+    const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+    let w = await window("W", withLocks);
+    let shown = await page(w, id);
+    setValue(
+      shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!,
+      "kept across reloads",
+    );
+    shown.done();
+    for (const n of [1, 2]) {
+      w.close();
+      w = await window(`reload ${n}`, withLocks);
+      await pause();
+      shown = await page(w, id);
+      expect(shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe(
+        "kept across reloads",
+      );
+      if (n === 2)
+        act(() => {
+          shown.host
+            .querySelector<HTMLTextAreaElement>(".subtask-add textarea")!
+            .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        });
+      shown.done();
+    }
+    await w.sync();
+    expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toEqual(["kept across reloads"]);
+    expect(storedTexts()).not.toContain("kept across reloads");
+    w.close();
+    const last = await window("last", withLocks);
+    await pause();
+    expect(last.saver.retained().locals).toBe(0);
+    shown = await page(last, id);
+    expect(shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe("");
+    shown.done();
+  });
