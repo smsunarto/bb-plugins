@@ -6,6 +6,8 @@ import { join } from "node:path";
 
 import { UI_FONT_STACKS } from "../plugins/monokai/shared/ui-font.ts";
 import { chromium } from "playwright";
+
+import { LAYOUT } from "./test-instance.ts";
 import {
   SF_PRO_FACES,
   SF_PRO_PIN,
@@ -13,6 +15,7 @@ import {
   cacheIsValid,
   copyFaces,
   instanceProblems,
+  launcherProblems,
   probeUiFont,
   judge,
   missingFaces,
@@ -219,6 +222,17 @@ describe("ui-font apply safety", () => {
     const missing = (path: string) => (path.endsWith("/plugins/monokai") ? null : path);
     expect(instanceProblems({ ...good, plugins: [], realpath: missing }).join()).toContain(
       "no source copy",
+    );
+  });
+
+  test("refuses an instance an older launcher made, or one whose systemd unit is not running", () => {
+    expect(launcherProblems({ layout: LAYOUT }, "bb-test-n-1.service", true)).toEqual([]);
+    expect(launcherProblems({ layout: LAYOUT - 1 }, "bb-test-n-1.service", true).join()).toContain(
+      `layout ${LAYOUT - 1}`,
+    );
+    expect(launcherProblems({}, "bb-test-n-1.service", true).join()).toContain("older layout");
+    expect(launcherProblems({ layout: LAYOUT }, "bb-test-n-1.service", false).join()).toContain(
+      "bb-test-n-1.service is not running",
     );
   });
 

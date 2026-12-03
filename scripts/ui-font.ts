@@ -21,15 +21,15 @@
  * concurrent installs wait for each other. On macOS SF Pro is the system
  * font, so it only confirms that.
  *
- * `apply` targets an instance made by scripts/test-instance.ts (default
- * BB_THREAD_ID; that script is not on main yet, see BBP-289). Before it
- * installs fonts or writes anything, it checks that the instance's `bb`
- * wrapper reaches the instance's own loopback port and data dir, that its
- * plugin list is readable, and that the instance's source copy and bb
- * Monokai's source in it exist and physically live inside the instance. It then installs host fonts, installs or
- * enables bb Monokai, selects the bb Monokai theme, and sets `uiFont` to SF
- * Pro. Run it after every `up` and `sync`: a sync disables plugins it did not
- * install itself.
+ * `apply` targets an instance scripts/test-instance.ts runs (default
+ * BB_THREAD_ID). Before it installs fonts or writes anything, it checks that
+ * the instance has the launcher's current layout and its systemd unit is
+ * running, that its `bb` wrapper reaches the instance's own loopback port and
+ * data dir, that its plugin list is readable, and that the instance's source
+ * copy and bb Monokai's source in it exist and physically live inside the
+ * instance. It then installs host fonts, installs or enables bb Monokai,
+ * selects the bb Monokai theme, and sets `uiFont` to SF Pro, which `sync`
+ * normally mirrors from live. Run it after every `up` and `sync`.
  *
  * `check` catches a wrong setup, not every glyph on screen. It fails when
  * (a) the page's UI font stack (`--font-sans`) is not the expected one, which
@@ -66,6 +66,7 @@ import { join, resolve, sep } from "node:path";
 
 import { UI_FONT_STACKS, type UiFont } from "../plugins/monokai/shared/ui-font.ts";
 import { connect, pageTarget, run, type Cdp } from "./cdp.ts";
+import { LAYOUT, dirs, unitName, unitActive } from "./test-instance.ts";
 
 /** The UI font tests draw: live's bb Monokai `uiFont`. */
 export const TEST_UI_FONT: UiFont = "SF Pro";
@@ -449,7 +450,29 @@ type InstanceState = {
   name: string;
   serverPort: number;
   live: { serverUrl: string; dataDir: string };
+  layout?: number;
 };
+
+/**
+ * Why the instance is not one the current launcher runs: made by an older
+ * layout, which the launcher never touches, or its systemd unit is stopped.
+ * Pure, so tests can feed it.
+ */
+export function launcherProblems(
+  state: { layout?: number },
+  unit: string,
+  active: boolean,
+): string[] {
+  const problems: string[] = [];
+  if (state.layout !== LAYOUT) {
+    problems.push(
+      `the instance was made by an older layout of test-instance.ts (layout ${state.layout ?? "none"}, current ${LAYOUT})`,
+    );
+  } else if (!active) {
+    problems.push(`its systemd unit ${unit} is not running`);
+  }
+  return problems;
+}
 type Plugin = { id: string; enabled: boolean; rootDir: string };
 
 /**
@@ -530,12 +553,19 @@ function sourceProblems(
 /** The instance's bb CLI and current state, after checking that writes through it reach only that instance. */
 function verifiedInstance(name: string) {
   const root = process.env.BB_TEST_INSTANCE_ROOT ?? join(homedir(), ".bb-test", "instances");
-  const dir = join(root, name);
+  const { dir, state: statePath } = dirs(name, root);
   const wrapper = join(dir, "bb");
-  const statePath = join(dir, "state.json");
   if (!existsSync(wrapper) || !existsSync(statePath)) {
     throw new Error(
       `no test instance ${name} under ${root}; run bun scripts/test-instance.ts up first`,
+    );
+  }
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as InstanceState;
+  const unit = unitName(name, root);
+  const launcher = launcherProblems(state, unit, unitActive(unit));
+  if (launcher.length) {
+    throw new Error(
+      `refusing to change test instance ${name}:\n- ${launcher.join("\n- ")}\nfix: bun scripts/test-instance.ts up`,
     );
   }
   const testBb = (args: string[]) => run([wrapper, ...args]);
@@ -554,7 +584,7 @@ function verifiedInstance(name: string) {
   ]);
   const problems = instanceProblems({
     dir,
-    state: JSON.parse(readFileSync(statePath, "utf8")) as InstanceState,
+    state,
     wrapper: readFileSync(wrapper, "utf8"),
     dataDir: settings?.dataDir ?? null,
     plugins,

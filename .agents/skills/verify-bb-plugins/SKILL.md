@@ -20,7 +20,7 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
    - Note every `exceptions` line for the handoff.
-   - After every `up` and `sync`, run `bun scripts/ui-font.ts apply`. It installs SF Pro on the host when missing, then gives the instance bb Monokai, its theme, and `uiFont` SF Pro; a sync, or a run from a linked worktree, leaves the instance on Inter. It refuses, changing nothing, when the wrapper does not reach this instance. Done means it exits 0.
+   - After every `up` and `sync`, run `bun scripts/ui-font.ts apply`. It installs SF Pro on the host when missing, then makes sure the instance has bb Monokai, its theme, and `uiFont` SF Pro, which `sync` normally mirrors from live. It refuses, changing nothing, when the instance is not this launcher's running instance or the wrapper does not reach it. Done means it exits 0.
 
 2. Start a run once. This writes the run's variables to a file that every later shell loads:
 
