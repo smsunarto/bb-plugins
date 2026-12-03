@@ -18,9 +18,12 @@ const withinLimit =
     if (!withinTaskLimit(ops(v))) ctx.addIssue({ code: "custom", message: tooMany });
   };
 
-/** Each task whose text a write wrote, with its field revisions after it: a save's reply names the revision it left. */
+/**
+ * Each task whose text a write wrote, with the revisions it left for the fields it wrote, and only those: a save's
+ * reply names the revision it left, never one for a field the client hasn't read.
+ */
 const versions = z
-  .record(z.string(), z.object({ title: z.number(), notes: z.number() }))
+  .record(z.string(), z.object({ title: z.number().optional(), notes: z.number().optional() }))
   .optional();
 const written = { undo: z.array(undoEntry), revision: z.number(), versions };
 

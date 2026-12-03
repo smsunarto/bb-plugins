@@ -2,7 +2,7 @@
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { workspaceRpcContract } from "./contract";
 import { changes, init, snapshot } from "./data";
-import { Docs, MIGRATIONS } from "./docs";
+import { Docs, MIGRATIONS, type WriteLimits } from "./docs";
 import { EditConflict, runOps, TaskGone, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
@@ -12,8 +12,8 @@ import { RESTORE_LIMIT } from "../shared/limits";
 import { plain } from "../shared/plain";
 import { CHANGED_CHANNEL } from "../shared/realtime";
 
-export function createWorkspace(db: Docs["db"]) {
-  const docs = new Docs(db);
+export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
+  const docs = new Docs(db, limits);
   docs.transaction(() => init(docs));
   /** Runs `fn` with `wid` as the writer its versions and tombstones name (Docs.writer). */
   const as = <R>(wid: string | undefined, fn: () => R): R => {
@@ -27,7 +27,8 @@ export function createWorkspace(db: Docs["db"]) {
   /**
    * Runs `fn` as one transaction under write id `wid`. The first run's result is kept with the id; a request naming it
    * again (a resend whose first reply was lost) gets that result back and writes nothing, so it learns the revisions
-   * its first run left rather than later ones. A replay whose result wasn't kept is refused as a conflict.
+   * its first run left rather than later ones. A replay whose result wasn't kept, or an id too old to tell whether it
+   * ran (Docs.expired), is refused as a conflict rather than run again: a delete sent long ago must not land twice.
    */
   const once = <R>(wid: string | undefined, fn: () => R): R =>
     as(wid, () =>
@@ -59,11 +60,13 @@ export function createWorkspace(db: Docs["db"]) {
         throw new WorkspaceError(
           `This would change ${undo.length} items at once; one undoable change can touch at most ${RESTORE_LIMIT}`,
         );
+      if (wid !== undefined) docs.advance();
       return { ...r, undo, revision: docs.revision(), versions: docs.textRevisions() };
     });
   const restoreWrite = (entries: UndoEntry[], wid?: string) =>
     once(wid, () => {
       const revs = restoreEntries(docs, entries);
+      if (wid !== undefined) docs.advance();
       return { revision: docs.revision(), revs, versions: docs.textRevisions() };
     });
   return {

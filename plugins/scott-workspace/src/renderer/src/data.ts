@@ -36,7 +36,8 @@ import { invalidateToastUndo, toast } from "./store";
 export { errorText, type OpReturn };
 
 /** Each task whose text a write wrote, with its field revisions after it (server.ts): a save's reply names its revision. */
-export type TextRevisions = Record<string, { title: number; notes: number }>;
+/** By task, the revisions a write left for the text fields it wrote: only those fields. */
+export type TextRevisions = Record<string, { title?: number; notes?: number }>;
 /** What a task write answers: its result, the revision it left and the field revisions of the text it wrote. */
 export type Written = OpReturn & { revision: number; versions?: TextRevisions };
 
@@ -107,9 +108,15 @@ export function confirmedTask(id: string): Task | undefined {
 let confirmedIds: { snap: Snap; ids: Map<string, Task> } | null = null;
 
 /** A new client write id (validators.ts writeId): the server stamps it on the versions and tombstones a write leaves. */
+/**
+ * A new client write id. It names the store revision this page has read (`w_<rev>s<random>`): any write it names lands
+ * after that revision, so the server can tell an id too old for it to remember from one that never ran, and refuses the
+ * former rather than run a long-delayed resend twice (server/docs.ts expired).
+ */
 export function newWid(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return "w_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const random = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `w_${confirmed?.revision ?? 0}s${random}`;
 }
 
 /** Ids of this page's writes that deleted tasks (a delete, or undoing a create), so it knows its own deletions. */
@@ -151,16 +158,30 @@ function rebuild(): void {
   emit();
 }
 
-/** `snap` with the field revisions an answered write left in place of the write id it showed. */
+/**
+ * `snap` with the revisions an answered write left for the fields it wrote, in place of the write id each showed.
+ * Fields the write didn't write keep the revision the page read with their text.
+ */
 function withVersions(snap: Snap, versions: TextRevisions): Snap {
   return {
     ...snap,
     tasks: snap.tasks.map((t) => {
       const v = versions[t._id];
-      return v ? { ...t, _v: { title: `r${v.title}`, notes: `r${v.notes}` } } : t;
+      if (!v || !t._v) return t;
+      return {
+        ...t,
+        _v: {
+          title: v.title === undefined ? t._v.title : `r${v.title}`,
+          notes: v.notes === undefined ? t._v.notes : `r${v.notes}`,
+        },
+      };
     }),
   };
 }
+
+/** The text revisions a reply carries, or undefined when it carries none (most writes touch no text). */
+const textIn = (v: TextRevisions | undefined): TextRevisions | undefined =>
+  v && Object.keys(v).length ? v : undefined;
 
 /**
  * The field revisions write `wid` leaves, once it's answered: what an editor that opened on that write's optimistic
@@ -266,8 +287,9 @@ function write<R extends { revision: number; versions?: TextRevisions }>(
   const sent = send(client).then(
     (r) => {
       p.revision = r.revision;
-      p.versions = r.versions;
-      rebuild();
+      p.versions = textIn(r.versions);
+      // Only text revisions change what the page shows; a reply without any waits for the read it starts.
+      if (p.versions) rebuild();
       void refresh();
       return r;
     },

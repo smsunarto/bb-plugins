@@ -86,12 +86,41 @@ export const MIGRATIONS = [
   // before have no stored result, so a replay of one is refused rather than answered with a later revision.
   `ALTER TABLE writes ADD COLUMN result TEXT;
    UPDATE documents SET title_wid = NULL, notes_wid = NULL WHERE title_wid IS NOT NULL OR notes_wid IS NOT NULL;`,
+  // Kept results are bounded in bytes too (RESULTS_KEPT_BYTES): the oldest are dropped first, found by this index, and
+  // their total is a counter kept beside the revision.
+  `CREATE INDEX writes_with_result ON writes (rev) WHERE result IS NOT NULL;
+   INSERT INTO counters (name, value)
+     SELECT 'resultBytes', COALESCE(SUM(LENGTH(CAST(result AS BLOB))), 0) FROM writes WHERE result IS NOT NULL
+     ON CONFLICT (name) DO UPDATE SET value = excluded.value;`,
 ];
 
-/** How many revisions a used client write id, and its result, is remembered for. */
+/**
+ * How many revisions a used client write id, and its result, is remembered for. Every write that names an id moves the
+ * revision (`advance`), so this bounds how many ids are kept, not only how old they are.
+ */
 export const WRITES_KEPT = 50_000;
-/** The largest result kept for replays; a write whose result is larger has its replays refused instead. */
-const RESULT_KEPT = 64 * 1024;
+/** The largest result kept for replays, in UTF-8 bytes; a write whose result is larger has its replays refused instead. */
+export const RESULT_KEPT = 64 * 1024;
+/** The most bytes of results kept in all; past it the oldest results go, and their writes' replays are refused. */
+export const RESULTS_KEPT_BYTES = 8 * 1024 * 1024;
+
+/** How long write ids and results are kept; tests make the window small. */
+export interface WriteLimits {
+  writes: number;
+  resultBytes: number;
+  totalBytes: number;
+}
+
+const utf8 = new TextEncoder();
+
+/**
+ * The store revision a client write id says its page had read when it made the id (`w_<rev>s<random>`, data.ts
+ * newWid), or null for an id without one (made by an earlier version).
+ */
+export function seenBy(wid: string): number | null {
+  const m = /^w_(\d{1,10})s[0-9a-f]{20}$/.exec(wid);
+  return m ? Number(m[1]) : null;
+}
 
 /** What the client reads of a document besides its fields: its row version, and a task's field revisions. */
 export interface Versioned {
@@ -101,6 +130,8 @@ export interface Versioned {
 
 /** A task's field revisions, as numbers: what a save's reply carries for each task whose text it wrote. */
 export type TextRevisions = Record<TextField, number>;
+/** The field revisions a write left for the text fields it wrote: only those, never one it didn't write. */
+export type WrittenRevisions = Partial<TextRevisions>;
 export type TextField = (typeof TEXT_FIELDS)[number];
 
 export interface Stored<T> {
@@ -131,11 +162,27 @@ export class Docs {
   private prior = new Map<string, number>();
   /** Text fields the running transaction saves explicitly, by task: their revision rises even when the text doesn't change. */
   private saves = new Map<string, Set<TextField>>();
-  /** Tasks whose field revisions the running transaction moved. */
-  private texts = new Set<string>();
+  /** The text fields whose revisions the running transaction moved, by task. */
+  private texts = new Map<string, Set<TextField>>();
+  /** The revision the running transaction started at. */
+  private began = 0;
   /** Prepared statements by SQL, so a write's handful of queries isn't compiled again on every call. */
   private stmts = new Map<string, unknown>();
-  constructor(readonly db: Database) {}
+  constructor(
+    readonly db: Database,
+    readonly limits: WriteLimits = {
+      writes: WRITES_KEPT,
+      resultBytes: RESULT_KEPT,
+      totalBytes: RESULTS_KEPT_BYTES,
+    },
+  ) {}
+
+  /** Records that the running transaction moved the revisions of `fields` of task `id`. */
+  private moved(id: string, fields: readonly TextField[]): void {
+    let s = this.texts.get(id);
+    if (!s) this.texts.set(id, (s = new Set()));
+    for (const f of fields) s.add(f);
+  }
 
   private sql<P extends unknown[] = unknown[], R = unknown>(text: string): Stmt<P, R> {
     let s = this.stmts.get(text);
@@ -212,36 +259,78 @@ export class Docs {
     return this.prior.has(`${table}:${id}`);
   }
 
-  /** The field revisions of every task whose text revisions the running transaction moved and that still exists. */
-  textRevisions(): Record<string, TextRevisions> {
-    const out: Record<string, TextRevisions> = {};
-    for (const id of this.texts) {
+  /**
+   * The revisions the running transaction left for the text fields it wrote, by task: only those fields, so a reply
+   * never pairs a field the client didn't write with a revision it hasn't read. Tasks it deleted have none.
+   */
+  textRevisions(): Record<string, WrittenRevisions> {
+    const out: Record<string, WrittenRevisions> = {};
+    for (const [id, fields] of this.texts) {
       const v = this.fieldVersions(id);
-      if (v) out[id] = v;
+      if (!v) continue;
+      const w: WrittenRevisions = {};
+      for (const f of fields) w[f] = v[f];
+      out[id] = w;
     }
     return out;
   }
 
   /**
    * What the first run of client write id `wid` answered: its stored result, or null when it ran but its result
-   * wasn't kept (too large, or from before results were kept). Undefined when no write used `wid`.
+   * wasn't kept (too large, dropped for room, or from before results were kept), or when the id is too old to tell
+   * whether it ran (`expired`). Undefined when no write used `wid` and it's recent enough to know that.
    */
   replayOf(wid: string): { result: unknown } | null | undefined {
     const row = this.sql<[string], { result: string | null }>(
       "SELECT result FROM writes WHERE wid = ?",
     ).get(wid);
-    if (!row) return undefined;
+    if (!row) return this.expired(wid) ? null : undefined;
     return row.result === null ? null : { result: JSON.parse(row.result) as unknown };
   }
 
-  /** Records that client write id `wid` ran, with its result for replays when that's small enough to keep. */
+  /**
+   * Whether `wid` may have run longer ago than ids are kept: it was made at a revision (`seenBy`) more than the window
+   * behind, so a write it named may have been forgotten. An id that names no revision counts as made at revision 0.
+   * Any write it named landed after that revision, so an id made within the window that isn't kept never ran.
+   */
+  expired(wid: string): boolean {
+    return (seenBy(wid) ?? 0) < this.revision() - this.limits.writes;
+  }
+
+  /**
+   * Records that client write id `wid` ran, with its result for replays when its UTF-8 encoding is small enough to
+   * keep; then drops the oldest kept results while all of them take more than `limits.totalBytes`.
+   */
   claimWrite(wid: string, result: unknown): void {
     const json = JSON.stringify(result);
+    const bytes = utf8.encode(json).length;
+    const keep = bytes <= this.limits.resultBytes;
     this.sql("INSERT INTO writes (wid, rev, result) VALUES (?, ?, ?)").run(
       wid,
       this.revision(),
-      json.length <= RESULT_KEPT ? json : null,
+      keep ? json : null,
     );
+    if (!keep) return;
+    let total = (this.counter("resultBytes") ?? 0) + bytes;
+    const oldest = this.sql<[], { wid: string; bytes: number }>(
+      "SELECT wid, LENGTH(CAST(result AS BLOB)) AS bytes FROM writes WHERE result IS NOT NULL ORDER BY rev LIMIT 32",
+    );
+    const drop = this.sql("UPDATE writes SET result = NULL WHERE wid = ?");
+    while (total > this.limits.totalBytes) {
+      const rows = oldest.all();
+      if (!rows.length) break;
+      for (const r of rows) {
+        if (total <= this.limits.totalBytes) break;
+        drop.run(r.wid);
+        total -= r.bytes;
+      }
+    }
+    this.setCounter("resultBytes", total);
+  }
+
+  /** Moves the revision on when the running transaction hasn't, so every write naming an id takes its own revision. */
+  advance(): void {
+    if (this.revision() === this.began) this.bump();
   }
 
   /** Whether any task names one of `projects` or `tags`: an indexed lookup that reads no task (task_refs). */
@@ -313,7 +402,7 @@ export class Docs {
       task ? rev : null,
     );
     if (task) {
-      this.texts.add(id);
+      this.moved(id, TEXT_FIELDS);
       this.index(id, fields);
     }
     this.sql("DELETE FROM tombstones WHERE id = ?").run(id);
@@ -329,7 +418,11 @@ export class Docs {
       const next = fields as Record<string, unknown>;
       const saved = this.saves.get(id);
       const [title, notes] = TEXT_FIELDS.map((f) => was?.[f] !== next[f] || !!saved?.has(f));
-      if (title || notes) this.texts.add(id);
+      if (title || notes)
+        this.moved(
+          id,
+          TEXT_FIELDS.filter((_, i) => [title, notes][i]),
+        );
       this.sql(
         `UPDATE documents SET doc = ?, num = ?, rev = ?,
            title_rev = CASE WHEN ? THEN ? ELSE title_rev END,
@@ -409,13 +502,23 @@ export class Docs {
     this.reset();
     try {
       return this.db.transaction(() => {
+        this.began = this.revision();
         const r = fn();
-        this.sql("DELETE FROM writes WHERE rev < ?").run(this.revision() - WRITES_KEPT);
+        this.forget(this.revision() - this.limits.writes);
         return r;
       })();
     } finally {
       this.reset();
     }
+  }
+
+  /** Forgets write ids, and their results, left before revision `rev`: an indexed delete of the few that fell out. */
+  private forget(rev: number): void {
+    const freed = this.sql<[number], { bytes: number }>(
+      "SELECT COALESCE(SUM(LENGTH(CAST(result AS BLOB))), 0) AS bytes FROM writes WHERE rev < ? AND result IS NOT NULL",
+    ).get(rev)!.bytes;
+    this.sql("DELETE FROM writes WHERE rev < ?").run(rev);
+    if (freed) this.setCounter("resultBytes", (this.counter("resultBytes") ?? 0) - freed);
   }
 
   private reset(): void {

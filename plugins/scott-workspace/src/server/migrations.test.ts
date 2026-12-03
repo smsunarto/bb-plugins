@@ -144,13 +144,21 @@ it("round 2, finding 4: a write a version-5 store applied is refused on replay, 
   const { bb } = createFakePluginHost({ pluginId: "review" });
   const db = bb.storage.database();
   bb.storage.migrate(db, MIGRATIONS.slice(0, 6));
-  const before = createWorkspace(db);
-  const id = before.run({
-    kind: "createTask",
-    task: { title: "Base", status: "todo", priority: 0, tags: [], length: 60, notes: "", link: "" },
-  }).taskId!;
-  // As 8afd34c8a stored them: the field's writer beside its revision, and the write id with no result.
-  db.prepare("UPDATE documents SET title_wid = 'w_v5writer01' WHERE id = ?").run(id);
+  // As 8afd34c8a stored them: a task whose title names its writer beside its revision, and the write id with no result.
+  const id = "t_00000000000000000005";
+  const doc = {
+    title: "Base",
+    status: "todo",
+    priority: 0,
+    tags: [],
+    length: 60,
+    notes: "",
+    link: "",
+  };
+  db.prepare(
+    "INSERT INTO documents (id, tbl, doc, created_at, num, rev, title_rev, notes_rev, title_wid) VALUES (?, 'tasks', ?, 1, 1, 1, 1, 1, 'w_v5writer01')",
+  ).run(id, JSON.stringify({ ...doc, num: 1, checklist: [], createdAt: 1, updatedAt: 1 }));
+  db.prepare("INSERT INTO counters (name, value) VALUES ('revision', 1)").run();
   db.prepare("INSERT INTO writes (wid, rev) VALUES ('w_v5writer01', 1)").run();
   bb.storage.migrate(db, MIGRATIONS);
   const ws = createWorkspace(db);

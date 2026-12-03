@@ -60,6 +60,8 @@ export interface Attempt {
   wid: string;
   text: string;
   base: number | null;
+  /** The edit it sent (`Draft.edit`): only its reply to that same edit may settle the draft. */
+  edit?: string;
 }
 
 export interface Draft {
@@ -75,6 +77,11 @@ export interface Draft {
   v?: number;
   /** Which draft this is: a save's reply, and an editor building on it, match it by this. */
   gen: string;
+  /**
+   * Which edit of the draft this text is: new on every change, typing back the same text included. A reply settles the
+   * draft only when it answers this edit; one that answers an earlier edit leaves it to its revisions (`decide`).
+   */
+  edit?: string;
   /** Why the last save failed, until the next attempt. */
   failed?: string;
   /** The field changed elsewhere too, or the draft came from a tab that may still be open: waits for Keep mine or Use theirs instead of sending. */
@@ -85,6 +92,11 @@ export interface Draft {
   unsubmitted?: true;
   /** What that rename opened with: a rename submitted unchanged saves nothing. */
   opened?: string;
+  /**
+   * That rename opened on this draft (an unsaved title) rather than on the task's saved text, so leaving it unchanged
+   * puts the draft back as it was instead of dropping it, in this page or the one that adopts it after a reload.
+   */
+  openedOnDraft?: true;
   /** A rename left blank: kept as typed, but never sent and never shown as the task's title. */
   invalid?: true;
   /** In memory only: the editors' view of this draft, which a reply updates (see `Shown`). */
@@ -307,16 +319,28 @@ export function edit(
     d = undefined;
   }
   const next: Draft = d
-    ? { ...d, notes: value, at: Date.now() }
-    : { notes: value, base: shown.base, at: Date.now(), v: FORMAT, gen: newGen(), shown };
+    ? { ...d, notes: value, at: Date.now(), edit: newGen() }
+    : {
+        notes: value,
+        base: shown.base,
+        at: Date.now(),
+        v: FORMAT,
+        gen: newGen(),
+        edit: newGen(),
+        shown,
+      };
   delete next.invalid;
   next.shown ??= shown;
   if (editing) {
     next.unsubmitted = true;
-    next.opened ??= shown.text;
+    if (next.opened === undefined) {
+      next.opened = shown.text;
+      if (d) next.openedOnDraft = true;
+    }
   } else {
     delete next.unsubmitted;
     delete next.opened;
+    delete next.openedOnDraft;
   }
   if (!d && next.base === null && shown.answer) {
     next.waiting = true;
@@ -377,15 +401,16 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   const d = drafts.get(k);
   if (!d?.unsubmitted) return;
   const text = field === "title" ? d.notes.trim() : d.notes;
-  const { unsubmitted, opened: was, ...rest } = d;
+  const { unsubmitted, opened: was, openedOnDraft, ...rest } = d;
   void unsubmitted;
   void was;
+  void openedOnDraft;
   if (!text) {
     setDraft(k, { ...rest, invalid: true });
     return;
   }
   if (text === opened.text) return cancel(id, field, opened);
-  setDraft(k, { ...rest, notes: text });
+  setDraft(k, { ...rest, notes: text, edit: newGen() });
   const given = on ?? (field === "title" ? renameHooks?.(id) : undefined);
   if (given) hooks.set(k, { gen: d.gen, on: given });
   flush(id, field);
@@ -400,11 +425,17 @@ export function cancel(id: string, field: Field, opened: Shown): void {
   const d = drafts.get(k);
   if (!d?.unsubmitted) return;
   if (d.gen !== opened.gen) return discard(id, field);
-  const { unsubmitted, opened: was, ...rest } = d;
+  const { unsubmitted, opened: was, openedOnDraft, ...rest } = d;
   void unsubmitted;
   void was;
+  void openedOnDraft;
   const blank = field === "title" && !opened.text.trim();
-  setDraft(k, { ...rest, notes: opened.text, ...(blank ? { invalid: true as const } : {}) });
+  setDraft(k, {
+    ...rest,
+    notes: opened.text,
+    edit: newGen(),
+    ...(blank ? { invalid: true as const } : {}),
+  });
   if (!blank) flush(id, field);
 }
 
@@ -514,7 +545,9 @@ function settled(k: string, rev: number | null): void {
  * storage can't take it.
  */
 function park(k: string, d: Draft): boolean {
-  const { conflict, failed, aside, unsubmitted, opened, shown, waiting, ...rest } = d;
+  const { conflict, failed, aside, unsubmitted, opened, openedOnDraft, shown, waiting, ...rest } =
+    d;
+  void openedOnDraft;
   void conflict;
   void failed;
   void aside;
@@ -551,7 +584,15 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   const { attempt, conflict, ...rest } = d;
   void attempt;
   void conflict;
-  setDraft(k, { ...rest, v: FORMAT, base: now, gen: d.gen ?? newGen() });
+  const gen = d.gen ?? newGen();
+  setDraft(k, { ...rest, v: FORMAT, base: now, gen });
+  // Another tab's inline rename, still being typed: kept by the rules its own editor would have submitted it by.
+  if (rest.unsubmitted)
+    return release(id, field, {
+      text: rest.opened ?? "",
+      base: now,
+      ...(rest.openedOnDraft ? { gen } : {}),
+    });
   void send(k);
 }
 
@@ -598,8 +639,9 @@ function decide(k: string): Decision {
   if (d.aside) setDraft(k, { ...d, aside: undefined });
   // This page shows the task removed (its own delete or undo isn't answered yet): wait for the server's word.
   if (!getModel().task(id)) return "wait";
-  if (d.unsubmitted || d.invalid) return "wait";
+  if (d.invalid) return "wait";
   if (d.conflict) return "conflict";
+  if (d.unsubmitted) return "wait";
   // Stored before this scheme: no revision to go by, so the person decides.
   if (d.v !== FORMAT) {
     ask(k, d);
@@ -657,7 +699,12 @@ async function send(k: string): Promise<void> {
   const [id, field] = parse(k);
   const d0 = drafts.get(k)!;
   // The attempt is stored before the request, so a tab that closes before the reply still resends it under its id.
-  const attempt = d0.attempt ?? { wid: newWid(), text: d0.notes, base: d0.base };
+  const attempt = d0.attempt ?? {
+    wid: newWid(),
+    text: d0.notes,
+    base: d0.base,
+    ...(d0.edit ? { edit: d0.edit } : {}),
+  };
   const d = { ...d0, attempt, failed: undefined };
   setDraft(k, d);
   inFlight.add(k);
@@ -688,10 +735,22 @@ async function send(k: string): Promise<void> {
       } else {
         // An answer never moves the draft back to an older revision than one it already knows.
         const base = Math.max(rev, now.base ?? rev);
-        if (now.notes === attempt.text && !timers.has(k) && !now.unsubmitted) {
+        // Settled only by the reply to the very edit the draft holds: text typed again after this send (the same string
+        // included) waits on its own revisions, so a peer's save read meanwhile is asked about, not overwritten.
+        if (
+          attempt.edit !== undefined &&
+          now.edit === attempt.edit &&
+          !timers.has(k) &&
+          !now.unsubmitted
+        ) {
           if (now.shown) now.shown.base = base;
           settled(k, base);
-        } else setDraft(k, { ...rest, base, wrote: rev });
+        } else {
+          // Typed again since: the newer edit builds on this revision. Read, so it's decided against what's there now
+          // (`decide`): settled when that holds its text at or after this revision, asked about when a peer saved since.
+          setDraft(k, { ...rest, base, wrote: rev });
+          void refresh();
+        }
       }
     }
   } catch (e) {
@@ -724,7 +783,7 @@ async function send(k: string): Promise<void> {
     if (drafts.has(k)) changed(k);
   }
   // Typed again while this one was out, or this was an earlier attempt resent: send the newest text, unless a pause
-  // timer will.
+  // timer will. Text typed back to what was sent waits for the read above, which settles it or asks.
   const next = drafts.get(k);
   if (
     next &&
@@ -732,6 +791,7 @@ async function send(k: string): Promise<void> {
     !next.conflict &&
     !next.unsubmitted &&
     !next.attempt &&
+    next.edit !== attempt.edit &&
     next.notes !== attempt.text &&
     !timers.has(k)
   )
@@ -751,6 +811,8 @@ function unsavedIn(entries: UndoEntry[]): string | null {
 
 /** A draft stored by an earlier format, read as this one: format 3's versions and unsubmitted rename carry over. */
 function upgrade(raw: Draft & { sent?: string[]; editing?: true; base: unknown }): Draft {
+  // Stored before edits had ids: a new one, which no reply answers, so only its revisions settle it.
+  raw.edit ??= newGen();
   if (raw.v === FORMAT) return raw;
   const out: Draft & { sent?: string[]; editing?: true } = { ...raw, base: null };
   delete out.sent;
@@ -778,7 +840,7 @@ function upgrade(raw: Draft & { sent?: string[]; editing?: true; base: unknown }
 async function adopt(): Promise<void> {
   const s = store();
   if (!s) return;
-  const take = async (): Promise<{ taken: string[]; renames: [string, string][] }> => {
+  const take = async (): Promise<{ taken: string[]; renames: [string, Shown][] }> => {
     const live = locks
       ? new Set(((await locks.query()).held ?? []).map((l) => l.name ?? ""))
       : null;
@@ -798,7 +860,7 @@ async function adopt(): Promise<void> {
       if (name?.startsWith(PREFIX)) names.push(name);
     }
     const taken: string[] = [],
-      renames: [string, string][] = [];
+      renames: [string, Shown][] = [];
     for (const name of names) {
       const parts = name.slice(PREFIX.length).split(":");
       // `<tab>:<task>:<field>`, or round 2's `<task>:<field>` with no owner.
@@ -825,14 +887,20 @@ async function adopt(): Promise<void> {
         const copy: Draft = { ...d, gen: d.gen ?? newGen() };
         delete copy.failed;
         delete copy.aside;
-        if (!handed) {
-          copy.conflict = true;
-          delete copy.unsubmitted;
-        }
+        // Another tab's inline rename keeps what it is, so Keep mine submits it by its rules (`keepMine`).
+        if (!handed) copy.conflict = true;
         drafts.set(k, copy);
         kept = changed(k);
         taken.push(k);
-        if (copy.unsubmitted) renames.push([k, copy.opened ?? ""]);
+        if (handed && copy.unsubmitted)
+          renames.push([
+            k,
+            {
+              text: copy.opened ?? "",
+              base: null,
+              ...(copy.openedOnDraft ? { gen: copy.gen } : {}),
+            },
+          ]);
       }
       // The original goes only once the copy is stored, so a failed copy can't lose the text.
       if (handed && kept) s.removeItem(name);
@@ -840,13 +908,14 @@ async function adopt(): Promise<void> {
     }
     return { taken, renames };
   };
-  let got: { taken: string[]; renames: [string, string][] };
+  let got: { taken: string[]; renames: [string, Shown][] };
   try {
     got = locks ? await locks.request(ADOPT_LOCK, take) : await take();
   } catch {
     return;
   }
-  for (const [k, opened] of got.renames) release(...parse(k), { text: opened, base: null });
+  // An editor that opened on a draft (an unsaved title) left unchanged puts that draft back, failed save and all.
+  for (const [k, opened] of got.renames) release(...parse(k), opened);
   for (const k of got.taken) if (!timers.has(k)) void send(k);
 }
 

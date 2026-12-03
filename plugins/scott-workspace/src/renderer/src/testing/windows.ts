@@ -280,8 +280,13 @@ export class Win {
 }
 
 /** Opens a tab. */
-export async function window(name: string, withLocks = true): Promise<Win> {
+export async function window(
+  name: string,
+  withLocks = true,
+  mode: Win["mode"] = "online",
+): Promise<Win> {
   const w = new Win(name);
+  w.mode = mode;
   await w.open(withLocks);
   return w;
 }
