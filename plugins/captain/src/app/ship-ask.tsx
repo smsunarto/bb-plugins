@@ -32,14 +32,12 @@ import {
   type ShipFilePatch,
   type ShipFileStatus,
   type ShipHeadMoved,
-  type ShipLinks,
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
 import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { GithubPrLink } from "./pr-link.tsx";
-import { ShipLinksCard } from "./ship-links-card.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
@@ -259,19 +257,13 @@ export function ShipAskBody({
       data-ship-head={head ?? undefined}
     >
       {loading ? (
-        <ShipSkeleton
-          head={head}
-          verdict={verdict}
-          isPr={item.shipPath === "pr"}
-          hasLinks={item.task !== null || item.messageSeq != null}
-        />
+        <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
       ) : preview !== null ? (
         <ShipAskLoaded
           captainId={captainId}
           item={item}
           preview={preview}
           summary={summary}
-          liveLinks={review.data?.links}
           errorMessage={errorMessage}
           caution={caution}
           showAllCommits={showAllCommits}
@@ -286,27 +278,20 @@ export function ShipAskBody({
           disabled={disabled}
         />
       ) : (
-        <>
-          <ShipLinksCard
-            captainId={captainId}
-            item={item}
-            preview={null}
-            liveLinks={review.data?.links}
-          />
-          <UnavailableRow
-            message={errorMessage ?? "Ship review details unavailable"}
-            detail={item.detail}
-            onRetry={() => void review.refetch()}
-          />
-        </>
+        <UnavailableRow
+          message={errorMessage ?? "Ship review details unavailable"}
+          detail={item.detail}
+          onRetry={() => void review.refetch()}
+        />
       )}
     </div>
   );
 }
 
 /**
- * The ask reads top to bottom as where the work goes (path, sha, links), then
- * the evidence (review, CI, what changed), then the banner's actions below.
+ * The ask reads top to bottom as where the work goes (path and sha), then the
+ * evidence (review, CI trouble, what changed), then the banner's actions
+ * below, which also hold the Source Control and review links.
  * Nothing here draws its own box: the banner card is the one surface, and
  * groups part by spacing and, on desktop, one hairline above the lists.
  */
@@ -315,7 +300,6 @@ function ShipAskLoaded({
   item,
   preview,
   summary,
-  liveLinks,
   errorMessage,
   caution,
   showAllCommits,
@@ -333,7 +317,6 @@ function ShipAskLoaded({
   item: AskItem;
   preview: ShipSummary | ShipPreview;
   summary: ShipSummary | null;
-  liveLinks: ShipLinks | undefined;
   errorMessage: string | null;
   caution: boolean;
   showAllCommits: boolean;
@@ -354,7 +337,6 @@ function ShipAskLoaded({
     <>
       <div className={GROUP} data-ship-group="where">
         <ShipHeaderLine summary={preview} />
-        <ShipLinksCard captainId={captainId} item={item} preview={preview} liveLinks={liveLinks} />
       </div>
       <div className={GROUP} data-ship-group="evidence">
         <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
@@ -364,7 +346,6 @@ function ShipAskLoaded({
         {hasChanges ? (
           <WorkSummaryRow
             commitCount={commitCount}
-            commitsTruncated={preview.commitsTruncated}
             fileCount={fileCount}
             filesTruncated={preview.filesTruncated}
             totalAdditions={preview.totalAdditions}
@@ -524,12 +505,12 @@ function countLabel(count: number, singular: string, plural: string, truncated: 
 }
 
 /**
- * What changed, on one line at every width: commit and file counts, the
- * line totals, and View diff. The commit count opens the dialog's Commits.
+ * What changed, on one line at every width: the file count, the line totals,
+ * and View diff. View diff opens the change, or its commits when no patch can
+ * load; the dialog switches between the two.
  */
 function WorkSummaryRow({
   commitCount,
-  commitsTruncated,
   fileCount,
   filesTruncated,
   totalAdditions,
@@ -540,7 +521,6 @@ function WorkSummaryRow({
   onOpenCommits,
 }: {
   commitCount: number;
-  commitsTruncated: boolean;
   fileCount: number;
   filesTruncated: boolean;
   totalAdditions: number;
@@ -557,23 +537,6 @@ function WorkSummaryRow({
       data-testid="ship-work-summary"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground">
-        {commitCount > 0 ? (
-          <CompactButton
-            type="button"
-            size="xs"
-            variant="ghost"
-            tone="muted"
-            className={cn(
-              TAP,
-              surface.bannerHover,
-              TEXT_ACTION_PRESS,
-              "-ml-1.5 h-6 px-1.5 text-xs font-normal",
-            )}
-            onClick={onOpenCommits}
-          >
-            {countLabel(commitCount, "commit", "commits", commitsTruncated)}
-          </CompactButton>
-        ) : null}
         <span>{countLabel(fileCount, "file", "files", filesTruncated)}</span>
         <span className="inline-flex items-center gap-1.5 font-mono">
           <span className="text-success-foreground">+{totalAdditions}</span>
@@ -801,12 +764,7 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
         On touch every path line is a 44px row, the PR link's target height,
         so a PR and a direct ship space their lines alike.
       */}
-      <div className="flex min-w-0 items-center gap-1.5 pointer-coarse:min-h-11">
-        <Icon
-          name={showPr ? "GitPullRequest" : "GitBranch"}
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
+      <div className="flex min-w-0 items-center pointer-coarse:min-h-11">
         <p className="m-0 min-w-0 truncate text-foreground" title={headerTitle}>
           {showPr ? (
             <>
@@ -845,7 +803,7 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
         <p
           dir="auto"
           title={pr.title}
-          className="m-0 min-w-0 truncate pl-5 text-muted-foreground"
+          className="m-0 min-w-0 truncate text-muted-foreground"
           data-testid="ship-pr-title"
         >
           {pr.title}
@@ -870,7 +828,16 @@ const TONE_CLASS: Record<StatusTone, string> = {
   muted: "text-muted-foreground",
 };
 
-/** Review verdict and CI as two tinted icon-and-text statuses, not pills. */
+/**
+ * CI needs saying only when it is not a clean pass: a fresh all-passed result
+ * is the expected case, so the ask drops it. Failing, pending, stale, missing
+ * and unavailable checks still show, since those are why Ship is demoted.
+ */
+function checksNeedSaying(status: ShipChecks["status"], stale: boolean): boolean {
+  return status !== "passed" || stale;
+}
+
+/** Review verdict and any CI trouble as tinted icon-and-text statuses, not pills. */
 function VerificationStrip({
   summary,
   errorMessage,
@@ -882,8 +849,12 @@ function VerificationStrip({
 }) {
   const verdictStatus = formatVerdict(summary.verdict, summary.reviewRounds);
   const effectiveStale = summary.checksStale || errorMessage !== null;
-  const checkStatus = formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt);
+  // The label and its per-check tooltip are built only for a badge that shows.
+  const checkStatus = checksNeedSaying(summary.checks.status, effectiveStale)
+    ? formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt)
+    : null;
   const showRetry = summary.checks.status === "unavailable" || effectiveStale;
+  if (verdictStatus === null && checkStatus === null && errorMessage === null) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-verification-strip">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-snug">
@@ -896,24 +867,26 @@ function VerificationStrip({
             <span>{verdictStatus.label}</span>
           </span>
         ) : null}
-        <span
-          className={cn(
-            "inline-flex max-w-full min-w-0 items-center gap-1",
-            TONE_CLASS[checkStatus.tone],
-          )}
-          // The label truncates, so the tooltip leads with it whole.
-          title={
-            checkStatus.tooltip === undefined
-              ? checkStatus.label
-              : `${checkStatus.label}\n${checkStatus.tooltip}`
-          }
-          data-testid="ship-checks-badge"
-          data-check-status={summary.checks.status}
-          data-check-stale={effectiveStale ? "true" : undefined}
-        >
-          <Icon name={checkStatus.icon} aria-hidden className="size-3.5 shrink-0" />
-          <span className="min-w-0 truncate">{checkStatus.label}</span>
-        </span>
+        {checkStatus !== null ? (
+          <span
+            className={cn(
+              "inline-flex max-w-full min-w-0 items-center gap-1",
+              TONE_CLASS[checkStatus.tone],
+            )}
+            // The label truncates, so the tooltip leads with it whole.
+            title={
+              checkStatus.tooltip === undefined
+                ? checkStatus.label
+                : `${checkStatus.label}\n${checkStatus.tooltip}`
+            }
+            data-testid="ship-checks-badge"
+            data-check-status={summary.checks.status}
+            data-check-stale={effectiveStale ? "true" : undefined}
+          >
+            <Icon name={checkStatus.icon} aria-hidden className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{checkStatus.label}</span>
+          </span>
+        ) : null}
         {showRetry ? (
           <CompactButton
             type="button"
@@ -1213,19 +1186,17 @@ function FileRow({
  * Before any preview is known (an ask from before previews were cached):
  * the reviewed head and verdict if the queue has them, and placeholders the
  * height of each row the loaded ask draws, so it lands without moving the
- * actions below. Touch rows are 44px like their controls: the path line, the
- * links row and the counts row. A PR path reserves its title's line too.
+ * actions below. Touch rows are 44px like their controls: the path line and
+ * the counts row. A PR path reserves its title's line too.
  */
 function ShipSkeleton({
   head,
   verdict,
   isPr,
-  hasLinks,
 }: {
   head: string | null;
   verdict: ShipSummary["verdict"];
   isPr: boolean;
-  hasLinks: boolean;
 }) {
   const pulse = "animate-pulse rounded bg-muted motion-reduce:animate-none";
   return (
@@ -1238,24 +1209,17 @@ function ShipSkeleton({
       <div className={GROUP}>
         <div className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug">
           <div className="flex h-[1lh] items-center gap-1.5 pointer-coarse:h-11">
-            <span className={cn(pulse, "size-3.5 shrink-0")} />
             <span className={cn(pulse, "h-3 w-40")} />
             {head !== null ? (
               <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
             ) : null}
           </div>
           {isPr ? (
-            <div className="flex h-[1lh] items-center pl-5">
+            <div className="flex h-[1lh] items-center">
               <span className={cn(pulse, "h-3 w-48")} />
             </div>
           ) : null}
         </div>
-        {hasLinks ? (
-          <div className="flex h-6 items-center gap-3 pl-5 pointer-coarse:h-11">
-            <span className={cn(pulse, "h-3 w-28")} />
-            <span className={cn(pulse, "h-3 w-24")} />
-          </div>
-        ) : null}
       </div>
       <div className={GROUP}>
         <div className="flex h-[1lh] items-center gap-3 text-xs leading-snug">

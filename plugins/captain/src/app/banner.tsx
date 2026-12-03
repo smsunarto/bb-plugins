@@ -121,6 +121,7 @@ export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody, ShipTitle } from "./ship-ask.tsx";
+import { ShipLinkGroup } from "./ship-links-card.tsx";
 import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
@@ -1513,6 +1514,40 @@ function BannerAnswerEditor({
   );
 }
 
+/**
+ * A ship ask's footer: its answer area (the row, the answer box, or Sending…)
+ * and then its Source Control and review links, which stay mounted while the
+ * answer area swaps. The links read the same review as the ask's body. Other
+ * asks' footers are the answer area alone.
+ */
+function ShipFooterFrame({
+  captainId,
+  item,
+  model,
+  children,
+}: {
+  captainId: string;
+  item: QueueItem;
+  model: AskCardModel;
+  children: ReactNode;
+}) {
+  if (model.kind !== "ship" || item.kind !== "ask") return children;
+  return (
+    <div
+      data-captain-ship-footer=""
+      className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1"
+    >
+      {children}
+      <ShipLinkGroup
+        captainId={captainId}
+        item={item}
+        preview={model.shipReview.data?.summary ?? item.ship ?? null}
+        liveLinks={model.shipReview.data?.links}
+      />
+    </div>
+  );
+}
+
 function QueueAskFooter({
   captainId,
   id,
@@ -1552,27 +1587,37 @@ function QueueAskFooter({
         />
       ) : isStepsAsk(item) && item.answer === null && !model.pending && !editing ? (
         <GuidedSteps key={item.key} item={item} later={model.later} onError={model.setError} />
-      ) : editing ? (
-        <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
-          <BannerAnswerEditor
-            item={item}
-            model={model}
-            recordAnswer={recordAnswer}
-            plan={planControl}
-          />
-        </div>
       ) : (
-        <AnswerRow
-          item={item}
-          kind={model.kind}
-          actions={model.actions}
-          pending={model.pending}
-          later={model.later}
-          openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
-          hasDraft={model.draft !== null}
-          focusOther={model.focusOther}
-          plan={planControl}
-        />
+        <ShipFooterFrame captainId={captainId} item={item} model={model}>
+          {editing ? (
+            <div
+              key={item.key}
+              ref={focusReturnRef}
+              data-captain-answer-row=""
+              // In a ship footer the answer box takes the whole line; the links wrap below.
+              className={cn(ANSWER_ROW, "basis-full")}
+            >
+              <BannerAnswerEditor
+                item={item}
+                model={model}
+                recordAnswer={recordAnswer}
+                plan={planControl}
+              />
+            </div>
+          ) : (
+            <AnswerRow
+              item={item}
+              kind={model.kind}
+              actions={model.actions}
+              pending={model.pending}
+              later={model.later}
+              openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
+              hasDraft={model.draft !== null}
+              focusOther={model.focusOther}
+              plan={planControl}
+            />
+          )}
+        </ShipFooterFrame>
       )}
       {model.error ? (
         <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
@@ -1915,7 +1960,7 @@ function AnswerRow({
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
   const rowLayout = compactShipRow
-    ? "flex-nowrap items-center"
+    ? "flex-wrap items-center gap-y-1"
     : singleInlineRow
       ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
       : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
@@ -2514,7 +2559,12 @@ function Heading({
         </p>
       )}
       {item.task && !text.includes(item.task) ? (
-        <span className="font-mono text-2xs text-muted-foreground">{item.task}</span>
+        <span
+          className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
+          title={item.task}
+        >
+          {item.task}
+        </span>
       ) : null}
       {asksError !== undefined ? (
         <span className="text-muted-foreground" title={asksError}>

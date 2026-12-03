@@ -127,7 +127,7 @@ function renderShipBanner(options: {
   });
 }
 
-describe("ShipLinksCard behavior in ship-ask banner", () => {
+describe("the ship ask's links in its action row", () => {
   test("renders immediate links during pending first render using Captain's own projectId (not split route projectId) and navigates on click", async () => {
     const key = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-185";
     const summary = makeSummary({ sourceControlKey: key });
@@ -141,7 +141,10 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
     const scLink = await slot.findByTestId("ship-source-control-link");
     expect(scLink.getAttribute("href")).toBe(sourceControlReviewUrl(key));
     expect(scLink.textContent).toContain("Source Control");
-    expect(scLink.textContent).toContain("PR #297");
+    // The PR repeats the path line, so the row names only where the link goes.
+    expect(scLink.textContent).not.toContain("PR #297");
+    expect(scLink.getAttribute("title")).toBe("Open PR #297 in Source Control");
+    expect(scLink.closest("[data-captain-ship-footer]")).not.toBeNull();
 
     const jumpLink = await slot.findByTestId("ship-jump-to-review");
     expect(jumpLink.getAttribute("data-review-kind")).toBe("message");
@@ -193,7 +196,9 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
     expect(scLink.getAttribute("data-link-kind")).toBe("external");
     expect(scLink.getAttribute("href")).toBe(compareHref);
     expect(scLink.textContent).toContain("GitHub compare");
-    expect(scLink.textContent).toContain(`release/1.0...${HEAD.slice(0, 7)}`);
+    expect(scLink.getAttribute("title")).toBe(
+      `Compare release/1.0...${HEAD.slice(0, 7)} on GitHub`,
+    );
 
     const taskLink = await slot.findByTestId("ship-jump-to-review");
     expect(taskLink.getAttribute("data-review-kind")).toBe("task");
@@ -229,7 +234,7 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
     const prLink = await prSlot.findByTestId("ship-source-control-link");
     expect(prLink.textContent).toContain("GitHub");
     expect(prLink.textContent).not.toContain("GitHub compare");
-    expect(prLink.textContent).toContain("PR #297");
+    expect(prLink.getAttribute("title")).toBe("Open PR #297 on GitHub");
     cleanup();
 
     const directSlot = renderShipBanner({
@@ -251,10 +256,10 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
 
     const directLink = await directSlot.findByTestId("ship-source-control-link");
     expect(directLink.textContent).toContain("GitHub compare");
-    expect(directLink.textContent).toContain(`main...${HEAD.slice(0, 7)}`);
+    expect(directLink.getAttribute("title")).toBe(`Compare main...${HEAD.slice(0, 7)} on GitHub`);
   });
 
-  test("omits review link when null and hides whole card when both links are null", async () => {
+  test("omits the review link when null, and either link when both are null", async () => {
     const summary = makeSummary();
     const onlySc = renderShipBanner({
       summary,
@@ -280,7 +285,10 @@ describe("ShipLinksCard behavior in ship-ask banner", () => {
     });
     await none.findByTestId("ship-path-line");
     await waitFor(() => {
-      expect(none.queryByTestId("ship-links-card")).toBeNull();
+      expect(none.queryByTestId("ship-source-control-link")).toBeNull();
+      expect(none.queryByTestId("ship-jump-to-review")).toBeNull();
     });
+    // Later still closes the row.
+    expect(none.getByRole("button", { name: "Remind me later" })).toBeTruthy();
   });
 });

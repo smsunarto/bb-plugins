@@ -6,7 +6,7 @@
  * and the ship row's quiet Later.
  */
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
 import type { QueueItem } from "../contract/queue.ts";
@@ -91,6 +91,8 @@ function renderShip(
     legacy?: boolean;
     /** What the one-time `shipTaskTitle` read returns. */
     readTitle?: string | null;
+    /** An answer already given, so the row shows Sending…. */
+    answer?: string;
   } = {},
 ) {
   const item: QueueItem = {
@@ -103,7 +105,7 @@ function renderShip(
     options: ["Ship", "Hold"],
     task: TASK,
     since: Date.now() - 60_000,
-    answer: null,
+    answer: options.answer ?? null,
     head: HEAD,
     verdict: "passed",
     shipPath: data.path,
@@ -251,8 +253,13 @@ describe("ship ask layout", () => {
     const where = ask.querySelector('[data-ship-group="where"]')!;
     const evidence = ask.querySelector('[data-ship-group="evidence"]')!;
     expect(where.compareDocumentPosition(evidence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(where.contains(slot.getByTestId("ship-links-card"))).toBe(true);
-    expect(evidence.contains(slot.getByTestId("ship-checks-badge"))).toBe(true);
+    // The links left the ask for its action row.
+    expect(ask.querySelector("[data-testid=ship-source-control-link]")).toBeNull();
+    expect(ask.querySelector("[data-testid=ship-jump-to-review]")).toBeNull();
+    // CI shows only when it is not a clean pass, and then among the evidence.
+    const badge = slot.queryByTestId("ship-checks-badge");
+    if (_name === "PR, CI passing" || _name === "review loading") expect(badge).toBeNull();
+    else expect(badge !== null && evidence.contains(badge)).toBe(true);
     expect(evidence.contains(slot.getByTestId("ship-work-summary"))).toBe(true);
   });
 
@@ -268,16 +275,77 @@ describe("ship ask layout", () => {
       "Ships PR #402 into main",
       HEAD.slice(0, 7),
       "Review passed · 2 rounds",
-      "3 checks passed",
-      "2 commits",
       "8 files",
       "+2953",
       "−78",
       "View diff",
-      `Open ${TASK}`,
     ]) {
       expect(ask.textContent).toContain(fact);
     }
+    // Trimmed: the clean CI pass and the commit count.
+    expect(ask.textContent).not.toContain("checks passed");
+    expect(ask.textContent).not.toMatch(/\d+ commits?/u);
+  });
+
+  test("the path line carries no icon: the Source Control link's is the one git glyph", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const pathLine = await slot.findByTestId("ship-path-line");
+    expect(pathLine.querySelector("[data-icon]")).toBeNull();
+    const link = await slot.findByTestId("ship-source-control-link");
+    expect(link.querySelector('[data-icon="GitPullRequest"]')).not.toBeNull();
+  });
+
+  test("the links trail the action row as a quiet group, after Ship, Don't ship and Later", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const later = await slot.findByRole("button", { name: "Remind me later" });
+    const footer = later.closest("[data-captain-ship-footer]")!;
+    const order = [...footer.querySelectorAll("a, button")].map(
+      (each) =>
+        each.getAttribute("data-testid") ?? each.getAttribute("aria-label") ?? each.textContent,
+    );
+    // Room for one more quiet action after Later, such as Dismiss.
+    expect(order.slice(0, 3)).toEqual(["ShipRecommended", "Don’t ship", "Remind me later"]);
+    expect(order.slice(-2)).toEqual(["ship-source-control-link", "ship-jump-to-review"]);
+    // Their own group, outside the answer row that swaps out.
+    const group = footer.querySelector("[data-captain-ship-links]")!;
+    expect(group.closest("[data-captain-answer-row]")).toBeNull();
+    for (const id of ["ship-source-control-link", "ship-jump-to-review"]) {
+      expect(group.contains(slot.getByTestId(id))).toBe(true);
+      expect(slot.getByTestId(id).getAttribute("title")).toBeTruthy();
+    }
+  });
+
+  test("the links stay, unremounted, while the Don't ship answer box is open", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const group = (await slot.findByTestId("ship-source-control-link")).closest(
+      "[data-captain-ship-links]",
+    )!;
+    // Shift-click opens the answer box prefilled with the option.
+    fireEvent.click(slot.getByRole("button", { name: "Don’t ship" }), { shiftKey: true });
+    const box = await slot.findByRole("textbox");
+    expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
+    const footer = box.closest("[data-captain-ship-footer]")!;
+    // The same group node: the review stays one tap away, and the draft is kept.
+    expect(footer.querySelector("[data-captain-ship-links]")).toBe(group);
+    expect(group.isConnected).toBe(true);
+    expect(within(group as HTMLElement).getByTestId("ship-jump-to-review")).toBeTruthy();
+    expect(within(group as HTMLElement).getByTestId("ship-source-control-link")).toBeTruthy();
+  });
+
+  test("the links stay while an answered ask shows Sending…", async () => {
+    const slot = renderShip(
+      summary(),
+      () => ({ summary: summary(), unavailableReason: null }),
+      undefined,
+      undefined,
+      { answer: "Hold" },
+    );
+    const status = await slot.findByText(/Sending/u);
+    expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
+    const footer = status.closest("[data-captain-ship-footer]")!;
+    const group = footer.querySelector<HTMLElement>("[data-captain-ship-links]")!;
+    expect(within(group).getByTestId("ship-source-control-link")).toBeTruthy();
+    expect(within(group).getByTestId("ship-jump-to-review")).toBeTruthy();
   });
 
   test("Remind me later is the ship row's quiet Later, after Ship and Don't ship", async () => {
@@ -515,7 +583,7 @@ describe("ship ask layout, round 1", () => {
     const coarse = [...loading.querySelectorAll("div")].filter((node) =>
       node.className.includes("pointer-coarse:h-11"),
     );
-    // The path line, the links row and the counts row.
-    expect(coarse).toHaveLength(3);
+    // The path line and the counts row; the links load in the action row.
+    expect(coarse).toHaveLength(2);
   });
 });

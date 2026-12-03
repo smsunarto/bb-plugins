@@ -61,6 +61,9 @@ import { shipTitleClipped } from "./ship-ask.tsx";
 Element.prototype.hasPointerCapture ??= () => false;
 import { revealSnoozed } from "./snooze.tsx";
 
+/** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
+const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
+
 /** An option from before options were capped at 12 columns. */
 const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
 /** An older option with no explanation, so its button holds only the name. */
@@ -226,13 +229,24 @@ const SURFACES: Surface[] = [
     { shipReview: () => ({ summary: failedChecksSummary, unavailableReason: null }) },
   ),
   bannerSurface(
+    // No review message yet, so the review link opens the task: a long key
+    // must stay one line and end in an ellipsis, its whole name in the tooltip.
+    "banner: ship ask, review link falls back to a long task",
+    { asks: [{ ...ship, task: LONG_TASK_KEY, messageSeq: null }] },
+    /Convex P0/u,
+    [`Open ${LONG_TASK_KEY}`, LONG_TASK_KEY],
+  ),
+  bannerSurface(
     "banner: ship ask, Commits dialog",
     { asks: [ship] },
     /Convex P0/u,
     [shipSummary.commits[0]!.subject, shipSummary.commits[1]!.subject],
     async (slot) => {
-      fireEvent.click(await slot.findByRole("button", { name: /2 commits/u }));
+      // View diff opens the change; the dialog's Commits tab lists the commits.
+      fireEvent.click(await slot.findByRole("button", { name: /View diff/u }));
       await slot.findByTestId("captain-ship-diff-dialog");
+      fireEvent.click(await slot.findByRole("tab", { name: /Commits/u }));
+      await slot.findByTestId("ship-dialog-commits");
     },
   ),
   bannerSurface(
