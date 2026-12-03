@@ -87,8 +87,17 @@ function SourceControlLinkItem({
         aria-hidden
         className="size-3.5 shrink-0 text-muted-foreground"
       />
-      <span className="shrink-0 font-medium">{heading}</span>
-      <span className="min-w-0 truncate font-mono text-muted-foreground" dir="ltr">
+      {isChange || isPr ? (
+        <span className="shrink-0 font-medium">{heading}</span>
+      ) : (
+        // A phone says Compare: the icon and arrow already say it opens GitHub.
+        <span className="shrink-0 font-medium">
+          <span className="max-sm:hidden">{heading}</span>
+          <span className="sm:hidden">Compare</span>
+        </span>
+      )}
+      {/* The range or PR repeats the path line, so a phone drops it to keep both links on one line. */}
+      <span className="min-w-0 truncate font-mono text-muted-foreground max-sm:hidden" dir="ltr">
         {sourceControl.label}
       </span>
       <Icon

@@ -507,26 +507,23 @@ function WorkSummaryRow({
       className="flex min-w-0 items-center justify-between gap-2 text-xs tabular-nums"
       data-testid="ship-work-summary"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground">
         {commitCount > 0 ? (
-          <>
-            <CompactButton
-              type="button"
-              size="xs"
-              variant="ghost"
-              tone="muted"
-              className={cn(
-                TAP,
-                surface.bannerHover,
-                TEXT_ACTION_PRESS,
-                "-ml-1.5 h-6 px-1.5 text-xs font-normal",
-              )}
-              onClick={onOpenCommits}
-            >
-              {countLabel(commitCount, "commit", "commits", commitsTruncated)}
-            </CompactButton>
-            <span aria-hidden>·</span>
-          </>
+          <CompactButton
+            type="button"
+            size="xs"
+            variant="ghost"
+            tone="muted"
+            className={cn(
+              TAP,
+              surface.bannerHover,
+              TEXT_ACTION_PRESS,
+              "-ml-1.5 h-6 px-1.5 text-xs font-normal",
+            )}
+            onClick={onOpenCommits}
+          >
+            {countLabel(commitCount, "commit", "commits", commitsTruncated)}
+          </CompactButton>
         ) : null}
         <span>{countLabel(fileCount, "file", "files", filesTruncated)}</span>
         <span className="inline-flex items-center gap-1.5 font-mono">
@@ -737,11 +734,12 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
       className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug"
       data-testid="ship-path-line"
     >
-      <div className="flex min-w-0 items-start gap-1.5">
+      {/* Centred: on a phone the PR link's 44px target sets the line's height. */}
+      <div className="flex min-w-0 items-center gap-1.5">
         <Icon
           name={showPr ? "GitPullRequest" : "GitBranch"}
           aria-hidden
-          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+          className="size-3.5 shrink-0 text-muted-foreground"
         />
         <p className="m-0 min-w-0 break-words text-foreground">
           {showPr ? (
