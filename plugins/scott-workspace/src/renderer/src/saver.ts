@@ -147,11 +147,19 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlight = new Set<string>();
 /** Who redraws when a field's draft changes, by `${task}:${field}`. */
 const listeners = new Map<string, Set<() => void>>();
+/** What a save under a rename's callbacks wrote: its text, the field revision it left, and each document's version. */
+interface Landed {
+  text: string;
+  rev: number;
+  after: Map<string, number>;
+}
+
 /**
  * A rename's callbacks, by the draft they were given for; they stay through retries until the draft is done. `landed` is
- * the text a save under them last wrote: a later save of that same text (an edit typed back to it) is no new step.
+ * what a save under them last wrote: a later save of that same text over the revision it left (an edit typed back to
+ * it, nothing written in between) is no new step. One over anything else (Keep mine over a peer's title) is its own.
  */
-const hooks = new Map<string, { gen: string; on: SaveHooks; landed?: string }>();
+const hooks = new Map<string, { gen: string; on: SaveHooks; landed?: Landed }>();
 
 /** Gives draft `gen`'s saves callbacks `on`, keeping what a save under earlier ones for the same draft wrote. */
 function hook(k: string, gen: string, on: SaveHooks): void {
@@ -764,15 +772,22 @@ async function send(k: string): Promise<void> {
       },
       attempt.wid,
     );
-    // A save of the text an earlier one under these callbacks wrote is no new step: the earlier one's Undo carries over
-    // the version it leaves.
-    const resave = on !== undefined && hooks.get(k)?.landed === attempt.text;
+    // A save of the text an earlier one under these callbacks wrote, over the revision it left, is no new step: the
+    // earlier one's Undo carries over the versions it leaves, unless the task changed in between.
+    const landed = on && hooks.get(k)?.landed;
+    const resave =
+      landed !== undefined && landed.text === attempt.text && landed.rev === attempt.base;
     if (!resave) on?.sent?.(p);
     const r = await p;
-    if (resave) carryUndo(r);
-    const h = hooks.get(k);
-    if (h && h.gen === d.gen) h.landed = attempt.text;
+    if (resave) carryUndo(r, landed.after);
     const rev = r.versions?.[id]?.[field];
+    const h = hooks.get(k);
+    if (h && h.gen === d.gen && rev !== undefined)
+      h.landed = {
+        text: attempt.text,
+        rev,
+        after: new Map(r.undo.map((e) => [`${e.table}:${e.id}`, e.afterRev])),
+      };
     const now = drafts.get(k);
     // Only this draft's reply settles it: one that replaced it meanwhile (a rename over it) keeps its own.
     if (now && now.gen === d.gen) {

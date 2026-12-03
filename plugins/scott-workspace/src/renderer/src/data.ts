@@ -387,33 +387,83 @@ export function uploadImage(_picked: File): Promise<string> {
   return Promise.reject(new Error(t("shell.noUploads")));
 }
 
+/** What an undo moved: each document it put back, from the version it was at to the one it's at now. */
+interface Moved {
+  undone: readonly UndoEntry[];
+  revs: readonly number[];
+}
+
 interface UndoItem {
   entries: UndoEntry[] | null;
   ready: Promise<void>;
   /** Its place among the page's actions: a step put back goes below every newer one (`putBack`). */
   seq: number;
+  /** Moves made while its write wasn't answered yet (no `entries`): applied once they arrive. */
+  missed?: Moved[];
+  /** Taken by a press, but a newer step went back meanwhile: it goes back too, below it (`stepBack`). */
+  deferred?: true;
+  /** Taken by a press when the history outgrew its limit: dropped rather than put back. */
+  evicted?: true;
 }
 /** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
+/** How many steps the page keeps, those taken by presses still waiting their turn included. */
 const UNDO_MAX = 80;
 let actions = 0;
 
 function remember(p: Promise<{ undo: UndoEntry[] }>): UndoItem {
   const item: UndoItem = { entries: null, ready: Promise.resolve(), seq: ++actions };
   item.ready = p.then(
-    (r) => void (item.entries = r.undo),
+    (r) => {
+      item.entries = r.undo;
+      for (const m of item.missed ?? []) rebaseUndo([r.undo], m.undone, m.revs);
+      delete item.missed;
+    },
     () => undefined,
   );
   UNDO.push(item);
-  if (UNDO.length > UNDO_MAX) UNDO.shift();
+  trim();
   return item;
+}
+
+/**
+ * Keeps at most UNDO_MAX steps, counting those presses have taken: the oldest go. A taken one can't be recalled from
+ * its press, so it's marked to be dropped instead of put back.
+ */
+function trim(): void {
+  const kept = [...UNDO, ...[...taken].filter((x) => !x.evicted)];
+  const over = kept.length - UNDO_MAX;
+  if (over <= 0) return;
+  for (const x of kept.sort((x, y) => x.seq - y.seq).slice(0, over)) {
+    if (taken.has(x)) x.evicted = true;
+    else forget(x);
+  }
 }
 
 /** Puts a step back on the stack where it was: above the older steps, below every action made after it. */
 function putBack(item: UndoItem): void {
+  taken.delete(item);
+  if (item.evicted) return;
   const at = UNDO.findIndex((x) => x.seq > item.seq);
   if (at < 0) UNDO.push(item);
   else UNDO.splice(at, 0, item);
+  trim();
+}
+
+/**
+ * Lets every step accept versions an undo or a no-op write moved documents to (`rebaseUndo`), the ones presses took
+ * included; a step whose write isn't answered yet gets them when it is.
+ */
+function rebaseAll(undone: readonly UndoEntry[], revs: readonly number[], except?: UndoItem): void {
+  const moved: Moved = {
+    undone: undone.map((e) => ({ ...e })),
+    revs: [...revs],
+  };
+  for (const x of [...UNDO, ...taken]) {
+    if (x === except) continue;
+    if (x.entries) rebaseUndo([x.entries], moved.undone, moved.revs);
+    else (x.missed ??= []).push(moved);
+  }
 }
 
 const failed = (e: unknown): null => {
@@ -518,32 +568,28 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
  * another never picks up an action made after it was pressed.
  */
 let undoing: Promise<unknown> = Promise.resolve();
-/** Steps taken by presses still waiting their turn: later undos' new revisions reach them too (`rebaseUndo`). */
+/** Steps taken by presses still waiting their turn: later undos' new revisions reach them too (`rebaseAll`). */
 const taken = new Set<UndoItem>();
-/** How many undos were pressed; `putBackThrough` is that count when a step last went back unjudged. */
-let presses = 0;
-let putBackThrough = 0;
 
 /** ⌘Z: puts back the documents the latest action changed when it was pressed. */
 export function undo(): Promise<boolean> {
   invalidateToastUndo();
   const item = UNDO.pop();
-  const press = ++presses;
   if (item) taken.add(item);
-  const r = undoing.then(() => undoStep(item, press)).finally(() => item && taken.delete(item));
+  const r = undoing.then(() => undoStep(item)).finally(() => item && taken.delete(item));
   undoing = r.catch(() => undefined);
   return r;
 }
 
-async function undoStep(item: UndoItem | undefined, press: number): Promise<boolean> {
+async function undoStep(item: UndoItem | undefined): Promise<boolean> {
   if (!item || !client) {
     if (item) putBack(item);
     toast(t("shell.nothingToUndo"));
     return false;
   }
-  // A press made before an earlier one's newer step went back, unjudged, waits for that step to be undone first: its
-  // own, older step goes back below it.
-  if (press <= putBackThrough) {
+  // A newer step went back, unjudged, while this one waited: this older one goes back below it, to be undone after it.
+  if (item.deferred) {
+    delete item.deferred;
     putBack(item);
     return false;
   }
@@ -566,11 +612,7 @@ async function undoStep(item: UndoItem | undefined, press: number): Promise<bool
     const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
     // What this undo put back is what older steps left, at a new version: let them accept it, the ones presses waiting
     // their turn took included.
-    rebaseUndo(
-      [...UNDO, ...taken].filter((x) => x !== item).map((x) => x.entries),
-      entries,
-      r.revs,
-    );
+    rebaseAll(entries, r.revs, item);
     toast(t("shell.undone"), false, "success");
   } catch (e) {
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
@@ -591,24 +633,28 @@ async function undoStep(item: UndoItem | undefined, press: number): Promise<bool
 }
 
 /**
- * A write that changed nothing a step on the stack would put back (a save of the text a step's own save wrote) moved
- * the documents it touched to new versions: those steps accept them, as after an undo.
+ * A write that changed nothing a step would put back (a save of the text an earlier save of the same rename wrote, over
+ * the revision that save left) moved the documents it touched to new versions: the steps left at the versions it found
+ * accept them. `from` names, by `table:id`, the versions the earlier save left; a document the write found at any other
+ * version changed in between, and no step is carried over it.
  */
-export function carryUndo(r: { undo: UndoEntry[] }): void {
-  rebaseUndo(
-    [...UNDO, ...taken].map((x) => x.entries),
-    r.undo,
-    r.undo.map((e) => e.afterRev),
-  );
+export function carryUndo(r: { undo: UndoEntry[] }, from: ReadonlyMap<string, number>): void {
+  const undone = r.undo.filter((e) => from.get(`${e.table}:${e.id}`) === e.beforeRev);
+  if (undone.length)
+    rebaseAll(
+      undone,
+      undone.map((e) => e.afterRev),
+    );
 }
 
 /**
- * A step goes back unjudged: to where it was among the page's actions, and every press already made goes back with it
- * (`undoStep`), so none undoes an older step while this newer one waits.
+ * A step goes back unjudged, to where it was among the page's actions. Older steps that presses still waiting have
+ * taken go back with it (`undoStep`), so none is undone while this newer one waits; a newer step a press took for an
+ * action made since stays taken.
  */
 function stepBack(item: UndoItem): void {
+  for (const x of taken) if (x.seq < item.seq) x.deferred = true;
   putBack(item);
-  putBackThrough = presses;
 }
 
 /** Whether the server refused a write for its id alone (server/lib.ts ReplayRefused), saying so in the refusal. */
