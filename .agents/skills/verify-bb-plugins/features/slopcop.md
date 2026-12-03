@@ -33,7 +33,7 @@ SlopCop watches GitHub repositories for new issues and pull requests. When one m
 - `slopcop-thread-lifecycle` covers the review thread title `SlopCop (shadow): <rule> — PR #<n>`, the default section, hidden visibility, and settle on finish. A thread archived or deleted before it reports gives `failed`.
 - `slopcop-rereview` continues the same thread after a keyword request comment, advancing its PR worktree to the new head.
 - `slopcop-source-control-rpc` covers the discoverable `pullRequestReview` and `runPullRequestAgain` methods that Source Control's Review rail reads.
-- `slopcop-review-env` is the `Slopcop PR worktree` environment provider (`slopcop-review`).
+- `slopcop-review-env` is the `SlopCop PR Worktree` environment provider (`slopcop-review`).
 - `slopcop-skill` is the plugin's `slopcop` agent skill. SlopCop registers no agent tools; agents use the `bb slopcop` CLI.
 - `slopcop-awaiting-children` keeps a review run open while its lens subagents finish, when the turn ends with the `slopcop:awaiting-children` marker. Needs a review run with subagents. <!-- unverified: added from a source audit, not driven -->
 
@@ -107,7 +107,7 @@ Preconditions:
   - `"$TB" plugin list --json | jq -c '.plugins[] | select(.id=="slopcop") | {status, statusDetail}'` prints `status: "needs-configuration"` and `statusDetail` `` `gh` is not authenticated on this machine. Run `gh auth login`, then reload the plugin.`` A missing binary reaches this branch; the service does not crash.
   - Restore `ghPath` (mirrored default `gh`) and reload. `status` prints `gh: <login>` again.
 - **Skill.** The plugin ships the `slopcop` skill. Run `"$TB" skill list --json | jq -c '.skills[] | select(.name=="slopcop") | {name, pluginId}'`, which prints `{"name":"slopcop","pluginId":"slopcop"}`; its description starts `Configure automated GitHub issue and PR rules with the \`bb slopcop\` CLI.`
-- **Environment provider.** Run `"$TB" environment providers --json | jq -c '.. | objects | select(.id? == "slopcop-review") | {displayName, pluginId, requires}'`, which shows `displayName: "Slopcop PR worktree"`, `pluginId: "slopcop"`, and `requires.gitRemote: true`.
+- **Environment provider.** Run `"$TB" environment providers --json | jq -c '.. | objects | select(.id? == "slopcop-review") | {displayName, pluginId, requires}'`, which shows `displayName: "SlopCop PR Worktree"`, `pluginId: "slopcop"`, and `requires.gitRemote: true`.
 
 ### `gh` read only
 
@@ -153,7 +153,7 @@ The free local fake agent (SKILL.md **Free agent turns**, provider `acp-verify-f
   - The rule's provider and model (the CLI default is `claude-code` / `claude-opus-5`) are usable on the test host.
   - `defaultThreadSection` is empty or names a section on the test instance.
   - The user has approved the model spend. <!-- unverified: the cost of one PR review, whose orchestrator launches eleven lens subagents -->
-- **Checkout for a PR run.** A PR run spawns its thread in the `Slopcop PR worktree` environment, which requires the project to have a git remote. The host finds or partially clones that repository and checks out GitHub's `refs/pull/<n>/head`. The empty `verify-sc` fixture has no remote, so a PR dispatch on it fails, with the environment error in the run's `detail`. <!-- unverified: whether that failure lands before or after a turn starts -->
+- **Checkout for a PR run.** A PR run spawns its thread in the `SlopCop PR Worktree` environment, which requires the project to have a git remote. The host finds or partially clones that repository and checks out GitHub's `refs/pull/<n>/head`. The empty `verify-sc` fixture has no remote, so a PR dispatch on it fails, with the environment error in the run's `detail`. <!-- unverified: whether that failure lands before or after a turn starts -->
   - For a PR shadow review, create a second fixture project from a clone of `<owner/repo>`, so that `origin` points at GitHub, and point the rule at it with `rules edit verify-agent2 --project <that project>`.
   - Issue runs use the project default and work on `verify-sc`.
 - **Issue route (simplest).** Run `"$TB" slopcop rules add --name verify-issue --repo <owner/repo> --project verify-sc --trigger new_issue --disabled`, then `"$TB" slopcop dispatch verify-issue <issue-number> --force --json`. It prints `runId` and `threadId`. The thread is titled `SlopCop (shadow): verify-issue — Issue #<issue-number>`, and Activity shows `reviewing` with a `thread` link that opens it.

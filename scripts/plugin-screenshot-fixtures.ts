@@ -38,7 +38,7 @@ const FIXED_TIME = new Date("2026-08-13T12:00:00.000Z");
  * exists to show it, so the run fails rather than shipping an image of some
  * other list.
  */
-const SIDEBAR_PROVIDER_TITLE = "GTD Sidebar (inbox)";
+const SIDEBAR_PROVIDER_TITLE = "GTD Sidebar (Inbox)";
 const SIDEBAR_PLUGIN_ORDER_KEY = "bb.sidebar.pluginPanelOrder";
 /**
  * bb's own Extensions row. It is pinned above the plugin rows and is not part

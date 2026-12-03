@@ -64,7 +64,7 @@ async function childDirectories(parent: string) {
 /**
  * Pick the clone a review worktree hangs off: BB's checkout when the machine has
  * one, else a clone already on the machine (a warm image's `~/<repo>` or
- * `~/git/<repo>`), else a blob-less partial clone owned by Slopcop.
+ * `~/git/<repo>`), else a blob-less partial clone owned by SlopCop.
  */
 export async function resolveSource(
   input: z.infer<typeof reviewCheckoutContract.resolveSource.input>,

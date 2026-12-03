@@ -116,7 +116,7 @@ export function CheatsheetPage(): ReactElement {
       ref={scrollerRef}
       // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region must be focusable to scroll by keyboard
       tabIndex={0}
-      aria-label="Vimium cheatsheet"
+      aria-label="Vimium Cheatsheet"
       data-vimium-cheatsheet=""
       className="@container outline-none h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] overflow-y-auto p-4 pb-[calc(1rem+var(--plugin-page-bottom-inset,0px))] md:p-5 md:pb-[calc(1.25rem+var(--plugin-page-bottom-inset,0px))]"
     >

@@ -69,7 +69,7 @@ The review hit-rate comes from mechanically applying the same lenses to EVERY hu
 Do this right after the premise pass, BEFORE reading the diff in depth yourself:
 
 1. Use the orchestrator's shared Git worktree at the PR head commit, with the base and head commits available locally; read the change with `git diff <base> <head>`.
-2. Write the lens prompts with the Slopcop lens prompt helper, then launch one lens subagent per lens below, all at once, each on the model and effort the helper names. Every prompt reuses the orchestrator's worktree path and the base and head commit SHAs — never skip a lens because the diff was hard to hand over.
+2. Write the lens prompts with the SlopCop lens prompt helper, then launch one lens subagent per lens below, all at once, each on the model and effort the helper names. Every prompt reuses the orchestrator's worktree path and the base and head commit SHAs — never skip a lens because the diff was hard to hand over.
 3. Each lens prompt carries the anti-cheat rules VERBATIM, the shared-worktree instructions, its single lens definition, and the instruction to enumerate EVERY site in the diff where its class fires with `path:line` evidence from the base revision wherever a claim depends on repo state — no pruning.
 4. While they run, do your own architecture assessment over the diff.
 5. Your attestation MUST list each lens subagent you launched, which lens and model it ran, and the base/head SHAs supplied to it — or the exact error that prevented launching, in which case run that lens yourself as a separate sequential pass and say so.

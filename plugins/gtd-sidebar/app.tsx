@@ -28,14 +28,14 @@ export default definePluginApp((app) => {
 
   app.slots.experimental_threadList({
     id: "inbox",
-    title: "GTD Sidebar (inbox)",
+    title: "GTD Sidebar (Inbox)",
     description: "Next Action and Waiting, with the newest arrivals first.",
     component: ThreadInbox,
   });
 
   app.slots.experimental_sidebarNavigation({
     id: "capy-list",
-    title: "GTD Sidebar (Capy list)",
+    title: "GTD Sidebar (Capy List)",
     description: "Capy-style rows above the thread list, Search included.",
     placement: "list",
     component: CapyNavigation,

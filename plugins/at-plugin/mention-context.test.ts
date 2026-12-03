@@ -20,7 +20,7 @@ describe("editable mention prompt", () => {
     read.mockClear();
     source.template = "x".repeat(1025) + "{{name}}{{pluginId}}";
     expect(() => buildInstalledPluginContext({ name: "Example", pluginId: "example" })).toThrow(
-      "The Installed plugin mention prompt is too long. Shorten it",
+      "The Installed Plugin Mentions prompt is too long. Shorten it",
     );
     expect(read).toHaveBeenCalledTimes(1);
   });

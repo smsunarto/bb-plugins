@@ -68,7 +68,7 @@ export interface PluginManifest {
       icon?: string;
       logo?: { light?: string; dark?: string };
     };
-    themes?: { id?: string; css?: string }[];
+    themes?: { id?: string; name?: string; css?: string }[];
   };
   [key: string]: unknown;
 }

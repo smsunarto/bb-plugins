@@ -1,6 +1,6 @@
 # Agent Instructions
 
-Agent Instructions adds an **Agent instructions** page to bb's nav rail with three editors: **Global** edits the file-based source folder (`<dataDir>/plugins/agent-instructions/source/`) holding global instruction docs (`instructions/*.md`), scoped rules (`rules/*.md`), and skills (`skills/<name>/...`), publishes them into bb's user tier (`<dataDir>/AGENTS.md` and `<dataDir>/skills/<name>`), and syncs them two-way with every connected remote host's mirror (`<daemonDataDir>/plugins/agent-instructions/host-data/mirror/`). **Projects** edits a registered checkout's `AGENTS.md`, `CLAUDE.md`, `.bb/AGENTS.md`, and project skills. **Plugin prompts** edits the agent-facing Markdown of plugins installed from a local path and reloads them. A `bb agent-instructions …` CLI covers `path`, `catalog`, `list`, `preview`, `publish`, `sync`, `migrate`, and sha-guarded skill and doc edits.
+Agent Instructions adds an **Agent Instructions** page to bb's nav rail with three editors: **Global** edits the file-based source folder (`<dataDir>/plugins/agent-instructions/source/`) holding global instruction docs (`instructions/*.md`), scoped rules (`rules/*.md`), and skills (`skills/<name>/...`), publishes them into bb's user tier (`<dataDir>/AGENTS.md` and `<dataDir>/skills/<name>`), and syncs them two-way with every connected remote host's mirror (`<daemonDataDir>/plugins/agent-instructions/host-data/mirror/`). **Projects** edits a registered checkout's `AGENTS.md`, `CLAUDE.md`, `.bb/AGENTS.md`, and project skills. **Plugin prompts** edits the agent-facing Markdown of plugins installed from a local path and reloads them. A `bb agent-instructions …` CLI covers `path`, `catalog`, `list`, `preview`, `publish`, `sync`, `migrate`, and sha-guarded skill and doc edits.
 
 ## Sub-features
 
@@ -35,7 +35,7 @@ Agent Instructions adds an **Agent instructions** page to bb's nav rail with thr
 
 ## How to get to it (user POV)
 
-- Choose the **Agent instructions** button in bb's nav rail. The route is `/plugins/agent-instructions/instructions`, which opens Global.
+- Choose the **Agent Instructions** button in bb's nav rail. The route is `/plugins/agent-instructions/instructions`, which opens Global.
 - The page's left sidebar holds the `Instruction editors` nav (`Global`, `Projects`, `Plugin prompts`) above the current editor's list.
 - Global routes are `…/instructions/global`, `…/global/docs/<doc-id>`, `…/global/skills/<name>/<path>`, `…/global/rules`, and `…/global/rules/<rule-id>`.
 - Projects routes are `…/instructions/projects/<project-id>/<source-id>/<path>`.
@@ -86,7 +86,7 @@ Preconditions:
 - **One-time migration (`ai-migrate`).**
   - On a test instance with legacy `data.db` and KV `state`, run `"$TB" agent-instructions migrate` (dry-run; writes nothing) and confirm `Verification: PASS — 0 mismatches (100% lossless)` and `AGENTS.md sha256: ... (MATCH)`.
   - Run `"$TB" agent-instructions migrate --apply` (or `--apply --force` when replacing an existing non-empty `source/`), confirm `migration.json` is written, and confirm `source/` + `<dataDir>/AGENTS.md` + `<dataDir>/skills/` match.
-- **Open from the nav rail (`ai-nav`).** Run `agent-browser --session "$RUN" open "$URL"`, `agent-browser --session "$RUN" wait --text "New thread"`, and `agent-browser --session "$RUN" find role button click --name "Agent instructions"`. Then run `agent-browser --session "$RUN" wait --url "**/plugins/agent-instructions/instructions**"` and `agent-browser --session "$RUN" wait --text "Instructions and skills for every agent" --timeout 15000`.
+- **Open from the nav rail (`ai-nav`).** Run `agent-browser --session "$RUN" open "$URL"`, `agent-browser --session "$RUN" wait --text "New thread"`, and `agent-browser --session "$RUN" find role button click --name "Agent Instructions"`. Then run `agent-browser --session "$RUN" wait --url "**/plugins/agent-instructions/instructions**"` and `agent-browser --session "$RUN" wait --text "Instructions and skills for every agent" --timeout 15000`.
   - The sidebar has nav `Instruction editors` with buttons `Global` (`aria-pressed="true"`), `Projects`, `Plugin prompts`; the status line `0 skills · 0 docs  Published`; searchbox `Filter the catalog` (placeholder `Filter docs, skills, and files`); and nav `Catalog` with regions `Global instructions` (`No global instructions yet.`, `+ New doc`), `Rules` (`+ New rule`), and `Skills` (`+ New skill`).
   - The overview shows the server source path (`$SRC`).
   - Capture it with `agent-browser --session "$RUN" snapshot -i -c > "$EV/ai-global.snapshot.txt"`.

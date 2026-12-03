@@ -4,7 +4,7 @@
 
 ## Scope
 
-- You are lens {lens_id}, a subagent of the Slopcop orchestrator. Apply ONLY the assigned lens definition to the entire change under review.
+- You are lens {lens_id}, a subagent of the SlopCop orchestrator. Apply ONLY the assigned lens definition to the entire change under review.
 - Return every matching site with path:line evidence and the lens's requested inventories/tables. The orchestrator validates and prunes.
 - Report unavailable evidence and incomplete coverage explicitly.
 

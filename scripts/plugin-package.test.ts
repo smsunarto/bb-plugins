@@ -62,7 +62,65 @@ describe("the workspace", () => {
     test(`${plugin.directory} publishes under the @smsunarto scope`, () => {
       expect(plugin.name).toBe(`@smsunarto/bb-plugin-${plugin.directory}`);
     });
+
+    // bb shows bb.name in Settings and the plugin list, and theme names in the
+    // theme picker. Panel and slot titles that name the plugin follow it.
+    test(`${plugin.directory} names itself in Title Case`, () => {
+      const names = [
+        plugin.manifest.bb?.name,
+        ...(plugin.manifest.bb?.themes ?? []).map((t) => t.name),
+      ];
+      expect(names.filter((name) => name !== undefined && !isTitleCase(name))).toEqual([]);
+    });
   }
+});
+
+// Words that stay lowercase inside a Title Case name. "bb" is the product's
+// own lowercase brand and may also lead the name, as in "bb Monokai".
+const LOWERCASE_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "as",
+  "at",
+  "by",
+  "for",
+  "in",
+  "of",
+  "on",
+  "or",
+  "the",
+  "to",
+  "with",
+]);
+
+function isTitleCase(name: string): boolean {
+  return name.split(/\s+/).every((word, index) => {
+    const bare = word.replace(/^[^\p{L}\p{N}]+/u, "");
+    if (bare === "" || bare === "bb" || /^[\p{Lu}\p{N}]/u.test(bare)) return true;
+    return index > 0 && LOWERCASE_WORDS.has(bare);
+  });
+}
+
+describe("isTitleCase", () => {
+  test("accepts Title Case, brands and minor words", () => {
+    for (const name of [
+      "Agent Instructions",
+      "bb Monokai",
+      "GTD Sidebar (Capy List)",
+      "Account Pooler+",
+      "T3 Composer",
+      "Plan for the Day",
+    ]) {
+      expect(isTitleCase(name)).toBe(true);
+    }
+  });
+
+  test("rejects sentence case", () => {
+    for (const name of ["Agent instructions", "GTD Sidebar (inbox)", "the Plan"]) {
+      expect(isTitleCase(name)).toBe(false);
+    }
+  });
 });
 
 describe("catalogs", () => {
@@ -80,6 +138,18 @@ describe("catalogs", () => {
     );
     for (const entry of marketplace.plugins) {
       expect(byName.get(entry.id)?.source).toBe(`./plugins/${entry.id}`);
+    }
+  });
+
+  test("the marketplace shows each plugin under the name bb shows", () => {
+    const marketplace = JSON.parse(readFileSync(join(ROOT, "marketplace.json"), "utf8")) as {
+      plugins: { id: string; displayName: string }[];
+    };
+    const names = new Map(
+      workspacePlugins(ROOT).map((plugin) => [plugin.id, plugin.manifest.bb?.name]),
+    );
+    for (const entry of marketplace.plugins) {
+      expect(`${entry.id}: ${entry.displayName}`).toBe(`${entry.id}: ${names.get(entry.id)}`);
     }
   });
 });

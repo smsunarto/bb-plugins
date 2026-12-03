@@ -10,7 +10,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-snooze` hides a thread until 09:00 tomorrow under a counted `Snoozed` shelf.
 - `gtd-settle` archives a thread and moves it to `Settled`.
 - `gtd-grouping-setting` turns project groups off and on from the plugin settings.
-- `gtd-sidebar-choice` registers `GTD Sidebar (inbox)` as a sidebar thread list, with `No threads yet`, `No threads found`, and `Couldn’t load threads.` (with `Retry`) empty states, and placeholder rows (status `Loading threads`) while the first reads land.
+- `gtd-sidebar-choice` registers `GTD Sidebar (Inbox)` as a sidebar thread list, with `No threads yet`, `No threads found`, and `Couldn’t load threads.` (with `Retry`) empty states, and placeholder rows (status `Loading threads`) while the first reads land.
 - `gtd-pinned-shelf` lists pinned threads on an unfoldable `Pinned` shelf above `Next Action`.
 - `gtd-waiting-shelf` lists working threads on a `Waiting` shelf that starts open and folds to `Waiting (n)`; their Snooze is disabled.
 - `gtd-slopcop-shelf` collects SlopCop-originated reviews on a `SlopCop` shelf that starts folded.
@@ -38,7 +38,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-naming-skill` ships the user-invoked `configure-gtd-naming` skill.
 - `gtd-rename-cli` renames a thread with `bb gtd-sidebar rename [<threadId>] --title <title>`.
 - `gtd-keyboard` drives rows by keyboard: `Tab` to park buttons, `Shift+F10` menus, arrow keys through families, and bb's thread jump keys.
-- `gtd-capy-navigation` registers `GTD Sidebar (Capy list)` as an alternative sidebar navigation.
+- `gtd-capy-navigation` registers `GTD Sidebar (Capy List)` as an alternative sidebar navigation.
 - `gtd-search` opens every shelf and group while bb's sidebar search has a query.
 - `gtd-captain-rows` keeps Captain threads open: Settle and Snooze stay disabled, the row leads with the Captain icon, and a `Needs you` count shows.
 - `gtd-row-badges` draws other plugins' row badges as chips after the title.
@@ -52,7 +52,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 
 ## How to get to it (user POV)
 
-- Installing the plugin makes it the sidebar. **Settings → Appearance → Sidebar thread list** lists `GTD Sidebar (inbox)`.
+- Installing the plugin makes it the sidebar. **Settings → Appearance → Sidebar thread list** lists `GTD Sidebar (Inbox)`.
 - Hover a row on a pointer device to reveal **Snooze until tomorrow** and **Settle**. On touch, or from the keyboard, focus the row link and press `Tab`.
 - Right-click a row, or focus it and press `Shift+F10`, for its context menu.
 - Open **Settings → Plugins → GTD Sidebar** for **Group threads by project**.
@@ -65,8 +65,8 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - On an open thread, bb's command palette lists **GTD Sidebar: settle thread**.
 - In a window under 768px wide, hold a row for its action sheet, use the floating **New** pill for a new thread, and use the thread header's **New thread** and **Settle** buttons.
 - In a terminal: `bb gtd-sidebar rename …`.
-- **Settings → Appearance → Sidebar navigation** lists `Automatic` (which chooses `GTD Sidebar (Capy list) (gtd-sidebar)`) and `GTD Sidebar (Capy list)`. With the plugin installed, the rows above the inbox (`New thread`, `Source Control`, …, `More`) are already the Capy list.
-- The agent-text files and the `configure-gtd-naming` skill appear under **Agent instructions → Plugin prompts → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent instructions` row opens it at `/plugins/agent-instructions/instructions`.
+- **Settings → Appearance → Sidebar navigation** lists `Automatic` (which chooses `GTD Sidebar (Capy List) (gtd-sidebar)`) and `GTD Sidebar (Capy List)`. With the plugin installed, the rows above the inbox (`New thread`, `Source Control`, …, `More`) are already the Capy list.
+- The agent-text files and the `configure-gtd-naming` skill appear under **Agent Instructions → Plugin prompts → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent Instructions` row opens it at `/plugins/agent-instructions/instructions`.
 
 ## Driving it with agent-browser
 
@@ -165,7 +165,7 @@ Preconditions:
   - A child spawned with `--parent-thread <id>` gets no `Thread title (GTD Sidebar)` section, nor does the parent's later turn that bb starts to report the child's result.
   - The skills list in the same prompt includes `configure-gtd-naming` with its `SKILL.md` path.
   - Whether a real model makes `bb gtd-sidebar rename` its first tool call and picks a `[Verify]` title depends on the model, so it needs a real model's paid turn. <!-- unverified -->
-- **Naming skill and prompts (`gtd-naming-skill`).** With the Agent Instructions plugin enabled, open the Capy list's `Agent instructions` row (`find text "Agent instructions" click`; it is not a link), choose `Plugin prompts`, then the `GTD Sidebar 4 files` button. Under `PROMPTS` it lists `agent-rename-rules-unloaded.md`, `agent-rename.md`, and `thread-title-format.md`; under `SKILLS`, a `configure-gtd-naming` disclosure. The skill also reaches root threads' skills list (Thread namer above).
+- **Naming skill and prompts (`gtd-naming-skill`).** With the Agent Instructions plugin enabled, open the Capy list's `Agent Instructions` row (`find text "Agent Instructions" click`; it is not a link), choose `Plugin prompts`, then the `GTD Sidebar 4 files` button. Under `PROMPTS` it lists `agent-rename-rules-unloaded.md`, `agent-rename.md`, and `thread-title-format.md`; under `SKILLS`, a `configure-gtd-naming` disclosure. The skill also reaches root threads' skills list (Thread namer above).
   - Running the skill writes `.agents/GTD_NAMING.md` of at most 500 characters from what the model reads in the project; that needs a real model's paid turn. <!-- unverified -->
 - **Rename CLI (`gtd-rename-cli`).** Run `"$TB" gtd-sidebar rename <beta-one-id> --title "Beta via CLI"`. It prints `Renamed "Beta fixture one" → "Beta via CLI"`, the row title updates without a reload, and `thread show … | jq -r .thread.title` agrees. Then check the refusals:
   - `"$TB" gtd-sidebar rename notanid` exits 2 with `"notanid" is not a thread id. Pass the title with --title.`
@@ -174,7 +174,7 @@ Preconditions:
   - **Self-rename guard.** Run the command as the thread with `.agents/skills/verify-bb-plugins/scripts/as-thread.sh <thread-id> "$FX/verify-beta" gtd-sidebar rename --title "<title>"`. On an idle thread it prints `Not renamed: no turn is running in this thread, so its title stays.` and the title is unchanged. While a held fake turn runs (Waiting shelf), the first call prints `Renamed "Beta working" → "Beta working renamed"` and the second prints `Not renamed: this thread was already renamed for this request.` All three exit 0.
   - `"$TB" gtd-sidebar rename <beta-one-id>` with no `--title` exits 2 with `Pass the new title with --title.`
   - Rename the thread back to `Beta fixture one`.
-- **Capy navigation (`gtd-capy-navigation`).** No setting change is needed: `"$TB" settings ui get sidebar.navigationProvider --json` prints `"__automatic__"`, and on `$URL/settings/appearance` the `Sidebar navigation` button opens a menu with `Automatic Chooses GTD Sidebar (Capy list) (gtd-sidebar).` and `GTD Sidebar (Capy list) …Search included.` Press `Escape` without choosing. Home shows `navigation "Sidebar navigation"` holding `navigation "Navigation"`, whose rows carry `data-sidebar-navigation-item` (`__bb__/new-thread`, `source-control/source-control`, `agent-instructions/agent-instructions`, `__bb__/extensions` on the mirrored settings). Items not in `sidebar.visiblePluginPanels` collect under the `More` button's menu (`Search threads`, `Tasks`, …), which ends in `Customize navigation…`. A right-click on a row (`mouse down right` / `mouse up right` at its centre) opens a menu with only `Customize navigation…`.
+- **Capy navigation (`gtd-capy-navigation`).** No setting change is needed: `"$TB" settings ui get sidebar.navigationProvider --json` prints `"__automatic__"`, and on `$URL/settings/appearance` the `Sidebar navigation` button opens a menu with `Automatic Chooses GTD Sidebar (Capy List) (gtd-sidebar).` and `GTD Sidebar (Capy List) …Search included.` Press `Escape` without choosing. Home shows `navigation "Sidebar navigation"` holding `navigation "Navigation"`, whose rows carry `data-sidebar-navigation-item` (`__bb__/new-thread`, `source-control/source-control`, `agent-instructions/agent-instructions`, `__bb__/extensions` on the mirrored settings). Items not in `sidebar.visiblePluginPanels` collect under the `More` button's menu (`Search threads`, `Tasks`, …), which ends in `Customize navigation…`. A right-click on a row (`mouse down right` / `mouse up right` at its centre) opens a menu with only `Customize navigation…`.
 - **Proof.** Capture the sidebar before and after each mutation with `agent-browser --session "$RUN" screenshot "$EV/gtd-<state>.png"` and `agent-browser --session "$RUN" snapshot -i -c -s '[data-gtd-sidebar-thread-list]' > "$EV/gtd-<state>.snapshot.txt"`.
 - **Cleanup.** Run `"$TB" project delete <alpha-id> --yes` and `"$TB" project delete <beta-id> --yes`, then remove `$FX`.
 - **Restore.** Return every key in `$EV/gtd-settings-before.json` you changed (the mirrored `automaticallyNameThreads` and `mobileHaptics` are `true`, not the plugin defaults) and the project order. Record `"$TB" settings ui list --json` before the run and diff it after. Run `bun scripts/phone-shot.ts stop --session "$RUN-phone"` if you started it, close `$RUN-phone`, and remove your `customAgents` entry.

@@ -17,7 +17,7 @@
     "bbPluginSdk": ">=0.6.94"
   },
   "bb": {
-    "name": "Agent instructions",
+    "name": "Agent Instructions",
     "description": "Manage global and project instructions, skills, references, and plugin prompts.",
     "branding": {
       "icon": "./assets/icon.svg",

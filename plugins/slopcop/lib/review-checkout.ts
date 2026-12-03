@@ -13,7 +13,7 @@ export function registerReviewCheckout(bb: BbPluginApi): AdvanceCheckout {
   const host = bb.hosts.experimental_client({ contract: reviewCheckoutContract });
   bb.experimental_environments.register({
     id: "slopcop-review",
-    displayName: "Slopcop PR worktree",
+    displayName: "SlopCop PR Worktree",
     description: "Review the pinned GitHub PR head, including deleted source branches.",
     icon: "GitBranch",
     // gitRemote, not projectCheckout: on a new machine projectCheckout makes core

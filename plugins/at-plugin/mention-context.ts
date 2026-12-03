@@ -124,7 +124,7 @@ function renderBoundedContext(
 
     if (candidate === undefined) {
       throw new Error(
-        "The Installed plugin mention prompt is too long. Shorten it in Agent instructions → Plugin prompts, then retry, or remove the plugin mention.",
+        "The Installed Plugin Mentions prompt is too long. Shorten it in Agent Instructions → Plugin prompts, then retry, or remove the plugin mention.",
       );
     }
 

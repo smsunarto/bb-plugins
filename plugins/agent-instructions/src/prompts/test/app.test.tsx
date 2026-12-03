@@ -59,7 +59,7 @@ async function page(subPath: string) {
 /** The left sidebar bb shows beside the page, ready for `renderSlot`. */
 async function pluginsTabRegistration() {
   const sidebar = (await loadApp()).navPanels[0]?.experimental_sidebar;
-  if (!sidebar) throw new Error("Agent instructions declares no sidebar");
+  if (!sidebar) throw new Error("Agent Instructions declares no sidebar");
   return { component: sidebar as ComponentType<PluginNavPanelProps> };
 }
 
