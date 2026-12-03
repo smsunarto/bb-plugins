@@ -477,7 +477,8 @@ export function InProgressToggle({
 
 /**
  * Scroll-bounded list of in-progress and in-review tasks; each row opens its
- * task (or, waiting on ship, its change) or crew thread.
+ * task (or, waiting on ship, its change) or crew thread, and a row waiting on
+ * ship with a PR also links that PR on GitHub.
  */
 export function InProgressTaskList({
   id,

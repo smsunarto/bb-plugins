@@ -108,6 +108,15 @@ export type ShipHeadMoved = z.infer<typeof shipHeadMovedSchema>;
 
 const safeRepoSchema = z.string().refine(isSafeRepo, "invalid repository");
 
+/** A PR's number and its github.com page, for a link that opens it in the browser. */
+export const shipPullRequestLinkSchema = z
+  .object({
+    number: z.number().int().positive(),
+    url: httpsUrlSchema,
+  })
+  .strict();
+export type ShipPullRequestLink = z.infer<typeof shipPullRequestLinkSchema>;
+
 /** Destination for the Source Control / GitHub link on a ship ask. */
 export const shipSourceControlLinkSchema = z.discriminatedUnion("kind", [
   z

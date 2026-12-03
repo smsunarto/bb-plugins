@@ -2,9 +2,14 @@ import { surface } from "@bb-plugins/ui/surface";
 import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { RefCallback } from "react";
 import { type CaptainTaskItem, type CrewState, isWaitingOnShip } from "../contract/rpc.ts";
-import { isGithubCompareUrl, sourceControlLinkTitle } from "../contract/ship.ts";
+import {
+  isGithubCompareUrl,
+  sourceControlLinkTitle,
+  type ShipPullRequestLink,
+} from "../contract/ship.ts";
 import { crewWaitingOn } from "../contract/crew-activity.ts";
-import { TAP } from "./banner-tokens.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { GithubPrLink } from "./pr-link.tsx";
 import { CrewClock } from "./elapsed.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Item } from "@bb-plugins/ui/item";
@@ -117,6 +122,36 @@ function waitingLine(task: CaptainTaskItem): string {
   return "";
 }
 
+/** The row link's end padding: room for its trailing state label, or a tighter edge before a control. */
+function rowLinkEndPadding(hasCrew: boolean, hasPr: boolean): string {
+  if (hasPr) return "pe-1.5";
+  return hasCrew ? "max-sm:pe-2" : "pe-3";
+}
+
+/**
+ * A waiting-on-ship row's GitHub PR link, the row's last control: a sibling
+ * of the row link, so it is its own focus stop and its click never opens the
+ * row's change too, and at the end so it lines up whether or not a crew
+ * control sits before it. It never shrinks: the title truncates first.
+ */
+function RowPrLink({ pr }: { pr: ShipPullRequestLink }) {
+  return (
+    <GithubPrLink
+      pr={pr}
+      data-testid="captain-task-pr-link"
+      className={cn(
+        TAP,
+        surface.bannerHover,
+        TEXT_ACTION_PRESS,
+        "me-1.5 inline-flex h-5 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums no-underline outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+      )}
+    >
+      <Icon name="GitPullRequest" aria-hidden className="me-1 size-3 shrink-0 max-sm:hidden" />
+      PR #{pr.number}
+    </GithubPrLink>
+  );
+}
+
 function BannerTaskRow({
   task,
   divider,
@@ -140,6 +175,7 @@ function BannerTaskRow({
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
   const opens =
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
+  const pr = waitingOnShip ? (task.pullRequest ?? null) : null;
   return (
     <li ref={rowRef} className={cn("flex min-w-0 items-center", divider && surface.divider)}>
       <UrlLink
@@ -149,7 +185,7 @@ function BannerTaskRow({
           TAP,
           surface.bannerHover,
           "flex min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
-          crew === null ? "pe-3" : "max-sm:pe-2",
+          rowLinkEndPadding(crew !== null, pr !== null),
         )}
       >
         <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
@@ -191,13 +227,15 @@ function BannerTaskRow({
           {waitingOnShip ? null : <CrewClock crew={crew} className="opacity-75" />}
         </CompactButton>
       )}
+      {pr === null ? null : <RowPrLink pr={pr} />}
     </li>
   );
 }
 
 /**
  * One task row shared by Overview and the Captain banner. Both open the task
- * in Tasks (in the banner, a task waiting on ship opens its change instead)
+ * in Tasks (in the banner, a task waiting on ship opens its change instead,
+ * and links its PR on GitHub beside it)
  * and its crew thread from the trailing control; Overview keeps an
  * icon-only thread button while the banner pairs the shared crew glyph with the
  * active state label and stacks the key under the title on phones so long and

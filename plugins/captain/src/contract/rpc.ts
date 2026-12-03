@@ -17,6 +17,7 @@ import {
   shipPathSchema,
   shipPreviewSchema,
   shipReviewResultSchema,
+  shipPullRequestLinkSchema,
   shipSourceControlLinkSchema,
 } from "./ship.ts";
 import {
@@ -253,6 +254,12 @@ const captainTask = z
      * Only the banner's active read sets it; absent when no link resolves.
      */
     sourceControl: shipSourceControlLinkSchema.optional(),
+    /**
+     * The GitHub PR a ready task ships, pinned by the same ship-ask snapshot
+     * at its reviewed head as `sourceControl`. Only the banner's active read
+     * sets it; absent for a direct ship or when no snapshot is at that head.
+     */
+    pullRequest: shipPullRequestLinkSchema.optional(),
   })
   .strict();
 

@@ -18,6 +18,7 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
@@ -414,8 +415,13 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(card.textContent).not.toContain("Ship lets the Captain ship it");
   const pathLine = slot.getByTestId("ship-path-line");
   expect(pathLine.textContent).toContain("Ships PR #285 into main");
-  const prLink = within(pathLine).getByRole("link", { name: /PR #285/u });
+  const prLink = within(pathLine).getByRole("link", { name: "Open PR #285 on GitHub" });
   expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
+  // The same GitHub PR link the in-progress rows use: browser-owned, so bb opens github.com outside bb.
+  expect(prLink.getAttribute("data-testid")).toBe("ship-pr-link");
+  expect(prLink.getAttribute("target")).toBe("_blank");
+  expect(prLink.getAttribute("rel")).toContain("noopener");
+  expect(prLink.textContent).toBe("PR #285");
   expect(card.textContent).toContain("Review passed · 1 round");
   expect(card.textContent).toContain("4 checks passed");
   // Wait for shipReview to resolve and hydrate commits + files.
@@ -1980,6 +1986,115 @@ test("a focused waiting-on-ship row keeps focus when its change link arrives", a
   await waitFor(() => expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF));
   expect(slot.getByRole("link", { name: /BBP-321/u })).toBe(row);
   expect(document.activeElement).toBe(row);
+});
+
+const PR_42 = { number: 42, url: "https://github.com/smsunarto/bb-plugins/pull/42" } as const;
+
+test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, beside the row link", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [
+      waitingOnShip("BBP-331", { sourceControl: PR_LINK, pullRequest: PR_42 }),
+      waitingOnShip("BBP-332", {
+        crew: { threadId: "thr_impl_332", role: "Implement", state: "idle" },
+        sourceControl: PR_LINK,
+        pullRequest: { number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" },
+      }),
+    ],
+  });
+  await slot.findByTestId("captain-in-progress-list");
+
+  const row = slot.getByRole("link", { name: /BBP-331/u });
+  const pr = slot.getByRole("link", { name: "Open PR #42 on GitHub" });
+  expect(pr.getAttribute("data-testid")).toBe("captain-task-pr-link");
+  expect(pr.getAttribute("href")).toBe(PR_42.url);
+  // An explicit target keeps the anchor browser-owned: github.com opens in the browser, not in bb.
+  expect(pr.getAttribute("target")).toBe("_blank");
+  expect(pr.getAttribute("rel")).toContain("noopener");
+  expect(pr.textContent).toBe("PR #42");
+  // The row still opens its change.
+  expect(row.getAttribute("href")).toBe(PR_CHANGE_HREF);
+  // A sibling after the row link, never nested in it: its own focus stop, in reading order.
+  expect(row.contains(pr)).toBe(false);
+  expect(pr.parentElement).toBe(row.parentElement);
+  expect(row.compareDocumentPosition(pr) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  pr.focus();
+  expect(document.activeElement).toBe(pr);
+  row.focus();
+  expect(document.activeElement).toBe(row);
+
+  // Clicking the PR link opens no row: bb records no navigation of its own.
+  fireEvent.click(pr);
+  expect(slot.inspection.navigateCalls).toEqual([]);
+
+  // With a crew, the PR link still ends the row, after the crew control.
+  const crewRow = slot.getByRole("link", { name: /BBP-332/u });
+  const crewPr = slot.getByRole("link", { name: "Open PR #377 on GitHub" });
+  const crewButton = slot.getByRole("button", { name: /Open BBP-332's Implement thread/u });
+  expect(
+    crewRow.compareDocumentPosition(crewButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    crewButton.compareDocumentPosition(crewPr) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(crewPr.parentElement?.lastElementChild).toBe(crewPr);
+  fireEvent.click(crewPr);
+  fireEvent.click(crewRow);
+  expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: PR_CHANGE_HREF }]);
+});
+
+test("the row's PR link takes the banner's text-action press and hover, and the title truncates before it", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [waitingOnShip("BBP-333", { sourceControl: PR_LINK, pullRequest: PR_42 })],
+  });
+  const pr = await slot.findByRole("link", { name: "Open PR #42 on GitHub" });
+  for (const token of `${TEXT_ACTION_PRESS} ${TAP}`.split(" ")) {
+    expect(pr.classList.contains(token)).toBe(true);
+  }
+  expect(pr.classList.contains("shrink-0")).toBe(true);
+  const title = slot.getByText("BBP-333 waits on ship");
+  expect(title.classList.contains("truncate")).toBe(true);
+  expect(title.classList.contains("min-w-0")).toBe(true);
+});
+
+test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link and keep their click", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [
+      // Direct ship: the snapshot names no PR, the row opens its compare.
+      waitingOnShip("BBP-341", { sourceControl: DIRECT_LINK }),
+      // Waiting on ship with no ship ask at its head yet: no PR, the row opens the task.
+      waitingOnShip("BBP-342"),
+      // A PR on record, but its crew still works: not waiting on ship.
+      waitingOnShip("BBP-343", {
+        crew: { threadId: "thr_impl_343", role: "Implement", state: "working" },
+        sourceControl: PR_LINK,
+        pullRequest: PR_42,
+      }),
+      waitingOnShip("BBP-344", {
+        ready: false,
+        status: "in_progress",
+        sourceControl: PR_LINK,
+        pullRequest: PR_42,
+      }),
+    ],
+  });
+  await slot.findByTestId("captain-in-progress-list");
+  expect(slot.queryByTestId("captain-task-pr-link")).toBeNull();
+  expect(slot.queryByRole("link", { name: /on GitHub/u })).toBeNull();
+
+  const expected = {
+    "BBP-341": DIRECT_COMPARE_HREF,
+    "BBP-342": "/plugins/scott-tasks/tasks/task/BBP-342",
+    "BBP-343": "/plugins/scott-tasks/tasks/task/BBP-343",
+    "BBP-344": "/plugins/scott-tasks/tasks/task/BBP-344",
+  };
+  for (const [key, href] of Object.entries(expected)) {
+    const row = slot.getByRole("link", { name: new RegExp(key, "u") });
+    expect(row.getAttribute("href")).toBe(href);
+    fireEvent.click(row);
+  }
+  expect(slot.inspection.navigateCalls).toEqual(
+    Object.values(expected).map((url) => ({ method: "openUrl", url })),
+  );
 });
 
 test("when an ask is open, it takes priority and the in-progress task list stays reachable from the header", async () => {
