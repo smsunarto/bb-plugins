@@ -39,14 +39,19 @@ export function GitStatusBadge({
         <Badge variant="count">{entries.length} dirty</Badge>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] p-0">
-        <div className="border-b border-border px-3 py-2 text-xs font-medium text-foreground">
+        <div
+          className="truncate border-b border-border px-3 py-2 text-xs font-medium text-foreground"
+          title={`Uncommitted changes on ${overview.branch}`}
+        >
           Uncommitted changes on {overview.branch}
         </div>
         <ul className="max-h-72 overflow-y-auto py-1 font-mono text-xs">
           {entries.map((entry) => (
             <li key={entry.path} className="flex min-w-0 gap-2 px-3 py-1">
               <span className="w-5 shrink-0 text-muted-foreground">{entry.status}</span>
-              <span className="min-w-0 break-all text-foreground">{entry.path}</span>
+              <span className="min-w-0 truncate text-foreground" title={entry.path}>
+                {entry.path}
+              </span>
             </li>
           ))}
         </ul>
