@@ -211,7 +211,7 @@ export function UndoBar({
         data-captain-undo-button=""
         onClick={onUndo}
       >
-        <Icon name="Undo2" aria-hidden data-icon="inline-start" className="size-3.5!" />
+        <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
         Undo
       </CompactButton>
     </output>

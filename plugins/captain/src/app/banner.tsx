@@ -1833,7 +1833,7 @@ const LATER_LOOK = {
   quiet: {
     variant: "ghost",
     tone: "muted",
-    width: undefined,
+    width: "max-sm:w-full max-sm:justify-center",
     ariaLabel: "Remind me later",
     label: "Later",
   },
@@ -1898,10 +1898,13 @@ function SecondaryActions({
 }) {
   const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
   const dismissButton = <DismissButton onDismiss={onDismiss} className="max-sm:px-2" />;
-  // The ship row's quiet actions sit at its end.
+  // The ship row's quiet actions sit at its end; on a phone they take the row below.
   if (compactShipRow) {
     return (
-      <div data-captain-secondary-actions="" className="ml-auto flex shrink-0 items-center gap-1">
+      <div
+        data-captain-secondary-actions=""
+        className="ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
+      >
         {laterButton}
         {dismissButton}
       </div>
@@ -1990,6 +1993,7 @@ function AnswerRow({
   const showOther = item.kind === "ask" && kind !== "ship" && !isPlanAsk(item);
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
+  // Ship's quiet actions wrap below the answers when the row is too narrow for all four.
   const rowLayout = compactShipRow
     ? "flex-wrap items-center gap-y-1"
     : singleInlineRow

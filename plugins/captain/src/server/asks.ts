@@ -1178,7 +1178,8 @@ export function undismissAsk(
 
 /**
  * Send a dismissed ask's wake once its undo window has passed, unless it was
- * undone or a send already started. The background check sends it too,
+ * undone, dismissed again more recently (that Dismiss's own timer sends), or
+ * a send already started. The background check sends it too,
  * should this process stop first; the attempt claim keeps them to one send.
  */
 export async function sendDismissWake(
@@ -1188,5 +1189,7 @@ export async function sendDismissWake(
   const ask = deps.store.ask(askId);
   if (ask === null || ask.answer === null || ask.dismissedAt === null) return null;
   if (ask.answerDeliveredAt !== null || ask.deliveryAttempts > 0) return null;
+  // A timer from a Dismiss that was undone and made again is early: the newer one sends.
+  if ((ask.nextDeliveryAt ?? 0) > deps.now()) return null;
   return deliverAnswer(deps, { ...ask, answer: ask.answer });
 }

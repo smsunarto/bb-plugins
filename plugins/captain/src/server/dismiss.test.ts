@@ -103,10 +103,11 @@ describe("Dismiss on an ask", () => {
 
   test("the Captain gets one wake line once the undo window closes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { captainId, rpc, wakes } = await dismissHost();
+    const { host, captainId, rpc, wakes } = await dismissHost();
     await rpc("dismiss", { captainId, key: "ask:a1" });
     await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS - 1);
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
+    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
     await vi.advanceTimersByTimeAsync(1);
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([
       "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend",
@@ -144,10 +145,28 @@ describe("Dismiss on an ask", () => {
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
     // A second Dismiss starts its own window and wakes once.
     await rpc("dismiss", { captainId, key: "ask:a1" });
+    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
     await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS);
     expect(wakes().filter((text) => text.includes("a1"))).toEqual([
       "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend",
     ]);
+  });
+
+  test("Dismiss, Undo, Dismiss again: the first timer sends nothing, the second's window holds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { host, captainId, rpc, wakes } = await dismissHost();
+    const mine = () => wakes().filter((text) => text.includes("a1"));
+    await rpc("dismiss", { captainId, key: "ask:a1" });
+    await rpc("undismiss", { captainId, key: "ask:a1" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    host.setNow(host.now() + 5_000);
+    await rpc("dismiss", { captainId, key: "ask:a1" });
+    // The first Dismiss's timer comes due here, inside the second's undo window.
+    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS - 5_000);
+    expect(mine()).toEqual([]);
+    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mine()).toEqual(["[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend"]);
   });
 
   test("a resend inside the window is refused, so it cannot beat an Undo", async () => {
