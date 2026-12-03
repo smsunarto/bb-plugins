@@ -22,7 +22,7 @@ import {
   changedPaths,
   childEnv,
   dirs,
-  legacyCleanup,
+  legacyNotice,
   needsInstall,
   readPending,
   refuseReuse,
@@ -54,7 +54,6 @@ const state = (over: Partial<State> = {}): State => ({
   owner: "thr_a",
   serverPort: 41000,
   daemonPort: 41001,
-  pid: null,
   startedAt: null,
   expiresAt: null,
   version: "0.49.0",
@@ -566,7 +565,6 @@ describe("writes stay inside the instance", () => {
     const recorded = state({
       name: "thr_old",
       version: "0.0.1",
-      pid: 999_999,
       live: { serverUrl: "http://127.0.0.1:1", dataDir: scratch("live") },
     });
     writeFileSync(owned.state, JSON.stringify({ ...recorded, layout }));
@@ -594,7 +592,10 @@ describe("writes stay inside the instance", () => {
     const { root, owned } = instance(LAYOUT);
     const result = down(root, noBus);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("systemd user manager");
+    // Off Linux the platform guard answers first; both keep the data.
+    expect(result.stderr).toContain(
+      process.platform === "linux" ? "systemd user manager" : "Linux only",
+    );
     expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
   });
 
@@ -614,13 +615,48 @@ describe("writes stay inside the instance", () => {
     }
   });
 
-  test("an instance of an older layout is never deleted; down prints the manual steps", () => {
-    const { root, owned } = instance(3);
-    const result = down(root);
-    expect(result.status).toBe(1);
-    if (bus)
-      expect(result.stderr).toContain(legacyCleanup({ name: "thr_old", pid: 999_999 }, root));
-    expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
+  test("down keeps every older layout, the unhashed layout 4 included, and only says where it is", () => {
+    for (const layout of [undefined, 3, 4]) {
+      const { root, owned } = instance(layout);
+      const result = down(root);
+      expect(result.status).toBe(1);
+      if (bus) expect(result.stderr).toContain(legacyNotice("thr_old", root));
+      expect(result.stderr).not.toMatch(/kill|environ|pgrep/);
+      expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
+    }
+  });
+
+  test("gc keeps every older layout even when its owner is archived", () => {
+    // A stand-in for live bb: every thread reads as archived.
+    const bin = scratch("bin");
+    const fake = join(bin, "bb");
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        `  "settings show --json") echo '{"dataDir":"${scratch("live")}","hostDaemonPort":1}' ;;`,
+        '  "--version") echo 0.0.1 ;;',
+        `  "thread show"*) echo '{"thread":{"archivedAt":1}}' ;;`,
+        "  *) exit 1 ;;",
+        "esac",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    for (const layout of [undefined, 3, 4]) {
+      const { root, owned } = instance(layout);
+      const result = spawnSync(
+        process.execPath,
+        [join(import.meta.dir, "test-instance.ts"), "gc"],
+        {
+          env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, PATH: `${bin}:${process.env.PATH}` },
+          encoding: "utf8",
+        },
+      );
+      // gc skips it outright; it never reaches stop(), which would also refuse.
+      if (bus) expect([result.status, result.stdout]).toEqual([0, ""]);
+      expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
+    }
   });
 
   test("two roots with the same instance name get different units", () => {
@@ -716,7 +752,7 @@ describe("reusing an instance", () => {
       for (const running of [true, false]) {
         expect(
           refuseReuse({ ...current, layout: undefined }, live({ canLaunch, running })),
-        ).toContain("Clean it up by hand");
+        ).toContain("keeps its data and stops nothing");
       }
     }
   });

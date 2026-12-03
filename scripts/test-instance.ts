@@ -45,8 +45,8 @@
  * scope: only this script writes there.
  *
  * An instance made by an older layout of this script is never reused or touched:
- * `up`, `sync`, and `down` stop before changing anything and print the manual
- * cleanup steps, and `gc` skips it. `down` works for any current instance, even
+ * `up`, `sync`, and `down` stop before changing anything, keep its data, and say
+ * where it is so its owner can stop it and delete it; `gc` skips it. `down` works for any current instance, even
  * after its bb package is gone, but deletes data only once systemd confirms the
  * unit is gone or stopped with an empty cgroup. Copied changes are
  * journaled in `pending.json` before the copy and kept until dependencies
@@ -89,8 +89,6 @@ export type State = {
   owner: string | null;
   serverPort: number;
   daemonPort: number;
-  /** Launcher process group of layouts before 4, kept for their manual cleanup. */
-  pid?: number | null;
   startedAt: string | null;
   expiresAt: string | null;
   version: string;
@@ -102,9 +100,9 @@ export type State = {
 
 /**
  * Bump when the instance's layout or launch environment changes. An instance of
- * another layout is never reused or migrated: `down` it and `up` a new one.
+ * another layout is never reused, migrated, stopped, or deleted (see legacyNotice).
  */
-export const LAYOUT = 4;
+export const LAYOUT = 5;
 
 export type Plugin = {
   id: string;
@@ -810,16 +808,13 @@ export function stopUnit(unit: string): void {
   throw refuse(`systemd did not confirm ${unit} stopped with an empty cgroup`);
 }
 
-/** How to clean up an instance of a layout before 4, which this script will not touch. */
-export function legacyCleanup(state: Pick<State, "name" | "pid">, root = ROOT): string {
-  const dir = join(root, state.name);
+/** What `up`, `sync`, and `down` say about an instance of an older layout, which they never touch. */
+export function legacyNotice(name: string, root = ROOT): string {
   return [
-    `instance ${state.name} was made by an older test-instance layout; this script will not stop or delete it. Clean it up by hand:`,
-    `  1. Stop its processes. Its launcher group${state.pid ? ` (pid ${state.pid})` : ""}, if \`ps -o args= -p <pid>\` names ${dir}: kill -TERM -- -<pid>`,
-    `     Then each process still naming the instance or using its home: kill <pid> for every pid these print:`,
-    `       pgrep -f '${dir}'`,
-    `       grep -las 'HOME=${dir}/home' /proc/[0-9]*/environ | cut -d/ -f3`,
-    `  2. When both print nothing, delete it: chmod -R u+w '${dir}' && rm -rf '${dir}'`,
+    `instance ${name} is from an older test-instance launcher; this script keeps its data and stops nothing.`,
+    `  directory: ${join(root, name)}`,
+    `  units it may have used: systemctl --user status 'bb-test-${name}*'`,
+    "Stop it yourself, and once it has stopped, delete the directory. Then run `up` for a new instance.",
   ].join("\n");
 }
 
@@ -892,7 +887,7 @@ async function launch(state: State, hours: number): Promise<State> {
 
 /** Stop the instance's unit, and with it every process the instance started. */
 function stop(state: State): void {
-  if (state.layout !== LAYOUT) throw new Error(legacyCleanup(state));
+  if (state.layout !== LAYOUT) throw new Error(legacyNotice(state.name));
   stopUnit(unitName(state.name));
 }
 
@@ -1186,10 +1181,10 @@ function print(state: State, report: Report, wrapper: string): void {
  * `sync` never relaunches. `up` relaunches a running server at another version.
  */
 export function refuseReuse(
-  state: Pick<State, "name" | "version" | "layout" | "pid">,
+  state: Pick<State, "name" | "version" | "layout">,
   live: { version: string; running: boolean; canLaunch: boolean },
 ): string | null {
-  if (state.layout !== LAYOUT) return `${legacyCleanup(state)}\n  3. Then run \`up\` again.`;
+  if (state.layout !== LAYOUT) return legacyNotice(state.name);
   if (live.canLaunch) return null;
   if (!live.running) return `instance ${state.name} is not running; run \`up\``;
   if (state.version !== live.version) {
@@ -1272,7 +1267,7 @@ function status(): number {
     const memory = Number(systemctl(["show", "-p", "MemoryCurrent", "--value", unit]).stdout);
     const running =
       state.layout !== LAYOUT
-        ? "older layout: clean up by hand (`down` prints the steps)"
+        ? "older launcher: data kept; stop it yourself (`down` explains)"
         : !unitState
           ? "unknown: systemd did not answer"
           : stopped(unitState)
