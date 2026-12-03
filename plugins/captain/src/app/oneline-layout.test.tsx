@@ -231,8 +231,11 @@ const SURFACES: Surface[] = [
     /Convex P0/u,
     [shipSummary.commits[0]!.subject, shipSummary.commits[1]!.subject],
     async (slot) => {
-      fireEvent.click(await slot.findByRole("button", { name: /2 commits/u }));
+      // View diff opens the change; the dialog's Commits tab lists the commits.
+      fireEvent.click(await slot.findByRole("button", { name: /View diff/u }));
       await slot.findByTestId("captain-ship-diff-dialog");
+      fireEvent.click(await slot.findByRole("tab", { name: /Commits/u }));
+      await slot.findByTestId("ship-dialog-commits");
     },
   ),
   bannerSurface(

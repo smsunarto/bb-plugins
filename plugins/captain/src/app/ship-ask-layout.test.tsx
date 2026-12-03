@@ -251,8 +251,13 @@ describe("ship ask layout", () => {
     const where = ask.querySelector('[data-ship-group="where"]')!;
     const evidence = ask.querySelector('[data-ship-group="evidence"]')!;
     expect(where.compareDocumentPosition(evidence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(where.contains(slot.getByTestId("ship-links-card"))).toBe(true);
-    expect(evidence.contains(slot.getByTestId("ship-checks-badge"))).toBe(true);
+    // The links left the ask for its action row.
+    expect(ask.querySelector("[data-testid=ship-source-control-link]")).toBeNull();
+    expect(ask.querySelector("[data-testid=ship-jump-to-review]")).toBeNull();
+    // CI shows only when it is not a clean pass, and then among the evidence.
+    const badge = slot.queryByTestId("ship-checks-badge");
+    if (_name === "PR, CI passing" || _name === "review loading") expect(badge).toBeNull();
+    else expect(badge !== null && evidence.contains(badge)).toBe(true);
     expect(evidence.contains(slot.getByTestId("ship-work-summary"))).toBe(true);
   });
 
@@ -268,15 +273,51 @@ describe("ship ask layout", () => {
       "Ships PR #402 into main",
       HEAD.slice(0, 7),
       "Review passed · 2 rounds",
-      "3 checks passed",
-      "2 commits",
       "8 files",
       "+2953",
       "−78",
       "View diff",
-      `Open ${TASK}`,
     ]) {
       expect(ask.textContent).toContain(fact);
+    }
+    // Trimmed: the clean CI pass and the commit count.
+    expect(ask.textContent).not.toContain("checks passed");
+    expect(ask.textContent).not.toMatch(/\d+ commits?/u);
+  });
+
+  test("the path line carries no icon: the Source Control link's is the one git glyph", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const pathLine = await slot.findByTestId("ship-path-line");
+    expect(pathLine.querySelector("[data-icon]")).toBeNull();
+    const link = await slot.findByTestId("ship-source-control-link");
+    expect(link.querySelector('[data-icon="GitPullRequest"]')).not.toBeNull();
+  });
+
+  test("the links sit in the action row as quiet actions after Ship and Don't ship, before Later", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const later = await slot.findByRole("button", { name: "Remind me later" });
+    const row = later.closest("[data-captain-answer-row]")!;
+    const order = [...row.querySelectorAll("a, button")].map(
+      (each) =>
+        each.getAttribute("data-testid") ?? each.getAttribute("aria-label") ?? each.textContent,
+    );
+    // Room for one more quiet action after Later, such as Dismiss.
+    expect(order.slice(0, 5)).toEqual([
+      "ShipRecommended",
+      "Don’t ship",
+      "ship-source-control-link",
+      "ship-jump-to-review",
+      "Remind me later",
+    ]);
+    // Quiet: they share Later's group, not the answers'.
+    const quiet = later.closest("[data-captain-secondary-actions]")!;
+    expect(quiet.contains(slot.getByTestId("ship-source-control-link"))).toBe(true);
+    expect(quiet.contains(slot.getByTestId("ship-jump-to-review"))).toBe(true);
+    // Each label truncates on one line, its whole text in the tooltip.
+    for (const id of ["ship-source-control-link", "ship-jump-to-review"]) {
+      const link = slot.getByTestId(id);
+      expect(link.getAttribute("title")).toBeTruthy();
+      expect(link.querySelector(".truncate")).not.toBeNull();
     }
   });
 
@@ -515,7 +556,7 @@ describe("ship ask layout, round 1", () => {
     const coarse = [...loading.querySelectorAll("div")].filter((node) =>
       node.className.includes("pointer-coarse:h-11"),
     );
-    // The path line, the links row and the counts row.
-    expect(coarse).toHaveLength(3);
+    // The path line and the counts row; the links load in the action row.
+    expect(coarse).toHaveLength(2);
   });
 });

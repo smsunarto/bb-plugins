@@ -440,9 +440,13 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(prLink.getAttribute("rel")).toContain("noopener");
   expect(prLink.textContent).toBe("PR #285");
   expect(card.textContent).toContain("Review passed · 1 round");
-  expect(card.textContent).toContain("4 checks passed");
   // Wait for shipReview to resolve and hydrate commits + files.
   await slot.findByText("fix(captain): address direct-ship follow-ups");
+  // A clean CI pass is the expected case, so the ask does not say it.
+  expect(card.textContent).not.toContain("checks passed");
+  expect(slot.queryByTestId("ship-checks-badge")).toBeNull();
+  // The counts row has no commit count: View diff and the dialog's Commits tab reach them.
+  expect(slot.getByTestId("ship-work-summary").textContent).not.toMatch(/commit/u);
   expect(card.textContent).toContain("+132");
   expect(card.textContent).toContain("−39");
 
@@ -1113,11 +1117,11 @@ test("compatibility: a pre-rename ship ask with legacy option renders Ship and s
 });
 
 test.each([
-  { status: "passed" as const, expectedText: "3 checks passed", variantStatus: "passed" },
+  { status: "passed" as const, expectedText: null, variantStatus: "passed" },
   { status: "pending" as const, expectedText: "1/3 checks pending", variantStatus: "pending" },
   { status: "failed" as const, expectedText: "1 check failed (Test)", variantStatus: "failed" },
 ])(
-  "ship ask shows distinct CI check status badge for $status and demotes Ship on failure",
+  "ship ask says CI only when it is not a clean pass ($status) and demotes Ship on failure",
   async ({ status, expectedText, variantStatus }) => {
     const head = "a".repeat(40);
     const summary: ShipSummary = {
@@ -1176,9 +1180,16 @@ test.each([
     const { slot } = render(CAPTAIN, [shipItem], {
       shipReview: () => ({ summary, unavailableReason: null }),
     });
-    const badge = await slot.findByTestId("ship-checks-badge");
-    expect(badge.getAttribute("data-check-status")).toBe(variantStatus);
-    expect(badge.textContent).toContain(expectedText);
+    await slot.findByTestId("ship-worklist");
+    const badge = slot.queryByTestId("ship-checks-badge");
+    if (expectedText === null) {
+      // A fresh all-passed result is not said: only trouble is.
+      expect(badge).toBeNull();
+      expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("checks passed");
+    } else {
+      expect(badge?.getAttribute("data-check-status")).toBe(variantStatus);
+      expect(badge?.textContent).toContain(expectedText);
+    }
     // Direct ship states the direct path plainly and never implies a PR.
     const pathLine = slot.getByTestId("ship-path-line");
     expect(pathLine.textContent).toContain("Ships directly to main, no PR");
@@ -1356,7 +1367,8 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("PR #999");
 
   // r3 L1: opening the Commits tab when shipReview failed shows an error with Retry (not "Loading commits").
-  fireEvent.click(slot.getByRole("button", { name: "2 commits" }));
+  fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+  fireEvent.click(await slot.findByRole("tab", { name: "Commits (2)" }));
   const commitsErr = await slot.findByTestId("ship-dialog-commits-error");
   expect(commitsErr.textContent).toContain("gh auth expired");
   expect(slot.queryByLabelText("Loading commits")).toBeNull();

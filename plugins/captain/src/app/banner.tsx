@@ -121,6 +121,7 @@ export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody, ShipTitle } from "./ship-ask.tsx";
+import { ShipRowLinks } from "./ship-links-card.tsx";
 import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
@@ -1513,6 +1514,19 @@ function BannerAnswerEditor({
   );
 }
 
+/** A ship ask's links for its action row, read from the same review as its body. */
+function shipRowLinks(captainId: string, item: QueueItem, model: AskCardModel): ReactNode {
+  if (model.kind !== "ship" || item.kind !== "ask") return null;
+  return (
+    <ShipRowLinks
+      captainId={captainId}
+      item={item}
+      preview={model.shipReview.data?.summary ?? item.ship ?? null}
+      liveLinks={model.shipReview.data?.links}
+    />
+  );
+}
+
 function QueueAskFooter({
   captainId,
   id,
@@ -1567,6 +1581,7 @@ function QueueAskFooter({
           kind={model.kind}
           actions={model.actions}
           pending={model.pending}
+          links={shipRowLinks(captainId, item, model)}
           later={model.later}
           openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
           hasDraft={model.draft !== null}
@@ -1808,6 +1823,7 @@ function SecondaryActions({
   hasDraft,
   singleInlineRow,
   compactShipRow,
+  links,
   later,
   openOther,
   focusOther,
@@ -1817,15 +1833,23 @@ function SecondaryActions({
   hasDraft: boolean;
   singleInlineRow: boolean;
   compactShipRow: boolean;
+  /** A ship ask's Source Control and review links, before Later. */
+  links: ReactNode;
   later: (until?: number) => void;
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
   const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
-  // The ship row's quiet actions sit at its end, with room for one more.
+  // The ship row's quiet actions sit at its end: the links, then Later, with
+  // room for one more. When they do not fit beside Ship they take the next
+  // line as a group, and wrap within it before any label clips.
   if (compactShipRow) {
     return (
-      <div data-captain-secondary-actions="" className="ml-auto flex shrink-0 items-center gap-1">
+      <div
+        data-captain-secondary-actions=""
+        className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1"
+      >
+        {links}
         {laterButton}
       </div>
     );
@@ -1886,6 +1910,7 @@ function AnswerRow({
   kind,
   actions,
   pending,
+  links,
   later,
   openOther,
   hasDraft,
@@ -1896,6 +1921,8 @@ function AnswerRow({
   kind: BannerKind;
   actions: Action[];
   pending: boolean;
+  /** A ship ask's links, which join its quiet actions. */
+  links: ReactNode;
   later: (until?: number) => void;
   /** Open Other…, on `prefill` when an option was Alt- or Shift-clicked. */
   openOther: (prefill?: string) => void;
@@ -1915,7 +1942,7 @@ function AnswerRow({
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
   const rowLayout = compactShipRow
-    ? "flex-nowrap items-center"
+    ? "flex-wrap items-center gap-y-1"
     : singleInlineRow
       ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
       : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
@@ -1943,6 +1970,7 @@ function AnswerRow({
         hasDraft={hasDraft}
         singleInlineRow={singleInlineRow}
         compactShipRow={compactShipRow}
+        links={links}
         later={later}
         openOther={() => openOther()}
         focusOther={focusOther}

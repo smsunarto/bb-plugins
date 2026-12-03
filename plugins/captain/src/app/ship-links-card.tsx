@@ -1,5 +1,6 @@
 /**
- * The ship ask's links row, flat on the banner under the path line:
+ * The ship ask's two links, which sit in the banner's action row after Ship
+ * and Don't ship, as quiet actions beside Later:
  * 1. Source Control / GitHub link:
  *    - PR path: opens bb's Source Control review page via a deterministic `gh:` key
  *      (or GitHub PR URL if no deterministic key exists).
@@ -59,6 +60,18 @@ export function resolveDisplayedShipLinks(input: {
   return { sourceControl: input.liveLinks.sourceControl, review };
 }
 
+/**
+ * A quiet action in the ship row, the height of the row's Later: muted ink
+ * that turns foreground on hover, 44px on touch, and a label that truncates
+ * on one line with its whole text in the tooltip.
+ */
+const ROW_LINK = cn(
+  TAP,
+  surface.bannerHover,
+  TEXT_ACTION_PRESS,
+  "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded px-2 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1",
+);
+
 function SourceControlLinkItem({
   sourceControl,
   isPr,
@@ -68,6 +81,8 @@ function SourceControlLinkItem({
 }) {
   const isChange = sourceControl.kind === "change";
   const heading = isChange ? "Source Control" : isPr ? "GitHub" : "GitHub compare";
+  // The PR number or range repeats the path line above, so the row names only
+  // where the link goes; the tooltip keeps the whole target.
   const title = sourceControlLinkTitle(sourceControl, isPr);
   return (
     <UrlLink
@@ -75,36 +90,23 @@ function SourceControlLinkItem({
       data-testid="ship-source-control-link"
       data-link-kind={sourceControl.kind}
       title={title}
-      className={cn(
-        TAP,
-        surface.bannerHover,
-        TEXT_ACTION_PRESS,
-        "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground no-underline focus-visible:outline-1",
-      )}
+      className={ROW_LINK}
     >
       <Icon
         name={isPr ? "GitPullRequest" : "GitBranch"}
         aria-hidden
-        className="size-3.5 shrink-0 text-muted-foreground"
+        className="size-3.5 shrink-0"
       />
       {isChange || isPr ? (
-        <span className="shrink-0 font-medium">{heading}</span>
+        <span className="min-w-0 truncate">{heading}</span>
       ) : (
         // A phone says Compare: the icon and arrow already say it opens GitHub.
-        <span className="shrink-0 font-medium">
+        <span className="min-w-0 truncate">
           <span className="max-sm:hidden">{heading}</span>
           <span className="sm:hidden">Compare</span>
         </span>
       )}
-      {/* The range or PR repeats the path line, so a phone drops it to keep both links on one line. */}
-      <span className="min-w-0 truncate font-mono text-muted-foreground max-sm:hidden" dir="ltr">
-        {sourceControl.label}
-      </span>
-      <Icon
-        name={isChange ? "ChevronRight" : "ExternalLink"}
-        aria-hidden
-        className="size-3 shrink-0 text-muted-foreground"
-      />
+      {isChange ? null : <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0" />}
     </UrlLink>
   );
 }
@@ -184,7 +186,12 @@ export function ReviewLinkItem({
   );
 }
 
-export function ShipLinksCard({
+/**
+ * The Source Control and review links as quiet actions for the ship ask's
+ * action row, or nothing when neither is known. Each truncates rather than
+ * wraps; on a phone the review link says Review.
+ */
+export function ShipRowLinks({
   captainId,
   item,
   preview,
@@ -201,25 +208,47 @@ export function ShipLinksCard({
     preview,
     liveLinks,
   });
-
-  if (sourceControl === null && review === null) return null;
-
   const isPr =
     item.shipPath === "pr" ||
     (preview !== null && preview.path !== "direct" && preview.pr !== null);
-
-  // A row of quiet links on the banner itself, not a box: they wrap as whole
-  // links on a narrow phone rather than squeeze side by side.
   return (
-    <div
-      className="flex min-w-0 flex-wrap items-center gap-x-1 pl-3.5 text-xs"
-      data-testid="ship-links-card"
-    >
+    <>
       {sourceControl !== null ? (
         <SourceControlLinkItem sourceControl={sourceControl} isPr={isPr} />
       ) : null}
+      {review !== null ? <ReviewRowLink review={review} /> : null}
+    </>
+  );
+}
 
-      {review !== null ? <ReviewLinkItem review={review} edge="inline" /> : null}
-    </div>
+function ReviewRowLink({ review }: { review: ShipReviewLink }) {
+  if (review.kind === "message") {
+    return (
+      <UrlLink
+        href={threadMessageUrl(review.projectId, review.threadId, review.seq)}
+        data-testid="ship-jump-to-review"
+        data-review-kind="message"
+        title="Jump to the Captain’s review message"
+        className={ROW_LINK}
+      >
+        <Icon name="MessageSquare" aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">
+          <span className="max-sm:hidden">Jump to review</span>
+          <span className="sm:hidden">Review</span>
+        </span>
+      </UrlLink>
+    );
+  }
+  return (
+    <UrlLink
+      href={review.href}
+      data-testid="ship-jump-to-review"
+      data-review-kind="task"
+      title={`Open ${review.taskKey} in Tasks`}
+      className={ROW_LINK}
+    >
+      <Icon name="FileText" aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">{`Open ${review.taskKey}`}</span>
+    </UrlLink>
   );
 }
