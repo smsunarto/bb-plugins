@@ -305,6 +305,12 @@ const locals = new Map<string, LocalText>();
 /** What each slot sent whose write isn't answered yet: stored with the slot's text (`sent`). */
 const localSent = new Map<string, Sent[]>();
 const localListeners = new Set<() => void>();
+/** Raised on every change to `locals`, so a reader of several slots knows when to read them again (`useLocalsOf`). */
+let localVersion = 0;
+const localNotify = (): void => {
+  localVersion++;
+  for (const l of localListeners) l();
+};
 /**
  * Without Web Locks: every key a slot's text was copied from (its tab may be alive, so the original stays), with the
  * value copied. Each goes once that text's write is confirmed, if it still holds that value (`sendLocal`).
@@ -339,7 +345,7 @@ function localChanged(k: string): boolean {
     removeStored(localAlso.get(k) ?? []);
     localAlso.delete(k);
   }
-  for (const l of localListeners) l();
+  localNotify();
   return ok;
 }
 /**
@@ -357,6 +363,7 @@ export function keepLocal(id: string, slot: string, v: LocalText): void {
 /** The editor cancelled what it holds in `slot`; what it sent stays until answered. */
 export function dropLocal(id: string, slot: string): void {
   const k = `${id}:${slot}`;
+  told.delete(`local:${k}`);
   const had = locals.delete(k);
   if (localSources.delete(k) || had) localChanged(k);
 }
@@ -441,6 +448,28 @@ export const useLocal = (id: string, slot: string): LocalText | undefined =>
     () => locals.get(`${id}:${slot}`),
     () => undefined,
   );
+
+const NO_LOCALS: [string, LocalText][] = [];
+/** Every text kept for task `id` in a slot whose name starts with `prefix`, as [slot, text]; redraws as they change. */
+export function useLocalsOf(id: string, prefix: string): [string, LocalText][] {
+  const read = useRef<{ v: number; out: [string, LocalText][] } | null>(null);
+  return useSyncExternalStore(
+    (f) => (localListeners.add(f), () => void localListeners.delete(f)),
+    () => {
+      if (read.current?.v !== localVersion) {
+        const at = `${id}:${prefix}`;
+        read.current = {
+          v: localVersion,
+          out: [...locals].flatMap(([k, v]): [string, LocalText][] =>
+            k.startsWith(at) ? [[k.slice(id.length + 1), v]] : [],
+          ),
+        };
+      }
+      return read.current.out;
+    },
+    () => NO_LOCALS,
+  );
+}
 
 /**
  * A subtask editor of task `id` (the task page's or the list's): what it holds in `slot`, kept as it's typed, and
@@ -779,6 +808,31 @@ export function retry(): void {
  */
 function resume(): void {
   for (const k of drafts.keys()) if (!timers.has(k)) void send(k);
+  for (const k of locals.keys()) localGone(k);
+}
+
+/**
+ * Kept text (`keepLocal`) for a task deleted in another window, which no editor here can open any more: offered for Copy
+ * once per text, as a draft is (`goneElsewhere`), and kept until it's copied or dismissed. A task this page deleted
+ * keeps its text for Restore, which brings it back.
+ */
+function localGone(k: string): void {
+  const v = locals.get(k);
+  const [id, slot] = [k.slice(0, k.lastIndexOf(":")), k.slice(k.lastIndexOf(":") + 1)];
+  if (!v || getModel().task(id) || deletedBy(id) !== "elsewhere") return;
+  if (told.get(`local:${k}`) === v.text) return;
+  told.set(`local:${k}`, v.text);
+  const clipboard = globalThis.navigator?.clipboard;
+  toast(tr("tasks.save.gone"), false, "error", {
+    label: tr(clipboard ? "tasks.save.copy" : "tasks.save.dismiss"),
+    run: () =>
+      void (clipboard ? clipboard.writeText(v.text) : Promise.resolve())
+        .then(() => {
+          // Only the text the notification was about: a newer one typed since stays.
+          if (locals.get(k)?.text === v.text) dropLocal(id, slot);
+        })
+        .catch(() => undefined),
+  });
 }
 
 /** Sends a field's failed draft again. */
@@ -1272,7 +1326,7 @@ function adoptLocal(s: Storage, name: string, live: Set<string> | null): void {
   const kept = put(localKey(k), JSON.stringify(v));
   if (live !== null && kept) s.removeItem(name);
   else if (live === null) sourcesOf(k).set(name, raw);
-  for (const l of localListeners) l();
+  localNotify();
 }
 
 /**
@@ -1363,6 +1417,7 @@ async function adopt(): Promise<void> {
   // An editor that opened on a draft (an unsaved title) left unchanged puts that draft back, failed save and all.
   for (const [k, opened] of got.renames) release(...parse(k), opened);
   for (const k of got.taken) if (!timers.has(k)) void send(k);
+  for (const k of locals.keys()) localGone(k);
 }
 
 let started = false;

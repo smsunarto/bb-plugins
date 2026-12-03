@@ -15,7 +15,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { busyRows, useModel } from "../data";
+import { busyRows, useLocked, useModel } from "../data";
 import { useDialogText } from "../saver";
 import { I } from "../icons";
 import { keyCap } from "../platform";
@@ -162,6 +162,8 @@ export function SubmenuCard({
   // The Add link picker keeps what's typed in it, as its own dialog does (saver.ts useDialogText).
   const typed = useDialogText(spec && "items" in spec ? spec.keep : undefined, "");
   const q = typed.q;
+  // A card over a row an Undo or Redo is writing takes no typing until it's done, as the menu doesn't (data.ts useLocked).
+  const busy = useLocked(spec && "items" in spec ? spec.rows : undefined);
   const [idx, setIdx] = useState(focus ? 0 : -1);
   const [pos, setPos] = useState<{ left: number; top: number; side: Side } | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -328,6 +330,7 @@ export function SubmenuCard({
             className="ctx-q"
             placeholder={spec.placeholder}
             spellCheck={false}
+            readOnly={busy}
             value={q}
             onChange={(e) => {
               typed.set(e.target.value);

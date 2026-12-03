@@ -592,3 +592,166 @@ for (const mode of ["holdRequest", "holdReply"] as const)
     ).toBe(mode === "holdReply");
     again.done();
   });
+
+// BBP-291 review round 1.
+
+// #1: each subtask's rename has its own key, so leaving one subtask's editor can't drop another's failed rename.
+it("review 1, #1: a failed rename of one subtask survives another subtask's untouched editor", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: {
+      checklist: [
+        { text: "Alpha", done: false },
+        { text: "Bravo", done: false },
+      ],
+    },
+  });
+  const w = await window("W");
+  const shown = await page(w, id);
+  const textOf = (t: string) =>
+    [...shown.host.querySelectorAll<HTMLElement>(".subtask-text")].find(
+      (e) => e.textContent === t,
+    )!;
+  act(() => textOf("Alpha").click());
+  const alpha = shown.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  setValue(alpha, "Alpha renamed");
+  w.mode = "holdRequest";
+  await act(async () => {
+    press(alpha, "Enter");
+    await settle();
+  });
+  act(() => textOf("Bravo").click());
+  // Alpha's write is refused while Bravo's editor is open.
+  const run = ws.run.bind(ws);
+  ws.run = () => {
+    throw new Error("Refused");
+  };
+  await act(async () => {
+    w.mode = "online";
+    await w.release();
+    await settle();
+  });
+  ws.run = run;
+  expect(storedTexts()).toContain("Alpha renamed");
+  // Bravo's editor goes, untouched.
+  await act(async () => {
+    shown.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+    await settle();
+  });
+  expect(storedTexts()).toContain("Alpha renamed");
+  shown.done();
+  w.close();
+  const fresh = await window("Reload");
+  const again = await page(fresh, id);
+  expect(values(again.host)).toContain("Alpha renamed");
+  expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toEqual(["Alpha", "Bravo"]);
+  again.done();
+});
+
+// #2: an orphaned rename whose join couldn't be stored keeps its own key; a new rename of the same subtask can't take it.
+it("review 1, #2: a new rename doesn't overwrite an orphan's only stored copy", async () => {
+  const { ws, id } = withItem();
+  const w = await window("W");
+  const A = await page(w, id);
+  const aText = "Add draft " + "a".repeat(120),
+    rText = "Rename draft " + "r".repeat(120);
+  setValue(A.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!, aText);
+  act(() => A.host.querySelector<HTMLElement>(".subtask-text")!.click());
+  setValue(A.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, rText);
+  A.done();
+  ws.run({ kind: "updateTask", id, patch: { checklist: [{ text: "peer rename", done: false }] } });
+  await w.sync();
+  quota.max = 250;
+  const B = await page(w, id);
+  expect(B.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe(
+    `${aText} ${rText}`,
+  );
+  // A short rename of the peer-renamed subtask, which storage can take.
+  act(() => B.host.querySelector<HTMLElement>(".subtask-text")!.click());
+  setValue(B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, "short");
+  expect(storedTexts()).toEqual(expect.arrayContaining([aText, rText, "short"]));
+  B.done();
+  w.close();
+  quota.max = Infinity;
+  const fresh = await window("Reload");
+  const C = await page(fresh, id);
+  expect(values(C.host).join(" ")).toContain(rText);
+  expect(values(C.host)).toContain("short");
+  C.done();
+});
+
+// #3: text kept for a task deleted in another window, which this page can't open any more, is offered for Copy.
+it("review 1, #3: dialog text for a task deleted elsewhere is offered for Copy after a reload", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const a = await window("A");
+  await a.sync();
+  const d = await openDialog(a, id, "link");
+  setValue(d.field, "https://example.com/gone");
+  // Deleted in another window, outright.
+  ws.run({ kind: "deleteTask", id });
+  a.close();
+  const f = await window("Reload");
+  await f.sync();
+  await settle();
+  const offer = f.toasts.find((x) => x[3] && String(x[0]).includes("deleted"))?.[3] as
+    | { label: string; run(): void }
+    | undefined;
+  expect(offer?.label).toBe("Copy text");
+  offer!.run();
+  await settle();
+  expect(f.copied.at(-1)).toBe("https://example.com/gone");
+  expect(storedTexts()).not.toContain("https://example.com/gone");
+  d.done();
+});
+
+// #4: the context menu's Add link card takes no typing while an Undo or Redo of its row is out, as the dialog doesn't.
+it("review 1, #4: the Add link card is read-only while its row's Redo is out", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const w = await window("W");
+  await w.data.act({ kind: "deleteTask", id });
+  await w.sync();
+  expect(await w.data.undo()).toBe(true);
+  await w.sync();
+  stubBrowser();
+  const store = await import("./store");
+  store.setUI({ sel: { kind: "task", id }, layers: [] });
+  const { SubmenuCard } = await import("./layers/Submenu");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const nothing = () => undefined;
+  await act(async () => {
+    root.render(
+      createElement(SubmenuCard, {
+        picker: () => w.actions.pickMenu("link"),
+        focus: true,
+        anchor: () => null,
+        onPlace: nothing,
+        onEnter: nothing,
+        onBack: nothing,
+        onDone: nothing,
+      }),
+    );
+    await settle();
+  });
+  const field = document.querySelector<HTMLInputElement>(".ctx-card .ctx-q")!;
+  expect(field.readOnly).toBe(false);
+  w.mode = "holdRequest";
+  let p!: Promise<boolean>;
+  await act(async () => {
+    p = w.data.redo();
+    await settle();
+  });
+  expect(field.readOnly).toBe(true);
+  await act(async () => {
+    w.mode = "online";
+    await w.release();
+    await p;
+  });
+  act(() => root.unmount());
+  host.remove();
+});
