@@ -113,9 +113,22 @@ function NavigationBridge() {
               ? { environmentId: threadEnvironment }
               : {};
         if (controller.signal.aborted) return;
+        // A switch lands only on a provider this machine offers, as bb's own picker lists them:
+        // none disabled in Settings.
+        const offered =
+          action === "provider"
+            ? new Set(
+                (await sdk.providers.list({ ...routing, signal: controller.signal })).map(
+                  (provider) => provider.id,
+                ),
+              )
+            : undefined;
+        const target = offered ? targetProvider(selection, favorites, offered) : providerId;
+        if (!target) throw new Error("No other enabled provider to switch to");
+        if (controller.signal.aborted) return;
         const catalog = await sdk.providers.models({
           ...routing,
-          providerId,
+          providerId: target,
           signal: controller.signal,
         });
         if (catalog.modelLoadError)
@@ -126,7 +139,7 @@ function NavigationBridge() {
           action === "provider"
             ? catalog.models
             : [...catalog.models, ...catalog.selectedOnlyModels];
-        const next = shortcutSelection(action, selection, models, favorites);
+        const next = shortcutSelection(action, selection, models, favorites, offered);
         if (next) await composer.setSelection(next);
       };
       void Promise.race([apply(), deadline])

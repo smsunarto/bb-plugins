@@ -22,6 +22,7 @@ import {
   type StarredModelsChange,
 } from "./starred-models/contract";
 import { resetStarredModelsForTest } from "./starred-models/useStarredModels";
+import * as catalogStore from "./model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
 
@@ -364,6 +365,8 @@ function FakeBbPicker(props: { withSwitch?: boolean }) {
   );
 }
 
+const PERMISSION_MODES = ["accept-edits", "auto", "full"];
+
 const PROVIDERS = [
   {
     id: "claude-code",
@@ -376,14 +379,26 @@ const PROVIDERS = [
       { id: "max", label: "Max" },
     ],
     // As the live provider does: Fast declared for the provider, no per-model list.
-    capabilities: { supportsServiceTier: true },
+    capabilities: { supportsServiceTier: true, permissionModes: PERMISSION_MODES },
     serviceTiers: [
       { id: "default", label: "Default" },
       { id: "fast", label: "Fast" },
     ],
   },
-  { id: "codex", displayName: "Codex", available: true, logoUrl: null },
-  { id: "devin", displayName: "Devin", available: true, logoUrl: null },
+  {
+    id: "codex",
+    displayName: "Codex",
+    available: true,
+    logoUrl: null,
+    capabilities: { permissionModes: PERMISSION_MODES },
+  },
+  {
+    id: "devin",
+    displayName: "Devin",
+    available: true,
+    logoUrl: null,
+    capabilities: { permissionModes: PERMISSION_MODES },
+  },
 ];
 
 function catalogModel(model: string, displayName: string, extra: object = {}) {
@@ -483,7 +498,8 @@ function pickerOptions(selection: ComposerSelection, sdk: Record<string, unknown
         models: async (args?: { providerId?: string }) => ({
           models: MODELS[args?.providerId ?? ""] ?? [],
           modelLoadError: null,
-          providers: [],
+          // The machine's providers, as BB's own picker lists them.
+          providers: PROVIDERS,
           permissionCeiling: "full",
           selectedOnlyModels: [],
         }),
@@ -1774,6 +1790,178 @@ describe("long-press drawers in the composer", () => {
     } finally {
       slot.lifecycle.unmount();
       freshDevice();
+    }
+  });
+});
+
+describe("providers the model picker offers", () => {
+  type Listed = { id: string; available?: boolean }[];
+  type Models = (args: { providerId?: string }) => Promise<Record<string, unknown>>;
+
+  /**
+   * A machine that lists `listed` as its providers, as BB's server answers `providers.models`:
+   * disabled providers left out, the rest in Settings' order. The provider directory still
+   * holds every provider, as `experimental_useProviders` does for a disabled one.
+   */
+  function machine(selection: ComposerSelection, listed: () => Listed) {
+    let emit: ((event: { changes: string[] }) => void) | null = null;
+    const options = pickerOptions(selection, {
+      subscribe: (args: { event: string; callback: (event: never) => void }) => {
+        if (args.event === "system:changed") {
+          emit = args.callback as (event: { changes: string[] }) => void;
+        }
+        return () => {};
+      },
+    });
+    const providers = (options.sdk as { providers: { models: Models } }).providers;
+    const models = providers.models;
+    providers.models = async (args) => ({
+      ...(await models(args)),
+      providers: listed().map((entry) =>
+        Object.assign(
+          {},
+          PROVIDERS.find((provider) => provider.id === entry.id),
+          entry,
+        ),
+      ),
+    });
+    return {
+      options,
+      /** BB's realtime notice after Settings → Providers changed. */
+      configChanged: () => act(() => emit?.({ changes: ["config-changed"] })),
+    };
+  }
+
+  /** The provider tabs down the picker's rail, which BB portals out of the composer. */
+  function railTabs() {
+    return [...document.querySelectorAll<HTMLElement>("[data-t3-rail-tab]")]
+      .map((tab) => tab.dataset.t3RailTab)
+      .filter((tab) => tab !== "favorites");
+  }
+
+  afterEach(() => catalogStore.forgetCatalogs());
+
+  it("leaves out a provider disabled in bb Settings, and its models", async () => {
+    catalogStore.forgetCatalogs();
+    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      const search = await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "devin"]));
+      fireEvent.change(search, { target: { value: "luna" } });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("orders providers as bb Settings does", async () => {
+    catalogStore.forgetCatalogs();
+    const { options } = machine(OPUS_HIGH, () => [
+      { id: "devin" },
+      { id: "claude-code" },
+      { id: "codex" },
+    ]);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code", "codex"]));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("follows a provider disabled, reordered, and enabled again while the picker is open", async () => {
+    catalogStore.forgetCatalogs();
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
+    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex", "devin"]));
+      listed = [{ id: "devin" }, { id: "claude-code" }];
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
+      listed = [{ id: "codex" }, { id: "devin" }, { id: "claude-code" }];
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["codex", "devin", "claude-code"]));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("moves an open picker off the tab of a provider just disabled", async () => {
+    catalogStore.forgetCatalogs();
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      fireEvent.click(await slot.findByRole("button", { name: "Codex" }));
+      expect(await slot.findByText("GPT-6-Luna")).toBeTruthy();
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      // The selected provider's tab shows instead of an empty one.
+      expect(await slot.findByText("Sonnet 5.5")).toBeTruthy();
+      expect(slot.queryByText("GPT-6-Luna")).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("enables a provider's tab once bb reports it ready", async () => {
+    catalogStore.forgetCatalogs();
+    let listed: Listed = [{ id: "claude-code" }, { id: "devin", available: false }];
+    const { options, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openModelPicker(slot);
+      const notReady = await slot.findByRole("button", { name: "Devin: Not ready." });
+      expect((notReady as HTMLButtonElement).disabled).toBe(true);
+      listed = [{ id: "claude-code" }, { id: "devin", available: true }];
+      configChanged();
+      const ready = await slot.findByRole("button", { name: "Devin" });
+      expect((ready as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("keeps a thread's disabled provider in the trigger without offering its other models", async () => {
+    catalogStore.forgetCatalogs();
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, configChanged } = machine(
+      { providerId: "codex", model: "gpt-6-luna", reasoningLevel: "high" },
+      () => listed,
+    );
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      const trigger = await slot.findByRole("button", { name: "GPT-6-Luna" });
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual([]));
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      fireEvent.click(trigger);
+      const search = await slot.findByPlaceholderText("Search models...");
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      // The trigger still names the thread's model and provider.
+      expect(slot.getByRole("button", { name: "GPT-6-Luna" })).toBeTruthy();
+      // It opens on a provider it can switch to, and Codex's models are not offered.
+      expect(slot.getByText("Sonnet 5.5")).toBeTruthy();
+      fireEvent.change(search, { target: { value: "5.6-luna" } });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(slot.queryByText("GPT-5.6-Luna")).toBeNull();
+      // Nor does BB's cycle-model shortcut walk them.
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      const editor = slot.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+      fireEvent.keyDown(editor, { key: "µ", code: "KeyM", altKey: true });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(slot.composer.selections).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
     }
   });
 });

@@ -1,11 +1,10 @@
 import { useEffect, useRef } from "react";
 import {
   experimental_useComposerRenderer as useComposerRenderer,
-  experimental_useProviders as useProviders,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { useComposerHandle } from "../composer-handle";
-import { listedModelName } from "../model-picker/catalog";
+import { listedModelName, useListedProviders, type CatalogProvider } from "../model-picker/catalog";
 import type { StarredModel } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { applySelection } from "./apply-selection";
@@ -16,7 +15,7 @@ import {
   type KeywordSources,
 } from "./setting-keywords";
 
-type Providers = ReturnType<typeof useProviders>["providers"];
+type Providers = readonly CatalogProvider[];
 
 /**
  * Applies setting keywords typed in the draft: once `#high` or `#opus` is followed by a
@@ -25,7 +24,8 @@ type Providers = ReturnType<typeof useProviders>["providers"];
 export function useSettingKeywords() {
   const composer = useComposerHandle();
   const { showError } = useComposerRenderer();
-  const { providers } = useProviders();
+  // The providers bb's own picker offers: none disabled in Settings.
+  const providers = useListedProviders(composer);
   // Settings apply in the order they were typed, each after the one before has settled.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const text = composer.draft.text;

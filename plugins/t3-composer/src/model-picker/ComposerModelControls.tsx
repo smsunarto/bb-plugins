@@ -108,8 +108,12 @@ function ModelControls(props: { hasFallback: boolean }) {
   const controlsRef = useRef<HTMLDivElement>(null);
   const selection = composer.selection;
   const providerId = props.hasFallback && editable ? selection?.providerId : undefined;
-  const provider = catalog.providers.find((candidate) => candidate.id === providerId);
+  const provider = catalog.describe(providerId);
   const models = providerId ? catalog.catalogFor(providerId).models : [];
+  // Off the list once disabled in Settings: the pickers keep showing it but switch only away.
+  const cyclableModels = catalog.providers.some((candidate) => candidate.id === providerId)
+    ? models
+    : [];
   const model = findCatalogModel(models, selection?.model);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
@@ -150,7 +154,7 @@ function ModelControls(props: { hasFallback: boolean }) {
     const backward = command.endsWith("Backward");
     if (command.startsWith("modelPicker.cycleModel")) {
       const next = cycleValue(
-        models.map((candidate) => candidate.model),
+        cyclableModels.map((candidate) => candidate.model),
         model.model,
         backward,
       );

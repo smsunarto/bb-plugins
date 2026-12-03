@@ -94,7 +94,8 @@ export function ModelPicker(props: {
   };
   // Close when BB hides the composer, as it does while the agent waits on a question.
   const triggerRef = useCloseWhenAnchorDetaches<HTMLButtonElement>(null, open, setOpen);
-  const activeProvider = catalog.providers.find((provider) => provider.id === props.providerId);
+  // Named from the directory too: a provider disabled in Settings keeps the thread's trigger.
+  const activeProvider = catalog.describe(props.providerId);
   const activeModel = props.providerId
     ? findCatalogModel(catalog.catalogFor(props.providerId).models, props.model)
     : undefined;
@@ -194,11 +195,20 @@ function ModelPickerContent(props: {
   const { catalog, sheet } = props;
   const { keys: favorites, toggle, notice: starNotice } = useStarredModels();
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<Tab>(() =>
-    favorites.size > 0
-      ? "favorites"
-      : (props.providerId ?? catalog.providers[0]?.id ?? "favorites"),
+  const [chosenTab, setTab] = useState<Tab>(() =>
+    favorites.size > 0 ? "favorites" : (props.providerId ?? "favorites"),
   );
+  const offeredTab = (candidate: Tab | undefined) =>
+    candidate === "favorites" || catalog.providers.some((provider) => provider.id === candidate)
+      ? candidate
+      : undefined;
+  // A provider the picker does not offer, such as one just disabled in Settings, has no tab:
+  // the selected provider's shows instead, or the first, until it is offered again.
+  const tab: Tab =
+    offeredTab(chosenTab) ??
+    offeredTab(props.providerId) ??
+    catalog.providers[0]?.id ??
+    "favorites";
   // The highlight follows a model, not a row, so re-sorting (favoriting) keeps it in place.
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);

@@ -53,22 +53,28 @@ const sameModel = (model: Model, name: string | undefined) =>
 /**
  * The provider a provider switch lands on: the next provider with a favorite,
  * in the order their first favorite was starred, wrapping. With favorites in
- * fewer than two providers, Codex and Claude Code swap.
+ * fewer than two providers, Codex and Claude Code swap. `offered`, the
+ * machine's providers as bb's picker lists them, leaves out providers disabled
+ * in Settings; the current provider keeps its place in the cycle either way.
  */
 export function targetProvider(
   selection: ComposerSelection,
   favorites: readonly Favorite[] = [],
+  offered?: ReadonlySet<string>,
 ): string | null {
-  const providers = [...new Set(favorites.map((favorite) => favorite.providerId))];
   const current = selection.providerId ?? "";
+  const isOffered = (providerId: string) =>
+    providerId === current || !offered || offered.has(providerId);
+  const providers = [...new Set(favorites.map((favorite) => favorite.providerId))].filter(
+    isOffered,
+  );
   const others = providers.filter((providerId) => providerId !== current);
   if (others.length > 0) {
     const index = providers.indexOf(current);
     return index === -1 ? others[0]! : providers[(index + 1) % providers.length]!;
   }
-  if (current === "codex") return "claude-code";
-  if (current === "claude-code") return "codex";
-  return null;
+  const swap = current === "codex" ? "claude-code" : current === "claude-code" ? "codex" : null;
+  return swap && isOffered(swap) ? swap : null;
 }
 
 /** The model family on `providerId` the same size as `model`, from MODEL_PAIRS. */
@@ -84,8 +90,9 @@ function pairedSelection(
   selection: ComposerSelection,
   models: readonly Model[],
   favorites: readonly Favorite[],
+  offered: ReadonlySet<string> | undefined,
 ): ComposerSelection | null {
-  const providerId = targetProvider(selection, favorites);
+  const providerId = targetProvider(selection, favorites, offered);
   if (!providerId) return null;
   const family = pairedFamily(selection.model, providerId);
   const ofFamily = (model: Model) =>
@@ -117,8 +124,9 @@ export function shortcutSelection(
   selection: ComposerSelection,
   models: readonly Model[],
   favorites: readonly Favorite[] = [],
+  offered?: ReadonlySet<string>,
 ): ComposerSelection | null {
-  if (action === "provider") return pairedSelection(selection, models, favorites);
+  if (action === "provider") return pairedSelection(selection, models, favorites, offered);
   if (action === "model") return nextFavoriteModel(selection, models, favorites);
   const model = models.find((model) => sameModel(model, selection.model));
   if (!model) return null;

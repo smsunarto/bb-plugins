@@ -14,7 +14,7 @@ import {
 
 type ModelsResult = Awaited<ReturnType<PluginBrowserBbSdk["providers"]["models"]>>;
 export type CatalogModel = ModelsResult["models"][number];
-export type CatalogProvider = ReturnType<typeof useProviders>["providers"][number];
+export type CatalogProvider = ModelsResult["providers"][number];
 
 /** Where a provider's model list is read: the thread's environment, a chosen machine, or bb's primary one. */
 export type CatalogRouting =
@@ -68,6 +68,14 @@ export interface PermissionInfo {
 const permissions = new Map<string, PermissionInfo>();
 /** Each provider's most recently listed models, from any routing. */
 const lastListed = new Map<string, readonly CatalogModel[]>();
+/**
+ * The providers a machine offers, from each read: the list bb's own picker shows, which leaves
+ * out providers disabled in Settings and follows Settings' order. Kept per read rather than per
+ * machine, since the server adds the read's own provider when it is otherwise hidden.
+ */
+const providerLists = new Map<string, readonly CatalogProvider[]>();
+/** The most recent of those lists, from any read, shown until a machine answers. */
+let lastProviderList: readonly CatalogProvider[] = [];
 const inFlight = new Set<string>();
 /** The limit each refusal's clamp replaced, until a read confirms or undoes the clamp. */
 const clamps = new Map<string, PermissionMode>();
@@ -223,6 +231,7 @@ function load(
       }),
     )
     .then(async (result) => {
+      const entered = storeProviderList(routing, key, providerId, result.providers);
       const provider = result.providers.find((entry) => entry.id === providerId);
       const ceiling = await answeredCeiling(sdk, routing, key, result, signal);
       // A read queued behind this one has the newer limit, unless there is none to keep.
@@ -237,6 +246,8 @@ function load(
             : null,
         });
       const message = errorMessage(result);
+      // Enabled again: what was read while it was disabled is not its list, so read it in full.
+      if (entered && permissionsOnly) queueRerun(key, { force: true });
       if (permissionsOnly || (background && message && result.models.length === 0)) {
         if (changed) notify();
         return;
@@ -287,6 +298,34 @@ async function answeredCeiling(
   return known ?? answered;
 }
 
+/**
+ * Stores the providers a read lists. A provider that joined or left the list since the last
+ * read drops its models cached for this machine, so its next read lists them afresh. Returns
+ * whether the read's own provider joined the list.
+ */
+function storeProviderList(
+  routing: CatalogRouting,
+  key: string,
+  providerId: string,
+  listed: readonly CatalogProvider[],
+): boolean {
+  const before = providerLists.get(key);
+  lastProviderList = listed;
+  // A provider's readiness or name can change with the same ids, so compare the whole list.
+  if (before && JSON.stringify(before) === JSON.stringify(listed)) return false;
+  providerLists.set(key, listed);
+  notify();
+  if (!before) return false;
+  const had = new Set(before.map((entry) => entry.id));
+  const has = new Set(listed.map((entry) => entry.id));
+  for (const id of new Set([...had, ...has])) {
+    if (had.has(id) === has.has(id) || id === providerId) continue;
+    const other = catalogKey(routing, id);
+    if (!inFlight.has(other)) catalogs.delete(other);
+  }
+  return !had.has(providerId) && has.has(providerId);
+}
+
 /** Stores a machine's answer; false when it matches what is stored, so nothing re-renders. */
 function storePermissions(key: string, info: PermissionInfo): boolean {
   const stored = permissions.get(key);
@@ -300,9 +339,11 @@ function storePermissions(key: string, info: PermissionInfo): boolean {
 }
 
 /**
- * The permission reads a mounted picker shows. BB reports a machine's changed permission limit
- * as that machine connecting again, so while any is watched, that event re-reads the ones on
- * that machine, and a realtime reconnect, which may have missed one, re-reads them all.
+ * The reads a mounted picker shows. BB reports a machine's changed permission limit as that
+ * machine connecting again, so while any is watched, that event re-reads the ones on that
+ * machine; a change to Settings → Providers (enabled providers, their order) or to the
+ * installed providers re-reads them all, and so does a realtime reconnect, which may have
+ * missed either.
  */
 const watched = new Map<string, { routing: CatalogRouting; providerId: string; count: number }>();
 let stopWatchingChanges: (() => void) | null = null;
@@ -351,6 +392,13 @@ function resolveRoutingHost(sdk: PluginBrowserBbSdk, routing: CatalogRouting) {
     .finally(() => pendingEnvironments.delete(environmentId));
 }
 
+/** The system changes that can change the providers a machine lists: BB's picker re-reads on these. */
+const PROVIDER_LIST_CHANGES = new Set<string>([
+  "config-changed",
+  "plugins-changed",
+  "provider-registrations-changed",
+]);
+
 function watchChanges(sdk: PluginBrowserBbSdk) {
   if (stopWatchingChanges) return;
   const revalidate = (matches: (routing: CatalogRouting) => boolean) => {
@@ -366,6 +414,12 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
         const hostId = routingHostId(routing);
         return hostId === null || event.id === undefined || hostId === event.id;
       });
+    },
+  });
+  const stopSystem = sdk.subscribe({
+    event: "system:changed",
+    callback: (event) => {
+      if (event.changes.some((change) => PROVIDER_LIST_CHANGES.has(change))) revalidate(() => true);
     },
   });
   // BB replays its last connection state to a new listener, so only a drop seen here counts.
@@ -384,16 +438,17 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
   });
   stopWatchingChanges = () => {
     stopHosts();
+    stopSystem();
     stopConnection();
   };
 }
 
 /**
- * Watches one permission read for as long as a picker shows it. A read nobody watched may
- * have missed a change, such as while Settings → Machines replaced the thread, so it is read
- * again, showing the cached limit until the machine answers.
+ * Watches one read for as long as a picker shows it. A read nobody watched may have missed a
+ * change, such as while Settings → Machines replaced the thread, so it is read again, showing
+ * what is cached until the machine answers.
  */
-function watchPermissions(
+function watchRead(
   sdk: PluginBrowserBbSdk,
   routing: CatalogRouting,
   providerId: string,
@@ -547,7 +602,17 @@ export function useCatalogRouting(
 }
 
 export interface ModelCatalog {
+  /**
+   * The providers a pick may switch to, in the order bb's own picker shows them: the routed
+   * machine's list, which leaves out providers disabled in Settings and follows Settings'
+   * order. Until the machine answers, the last list read from any machine.
+   */
   providers: readonly CatalogProvider[];
+  /**
+   * A provider's name and icon, listed or not: the selected provider keeps its trigger after
+   * it is disabled, though `providers` no longer offers it.
+   */
+  describe(providerId: string | undefined): CatalogProvider | undefined;
   catalogFor(providerId: string): ProviderCatalog;
   /** Changes when the routing or provider list changes, so an open picker can load again. */
   revision: string;
@@ -558,15 +623,18 @@ export interface ModelCatalog {
 /** `enabled` is false where the composer has no pickers, so it reads nothing. */
 export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): ModelCatalog {
   const sdk = useSdk();
-  const { providers } = useProviders();
+  const { providers: directory } = useProviders();
   const routing = useCatalogRouting(composer, enabled);
   const selectedProviderId = enabled ? (composer.selection?.providerId ?? null) : null;
   const threadId = composer.scope.kind === "new-thread" ? null : composer.scope.threadId;
   useSyncExternalStore(subscribe, () => version);
+  const providers = listedProviders(routing, selectedProviderId);
 
-  useEffect(() => {
-    if (routing && selectedProviderId) load(sdk, routing, selectedProviderId);
-  }, [sdk, routing, selectedProviderId]);
+  // The selected provider's read carries the machine's provider list, watched for changes.
+  useEffect(
+    () => (routing && selectedProviderId ? watchRead(sdk, routing, selectedProviderId) : undefined),
+    [sdk, routing, selectedProviderId],
+  );
 
   // Only a failed read leaves the machine unknown; while it is pending, the machine is coming.
   const lookup = threadId === null ? undefined : threadLookups.get(threadId);
@@ -612,6 +680,9 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
 
   return {
     providers,
+    describe: (providerId) =>
+      providers.find((provider) => provider.id === providerId) ??
+      directory.find((provider) => provider.id === providerId),
     catalogFor: (providerId) => {
       const own = routing ? catalogs.get(catalogKey(routing, providerId)) : undefined;
       if ((own && own.status !== "loading") || lookupFailed) return own ?? LOADING;
@@ -634,9 +705,31 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
   };
 }
 
+/** The providers the routed machine lists, from the selected provider's read (see `providerLists`). */
+function listedProviders(
+  routing: CatalogRouting | null,
+  selectedProviderId: string | null,
+): readonly CatalogProvider[] {
+  const own =
+    routing && selectedProviderId
+      ? providerLists.get(catalogKey(routing, selectedProviderId))
+      : undefined;
+  return own ?? lastProviderList;
+}
+
+/**
+ * The providers a composer may switch to, without reading anything: what `useModelCatalog`
+ * lists once its pickers have read the machine.
+ */
+export function useListedProviders(composer: PluginComposerApi): readonly CatalogProvider[] {
+  const routing = useCatalogRouting(composer, true);
+  useSyncExternalStore(subscribe, () => version);
+  return listedProviders(routing, composer.selection?.providerId ?? null);
+}
+
 /**
  * The routed machine's permission ceiling and the provider's modes, loading them when missing
- * and re-reading them when the machine's limit may have changed (see `watchPermissions`).
+ * and re-reading them when the machine's limit may have changed (see `watchRead`).
  * Undefined until the machine answers, so a picker shows its value read-only.
  */
 export function usePermissionInfo(
@@ -646,7 +739,7 @@ export function usePermissionInfo(
   const sdk = useSdk();
   useSyncExternalStore(subscribe, () => version);
   useEffect(
-    () => (routing && providerId ? watchPermissions(sdk, routing, providerId) : undefined),
+    () => (routing && providerId ? watchRead(sdk, routing, providerId) : undefined),
     [sdk, routing, providerId],
   );
   return routing && providerId ? permissions.get(catalogKey(routing, providerId)) : undefined;
@@ -675,6 +768,8 @@ export function forgetCatalogs(): void {
   catalogs.clear();
   permissions.clear();
   lastListed.clear();
+  providerLists.clear();
+  lastProviderList = [];
   inFlight.clear();
   rerun.clear();
   threadLookups.clear();
