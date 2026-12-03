@@ -13,6 +13,7 @@ import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { guard, Refusal, render } from "../output.ts";
+import { answerLine } from "../../contract/ask-answer.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TrackerError } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
@@ -129,9 +130,10 @@ export function askResolveCommand(deps: CommandDeps) {
     options: {
       answer: {
         type: "string",
-        required: true,
+        required: false,
         placeholder: "words",
-        description: "The answer, usually one of the ask's options",
+        description:
+          "The answer, usually one of the ask's options; omit it to send the recorded answer again",
       },
       json: JSON_OPTION,
     },
@@ -141,7 +143,7 @@ export function askResolveCommand(deps: CommandDeps) {
         const { ask, state, notes } = await resolveAsk(
           deps,
           input.positionals.id,
-          input.options.answer,
+          input.options.answer ?? null,
           ctx.threadId ?? null,
         );
         return render([askItem(ask, state)], json, notes);
@@ -161,7 +163,7 @@ export function askShowCommand(deps: CommandDeps) {
         const ask = askOrRefuse(deps.store, input.positionals.id);
         const item = askItem(ask, ask.answer === null ? "open" : "answered");
         const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
-        return render(
+        const result = render(
           [
             {
               ...item,
@@ -171,6 +173,9 @@ export function askShowCommand(deps: CommandDeps) {
           ],
           json,
         );
+        // The line previews a long answer; the whole answer follows it.
+        if (json || ask.answer === null || answerLine(ask.answer).full) return result;
+        return { ...result, stdout: `${result.stdout}\n${ask.answer}\n` };
       });
     },
   });

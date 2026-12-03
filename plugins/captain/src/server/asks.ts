@@ -1,3 +1,10 @@
+import {
+  answerLine,
+  answerProblem,
+  describeAnswerProblem,
+  normalizeAnswer,
+  trimAnswer,
+} from "../contract/ask-answer.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
@@ -479,7 +486,7 @@ export function askItem(ask: Ask, state: string): Item {
       ask.kind,
       ask.taskKey ?? "-",
       ask.head === null ? null : `@${ask.head}`,
-      ask.answer ?? ask.text,
+      ask.answer === null ? ask.text : answerLine(ask.answer).text,
     ]
       .filter((part) => part !== null)
       .join("  "),
@@ -551,7 +558,8 @@ function retryDelayMs(attempt: number): number {
 }
 
 /**
- * Send the Captain one line with the answer. Each send first claims its
+ * Send the Captain one line with the answer, or with its preview and the
+ * command that prints it whole when it is long or has several lines. Each send first claims its
  * attempt, so `ask resolve` and the background check never send one attempt
  * twice; `answer delivered at` is set only when the send succeeds. The check
  * retries a failed send with backoff until `ANSWER_MAX_ATTEMPTS`; a rerun of
@@ -572,12 +580,7 @@ export async function deliverAnswer(
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
   const subject = ask.head === null ? base : `${base} @${ask.head}`;
   try {
-    await steer(
-      deps.bb,
-      ask.captainId,
-      deps.files.read("answer", { id: ask.id, answer: ask.answer, subject }),
-      null,
-    );
+    await steer(deps.bb, ask.captainId, answerWake(deps.files, ask.id, ask.answer, subject), null);
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
     return null;
@@ -587,6 +590,18 @@ export async function deliverAnswer(
     deps.wakeCheck();
     return `answer not delivered to the Captain: ${(error as Error).message}`;
   }
+}
+
+/** The Captain's one-line wake for an answer; `more` points a preview at the whole answer. */
+export function answerWake(
+  files: CommandDeps["files"],
+  id: string,
+  answer: string,
+  subject: string,
+): string {
+  const line = answerLine(answer);
+  const more = line.full ? "" : ` (full answer: bb captain ask show ${id})`;
+  return files.read("answer", { id, answer: line.text, more, subject });
 }
 
 /** The ask an id such as `A7` names, or a refusal. */
@@ -627,7 +642,7 @@ export type Resolved = { ask: Ask; state: "answered" | "undelivered"; notes: str
 /** The refusal blocker when an ask already holds a different answer. */
 function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
   return {
-    reason: `${ask.id} was already answered ${JSON.stringify(ask.answer)}`,
+    reason: `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
     fix:
       ask.kind === "ship"
         ? `once Review has passed: bb captain verdict ${ask.taskKey ?? "<task>"} review passed --head <sha> --ship`
@@ -635,17 +650,37 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
   };
 }
 
-function resolveBlockers(ask: Ask, captain: Captain | null, answer: string): Blocker[] {
+/**
+ * Why `answer` cannot be recorded on `ask`, or sent again: null asks for the
+ * recorded answer. The recorded answer itself, by id or retyped the same, is
+ * only sent again, so an answer recorded under an older rule still delivers.
+ */
+function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | null): Blocker[] {
   const blockers: Blocker[] = [];
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
   }
-  if (answer === "" || /[\r\n]/u.test(answer)) {
-    blockers.push({ reason: "an answer is one line of words", fix: '--answer "Ship"' });
+  if (answer === null) {
+    if (ask.answer === null) {
+      blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
+    }
+    return blockers;
+  }
+  // The recorded answer again, retyped with other outer whitespace, is a retry.
+  if (ask.answer !== null && trimAnswer(answer) === trimAnswer(ask.answer)) return blockers;
+  const problem = answerProblem(answer);
+  if (problem !== null) {
+    blockers.push({
+      reason: describeAnswerProblem(problem),
+      fix:
+        problem.kind === "blank"
+          ? '--answer "Ship"'
+          : "shorten it; put the long part in a Drive file and name its path",
+    });
   }
   const sameShipApproval =
     ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
-  if (ask.answer !== null && ask.answer !== answer && !sameShipApproval) {
+  if (ask.answer !== null && !sameShipApproval) {
     blockers.push(alreadyAnsweredBlocker({ ...ask, answer: ask.answer }));
   }
   return blockers;
@@ -660,13 +695,17 @@ async function postAnsweredComment(
   if (ask.taskKey === null) return null;
   const task = await deps.tracker.getTaskByKey(ask.taskKey).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
-  return captainComment(deps, captain, task.id, `Answered: ${answer} (${ask.id})`);
+  const body = answerLine(answer).full
+    ? `Answered: ${answer} (${ask.id})`
+    : `Answered (${ask.id}):\n\n${answer}`;
+  return captainComment(deps, captain, task.id, body);
 }
 
 /**
  * Answer an ask: record the answer and who gave it once, post it on the task,
  * and send it to the Captain. `bb captain ask resolve` and the banner both run
- * this; a rerun with the same answer only retries an undelivered send.
+ * this; a rerun with the same answer, or with none (`rawAnswer` null), only
+ * retries an undelivered send of the recorded one.
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
  * never a ship ask's first answer: Ship is the user's alone. Throws a `Refusal`.
@@ -674,19 +713,23 @@ async function postAnsweredComment(
 export async function resolveAsk(
   deps: CommandDeps,
   address: string,
-  rawAnswer: string,
+  rawAnswer: string | null,
   fromThread: string | null,
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
-  const answer = rawAnswer.trim();
+  const answer = rawAnswer === null ? null : normalizeAnswer(rawAnswer);
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
   const blockers = resolveBlockers(ask, captain, answer);
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
   const notes: string[] = [];
-  if (ask.answer === null && deps.store.answerAsk(ask.id, answer, by, deps.now())) {
+  if (
+    answer !== null &&
+    ask.answer === null &&
+    deps.store.answerAsk(ask.id, answer, by, deps.now())
+  ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
     const warning = await postAnsweredComment(deps, captain, ask, answer);

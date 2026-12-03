@@ -22,6 +22,8 @@ import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
+import { normalizeAnswer } from "../contract/ask-answer.ts";
+import { ANSWER_CASES } from "../../test/answer-cases.ts";
 
 // Wrap the SDK's UrlLink, keeping its behavior, so a test can tell it from a plain anchor.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
@@ -1554,6 +1556,120 @@ test("a rejected typed answer leaves the draft focused in the answer row", async
   expect(input.value).toBe("Keep it local");
   expect(input.readOnly).toBe(false);
   expect(document.activeElement).toBe(input);
+});
+
+test("a long typed answer over several lines goes whole, with a count and no cut", async () => {
+  const { slot, of } = render(CAPTAIN, [decision]);
+  fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+  const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  expect(box.tagName).toBe("TEXTAREA");
+  expect(box.hasAttribute("maxlength")).toBe(false);
+  const answer = Array.from({ length: 50 }, (_, line) => `Line ${line}: ${"why ".repeat(14)}`)
+    .join("\n")
+    .slice(0, 3_000);
+  fireEvent.change(box, { target: { value: answer } });
+  expect(box.value).toBe(answer);
+  expect(slot.getByText(`${answer.length.toLocaleString("en-US")} / 4,000`)).toBeDefined();
+  // Shift+Enter is a new line; Enter sends.
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+  expect(of("resolveAsk")).toHaveLength(0);
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
+});
+
+test("Retry on an undelivered answer's health row sends the recorded answer by the ask's id", async () => {
+  const undelivered: QueueItem = {
+    kind: "health",
+    key: "health:answer:a1",
+    title: "Answer not delivered",
+    detail: "Pick the cache backend · aaaa… · 6 sends failed",
+    task: "PLUG-8",
+    since: NOW,
+    action: { kind: "retry-answer", askId: "a1" },
+    snoozedUntil: null,
+    skipOrder: null,
+  };
+  const { slot, of } = render(CAPTAIN, [undelivered]);
+  const retry = await slot.findByRole("button", { name: /Retry/u });
+  act(() => retry.click());
+  await waitFor(() =>
+    expect(of("resolveAsk").map((call) => call.input)).toEqual([{ askId: "a1" }]),
+  );
+});
+
+describe("Other… applies the answer rule", () => {
+  test.each(ANSWER_CASES)("$name", async (each) => {
+    const { slot, of } = render(CAPTAIN, [decision]);
+    fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: each.raw } });
+    const send = slot.getByRole("button", { name: "Send" });
+    if ("stored" in each) {
+      expect(box.hasAttribute("aria-invalid")).toBe(false);
+      fireEvent.click(send);
+      // Sent as typed; the server's normalizing makes it what is stored.
+      await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
+      const sent = of("resolveAsk")[0]?.input as { answer: string } | undefined;
+      expect(normalizeAnswer(sent?.answer ?? "")).toBe(each.stored);
+      return;
+    }
+    expect(send.hasAttribute("disabled")).toBe(true);
+    if (each.cut !== null) {
+      expect(slot.getByText(new RegExp(`Too long to send: ${each.cut}$`, "u"))).toBeDefined();
+    }
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.submit(box.form!);
+    expect(of("resolveAsk")).toHaveLength(0);
+    expect(box.value).toBe(each.raw.replace(/\r\n?/gu, "\n"));
+  });
+});
+
+test("an answer past the limit keeps every character and refuses to send, saying why", async () => {
+  const { slot, of } = render(CAPTAIN, [decision]);
+  fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+  const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  const answer = "a".repeat(4_005);
+  fireEvent.change(box, { target: { value: answer } });
+  expect(box.value).toHaveLength(4_005);
+  expect(box.getAttribute("aria-invalid")).toBe("true");
+  expect(slot.getByText(/4,005 \/ 4,000 · Too long to send: cut 5 characters/u)).toBeDefined();
+  expect(slot.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.keyDown(box, { key: "Enter" });
+  fireEvent.submit(box.form!);
+  expect(of("resolveAsk")).toHaveLength(0);
+  // Typing a number in the box types it; it answers nothing.
+  fireEvent.keyDown(box, { key: "1" });
+  expect(of("resolveAsk")).toHaveLength(0);
+});
+
+test("exactly 4,000 characters sends; on a touch keyboard Return is a new line", async () => {
+  const realMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("coarse"),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  try {
+    const { slot, of } = render(CAPTAIN, [decision]);
+    fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+    const answer = "b".repeat(4_000);
+    fireEvent.change(box, { target: { value: answer } });
+    expect(slot.getByText("4,000 / 4,000")).toBeDefined();
+    expect(box.hasAttribute("aria-invalid")).toBe(false);
+    // Return is the keyboard's own: it is not prevented and sends nothing.
+    expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(true);
+    expect(of("resolveAsk")).toHaveLength(0);
+    fireEvent.click(slot.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
+  } finally {
+    window.matchMedia = realMatchMedia;
+  }
 });
 
 function delayedAnswer() {

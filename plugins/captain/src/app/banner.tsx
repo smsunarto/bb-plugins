@@ -44,6 +44,14 @@ import {
   type QueueItem,
   type TaskSession,
 } from "../contract/queue.ts";
+import {
+  ASK_ANSWER_MAX,
+  answerLength,
+  answerLine,
+  answerProblem,
+  characters,
+  normalizeAnswer,
+} from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
@@ -84,7 +92,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
-import { Input } from "@bb-plugins/ui/input";
+import { Textarea } from "@bb-plugins/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
   activeTaskNoticeItems,
@@ -1667,7 +1675,9 @@ function AnswerRow({
   if (item.kind === "ask" && (item.answer !== null || pending)) {
     return (
       <output className="col-start-2 text-muted-foreground">
-        {item.answer === null ? "Sending…" : `Answered ${JSON.stringify(item.answer)} · Sending…`}
+        {item.answer === null
+          ? "Sending…"
+          : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
       </output>
     );
   }
@@ -1759,9 +1769,9 @@ export function useItemCommands(
   };
   const fail = (failure: unknown) => setError((failure as Error).message);
   /** True once the server holds the answer, even if sending it on failed. */
-  const deliver = async (askId: string, text: string): Promise<boolean> => {
+  const deliver = async (askId: string, text: string | undefined): Promise<boolean> => {
     try {
-      const result = await resolve.mutate({ askId, answer: text });
+      const result = await resolve.mutate(text === undefined ? { askId } : { askId, answer: text });
       if (result.state === "undelivered") setError(result.warnings.join("; "));
       return true;
     } catch (failure) {
@@ -1769,7 +1779,8 @@ export function useItemCommands(
       return false;
     }
   };
-  const answer = (askId: string, text: string): Promise<boolean> => {
+  /** Answer an ask; without `text`, send its recorded answer again. */
+  const answer = (askId: string, text?: string): Promise<boolean> => {
     if (!editInPlace) keepFocus();
     setError(null);
     return deliver(askId, text);
@@ -1801,7 +1812,8 @@ function useResolveMutation(captainId: string, editInPlace: boolean) {
     optimistic({ askId, answer }, cache) {
       // Keep a typed answer in its row until the server accepts it, so a
       // rejected send leaves both the input and the draft in place.
-      if (editInPlace) return;
+      // A retry sends the recorded answer by id; there is nothing new to show.
+      if (editInPlace || answer === undefined) return;
       cache.update("asks", { captainId }, (current) => ({
         items: current.items.map((item) =>
           item.kind === "ask" && item.id === askId ? { ...item, answer } : item,
@@ -2579,7 +2591,8 @@ function title(item: QueueItem): string {
 export function itemActions(
   item: QueueItem,
   ctx: {
-    answer: (askId: string, text: string) => void;
+    /** Answer an ask; without `text`, send its recorded answer again. */
+    answer: (askId: string, text?: string) => void;
     navigate: ReturnType<typeof useBbNavigate>;
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
@@ -2686,7 +2699,7 @@ function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1])
         {
           label: "Retry",
           primary: true,
-          run: () => ctx.answer(action.askId, action.answer),
+          run: () => ctx.answer(action.askId),
         },
       ];
     case "open-thread":
@@ -2695,6 +2708,10 @@ function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1])
       ];
   }
 }
+
+/** Past this many characters, Other… counts them up to `ASK_ANSWER_MAX`. */
+const COUNT_FROM = ASK_ANSWER_MAX / 2;
+const COUNT = new Intl.NumberFormat("en-US");
 
 export function OtherAnswer({
   value,
@@ -2715,82 +2732,127 @@ export function OtherAnswer({
   /** The caller's spacing, such as the Overview's grid; the banner keeps its own. */
   className?: string;
 }) {
-  const cancelOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    if (!showCancel || !pending) onCancel();
+  const countId = useId();
+  const touch = useMediaQuery("(pointer: coarse)");
+  // The server's rule and count (ask-answer.ts). Nothing is cut: an answer
+  // over the limit stays as typed and Send refuses it.
+  const length = answerLength(normalizeAnswer(value));
+  const problem = answerProblem(value);
+  const over = problem?.kind === "too-long" ? problem.over : 0;
+  const blocked = problem !== null || pending;
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!showCancel || !pending) onCancel();
+      return;
+    }
+    if (sendsOnEnter(event, touch)) {
+      event.preventDefault();
+      (event.target as HTMLTextAreaElement).form?.requestSubmit();
+    }
   };
+  const SendButton = showCancel ? CompactButton : Button;
   return (
     <form
-      className={cn("flex min-w-0 items-center gap-1.5", showCancel && "flex-1", className)}
+      className={cn("flex min-w-0 flex-col gap-1", showCancel && "flex-1", className)}
       aria-busy={showCancel && pending}
       onSubmit={(event) => {
         event.preventDefault();
-        const text = value.trim();
-        if (text === "" || pending) return;
-        const active = document.activeElement;
-        // Send is about to be disabled. The read-only input can keep focus.
-        if (
-          showCancel &&
-          (active === document.body ||
-            (active instanceof HTMLButtonElement && active.form === event.currentTarget))
-        ) {
-          event.currentTarget.querySelector("input")?.focus({ preventScroll: true });
-        }
-        onSubmit(text);
+        if (blocked) return;
+        // Send is about to be disabled. The read-only box can keep focus.
+        if (showCancel) keepFocusInForm(event.currentTarget);
+        // Sent as typed: the server keeps leading spaces and a final newline.
+        onSubmit(value);
       }}
     >
-      <Input
-        ref={focusOnMount}
-        aria-label="Your answer"
-        placeholder="Your answer"
-        maxLength={200}
-        value={value}
-        readOnly={showCancel && pending}
-        className={cn(TAP, showCancel ? "h-7 text-xs" : "h-8", "min-w-0 flex-1")}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={cancelOnEscape}
-      />
-      {showCancel ? (
-        <CompactButton
+      <div className={cn("flex min-w-0 items-end", showCancel ? "gap-1.5" : "gap-2")}>
+        <Textarea
+          ref={focusOnMount}
+          rows={1}
+          aria-label="Your answer"
+          placeholder="Your answer"
+          aria-invalid={over > 0 || undefined}
+          aria-describedby={length > COUNT_FROM ? countId : undefined}
+          value={value}
+          readOnly={showCancel && pending}
+          className={cn(
+            TAP,
+            showCancel ? "min-h-7 py-1 text-xs" : "min-h-8 py-1",
+            "max-h-40 min-w-0 flex-1 resize-none [field-sizing:content]",
+          )}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        <SendButton
           type="submit"
           size="sm"
           className={TAP}
-          disabled={value.trim() === "" || pending}
-          onKeyDown={cancelOnEscape}
+          disabled={blocked}
+          onKeyDown={onKeyDown}
         >
           Send
-        </CompactButton>
-      ) : (
-        <Button
-          type="submit"
-          size="sm"
-          className={TAP}
-          disabled={value.trim() === "" || pending}
-          onKeyDown={cancelOnEscape}
-        >
-          Send
-        </Button>
-      )}
-      {showCancel ? (
-        <CompactButton
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn(TAP, "px-2")}
-          disabled={pending}
-          onClick={onCancel}
-          onKeyDown={cancelOnEscape}
-        >
-          Cancel
-        </CompactButton>
-      ) : null}
+        </SendButton>
+        {showCancel ? (
+          <CompactButton
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn(TAP, "px-2")}
+            disabled={pending}
+            onClick={onCancel}
+            onKeyDown={onKeyDown}
+          >
+            Cancel
+          </CompactButton>
+        ) : null}
+      </div>
+      {length > COUNT_FROM ? <AnswerCount id={countId} length={length} over={over} /> : null}
     </form>
   );
 }
 
+/**
+ * Whether a keydown in the answer box sends: Enter, as a one-line field did,
+ * while Shift+Enter starts a new line. A touch keyboard has no Shift+Enter,
+ * so there Return is a new line and Send sends.
+ */
+function sendsOnEnter(event: KeyboardEvent<HTMLElement>, touch: boolean): boolean {
+  return (
+    event.key === "Enter" &&
+    !event.shiftKey &&
+    !touch &&
+    !event.nativeEvent.isComposing &&
+    event.target instanceof HTMLTextAreaElement
+  );
+}
+
+/** Before Send is disabled, move focus that would fall to the page back into the box. */
+function keepFocusInForm(form: HTMLFormElement): void {
+  const active = document.activeElement;
+  if (active === document.body || (active instanceof HTMLButtonElement && active.form === form)) {
+    form.querySelector("textarea")?.focus({ preventScroll: true });
+  }
+}
+
+/** The live count under Other…, and why Send refuses once it is `over` the limit. */
+function AnswerCount({ id, length, over }: { id: string; length: number; over: number }) {
+  return (
+    <p
+      id={id}
+      aria-live="polite"
+      className={cn(
+        "text-xs tabular-nums",
+        over > 0 ? "text-destructive-text" : "text-muted-foreground",
+      )}
+    >
+      {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
+      {over > 0 ? ` · Too long to send: cut ${characters(over)}` : null}
+    </p>
+  );
+}
+
 /** The answer box opens on request, so it takes focus as it mounts. */
-function focusOnMount(node: HTMLInputElement | null): void {
+function focusOnMount(node: HTMLTextAreaElement | null): void {
   if (node === null) return;
   node.focus();
   // A prefilled or restored draft continues where it ends.
@@ -2802,7 +2864,7 @@ function focusOnMount(node: HTMLInputElement | null): void {
  * typing the Ship answer itself is refused; Ship is its button's alone.
  */
 export function typedAnswerProblem(item: QueueItem, text: string): string | null {
-  if (item.kind !== "ask" || item.askKind !== "ship" || !isShipApproval(text.trim())) return null;
+  if (item.kind !== "ask" || item.askKind !== "ship" || !isShipApproval(text)) return null;
   return "Ship only with the Ship button; a typed answer holds the change";
 }
 

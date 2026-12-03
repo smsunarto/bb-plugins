@@ -290,7 +290,7 @@ describe("the answer retry", () => {
     ]);
     expect(health).toMatchObject({
       state: "health",
-      note: 'answer "A" not delivered after 6 sends; retry: bb captain ask resolve a1 --answer "A"',
+      note: 'answer "A" not delivered after 6 sends; retry: bb captain ask resolve a1',
     });
     expect(pushes()).toHaveLength(1);
     expect(pushes()[0]?.input).toMatchObject({ title: "Answer not delivered: Pick one" });

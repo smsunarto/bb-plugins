@@ -1,9 +1,18 @@
 import { describe, expect, test, vi } from "vitest";
 import { makeThreadResponse, PluginContextStaleError } from "@get-bb/plugin-sdk/testing";
-import { asksTag, CAPTAINS_TAG, crewTag, sinceTag, type RoutineRow } from "../contract/rpc.ts";
+import {
+  asksTag,
+  captainContract,
+  CAPTAINS_TAG,
+  crewTag,
+  sinceTag,
+  type RoutineRow,
+} from "../contract/rpc.ts";
 import { routinesTag } from "../contract/routines.ts";
 import { ROUTINE_ENV } from "./automations-client.ts";
+import { ASK_ANSWER_MAX } from "../contract/ask-answer.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
+import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import { NOTICE } from "./store.ts";
 import {
   captainHost,
@@ -14,6 +23,16 @@ import {
 } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
+
+/** A typed answer of exactly `length` characters over several lines. */
+function longAnswer(length: number): string {
+  const first =
+    "Keep the cache local because the shared workspace already gives every lane its own checkout and builds stay warm there.";
+  const filler = "\nThe next line carries more of the reasoning, word after word.";
+  let text = first;
+  while (text.length < length) text += filler;
+  return text.slice(0, length).trimEnd().padEnd(length, "x");
+}
 
 /** A Captain over bb-plugins with two tasks and one decision ask, a1, on BBPLUGINS-1. */
 async function bannerHost() {
@@ -172,13 +191,168 @@ describe("answering from the banner", () => {
       expect.objectContaining({
         kind: "health",
         key: NOTICE.answerHealth("a1"),
-        action: { kind: "retry-answer", askId: "a1", answer: "SQLite" },
+        action: { kind: "retry-answer", askId: "a1" },
       }),
     ]);
     // Retry is the same resolve; once the send lands the row leaves the queue.
     host.sendFails.delete(captainId);
     await rpc("resolveAsk", { askId: "a1", answer: "SQLite" });
     expect(await asks()).toEqual([]);
+  });
+
+  test("a 3,000-character answer over several lines reaches the Captain, the task and ask show whole", async () => {
+    const { host, captainId, rpc } = await bannerHost();
+    const answer = longAnswer(3_000);
+    expect(await rpc("resolveAsk", { askId: "a1", answer })).toEqual({
+      state: "answered",
+      warnings: [],
+    });
+    // The wake stays one line: the first line's preview and where the rest is.
+    const wake = host.sent.at(-1);
+    expect(wake).toMatchObject({ threadId: captainId });
+    expect(wake?.text).toBe(
+      '[captain] a1 answered "Keep the cache local because the shared workspace already gives every lane its own checkout and builds stay warm there…"' +
+        " (full answer: bb captain ask show a1) · BBPLUGINS-1 Pick the cache backend",
+    );
+    expect(host.tasks.comments.at(-1)?.body).toBe(`Answered (a1):\n\n${answer}`);
+
+    const shown = await host.harness.behavior.runCli(["ask", "show", "a1"]);
+    expect(shown.exitCode).toBe(0);
+    const [line, ...rest] = shown.stdout.split("\n");
+    expect(line).toContain("Keep the cache local because");
+    expect(line).toContain("by user");
+    expect(rest.join("\n")).toBe(`\n${answer}\n`);
+    const json = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+    expect(JSON.parse(json.stdout).results[0].answer).toBe(answer);
+  });
+
+  describe.each([
+    {
+      path: "the resolveAsk RPC",
+      // bb answers a schema refusal with one generic message; the schema's own is below.
+      refused: (_refusal: string) => "rpc input validation failed",
+      send: (
+        rpc: (method: string, input: unknown) => Promise<unknown>,
+        _host: CaptainHost,
+        raw: string,
+      ) => rpc("resolveAsk", { askId: "a1", answer: raw }),
+    },
+    {
+      path: "bb captain ask resolve",
+      refused: (refusal: string) => refusal,
+      send: async (
+        _rpc: (method: string, input: unknown) => Promise<unknown>,
+        host: CaptainHost,
+        raw: string,
+      ) => {
+        const result = await host.harness.behavior.runCli([
+          "ask",
+          "resolve",
+          "a1",
+          "--answer",
+          raw,
+        ]);
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+      },
+    },
+  ])("$path applies the answer rule", ({ send, refused }) => {
+    test.each(ANSWER_CASES)("$name", async (each) => {
+      const { host, rpc, asks } = await bannerHost();
+      const sending = send(rpc, host, each.raw);
+      if ("stored" in each) {
+        await sending;
+        const shown = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+        expect(JSON.parse(shown.stdout).results[0].answer).toBe(each.stored);
+        return;
+      }
+      await expect(sending).rejects.toThrow(refused(each.refusal));
+      expect(await asks()).toEqual([expect.objectContaining({ key: "ask:a1", answer: null })]);
+      expect(host.tasks.comments.map((comment) => comment.body)).not.toContainEqual(
+        expect.stringContaining("Answered"),
+      );
+    });
+  });
+
+  test.each(ANSWER_CASES)(
+    "the resolveAsk schema gives the rule's own reason: $name",
+    async (each) => {
+      const result = await captainContract.resolveAsk.input["~standard"].validate({
+        askId: "a1",
+        answer: each.raw,
+      });
+      const issues = "issues" in result ? (result.issues ?? []) : [];
+      expect(issues.map((issue) => issue.message)).toEqual("stored" in each ? [] : [each.refusal]);
+    },
+  );
+
+  test("an answer recorded past today's limit is still sent again by its ask id", async () => {
+    const { host, captainId, rpc, asks } = await bannerHost();
+    // Before the 4,000 limit, ask resolve took a one-line answer of any length.
+    const legacy = "a".repeat(ASK_ANSWER_MAX + 1);
+    host.server.store.answerAsk("a1", legacy, "user", Date.now());
+    host.sendFails.add(captainId);
+    await expect(rpc("resolveAsk", { askId: "a1" })).resolves.toMatchObject({
+      state: "undelivered",
+    });
+    const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1"]);
+    expect(cli.stderr).toContain("answer not delivered");
+    host.sendFails.delete(captainId);
+    await expect(rpc("resolveAsk", { askId: "a1" })).resolves.toEqual({
+      state: "answered",
+      warnings: [],
+    });
+    expect(host.sent.at(-1)?.text).toBe(
+      `[captain] a1 answered "${"a".repeat(120)}…" (full answer: bb captain ask show a1) · BBPLUGINS-1 Pick the cache backend`,
+    );
+    expect(await asks()).toEqual([]);
+    const shown = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+    expect(JSON.parse(shown.stdout).results[0].answer).toBe(legacy);
+  });
+
+  test("ask resolve with no answer is refused while the ask has none", async () => {
+    const { host } = await bannerHost();
+    const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1"]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stderr).toContain("a1 has no answer to send again");
+  });
+
+  test("a short answer with a trailing newline reaches the Captain whole, stored as typed", async () => {
+    const { host, rpc } = await bannerHost();
+    await rpc("resolveAsk", { askId: "a1", answer: "Redis\n" });
+    expect(host.sent.at(-1)?.text).toBe(
+      '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
+    );
+    const shown = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+    expect(JSON.parse(shown.stdout).results[0].answer).toBe("Redis\n");
+  });
+
+  test("option answers keep their one-line wake and comment", async () => {
+    const { host, rpc } = await bannerHost();
+    await rpc("resolveAsk", { askId: "a1", answer: "Redis" });
+    expect(host.sent.at(-1)?.text).toBe(
+      '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
+    );
+    expect(host.tasks.comments.at(-1)?.body).toBe("Answered: Redis (a1)");
+  });
+
+  test("a long answer's undelivered health row previews it, and Retry sends it whole by id", async () => {
+    const { host, captainId, rpc, as, asks } = await bannerHost();
+    host.sendFails.add(captainId);
+    const answer = longAnswer(1_000);
+    for (let attempt = 0; attempt < ANSWER_MAX_ATTEMPTS; attempt += 1) {
+      await rpc("resolveAsk", { askId: "a1", answer });
+    }
+    const status = await as(["status", "--all"]);
+    expect(status.stdout).toContain("retry: bb captain ask resolve a1");
+    expect(status.stdout).not.toContain(answer.slice(0, 200));
+    // The banner's Retry names the ask; the server sends its recorded answer.
+    expect(await asks()).toEqual([
+      expect.objectContaining({ kind: "health", action: { kind: "retry-answer", askId: "a1" } }),
+    ]);
+    host.sendFails.delete(captainId);
+    await rpc("resolveAsk", { askId: "a1" });
+    expect(await asks()).toEqual([]);
+    expect(host.sent.at(-1)?.text).toContain("(full answer: bb captain ask show a1)");
   });
 });
 
