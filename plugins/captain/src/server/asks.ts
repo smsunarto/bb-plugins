@@ -754,14 +754,13 @@ function retryDelayMs(attempt: number): number {
 }
 
 /**
- * The asks whose answer is being sent right now, per store, each until the
- * time its attempt's backoff ends. The CLI, the RPCs and the background
- * check all run in the plugin's one server process, so this tells a send in
- * flight from one that failed and may be retried. A send that never settles
- * (the check gives up on it at its deadline) holds no longer than its
- * backoff, so its answer still retries and reaches its cap.
+ * The asks whose answer is being sent right now, per store. The CLI, the RPCs
+ * and the background check all run in the plugin's one server process, so
+ * this tells a send in flight from one that failed. A send stays claimed
+ * until it settles, however long that takes: an answer is never sent twice,
+ * and a retry follows only an actual failure.
  */
-const sending = new WeakMap<object, Map<string, number>>();
+const sending = new WeakMap<object, Set<string>>();
 
 /**
  * Send the Captain one line with the answer, or with its preview and the
@@ -776,22 +775,20 @@ export async function deliverAnswer(
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
 ): Promise<string | null> {
-  const inFlight = sending.get(deps.store) ?? new Map<string, number>();
+  const inFlight = sending.get(deps.store) ?? new Set<string>();
   sending.set(deps.store, inFlight);
   const attempt = ask.deliveryAttempts + 1;
-  const until = deps.now() + retryDelayMs(attempt);
   if (
-    (inFlight.get(ask.id) ?? 0) > deps.now() ||
-    !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, until)
+    inFlight.has(ask.id) ||
+    !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, deps.now() + retryDelayMs(attempt))
   ) {
     return "answer not delivered to the Captain: another send of it is in flight";
   }
-  inFlight.set(ask.id, until);
+  inFlight.add(ask.id);
   try {
     return await sendAnswer(deps, ask);
   } finally {
-    // A newer send of the same ask may have taken the slot after this one expired.
-    if (inFlight.get(ask.id) === until) inFlight.delete(ask.id);
+    inFlight.delete(ask.id);
   }
 }
 

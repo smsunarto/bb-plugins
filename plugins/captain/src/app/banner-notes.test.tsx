@@ -390,29 +390,17 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   );
 });
 
-test("Dismiss all clears every answer and result note, and leaves blockers and asks", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-  const { slot, of } = render([decision], [answer, result, blocker]);
-  const all = await slot.findByTestId("captain-dismiss-all");
-  expect(all.getAttribute("aria-label")).toBe("Dismiss all 2 updates");
-  fireEvent.click(all);
-  await waitFor(() => expect(slot.queryByText("Tasks reads use one index")).toBeNull());
-  expect(slot.getByTestId("captain-needs-you").textContent).toContain("Dev Mac is offline");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10);
-  });
-  await waitFor(() =>
-    expect(of("dismissNote")).toEqual([
-      { captainId: CAPTAIN, noteId: "n1" },
-      { captainId: CAPTAIN, noteId: "n2" },
-    ]),
-  );
-});
-
-test("one informing note offers no Dismiss all", async () => {
-  const { slot } = render([decision], [answer, blocker]);
+test("the header keeps the counts' badges, with no updates label and no Dismiss all", async () => {
+  const { slot } = render([decision], [answer, result, blocker]);
+  const card = await slot.findByTestId("captain-needs-you");
   await slot.findAllByRole("tab");
   expect(slot.queryByTestId("captain-dismiss-all")).toBeNull();
+  expect(within(card).queryByRole("button", { name: /Dismiss all/u })).toBeNull();
+  const counts = card.querySelector('[aria-live="polite"]')!;
+  // The updates badge stays; its word is for screen readers only.
+  const word = [...counts.querySelectorAll("span")].find((span) => span.textContent === "updates");
+  expect(word?.className).toContain("sr-only");
+  expect(counts.textContent).toContain("2");
 });
 
 test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {

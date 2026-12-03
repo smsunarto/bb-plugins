@@ -129,18 +129,23 @@ describe("Dismiss on an ask", () => {
     expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1);
   });
 
-  test("a send that never settles holds no longer than its backoff", async () => {
+  test("a held send stays claimed past its retry time, so a late success wakes once (round 2, finding 2)", async () => {
     const { host, captainId, user, rpc, wakes } = await dismissHost();
-    host.threadHolds.send = new Promise<void>(() => {});
-    void rpc("dismiss", { captainId, key: "ask:a1" });
+    let release = () => {};
+    host.threadHolds.send = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dismissed = rpc("dismiss", { captainId, key: "ask:a1" });
     await vi.waitFor(() => expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1));
     host.threadHolds.send = null;
-    const held = await user(["ask", "resolve", "a1"]);
-    expect(held.stdout + held.stderr).toContain("another send of it is in flight");
     host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0) + 1);
     const retried = await user(["ask", "resolve", "a1"]);
-    expect(retried.exitCode, retried.stderr).toBe(0);
+    expect(retried.stdout + retried.stderr).toContain("another send of it is in flight");
+    await host.server.check.pass();
+    release();
+    await dismissed;
     expect(wakes()).toEqual([WAKE]);
+    expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1);
   });
 
   test("a failed wake keeps the Dismiss, and the background check sends it later", async () => {
@@ -265,16 +270,16 @@ describe("Dismiss on a crew row", () => {
       payload: { kind: "approval", title, subject: { kind: "command_execution" }, data: null },
     });
     env.host.interactions.set(thread, [interaction("int_1", "Run the migration")]);
-    const rev = async () =>
-      (await env.crew()).find((row) => row["key"] === "blocked:int_1")?.["rev"];
-    return { ...env, thread, interaction, rev };
+    const dismiss = (id: string) =>
+      env.rpc("dismiss", { captainId: env.captainId, key: `blocked:${id}`, threadId: thread });
+    return { ...env, thread, interaction, dismiss };
   }
 
   test("only hides the row: the interaction stays pending and untouched", async () => {
-    const { host, captainId, rpc, crew, thread, rev } = await blockedHost();
+    const { host, captainId, rpc, crew, thread, dismiss } = await blockedHost();
     const [row] = await crew();
-    expect(row).toMatchObject({ key: "blocked:int_1", rev: expect.any(String) });
-    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: await rev() });
+    expect(row).toMatchObject({ key: "blocked:int_1", threadId: thread });
+    await dismiss("int_1");
     expect(await crew()).toEqual([]);
     expect(host.interactions.get(thread)?.[0]).toMatchObject({ id: "int_1", status: "pending" });
     // The fake's interactions API can only list and get: any answer, deny or cancel would throw.
@@ -285,31 +290,60 @@ describe("Dismiss on a crew row", () => {
     expect(await rpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 1 });
   });
 
-  test("a dismissal belongs to its revision: once another is seen it expires for good (finding 8)", async () => {
-    const { host, captainId, rpc, crew, thread, interaction, rev } = await blockedHost();
-    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: await rev() });
+  test("is keyed to the interaction id: it stays hidden while pending, and a new request shows (round 2, findings 3, 4, 7)", async () => {
+    const { host, rpc, crew, thread, interaction, dismiss, captainId } = await blockedHost();
+    await dismiss("int_1");
     expect(await crew()).toEqual([]);
+    // The same request, changed: nothing is compared, so it stays hidden.
     host.interactions.set(thread, [interaction("int_1", "Run the migration again")]);
-    expect(await crew()).toEqual([expect.objectContaining({ key: "blocked:int_1" })]);
-    // Back to what was dismissed: it stays shown, and a new interaction shows too.
+    expect(await crew()).toEqual([]);
     host.interactions.set(thread, [
       interaction("int_1", "Run the migration"),
       interaction("int_2", "Push the branch"),
     ]);
-    expect((await crew()).map((item) => item["key"])).toEqual(["blocked:int_1", "blocked:int_2"]);
+    expect((await crew()).map((item) => item["key"])).toEqual(["blocked:int_2"]);
+    // A request no longer pending is refused, writing nothing.
+    host.interactions.set(thread, [interaction("int_2", "Push the branch")]);
+    await expect(dismiss("int_9")).rejects.toThrow("blocked:int_9 is no longer pending");
+    expect(host.server.store.noticeDismissed("blocked:int_9")).toBe(false);
+    await dismiss("int_2");
+    expect(await rpc("crew", { captainId })).toEqual({ items: [] });
   });
 
-  test("a Dismiss sent for an older revision is refused and leaves the newer dismissal alone (finding 7)", async () => {
-    const { host, captainId, rpc, crew, thread, interaction, rev } = await blockedHost();
-    const first = await rev();
-    host.interactions.set(thread, [interaction("int_1", "Run the migration again")]);
-    const second = await rev();
-    expect(second).not.toBe(first);
-    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: second });
-    await expect(rpc("dismiss", { captainId, key: "blocked:int_1", rev: first })).rejects.toThrow(
-      "the request changed since you dismissed it",
+  test("needs a live Captain's banner: another thread's scope is refused, writing nothing (round 2, finding 5)", async () => {
+    const { host, rpc, thread } = await blockedHost();
+    host.interactions.set(thread, [
+      {
+        id: "pint_own",
+        threadId: thread,
+        status: "pending",
+        createdAt: 2_000,
+        origin: { kind: "plugin", pluginId: "scott-secrets", rendererId: "secret-request" },
+        payload: { kind: "plugin", title: "Secrets for KEY", data: { fields: [{ name: "KEY" }] } },
+      },
+    ]);
+    await expect(
+      rpc("dismiss", { captainId: thread, key: "blocked:pint_own", threadId: thread }),
+    ).rejects.toThrow(`${thread} is not a live Captain`);
+    expect(host.server.store.noticeDismissed("blocked:pint_own")).toBe(false);
+  });
+
+  test("an answer's health row is dismissed only while it shows (round 2, finding 6)", async () => {
+    const { host, captainId, rpc, asks } = await dismissHost();
+    const key = NOTICE.answerHealth("a1");
+    await expect(rpc("dismiss", { captainId, key })).rejects.toThrow(
+      `${key} is not on this Captain's banner`,
     );
-    expect(await crew()).toEqual([]);
+    expect(host.server.store.noticeDismissed(key)).toBe(false);
+    host.sendFails.add(captainId);
+    await rpc("resolveAsk", { askId: "a1", answer: "Redis" }).catch(() => undefined);
+    for (let send = 0; send < 6; send += 1) {
+      host.setNow(host.now() + 60 * 60_000);
+      await host.server.check.pass();
+    }
+    expect((await asks()).map((item) => item["key"])).toEqual([key]);
+    await rpc("dismiss", { captainId, key });
+    expect(await asks()).toEqual([]);
   });
 
   test.each([["open"], ["snoozed"]])(
@@ -363,7 +397,7 @@ describe("Dismiss on a crew row", () => {
         };
       const row = (await read()).items.find((item) => item["key"] === "blocked:pint_key");
       expect(row).toMatchObject({ claim: expect.objectContaining({ askId: "a2" }) });
-      await rpc("dismiss", { captainId, key: "blocked:pint_key", rev: row?.["rev"] });
+      await rpc("dismiss", { captainId, key: "blocked:pint_key", threadId: captainId });
       const after = await read();
       expect(after.items.map((item) => item["key"])).not.toContain("blocked:pint_key");
       // The step still finds its bound request.
@@ -398,10 +432,10 @@ describe("Dismiss writes only the calling Captain's rows (finding 10)", () => {
         payload: { kind: "approval", title: "Run it", subject: { kind: "command_execution" } },
       },
     ]);
-    const [row] = await crew();
     await expect(
-      rpc("dismiss", { captainId: other, key: "blocked:int_1", rev: row?.["rev"] }),
+      rpc("dismiss", { captainId: other, key: "blocked:int_1", threadId: thread }),
     ).rejects.toThrow("blocked:int_1 is not on this Captain's banner");
+    expect(host.server.store.noticeDismissed("blocked:int_1")).toBe(false);
     await expect(rpc("dismiss", { captainId: other, key: "ask:a1" })).rejects.toThrow(
       `no ask:a1 on ${other}`,
     );

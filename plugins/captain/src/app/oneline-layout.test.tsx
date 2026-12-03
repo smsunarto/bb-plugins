@@ -259,7 +259,8 @@ const SURFACES: Surface[] = [
     "Implement needs secrets",
   ]),
   bannerSurface("banner: sudo approval", { crew: [sudo] }, /waiting/u, ["Implement needs sudo"]),
-  bannerSurface("banner: crew plan", { crew: [planRequest] }, /waiting/u, []),
+  // A lone plan shows no header, so wait on its own line.
+  bannerSurface("banner: crew plan", { crew: [planRequest] }, /waits for your review/u, []),
   bannerSurface("banner: crew form", { crew: [form] }, /waiting/u, ["Implement needs you"]),
   bannerSurface("banner: health", { asks: [health] }, /waiting/u, [health.title]),
   bannerSurface("banner: answer note", { notes: [note("n1", "answer")] }, NOTE, [NOTE]),

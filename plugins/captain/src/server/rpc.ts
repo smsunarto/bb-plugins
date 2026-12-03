@@ -99,19 +99,25 @@ async function asUser<T>(
 }
 
 /**
- * Dismiss for every banner row but a note, the user's only. The banner sends
- * it once its Undo window has passed, so it is final here: an ask closes and
- * its Captain is woken at once; a crew or health row is hidden.
+ * Dismiss for every banner row but a note, the user's only, on a live
+ * Captain's banner. The banner sends it once its Undo window has passed, so
+ * it is final here: an ask closes and its Captain is woken at once; a crew or
+ * health row is hidden.
  */
-function dismissHandlers(deps: CommandDeps, readCrew: (captainId: string) => CrewSnapshot) {
+function dismissHandlers(deps: CommandDeps, live: (captainId: string) => void) {
   return {
     dismiss: (
-      { captainId, key, rev }: { captainId: string; key: string; rev?: string | undefined },
+      {
+        captainId,
+        key,
+        threadId,
+      }: { captainId: string; key: string; threadId?: string | undefined },
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
     ) =>
       asUser(caller, "only the user can dismiss a banner item", async () => {
+        live(captainId);
         if (!key.startsWith("ask:")) {
-          await dismissRow(deps, captainId, key, rev, readCrew);
+          await dismissRow(deps, captainId, key, threadId);
           return { dismissedAt: deps.now() };
         }
         const ask = deps.store.ask(key.slice("ask:".length));
@@ -207,7 +213,7 @@ export function registerRpc(
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
     ...noteHandlers(deps),
-    ...dismissHandlers(deps, readCrew),
+    ...dismissHandlers(deps, live),
     crew: async ({ captainId }) => {
       live(captainId);
       const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);

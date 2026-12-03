@@ -2,28 +2,32 @@
  * Dismiss on every banner item, and the few seconds of Undo after it.
  *
  * - The banner hides a dismissed item at once and holds the Dismiss for
- *   `DISMISS_UNDO_MS`. Undo inside that window sends nothing; only when the
- *   window passes is the Dismiss sent, once. Should the banner close first,
- *   nothing was dismissed and the item shows again.
+ *   `DISMISS_UNDO_MS` in `dismiss-store.ts`, which outlives the banner. Undo
+ *   inside that window sends nothing; when the window passes the Dismiss is
+ *   sent once, wherever the user is in the app. Closing or reloading the app
+ *   first drops it: nothing was dismissed and the item shows again.
  * - Sent, an ask closes as dismissed ("not now", never an answer) and its
- *   Captain is woken at once; a crew or health row is only hidden, and the
- *   crew thread's own form is never answered, denied or cancelled; a note is
- *   taken off the banner.
+ *   Captain is woken at once; a crew row is hidden by its interaction id and
+ *   a health row by its key, and the crew thread's own form is never
+ *   answered, denied or cancelled; a note is taken off the banner.
  * - A refused Dismiss brings the item back (or leaves it gone if it was
- *   answered meanwhile) and shows the server's reason.
+ *   answered meanwhile) and shows each item with the server's reason.
  */
 import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
+import { useMemo } from "react";
+import type { QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-
-/** How long a refused Dismiss's reason stays under the banner. */
-const DISMISS_FAILURE_MS = 10_000;
+import {
+  dismissItems,
+  undoDismissals,
+  useDismissState,
+  type DismissRefusal,
+} from "./dismiss-store.ts";
 
 /** The reads banner items come from. */
 export type ItemRead = "asks" | "crew" | "notes";
@@ -71,16 +75,13 @@ export function DismissButton({
 /** What the Undo bar offers: every dismissed item still inside its window. */
 export type Dismissed = { items: readonly QueueItem[]; label: string };
 
-/** Dismisses the server refused: their items are back, or gone if answered meanwhile. */
-export type DismissFailure = { labels: readonly string[]; reason: string };
-
 /**
  * Dismiss and Undo for one Captain's banner. `dismiss` hides each item and
- * starts its own Undo window; when a window passes, that item's Dismiss is
- * sent. `undo` cancels every window still open and returns those items, and
- * sends nothing. `shown` is `items` without those in their window or whose
- * Dismiss is in flight; `showing` is whether the Undo bar or a refusal shows.
- * Leaving the banner drops the windows still open.
+ * starts its own Undo window in the dismiss store; when a window passes, that
+ * item's Dismiss is sent, even if the banner is gone by then. `undo` cancels
+ * every window still open, sends nothing and returns those items. `shown` is
+ * `items` without those in their window or being sent; `showing` is whether
+ * the Undo bar or a refusal shows.
  */
 export function useDismiss(
   captainId: string,
@@ -114,93 +115,43 @@ export function useDismiss(
     method: "dismissNote",
     optimistic: ({ noteId }, cache) => remove(`note:${noteId}`, cache),
   });
-  const [pending, setPending] = useState<readonly QueueItem[]>([]);
-  const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
-  const [failure, setFailure] = useState<DismissFailure | null>(null);
-  const timers = useRef(new Map<string, number>());
-  // Leaving the banner inside a window sends nothing: the item shows again next time.
-  useEffect(() => {
-    const open = timers.current;
-    return () => {
-      for (const timer of open.values()) window.clearTimeout(timer);
-      open.clear();
-    };
-  }, []);
-  useEffect(() => {
-    if (failure === null) return;
-    const timer = window.setTimeout(() => setFailure(null), DISMISS_FAILURE_MS);
-    return () => window.clearTimeout(timer);
-  }, [failure]);
-
-  const toggleSending = (key: string, on: boolean) =>
-    setSending((current) => {
-      const next = new Set(current);
-      if (on) next.add(key);
-      else next.delete(key);
-      return next;
+  const state = useDismissState(captainId);
+  // The calls are taken at the press, so they still send once the banner is gone.
+  const send = (item: QueueItem) =>
+    item.kind === "note"
+      ? dismissNote.mutate({ captainId, noteId: item.id })
+      : dismissItem.mutate({
+          captainId,
+          key: item.key,
+          ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
+        });
+  const dismiss = (list: readonly QueueItem[]) =>
+    dismissItems(captainId, list, {
+      send,
+      refused: (item) => refetch(readOf(item.key)),
+      labelOf,
     });
-  /** The window passed: send this item's Dismiss, once, with what it showed when pressed. */
-  const commit = (item: QueueItem) => {
-    timers.current.delete(item.key);
-    setPending((current) => current.filter((each) => each.key !== item.key));
-    toggleSending(item.key, true);
-    const sent =
-      item.kind === "note"
-        ? dismissNote.mutate({ captainId, noteId: item.id })
-        : dismissItem.mutate({
-            captainId,
-            key: item.key,
-            ...(item.kind === "blocked" && item.rev !== undefined ? { rev: item.rev } : {}),
-          });
-    sent
-      .catch((error: unknown) => {
-        const reason = (error as Error).message;
-        setFailure((current) => ({
-          labels: [...(current?.labels ?? []), labelOf(item)],
-          reason: current?.reason ?? reason,
-        }));
-        // A refusal carries no refresh: read again, so an item answered elsewhere stays gone.
-        refetch(readOf(item.key));
-      })
-      .finally(() => toggleSending(item.key, false));
-  };
-  const dismiss = (items: readonly QueueItem[]) => {
-    const fresh = items.filter((item) => !timers.current.has(item.key) && !sending.has(item.key));
-    if (fresh.length === 0) return;
-    setFailure(null);
-    for (const item of fresh) {
-      timers.current.set(
-        item.key,
-        window.setTimeout(() => commit(item), DISMISS_UNDO_MS),
-      );
-    }
-    setPending((current) => [...current, ...fresh]);
-  };
-  /** Cancel every open window; returns the items it brought back. */
-  const undo = (): readonly QueueItem[] => {
-    for (const item of pending) {
-      const timer = timers.current.get(item.key);
-      if (timer !== undefined) window.clearTimeout(timer);
-      timers.current.delete(item.key);
-    }
-    setPending([]);
-    return pending;
-  };
   const shown = useMemo(() => {
-    if (pending.length === 0 && sending.size === 0) return items;
-    const hidden = new Set([...pending.map((item) => item.key), ...sending]);
+    if (state.pending.length === 0 && state.sending.size === 0) return items;
+    const hidden = new Set([...state.pending.map((item) => item.key), ...state.sending]);
     return items.filter((item) => !hidden.has(item.key));
-  }, [items, pending, sending]);
-  const first = pending[0];
+  }, [items, state.pending, state.sending]);
+  const first = state.pending[0];
   const dismissed: Dismissed | null =
     first === undefined
       ? null
       : {
-          items: pending,
-          label: pending.length === 1 ? labelOf(first) : `${pending.length} items`,
+          items: state.pending,
+          label: state.pending.length === 1 ? labelOf(first) : `${state.pending.length} items`,
         };
-  const showing = dismissed !== null || failure !== null;
-  return { dismiss, undo, dismissed, failure, shown, showing };
+  return {
+    dismiss,
+    undo: () => undoDismissals(captainId),
+    dismissed,
+    refused: state.refused,
+    shown,
+    showing: dismissed !== null || state.refused.length > 0,
+  };
 }
 
 type RemoveCache = Parameters<
@@ -214,18 +165,20 @@ type RemoveCache = Parameters<
  */
 export function UndoBar({
   dismissed,
-  failure,
+  refused,
   onUndo,
 }: {
   /** Null once every window closed. */
   dismissed: Dismissed | null;
-  failure: DismissFailure | null;
+  refused: readonly DismissRefusal[];
   onUndo: () => void;
 }) {
-  if (dismissed === null && failure === null) return null;
+  if (dismissed === null && refused.length === 0) return null;
   return (
     <>
-      {failure === null ? null : <FailureLine failure={failure} />}
+      {groupRefusals(refused).map((line) => (
+        <FailureLine key={line} text={line} />
+      ))}
       {dismissed === null ? null : (
         <output
           data-captain-undo=""
@@ -263,14 +216,20 @@ export function UndoBar({
 }
 
 /**
- * `Couldn't dismiss <item>: <reason>`, naming the items the server refused.
- * A message, so it wraps: the reason is what the user needs on a phone too.
+ * One line per reason the server gave: `Couldn't dismiss <items>: <reason>`,
+ * naming every item refused for it.
  */
-function FailureLine({ failure }: { failure: DismissFailure }) {
-  const [only] = failure.labels;
-  const what =
-    failure.labels.length === 1 && only !== undefined ? only : `${failure.labels.length} items`;
-  const text = `Couldn't dismiss ${what}: ${failure.reason}`;
+function groupRefusals(refused: readonly DismissRefusal[]): string[] {
+  const byReason = new Map<string, string[]>();
+  for (const { label, reason } of refused)
+    byReason.set(reason, [...(byReason.get(reason) ?? []), label]);
+  return [...byReason].map(
+    ([reason, labels]) => `Couldn't dismiss ${labels.join(", ")}: ${reason}`,
+  );
+}
+
+/** A refusal line. A message, so it wraps: the reason is what the user needs on a phone too. */
+function FailureLine({ text }: { text: string }) {
   return (
     <output
       data-captain-dismiss-failed=""

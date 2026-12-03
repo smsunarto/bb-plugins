@@ -9,6 +9,7 @@ export default defineConfig({
     name: "bb-plugin-captain",
     include: ["src/**/*.test.{ts,tsx}"],
     globalSetup: ["../../scripts/test-tmp-root.mjs"],
+    setupFiles: ["./test/dismissals-setup.ts"],
     exclude: ["node_modules/**"],
   },
 });

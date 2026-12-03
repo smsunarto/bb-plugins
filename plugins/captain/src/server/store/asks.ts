@@ -665,34 +665,25 @@ export function noticesTables(db: Database) {
       ).run(key, at, defer.snoozedUntil ?? null, defer.skipOrder ?? null, clear);
     },
     /**
-     * Dismiss on a banner row with no ask: hide the row while it still shows
-     * `rev` (what its interaction asks; "" for a row whose key already names
-     * its condition). Nothing else about the row changes.
+     * Dismiss on a banner row with no ask: hide it. A crew row's key is its
+     * interaction id, so a new request shows; a health row's key names its
+     * condition. Nothing else about the row changes.
      */
-    dismissNotice(key: string, rev: string, at: number): void {
+    dismissNotice(key: string, at: number): void {
       db.prepare(
-        `INSERT INTO notices (key, first_seen, dismissed_at, dismissed_rev) VALUES (?, ?, ?, ?)
-         ON CONFLICT (key) DO UPDATE SET dismissed_at = excluded.dismissed_at,
-           dismissed_rev = excluded.dismissed_rev`,
-      ).run(key, at, at, rev);
+        `INSERT INTO notices (key, first_seen, dismissed_at) VALUES (?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+      ).run(key, at, at);
     },
-    /**
-     * Whether the row, now showing `rev`, stays hidden. A dismissal belongs to
-     * the rev it was made on: once the row shows another, it expires for good,
-     * so the row stays shown even if its interaction changes back.
-     */
-    noticeDismissed(key: string, rev: string): boolean {
-      const row = db
-        .prepare<[string], { dismissed_rev: string | null }>(
-          "SELECT dismissed_rev FROM notices WHERE key = ? AND dismissed_at IS NOT NULL",
-        )
-        .get(key);
-      if (row === undefined) return false;
-      if (row.dismissed_rev === rev) return true;
-      db.prepare(
-        "UPDATE notices SET dismissed_at = NULL, dismissed_rev = NULL WHERE key = ? AND dismissed_rev IS ?",
-      ).run(key, row.dismissed_rev);
-      return false;
+    /** Whether the user dismissed this row. */
+    noticeDismissed(key: string): boolean {
+      return (
+        db
+          .prepare<[string], { one: number }>(
+            "SELECT 1 AS one FROM notices WHERE key = ? AND dismissed_at IS NOT NULL",
+          )
+          .get(key) !== undefined
+      );
     },
     noticeDefer(key: string): Defer {
       const row = db

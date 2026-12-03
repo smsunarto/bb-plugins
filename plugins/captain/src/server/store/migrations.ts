@@ -505,9 +505,8 @@ function addStepsColumns(db: Database, askColumns: readonly { name: string }[]):
 }
 
 /**
- * The banner's Dismiss (BBP-281): when the user dismissed an ask, and on a
- * row with no ask (a crew interaction, a health row) when it was dismissed
- * and what the row showed then.
+ * The banner's Dismiss (BBP-281): when the user dismissed an ask, and when a
+ * row with no ask (a crew interaction, a health row) was dismissed.
  */
 function addDismissColumns(db: Database, askColumns: readonly { name: string }[]): void {
   const askNames = new Set(askColumns.map(({ name }) => name));
@@ -523,5 +522,4 @@ function addDismissColumns(db: Database, askColumns: readonly { name: string }[]
   if (noticeColumns.length === 0) return;
   const names = new Set(noticeColumns.map(({ name }) => name));
   if (!names.has("dismissed_at")) db.exec("ALTER TABLE notices ADD COLUMN dismissed_at INTEGER");
-  if (!names.has("dismissed_rev")) db.exec("ALTER TABLE notices ADD COLUMN dismissed_rev TEXT");
 }

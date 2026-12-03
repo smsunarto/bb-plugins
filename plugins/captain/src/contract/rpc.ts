@@ -179,7 +179,6 @@ const blockedItem = z
     plan: z.string().nullable().optional(),
     browser: browserSession.nullable().optional(),
     formIndex: z.number().int().nonnegative().optional(),
-    rev: z.string().max(64).optional(),
     task: z.string().nullable(),
     role: z.string().nullable(),
     since: z.number(),
@@ -702,10 +701,10 @@ export const captainContract = defineRpcContract({
    * Dismiss an ask, a crew row or a health row from the banner, once its Undo
    * window has passed in the client. An ask closes as dismissed ("not now",
    * never an answer or Ship approval) and its Captain is woken at once; a
-   * crew or health row is only hidden while it shows `rev`, and its
-   * interaction is never answered, denied or cancelled. Notes take
-   * `dismissNote`. Refused when the row is not this Captain's, or a crew
-   * row's interaction changed since `rev`.
+   * crew row is hidden while its interaction id is pending (`threadId` names
+   * the thread it is pending on) and is never answered, denied or cancelled;
+   * a health row is hidden by its key. Notes take `dismissNote`. Refused,
+   * writing nothing, when the row is not showing on this live Captain's banner.
    */
   dismiss: {
     experimental_description:
@@ -714,7 +713,7 @@ export const captainContract = defineRpcContract({
       .object({
         captainId: threadId,
         key: z.string().regex(DEFERRABLE_KEY),
-        rev: z.string().max(64).optional(),
+        threadId: threadId.optional(),
       })
       .strict(),
     output: z.object({ dismissedAt: z.number() }).strict(),

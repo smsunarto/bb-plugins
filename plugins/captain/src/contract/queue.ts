@@ -120,11 +120,6 @@ export type BlockedItem = {
   browser?: BrowserSessionRef | null;
   /** Its place among the thread's pending interactions, the order bb shows their forms in. */
   formIndex?: number;
-  /**
-   * What the interaction asks, as a short digest: a Dismiss hides the row only
-   * while this stays the same, so a changed interaction shows again.
-   */
-  rev?: string;
   task: string | null;
   role: string | null;
   since: number;
