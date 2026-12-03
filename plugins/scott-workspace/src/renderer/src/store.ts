@@ -131,6 +131,8 @@ export interface Toast {
   leaving?: boolean;
   /** A button beside the message, like Reveal in Finder. */
   action?: { label: string; run: () => void };
+  /** Kept while newer toasts arrive, with no countdown, until `closeToast` (`holdToast`). */
+  pinned?: true;
 }
 
 export interface Display {
@@ -535,20 +537,36 @@ export function toast(
         )
       : undefined;
   const id = same?.id ?? ++toastId;
-  const all = [
+  const all: Toast[] = [
     ...state.toasts.filter((t) => t !== same),
-    { id, msg, undoable, tone, ...(action ? { action } : {}) },
+    {
+      id,
+      msg,
+      undoable,
+      tone,
+      ...(action ? { action } : {}),
+      ...(same?.pinned ? { pinned: true } : {}),
+    },
   ];
-  for (const dropped of all.slice(0, -3)) toastTimers.clear(dropped.id);
-  setUI({ toasts: all.slice(-3) });
-  toastTimers.start(id, toastDuration(tone, undoable || !!action));
+  // The oldest go first, a pinned one last.
+  while (all.length > 3) {
+    const at = Math.max(
+      0,
+      all.findIndex((t) => !t.pinned),
+    );
+    toastTimers.clear(all[at]!.id);
+    all.splice(at, 1);
+  }
+  setUI({ toasts: all });
+  if (!same?.pinned) toastTimers.start(id, toastDuration(tone, undoable || !!action));
   return id;
 }
 
-/** Shows a toast with no countdown, until `closeToast` (a wait that lasts as long as it lasts). */
+/** Shows a toast with no countdown that newer toasts don't push out, until `closeToast`: a wait, as long as it lasts. */
 export function holdToast(msg: string): number {
   const id = toast(msg);
   toastTimers.clear(id);
+  setUI((s) => ({ toasts: s.toasts.map((x) => (x.id === id ? { ...x, pinned: true } : x)) }));
   return id;
 }
 

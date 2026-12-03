@@ -143,7 +143,7 @@ describe("round 2, finding 8: nothing is kept for drafts and editors that are do
       told: 0,
       sources: 0,
     });
-    expect(a.data.retained()).toEqual({ pending: 0, creating: 0 });
+    expect(a.data.retained()).toEqual({ pending: 0, creating: 0, told: 0 });
   });
 });
 

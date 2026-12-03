@@ -1,7 +1,7 @@
-// BBP-250 round 11: the reviewer's repros, in real tabs (testing/windows.ts). A same-title resave folds into the rename
-// it repeats and takes no history step. Every restore, in a press that moves past a step, waits for the writes sent
-// before it. A save that fails, for any reason, no longer holds Undo: the press that reaches its step says it can't
-// undo it and moves on. A press shows "Waiting for save…" from the press until its restore goes.
+// BBP-250 round 11: the reviewer's repros, in real tabs (testing/windows.ts), as round 12 left them: a press that
+// reaches a save that wasn't confirmed stops there, and the next press undoes the step below. A same-title resave takes
+// no history step. Every restore waits for the writes sent before it. A save that fails, for any reason, no longer
+// holds Undo. A press shows "Waiting for save…" from the press until its restore goes.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Client } from "./data";
 import { closeToast, getUI, holdToast, toast } from "./store";
@@ -89,7 +89,7 @@ it("round 11, finding 1 (low 4): a peer's edit after a rename saved again doesn'
   expect(task(b).title).toBe("Peer");
 });
 
-it("round 11, finding 2: a save started while a press moves past a step makes the next restore wait for it", async () => {
+it("round 11, finding 2: a save started while presses wait makes the next restore wait for it (round 12: a failed save ends its press)", async () => {
   const ws = resetServer();
   const id = ws.run({ kind: "createTask", task: make("Base") }).taskId!;
   const other = ws.run({ kind: "createTask", task: make("Other") }).taskId!;
@@ -118,15 +118,17 @@ it("round 11, finding 2: a save started while a press moves past a step makes th
   await w.data.act({ kind: "setPriority", ids: [third], priority: 2 });
   w.saver.save(id, "title", "Mine", w.seen(id, "title"), renamed(w));
   await settle();
-  const undone = w.data.undo();
+  const first = w.data.undo(),
+    undone = w.data.undo();
   await settle();
-  // Typed on another task while the press waits for the rename, before the press moves past it.
+  // Typed on another task while the presses wait for the rename.
   w.saver.save(other, "title", "Newer", w.seen(other, "title"), renamed(w));
   await settle();
   lose();
   await settle();
   expect(restores).toBe(0);
   finishSave();
+  expect(await first).toBe(false);
   expect(await undone).toBe(true);
   expect(restores).toBe(1);
   expect(task(third).priority).toBe(0);
@@ -206,7 +208,7 @@ it("round 11, finding 3: Undo after a rename lost its reply restores the page's 
 });
 
 for (const coded of [false, true])
-  it(`round 11, finding 3: a rename that fails ${coded ? "with transport_error" : "with no code"} doesn't hold Undo; the press says so and undoes the step below`, async () => {
+  it(`round 11, finding 3: a rename that fails ${coded ? "with transport_error" : "with no code"} doesn't hold Undo; the press says so, and the next undoes the step below`, async () => {
     const ws = resetServer();
     const id = ws.run({ kind: "createTask", task: make("Base") }).taskId!;
     const b = ws.run({ kind: "createTask", task: make("B") }).taskId!;
@@ -236,8 +238,10 @@ for (const coded of [false, true])
     const undone = w.data.undo();
     await settle();
     lose!();
-    expect(await undone).toBe(true);
+    expect(await undone).toBe(false);
     expect(w.said()).toContain(NOT_CONFIRMED);
+    expect(task(b).priority).toBe(2);
+    expect(await w.data.undo()).toBe(true);
     expect(task(b).priority).toBe(0);
     expect(task(id).title).toBe("Mine");
     // The text is still the draft's, for Retry.
@@ -309,7 +313,7 @@ for (const [again, pressed] of [
   [false, "after"],
   [true, "after"],
 ] as const)
-  it(`round 11, finding 3: a ${again ? "same-text resave" : "first save"} whose reply is lost, pressed ${pressed} the loss: Undo says so and moves on; Retry lands what it sent`, async () => {
+  it(`round 11, finding 3: a ${again ? "same-text resave" : "first save"} whose reply is lost, pressed ${pressed} the loss: Undo says so; Retry lands what it sent, undoable`, async () => {
     const ws = resetServer();
     const id = ws.run({ kind: "createTask", task: make("Base") }).taskId!;
     const b = ws.run({ kind: "createTask", task: make("B") }).taskId!;
@@ -345,22 +349,23 @@ for (const [again, pressed] of [
     lose();
     await settle();
     undone ??= w.data.undo();
-    expect(await undone).toBe(true);
+    expect(await undone).toBe(false);
     expect(w.said()).toContain(NOT_CONFIRMED);
-    expect(task(b).priority).toBe(0);
+    expect(task(b).priority).toBe(2);
     readsDown = false;
     w.saver.retryField(id, "title");
     await settle();
     await w.sync();
     await pause();
     expect(w.saver.draftOf(id, "title")).toBeUndefined();
-    // A rename resent under its write id answers for its step again. The resave's step went with the press that
-    // said so, and its resend changed nothing, so it leaves nothing to undo.
-    expect(await w.data.undo()).toBe(!again);
-    expect(task(id).title).toBe(again ? "Mine" : "Base");
+    // The resend's answer is a step again (a rename), or moves the rename's step (a resave that changed nothing).
+    expect(await w.data.undo()).toBe(true);
+    expect(task(id).title).toBe("Base");
+    expect(await w.data.undo()).toBe(true);
+    expect(task(b).priority).toBe(0);
   });
 
-it("round 11, finding 3: moving past a failed save never undoes a step older than one a queued press holds", async () => {
+it("round 11, finding 3: a failed save ends the first press; the queued presses undo the steps below it, its resends making no new step", async () => {
   const ws = resetServer();
   const a = ws.run({ kind: "createTask", task: make("A") }).taskId!;
   const b = ws.run({ kind: "createTask", task: make("B") }).taskId!;
