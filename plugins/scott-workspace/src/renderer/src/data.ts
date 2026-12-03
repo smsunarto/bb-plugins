@@ -784,11 +784,11 @@ export function undo(): Promise<boolean> {
 
 /**
  * The Undone toast's Redo: only while `back` is still the latest step undone, as a toast's Undo is only for the latest
- * action. Made out here so the toast keeps nothing of the undo that made it (its entries, the documents they hold).
+ * action; after a new edit cleared it, the button says there's nothing to redo. Made out here so the toast keeps nothing of the undo that made it (its entries, the documents they hold).
  */
 const redoAction = (back: RedoItem) => ({
   label: t("shell.redo"),
-  run: () => void (REDO.at(-1) === back ? redo() : undefined),
+  run: () => void (REDO.at(-1) === back ? redo() : toast(t("shell.nothingToRedo"))),
 });
 
 /**

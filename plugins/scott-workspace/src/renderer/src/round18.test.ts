@@ -202,3 +202,35 @@ it("round 18, follow-up: an action taken while the Undo is out clears Redo", asy
   expect(w.said().at(-1)).toBe("Nothing to redo");
   expect(ws.docs.get<{ priority: number }>("tasks", a)?.priority).toBe(3);
 });
+
+it("round 18: Undo a rename and then the create, and two Redos bring the task back renamed", async () => {
+  const ws = resetServer();
+  const w = await window("A");
+  const id = (await w.data.act({ kind: "createTask", task: make("Made") }))!.taskId!;
+  await settle();
+  w.actions.renameTitle(id, "Renamed", w.seen(id, "title"));
+  await pause();
+  await w.sync();
+  expect(await w.data.undo()).toBe(true);
+  await settle();
+  expect(await w.data.undo()).toBe(true);
+  await settle();
+  expect(ws.docs.get("tasks", id)).toBeNull();
+  expect(await w.data.redo()).toBe(true);
+  await w.sync();
+  expect(await w.data.redo()).toBe(true);
+  await w.sync();
+  expect(title(id)).toBe("Renamed");
+});
+
+it("round 18, follow-up: the Undone toast's Redo after typing cleared it says there's nothing to redo", async () => {
+  const { a, b, w } = await setup(true);
+  await wrongTargetUndo(w, a, b);
+  const redoButton = w.toasts.findLast((x) => x[0] === "Undone")?.[3] as { run(): void };
+  w.type(a, "notes", "newer notes");
+  await pause();
+  redoButton.run();
+  await settle();
+  expect(w.said().at(-1)).toBe("Nothing to redo");
+  expect(title(b)).toBe("B");
+});

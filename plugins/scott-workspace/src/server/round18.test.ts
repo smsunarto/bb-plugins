@@ -150,6 +150,23 @@ it("round 18: two undos redo in turn, and an undo of a Redo is redone again", ()
   expect(() => ws.restore(back.undo, wid())).toThrow();
 });
 
+it("round 18: undo a rename and then the create; two Redos bring the task back and rename it", () => {
+  const ws = store();
+  const made = ws.run({ kind: "createTask", task: task("A") });
+  const id = made.taskId!;
+  const renamed = ws.run({ kind: "updateTask", id, patch: { title: "Typed" } });
+  const u1 = wid(),
+    u2 = wid();
+  const r1 = ws.restore(renamed.undo, u1);
+  for (const e of made.undo) e.afterRev = r1.revs[0]!;
+  ws.restore(made.undo, u2);
+  expect(titleOf(ws, id)).toBeUndefined();
+  ws.redo(u2);
+  expect(titleOf(ws, id)).toBe("A");
+  ws.redo(u1);
+  expect(titleOf(ws, id)).toBe("Typed");
+});
+
 it("round 18: Redo of an undone delete moves it to the trash; undoing that brings it back with no copy left", () => {
   const ws = store();
   const id = ws.run({ kind: "createTask", task: task("Gone") }).taskId!;

@@ -135,7 +135,13 @@ export function redoUndo(docs: Docs, of: string): { undo: UndoBefore[] } {
   );
   const tagsNow = tagReader(docs);
   copies.forEach((c, i) => {
-    if (c.kind === "trashed") return putBack(docs, c, tagsNow);
+    if (c.kind === "trashed") {
+      putBack(docs, c, tagsNow);
+      // Back as it was at `fromRev`: a copy an earlier undo kept of it then (an edit's) expects it now.
+      if (c.fromRev !== null)
+        docs.movedCopies(c.table, c.id, c.fromRev, docs.rowRev(c.table, c.id));
+      return;
+    }
     docs.untrashed(c.seq);
     if (c.kind === "reinserted") return void docs.trash(c.table, c.id, tagIds[i]);
     const text = docs.docText(c.table, c.id)!;
