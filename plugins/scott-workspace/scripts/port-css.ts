@@ -142,17 +142,20 @@ ${ROOT} .bulk{padding-inline:0}
 ${ROOT} .bulk .cnt{padding-left:calc(var(--spacing) * 3)}
 }
 @keyframes ws-bulk-in-narrow{from{opacity:0;transform:translateY(10px)}}
-@media (pointer:coarse){
-${ROOT} .gh,${ROOT} .bcol-h{height:auto;min-height:48px}
-${ROOT} .gh .add,${ROOT} .gh .hide,${ROOT} .bcol-h .hide,${ROOT} .bcol-h .add{opacity:1;width:44px;height:44px;margin-left:0}
-${ROOT} .gh .hide{margin-left:auto}
-${ROOT} .bulk button,${ROOT} .save-state .btn{min-height:44px;min-width:44px;justify-content:center}
-${ROOT} .pjtabs{height:auto;min-height:52px}
-${ROOT} .empty-state .btn{min-height:44px;min-width:44px}
+/* Touch, and phone-wide windows whatever the pointer: the toast's controls take a finger. */
+@media (pointer:coarse),(max-width:640px){
 ${ROOT} #toasts{height:60px}
 ${ROOT} .toast{min-height:52px}
 ${ROOT} .toast-action{height:44px;min-width:44px}
 ${ROOT} .toast-dismiss{width:44px;height:44px}
+}
+@media (pointer:coarse){
+${ROOT} .gh,${ROOT} .bcol-h{height:auto;min-height:48px}
+${ROOT} .gh .add,${ROOT} .gh .hide,${ROOT} .bcol-h .hide,${ROOT} .bcol-h .add{opacity:1;width:44px;height:44px;margin-left:0}
+${ROOT} .gh .hide{margin-left:auto}
+${ROOT} .bulk button,${ROOT} .save-state .btn,${ROOT} .ti-retry{min-height:44px;min-width:44px;justify-content:center}
+${ROOT} .pjtabs{height:auto;min-height:52px}
+${ROOT} .empty-state .btn{min-height:44px;min-width:44px}
 ${ROOT} .pjtab,${ROOT} .pj-more{min-height:44px;min-width:44px;justify-content:center}
 ${ROOT} .pj-input{min-height:44px}
 ${ROOT} .tags-sheet .btn{min-height:44px;min-width:44px;justify-content:center}
@@ -316,6 +319,44 @@ const REWRITES: [string | RegExp, string][] = [
     ".pjtabs{height:44px;flex:none;display:flex;align-items:center;gap:calc(var(--spacing) * 0.5);padding:0 calc(var(--spacing) * 4.5);",
   ],
   ["#fff", "var(--on-acc)"],
+  // A row's failed title save (TitleRetry, BBP-250): Retry beside the title, never truncated with it.
+  [
+    ".btn.icon{",
+    "/* A row's failed title save (TitleRetry): Retry in the save-state red, after .btn so it wins; beside the title, never truncated with it. */\n.ti-retry{flex:none;background:none;color:var(--red)}\n.btn.icon{",
+  ],
+  // A picker opened by touch (Menu.tsx's touch class) gives each option a finger's height.
+  [".opt .lab{", "@media (pointer:coarse){.ck.touch .opt{height:44px}}\n.opt .lab{"],
+  // Undo waits on earlier saves (BBP-250): a disabled toast action dims and takes no hover.
+  [
+    ".toast-action:hover{background:var(--ink)}",
+    ".toast-action:not(:disabled):hover{background:var(--ink)}\n.toast-action:disabled{opacity:.4;cursor:default}",
+  ],
+  // Display's footer holds Recently removed on the left and Reset on the right (BBP-250).
+  [
+    ".dfoot2{display:flex;justify-content:flex-end;",
+    ".dfoot2{display:flex;justify-content:space-between;",
+  ],
+  // Titles and names stay on one line and end in an ellipsis at every width (BBP-285).
+  [".col-b{flex:0 0 272px;", ".col-b{flex:0 0 272px;min-width:0;"],
+  [".card{background:var(--card);", ".card{min-width:0;background:var(--card);"],
+  [".card-title{display:flex;", ".card-title{min-width:0;display:flex;"],
+  [
+    ".card-title>span{cursor:text}",
+    ".card-title>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text}",
+  ],
+  [".pjtab{height:28px;", ".pjtab{max-width:15rem;height:28px;"],
+  [
+    /(\.pjtab\{[^}]*\})/,
+    "$1\n/* A long project name ends in an ellipsis; the tab never wraps or runs off the strip. */\n.pjtab .pjname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+  ],
+  [
+    ".pgh .n{",
+    ".pgh .pgname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.pgh .chev,.pgh svg{flex:none}\n.pgh .n{",
+  ],
+  [
+    ".subtask-text{flex:0 1 auto;margin-right:auto;min-width:0;overflow-wrap:anywhere;cursor:text}",
+    ".subtask-text{flex:0 1 auto;margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text}",
+  ],
 ];
 
 /** Selectors for features Workspace cuts (calendar blocks, the sidebar, agents, the inbox, yoji's window chrome). */
@@ -535,12 +576,12 @@ function port(yoji: string): Map<string, string> {
   return out;
 }
 
-/** Every word in the plugin's .ts and .tsx files: a class no file mentions can match nothing. */
+/** Every word in the plugin's .ts and .tsx files, tests aside: a class no shipped file mentions can match nothing. */
 const sources = (dir = join(plugin, "src")): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory()
       ? sources(join(dir, e.name))
-      : /\.tsx?$/.test(e.name)
+      : /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)
         ? [join(dir, e.name)]
         : [],
   );
