@@ -2987,15 +2987,20 @@ test("each in-progress row is one line: key beside title, a short status, full w
     name: "Ready: open GAMESTUDIO-37's Implement thread",
   });
   expect(ship.textContent).toBe("Ready");
-  expect(ship.getAttribute("title")).toMatch(/^Waiting on ship · Open GAMESTUDIO-37's/u);
+  expect(ship.getAttribute("title")).toMatch(
+    /^Ready: open GAMESTUDIO-37's Implement thread · Waiting on ship/u,
+  );
   const captain = within(list).getByRole("button", {
     name: "Needs Captain: open GAMESTUDIO-13's Implement thread",
   });
   expect(captain.textContent).toMatch(/^Needs Captain·\d+d$/u);
-  expect(captain.getAttribute("title")).toMatch(/^Implement waiting on Captain · /u);
+  expect(captain.getAttribute("title")).toMatch(
+    /^Needs Captain: open GAMESTUDIO-13's Implement thread · Implement waiting on Captain/u,
+  );
   for (const control of within(list).getAllByRole("button")) {
     const visible = control.textContent!.split("·")[0]!.trim();
     expect(control.getAttribute("aria-label")?.startsWith(visible), visible).toBe(true);
+    expect(control.getAttribute("title")?.startsWith(visible), visible).toBe(true);
   }
   expect(within(list).getByRole("button", { name: "+1 more PR: #378" })).toBeDefined();
   const prLink = within(list).getByTestId("captain-task-pr-link");

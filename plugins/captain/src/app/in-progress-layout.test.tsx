@@ -92,8 +92,37 @@ const TASKS: CaptainTaskItem[] = [
   },
 ];
 
-/** The real banner's in-progress list, as markup. */
-async function renderList(): Promise<string> {
+/**
+ * Rows whose key is long enough that the title would get under ten characters
+ * if it had no floor: the state label must give way instead.
+ */
+const LONG_KEY_TASKS: CaptainTaskItem[] = [
+  {
+    key: "WORKSPACEMOBILEAPP-1234",
+    title: LONG,
+    status: "in_progress",
+    ready: false,
+    crew: {
+      threadId: "thr_f",
+      role: "Implement",
+      state: "idle",
+      since: NOW - 6 * DAY,
+      reportedAt: NOW - 6 * DAY,
+    },
+    updatedAt: NOW,
+  },
+  {
+    key: "WORKSPACEMOBILEAPP-1235",
+    title: LONG,
+    status: "in_review",
+    ready: false,
+    crew: { threadId: "thr_g", role: "Review", state: "working", since: NOW - 43_500_000 },
+    updatedAt: NOW,
+  },
+];
+
+/** The real banner's in-progress list for `tasks`, as markup. */
+async function renderList(tasks: CaptainTaskItem[]): Promise<string> {
   const slot = renderSlot(banner as never, {} as never, {
     experimental_rpcContract: captainContract,
     composer: { scope: { kind: "thread", threadId: CAPTAIN } },
@@ -104,8 +133,8 @@ async function renderList(): Promise<string> {
       asks: () => ({ items: [] }),
       crew: () => ({ items: [] }),
       activeTasks: () => ({
-        tasks: TASKS,
-        total: TASKS.length,
+        tasks,
+        total: tasks.length,
         truncated: false,
         crewError: null,
         unavailable: [],
@@ -114,7 +143,10 @@ async function renderList(): Promise<string> {
     } as never,
   });
   const list = await slot.findByTestId("captain-in-progress-list");
-  return list.outerHTML;
+  const html = list.outerHTML;
+  slot.unmount();
+  cleanup();
+  return html;
 }
 
 async function compileCss(html: string): Promise<string> {
@@ -142,7 +174,10 @@ async function compileCss(html: string): Promise<string> {
 type RowReport = {
   key: string;
   height: number;
-  oneLine: boolean;
+  /** The height, in px, that every visible part, key and title included, has in common. */
+  sharedBand: number;
+  /** The crew button's box, or null when the row has no crew or it is not shown. */
+  crew: { width: number; height: number; name: string; title: string } | null;
   overflow: number;
   keyClipped: boolean;
   titleWidth: number;
@@ -159,12 +194,13 @@ const TOUCH_TYPE = `@media (pointer: coarse) { :root { --text-xs: 0.875rem; --te
 let browser: Browser;
 let css: string;
 let markup: string;
+let longKeyMarkup: string;
 
 beforeAll(async () => {
-  markup = await renderList();
-  cleanup();
+  markup = await renderList(TASKS);
+  longKeyMarkup = await renderList(LONG_KEY_TASKS);
   css =
-    (await compileCss(markup)) +
+    (await compileCss(markup + longKeyMarkup)) +
     readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
   browser = await chromium.launch();
 }, 120_000);
@@ -176,7 +212,7 @@ afterAll(async () => {
 afterEach(() => cleanup());
 
 /** Lay the list out in a `width`px banner on a touch phone and measure each row. */
-async function measure(width: number): Promise<RowReport[]> {
+async function measure(width: number, list = markup): Promise<RowReport[]> {
   const context = await browser.newContext({
     viewport: { width: width + 32, height: 900 },
     hasTouch: true,
@@ -187,7 +223,7 @@ async function measure(width: number): Promise<RowReport[]> {
     await page.setContent(
       `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}${TOUCH_TYPE}</style></head>
        <body style="margin:0;padding:16px;font-family:sans-serif">
-         <div style="width:${width}px" data-bb-plugin="captain">${markup}</div>
+         <div style="width:${width}px" data-bb-plugin="captain">${list}</div>
        </body></html>`,
     );
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
@@ -210,10 +246,11 @@ async function measure(width: number): Promise<RowReport[]> {
           const rect = child.getBoundingClientRect();
           return rect.width > 0 && rect.height > 0;
         });
-        const oneLine = parts.every((child) => {
-          const rect = child.getBoundingClientRect();
-          return rect.top >= box.top - 0.5 && rect.bottom <= box.bottom + 0.5;
-        });
+        const boxes = [...parts, key!, title!].map((child) => child.getBoundingClientRect());
+        const crewButton = [...li.querySelectorAll("button")].find((button) =>
+          (button.getAttribute("aria-label") ?? "").endsWith(" thread"),
+        );
+        const crewRect = crewButton?.getBoundingClientRect();
         const smallTargets = [...li.querySelectorAll("a, button")]
           .filter((target) => {
             const rect = target.getBoundingClientRect();
@@ -227,7 +264,18 @@ async function measure(width: number): Promise<RowReport[]> {
         return {
           key: key!.textContent!,
           height: box.height,
-          oneLine,
+          sharedBand:
+            Math.min(...boxes.map((rect) => rect.bottom)) -
+            Math.max(...boxes.map((rect) => rect.top)),
+          crew:
+            crewButton === undefined || crewRect === undefined || crewRect.width === 0
+              ? null
+              : {
+                  width: crewRect.width,
+                  height: crewRect.height,
+                  name: crewButton.getAttribute("aria-label")!,
+                  title: crewButton.getAttribute("title")!,
+                },
           overflow: li.scrollWidth - li.clientWidth,
           keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
           titleWidth: title!.getBoundingClientRect().width,
@@ -241,6 +289,28 @@ async function measure(width: number): Promise<RowReport[]> {
   }
 }
 
+/** Every row: one line, the whole key, ten title characters, no overflow, 44px targets. */
+function expectReadableRows(rows: RowReport[], tasks: CaptainTaskItem[]): void {
+  expect(rows.map((row) => row.key)).toEqual(tasks.map((task) => task.key));
+  for (const [index, row] of rows.entries()) {
+    // Parts side by side overlap one band; a wrapped or stacked part sits below it.
+    expect(row.sharedBand, `${row.key} sits on one line`).toBeGreaterThan(4);
+    expect(row.height, `${row.key} is one 44px row`).toBeLessThan(50);
+    expect(row.overflow, `${row.key} overflows its row`).toBeLessThanOrEqual(0);
+    expect(row.keyClipped, `${row.key} key is whole`).toBe(false);
+    expect(
+      row.titleWidth,
+      `${row.key} title shows its first ten characters (${row.titlePrefixWidth}px)`,
+    ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
+    expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
+    if (tasks[index]!.crew === null) continue;
+    // The crew thread stays one tap away, named and titled by its label first.
+    expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
+    expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
+    expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
+  }
+}
+
 // The banner's width on each phone: the viewport less the composer's 16px edges.
 for (const [label, width] of [
   ["320px phone", 288],
@@ -249,18 +319,17 @@ for (const [label, width] of [
   ["iPhone 17 Pro Max", 408],
 ] as const) {
   test(`on a ${label} every in-progress row is one line with a readable title and 44px targets`, async () => {
-    const rows = await measure(width);
-    expect(rows.map((row) => row.key)).toEqual(TASKS.map((task) => task.key));
-    for (const row of rows) {
-      expect(row.oneLine, `${row.key} sits on one line`).toBe(true);
-      expect(row.height, `${row.key} is one 44px row`).toBeLessThan(50);
-      expect(row.overflow, `${row.key} overflows its row`).toBeLessThanOrEqual(0);
-      expect(row.keyClipped, `${row.key} key is whole`).toBe(false);
-      expect(
-        row.titleWidth,
-        `${row.key} title shows its first ten characters (${row.titlePrefixWidth}px)`,
-      ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
-      expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
-    }
+    expectReadableRows(await measure(width), TASKS);
+  }, 60_000);
+}
+
+// Here the title's 10ch floor is what keeps it readable: without it the state
+// label keeps its width and the title gets what is left.
+for (const [label, width] of [
+  ["iPhone SE", 343],
+  ["iPhone 16", 361],
+] as const) {
+  test(`on a ${label} a long key keeps ten title characters and the state label gives way`, async () => {
+    expectReadableRows(await measure(width, longKeyMarkup), LONG_KEY_TASKS);
   }, 60_000);
 }

@@ -152,8 +152,9 @@ const ROW_PR_LINK =
  * 1. below 25rem the `+N` PR menu goes (the row still opens the change, which lists every PR);
  * 2. below 22rem the PR link reads `#1234`, not `PR #1234`;
  * 3. below 21rem the state shows only its glyph, its label in the tooltip and
- *    name; a row with a PR link drops its crew control, since the row's
- *    leading merge glyph already says ready (Overview still opens the thread).
+ *    name. A row with both a crew and a PR link also drops its leading glyph,
+ *    which the crew button's merge glyph repeats, and the gaps beside its
+ *    44px controls, so the crew button stays.
  * Every step keeps 44px touch targets and the whole key;
  * in-progress-layout.test.tsx measures it in Chromium.
  */
@@ -165,7 +166,10 @@ const NARROW = {
   iconOnlySrOnly: "@max-[21rem]:sr-only",
   /** Keep a glyph hidden on phones until the row is icon-only. */
   glyphOnPhone: "max-sm:@min-[21rem]:hidden",
-  crewBesidePr: "@max-[21rem]:hidden",
+  /** A row with a crew and a PR: the crew button's glyph stands in for the row's own. */
+  leadGlyphBesideCrew: "@max-[21rem]:hidden",
+  tightEdge: "@max-[21rem]:pe-0",
+  tightControl: "@max-[21rem]:me-0",
 } as const;
 
 /**
@@ -231,7 +235,7 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
           size="xs"
           variant="plain"
           aria-label={`+${label}`}
-          title={`Show ${label}`}
+          title={`+${label}`}
           data-testid="captain-task-pr-overflow"
           className={cn(
             TAP,
@@ -268,6 +272,56 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
   );
 }
 
+/**
+ * A banner row's crew control: the state's glyph and short label, opening the
+ * crew thread. Its name and tooltip start with the visible label (or, when
+ * the row is icon-only, the label the glyph stands for), so voice control
+ * finds it; the tooltip, also its description, adds the full wording.
+ */
+function RowCrewButton({
+  task,
+  crew,
+  crowded,
+  onOpen,
+}: {
+  task: CaptainTaskItem;
+  crew: NonNullable<CaptainTaskItem["crew"]>;
+  crowded: boolean;
+  onOpen: () => void;
+}) {
+  const role = crew.role ?? "Crew";
+  const state = formatActiveTaskState(task);
+  const icon = bannerCrewIcon(task, crew);
+  const name = `${state.label}: open ${task.key}'s ${role} thread`;
+  return (
+    <CompactButton
+      type="button"
+      size="xs"
+      variant="ghost"
+      aria-label={name}
+      title={`${name} · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
+      className={cn(
+        TAP,
+        surface.bannerHover,
+        "me-1.5 min-w-0 shrink gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
+        ACTIVE_TONE_CLASS[state.tone],
+        crowded && NARROW.tightControl,
+      )}
+      onClick={onOpen}
+    >
+      <Icon
+        name={icon.name}
+        aria-hidden
+        className={cn("size-3 shrink-0", !icon.showOnMobile && NARROW.glyphOnPhone)}
+      />
+      <span className={cn("min-w-0 truncate", NARROW.iconOnly)}>{state.label}</span>
+      {isWaitingOnShip(task) ? null : (
+        <CrewClock crew={crew} compact className={cn("opacity-75", NARROW.iconOnly)} />
+      )}
+    </CompactButton>
+  );
+}
+
 function BannerTaskRow({
   task,
   divider,
@@ -280,12 +334,10 @@ function BannerTaskRow({
   onOpenCrew: (threadId: string) => void;
 }) {
   const crew = task.crew;
-  const role = crew?.role ?? "Crew";
   const state = formatActiveTaskState(task);
   const toneClass = ACTIVE_TONE_CLASS[state.tone];
   const tooltip = `${task.key} ${task.title}\n${state.full}${waitingLine(task)}`;
   const waitingOnShip = isWaitingOnShip(task);
-  const icon = crew === null ? null : bannerCrewIcon(task, crew);
   // A task waiting on ship opens its change, as the ship ask's links card does.
   // One element either way, so a focused row keeps focus when its link arrives.
   const change = waitingOnShip ? (task.sourceControl ?? null) : null;
@@ -293,6 +345,8 @@ function BannerTaskRow({
     change === null ? "" : `\n${sourceControlLinkTitle(change, !isGithubCompareUrl(change.href))}`;
   const prs = waitingOnShip ? (task.pullRequests ?? []) : [];
   const firstPr = prs[0] ?? null;
+  // A crew button and a PR link: the row that runs out of width first.
+  const crowded = crew !== null && firstPr !== null;
   return (
     <li
       ref={rowRef}
@@ -306,9 +360,12 @@ function BannerTaskRow({
           surface.bannerHover,
           "flex min-w-min flex-1 items-center gap-1.5 px-3 py-1.5 text-xs no-underline pointer-coarse:min-w-min outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-sm:ps-2.5",
           rowLinkEndPadding(crew !== null, firstPr !== null),
+          crowded && NARROW.tightEdge,
         )}
       >
-        <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
+        <span className={cn("flex shrink-0", crowded && NARROW.leadGlyphBesideCrew)}>
+          <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
+        </span>
         {/*
           One line: the key stays whole beside the title, and the title takes
           the ellipsis but keeps its first ten characters. Its width is 0 with a
@@ -341,34 +398,13 @@ function BannerTaskRow({
           </span>
         ) : null}
       </UrlLink>
-      {crew === null || icon === null ? null : (
-        <CompactButton
-          type="button"
-          size="xs"
-          variant="ghost"
-          // The name starts with the visible label, so voice control finds it;
-          // the full wording is in the tooltip, which is also its description.
-          aria-label={`${state.label}: open ${task.key}'s ${role} thread`}
-          title={`${state.full} · Open ${task.key}'s ${role} thread${waitingLine(task).replace("\n", " · ")}`}
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            "me-1.5 min-w-0 shrink gap-1 px-1.5 text-2xs font-normal whitespace-nowrap focus-visible:ring-inset",
-            toneClass,
-            firstPr !== null && NARROW.crewBesidePr,
-          )}
-          onClick={() => onOpenCrew(crew.threadId)}
-        >
-          <Icon
-            name={icon.name}
-            aria-hidden
-            className={cn("size-3 shrink-0", !icon.showOnMobile && NARROW.glyphOnPhone)}
-          />
-          <span className={cn("min-w-0 truncate", NARROW.iconOnly)}>{state.label}</span>
-          {waitingOnShip ? null : (
-            <CrewClock crew={crew} compact className={cn("opacity-75", NARROW.iconOnly)} />
-          )}
-        </CompactButton>
+      {crew === null ? null : (
+        <RowCrewButton
+          task={task}
+          crew={crew}
+          crowded={crowded}
+          onOpen={() => onOpenCrew(crew.threadId)}
+        />
       )}
       {firstPr === null ? null : <RowPrLinks first={firstPr} prs={prs} />}
     </li>
