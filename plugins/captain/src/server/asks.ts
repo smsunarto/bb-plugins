@@ -322,7 +322,8 @@ export const SUPERSEDED = SUPERSEDED_ANSWER;
  * ask would cover commits or a review state no longer current. The review field
  * is the task's, so this covers every Captain's asks on it, not only the
  * recording Captain's. Each is atomically answered `Superseded` only while
- * still unanswered, and the task gets a comment only if the row changed.
+ * still unanswered, and the task gets a comment only if the row changed. A
+ * dismissed ship ask is already closed, so it stays dismissed.
  * Another Captain's ask is sent its answer as a resolved ask is, so that
  * Captain stops waiting on a Ship; the background check retries a failed send.
  * The recording Captain gets no send.
@@ -527,6 +528,7 @@ export async function openAsk(
     else notes.push(`warning: ${warning}`);
   }
   notes.push(...ignoredOptions(existing, options), ...stepsNotes(ask, existing, draft));
+  if (existing === null) notes.push(...dismissedBefore(deps, ask));
   if (existing !== null && existing.kind === "plan" && typeof draft.detail === "string") {
     if (draft.detail !== existing.detail) {
       notes.push(
@@ -535,6 +537,16 @@ export async function openAsk(
     }
   }
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
+}
+
+/** A new ask that repeats one the user dismissed: say so, once, on the ask's output. */
+function dismissedBefore(deps: Pick<CommandDeps, "store">, ask: Ask): string[] {
+  const match = ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
+  const dismissed = deps.store.findDismissedAsk(ask.captainId, ask.kind, ask.taskKey, match);
+  if (dismissed === null || dismissed.id === ask.id) return [];
+  return [
+    `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
+  ];
 }
 
 /** A new ask's `Asked:` comment: its line, its options or steps, and its detail. */
@@ -646,6 +658,12 @@ function secretStepNotes(ask: Ask): string[] {
   );
 }
 
+/** An ask's state as the CLI prints it: `open`, `dismissed` or `answered`. */
+export function askState(ask: Ask): "open" | "dismissed" | "answered" {
+  if (ask.answer === null) return "open";
+  return ask.dismissedAt === null ? "answered" : "dismissed";
+}
+
 export function askItem(ask: Ask, state: string): Item {
   return {
     id: ask.id,
@@ -671,6 +689,8 @@ export function askItem(ask: Ask, state: string): Item {
       answer: ask.answer,
       feedback: ask.feedback,
       answeredBy: ask.answeredBy,
+      dismissed: ask.dismissedAt !== null,
+      dismissedAt: ask.dismissedAt,
       delivered: ask.answerDeliveredAt !== null,
       ...actionFields(ask),
       ...(ask.steps === null
@@ -734,10 +754,20 @@ function retryDelayMs(attempt: number): number {
 }
 
 /**
+ * The asks whose answer is being sent right now, per store. The CLI, the RPCs
+ * and the background check all run in the plugin's one server process, so
+ * this tells a send in flight from one that failed. A send stays claimed
+ * until it settles, however long that takes: an answer is never sent twice,
+ * and a retry follows only an actual failure.
+ */
+const sending = new WeakMap<object, Set<string>>();
+
+/**
  * Send the Captain one line with the answer, or with its preview and the
  * command that prints it whole when it is long or has several lines. Each send first claims its
  * attempt, so `ask resolve` and the background check never send one attempt
- * twice; `answer delivered at` is set only when the send succeeds. The check
+ * twice, and none starts while another send of the same ask is in flight;
+ * `answer delivered at` is set only when the send succeeds. The check
  * retries a failed send with backoff until `ANSWER_MAX_ATTEMPTS`; a rerun of
  * `ask resolve` tries again past the cap.
  */
@@ -745,28 +775,46 @@ export async function deliverAnswer(
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
 ): Promise<string | null> {
+  const inFlight = sending.get(deps.store) ?? new Set<string>();
+  sending.set(deps.store, inFlight);
   const attempt = ask.deliveryAttempts + 1;
   if (
+    inFlight.has(ask.id) ||
     !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, deps.now() + retryDelayMs(attempt))
   ) {
     return "answer not delivered to the Captain: another send of it is in flight";
   }
+  inFlight.add(ask.id);
+  try {
+    return await sendAnswer(deps, ask);
+  } finally {
+    inFlight.delete(ask.id);
+  }
+}
+
+/** One claimed send of `deliverAnswer`. */
+async function sendAnswer(
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
+  ask: Ask & { answer: string },
+): Promise<string | null> {
   // The attempt count decides when an answer turns into a health row.
   const changed = () => deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
   const subject = ask.head === null ? base : `${base} @${ask.head}`;
   try {
-    const wake = answerWake(deps.files, ask.id, ask.answer, subject);
-    // A plan ask's Request changes carries its feedback below the answer line.
+    // A dismissal is "not now", never an answer; a plan ask's Request changes
+    // carries its feedback below the answer line.
     const message =
-      ask.feedback === null
-        ? wake
-        : deps.files.read("answer-feedback", {
-            id: ask.id,
-            answer: ask.answer,
-            subject,
-            feedback: ask.feedback,
-          });
+      ask.dismissedAt !== null
+        ? deps.files.read("dismissed", { id: ask.id, subject })
+        : ask.feedback === null
+          ? answerWake(deps.files, ask.id, ask.answer, subject)
+          : deps.files.read("answer-feedback", {
+              id: ask.id,
+              answer: ask.answer,
+              subject,
+              feedback: ask.feedback,
+            });
     await steer(deps.bb, ask.captainId, message, null);
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
@@ -837,6 +885,15 @@ export type Resolved = { ask: Ask; state: "answered" | "undelivered"; notes: str
 
 /** The refusal blocker when an ask already holds a different answer. */
 function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
+  if (ask.dismissedAt !== null) {
+    return {
+      reason: `${ask.id} was dismissed by the user: not now`,
+      fix:
+        ask.kind === "ship"
+          ? "ask again only when something changed: a new head, or the user asks to ship"
+          : "ask again only when something changed, with bb captain ask",
+    };
+  }
   return {
     reason: `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
     fix:
@@ -895,14 +952,16 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
   }
+  // A resend, by id or by the recorded answer retyped (outer whitespace aside).
+  const resend =
+    ask.answer !== null && (answer === null || trimAnswer(answer) === trimAnswer(ask.answer));
   if (answer === null) {
     if (ask.answer === null) {
       blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
     }
     return blockers;
   }
-  // The recorded answer again, retyped with other outer whitespace, is a retry.
-  if (ask.answer !== null && trimAnswer(answer) === trimAnswer(ask.answer)) return blockers;
+  if (resend) return blockers;
   const problem = answerProblem(answer);
   if (problem !== null) {
     blockers.push({
@@ -1083,4 +1142,32 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
   return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, {
     finish: true,
   });
+}
+
+/**
+ * The user's Dismiss on an ask, sent once the banner's Undo window passed:
+ * close it as "not now", which is never an answer and never Ship approval,
+ * and wake its Captain at once. Posts nothing on the task. A failed wake
+ * does not undo the Dismiss: it stays undelivered and the background check
+ * retries it as it does any answer. Returns the send's warning, or null.
+ */
+export async function dismissAsk(
+  deps: Pick<CommandDeps, "store" | "bb" | "ship" | "files" | "now" | "wakeCheck">,
+  address: string,
+): Promise<{ ask: Ask; warning: string | null }> {
+  const ask = askOrRefuse(deps.store, address);
+  if (ask.answer !== null || !deps.store.dismissAsk(ask.id, deps.now())) {
+    const after = deps.store.ask(ask.id) ?? ask;
+    throw new Refusal([
+      after.dismissedAt === null
+        ? alreadyAnsweredBlocker({ ...after, answer: after.answer ?? "" })
+        : { reason: `${ask.id} is already dismissed`, fix: "nothing to do" },
+    ]);
+  }
+  deps.ship.evict(ask.id);
+  deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
+  const dismissed = deps.store.ask(ask.id);
+  if (dismissed === null || dismissed.answer === null) throw new Error(`${ask.id} lost its answer`);
+  const warning = await deliverAnswer(deps, { ...dismissed, answer: dismissed.answer });
+  return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
 }

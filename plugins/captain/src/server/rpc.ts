@@ -20,7 +20,7 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./routine-presets.ts";
-import { finishSteps, moveSteps, resolveAsk } from "./asks.ts";
+import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { createIdleLinker } from "./idle-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -50,6 +50,7 @@ import {
   crewRead,
   crewRoster,
   deferItem,
+  dismissRow,
   markSeen,
   needsYouCount,
   sinceYouLeft,
@@ -71,9 +72,7 @@ const ROUTINE_RUNS_SHOWN = 5;
 function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T {
   try {
     if (caller.kind !== "client") {
-      throw new Refusal([
-        { reason: `only the user can ${verb} a note`, fix: "use the Captain's banner" },
-      ]);
+      throw new Refusal([{ reason: `only the user can ${verb}`, fix: "use the Captain's banner" }]);
     }
     return run();
   } catch (error) {
@@ -82,19 +81,55 @@ function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T 
   }
 }
 
-/** Run a steps ask's move or finish for the user only; refusals become plain errors. */
-async function asUser<T>(caller: { kind: string }, run: () => T | Promise<T>): Promise<T> {
+/** `asUserOnly` for an async write, such as a steps ask's move; refusals become plain errors. */
+async function asUser<T>(
+  caller: { kind: string },
+  reason: string,
+  run: () => T | Promise<T>,
+): Promise<T> {
   try {
     if (caller.kind !== "client") {
-      throw new Refusal([
-        { reason: "only the user walks a steps ask", fix: "use the Captain's banner" },
-      ]);
+      throw new Refusal([{ reason, fix: "use the Captain's banner" }]);
     }
     return await run();
   } catch (error) {
     if (error instanceof Refusal) throw new Error(error.message, { cause: error });
     throw error;
   }
+}
+
+/**
+ * Dismiss for every banner row but a note, the user's only, on a live
+ * Captain's banner. The banner sends it once its Undo window has passed, so
+ * it is final here: an ask closes and its Captain is woken at once; a crew or
+ * health row is hidden.
+ */
+function dismissHandlers(deps: CommandDeps, live: (captainId: string) => void) {
+  return {
+    dismiss: (
+      {
+        captainId,
+        key,
+        threadId,
+      }: { captainId: string; key: string; threadId?: string | undefined },
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
+    ) =>
+      asUser(caller, "only the user can dismiss a banner item", async () => {
+        live(captainId);
+        if (!key.startsWith("ask:")) {
+          await dismissRow(deps, captainId, key, threadId);
+          return { dismissedAt: deps.now() };
+        }
+        const ask = deps.store.ask(key.slice("ask:".length));
+        if (ask === null || ask.captainId !== captainId) {
+          throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
+        }
+        const { ask: dismissed, warning } = await dismissAsk(deps, ask.id);
+        // The Dismiss holds; the background check retries the wake.
+        if (warning !== null) deps.bb.log.warn(`${ask.id} dismissal: ${warning}`);
+        return { dismissedAt: dismissed.dismissedAt ?? deps.now() };
+      }),
+  };
 }
 
 /** The banner's note reads and writes. */
@@ -107,7 +142,7 @@ function noteHandlers(deps: CommandDeps) {
       { captainId, noteId }: { captainId: string; noteId: string },
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
     ) =>
-      asUserOnly(caller, "dismiss", () => ({
+      asUserOnly(caller, "dismiss a note", () => ({
         dismissedAt: dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
       })),
     reopenBrowser: async (
@@ -127,7 +162,8 @@ function noteHandlers(deps: CommandDeps) {
     seeNote: (
       { captainId, noteId }: { captainId: string; noteId: string },
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
-    ) => asUserOnly(caller, "see", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
+    ) =>
+      asUserOnly(caller, "see a note", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
   };
 }
 
@@ -177,6 +213,7 @@ export function registerRpc(
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
     ...noteHandlers(deps),
+    ...dismissHandlers(deps, live),
     crew: async ({ captainId }) => {
       live(captainId);
       const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
@@ -220,9 +257,11 @@ export function registerRpc(
       }
     },
     moveSteps: ({ askId, at, mark }, { experimental_caller: caller }) =>
-      asUser(caller, async () => ({ progress: moveSteps(deps, askId, { at, mark }) })),
+      asUser(caller, "only the user walks a steps ask", async () => ({
+        progress: moveSteps(deps, askId, { at, mark }),
+      })),
     finishSteps: ({ askId }, { experimental_caller: caller }) =>
-      asUser(caller, async () => {
+      asUser(caller, "only the user walks a steps ask", async () => {
         const { state, notes } = await finishSteps(deps, askId);
         return { state, warnings: notes };
       }),

@@ -2,7 +2,13 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { noteExpiresAt, type NoteItem, type NoteKind, type QueueItem } from "../contract/queue.ts";
+import {
+  DISMISS_UNDO_MS,
+  noteExpiresAt,
+  type NoteItem,
+  type NoteKind,
+  type QueueItem,
+} from "../contract/queue.ts";
 import { captainContract, notesTag } from "../contract/rpc.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
@@ -23,6 +29,7 @@ function spyScroll(): string[] {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   window.localStorage.clear();
 });
@@ -153,8 +160,6 @@ test("an answer, a result and a decision show together, notes after the ask", as
     "The share button shipped",
   ]);
   const card = slot.getByTestId("captain-needs-you");
-  expect(card.textContent).toContain("1waiting");
-  expect(card.textContent).toContain("2updates");
   expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item, 2 updates");
   expect(slot.getByRole("button", { name: "Redis Recommended" })).toBeDefined();
 });
@@ -162,8 +167,6 @@ test("an answer, a result and a decision show together, notes after the ask", as
 test("a blocker counts as waiting alongside asks", async () => {
   const { slot } = render([decision], [answer, blocker]);
   const card = await slot.findByTestId("captain-needs-you");
-  expect(card.textContent).toContain("2waiting");
-  expect(card.textContent).toContain("1update");
   expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 1 update");
 });
 
@@ -181,7 +184,9 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   expect(jump.getAttribute("href")).toBe("/projects/proj_cap/threads/thr_captain#msg=42");
   expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
   expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
-  expect(card.textContent).toContain("1update");
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 update");
+  // A lone note has no header: nothing above its line.
+  expect(slot.queryByRole("tablist")).toBeNull();
   expect(card.textContent).not.toContain("waiting");
 });
 
@@ -201,6 +206,7 @@ test("Dismiss keeps its place before the link arrives: a reserved slot, then the
 });
 
 test("Dismiss selects the next note, or the one before when it was last, and scrolls it into view", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const scrolled = spyScroll();
   const { slot, of } = render([decision], results(3));
   await slot.findAllByRole("tab");
@@ -214,6 +220,11 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
   act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() => expect(slot.queryByRole("tab")).toBeNull());
   expect(slot.getByTestId("captain-needs-you").textContent).toContain("Pick the cache backend");
+  // Each is sent once its own Undo window has passed.
+  expect(of("dismissNote")).toEqual([]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10);
+  });
   expect(of("dismissNote")).toEqual([
     { captainId: CAPTAIN, noteId: "n2" },
     { captainId: CAPTAIN, noteId: "n3" },
@@ -377,23 +388,15 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   );
 });
 
-test("Dismiss all clears every answer and result note, and leaves blockers and asks", async () => {
-  const { slot, of } = render([decision], [answer, result, blocker]);
-  const all = await slot.findByTestId("captain-dismiss-all");
-  expect(all.getAttribute("aria-label")).toBe("Dismiss all 2 updates");
-  fireEvent.click(all);
-  await waitFor(() =>
-    expect(of("dismissNote")).toEqual([
-      { captainId: CAPTAIN, noteId: "n1" },
-      { captainId: CAPTAIN, noteId: "n2" },
-    ]),
-  );
-});
-
-test("one informing note offers no Dismiss all", async () => {
-  const { slot } = render([decision], [answer, blocker]);
-  await slot.findAllByRole("tab");
+test("the header holds only the tabs: no counts and no Dismiss all; the toolbar's name keeps the counts", async () => {
+  const { slot } = render([decision], [answer, result, blocker]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const tablist = await slot.findByRole("tablist");
   expect(slot.queryByTestId("captain-dismiss-all")).toBeNull();
+  expect(within(card).queryByRole("button", { name: /Dismiss all/u })).toBeNull();
+  expect(tablist.parentElement?.textContent).toBe(tablist.textContent);
+  expect(card.textContent).not.toMatch(/waiting|updates?\b/u);
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 2 updates");
 });
 
 test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {

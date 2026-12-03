@@ -183,7 +183,8 @@ function askRow(ask: Ask): StatusRow {
   if (ask.answer === null) {
     return { ...base, state: "ask", note: `${ask.text}${at}`, since: ask.askedAt, changedAt };
   }
-  const answer = JSON.stringify(answerLine(ask.answer).text);
+  const answer =
+    ask.dismissedAt === null ? JSON.stringify(answerLine(ask.answer).text) : "dismissed";
   if (ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS) {
     return {
       ...base,

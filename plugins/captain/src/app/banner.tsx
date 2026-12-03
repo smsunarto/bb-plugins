@@ -40,7 +40,6 @@ import {
   type AskItem,
   type BlockedItem,
   type HealthItem,
-  type NoteItem,
   type QueueItem,
   type TaskSession,
 } from "../contract/queue.ts";
@@ -72,7 +71,8 @@ import {
   type DirectContext,
   type SessionState,
 } from "./banner-actions.tsx";
-import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
+import { NoteFooter, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
+import { DismissButton, UndoBar, useDismiss, type ItemRead } from "./banner-dismiss.tsx";
 import {
   GuidedSteps,
   isStepsAsk,
@@ -97,7 +97,6 @@ import {
 } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -109,8 +108,6 @@ import {
   degradedCueOf,
   InProgressBanner,
   InProgressLoadingRow,
-  InProgressTaskList,
-  InProgressToggle,
   OverviewButton,
   useInProgressBannerState,
   type ActiveTasksDegradedCue,
@@ -357,6 +354,7 @@ function Banner({
         now={now}
         crewReady={crew.data !== undefined}
         notesReady={notesReady}
+        refetch={(read) => void { asks, crew, notes }[read].refetch()}
         asksError={asks.error?.message}
         crewError={crew.error?.message}
         notesError={notesError}
@@ -788,55 +786,38 @@ function QueueEmptyContent({
   return <QueueStatus id={id} label="All clear" degraded={false} extra={later} />;
 }
 
-/** Tracks the desktop inline task drawer under an open ask; closes when asks clear or on phone. */
-function useInlineTasksOpen(canExpand: boolean, onOpenOverview: () => void) {
-  const [tasksOpen, setTasksOpen] = useState(false);
-  if (!canExpand && tasksOpen) setTasksOpen(false);
-  const onToggleTasks = () => {
-    if (canExpand) {
-      setTasksOpen((open) => !open);
-    } else {
-      onOpenOverview();
-    }
-  };
-  return { tasksOpen, onToggleTasks };
-}
-
 function useAskCardModel({
   captainId,
   id,
   tabs,
   item,
-  hasTasksToggle,
   isPhone,
   laterCount,
+  hiddenNotes,
   root,
   consumeShortcutEvent,
   onClearSelected,
   onSee,
-  onDismissed,
+  dismiss,
 }: {
   captainId: string;
   id: string;
   tabs: readonly QueueItem[];
   item: QueueItem | undefined;
-  hasTasksToggle: boolean;
   isPhone: boolean;
   laterCount: number;
+  /** Notes folded behind `+N more`, whose toggle lives in the header. */
+  hiddenNotes: number;
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
   /** The user acted on this item; a note counts as seen. */
   onSee: (item: QueueItem | undefined) => void;
-  /** A note was dismissed: pick what shows next. */
-  onDismissed: (noteId: string) => void;
+  /** Dismiss the given items, or the item on show. */
+  dismiss: (items?: readonly QueueItem[]) => void;
 }) {
   const navigate = useBbNavigate();
-  const panel = useAppPanel();
   const sdk = useSdk();
-  const { tasksOpen, onToggleTasks } = useInlineTasksOpen(item !== undefined && !isPhone, () =>
-    panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
-  );
   const sending = item !== undefined && isSending(item);
   const { editing, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const [draft, setDraft] = useOtherDraft(captainId, item?.key ?? null);
@@ -861,12 +842,6 @@ function useAskCardModel({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
-  const dismiss = useDismissNote(
-    captainId,
-    root,
-    (value) => patchUi({ error: value }),
-    onDismissed,
-  );
   const disabled = sending || pending;
   const direct = useDirectContext(captainId, item, root, patchUi);
   const actions =
@@ -883,7 +858,9 @@ function useAskCardModel({
         });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
-  const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
+  // The header holds only controls: with one item and nothing snoozed or
+  // folded, it takes no height.
+  const showHeader = showTabStrip || laterCount > 0 || hiddenNotes > 0;
   const detail = itemDetail(item);
   const plan = kind === "plan" && detail;
   const onKeyDown =
@@ -906,8 +883,6 @@ function useAskCardModel({
     patchUi({ planOpen: !planOpen });
   };
   return {
-    tasksOpen,
-    onToggleTasks,
     sending,
     other,
     draft,
@@ -945,6 +920,70 @@ function useAskCardModel({
     captainId,
     isPhone,
     sessionState: direct.session.state as SessionState,
+  };
+}
+
+/**
+ * Dismiss and Undo as the banner offers them: Dismiss takes the given items
+ * (the item on show when omitted) and lets the queue pick what shows next;
+ * Undo shows the first item it brought back. Both keep focus in the banner,
+ * since the button pressed goes away.
+ */
+function useBannerDismiss(
+  dismissal: ReturnType<typeof useDismiss>,
+  {
+    item,
+    root,
+    onDismissed,
+    onRestored,
+  }: {
+    item: QueueItem | undefined;
+    root: HTMLElement | null;
+    onDismissed: (item: QueueItem) => void;
+    onRestored: (items: readonly QueueItem[]) => void;
+  },
+) {
+  const keepFocus = () => {
+    if (root?.contains(document.activeElement)) root.focus();
+  };
+  return {
+    dismiss: (items: readonly QueueItem[] = item === undefined ? [] : [item]) => {
+      if (items.length === 0) return;
+      for (const each of items) onDismissed(each);
+      keepFocus();
+      dismissal.dismiss(items);
+    },
+    undo: () => {
+      keepFocus();
+      onRestored(dismissal.undo());
+    },
+  };
+}
+
+/**
+ * What the queue shows after a Dismiss and after its Undo: the next note
+ * after a dismissed note, else the queue's first item; the restored item.
+ */
+function dismissSelection(
+  waiting: readonly QueueItem[],
+  tabs: readonly QueueItem[],
+  setSelected: (key: string | null) => void,
+  scrollTo: (key: string) => void,
+) {
+  return {
+    onDismissed: (gone: QueueItem) => {
+      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
+      setSelected(next);
+      // With no note left, the queue's first item shows; bring its tab into view too.
+      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
+      if (shown !== undefined) scrollTo(shown);
+    },
+    onRestored: (back: readonly QueueItem[]) => {
+      const first = back[0];
+      if (first === undefined) return;
+      setSelected(first.key);
+      scrollTo(first.key);
+    },
   };
 }
 
@@ -1028,6 +1067,7 @@ function Queue({
   asksError,
   crewError,
   notesError,
+  refetch,
 }: {
   captainId: string;
   items: readonly QueueItem[];
@@ -1043,57 +1083,42 @@ function Queue({
   asksError: string | undefined;
   crewError: string | undefined;
   notesError: string | undefined;
+  refetch: (read: ItemRead) => void;
 }) {
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
-  const queue = useQueueTabs(items, selected);
+  const dismissal = useDismiss(captainId, items, { labelOf: title, refetch });
+  const queue = useQueueTabs(dismissal.shown, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
-  // Only a plan's header depends on this. While Tasks loads, keep the header
-  // the settled banner last had, and none on a first visit, so the header
-  // does not show and then drop when an empty read lands.
-  const hasTasksToggle =
-    (tasksRead.loading && (bannerLayout?.hasHeader ?? false)) ||
-    tasksRead.tasks.length > 0 ||
-    tasksRead.degradedCue !== null;
+  const { dismiss, undo } = useBannerDismiss(dismissal, {
+    item,
+    root,
+    ...dismissSelection(waiting, tabs, setSelected, scrollTo),
+  });
   const model = useAskCardModel({
     captainId,
     id,
     tabs,
     item,
-    hasTasksToggle,
     isPhone,
     laterCount,
+    hiddenNotes: queue.hiddenNotes,
     root,
     consumeShortcutEvent,
     onClearSelected: () => setSelected(null),
     onSee: see,
-    onDismissed: (noteId) => {
-      const next = noteAfterDismiss(waiting, noteId);
-      setSelected(next);
-      // With no note left, the queue's first item shows; bring its tab into view too.
-      const shown = next ?? tabs.find((entry) => entry.key !== `note:${noteId}`)?.key;
-      if (shown !== undefined) scrollTo(shown);
-    },
+    dismiss,
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
-  // Answers and results only inform; with two or more, one click clears them.
-  const informing = queue.waiting.filter(
-    (entry): entry is NoteItem => entry.kind === "note" && entry.noteKind !== "blocker",
+  const undoBar = (
+    <UndoBar dismissed={dismissal.dismissed} refused={dismissal.refused} onUndo={undo} />
   );
-  const dismissNote = useDismissNote(captainId, root, model.setError);
-  const dismissAll =
-    informing.length >= 2
-      ? () => {
-          setSelected(null);
-          for (const note of informing) dismissNote(note.id);
-        }
-      : null;
   const hasItem = item !== undefined && model.kind !== undefined;
   const emptyReady =
     asksError !== undefined ||
@@ -1113,6 +1138,8 @@ function Queue({
     tasksReady: tasksRead.ready,
     layout: bannerLayout,
     save: onSaveBannerLayout,
+    // The Undo bar lasts seconds; a loading placeholder never reserves its row.
+    paused: dismissal.showing,
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, placeholderHeightRef);
   if (item === undefined || model.kind === undefined) {
@@ -1148,6 +1175,7 @@ function Queue({
           focusReturnRef={focusReturnRef}
           later={<LaterChip captainId={captainId} count={laterCount} />}
         />
+        {undoBar}
       </div>
     );
   }
@@ -1170,16 +1198,11 @@ function Queue({
         captainId={captainId}
         id={id}
         tabs={tabs}
-        needsCount={queue.needsCount}
-        updatesCount={queue.updatesCount}
         hiddenNotes={queue.hiddenNotes}
         notesExpanded={queue.notesExpanded}
         onToggleNotes={queue.toggleNotes}
-        onDismissAll={dismissAll}
         item={item}
         tasksRead={tasksRead}
-        placeholderTaskCount={inProgress.lastCount}
-        isPhone={isPhone}
         laterCount={laterCount}
         now={now}
         asksError={asksError}
@@ -1193,6 +1216,7 @@ function Queue({
         }}
         recordAnswer={recordAnswer}
       />
+      {undoBar}
     </div>
   );
 }
@@ -1291,9 +1315,12 @@ function useScrollTabIntoView(id: string, shown: string | null) {
 }
 
 /** The toolbar's name, from the counts the banner shows: what needs the user, then the updates. */
+/** The banner's counts, now only in its accessible name: `0 items` only when nothing at all waits. */
 function queueLabel(needs: number, updates: number): string {
   const head = needs === 1 ? "1 item" : `${needs} items`;
-  return updates === 0 ? head : `${head}, ${updates} ${updates === 1 ? "update" : "updates"}`;
+  const tail = `${updates} ${updates === 1 ? "update" : "updates"}`;
+  if (updates === 0) return head;
+  return needs === 0 ? tail : `${head}, ${tail}`;
 }
 
 /** The banner's key shortcuts for the item on show; a note takes none. */
@@ -1322,16 +1349,11 @@ function QueueAskSections({
   captainId,
   id,
   tabs,
-  needsCount,
-  updatesCount,
   hiddenNotes,
   notesExpanded,
   onToggleNotes,
-  onDismissAll,
   item,
   tasksRead,
-  placeholderTaskCount,
-  isPhone,
   laterCount,
   now,
   asksError,
@@ -1345,17 +1367,11 @@ function QueueAskSections({
   captainId: string;
   id: string;
   tabs: readonly QueueItem[];
-  needsCount: number;
-  updatesCount: number;
   hiddenNotes: number;
   notesExpanded: boolean;
   onToggleNotes: () => void;
-  /** Dismiss every answer and result note; null with fewer than two. */
-  onDismissAll: (() => void) | null;
   item: QueueItem;
   tasksRead: ActiveTasksRead;
-  placeholderTaskCount: number;
-  isPhone: boolean;
   laterCount: number;
   now: number;
   asksError: string | undefined;
@@ -1366,11 +1382,8 @@ function QueueAskSections({
   onSelect: (entry: QueueItem) => void;
   recordAnswer: (askId: string, answer: string) => void;
 }) {
-  const inProgressControlsId = `${id}-in-progress`;
   const panelRole = model.showTabStrip ? "tabpanel" : undefined;
   const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
-  const showInProgressList =
-    !isPhone && (tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null) && model.tasksOpen;
   return (
     <>
       {model.showHeader ? (
@@ -1379,23 +1392,12 @@ function QueueAskSections({
           id={id}
           tabs={tabs}
           showTabStrip={model.showTabStrip}
-          needsCount={needsCount}
-          updatesCount={updatesCount}
           hiddenNotes={hiddenNotes}
           notesExpanded={notesExpanded}
           onToggleNotes={onToggleNotes}
-          onDismissAll={onDismissAll}
           selected={item}
           laterCount={laterCount}
           now={now}
-          activeTaskCount={tasksRead.tasks.length}
-          tasksLoading={tasksRead.loading}
-          placeholderTaskCount={placeholderTaskCount}
-          tasksDegraded={tasksRead.degradedCue}
-          tasksOpen={model.tasksOpen}
-          opensOverview={isPhone}
-          inProgressControlsId={inProgressControlsId}
-          onToggleTasks={model.onToggleTasks}
           onSelect={onSelect}
           tabRef={focusReturnRef}
         />
@@ -1444,15 +1446,6 @@ function QueueAskSections({
           focusReturnRef={focusReturnRef}
         />
       </div>
-      {showInProgressList ? (
-        <InProgressTaskList
-          id={inProgressControlsId}
-          tasks={tasksRead.tasks}
-          notices={tasksRead.notices}
-          initialError={tasksRead.initialError}
-          rowRef={focusReturnRef}
-        />
-      ) : null}
     </>
   );
 }
@@ -1573,7 +1566,7 @@ function QueueAskFooter({
         <NoteFooter
           captainId={captainId}
           item={item}
-          onDismiss={model.dismiss}
+          onDismiss={() => model.dismiss()}
           onJump={() => model.see(item)}
           leading={model.actions.map((action, index) => (
             <ActionButton
@@ -1586,7 +1579,13 @@ function QueueAskFooter({
           ))}
         />
       ) : isStepsAsk(item) && item.answer === null && !model.pending && !editing ? (
-        <GuidedSteps key={item.key} item={item} later={model.later} onError={model.setError} />
+        <GuidedSteps
+          key={item.key}
+          item={item}
+          later={model.later}
+          onDismiss={() => model.dismiss()}
+          onError={model.setError}
+        />
       ) : (
         <ShipFooterFrame captainId={captainId} item={item} model={model}>
           {editing ? (
@@ -1611,6 +1610,7 @@ function QueueAskFooter({
               actions={model.actions}
               pending={model.pending}
               later={model.later}
+              onDismiss={() => model.dismiss()}
               openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
               hasDraft={model.draft !== null}
               focusOther={model.focusOther}
@@ -1803,7 +1803,7 @@ const LATER_LOOK = {
   quiet: {
     variant: "ghost",
     tone: "muted",
-    width: undefined,
+    width: "max-sm:w-full max-sm:justify-center",
     ariaLabel: "Remind me later",
     label: "Later",
   },
@@ -1851,41 +1851,45 @@ function LaterButton({ later, quiet }: { later: (until?: number) => void; quiet:
 function SecondaryActions({
   showOther,
   hasDraft,
-  singleInlineRow,
   compactShipRow,
   later,
+  onDismiss,
   openOther,
   focusOther,
 }: {
   showOther: boolean;
   /** Other… holds a typed answer, from here or the Overview. */
   hasDraft: boolean;
-  singleInlineRow: boolean;
   compactShipRow: boolean;
   later: (until?: number) => void;
+  onDismiss: () => void;
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
   const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
-  // The ship row's quiet actions sit at its end, with room for one more.
+  const dismissButton = (
+    <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
+  );
+  // The ship row's quiet actions sit at its end; on a phone they take the row below.
   if (compactShipRow) {
     return (
-      <div data-captain-secondary-actions="" className="ml-auto flex shrink-0 items-center gap-1">
+      <div
+        data-captain-secondary-actions=""
+        className="ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
+      >
         {laterButton}
+        {dismissButton}
       </div>
     );
   }
-  const mobileLayout = singleInlineRow
-    ? "max-sm:contents"
-    : showOther
-      ? "max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
-      : "max-sm:grid max-sm:w-full max-sm:grid-cols-1";
+  // On a phone Later and Dismiss share a row; Other… takes the row below.
   return (
     <div
       data-captain-secondary-actions=""
-      className={cn("flex min-w-0 flex-wrap items-center gap-1.5", mobileLayout)}
+      className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
     >
       {laterButton}
+      {dismissButton}
       {showOther ? (
         <CompactButton
           ref={focusOther}
@@ -1899,7 +1903,7 @@ function SecondaryActions({
           className={cn(
             TAP,
             surface.bannerHover,
-            "px-2 max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
+            "px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
           )}
           onClick={openOther}
         >
@@ -1932,6 +1936,7 @@ function AnswerRow({
   actions,
   pending,
   later,
+  onDismiss,
   openOther,
   hasDraft,
   focusOther,
@@ -1942,6 +1947,7 @@ function AnswerRow({
   actions: Action[];
   pending: boolean;
   later: (until?: number) => void;
+  onDismiss: () => void;
   /** Open Other…, on `prefill` when an option was Alt- or Shift-clicked. */
   openOther: (prefill?: string) => void;
   hasDraft: boolean;
@@ -1959,11 +1965,11 @@ function AnswerRow({
   const showOther = item.kind === "ask" && kind !== "ship" && !isPlanAsk(item);
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
+  // Ship's quiet actions wrap below the answers when the row is too narrow for all four.
+  // On a phone the answers stack; Later and Dismiss share the row below them.
   const rowLayout = compactShipRow
     ? "flex-wrap items-center gap-y-1"
-    : singleInlineRow
-      ? "sm:flex-wrap sm:items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1"
-      : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
+    : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
   return (
     <div
       data-captain-answer-row=""
@@ -1986,9 +1992,9 @@ function AnswerRow({
       <SecondaryActions
         showOther={showOther}
         hasDraft={hasDraft}
-        singleInlineRow={singleInlineRow}
         compactShipRow={compactShipRow}
         later={later}
+        onDismiss={onDismiss}
         openOther={() => openOther()}
         focusOther={focusOther}
       />
@@ -2219,23 +2225,12 @@ function QueueTabs({
   id,
   tabs,
   showTabStrip,
-  needsCount,
-  updatesCount,
   hiddenNotes,
   notesExpanded,
   onToggleNotes,
-  onDismissAll,
   selected,
   laterCount,
   now,
-  activeTaskCount,
-  tasksLoading,
-  placeholderTaskCount,
-  tasksDegraded,
-  tasksOpen,
-  opensOverview,
-  inProgressControlsId,
-  onToggleTasks,
   onSelect,
   tabRef,
 }: {
@@ -2243,23 +2238,12 @@ function QueueTabs({
   id: string;
   tabs: readonly QueueItem[];
   showTabStrip: boolean;
-  needsCount: number;
-  updatesCount: number;
   hiddenNotes: number;
   notesExpanded: boolean;
   onToggleNotes: () => void;
-  onDismissAll: (() => void) | null;
   selected: QueueItem;
   laterCount: number;
   now: number;
-  activeTaskCount: number;
-  tasksLoading: boolean;
-  placeholderTaskCount: number;
-  tasksDegraded: ActiveTasksDegradedCue | null;
-  tasksOpen: boolean;
-  opensOverview: boolean;
-  inProgressControlsId: string;
-  onToggleTasks: () => void;
   onSelect: (item: QueueItem) => void;
   tabRef: RefCallback<HTMLButtonElement>;
 }) {
@@ -2268,49 +2252,17 @@ function QueueTabs({
       className={cn(
         "flex min-h-8 min-w-0 items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5",
         showTabStrip
-          ? "flex-wrap pointer-coarse:pt-1"
+          ? "flex-wrap gap-y-1 pointer-coarse:pt-1"
           : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
       )}
     >
-      <QueueCounts needsCount={needsCount} updatesCount={updatesCount} />
       <MoreNotes hidden={hiddenNotes} expanded={notesExpanded} onToggle={onToggleNotes} />
-      {onDismissAll === null ? null : (
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          data-testid="captain-dismiss-all"
-          aria-label={`Dismiss all ${updatesCount} updates`}
-          className={cn(TAP, surface.bannerHover, "shrink-0 font-normal")}
-          onClick={onDismissAll}
-        >
-          Dismiss all
-        </Button>
-      )}
       {!showTabStrip && selected.since !== null ? (
-        <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-          <span aria-hidden className="shrink-0 opacity-60">
-            ·
-          </span>
-          <span className="shrink-0 tabular-nums">{age(now, selected.since)}</span>
+        <span className="shrink-0 text-muted-foreground tabular-nums">
+          {age(now, selected.since)}
         </span>
       ) : null}
       {!showTabStrip ? <LaterChip captainId={captainId} count={laterCount} /> : null}
-      {tasksLoading || activeTaskCount > 0 || tasksDegraded !== null ? (
-        <InProgressToggle
-          count={activeTaskCount}
-          loading={tasksLoading}
-          placeholderCount={placeholderTaskCount}
-          open={tasksOpen}
-          opensOverview={opensOverview}
-          controlsId={inProgressControlsId}
-          onToggle={onToggleTasks}
-          degraded={tasksDegraded}
-          buttonRef={tabRef}
-          className={showTabStrip ? "@max-lg:ml-auto" : "ml-auto"}
-        />
-      ) : null}
       {showTabStrip ? (
         <TooltipProvider delayDuration={500}>
           <div
@@ -2319,8 +2271,8 @@ function QueueTabs({
             aria-label="Captain queue"
             className={cn(
               HORIZONTAL_SCROLL,
-              // Stacked under the counts when the banner, not the window, is narrow.
-              "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:mt-1 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
+              // Its own row when the banner, not the window, is narrow.
+              "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1",
             )}
             onKeyDown={(event) => {
               const index = tabs.indexOf(selected);
@@ -2459,30 +2411,6 @@ function TabPreview({
         <span className="text-2xs leading-3.5 opacity-75 tabular-nums">{meta}</span>
       </TooltipContent>
     </Tooltip>
-  );
-}
-
-/** `N waiting` for what needs the user; notes count apart, as `M updates`. */
-function QueueCounts({ needsCount, updatesCount }: { needsCount: number; updatesCount: number }) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
-      {needsCount > 0 || updatesCount === 0 ? (
-        <>
-          <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
-            {needsCount}
-          </Badge>
-          <span className="shrink-0">waiting</span>
-        </>
-      ) : null}
-      {updatesCount > 0 ? (
-        <>
-          <Badge variant="outline" size="sm" className="min-w-4.5 tabular-nums">
-            {updatesCount}
-          </Badge>
-          <span className="shrink-0">{updatesCount === 1 ? "update" : "updates"}</span>
-        </>
-      ) : null}
-    </span>
   );
 }
 

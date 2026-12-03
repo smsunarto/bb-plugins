@@ -60,6 +60,7 @@ import {
 } from "../contract/steps.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { SnoozeMenu } from "./snooze.tsx";
+import { DismissButton } from "./banner-dismiss.tsx";
 
 export type StepsAsk = AskItem & { steps: Step[] };
 
@@ -160,16 +161,19 @@ const PRIMARY =
   "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
 
 /**
- * The stepper for one steps ask. `later` is the banner's Remind me later;
- * `onError` shows a refusal under the item (never with a secret in it).
+ * The stepper for one steps ask. `later` is the banner's Remind me later and
+ * `onDismiss` its Dismiss (none in the Overview); `onError` shows a refusal
+ * under the item (never with a secret in it).
  */
 export function GuidedSteps({
   item,
   later,
+  onDismiss,
   onError,
 }: {
   item: StepsAsk;
   later: (until?: number) => void;
+  onDismiss?: () => void;
   onError: (message: string | null) => void;
 }) {
   const id = useId();
@@ -334,6 +338,7 @@ export function GuidedSteps({
         }
         onBack={() => go(at - 1)}
         later={later}
+        onDismiss={onDismiss}
       />
     </section>
   );
@@ -392,19 +397,21 @@ type NavAction = {
   run: () => void;
 };
 
-/** Back, Next or Finish, and Remind me later. */
+/** Back, Next or Finish, then Remind me later and Dismiss. */
 function StepNav({
   nextRef,
   canBack,
   next,
   onBack,
   later,
+  onDismiss,
 }: {
   nextRef: RefObject<HTMLButtonElement | null>;
   canBack: boolean;
   next: NavAction;
   onBack: () => void;
   later: (until?: number) => void;
+  onDismiss: (() => void) | undefined;
 }) {
   return (
     <div
@@ -446,7 +453,8 @@ function StepNav({
             className={cn(
               BUTTON,
               TEXT_ACTION_PRESS,
-              "ml-auto shrink-0 whitespace-nowrap max-sm:col-span-full max-sm:ml-0",
+              "ml-auto shrink-0 whitespace-nowrap max-sm:ml-0",
+              onDismiss === undefined && "max-sm:col-span-full",
             )}
             aria-keyshortcuts="L"
             title="Remind me later — pick when it comes back (L: in 1 hour)"
@@ -457,6 +465,7 @@ function StepNav({
           </CompactButton>
         }
       />
+      {onDismiss === undefined ? null : <DismissButton onDismiss={onDismiss} />}
     </div>
   );
 }

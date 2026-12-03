@@ -322,6 +322,7 @@ describe("M5: issue table reads use their indexes", () => {
         "crew_reports_unread",
         "issue_verdicts_uncarried",
         "asks_open_steps",
+        "asks_dismissed",
       ]),
     );
     for (const { sql, plan } of plans) {

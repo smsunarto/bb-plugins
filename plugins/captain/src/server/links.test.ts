@@ -766,6 +766,7 @@ describe("tables from before BBP-210", () => {
       "feedback",
       "steps",
       "step_progress",
+      "dismissed_at",
     ]);
   });
 });

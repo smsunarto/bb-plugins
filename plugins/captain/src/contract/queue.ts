@@ -13,6 +13,13 @@ export type { BrowserSessionRef, ItemLink };
 export const ASK_KINDS = ["decision", "ship", "access", "improve", "plan"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 
+/**
+ * How long the banner holds a Dismiss before it sends it, offering Undo.
+ * Undo inside the window sends nothing; the server hears of a Dismiss only
+ * once the window has passed, and records it and wakes the Captain then.
+ */
+export const DISMISS_UNDO_MS = 5_000;
+
 /** An open ask, or one answered and still `Sending…` to the Captain. */
 export type AskItem = {
   kind: "ask";

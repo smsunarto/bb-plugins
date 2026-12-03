@@ -2,7 +2,7 @@ import type { z } from "zod";
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
-import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
+import { DISMISSED_ANSWER, SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import {
   stepProgressSchema,
   stepsSchema,
@@ -105,6 +105,11 @@ export type Ask = {
   answeredAt: number | null;
   /** Who recorded the answer; null when unanswered or answered before this was kept. */
   answeredBy: Answerer | null;
+  /**
+   * When the user dismissed it from the banner: closed with `DISMISSED_ANSWER`,
+   * which means "not now", not an answer. Null for every other ask.
+   */
+  dismissedAt: number | null;
   answerDeliveredAt: number | null;
   /** Sends of the answer tried so far; the background check stops at `ANSWER_MAX_ATTEMPTS`. */
   deliveryAttempts: number;
@@ -135,6 +140,7 @@ type AskRecord = ActionRecord & {
   feedback: string | null;
   answered_at: number | null;
   answered_by: Answerer | null;
+  dismissed_at?: number | null;
   answer_delivered_at: number | null;
   delivery_attempts: number;
   next_delivery_at: number | null;
@@ -166,6 +172,7 @@ function toAsk(row: AskRecord): Ask {
     feedback: row.feedback ?? null,
     answeredAt: row.answered_at,
     answeredBy: row.answered_by,
+    dismissedAt: row.dismissed_at ?? null,
     answerDeliveredAt: row.answer_delivered_at,
     deliveryAttempts: row.delivery_attempts,
     nextDeliveryAt: row.next_delivery_at,
@@ -327,6 +334,7 @@ export function asksTables(db: Database) {
         | "feedback"
         | "answeredAt"
         | "answeredBy"
+        | "dismissedAt"
         | "answerDeliveredAt"
         | "deliveryAttempts"
         | "nextDeliveryAt"
@@ -530,6 +538,55 @@ export function asksTables(db: Database) {
   };
 }
 
+/** The newest dismissed ask matching captain, kind, task and `column`; see `findDismissedAsk`. */
+export const dismissedAskSql = (column: "text" | "head") =>
+  `SELECT * FROM asks WHERE dismissed_at IS NOT NULL AND captain_id = ? AND kind = ?
+     AND task_key IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
+
+/**
+ * The user's Dismiss on an ask, and the lookup a new ask makes for an earlier
+ * dismissal of the same question. A Dismiss is final: Undo happens in the
+ * banner before it is sent, so nothing here reopens an ask.
+ */
+export function askDismissTables(db: Database) {
+  return {
+    /**
+     * The newest ask the user dismissed with this kind, task and text (for a
+     * ship ask, this head), so a new ask can say the user said "not now".
+     * The `asks_dismissed` partial index holds only dismissed rows.
+     */
+    findDismissedAsk(
+      captainId: string,
+      kind: AskKind,
+      taskKey: string | null,
+      match: { text: string } | { head: string },
+    ): Ask | null {
+      const [column, value] =
+        "head" in match ? (["head", match.head] as const) : (["text", match.text] as const);
+      const row = db
+        .prepare<[string, AskKind, string | null, string], AskRecord>(dismissedAskSql(column))
+        .get(captainId, kind, taskKey, value);
+      return row === undefined ? null : toAsk(row);
+    },
+    /**
+     * Close an open ask as the user's Dismiss: `DISMISSED_ANSWER` by the user.
+     * Its wake is undelivered, so it sends as any answer does. True only when
+     * this call closed it.
+     */
+    dismissAsk(id: string, at: number): boolean {
+      return (
+        db
+          .prepare(
+            `UPDATE asks SET answer = ?, feedback = NULL, answered_by = 'user', answered_at = ?,
+               dismissed_at = ?
+             WHERE id = ? AND answer IS NULL`,
+          )
+          .run(DISMISSED_ANSWER, at, at, id).changes === 1
+      );
+    },
+  };
+}
+
 export function noticesTables(db: Database) {
   function noticeSentAt(key: string): number | null {
     const row = db
@@ -606,6 +663,27 @@ export function noticesTables(db: Database) {
              ELSE COALESCE(excluded.snoozed_until, notices.snoozed_until) END,
            skip_order = COALESCE(excluded.skip_order, notices.skip_order)`,
       ).run(key, at, defer.snoozedUntil ?? null, defer.skipOrder ?? null, clear);
+    },
+    /**
+     * Dismiss on a banner row with no ask: hide it. A crew row's key is its
+     * interaction id, so a new request shows; a health row's key names its
+     * condition. Nothing else about the row changes.
+     */
+    dismissNotice(key: string, at: number): void {
+      db.prepare(
+        `INSERT INTO notices (key, first_seen, dismissed_at) VALUES (?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+      ).run(key, at, at);
+    },
+    /** Whether the user dismissed this row. */
+    noticeDismissed(key: string): boolean {
+      return (
+        db
+          .prepare<[string], { one: number }>(
+            "SELECT 1 AS one FROM notices WHERE key = ? AND dismissed_at IS NOT NULL",
+          )
+          .get(key) !== undefined
+      );
     },
     noticeDefer(key: string): Defer {
       const row = db

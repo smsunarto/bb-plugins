@@ -1338,18 +1338,6 @@ async function assertThemeBannerContract(
 
     const findValues = (card: Element, kind: string): Element[] => {
       switch (kind) {
-        case "captain-ask": {
-          const live = card.querySelector('[aria-live="polite"]');
-          if (!live) return [];
-          const walker = document.createTreeWalker(live, NodeFilter.SHOW_TEXT);
-          const owners: Element[] = [];
-          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            if (/\bwaiting\b/i.test(node.textContent ?? "") && node.parentElement) {
-              owners.push(node.parentElement);
-            }
-          }
-          return owners;
-        }
         case "core-bg-1":
         case "core-bg-2":
           return [...card.querySelectorAll("[data-t3-prompt-stack-value]:not(#bg-model-badge)")];
@@ -1507,8 +1495,8 @@ async function assertThemeBannerContract(
   }
   expect(expectedLabelColor, theme.name).not.toBe(expectedValueColor);
 
+  // The Captain banner's header holds only tabs (BBP-281): no counts to check.
   const kindsWithValues = new Set([
-    "captain-ask",
     "core-bg-1",
     "core-bg-2",
     "core-context-strip",

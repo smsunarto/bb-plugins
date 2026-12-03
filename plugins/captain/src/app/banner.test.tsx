@@ -219,14 +219,28 @@ test("two items show readable tabs in queue order and one answer panel", async (
   );
 });
 
-test("a lone item uses a single-line header with no redundant tab chip or duplicate title", async () => {
+test("a lone item has no header: no tabs, counts or age, and its title once", async () => {
   const { slot } = render(CAPTAIN, [decision]);
   const card = await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(slot.queryByRole("tab")).toBeNull();
   expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
-  expect(card.textContent).toContain("1waiting");
-  expect(card.textContent).toContain("40m");
+  expect(card.textContent).not.toContain("waiting");
+  expect(card.textContent).not.toContain("40m");
+  // The panel is the banner's first row, with no divider above it.
+  expect(card.firstElementChild?.id).toMatch(/-panel$/u);
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item");
+});
+
+test("a lone item with something snoozed keeps a header for its age and N later", async () => {
+  const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;
+  const { slot } = render(CAPTAIN, [decision, later]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("tablist")).toBeNull();
+  expect(slot.getByText("1 later")).toBeDefined();
+  const header = card.firstElementChild!;
+  expect(header.id).not.toMatch(/-panel$/u);
+  expect(header.textContent).toBe("40m1 later");
 });
 
 test("arrow keys choose among three or more asks and keep tab focus", async () => {
@@ -1529,11 +1543,13 @@ test("a single line clipped horizontally offers More", async () => {
   }
 });
 
-test("Remind me later comes before the accessible pen button and Other replaces the action row", async () => {
+test("Remind me later and Dismiss come before the accessible pen button and Other replaces the action row", async () => {
   const { slot } = render(CAPTAIN, [decision]);
   const trigger = await slot.findByRole("button", { name: "Other…" });
   const later = slot.getByRole("button", { name: "Remind me later" });
-  expect(later.nextElementSibling).toBe(trigger);
+  const dismiss = slot.getByRole("button", { name: "Dismiss" });
+  expect(later.nextElementSibling).toBe(dismiss);
+  expect(dismiss.nextElementSibling).toBe(trigger);
   expect(trigger.querySelector("svg[aria-hidden=true]")).not.toBeNull();
   fireEvent.click(trigger);
   const input = slot.getByRole("textbox", { name: "Your answer" });
@@ -2293,26 +2309,12 @@ test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link
   );
 });
 
-test("when an ask is open, it takes priority and the in-progress task list stays reachable from the header", async () => {
+test("when an ask is open, it takes priority and the header offers no in-progress toggle; Overview keeps the tasks", async () => {
   const { slot } = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
-  await slot.findByTestId("captain-needs-you");
+  const card = await slot.findByTestId("captain-needs-you");
   expect(slot.getByText("Pick the cache backend")).toBeDefined();
+  expect(within(card).queryByRole("button", { name: /in progress/u })).toBeNull();
   expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
-
-  const toggle = slot.getByRole("button", { name: "3 in progress" });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-
-  const list = slot.getByTestId("captain-in-progress-list");
-  expect(list.textContent).toContain("BBP-158");
-  expect(list.textContent).toContain("Reviewing");
-  expect(slot.getByText("Pick the cache backend")).toBeDefined();
-
-  fireEvent.click(slot.getByRole("button", { name: /open BBP-158's Review thread/u }));
-  expect(slot.inspection.navigateCalls).toEqual([
-    expect.objectContaining({ method: "toThread", threadId: "thr_review_158" }),
-  ]);
 });
 
 test("loading, failed, and incomplete activeTasks states never falsely report All clear", async () => {
@@ -2501,7 +2503,7 @@ test("unknown_method from a stale server shows the failed state rather than All 
   expect(slot.getByRole("button", { name: "Retry" })).toBeDefined();
 });
 
-test("collapsed list header and open-ask toggle surface degraded cues and Retry", async () => {
+test("collapsed list header surfaces degraded cues and Retry", async () => {
   // 1. Collapsed idle list still surfaces a refresh failure cue in the header.
   let failRefresh = false;
   const idle = render(CAPTAIN, [], {
@@ -2519,39 +2521,6 @@ test("collapsed list header and open-ask toggle surface degraded cues and Retry"
   failRefresh = false;
   fireEvent.click(idle.slot.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(headerToggle.textContent).not.toContain("Couldn’t refresh tasks"));
-  cleanup();
-
-  // 2. Open ask + initial activeTasks failure still renders a degraded toggle with Retry.
-  let failAskTasks = true;
-  const askView = render(CAPTAIN, [decision], {
-    tasks: activeTasksFixture,
-    tasksFails: () => failAskTasks,
-  });
-  const degradedToggle = await askView.slot.findByRole("button", { name: /Couldn’t load tasks/u });
-  expect(degradedToggle.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(degradedToggle);
-  const panel = askView.slot.getByTestId("captain-in-progress-list");
-  expect(panel.textContent).toContain("Couldn’t load tasks");
-  failAskTasks = false;
-  fireEvent.click(askView.slot.getByRole("button", { name: "Retry" }));
-  await askView.slot.findByRole("button", { name: "3 in progress" });
-  cleanup();
-
-  // 3. Open ask + crewError shows degraded cue in the "N in progress" toggle's accessible name.
-  const crewDown = render(CAPTAIN, [decision], {
-    tasksListing: () => ({
-      tasks: activeTasksFixture.slice(0, 3),
-      total: 3,
-      truncated: false,
-      crewError: "crew offline",
-      unavailable: [],
-      owners: "ready",
-    }),
-  });
-  const toggleWithCue = await crewDown.slot.findByRole("button", {
-    name: /3 in progress, Crew unavailable/u,
-  });
-  expect(toggleWithCue.getAttribute("aria-expanded")).toBe("false");
 });
 
 test("loading placeholder reserves rows using saved collapse state and last known count", async () => {
@@ -2611,42 +2580,7 @@ test("in-progress collapse state persists per Captain thread in localStorage", a
   expect(otherToggle.getAttribute("aria-expanded")).toBe("true");
 });
 
-test("header keeps age outside aria-live, matches toggle DOM order to visual order, and returns focus when toggle or row unmounts", async () => {
-  // 1. Lone ask: age is outside aria-live="polite".
-  const lone = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
-  const card = await lone.slot.findByTestId("captain-needs-you");
-  const live = card.querySelector('[aria-live="polite"]')!;
-  expect(live.textContent).toContain("1");
-  expect(live.textContent).toContain("waiting");
-  expect(live.textContent).not.toContain("40m");
-  cleanup();
-
-  // 2. Multi-tab header: InProgressToggle precedes tablist in DOM order (matching visual order).
-  const multi = render(CAPTAIN, [decision, access], { tasks: activeTasksFixture });
-  await multi.slot.findByTestId("captain-needs-you");
-  const toggleBtn = multi.slot.getByRole("button", { name: "3 in progress" });
-  const tablist = multi.slot.getByRole("tablist");
-  expect(
-    Boolean(toggleBtn.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING),
-  ).toBe(true);
-  cleanup();
-
-  // 3. Focused InProgressToggle unmounting returns focus to the banner root.
-  let currentTasks: CaptainTaskItem[] = activeTasksFixture;
-  const toggleFocus = render(CAPTAIN, [decision], { tasks: () => currentTasks });
-  const toolbar = await toggleFocus.slot.findByTestId("captain-needs-you");
-  const headerToggle = toggleFocus.slot.getByRole("button", { name: "3 in progress" });
-  headerToggle.focus();
-  expect(document.activeElement).toBe(headerToggle);
-  currentTasks = [];
-  await toggleFocus.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
-  await waitFor(() =>
-    expect(toggleFocus.slot.queryByRole("button", { name: /in progress/u })).toBeNull(),
-  );
-  expect(document.activeElement).toBe(toolbar);
-  cleanup();
-
-  // 4. Focused task row unmounting returns focus to the banner frame.
+test("a focused task row unmounting returns focus to the banner frame", async () => {
   let idleTasks: CaptainTaskItem[] = activeTasksFixture;
   const rowFocus = render(CAPTAIN, [], { tasks: () => idleTasks });
   const rowLink = await rowFocus.slot.findByRole("link", { name: /BBP-162/u });
@@ -2733,67 +2667,6 @@ test("an active task count change after collapse keeps the idle list collapsed a
   const remountToggle = await remount.slot.findByRole("button", { name: /In progress 4/u });
   expect(remountToggle.getAttribute("aria-expanded")).toBe("false");
   expect(remount.slot.queryByTestId("captain-in-progress-list")).toBeNull();
-});
-
-test("with an ask open on a phone, the in-progress toggle opens Overview instead of expanding inline", async () => {
-  const realMatchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("639px") || query.includes("coarse"),
-    media: query,
-    onchange: null,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-    addListener: () => undefined,
-    removeListener: () => undefined,
-    dispatchEvent: () => false,
-  })) as unknown as typeof window.matchMedia;
-  try {
-    const plan = {
-      ...decision,
-      text: "Approve the plan · Narrow banner read",
-      options: ["Approve", "Revise"],
-    };
-    const { slot } = render(CAPTAIN, [plan], { tasks: activeTasksFixture });
-    const toggle = await slot.findByRole("button", { name: /3 in progress, open Overview/u });
-    expect(toggle.getAttribute("aria-expanded")).toBeNull();
-    expect(toggle.getAttribute("aria-controls")).toBeNull();
-    fireEvent.click(toggle);
-    expect(slot.queryByTestId("captain-in-progress-list")).toBeNull();
-    expect(slot.experimental_panelCalls).toEqual([
-      {
-        method: "openTab",
-        options: {
-          tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" },
-        },
-      },
-    ]);
-  } finally {
-    window.matchMedia = realMatchMedia;
-  }
-});
-
-test("with an ask open, the header keeps a loading placeholder toggle so height stays constant", async () => {
-  let resolveTasks!: (value: ActiveTasksListing) => void;
-  const { slot } = render(CAPTAIN, [decision], {
-    tasksListing: () =>
-      new Promise<ActiveTasksListing>((resolve) => {
-        resolveTasks = resolve;
-      }),
-  });
-  const loadingToggle = await slot.findByRole("button", { name: /Loading active tasks/u });
-  expect(loadingToggle.getAttribute("aria-busy")).toBe("true");
-  expect(loadingToggle.textContent).toContain("in progress");
-
-  resolveTasks({
-    tasks: activeTasksFixture.slice(0, 3),
-    total: 3,
-    truncated: false,
-    crewError: null,
-    unavailable: [],
-    owners: "ready",
-  });
-  const loadedToggle = await slot.findByRole("button", { name: "3 in progress" });
-  expect(loadedToggle.getAttribute("aria-busy")).toBeNull();
 });
 
 test("with everything snoozed, All clear keeps an `N later` chip that opens Overview's Snoozed", async () => {

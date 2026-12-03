@@ -3,6 +3,7 @@ import { askAdvice } from "../ask-advice.ts";
 import {
   ASK_OPTION_COLUMNS,
   askItem,
+  askState,
   askOrRefuse,
   openAsk,
   resolveAsk,
@@ -286,7 +287,8 @@ export function askShowCommand(deps: CommandDeps) {
       const json = input.options.json;
       return guard("captain ask show", json, async () => {
         const ask = askOrRefuse(deps.store, input.positionals.id);
-        const item = askItem(ask, ask.answer === null ? "open" : "answered");
+        const state = askState(ask);
+        const item = askItem(ask, state);
         const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
         const steps = ask.steps === null ? null : stepsReport(ask.steps, ask.stepProgress);
         const result = render(

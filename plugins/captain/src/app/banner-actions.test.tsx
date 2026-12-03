@@ -169,6 +169,7 @@ test("an access ask's link is its primary button, showing the host it opens", as
     "DoneRecommended",
     "Can't now",
     "Remind me later",
+    "Dismiss",
     "Other…",
   ]);
   expect(link.getAttribute("aria-keyshortcuts")).toBe("O");
@@ -238,7 +239,13 @@ test("a link that is not https or loopback http gives no button and never opens"
 test("an access ask without a link keeps its first option as the primary button", async () => {
   const { slot } = render({ asks: [plainAccess as QueueItem] });
   const card = await slot.findByTestId("captain-needs-you");
-  expect(buttonNames(card)).toEqual(["DoneRecommended", "Can't now", "Remind me later", "Other…"]);
+  expect(buttonNames(card)).toEqual([
+    "DoneRecommended",
+    "Can't now",
+    "Remind me later",
+    "Dismiss",
+    "Other…",
+  ]);
 });
 
 test("a blocker note's link comes before Dismiss", async () => {

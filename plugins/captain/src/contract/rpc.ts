@@ -697,6 +697,27 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: z.object(defer).strict(),
   },
+  /**
+   * Dismiss an ask, a crew row or a health row from the banner, once its Undo
+   * window has passed in the client. An ask closes as dismissed ("not now",
+   * never an answer or Ship approval) and its Captain is woken at once; a
+   * crew row is hidden while its interaction id is pending (`threadId` names
+   * the thread it is pending on) and is never answered, denied or cancelled;
+   * a health row is hidden by its key. Notes take `dismissNote`. Refused,
+   * writing nothing, when the row is not showing on this live Captain's banner.
+   */
+  dismiss: {
+    experimental_description:
+      "Dismiss a Captain banner ask, crew row or health row, as its Dismiss button does. A dismissed ask is not now, never an answer.",
+    input: z
+      .object({
+        captainId: threadId,
+        key: z.string().regex(DEFERRABLE_KEY),
+        threadId: threadId.optional(),
+      })
+      .strict(),
+    output: z.object({ dismissedAt: z.number() }).strict(),
+  },
   /** Take a note off the banner for good: Dismiss. */
   dismissNote: {
     experimental_description: "Dismiss a Captain banner note, as its Dismiss button does.",

@@ -40,6 +40,7 @@ import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Ask, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TrackerError } from "./tracker.ts";
+import { Refusal } from "./output.ts";
 
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
@@ -134,13 +135,19 @@ export function askItems(
   captainId: string,
 ): (AskItem | HealthItem)[] {
   const captainProjectId = deps.store.captain(captainId)?.homeProjectId ?? null;
-  return deps.store
-    .pendingAsksOf(captainId)
-    .map((ask) =>
-      ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
-        ? answerHealth(deps, ask, ask.answer)
-        : askItem(ask, captainProjectId),
-    );
+  return deps.store.pendingAsksOf(captainId).flatMap((ask): (AskItem | HealthItem)[] => {
+    if (ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS) {
+      const health = answerHealth(deps, ask, ask.answer);
+      return isDismissed(deps, health) ? [] : [health];
+    }
+    // A dismissed ask leaves the banner at once; only its wake is still owed.
+    return ask.dismissedAt === null ? [askItem(ask, captainProjectId)] : [];
+  });
+}
+
+/** Whether the user dismissed this row: a crew row by its interaction id, a health row by its key. */
+function isDismissed(deps: Pick<QueueDeps, "store">, item: BlockedItem | HealthItem): boolean {
+  return deps.store.noticeDismissed(item.key);
 }
 
 function askItem(ask: Ask, captainProjectId: string | null): AskItem {
@@ -271,7 +278,9 @@ export async function crewRead(
     }
   }
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
-  return { items, sessions: taskSessions, secretSteps };
+  // Hidden after the secret steps read, so a step still finds its bound request.
+  const shown = items.filter((item) => !isDismissed(deps, item));
+  return { items: shown, sessions: taskSessions, secretSteps };
 }
 
 const NO_SESSIONS = {
@@ -598,10 +607,7 @@ export function deferItem(
     return { snoozedUntil: after?.snoozedUntil ?? null, skipOrder: after?.skipOrder ?? null };
   }
   deps.store.deferNotice(key, now, patch);
-  // An answer's health row reads from the asks; the rest from the crew read.
-  deps.bb.rpc.experimental_invalidate([
-    key.startsWith("health:answer:") ? asksTag(captainId) : crewTag(captainId),
-  ]);
+  deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
   return deps.store.noticeDefer(key);
 }
 
@@ -615,4 +621,76 @@ export function markSeen(
   deps.store.setLastSeen(captainId, client, at);
   deps.bb.rpc.experimental_invalidate([sinceTag(captainId)]);
   return { at };
+}
+
+/**
+ * Dismiss on a banner row with no ask: a crew thread's pending interaction or
+ * a health row. It only hides the row: nothing is answered, denied or
+ * cancelled, and the thread's own form still works. A crew row stays hidden
+ * while its interaction id is pending; a new request is a new id and shows.
+ * An ask is dismissed through `dismissAsk`, a note through `dismissNote`.
+ * Refused, writing nothing, unless the row is this Captain's and showing now.
+ */
+export async function dismissRow(
+  deps: QueueDeps,
+  captainId: string,
+  key: string,
+  threadId: string | undefined,
+): Promise<void> {
+  const problem = await rowProblem(deps, captainId, key, threadId);
+  if (problem !== null) throw new Refusal([{ reason: problem, fix: "reload the banner" }]);
+  deps.store.dismissNotice(key, deps.now());
+  deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
+}
+
+/**
+ * Why this Captain cannot dismiss the row, or null. Each kind is checked
+ * where it lives, reading at most the one thread the row names: a crew row's
+ * interaction must be pending on the Captain's own thread or a crew thread of
+ * its; an answer's health row shows only while that answer failed every send.
+ */
+async function rowProblem(
+  deps: QueueDeps,
+  captainId: string,
+  key: string,
+  threadId: string | undefined,
+): Promise<string | null> {
+  const notOurs = `${key} is not on this Captain's banner`;
+  if (key.startsWith("health:answer:")) {
+    const ask = deps.store.ask(key.slice("health:answer:".length));
+    const showing =
+      ask?.captainId === captainId &&
+      ask.answer !== null &&
+      ask.answerDeliveredAt === null &&
+      ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS;
+    return showing ? null : notOurs;
+  }
+  if (key.startsWith("health:report:")) {
+    const commentId = key.slice("health:report:".length);
+    const report = deps.store.reportsByComment([commentId]).get(commentId);
+    return report !== undefined && (await isCrewOf(deps, captainId, report.threadId))
+      ? null
+      : notOurs;
+  }
+  if (key.startsWith("health:")) return key.startsWith(`health:${captainId}:`) ? null : notOurs;
+  if (threadId === undefined || !(await isCrewOf(deps, captainId, threadId))) return notOurs;
+  const pending = await readInteractions(deps, [threadId], AbortSignal.timeout(READ_DEADLINE_MS));
+  const id = key.slice("blocked:".length);
+  return (pending.get(threadId) ?? []).some((entry) => entry.id === id)
+    ? null
+    : `${key} is no longer pending`;
+}
+
+/** Whether `threadId` is the Captain's own thread or one of its crew. */
+async function isCrewOf(deps: QueueDeps, captainId: string, threadId: string): Promise<boolean> {
+  if (threadId === captainId) return true;
+  const thread = await deps.bb.sdk.threads
+    .get({ threadId, signal: AbortSignal.timeout(READ_DEADLINE_MS) })
+    .catch(() => null);
+  return thread?.parentThreadId === captainId;
+}
+
+/** An answer's health row reads from the asks; every other row from the crew read. */
+function rowTag(captainId: string, key: string): string {
+  return key.startsWith("health:answer:") ? asksTag(captainId) : crewTag(captainId);
 }

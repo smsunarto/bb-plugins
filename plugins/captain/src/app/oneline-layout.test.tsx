@@ -258,10 +258,14 @@ const SURFACES: Surface[] = [
   bannerSurface("banner: secret request", { crew: [secret] }, /CONVEX_PRODUCTION/u, [
     "Implement needs secrets",
   ]),
-  bannerSurface("banner: sudo approval", { crew: [sudo] }, /waiting/u, ["Implement needs sudo"]),
-  bannerSurface("banner: crew plan", { crew: [planRequest] }, /waiting/u, []),
-  bannerSurface("banner: crew form", { crew: [form] }, /waiting/u, ["Implement needs you"]),
-  bannerSurface("banner: health", { asks: [health] }, /waiting/u, [health.title]),
+  bannerSurface("banner: sudo approval", { crew: [sudo] }, /Implement needs sudo/u, [
+    "Implement needs sudo",
+  ]),
+  bannerSurface("banner: crew plan", { crew: [planRequest] }, /waits for your review/u, []),
+  bannerSurface("banner: crew form", { crew: [form] }, /Implement needs you/u, [
+    "Implement needs you",
+  ]),
+  bannerSurface("banner: health", { asks: [health] }, health.title, [health.title]),
   bannerSurface("banner: answer note", { notes: [note("n1", "answer")] }, NOTE, [NOTE]),
   bannerSurface("banner: result note", { notes: [note("n2", "result")] }, NOTE, [NOTE]),
   bannerSurface("banner: blocker note", { notes: [note("n3", "blocker")] }, NOTE, [NOTE]),
