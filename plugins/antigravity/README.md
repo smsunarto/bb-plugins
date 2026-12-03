@@ -1,5 +1,9 @@
 # Antigravity Provider for bb
 
+> **Deprecated.** bb 0.51.0 ships a built-in Antigravity provider, `acp-antigravity`, from the ACP providers plugin. Use it instead. This plugin is disabled on live and is no longer listed in `.bb/plugins.json`; the folder stays until it is removed.
+>
+> The built-in provider lacks this plugin's Google Cloud (Vertex AI) billing and its Usage Bar billing toggle, quota in Settings → Provider Usage, and CLI install/update from bb. It also does not offer the Gemini-only, ordered model list. Auto and Plan are available through the built-in provider's `mode` agent option.
+
 First-class Google Antigravity (`agy`) provider plugin for bb.
 
 ## Features

@@ -20,10 +20,6 @@
       "source": "./plugins/account-pool-plus"
     },
     {
-      "name": "antigravity",
-      "source": "./plugins/antigravity"
-    },
-    {
       "name": "devin",
       "source": "./plugins/devin"
     },
