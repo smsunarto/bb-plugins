@@ -1990,6 +1990,16 @@
     color 0s 999999s;
 }
 
+/* A mouse click draws no ring either. bb gives a few buttons (a select
+ * trigger, the right panel's new-tab button, a dialog's close button) a
+ * focus:ring that a click matches; their keyboard ring stays, and text fields
+ * keep the ring that shows where typing goes. */
+.focus\:ring-1:focus:not(:focus-visible, input, textarea),
+.focus\:ring-2:focus:not(:focus-visible, input, textarea) {
+  --tw-ring-shadow: 0 0 transparent;
+  --tw-ring-offset-shadow: 0 0 transparent;
+}
+
 /* Menu navigation highlights are quiet selections, not pressed actions.
  * Share the same mapping across model/reasoning popovers and all menus. */
 .dark .bg-popover,
