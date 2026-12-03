@@ -9,23 +9,30 @@ import { plainText, singleLine } from "./single-line";
  *
  * A text-only label is an inline-block that clips on x only, so descenders under
  * `leading-none` stay whole. A label that holds a control (a switch, a checkbox)
- * stops clipping, so the control's focus ring stays whole; a flex label then
- * truncates through the span `singleLine` puts around its text.
+ * becomes an inline-flex row that stops clipping, so the control's focus ring
+ * stays whole, and its text ends in "…" through the span `singleLine` puts
+ * around it. With `asChild` the one child element passes through untouched.
  */
+/** A label holding a control: an inline-flex row that leaves the control's focus ring whole. */
+const CONTROL_ROW =
+  "has-[button,input,select,textarea]:inline-flex has-[button,input,select,textarea]:items-center has-[button,input,select,textarea]:gap-2 has-[button,input,select,textarea]:overflow-x-visible";
+
 const Label = React.forwardRef<
   React.ComponentRef<typeof LabelPrimitive.Root>,
   React.ComponentPropsWithoutRef<typeof LabelPrimitive.Root>
->(({ className, children, title, ...props }, ref) => (
+>(({ className, children, title, asChild, ...props }, ref) => (
   <LabelPrimitive.Root
     ref={ref}
+    asChild={asChild}
     title={title ?? plainText(children)}
     className={cn(
-      "inline-block min-w-0 max-w-full overflow-x-clip text-ellipsis whitespace-nowrap align-top text-sm font-medium leading-none has-[button,input,select,textarea]:overflow-x-visible peer-disabled:cursor-not-allowed peer-disabled:opacity-70",
+      "inline-block min-w-0 max-w-full overflow-x-clip text-ellipsis whitespace-nowrap align-top text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70",
+      CONTROL_ROW,
       className,
     )}
     {...props}
   >
-    {singleLine(children)}
+    {asChild ? children : singleLine(children)}
   </LabelPrimitive.Root>
 ));
 Label.displayName = LabelPrimitive.Root.displayName;

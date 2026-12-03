@@ -120,22 +120,38 @@ describe("kit single-line text", () => {
     expect(label.title).toBe(`${LONG} text`);
   });
 
-  test("a label holding a control truncates its text and leaves the control's focus ring whole", () => {
+  test("a label holding a control is a flex row whose text truncates and whose control's ring stays whole", () => {
+    // The default composition, with no layout classes from the caller.
     render(
-      <Label className="inline-flex items-center gap-2">
-        <button type="button" role="switch" aria-checked="false" aria-label="On" />
+      <Label>
+        <input type="checkbox" aria-label="Ready" />
         {`${LONG} switch`}
       </Label>,
     );
     const label = document.querySelector("label")!;
-    expect(label.className).toContain("has-[button,input,select,textarea]:overflow-x-visible");
-    expect(label.className).toContain("inline-flex");
-    expect(label.className).not.toContain("inline-block");
+    const control = "has-[button,input,select,textarea]";
+    for (const rule of ["inline-flex", "items-center", "overflow-x-visible"]) {
+      expect(label.className).toContain(`${control}:${rule}`);
+    }
+    expect(label.className).toContain("max-w-full");
     // A flex label can't put an ellipsis on its own text, so the text gets a span that can.
     const text = holder(`${LONG} switch`);
     expect(text.tagName).toBe("SPAN");
     expectTruncated(text);
     expect(label.title).toBe(`${LONG} switch`);
+  });
+
+  test("asChild passes its one element through as the label", () => {
+    render(
+      <Label asChild>
+        <label htmlFor="ready">Ready to ship</label>
+      </Label>,
+    );
+    const labels = document.querySelectorAll("label");
+    expect(labels).toHaveLength(1);
+    expect(labels[0]!.htmlFor).toBe("ready");
+    expect(labels[0]!.textContent).toBe("Ready to ship");
+    expect(labels[0]!.className).toContain("overflow-x-clip");
   });
 
   test("a card title is one line in the kit's stylesheet", () => {
