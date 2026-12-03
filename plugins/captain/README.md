@@ -27,7 +27,9 @@ bb captain tell PLUG-14 --role Implement --message-file findings.md
 bb captain tell --all --rule --message "Never push to main."
 bb captain tell --stalled --message-file nudge.md
 bb captain ask "Pick the Unity account" --task PLUG-19 --option Studio --option Personal --detail-file why.md
+bb captain ask --kind plan "Approve the plan for plan asks" --task PLUG-19 --plan-file plan.md
 bb captain ask resolve a7 --answer Studio
+bb captain ask resolve a8 --answer "Request changes" --feedback "Split the store change out"
 bb captain ask show a7
 bb captain status [--since <cursor>] [--all]
 ```
@@ -35,6 +37,19 @@ bb captain status [--since <cursor>] [--all]
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Tasks records no creator, so Captain keeps that record in its `task_owners` table. Tasks from before the record are placed once, from the first start: by crew threads in `crew_roles`, by a brief's `You are a crew thread for the <name> Captain.` header, by a Tasks system line written from the Captain's thread, by a follow-up's `from <key>`, and last by a comment from the Captain's own thread. Crew and brief owners are written before any comment is read. A run that fails or cannot read a project is retried after 30 seconds, doubling to 10 minutes; until it finishes, the Tasks section says older tasks may be missing. A task none of these place belongs to nobody until a Captain claims or dispatches it.
 
 An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`.
+
+A plan ask (`--kind plan`) asks the user to approve a plan before work starts. Its plan is Markdown read from `--plan-file` (at most 64 KB, not empty), in place of `--detail`; it takes no `--option`, since its answers are always **Approve**, **Request changes** and **Hold**. The banner shows the plan clamped, with Read plan to open it, and the three buttons (keys 1 to 3; Enter never approves). Request changes opens a box for what should change: Ctrl- or ⌘-Enter sends, Escape cancels, and empty feedback is refused. The answer and its feedback are stored together and sent to the Captain as:
+
+```
+[captain] a8 answered "Request changes" · PLUG-19 Approve the plan for plan asks
+
+Feedback:
+Split the store change out
+```
+
+Approve and Hold arrive as the ordinary one-line answer. An older decision ask whose text starts `Approve the plan` or `Review the plan` still shows its detail as a plan, with its own options.
+
+When a crew thread waits in bb's plan mode, its row shows that plan inline (from the interaction's `subject.plan`) with **Review in thread**, which opens the thread's own plan form. The user answers there; Captain never answers it.
 
 Long text goes through a file on the calling machine (`--message-file`, `--detail-file`). The stdin flags (`--message-stdin`, `--detail-stdin`) take one line only, as every bb plugin CLI stdin flag does.
 
@@ -46,7 +61,7 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 - A thread-bound call acts only for its own Captain. A Captain thread acts for itself, and `--captain` may name only that same Captain.
 - A crew thread is the child of a Captain in bb. Crew may run `drive read`, `drive write` and `ask show`, and nothing else that acts for a Captain.
 - Other threads, neither a Captain nor its crew, are refused by every command that acts for a Captain, `drive read` and `drive write` included. They may still run `ask show` and `bb captain new`. Crew may not run `new`, nor may any thread ever dispatched as crew.
-- `ask resolve` takes the user's terminal, the banner, or the ask's own Captain thread. The Captain may answer its own decision, access or improve asks, and may rerun any answer to retry its send. Only the user gives a ship ask its first answer.
+- `ask resolve` takes the user's terminal, the banner, or the ask's own Captain thread. The Captain may answer its own decision, access or improve asks, and may rerun any answer to retry its send. Only the user gives a ship or plan ask its first answer.
 - Each ask records who answered it, `user` or `captain`, and each ship ask records its full 40-hex `head`, review `verdict`, and classified `shipPath` (`pr` or `direct`); `ask show` prints them. A superseded ship ask reads `captain`; asks answered before this was kept read `unknown`. `captain-ship` ships only on a Ship (or legacy pre-rename approval) whose record says `user` and whose `head` is the full 40-hex reviewed head.
 - A review verdict supersedes the task's open ship asks from every Captain, not only the one recording it. Another Captain whose ask closes is sent its `Superseded` answer, as a resolved ask is.
 - Crew read the whole Drive and write only under `crew/`. `CAPTAIN.md`, `CREW.md`, `NOTES.md`, `skills/` and every other path are the Captain's. The check uses the real path, so a symlink cannot point a crew write elsewhere.

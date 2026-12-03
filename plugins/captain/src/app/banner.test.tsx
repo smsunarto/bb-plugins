@@ -3055,6 +3055,22 @@ describe("a plan ask", () => {
     expect(of("defer")).toEqual([]);
   });
 
+  test("the plan opens and closes while the box is open, keeping the draft", async () => {
+    const { slot } = render(CAPTAIN, [planAsk]);
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    fireEvent.change(box, { target: { value: "Step 3 first." } });
+    const read = slot.getByRole("button", { name: "Read plan" });
+    act(() => read.click());
+    expect(read.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(read.getAttribute("aria-controls")!)).not.toBeNull();
+    expect(
+      (slot.getByRole("textbox", { name: "What should change in the plan" }) as HTMLTextAreaElement)
+        .value,
+    ).toBe("Step 3 first.");
+  });
+
   test("keys: 2 opens the box, 1 approves, 3 holds; Enter on the banner never approves", async () => {
     const { slot, of } = render(CAPTAIN, [planAsk]);
     const card = await slot.findByTestId("captain-needs-you");

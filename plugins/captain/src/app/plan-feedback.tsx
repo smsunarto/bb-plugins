@@ -5,6 +5,7 @@
  * remount. Escape cancels, Ctrl- or ⌘-Enter sends, plain Enter adds a line.
  */
 import { CompactButton, Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { surface } from "@bb-plugins/ui/surface";
 import { Textarea } from "@bb-plugins/ui/textarea";
@@ -30,6 +31,7 @@ export function PlanFeedback({
   onSubmit,
   pending = false,
   compact = true,
+  plan = null,
   className,
 }: {
   value: string;
@@ -41,6 +43,8 @@ export function PlanFeedback({
   pending?: boolean;
   /** The banner's compact controls; the Overview uses its larger ones. */
   compact?: boolean;
+  /** The clamped plan above, which the user can open while writing; null where it shows whole. */
+  plan?: { id: string; open: boolean; toggle: () => void } | null;
   className?: string;
 }) {
   const hintId = useId();
@@ -105,7 +109,8 @@ export function PlanFeedback({
           role={refused ? "alert" : undefined}
           className={cn(
             "m-0 me-auto min-w-0 text-2xs leading-4 max-sm:col-span-2",
-            refused ? "text-destructive" : "text-muted-foreground",
+            // A touch keyboard has no ⌘ or Ctrl to press: the hint shows only with a pointer.
+            refused ? "text-destructive" : "text-muted-foreground pointer-coarse:hidden",
           )}
         >
           {refused ? (
@@ -118,6 +123,27 @@ export function PlanFeedback({
             </>
           )}
         </p>
+        {plan ? (
+          <Control
+            type="button"
+            size="sm"
+            variant="ghost"
+            tone="muted"
+            className={cn(
+              TAP,
+              surface.bannerHover,
+              TEXT_ACTION_PRESS,
+              "px-2 max-sm:col-span-2 max-sm:w-full max-sm:justify-center",
+            )}
+            aria-expanded={plan.open}
+            aria-controls={plan.id}
+            onClick={plan.toggle}
+            onKeyDown={onKeyDown}
+          >
+            <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
+            {plan.open ? "Close plan" : "Read plan"}
+          </Control>
+        ) : null}
         <Control
           type="button"
           size="sm"

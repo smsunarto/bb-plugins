@@ -1373,10 +1373,12 @@ function BannerAnswerEditor({
   item,
   model,
   recordAnswer,
+  plan,
 }: {
   item: AskItem;
   model: AskCardModel;
   recordAnswer: (askId: string, answer: string) => void;
+  plan: { id: string; open: boolean; toggle: () => void } | null;
 }) {
   const cancel = () => {
     model.markRestoreOtherFocus();
@@ -1399,6 +1401,7 @@ function BannerAnswerEditor({
         onChange={model.setOther}
         onCancel={cancel}
         onSubmit={(feedback) => send(PLAN_CHANGES, feedback)}
+        plan={plan}
       />
     );
   }
@@ -1457,7 +1460,12 @@ function QueueAskFooter({
         />
       ) : editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
-          <BannerAnswerEditor item={item} model={model} recordAnswer={recordAnswer} />
+          <BannerAnswerEditor
+            item={item}
+            model={model}
+            recordAnswer={recordAnswer}
+            plan={planControl}
+          />
         </div>
       ) : (
         <AnswerRow
