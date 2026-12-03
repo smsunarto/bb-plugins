@@ -21,6 +21,7 @@ import {
   optimisticProject,
   optimisticTag,
   rebaseUndo,
+  REDO_CHANGED,
   restoreLocal,
   type BatchOp,
   type OpReturn,
@@ -49,7 +50,7 @@ export interface Trashed {
   seq?: number;
 }
 
-/** A trashed copy as "Recently trashed" lists it: a task's number and title, or a project's or tag's name. */
+/** A copy as "Recently removed" lists it: a task's number and title, or a project's or tag's name. */
 export interface TrashEntry {
   seq: number;
   id: string;
@@ -57,6 +58,8 @@ export interface TrashEntry {
   name: string;
   num: number | null;
   trashedAt: number;
+  /** removed: taken out of the store; replaced: a version an undo or Redo wrote over, the document living on. */
+  kind?: "removed" | "replaced";
 }
 
 /** What the page hands over: its RPC client's calls, typed by the server contract. */
@@ -72,10 +75,10 @@ export interface Client {
     revision: number;
     revs: number[];
     trashed?: Trashed[];
-    /** What the restore wrote over, as entries that restore it: Redo. A reply kept before Redo has none. */
-    undo?: UndoEntry[];
     versions?: TextRevisions;
   }>;
+  /** Redoes undo `of` (its write id) from the copies the server kept of what it wrote over. */
+  redo(of: string, wid: string): Promise<Written>;
   untrash(
     items: Trashed[],
     wid: string,
@@ -488,11 +491,32 @@ interface UndoItem {
 }
 /** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
+/** A step Undo took back, which Redo puts back from the copies the server kept of what that undo wrote over. */
+interface RedoItem {
+  /** The undo's write id, which names its copies on the server. */
+  of: string;
+  /** The tasks Redo takes out again (the action deleted them), for the unsaved-text guard. */
+  removes: UndoEntry[];
+  /** A Redo sent whose outcome isn't known: the next press sends it again under this write id. */
+  wid?: string;
+}
 /**
- * The redo stack, oldest first: for each step Undo took back, what that undo wrote over, which restored is Redo. Any
- * new action the person takes clears it (`remember`), as in any editor. Kept to UNDO_MAX steps.
+ * The redo stack, oldest first. An undo goes on it when it's sent, so any new action the person takes meanwhile or after
+ * clears it (`remember`, and typing: `clearRedo`), as in any editor. Kept to UNDO_MAX steps. What it puts back lives on
+ * the server, so a lost reply or a failed Redo loses nothing, and Recently removed lists it after a reload.
  */
-const REDO: UndoItem[] = [];
+const REDO: RedoItem[] = [];
+
+/** Opens Recently removed (actions.tsx `openTrash`), for a toast that points there. */
+let openRemoved: (() => void) | undefined;
+export function onOpenRemoved(fn: () => void): void {
+  openRemoved = fn;
+}
+
+/** A new edit: what Undo took back can't come back over it. Typing calls it before anything is sent. */
+export function clearRedo(): void {
+  REDO.length = 0;
+}
 /** How many steps the page keeps. */
 const UNDO_MAX = 80;
 let actions = 0;
@@ -762,15 +786,16 @@ export function undo(): Promise<boolean> {
  * The Undone toast's Redo: only while `back` is still the latest step undone, as a toast's Undo is only for the latest
  * action. Made out here so the toast keeps nothing of the undo that made it (its entries, the documents they hold).
  */
-const redoAction = (back: UndoItem) => ({
+const redoAction = (back: RedoItem) => ({
   label: t("shell.redo"),
   run: () => void (REDO.at(-1) === back ? redo() : undefined),
 });
 
 /**
- * ⇧⌘Z: puts back what the latest Undo took back. A write like Undo, by Undo's rules: only while no write of this page's
- * is out, refused ("changed since") when anything it would write over changed after that Undo, and itself a step on
- * the undo stack.
+ * ⇧⌘Z: puts back what the latest Undo took back, from the copies the server kept of what that undo wrote over. A write
+ * like Undo, by Undo's rules: only while no write of this page's is out, refused when anything it would write over
+ * changed after that Undo (the copies stay, in Recently removed), and itself a step on the undo stack. A Redo whose
+ * outcome isn't known stays on the stack, to be sent again under its write id.
  */
 export async function redo(): Promise<boolean> {
   if (outstanding.size) {
@@ -785,37 +810,35 @@ export async function redo(): Promise<boolean> {
     toast(t("shell.nothingToRedo"));
     return false;
   }
-  const entries = item.entries!;
-  const guarded = undoGuard?.(entries);
+  const guarded = undoGuard?.(item.removes);
   if (guarded) {
     REDO.push(item);
     toast(guarded, false, "error");
     return false;
   }
-  const wid = newWid();
-  if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
-  const p = write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
-  const step = remember(
-    p.then((r) => ({ undo: r.undo ?? [] })),
-    false,
-    true,
+  const wid = item.wid ?? newWid();
+  if (item.removes.length) ownDeletes.add(wid);
+  const p = write(
+    (s) => s,
+    (c) => c.redo(item.of, wid),
+    wid,
   );
+  const step = remember(p, false, true);
   try {
-    const r = await p;
-    rebaseUndo(
-      [...UNDO, ...REDO].filter((x) => x !== step).map((x) => x.entries),
-      entries,
-      r.revs,
-    );
-    if (!r.undo?.length) forget(step);
+    await p;
     toast(t("shell.redone"), offer(step), "success");
     return true;
   } catch (e) {
+    // Not refused: it may have landed, so the next press asks again under the same id and hears what it did. Refused
+    // for its id alone, it goes again as a new write after the read this starts.
     if (replayRefused(e)) {
-      REDO.push(item);
+      REDO.push({ ...item, wid: undefined });
       await refresh();
-    }
-    toast(errorText(e), false, "error");
+    } else if (!refusalOf(e)) REDO.push({ ...item, wid });
+    const text = errorText(e);
+    // The copies stay in Recently removed: Show opens it, so a phone that cuts the message off still gets there.
+    const show = text === REDO_CHANGED && openRemoved;
+    toast(text, false, "error", show ? { label: t("shell.showRemoved"), run: show } : undefined);
     return false;
   }
 }
@@ -823,7 +846,7 @@ export async function redo(): Promise<boolean> {
 /** Every write is answered: steps take the versions saves that changed nothing moved their tasks to. */
 function drained(): void {
   if (noops.size)
-    for (const x of [...UNDO, ...REDO])
+    for (const x of UNDO)
       for (const e of x.entries ?? [])
         for (let to; (to = noops.get(`${e.table}:${e.id}@${e.afterRev}`)) !== undefined;)
           e.afterRev = to;
@@ -848,27 +871,40 @@ async function restore(item: UndoItem): Promise<boolean> {
   }
   const wid = newWid();
   if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
+  // On the redo stack from now on, so a new action while it's out clears it, and a lost reply doesn't lose it: the
+  // server keeps what this undo writes over under its write id, in the same transaction. The tasks the action deleted
+  // (gone from the page now) are the ones Redo takes out again.
+  const back: RedoItem = {
+    of: wid,
+    removes: entries.flatMap((e) =>
+      e.table === "tasks" && e.before !== null && confirmedHas(e.id) === false
+        ? [{ ...e, before: null } as UndoEntry]
+        : [],
+    ),
+  };
+  REDO.push(back);
+  if (REDO.length > UNDO_MAX) REDO.splice(0, REDO.length - UNDO_MAX);
   try {
     const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
-    // What this undo put back is what older steps left, at a new version: let them accept it, on both stacks.
+    // What this undo put back is what older steps left, at a new version: let them accept it.
     rebaseUndo(
-      [...UNDO, ...REDO].map((x) => x.entries),
+      UNDO.map((x) => x.entries),
       entries,
       r.revs,
     );
-    // What it wrote over goes on the redo stack, so a wrong Undo is never the last word.
-    const back: UndoItem | undefined = r.undo?.length
-      ? { entries: r.undo, seq: ++actions }
-      : undefined;
-    if (back) {
-      REDO.push(back);
-      if (REDO.length > UNDO_MAX) REDO.splice(0, REDO.length - UNDO_MAX);
-    }
     // Undoing a create moved it to the trash: say so, with Restore, so an undo of the wrong step loses nothing.
     if (r.trashed?.length) noteTrashed(r.trashed);
-    else toast(t("shell.undone"), false, "success", back && redoAction(back));
+    else
+      toast(
+        t("shell.undone"),
+        false,
+        "success",
+        REDO.includes(back) ? redoAction(back) : undefined,
+      );
     return true;
   } catch (e) {
+    // Refused, it wrote nothing and kept nothing: there's nothing to redo.
+    if (refusalOf(e) && REDO.includes(back)) REDO.splice(REDO.indexOf(back), 1);
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
     // where it was, for an undo after the read this starts.
     if (replayRefused(e)) {
@@ -890,7 +926,7 @@ let trashNote: { id: number; items: Trashed[] } | undefined;
 
 /**
  * Says what an undo moved to the trash, with Restore. While the last such toast is still up, it's replaced by one that
- * counts both ("Moved 3 to trash") with one Restore for all, so no Restore is lost to a newer toast. "Recently trashed"
+ * counts both ("Moved 3 to trash") with one Restore for all, so no Restore is lost to a newer toast. "Recently removed"
  * (Display) lists them all, toast or not.
  */
 function noteTrashed(items: Trashed[]): void {
@@ -910,7 +946,7 @@ function noteTrashed(items: Trashed[]): void {
 }
 
 /**
- * A page of trashed copies, newest first, for "Recently trashed": those older than `before` (a `seq`) whose label holds
+ * A page of trashed copies, newest first, for "Recently removed": those older than `before` (a `seq`) whose label holds
  * every word of `q`, searched on the server across the whole trash.
  */
 export async function trashPage(
@@ -927,7 +963,7 @@ export async function trashPage(
 
 /**
  * Puts back what an undo moved to the trash, as one undoable action (its undo moves them to the trash again). A copy
- * already put back is skipped. When it fails, the error toast keeps Restore, and "Recently trashed" still lists them.
+ * already put back is skipped. When it fails, the error toast keeps Restore, and "Recently removed" still lists them.
  */
 export async function untrash(items: Trashed[], wid = newWid()): Promise<boolean> {
   invalidateToastUndo();

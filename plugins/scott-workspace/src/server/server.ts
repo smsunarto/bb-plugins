@@ -6,7 +6,7 @@ import { beforeMigrations, Docs, MIGRATIONS, type WriteLimits } from "./docs";
 import { EditConflict, ReplayRefused, runOps, TaskGone, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
-import { finishUndo, restoreEntries, untrash, type Trashed } from "./undo";
+import { finishUndo, redoUndo, restoreEntries, untrash, type Trashed } from "./undo";
 import type { UndoBefore, UndoEntry } from "./validators";
 import { RESTORE_LIMIT } from "../shared/limits";
 import { plain } from "../shared/plain";
@@ -65,17 +65,9 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
     });
   const restoreWrite = (entries: UndoEntry[], wid?: string) =>
     once(wid, () => {
-      const { revs, trashed, undo } = restoreEntries(docs, entries);
-      // What it wrote over, as entries that restore it (Redo), each with the row versions it found and left.
-      const inverse = finishUndo(docs, undo);
+      const { revs, trashed } = restoreEntries(docs, entries);
       if (wid !== undefined) docs.advance();
-      return {
-        revision: docs.revision(),
-        revs,
-        trashed,
-        undo: inverse,
-        versions: docs.textRevisions(),
-      };
+      return { revision: docs.revision(), revs, trashed, versions: docs.textRevisions() };
     });
   return {
     docs,
@@ -85,9 +77,11 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
       write(() => runOps(docs, [op]), wid),
     batch: (ops: Parameters<typeof runOps>[1], wid?: string) => write(() => runOps(docs, ops), wid),
     restore: restoreWrite,
+    /** Redoes undo `of` from the copies it kept on the server; undoing that is a step like any write's. */
+    redo: (of: string, wid?: string) => write(() => redoUndo(docs, of), wid),
     /** Puts back what undo moved to the trash; undoing that moves it there again. */
     untrash: (items: Trashed[], wid?: string) => write(() => untrash(docs, items), wid),
-    /** The latest trashed copies, for "Recently trashed". */
+    /** The latest removed or replaced copies, for "Recently removed". */
     trash: (input?: { q?: string; before?: number } | null) =>
       plain(docs.searchTrash({ ...input, limit: RECENT_TRASH })),
     project: (call: Parameters<typeof callProject>[1]) => write(() => callProject(docs, call)),
@@ -144,6 +138,7 @@ export default function plugin(bb: BbPluginApi): void {
     run: ({ op, wid }) => publish(() => ws.run(op, wid)),
     batch: ({ ops, wid }) => publish(() => ws.batch(ops, wid)),
     restore: ({ entries, wid }) => publish(() => ws.restore(entries, wid)),
+    redo: ({ of, wid }) => publish(() => ws.redo(of, wid)),
     untrash: ({ items, wid }) => publish(() => ws.untrash(items, wid)),
     trash: (input) => ws.trash(input),
     project: ({ call }) => publish(() => ws.project(call)),

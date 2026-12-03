@@ -8,8 +8,10 @@
 // actions. Anything changed since, in this window or another, refuses the whole undo and writes nothing; so does a
 // restore that would leave the store in a state a normal write couldn't make (a duplicate tag name, a task naming a
 // project or tag that's gone). Task numbers are never given back: undoing a create doesn't free its number.
+import { REDO_CHANGED } from "../shared/sync";
 import type { TagFields, TaskFields } from "../shared/types";
-import type { Docs, Table } from "./docs";
+import type { CopyKind, Docs, KeptCopy, Table } from "./docs";
+import * as tags from "./tags";
 import { WorkspaceError } from "./lib";
 import type { UndoBefore, UndoEntry } from "./validators";
 
@@ -48,69 +50,114 @@ export function finishUndo(docs: Docs, entries: UndoBefore[]): UndoEntry[] {
   return out;
 }
 
+export { REDO_CHANGED };
+
 /**
  * Undoes one action, or refuses it with a WorkspaceError and writes nothing. Answers each entry's new row version: the
  * document now holds what it held at `beforeRev`, so the page lets an earlier action's undo accept it in that one's
- * place (rebaseUndo in shared/sync.ts), and undoing twice walks back two actions. Also answers what it wrote over
- * (`undo`, each document as the action left it), which restored in turn is Redo. A document an earlier undo moved to
- * the trash comes back from there, its copy with it, as Restore brings it. Call it inside Docs.transaction.
+ * place (rebaseUndo in shared/sync.ts), and undoing twice walks back two actions. Every document it changes keeps a
+ * copy of what it held in the trash table, under the undo's write id (Docs.keep), in this transaction: one it writes
+ * over (`overwritten`), one it takes out (`trashed`) and one it puts back (`reinserted`). Redo (`redoUndo`) restores
+ * from those copies, so it needs nothing the page held, and Recently removed lists the overwritten ones. A document an
+ * earlier Redo moved to the trash comes back from there, its copy with it. Call it inside Docs.transaction.
  */
 export function restoreEntries(
   docs: Docs,
   entries: UndoEntry[],
-): { revs: number[]; trashed: Trashed[]; undo: UndoBefore[] } {
+): { revs: number[]; trashed: Trashed[] } {
   for (const e of entries)
     if (docs.rowRev(e.table, e.id) !== e.afterRev) throw new WorkspaceError(CHANGED_SINCE);
   // Each document as the action left it, which the version check just proved it still is.
   const after = entries.map((e) => fieldsOf(docs, e.table, e.id));
-  // The tags each task going to the trash names, by id, read before anything moves (a tag this undo trashes too
-  // included), so Restore links them by id. The tags table is read once, and only for a task that names a tag.
+  const tagIds = tagIdsOf(
+    docs,
+    entries.map((e, i) => (e.table === "tasks" ? after[i] : null)),
+  );
+  const trashed: Trashed[] = [];
+  entries.forEach((e, i) => {
+    const text = docs.docText(e.table, e.id);
+    const from = docs.rowRev(e.table, e.id);
+    // Undoing a create never deletes: the document goes to the trash, whole, for `untrash`.
+    if (e.before === null) {
+      const seq = text !== undefined ? docs.trash(e.table, e.id, tagIds[i]) : null;
+      if (seq !== null) trashed.push({ table: e.table, id: e.id, seq });
+    } else if (text !== undefined) {
+      docs.replace(e.table, e.id, e.before);
+      docs.keep("overwritten", e.table, e.id, text, from, tagIds[i]);
+    } else {
+      // A Redo moved it to the trash (its copy's row version is the one the Redo left): that copy comes back too.
+      const left = docs.trashedAt(e.table, e.id, e.afterRev);
+      if (left !== null) docs.untrashed(left);
+      docs.insert(e.table, e.before, e.id);
+      docs.keep("reinserted", e.table, e.id, JSON.stringify(e.before), from);
+    }
+  });
+  checkRestored(docs, entries, after);
+  return { revs: entries.map((e) => docs.rowRev(e.table, e.id)), trashed };
+}
+
+/**
+ * The tags each task names, by id, read before anything moves (a tag the same write trashes included), so a copy
+ * links them by id however they're renamed later. `undefined` for anything not a task; the tags table is read once,
+ * and only for a task that names a tag.
+ */
+function tagIdsOf(docs: Docs, tasks: (Fields | null)[]): (string[] | undefined)[] {
   let byName: Map<string, string> | undefined;
-  const tagIds = after.map((was, i) => {
-    if (entries[i]!.table !== "tasks" || entries[i]!.before !== null || !was) return undefined;
+  return tasks.map((was) => {
+    if (!was) return undefined;
     const named = (was as unknown as TaskFields).tags;
     if (!named.length) return [];
     byName ??= new Map(docs.all<TagFields>("tags").map((g) => [g.name, g._id]));
     return named.flatMap((n) => byName!.get(n) ?? []);
   });
-  const trashed: Trashed[] = [];
-  const tagsNow = tagReader(docs);
-  entries.forEach((e, i) => {
-    const exists = docs.get(e.table, e.id) !== null;
-    // Undoing a create never deletes: the document goes to the trash, whole, for `untrash`.
-    if (e.before === null) {
-      const seq = exists ? docs.trash(e.table, e.id, tagIds[i]) : null;
-      if (seq !== null) trashed.push({ table: e.table, id: e.id, seq });
-    } else if (exists) docs.replace(e.table, e.id, e.before);
-    else {
-      // Redoing a create an undo trashed: its copy there is what comes back, so none is left behind.
-      const copy = docs.trashed<Fields>(e.id);
-      if (copy && copy.table === e.table && sameFields(copy.fields, e.before))
-        putBack(docs, { ...copy, id: e.id }, tagsNow);
-      else docs.insert(e.table, e.before, e.id);
-    }
-  });
-  checkRestored(docs, entries, after);
-  return {
-    revs: entries.map((e) => docs.rowRev(e.table, e.id)),
-    trashed,
-    undo: entries.map((e, i) => ({ table: e.table, id: e.id, before: after[i] }) as UndoBefore),
-  };
 }
 
-/** Whether two documents' fields are the same, whatever order their keys are in. */
-function sameFields(a: Fields, b: Fields): boolean {
-  const canon = (v: unknown): unknown =>
-    Array.isArray(v)
-      ? v.map(canon)
-      : v && typeof v === "object"
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, canon((v as Fields)[k])]),
-          )
-        : v;
-  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+/** What `redoUndo` applies first: what the undo wrote over or put back, then the trashed copies, parents first. */
+const REDO_ORDER = (c: KeptCopy) => (c.kind === "trashed" ? 1 + PARENTS_FIRST[c.table] : 0);
+
+/**
+ * Redoes undo `of` from the copies it kept (restoreEntries), or refuses with a WorkspaceError and writes nothing, the
+ * copies kept: "Nothing to redo" when it kept none (it never ran, a Redo used them, or Recently removed restored them),
+ * REDO_CHANGED when a document it wrote over or put back changed since. A document it wrote over gets its copy back,
+ * keeping what it held as a copy in turn; one it put back goes to the trash; one it trashed comes back. Answers undo
+ * entries, so the Redo is a step Undo takes back. Call it inside Docs.transaction.
+ */
+export function redoUndo(docs: Docs, of: string): { undo: UndoBefore[] } {
+  const copies = docs.keptBy(of).sort((a, b) => REDO_ORDER(a) - REDO_ORDER(b));
+  if (!copies.length) throw new WorkspaceError("Nothing to redo");
+  const changed = copies.some((c) => c.kind !== "trashed" && docs.rowRev(c.table, c.id) !== c.rev);
+  if (changed) throw new WorkspaceError(REDO_CHANGED);
+  // Each document as it is now, which the Redo writes over, and the tags a task names by id, read before anything moves.
+  const after = copies.map((c) => fieldsOf(docs, c.table, c.id));
+  const tagIds = tagIdsOf(
+    docs,
+    copies.map((c, i) => (c.table === "tasks" && c.kind !== "trashed" ? after[i] : null)),
+  );
+  const tagsNow = tagReader(docs);
+  copies.forEach((c, i) => {
+    if (c.kind === "trashed") return putBack(docs, c, tagsNow);
+    docs.untrashed(c.seq);
+    if (c.kind === "reinserted") return void docs.trash(c.table, c.id, tagIds[i]);
+    const text = docs.docText(c.table, c.id)!;
+    const from = docs.rowRev(c.table, c.id);
+    docs.replace(c.table, c.id, c.fields);
+    docs.keep("overwritten", c.table, c.id, text, from, tagIds[i]);
+    // The document holds again what it held at `fromRev`: a copy kept then (an earlier undo's) expects it now.
+    if (c.fromRev !== null) docs.movedCopies(c.table, c.id, c.fromRev, docs.rowRev(c.table, c.id));
+  });
+  // As undo entries: a document the Redo takes out was put back (`before` null), the rest get their copy back.
+  const entries = copies.map(
+    (c) =>
+      ({
+        table: c.table,
+        id: c.id,
+        before: c.kind === "reinserted" ? null : c.fields,
+      }) as UndoEntry,
+  );
+  checkRestored(docs, entries, after);
+  return {
+    undo: copies.map((c, i) => ({ table: c.table, id: c.id, before: after[i] }) as UndoBefore),
+  };
 }
 
 /** The tags as they're named now, by id: read once, and only when something asks. */
@@ -137,20 +184,24 @@ function putBack(docs: Docs, t: Copy, tagsNow: () => Map<string, string>): void 
       throw new WorkspaceError(`Can't restore: a tag named "${name}" exists now`);
     tagsNow().set(t.id, name);
   }
-  if (t.table === "tasks") {
-    const task = fields as unknown as TaskFields;
-    const project =
-      task.project !== undefined && docs.get("projects", task.project) ? task.project : undefined;
-    const named = !task.tags.length
-      ? []
-      : t.tagIds
-        ? t.tagIds.flatMap((g) => tagsNow().get(g) ?? [])
-        : task.tags.filter((n) => [...tagsNow().values()].includes(n));
-    fields = { ...fields, tags: named };
-    if (project === undefined) delete fields.project;
-  }
+  if (t.table === "tasks") fields = sanitized(docs, t, tagsNow);
   docs.untrashed(t.seq);
   docs.insert(t.table, fields, t.id);
+}
+
+/** A task copy's fields without a project that's gone, its tags linked by id as each is named now (by name before migration 10). */
+function sanitized(docs: Docs, t: Copy, tagsNow: () => Map<string, string>): Fields {
+  const task = t.fields as unknown as TaskFields;
+  const project =
+    task.project !== undefined && docs.get("projects", task.project) ? task.project : undefined;
+  const named = !task.tags.length
+    ? []
+    : t.tagIds
+      ? t.tagIds.flatMap((g) => tagsNow().get(g) ?? [])
+      : task.tags.filter((n) => [...tagsNow().values()].includes(n));
+  const fields: Fields = { ...t.fields, tags: named };
+  if (project === undefined) delete fields.project;
+  return fields;
 }
 
 /** A document an undo moved to the trash: `seq` names its copy (Docs.trash); without it, the latest copy of `id`. */
@@ -173,21 +224,55 @@ const PARENTS_FIRST: Record<Table, number> = { projects: 0, tags: 1, tasks: 2 };
 export function untrash(docs: Docs, items: Trashed[]): { undo: UndoBefore[] } {
   const seen = new Set<number>();
   const copies = items
-    .flatMap(({ id, seq }) => {
-      const t = docs.trashed<Fields>(id, seq);
-      if (!t || seen.has(t.seq)) return [];
+    .flatMap(({ table, id, seq }) => {
+      const t = seq === undefined ? docs.trashed<Fields>(id) : docs.copy(seq);
+      // A copy is put back only under the id and table it was kept for, and never one a Redo alone takes out.
+      if (!t || seen.has(t.seq) || t.table !== table) return [];
+      const kept = seq === undefined ? null : (t as KeptCopy);
+      if (kept && (kept.id !== id || kept.kind === "reinserted")) return [];
       seen.add(t.seq);
-      return [{ ...t, id }];
+      return [{ kind: "trashed" as CopyKind, ...t, id }];
     })
     .sort((a, b) => PARENTS_FIRST[a.table] - PARENTS_FIRST[b.table]);
   // The tags table is read once, and only when a tag or a tagged task comes back.
   const tagsNow = tagReader(docs);
   const undo: UndoBefore[] = [];
   for (const t of copies) {
+    if (t.kind === "overwritten" && docs.get(t.table, t.id)) {
+      putOver(docs, t, tagsNow, undo);
+      continue;
+    }
     putBack(docs, t, tagsNow);
     undo.push({ table: t.table, id: t.id, before: null } as UndoBefore);
   }
   return { undo };
+}
+
+/**
+ * Puts a version an undo or Redo wrote over back over the document holding its id now, keeping that one as a copy in
+ * turn: a task without a project or tag that's gone (its tags linked by id), a tag renamed on every task that names it,
+ * unless another tag has the name. Pushes undo entries for each document it writes.
+ */
+function putOver(
+  docs: Docs,
+  t: Copy,
+  tagsNow: () => Map<string, string>,
+  undo: UndoBefore[],
+): void {
+  const now = fieldsOf(docs, t.table, t.id)!;
+  const text = docs.docText(t.table, t.id)!;
+  const from = docs.rowRev(t.table, t.id);
+  const ids = tagIdsOf(docs, [t.table === "tasks" ? now : null])[0];
+  docs.untrashed(t.seq);
+  if (t.table === "tags") {
+    const tag = t.fields as unknown as TagFields;
+    tags.update(docs, { id: t.id, name: tag.name, color: tag.color, order: tag.order }, undo);
+    tagsNow().set(t.id, tag.name);
+  } else {
+    docs.replace(t.table, t.id, t.table === "tasks" ? sanitized(docs, t, tagsNow) : t.fields);
+    undo.push({ table: t.table, id: t.id, before: now } as UndoBefore);
+  }
+  docs.keep("overwritten", t.table, t.id, text, from, ids);
 }
 
 /**

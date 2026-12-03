@@ -67,6 +67,7 @@ export default {
   "shell.redo": "Redo",
   "shell.redone": "Redone",
   "shell.nothingToRedo": "Nothing to redo",
+  "shell.showRemoved": "Show",
   "shell.redoBusy": "Saving… press Redo again when it's done",
   "shell.alreadyRestored": "Already restored",
   "shell.movedToTrash": "Moved to trash",

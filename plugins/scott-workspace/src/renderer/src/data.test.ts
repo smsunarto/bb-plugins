@@ -76,6 +76,7 @@ function fakeClient(): Client & { calls: { kind: string; input: unknown }[] } {
     run: (op) => (calls.push({ kind: "run", input: op }), answer()),
     batch: (ops) => (calls.push({ kind: "batch", input: ops }), answer()),
     restore: () => Promise.resolve({ revision: ++revision, revs: [revision] }),
+    redo: () => answer(),
     untrash: () => answer(),
     trash: async () => ({ items: [], more: false }),
     project: () => answer(),

@@ -185,6 +185,10 @@ it("round 17, Redo: refused when a peer changed it since, and does nothing while
   peer.actions.renameTitle(b, "Peer title", peer.seen(b, "title"));
   await pause();
   await w.sync();
+  expect(await w.data.redo()).toBe(false);
+  expect(w.said().at(-1)).toBe("Changed since; the replaced version is in Recently removed");
+  expect(title(b)).toBe("Peer title");
+  // While a save is out, Redo only says so.
   w.mode = "holdReply";
   w.type(b, "notes", "typing");
   await pause();
@@ -193,10 +197,8 @@ it("round 17, Redo: refused when a peer changed it since, and does nothing while
   await w.release();
   await settle();
   w.mode = "online";
-  await w.sync();
   expect(await w.data.redo()).toBe(false);
-  expect(w.said().at(-1)).toBe("Can't undo: changed since");
-  expect(title(b)).toBe("Peer title");
+  expect(w.said().at(-1)).toBe("Nothing to redo");
 });
 
 it("round 17, Redo: redoing an undone create brings the task back from the trash, leaving no copy there", async () => {
@@ -221,25 +223,6 @@ it("round 17, Redo: redoing an undone create brings the task back from the trash
   expect(await w.data.undo()).toBe(true);
   await settle();
   expect(ws.docs.inTrash(id)).toBe(true);
-});
-
-it("round 17, Redo: an undo answered without what it wrote over (a reply kept before Redo) offers no Redo", async () => {
-  const { b, w } = await setup();
-  const c = clientOf(w);
-  w.data.connect({
-    ...c,
-    restore: async (entries, wid) => {
-      const r = await c.restore(entries, wid);
-      delete r.undo;
-      return r;
-    },
-  });
-  await settle();
-  await renameB(w, b);
-  expect(await w.data.undo()).toBe(true);
-  expect(w.toasts.findLast((x) => x[0] === "Undone")?.[3]).toBeUndefined();
-  expect(await w.data.redo()).toBe(false);
-  expect(w.said().at(-1)).toBe("Nothing to redo");
 });
 
 it("round 17, #6: a Restore retried after its reply was lost reuses its write id, and its Undo trashes the task again", async () => {

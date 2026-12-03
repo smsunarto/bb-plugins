@@ -35,7 +35,7 @@ const ID_SHAPE: Record<Table, RegExp> = {
  * Append-only: bb.storage.migrate runs each statement once, by index. yoji's Convex tables become one `documents`
  * table, keyed by table and id; `num` mirrors a task's number for the by_num order.
  */
-/** A trashed copy as "Recently trashed" lists it. */
+/** A trashed copy as "Recently removed" lists it. */
 export interface TrashRow {
   seq: number;
   id: string;
@@ -43,7 +43,44 @@ export interface TrashRow {
   name: string;
   num: number | null;
   trashedAt: number;
+  /** removed: taken out of the store; replaced: a version written over, the document living on. */
+  kind: "removed" | "replaced";
 }
+
+/** What a trash_items row holds (migration 12): see there. */
+export type CopyKind = "trashed" | "overwritten" | "reinserted";
+
+/** A kept copy: a document's fields as they were, and the row versions the write that kept it found and left. */
+export interface KeptCopy {
+  seq: number;
+  id: string;
+  table: Table;
+  fields: Record<string, unknown>;
+  tagIds: string[] | null;
+  kind: CopyKind;
+  rev: number | null;
+  fromRev: number | null;
+}
+type KeptRow = {
+  seq: number;
+  id: string;
+  tbl: Table;
+  doc: string;
+  tag_ids: string | null;
+  kind: CopyKind;
+  rev: number | null;
+  from_rev: number | null;
+};
+const kept = (r: KeptRow): KeptCopy => ({
+  seq: r.seq,
+  id: r.id,
+  table: r.tbl,
+  fields: JSON.parse(r.doc) as Record<string, unknown>,
+  tagIds: r.tag_ids === null ? null : (JSON.parse(r.tag_ids) as string[]),
+  kind: r.kind,
+  rev: r.rev,
+  fromRev: r.from_rev,
+});
 
 export const MIGRATIONS = [
   `CREATE TABLE documents (
@@ -143,6 +180,21 @@ export const MIGRATIONS = [
      FROM json_each(trash_items.doc, '$.tags') AS named JOIN m11_tags ON m11_tags.name = named.value
    ) WHERE tbl = 'tasks' AND json_array_length(doc, '$.tags') > 0;
    DROP TABLE m11_tags;`,
+  // What an undo, a redo or a Restore writes over or brings back is kept here too, so Redo and "Recently removed or
+  // replaced" work from the server whatever the page heard: `kind` is trashed (taken out of the store), overwritten (a
+  // version written over; the document lives on) or reinserted (brought back by an undo; Redo takes it out again).
+  // `wid` is the write that kept it, `rev` the document's row version that write left and `from_rev` the one it found,
+  // so Redo writes only over what that write left. And the tag ids migration 11 named again from tag names, where
+  // migration 10 had named them all already (kept by beforeMigrations in m12_keep), go back.
+  `ALTER TABLE trash_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'trashed';
+   ALTER TABLE trash_items ADD COLUMN wid TEXT;
+   ALTER TABLE trash_items ADD COLUMN rev INTEGER;
+   ALTER TABLE trash_items ADD COLUMN from_rev INTEGER;
+   CREATE INDEX trash_items_by_wid ON trash_items (wid) WHERE wid IS NOT NULL;
+   CREATE TABLE IF NOT EXISTS m12_keep (seq INTEGER PRIMARY KEY, tag_ids TEXT NOT NULL);
+   UPDATE trash_items SET tag_ids = (SELECT tag_ids FROM m12_keep WHERE m12_keep.seq = trash_items.seq)
+     WHERE seq IN (SELECT seq FROM m12_keep);
+   DROP TABLE m12_keep;`,
 ];
 
 /**
@@ -153,13 +205,28 @@ export const MIGRATIONS = [
 export function beforeMigrations(db: Database): void {
   const has = (name: string) =>
     !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
-  if (!has("documents") || !has("trash")) return;
-  const done =
-    has("_bb_migrations") && !!db.prepare("SELECT 1 FROM _bb_migrations WHERE id = 10").get();
-  if (done || !db.prepare("SELECT 1 FROM trash LIMIT 1").get()) return;
-  db.exec(
-    "CREATE INDEX IF NOT EXISTS documents_tag_names ON documents (json_extract(doc, '$.name')) WHERE tbl = 'tags'; ANALYZE documents;",
-  );
+  const applied = (id: number) =>
+    has("_bb_migrations") && !!db.prepare("SELECT 1 FROM _bb_migrations WHERE id = ?").get(id);
+  if (!has("documents")) return;
+  if (has("trash") && !applied(10) && db.prepare("SELECT 1 FROM trash LIMIT 1").get())
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS documents_tag_names ON documents (json_extract(doc, '$.name')) WHERE tbl = 'tags'; ANALYZE documents;",
+    );
+  // Migration 11 names every task copy's tags again from their names, which can't change either; a copy migration 10
+  // already named by valid ids (one per name, each a tag in the store or the trash) keeps them: migration 12 puts them
+  // back.
+  if (has("trash_items") && !applied(11))
+    db.exec(`CREATE TABLE IF NOT EXISTS m12_keep (seq INTEGER PRIMARY KEY, tag_ids TEXT NOT NULL);
+      INSERT OR REPLACE INTO m12_keep (seq, tag_ids)
+        SELECT t.seq, t.tag_ids FROM trash_items AS t
+        WHERE t.tbl = 'tasks' AND t.tag_ids IS NOT NULL AND json_valid(t.tag_ids)
+          AND json_array_length(t.tag_ids) = json_array_length(t.doc, '$.tags')
+          AND json_array_length(t.tag_ids) > 0
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(t.tag_ids) AS g
+            WHERE NOT EXISTS (SELECT 1 FROM documents WHERE tbl = 'tags' AND id = g.value)
+              AND NOT EXISTS (SELECT 1 FROM trash_items AS x WHERE x.tbl = 'tags' AND x.id = g.value)
+          );`);
 }
 
 /**
@@ -545,15 +612,72 @@ export class Docs {
    * row: a new one every time, never over an earlier copy. `tagIds`: the tags a trashed task names, by id.
    */
   trash(table: Table, id: string, tagIds?: string[]): number | null {
-    const doc = this.sql<[string, string], { doc: string }>(
+    const doc = this.docText(table, id);
+    if (doc === undefined) return null;
+    const from = this.rowRev(table, id);
+    this.delete(table, id);
+    return this.keep("trashed", table, id, doc, from, tagIds);
+  }
+
+  /** A document's stored JSON, or undefined when it doesn't exist. */
+  docText(table: Table, id: string): string | undefined {
+    return this.sql<[string, string], { doc: string }>(
       "SELECT doc FROM documents WHERE tbl = ? AND id = ?",
     ).get(table, id)?.doc;
-    if (doc === undefined) return null;
-    const seq = this.sql<[string, string, string, string | null, number], { seq: number }>(
-      "INSERT INTO trash_items (id, tbl, doc, tag_ids, trashed_at) VALUES (?, ?, ?, ?, ?) RETURNING seq",
-    ).get(id, table, doc, tagIds ? JSON.stringify(tagIds) : null, Date.now())!.seq;
-    this.delete(table, id);
-    return seq;
+  }
+
+  /**
+   * Keeps a copy (`doc`, a document's stored JSON) in trash_items under the running write (`writer`), with the row
+   * version the document is at now and `from`, the one the write found. Answers its row.
+   */
+  keep(
+    kind: "trashed" | "overwritten" | "reinserted",
+    table: Table,
+    id: string,
+    doc: string,
+    from: number,
+    tagIds?: string[],
+  ): number {
+    return this.sql<unknown[], { seq: number }>(
+      "INSERT INTO trash_items (id, tbl, doc, tag_ids, trashed_at, kind, wid, rev, from_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+    ).get(
+      id,
+      table,
+      doc,
+      tagIds ? JSON.stringify(tagIds) : null,
+      Date.now(),
+      kind,
+      this.writer,
+      this.rowRev(table, id),
+      from,
+    )!.seq;
+  }
+
+  /** The copies write `wid` kept (an undo's: what Redo puts back), oldest first. */
+  keptBy(wid: string): KeptCopy[] {
+    return this.sql<[string], KeptRow>(
+      "SELECT seq, id, tbl, doc, tag_ids, kind, rev, from_rev FROM trash_items WHERE wid = ? ORDER BY seq",
+    )
+      .all(wid)
+      .map(kept);
+  }
+
+  /** One kept copy by its row, whatever its kind; null when it's gone. */
+  copy(seq: number): KeptCopy | null {
+    const row = this.sql<[number], KeptRow>(
+      "SELECT seq, id, tbl, doc, tag_ids, kind, rev, from_rev FROM trash_items WHERE seq = ?",
+    ).get(seq);
+    return row ? kept(row) : null;
+  }
+
+  /**
+   * A write moved `table`/`id` from row version `from` to `to` without changing what it holds (a save of the same text,
+   * a redo putting back what an undo found): the copies that expected `from` take `to`, as the page's steps do.
+   */
+  movedCopies(table: Table, id: string, from: number, to: number): void {
+    this.sql(
+      "UPDATE trash_items SET rev = ? WHERE tbl = ? AND id = ? AND rev = ? AND kind != 'trashed'",
+    ).run(to, table, id, from);
   }
 
   /** A trashed copy of `id`: the row `seq` names, or without one the copy from before migration 10, else the latest; null when there's none. */
@@ -567,7 +691,7 @@ export class Docs {
     >(
       seq === undefined
         ? // A Restore from before migration 10 names only the id: it means the copy trashed then (`legacy`).
-          "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? ORDER BY legacy DESC, seq DESC LIMIT 1"
+          "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? AND kind = 'trashed' ORDER BY legacy DESC, seq DESC LIMIT 1"
         : "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? AND seq = ?",
     ).get(...(seq === undefined ? [id] : [id, seq]));
     return row
@@ -580,10 +704,19 @@ export class Docs {
       : null;
   }
 
+  /** The trashed copy of `table`/`id` the write that left row version `rev` made, or null. */
+  trashedAt(table: Table, id: string, rev: number): number | null {
+    return (
+      this.sql<[string, string, number], { seq: number }>(
+        "SELECT seq FROM trash_items WHERE tbl = ? AND id = ? AND rev = ? AND kind = 'trashed' ORDER BY seq DESC LIMIT 1",
+      ).get(table, id, rev)?.seq ?? null
+    );
+  }
+
   /** Whether any copy of `id` is in the trash. */
   inTrash(id: string): boolean {
     return !!this.sql<[string], { one: number }>(
-      "SELECT 1 AS one FROM trash_items WHERE id = ? LIMIT 1",
+      "SELECT 1 AS one FROM trash_items WHERE id = ? AND kind = 'trashed' LIMIT 1",
     ).get(id);
   }
 
@@ -609,7 +742,8 @@ export class Docs {
     const words = (opts.q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
     const label =
       "lower(CASE WHEN tbl = 'tasks' THEN ? || '-' || json_extract(doc, '$.num') || ' ' ELSE '' END || COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name'), ''))";
-    const where: string[] = [];
+    // A copy re-created by an undo is the live document; Redo alone takes it out again.
+    const where: string[] = ["kind != 'reinserted'"];
     const args: unknown[] = [];
     if (opts.before !== undefined) {
       where.push("seq < ?");
@@ -638,9 +772,10 @@ export class Docs {
         name: string | null;
         num: number | null;
         trashed_at: number;
+        kind: CopyKind;
       }
     >(
-      `SELECT seq, id, tbl, COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name')) AS name, json_extract(doc, '$.num') AS num, trashed_at FROM trash_items${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY seq DESC LIMIT ?`,
+      `SELECT seq, id, tbl, kind, COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name')) AS name, json_extract(doc, '$.num') AS num, trashed_at FROM trash_items WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`,
     ).all(...args, opts.limit + 1);
     return {
       items: rows.slice(0, opts.limit).map((r) => ({
@@ -650,6 +785,7 @@ export class Docs {
         name: String(r.name ?? ""),
         num: typeof r.num === "number" ? r.num : null,
         trashedAt: r.trashed_at,
+        kind: r.kind === "overwritten" ? ("replaced" as const) : ("removed" as const),
       })),
       more: rows.length > opts.limit,
     };

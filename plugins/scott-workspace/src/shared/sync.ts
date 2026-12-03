@@ -16,6 +16,12 @@ import { byCreation, byOrder } from "./order";
 import type { Task } from "./types";
 
 export type Snap = WorkspaceSnapshot;
+
+/**
+ * Why the server refuses a Redo when a document the undo wrote over changed since. Its copies stay, so the page offers
+ * to open the list it names (renderer/src/data.ts `redo`).
+ */
+export const REDO_CHANGED = "Changed since; the replaced version is in Recently removed";
 export type { ProjectCall, TagCall, UndoEntry, WorkspaceChanges };
 
 /**

@@ -55,6 +55,7 @@ import {
   redo as redoData,
   undo as undoData,
   undoable,
+  onOpenRemoved,
   untrash,
   type TrashEntry,
 } from "./data";
@@ -1502,7 +1503,7 @@ export function manageTags(): void {
   pushLayer({ kind: "modal", type: "tags" });
 }
 
-/** How "Recently trashed" names a trashed copy: a task by its number and title, a project or tag by its name. */
+/** How "Recently removed" names a trashed copy: a task by its number and title, a project or tag by its name. */
 const trashLabel = (x: TrashEntry): string =>
   x.table === "tasks" && x.num !== null ? `${idOf({ num: x.num })} ${x.name}` : x.name;
 
@@ -1515,7 +1516,7 @@ interface TrashPages {
 }
 
 /**
- * "Recently trashed" (Display): the trash, newest first, a page at a time; typing searches the whole trash on the
+ * "Recently removed" (Display): the trash, newest first, a page at a time; typing searches the whole trash on the
  * server, and picking a row restores it. The way back that doesn't rest on a toast. It opens at once and fills in as
  * pages come, so an answer that comes late never opens it over something else or takes a key meant for it. Each
  * query's answers fill only that query's rows, so a late one never replaces a newer search.
@@ -1567,9 +1568,12 @@ export function openTrash(): void {
       if (page.failed && !page.items.length) return [note(page.failed)];
       const rows: MenuItem[] = page.items.map((x) => ({
         label: trashLabel(x),
-        title: trashLabel(x),
+        title:
+          x.kind === "replaced"
+            ? tr("tasks.trash.replaced", { name: trashLabel(x) })
+            : trashLabel(x),
         icon: I.undo,
-        sub: tr("tasks.trash.restore"),
+        sub: tr(x.kind === "replaced" ? "tasks.trash.restoreVersion" : "tasks.trash.restore"),
         run: () => void untrash([{ table: x.table, id: x.id, seq: x.seq }]),
       }));
       if (!rows.length) return [note(q ? tr("shell.cmd.noMatches") : tr("tasks.trash.empty"))];
@@ -1583,6 +1587,9 @@ export function openTrash(): void {
     },
   });
 }
+
+// A refused Redo's toast offers Show, which opens the list its message names.
+onOpenRemoved(openTrash);
 
 export function showKeys(): void {
   closeBlockPop();
