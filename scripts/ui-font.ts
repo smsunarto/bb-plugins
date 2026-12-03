@@ -299,10 +299,12 @@ export function installSfPro(fontsDir?: string): string {
   if (process.platform !== "linux") {
     throw new Error(`no SF Pro install route for ${process.platform}`);
   }
+  // Read-only fast path: a provisioned host never needs the cache to be writable.
+  if (!missingFaces(fcList()).length) return "SF Pro Text and Display: every face installed";
   return withInstallLock(cacheRoot(), () => installMissing(fontsDir));
 }
 
-/** The Linux install, run holding the install lock: check, download, repair, publish, copy. */
+/** The Linux install, run holding the install lock: recheck, download, repair, publish, copy. */
 function installMissing(fontsDir?: string): string {
   const missing = missingFaces(fcList());
   if (!missing.length) return "SF Pro Text and Display: every face installed";
@@ -391,20 +393,23 @@ export async function probeUiFont(
   font: UiFont,
   timeoutMs = 5000,
 ): Promise<Probe> {
-  const select = `(async (stack, timeoutMs) => {
+  // Each run measures and removes only its own probe, never one an interrupted run left.
+  const id = crypto.randomUUID();
+  const selector = `[data-ui-font-probe="${id}"]`;
+  const select = `(async (stack, timeoutMs, id) => {
     const norm = (value) => value.replace(/["'\\s]/g, "").toLowerCase();
     const sansOf = () => getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim();
     const deadline = Date.now() + timeoutMs;
     while (norm(sansOf()) !== norm(stack) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
     const probe = document.createElement("span");
-    probe.setAttribute("data-ui-font-probe", "");
+    probe.setAttribute("data-ui-font-probe", id);
     probe.style.cssText = "position:fixed;left:-9999px;top:0;font-family:" + stack;
     probe.textContent = "Hamburgefonstiv 0123";
     document.body.append(probe);
     await document.fonts.ready;
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     return sansOf();
-  })(${JSON.stringify(UI_FONT_STACKS[font])}, ${timeoutMs})`;
+  })(${JSON.stringify(UI_FONT_STACKS[font])}, ${timeoutMs}, ${JSON.stringify(id)})`;
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   try {
@@ -419,7 +424,7 @@ export async function probeUiFont(
     const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
     const { nodeId } = await cdp.send("DOM.querySelector", {
       nodeId: root.nodeId,
-      selector: "[data-ui-font-probe]",
+      selector,
     });
     const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
     const used = fonts as Array<{ familyName: string; glyphCount: number }>;
@@ -430,7 +435,7 @@ export async function probeUiFont(
     };
   } finally {
     await cdp.send("Runtime.evaluate", {
-      expression: `document.querySelector("[data-ui-font-probe]")?.remove()`,
+      expression: `document.querySelector(${JSON.stringify(selector)})?.remove()`,
     });
     await cdp.send("CSS.disable");
     await cdp.send("DOM.disable");

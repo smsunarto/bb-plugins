@@ -117,6 +117,29 @@ describe("ui-font check", () => {
     }
   });
 
+  test("measures and removes only its own probe, never one a stale run left behind", async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<style>:root { --font-sans: ${sfPro}; }</style>
+        <span data-ui-font-probe="stale" style="font-family: monospace">abc</span>`);
+      const session = await page.context().newCDPSession(page);
+      const result = await probeUiFont(
+        { send: (method, params) => session.send(method as never, params as never) },
+        "SF Pro",
+        0,
+      );
+      expect(Object.values(result.probe).reduce((a, b) => a + b, 0)).toBe(20);
+      expect(
+        await page.evaluate(() =>
+          [...document.querySelectorAll("[data-ui-font-probe]")].map((n) => n.textContent),
+        ),
+      ).toEqual(["abc"]);
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("parses the commands", () => {
     expect(parseArgs(["check", "--session", "s", "--font", "Inter (Default)"])).toMatchObject({
       command: "check",
@@ -307,4 +330,33 @@ describe("ui-font download integrity", () => {
     expect(results.map((r) => r.trim()).sort()).toEqual(["kept", "replaced"]);
     expect(readFileSync(join(published, "A.otf"), "utf8")).toBe("a");
   });
+
+  test.skipIf(process.platform !== "linux")(
+    "returns without touching the cache when every face is already installed",
+    () => {
+      const root = scratch();
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      // A fontconfig that lists every face, and a cache dir no one may write.
+      const listing = SF_PRO_FACES.map((f) => `${f.family}|${f.style}`).join("\n");
+      writeFileSync(
+        join(bin, "fc-list"),
+        `#!/bin/sh\nprintf '%s\\n' '${listing.replaceAll("\n", "' '")}'\n`,
+      );
+      chmodSync(join(bin, "fc-list"), 0o755);
+      const cache = join(root, "cache");
+      mkdirSync(cache);
+      chmodSync(cache, 0o555);
+      const result = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "ui-font.ts"), "install"],
+        {
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: cache },
+          stderr: "pipe",
+        },
+      );
+      expect(result.stderr.toString()).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.toString()).toContain("every face installed");
+    },
+  );
 });
