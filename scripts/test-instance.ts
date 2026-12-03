@@ -14,6 +14,10 @@
  * this checkout that the test server builds and loads plugins from), `bb` (the
  * bb CLI routed to the test server), `state.json`, and `parity.json`.
  *
+ * Run it from the checkout under test. When that is a linked worktree and live
+ * loads plugins from another checkout of this repository, the test server
+ * loads the same plugin directories from this checkout's copy instead.
+ *
  * `up` and `sync` are safe to repeat and to rerun after a crash: each step
  * reads what exists and applies only the difference. The server stops by
  * itself after `--hours` (default 4); the next `up` relaunches it on the kept
@@ -38,6 +42,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -181,14 +186,38 @@ type PluginPlanInput = {
   checkout: string;
   src: string;
   isolated: Map<string, string>;
+  /**
+   * Other checkouts of this repository that live loads plugins from, such as
+   * the main checkout when this one is a linked worktree. A plugin there is
+   * installed from this checkout's copy of the same directory.
+   */
+  siblings?: string[];
+  /** Whether this checkout has a directory, relative to its root. */
+  has?: (rel: string) => boolean;
+};
+
+const inside = (root: string, path: string) => {
+  const rel = relative(root, path);
+  return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep)) ? rel : null;
 };
 
 /** Where the test server should load a live plugin from, or why it cannot. */
 function testSource(plugin: Plugin, input: PluginPlanInput): { source: string } | { skip: string } {
   if (!plugin.source.startsWith("path:")) return { source: plugin.source };
-  const rel = relative(input.checkout, plugin.rootDir);
-  if (rel.startsWith("..")) {
-    return { skip: `live loads it from ${plugin.rootDir}, outside this checkout; not installed` };
+  let rel = inside(input.checkout, plugin.rootDir);
+  if (rel === null) {
+    for (const sibling of input.siblings ?? []) {
+      rel = inside(sibling, plugin.rootDir);
+      if (rel !== null) break;
+    }
+    if (rel === null) {
+      return { skip: `live loads it from ${plugin.rootDir}, outside this checkout; not installed` };
+    }
+    if (input.has && !input.has(rel)) {
+      return {
+        skip: `live loads it from ${plugin.rootDir}, which this checkout lacks; not installed`,
+      };
+    }
   }
   return { source: `path:${join(input.src, rel)}` };
 }
@@ -662,6 +691,28 @@ function applyWrites({ state, report }: Mirror, writes: SettingWrite[]): void {
 const testPlugins = (state: State) =>
   testJson<{ plugins: Plugin[] }>(state, ["plugin", "list", "--json"]).plugins;
 
+/** A directory's checkout root and git common dir, or null outside a repository. Read-only. */
+function gitCheckout(dir: string): { root: string; common: string } | null {
+  if (!existsSync(dir)) return null;
+  const result = run("git", ["-C", dir, "rev-parse", "--show-toplevel", "--git-common-dir"]);
+  if (!result.ok) return null;
+  const [root, common] = result.stdout.trim().split("\n");
+  return root && common ? { root, common: realpathSync(resolve(dir, common)) } : null;
+}
+
+/** The other checkouts of this repository that live loads path plugins from. */
+function siblingCheckouts(live: Plugin[]): string[] {
+  const own = gitCheckout(CHECKOUT);
+  if (!own) return [];
+  const roots = new Set<string>();
+  for (const plugin of live) {
+    if (!plugin.source.startsWith("path:") || inside(CHECKOUT, plugin.rootDir) !== null) continue;
+    const other = gitCheckout(plugin.rootDir);
+    if (other && other.common === own.common && other.root !== own.root) roots.add(other.root);
+  }
+  return [...roots];
+}
+
 /** Same plugins enabled as live, loaded from the test-owned copy. Returns the ids just installed. */
 function mirrorPlugins(mirror: Mirror): Set<string> {
   const { state, report } = mirror;
@@ -684,6 +735,8 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
     checkout: CHECKOUT,
     src: dirs(state.name).src,
     isolated,
+    siblings: siblingCheckouts(live),
+    has: (rel) => existsSync(join(CHECKOUT, rel)),
   });
   report.exceptions.push(...plan.exceptions);
   const installed = new Set<string>();

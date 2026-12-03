@@ -143,6 +143,48 @@ describe("plugins", () => {
     );
   });
 
+  test("from a linked worktree, live's plugins in another checkout come from this copy", () => {
+    const fromMain = [
+      plugin("monokai", {
+        source: "path:/main/plugins/monokai",
+        rootDir: "/main/plugins/monokai",
+      }),
+      plugin("only-on-main", {
+        source: "path:/main/plugins/only-on-main",
+        rootDir: "/main/plugins/only-on-main",
+      }),
+      plugin("elsewhere", { source: "path:/other/x", rootDir: "/other/x" }),
+    ];
+    const plan = planPlugins({
+      live: fromMain,
+      test: [],
+      checkout: "/wt",
+      src: "/t/src",
+      isolated: new Map(),
+      siblings: ["/main"],
+      has: (rel) => rel !== "plugins/only-on-main",
+    });
+    expect(plan.actions).toEqual([
+      { kind: "install", id: "monokai", path: "/t/src/plugins/monokai" },
+    ]);
+    expect(plan.exceptions).toEqual([
+      "plugin only-on-main: live loads it from /main/plugins/only-on-main, which this checkout lacks; not installed",
+      "plugin elsewhere: live loads it from /other/x, outside this checkout; not installed",
+    ]);
+  });
+
+  test("a sibling whose name only shares a prefix is not this repository", () => {
+    const plan = planPlugins({
+      live: [plugin("x", { source: "path:/main-2/plugins/x", rootDir: "/main-2/plugins/x" })],
+      test: [],
+      checkout: "/wt",
+      src: "/t/src",
+      isolated: new Map(),
+      siblings: ["/main"],
+    });
+    expect(plan.actions).toEqual([]);
+  });
+
   test("a setting that defaults to a path marks its plugin for isolation", () => {
     expect(defaultsToRealPath({ repoPath: { type: "string", default: "~/git/dotfiles" } })).toBe(
       "repoPath",
