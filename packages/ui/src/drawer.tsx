@@ -74,7 +74,7 @@ const DrawerTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DrawerPrimitive.Title
     ref={ref}
-    className={cn("font-medium text-foreground", className)}
+    className={cn("min-w-0 truncate font-medium text-foreground", className)}
     {...props}
   />
 ));

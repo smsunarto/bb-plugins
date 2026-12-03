@@ -303,7 +303,7 @@ describe("BoardView", () => {
     expect(within(card).getByText("label-1")).toBeDefined();
     expect(within(card).getByText("label-3")).toBeDefined();
     expect(within(card).queryByText("label-4")).toBeNull();
-    const overflow = within(card).getByText("+3");
+    const overflow = within(card).getByText("+3").closest('[data-slot="badge"]')!;
     expect(overflow.getAttribute("title")).toBe("label-4, label-5, label-6");
     expect(within(card).getByText("1/2")).toBeDefined();
     expect(within(card).getByText("1")).toBeDefined();
