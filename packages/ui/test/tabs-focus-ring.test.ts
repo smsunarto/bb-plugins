@@ -1,7 +1,7 @@
 /**
- * A kit tab's ring is the browser's :focus-visible, with focus left to Radix (tabs.tsx). Real
- * browsers, real Tailwind CSS compiled from the rendered classes: keyboard focus after any gesture
- * renders the ring in Chromium and Firefox, and the kit tab focuses exactly as Radix's own trigger.
+ * A kit tab rings only after keyboard input (tabs.tsx). Real browsers, real Tailwind CSS compiled
+ * from the rendered classes: in Chromium and Firefox a click shows no ring, though Radix's own
+ * trigger matches :focus-visible after one, and keyboard focus after any gesture renders the ring.
  */
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -142,15 +142,46 @@ for (const engine of ["chromium", "firefox"]) {
       }
     }, 30_000);
 
-    test("a click focuses a kit tab exactly as Radix's own trigger", async () => {
+    test("a click shows no ring, though Radix's own trigger matches :focus-visible", async () => {
       const { context, page } = await open(engine);
       try {
         await page.click("[data-radix-tab=Presets]");
-        const radix = await page.evaluate(() => document.activeElement!.matches(":focus-visible"));
-        await page.click(kit("Presets"));
         await focusedOn(page, "Presets");
-        const kitTab = await page.evaluate(() => document.activeElement!.matches(":focus-visible"));
-        expect(kitTab).toBe(radix);
+        expect(await page.evaluate(() => document.activeElement!.matches(":focus-visible"))).toBe(
+          true,
+        );
+        await page.click(kit("Presets"));
+        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
+        await page.click(kit("Folders"));
+        expect(await focusedOn(page, "Folders")).toEqual({ tab: "Folders", ring: false });
+      } finally {
+        await context.close();
+      }
+    }, 30_000);
+
+    test("Tab in from outside renders the ring", async () => {
+      const { context, page } = await open(engine);
+      try {
+        await page.focus("[data-outside]");
+        await page.keyboard.press("Tab");
+        expect(await focusedOn(page, "Labels")).toEqual({ tab: "Labels", ring: true });
+      } finally {
+        await context.close();
+      }
+    }, 30_000);
+
+    test("Tab back in after a click on a tab renders the ring", async () => {
+      const { context, page } = await open(engine);
+      try {
+        await page.click(kit("Presets"));
+        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: false });
+        await page.click("[data-outside]");
+        await page.keyboard.press("Tab");
+        // Radix's roving group reads the earlier click as this focus's cause and keeps focus on the
+        // list itself; the next Tab reaches the tab.
+        if (await page.evaluate(() => document.activeElement?.getAttribute("role") === "tablist"))
+          await page.keyboard.press("Tab");
+        expect(await focusedOn(page, "Presets")).toEqual({ tab: "Presets", ring: true });
       } finally {
         await context.close();
       }
