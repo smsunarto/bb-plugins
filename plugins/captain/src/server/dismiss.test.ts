@@ -1,9 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
-import { DISMISS_WAKE_DELAY_MS } from "../contract/queue.ts";
+import { describe, expect, test, vi } from "vitest";
 import { DISMISSED_ANSWER, isShipApproval } from "../contract/ship.ts";
+import { ANSWER_BACKOFF_MS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
+import { dismissedAskSql } from "./store/asks.ts";
 import { captainHost, newCaptain } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
@@ -25,6 +26,7 @@ const askArgs = [
   "--detail",
   "Builds re-download deps.",
 ];
+const WAKE = "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend";
 
 /** A Captain with one decision ask, a1, on BBPLUGINS-1, and a PR there for a ship ask. */
 async function dismissHost() {
@@ -49,19 +51,17 @@ async function dismissHost() {
   const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
   const asks = async () => ((await rpc("asks", { captainId })) as Items).items;
   const crew = async () => ((await rpc("crew", { captainId })) as Items).items;
-  const notes = async () => ((await rpc("notes", { captainId })) as Items).items;
-  const wakes = () => host.sent.filter((sent) => sent.threadId === captainId).map((s) => s.text);
+  const wakes = (match = "a1 dismissed") =>
+    host.sent
+      .filter((sent) => sent.threadId === captainId && sent.text.includes(match))
+      .map((sent) => sent.text);
   const opened = await as(askArgs);
   if (opened.exitCode !== 0) throw new Error(opened.stderr);
-  return { host, captainId, as, user, rpc, asks, crew, notes, wakes };
+  return { host, captainId, as, user, rpc, asks, crew, wakes };
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-});
-
 describe("Dismiss on an ask", () => {
-  test("closes it as dismissed, distinct from an answer, and leaves the banner at once", async () => {
+  test("closes it as dismissed, distinct from an answer, and wakes the Captain once, at once", async () => {
     const { host, captainId, user, rpc, asks, wakes } = await dismissHost();
     const comments = host.tasks.comments.length;
     expect(await rpc("dismiss", { captainId, key: "ask:a1" })).toEqual({
@@ -71,12 +71,11 @@ describe("Dismiss on an ask", () => {
       answer: DISMISSED_ANSWER,
       answeredBy: "user",
       dismissedAt: host.now(),
-      answerDeliveredAt: null,
-      nextDeliveryAt: host.now() + DISMISS_WAKE_DELAY_MS,
+      answerDeliveredAt: host.now(),
     });
     expect(await asks()).toEqual([]);
-    // Nothing is posted or sent inside the undo window.
-    expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
+    expect(wakes()).toEqual([WAKE]);
+    // Nothing is posted on the task.
     expect(host.tasks.comments.length).toBe(comments);
 
     const shown = await user(["ask", "show", "a1", "--json"]);
@@ -101,102 +100,65 @@ describe("Dismiss on an ask", () => {
     });
   });
 
-  test("the Captain gets one wake line once the undo window closes", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  test("there is no server-side Undo: once sent, a Dismiss stays, and nothing wakes again (finding 1)", async () => {
     const { host, captainId, rpc, wakes } = await dismissHost();
     await rpc("dismiss", { captainId, key: "ask:a1" });
-    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS - 1);
-    expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(wakes().filter((text) => text.includes("a1"))).toEqual([
-      "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend",
-    ]);
-    // A later check pass finds it delivered and sends nothing more.
-    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS);
-    expect(wakes().filter((text) => text.includes("a1"))).toHaveLength(1);
-  });
-
-  test("the background check sends a wake a stopped timer left, only after the window", async () => {
-    const { host, captainId, rpc, wakes } = await dismissHost();
-    host.server.store.dismissAsk("a1", host.now(), host.now() + DISMISS_WAKE_DELAY_MS);
-    await host.server.check.pass();
-    expect(wakes().filter((text) => text.includes("a1 dismissed"))).toEqual([]);
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await host.server.check.pass();
-    expect(wakes().filter((text) => text.includes("a1 dismissed"))).toHaveLength(1);
-    await expect(rpc("undismiss", { captainId, key: "ask:a1" })).rejects.toThrow(
-      "the Captain already heard a1 was dismissed",
+    await expect(rpc("undismiss", { captainId, key: "ask:a1" })).rejects.toThrow();
+    await expect(rpc("dismiss", { captainId, key: "ask:a1" })).rejects.toThrow(
+      "a1 is already dismissed",
     );
-  });
-
-  test("Undo restores the ask exactly as it was and the Captain hears nothing", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { host, captainId, rpc, asks, wakes } = await dismissHost();
-    await rpc("defer", { captainId, key: "ask:a1", action: "skip" });
-    const before = await asks();
-    const stored = host.server.store.ask("a1");
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    expect(await rpc("undismiss", { captainId, key: "ask:a1" })).toEqual({ restored: true });
-    expect(host.server.store.ask("a1")).toEqual(stored);
-    expect(await asks()).toEqual(before);
-    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS * 2);
+    host.setNow(host.now() + 60 * 60_000);
     await host.server.check.pass();
-    expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
-    // A second Dismiss starts its own window and wakes once.
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS + 100);
-    expect(wakes().filter((text) => text.includes("a1"))).toEqual([
-      "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend",
-    ]);
+    expect(wakes()).toEqual([WAKE]);
   });
 
-  test("Dismiss, Undo, Dismiss again: the first timer sends nothing, the second's window holds", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { host, captainId, rpc, wakes } = await dismissHost();
-    const mine = () => wakes().filter((text) => text.includes("a1"));
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    await rpc("undismiss", { captainId, key: "ask:a1" });
-    await vi.advanceTimersByTimeAsync(5_000);
-    host.setNow(host.now() + 5_000);
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    // The first Dismiss's timer comes due here, inside the second's undo window.
-    await vi.advanceTimersByTimeAsync(DISMISS_WAKE_DELAY_MS - 5_000);
-    expect(mine()).toEqual([]);
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(mine()).toEqual(["[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend"]);
-  });
-
-  test("a resend inside the window is refused, so it cannot beat an Undo", async () => {
-    const { captainId, user, rpc, wakes } = await dismissHost();
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    const resend = await user(["ask", "resolve", "a1"]);
-    expect(resend.exitCode).toBe(1);
-    expect(resend.stderr).toContain("a1 was just dismissed");
-    expect(wakes().filter((text) => text.includes("a1"))).toEqual([]);
-  });
-
-  test("a retyped Dismissed is a resend too, refused inside the window", async () => {
-    const { captainId, user, rpc } = await dismissHost();
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    const retyped = await user(["ask", "resolve", "a1", "--answer", " Dismissed "]);
-    expect(retyped.exitCode).toBe(1);
-    expect(retyped.stderr).toContain("a1 was just dismissed");
-  });
-
-  test("once a wake send failed, Retry resends at once rather than waiting on the backoff", async () => {
+  test("a resend while the wake is in flight sends nothing more (finding 2)", async () => {
     const { host, captainId, user, rpc, wakes } = await dismissHost();
-    await rpc("dismiss", { captainId, key: "ask:a1" });
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    host.sendFails.add(captainId);
-    await host.server.check.pass();
-    host.sendFails.delete(captainId);
+    let release = () => {};
+    host.threadHolds.send = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dismissed = rpc("dismiss", { captainId, key: "ask:a1" });
+    await vi.waitFor(() => expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1));
+    const resend = await user(["ask", "resolve", "a1"]);
+    expect(resend.stdout + resend.stderr).toContain("another send of it is in flight");
+    host.threadHolds.send = null;
+    release();
+    await dismissed;
+    expect(wakes()).toEqual([WAKE]);
     expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1);
+  });
+
+  test("a send that never settles holds no longer than its backoff", async () => {
+    const { host, captainId, user, rpc, wakes } = await dismissHost();
+    host.threadHolds.send = new Promise<void>(() => {});
+    void rpc("dismiss", { captainId, key: "ask:a1" });
+    await vi.waitFor(() => expect(host.server.store.ask("a1")?.deliveryAttempts).toBe(1));
+    host.threadHolds.send = null;
+    const held = await user(["ask", "resolve", "a1"]);
+    expect(held.stdout + held.stderr).toContain("another send of it is in flight");
+    host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0) + 1);
     const retried = await user(["ask", "resolve", "a1"]);
-    expect(retried.exitCode).toBe(0);
-    expect(wakes().filter((text) => text.includes("a1 dismissed"))).toHaveLength(1);
+    expect(retried.exitCode, retried.stderr).toBe(0);
+    expect(wakes()).toEqual([WAKE]);
+  });
+
+  test("a failed wake keeps the Dismiss, and the background check sends it later", async () => {
+    const { host, captainId, rpc, asks, wakes } = await dismissHost();
+    host.sendFails.add(captainId);
+    expect(await rpc("dismiss", { captainId, key: "ask:a1" })).toEqual({
+      dismissedAt: host.now(),
+    });
+    expect(host.server.store.ask("a1")).toMatchObject({
+      answer: DISMISSED_ANSWER,
+      answerDeliveredAt: null,
+      deliveryAttempts: 1,
+    });
+    expect(await asks()).toEqual([]);
+    host.sendFails.delete(captainId);
+    host.setNow(host.now() + (ANSWER_BACKOFF_MS[0] ?? 0));
+    await host.server.check.pass();
+    expect(wakes()).toEqual([WAKE]);
   });
 
   test("a dismissed ask takes no answer, and dismissing an answered ask is refused", async () => {
@@ -205,9 +167,6 @@ describe("Dismiss on an ask", () => {
     const answered = await user(["ask", "resolve", "a1", "--answer", "Redis"]);
     expect(answered.exitCode).toBe(1);
     expect(answered.stderr).toContain("a1 was dismissed by the user: not now");
-    await expect(rpc("dismiss", { captainId, key: "ask:a1" })).rejects.toThrow(
-      "a1 is already dismissed",
-    );
     await as([...ASK_ON_TASK, "Second question", "--option", "Yes", "--option", "No"]);
     await user(["ask", "resolve", "a2", "--answer", "Yes"]);
     await expect(rpc("dismiss", { captainId, key: "ask:a2" })).rejects.toThrow(
@@ -215,7 +174,7 @@ describe("Dismiss on an ask", () => {
     );
   });
 
-  test("only the user dismisses or undoes, from a bb client", async () => {
+  test("only the user dismisses, from a bb client", async () => {
     const { host, captainId } = await dismissHost();
     const asPlugin = { experimental_caller: { kind: "plugin", pluginId: "other" } };
     await expect(
@@ -224,14 +183,31 @@ describe("Dismiss on an ask", () => {
     expect(host.server.store.ask("a1")?.answer).toBeNull();
   });
 
-  test("asking the same question again after a Dismiss says the user said not now", async () => {
-    const { captainId, as, rpc } = await dismissHost();
-    await rpc("dismiss", { captainId, key: "ask:a1" });
+  test("asking again after a Dismiss opens one new ask and says not now; the dismissed one stays closed (finding 5)", async () => {
+    const { host, captainId, as, asks } = await dismissHost();
+    await host.harness.behavior.callRpc("dismiss", { captainId, key: "ask:a1" });
     const again = await as(askArgs);
     expect(again.exitCode).toBe(0);
     expect(again.stdout + again.stderr).toContain(
       "the user dismissed a1, the same ask, which means not now",
     );
+    expect((await asks()).map((item) => item["id"])).toEqual(["a2"]);
+    expect(host.server.store.ask("a1")?.answer).toBe(DISMISSED_ANSWER);
+  });
+
+  test("the earlier-dismissal lookup searches the dismissed-rows index, never scans asks (finding 12)", async () => {
+    const { host } = await dismissHost();
+    const db = host.bb.storage.database();
+    for (const column of ["text", "head"] as const) {
+      for (const task of ["BBPLUGINS-1", null]) {
+        const plan = db
+          .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${dismissedAskSql(column)}`)
+          .all("thr_x", "decision", task, "x")
+          .map((row) => row.detail);
+        expect(plan.join("\n")).toMatch(/^SEARCH asks USING INDEX asks_dismissed/mu);
+        expect(plan.some((detail) => /^SCAN asks\b/u.test(detail))).toBe(false);
+      }
+    }
   });
 });
 
@@ -257,23 +233,21 @@ describe("Dismiss on a ship ask", () => {
     expect(reopened.map((ask) => ask.id)).not.toContain(ship.id);
   });
 
-  test("a verdict inside the undo window supersedes it, so Undo cannot bring back a stale head", async () => {
+  test("stays dismissed through a later verdict and the task's close, its wake already sent (finding 3)", async () => {
     const { host, captainId, as, rpc, wakes } = await dismissHost();
     await as(verdictArgs);
     const ship = host.server.store.asksOf(captainId).find((ask) => ask.kind === "ship");
     if (ship === undefined) throw new Error("no ship ask");
     await rpc("dismiss", { captainId, key: `ask:${ship.id}` });
+    expect(wakes(`${ship.id} dismissed`)).toHaveLength(1);
     expect((await as(["verdict", "BBPLUGINS-1", "review", "findings"])).exitCode).toBe(0);
+    expect((await as(["task", "status", "BBPLUGINS-1", "done"])).exitCode).toBe(0);
     expect(host.server.store.ask(ship.id)).toMatchObject({
-      answer: "Superseded",
-      dismissedAt: null,
+      answer: DISMISSED_ANSWER,
+      dismissedAt: expect.any(Number),
     });
-    await expect(rpc("undismiss", { captainId, key: `ask:${ship.id}` })).rejects.toThrow(
-      `${ship.id} is not dismissed`,
-    );
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS);
-    await host.server.check.pass();
-    expect(wakes().filter((text) => text.includes(`${ship.id} dismissed`))).toEqual([]);
+    expect(isShipApproval(host.server.store.ask(ship.id)?.answer)).toBe(false);
+    expect(wakes(`${ship.id} dismissed`)).toHaveLength(1);
   });
 });
 
@@ -291,14 +265,16 @@ describe("Dismiss on a crew row", () => {
       payload: { kind: "approval", title, subject: { kind: "command_execution" }, data: null },
     });
     env.host.interactions.set(thread, [interaction("int_1", "Run the migration")]);
-    return { ...env, thread, interaction };
+    const rev = async () =>
+      (await env.crew()).find((row) => row["key"] === "blocked:int_1")?.["rev"];
+    return { ...env, thread, interaction, rev };
   }
 
   test("only hides the row: the interaction stays pending and untouched", async () => {
-    const { host, captainId, rpc, crew, thread } = await blockedHost();
+    const { host, captainId, rpc, crew, thread, rev } = await blockedHost();
     const [row] = await crew();
     expect(row).toMatchObject({ key: "blocked:int_1", rev: expect.any(String) });
-    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: row?.["rev"] });
+    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: await rev() });
     expect(await crew()).toEqual([]);
     expect(host.interactions.get(thread)?.[0]).toMatchObject({ id: "int_1", status: "pending" });
     // The fake's interactions API can only list and get: any answer, deny or cancel would throw.
@@ -309,29 +285,91 @@ describe("Dismiss on a crew row", () => {
     expect(await rpc("needsYou", { keys: [captainId] })).toEqual({ [captainId]: 1 });
   });
 
-  test("stays hidden until the interaction changes, and a new interaction shows", async () => {
-    const { host, captainId, rpc, crew, thread, interaction } = await blockedHost();
-    const [row] = await crew();
-    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: row?.["rev"] });
+  test("a dismissal belongs to its revision: once another is seen it expires for good (finding 8)", async () => {
+    const { host, captainId, rpc, crew, thread, interaction, rev } = await blockedHost();
+    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: await rev() });
     expect(await crew()).toEqual([]);
     host.interactions.set(thread, [interaction("int_1", "Run the migration again")]);
     expect(await crew()).toEqual([expect.objectContaining({ key: "blocked:int_1" })]);
+    // Back to what was dismissed: it stays shown, and a new interaction shows too.
     host.interactions.set(thread, [
       interaction("int_1", "Run the migration"),
       interaction("int_2", "Push the branch"),
     ]);
-    expect((await crew()).map((item) => item["key"])).toEqual(["blocked:int_2"]);
+    expect((await crew()).map((item) => item["key"])).toEqual(["blocked:int_1", "blocked:int_2"]);
   });
 
-  test("Undo shows the row again", async () => {
-    const { captainId, rpc, crew } = await blockedHost();
-    const before = await crew();
-    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: before[0]?.["rev"] });
-    expect(await rpc("undismiss", { captainId, key: "blocked:int_1" })).toEqual({
-      restored: true,
-    });
-    expect(await crew()).toEqual(before);
+  test("a Dismiss sent for an older revision is refused and leaves the newer dismissal alone (finding 7)", async () => {
+    const { host, captainId, rpc, crew, thread, interaction, rev } = await blockedHost();
+    const first = await rev();
+    host.interactions.set(thread, [interaction("int_1", "Run the migration again")]);
+    const second = await rev();
+    expect(second).not.toBe(first);
+    await rpc("dismiss", { captainId, key: "blocked:int_1", rev: second });
+    await expect(rpc("dismiss", { captainId, key: "blocked:int_1", rev: first })).rejects.toThrow(
+      "the request changed since you dismissed it",
+    );
+    expect(await crew()).toEqual([]);
   });
+
+  test.each([["open"], ["snoozed"]])(
+    "hides a secret request a guided ask has bound, the ask %s (finding 4)",
+    async (state) => {
+      const { host, captainId, as, rpc } = await dismissHost();
+      const path = join(host.storageRoot, "steps.json");
+      writeFileSync(
+        path,
+        JSON.stringify({
+          steps: [
+            { title: "Paste the key", action: { kind: "secret", name: "KEY", env: ".env.local" } },
+          ],
+        }),
+      );
+      const opened = await as([
+        "ask",
+        "Store the deploy key",
+        "--kind",
+        "access",
+        "--task",
+        "BBPLUGINS-1",
+        "--detail",
+        "d",
+        "--steps-file",
+        path,
+      ]);
+      expect(opened.exitCode, opened.stderr).toBe(0);
+      const request = {
+        id: "pint_key",
+        threadId: captainId,
+        status: "pending",
+        createdAt: 2_000,
+        origin: { kind: "plugin", pluginId: "scott-secrets", rendererId: "secret-request" },
+        payload: {
+          kind: "plugin",
+          title: "Secrets for KEY",
+          data: {
+            purpose: "Deploy",
+            destination: { kind: "dotenv", path: "/repo/.env.local" },
+            fields: [{ name: "KEY", description: null }],
+          },
+        },
+      };
+      host.interactions.set(captainId, [request]);
+      expect((await as(["ask", "bind", "a2", "--step", "1"])).exitCode).toBe(0);
+      if (state === "snoozed") await rpc("defer", { captainId, key: "ask:a2", action: "later" });
+      const read = async () =>
+        (await rpc("crew", { captainId })) as Items & {
+          secretSteps?: { status: string }[];
+        };
+      const row = (await read()).items.find((item) => item["key"] === "blocked:pint_key");
+      expect(row).toMatchObject({ claim: expect.objectContaining({ askId: "a2" }) });
+      await rpc("dismiss", { captainId, key: "blocked:pint_key", rev: row?.["rev"] });
+      const after = await read();
+      expect(after.items.map((item) => item["key"])).not.toContain("blocked:pint_key");
+      // The step still finds its bound request.
+      expect(after.secretSteps?.map((step) => step.status)).toEqual(["pending"]);
+    },
+  );
 
   test("a health row is hidden by its key", async () => {
     const { host, captainId, rpc, crew } = await dismissHost();
@@ -340,25 +378,45 @@ describe("Dismiss on a crew row", () => {
     expect(await crew()).toEqual([expect.objectContaining({ key })]);
     await rpc("dismiss", { captainId, key });
     expect(await crew()).toEqual([]);
-    await rpc("undismiss", { captainId, key });
-    expect(await crew()).toEqual([expect.objectContaining({ key })]);
   });
 });
 
-describe("Undo on a note", () => {
-  test("restores a note the user dismissed inside the window, not after it", async () => {
-    const { host, captainId, as, rpc, notes } = await dismissHost();
-    await as(["post", "The share button shipped", "--kind", "result", "--detail", "Done."]);
-    await as(["post", "Hosting is ready", "--kind", "result", "--detail", "Done."]);
-    const before = await notes();
-    await rpc("dismissNote", { captainId, noteId: "n1" });
-    await rpc("dismissNote", { captainId, noteId: "n2" });
-    expect(await rpc("undismiss", { captainId, key: "note:n1" })).toEqual({ restored: true });
-    expect((await notes()).map((note) => note["id"])).toEqual(["n1"]);
-    expect((await notes())[0]).toEqual(before[0]);
-    host.setNow(host.now() + DISMISS_WAKE_DELAY_MS + 1);
-    await expect(rpc("undismiss", { captainId, key: "note:n2" })).rejects.toThrow(
-      "n2 can no longer be undone",
+describe("Dismiss writes only the calling Captain's rows (finding 10)", () => {
+  test("another Captain's ask, crew row or health row is refused and stays shown", async () => {
+    const { host, captainId, as, rpc, crew, user } = await dismissHost();
+    const other = await newCaptain(host, ["--name", "Games", "--repo", "bb-plugins"]);
+    expect(other).not.toBe(captainId);
+    const dispatch = await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
+    const thread = String(json(dispatch.stdout).results[0]?.["thread"]);
+    host.updateThread(thread, { status: "idle", hasPendingInteraction: true });
+    host.interactions.set(thread, [
+      {
+        id: "int_1",
+        threadId: thread,
+        status: "pending",
+        createdAt: 1_000,
+        payload: { kind: "approval", title: "Run it", subject: { kind: "command_execution" } },
+      },
+    ]);
+    const [row] = await crew();
+    await expect(
+      rpc("dismiss", { captainId: other, key: "blocked:int_1", rev: row?.["rev"] }),
+    ).rejects.toThrow("blocked:int_1 is not on this Captain's banner");
+    await expect(rpc("dismiss", { captainId: other, key: "ask:a1" })).rejects.toThrow(
+      `no ask:a1 on ${other}`,
     );
+    await expect(
+      rpc("dismiss", { captainId: other, key: NOTICE.answerHealth("a1") }),
+    ).rejects.toThrow("is not on this Captain's banner");
+    host.updateThread(captainId, { status: "error", updatedAt: 7_000 });
+    await expect(
+      rpc("dismiss", { captainId: other, key: NOTICE.captainHealth(captainId, 7_000) }),
+    ).rejects.toThrow("is not on this Captain's banner");
+    expect((await crew()).map((item) => item["key"])).toEqual([
+      NOTICE.captainHealth(captainId, 7_000),
+      "blocked:int_1",
+    ]);
+    expect(host.server.store.ask("a1")?.answer).toBeNull();
+    expect((await user(["ask", "show", "a1", "--json"])).exitCode).toBe(0);
   });
 });

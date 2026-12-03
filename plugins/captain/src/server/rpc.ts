@@ -20,17 +20,9 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./routine-presets.ts";
-import {
-  dismissAsk,
-  finishSteps,
-  moveSteps,
-  resolveAsk,
-  sendDismissWake,
-  undismissAsk,
-} from "./asks.ts";
-import { DISMISS_WAKE_DELAY_MS } from "../contract/queue.ts";
+import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { createIdleLinker } from "./idle-links.ts";
-import { dismissNote, noteItems, seeNote, undismissNote } from "./notes.ts";
+import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
@@ -64,7 +56,6 @@ import {
   sinceYouLeft,
   type CrewReads,
   type CrewSnapshot,
-  undismissRow,
 } from "./queue.ts";
 
 /** How often a watched banner rechecks the crew for a new or answered interaction. */
@@ -90,13 +81,15 @@ function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T 
   }
 }
 
-/** Run a steps ask's move or finish for the user only; refusals become plain errors. */
-async function asUser<T>(caller: { kind: string }, run: () => T | Promise<T>): Promise<T> {
+/** `asUserOnly` for an async write, such as a steps ask's move; refusals become plain errors. */
+async function asUser<T>(
+  caller: { kind: string },
+  reason: string,
+  run: () => T | Promise<T>,
+): Promise<T> {
   try {
     if (caller.kind !== "client") {
-      throw new Refusal([
-        { reason: "only the user walks a steps ask", fix: "use the Captain's banner" },
-      ]);
+      throw new Refusal([{ reason, fix: "use the Captain's banner" }]);
     }
     return await run();
   } catch (error) {
@@ -106,68 +99,29 @@ async function asUser<T>(caller: { kind: string }, run: () => T | Promise<T>): P
 }
 
 /**
- * Dismiss and its Undo for every banner row, the user's only. A dismissed
- * ask's wake goes out from a timer once the undo window has passed; the
- * timers stop with the plugin, and the background check sends any wake a
- * stopped timer left, as it does every undelivered answer.
+ * Dismiss for every banner row but a note, the user's only. The banner sends
+ * it once its Undo window has passed, so it is final here: an ask closes and
+ * its Captain is woken at once; a crew or health row is hidden.
  */
-function dismissHandlers(deps: CommandDeps) {
-  const timers = new Set<ReturnType<typeof setTimeout>>();
-  deps.bb.onDispose(() => {
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
-  });
-  const wakeLater = (askId: string) => {
-    const send = async () => {
-      try {
-        const warning = await sendDismissWake(deps, askId);
-        if (warning !== null) deps.bb.log.warn(`${askId} dismissal: ${warning}`);
-      } catch (error) {
-        deps.bb.log.warn(`${askId} dismissal: ${(error as Error).message}`);
-      }
-    };
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      void send();
-      // A little past the due time: a timer may fire a millisecond before the clock reads it.
-    }, DISMISS_WAKE_DELAY_MS + 50);
-    timers.add(timer);
-  };
-  type Caller = { experimental_caller: { kind: string } };
+function dismissHandlers(deps: CommandDeps, readCrew: (captainId: string) => CrewSnapshot) {
   return {
     dismiss: (
       { captainId, key, rev }: { captainId: string; key: string; rev?: string | undefined },
-      { experimental_caller: caller }: Caller,
+      { experimental_caller: caller }: { experimental_caller: { kind: string } },
     ) =>
-      asUserOnly(caller, "dismiss a banner item", () => {
+      asUser(caller, "only the user can dismiss a banner item", async () => {
         if (!key.startsWith("ask:")) {
-          dismissRow(deps, captainId, key, rev);
+          await dismissRow(deps, captainId, key, rev, readCrew);
           return { dismissedAt: deps.now() };
         }
         const ask = deps.store.ask(key.slice("ask:".length));
         if (ask === null || ask.captainId !== captainId) {
           throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
         }
-        const dismissed = dismissAsk(deps, ask.id);
-        wakeLater(ask.id);
+        const { ask: dismissed, warning } = await dismissAsk(deps, ask.id);
+        // The Dismiss holds; the background check retries the wake.
+        if (warning !== null) deps.bb.log.warn(`${ask.id} dismissal: ${warning}`);
         return { dismissedAt: dismissed.dismissedAt ?? deps.now() };
-      }),
-    undismiss: (
-      { captainId, key }: { captainId: string; key: string },
-      { experimental_caller: caller }: Caller,
-    ) =>
-      asUserOnly(caller, "undo a dismissal", () => {
-        const [kind, id = ""] = key.split(/:(.*)/su);
-        if (kind === "note") undismissNote(deps, captainId, id);
-        else if (kind !== "ask") undismissRow(deps, captainId, key);
-        else {
-          const ask = deps.store.ask(id);
-          if (ask === null || ask.captainId !== captainId) {
-            throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
-          }
-          undismissAsk(deps, ask.id);
-        }
-        return { restored: true as const };
       }),
   };
 }
@@ -253,7 +207,7 @@ export function registerRpc(
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
     ...noteHandlers(deps),
-    ...dismissHandlers(deps),
+    ...dismissHandlers(deps, readCrew),
     crew: async ({ captainId }) => {
       live(captainId);
       const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
@@ -297,9 +251,11 @@ export function registerRpc(
       }
     },
     moveSteps: ({ askId, at, mark }, { experimental_caller: caller }) =>
-      asUser(caller, async () => ({ progress: moveSteps(deps, askId, { at, mark }) })),
+      asUser(caller, "only the user walks a steps ask", async () => ({
+        progress: moveSteps(deps, askId, { at, mark }),
+      })),
     finishSteps: ({ askId }, { experimental_caller: caller }) =>
-      asUser(caller, async () => {
+      asUser(caller, "only the user walks a steps ask", async () => {
         const { state, notes } = await finishSteps(deps, askId);
         return { state, warnings: notes };
       }),

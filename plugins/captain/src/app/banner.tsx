@@ -73,7 +73,7 @@ import {
   type SessionState,
 } from "./banner-actions.tsx";
 import { NoteFooter, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
-import { DismissButton, UndoBar, useDismiss } from "./banner-dismiss.tsx";
+import { DismissButton, UndoBar, useDismiss, type ItemRead } from "./banner-dismiss.tsx";
 import {
   GuidedSteps,
   isStepsAsk,
@@ -358,6 +358,7 @@ function Banner({
         now={now}
         crewReady={crew.data !== undefined}
         notesReady={notesReady}
+        refetch={(read) => void { asks, crew, notes }[read].refetch()}
         asksError={asks.error?.message}
         crewError={crew.error?.message}
         notesError={notesError}
@@ -815,8 +816,7 @@ function useAskCardModel({
   consumeShortcutEvent,
   onClearSelected,
   onSee,
-  onDismissed,
-  onRestored,
+  dismiss,
 }: {
   captainId: string;
   id: string;
@@ -830,10 +830,8 @@ function useAskCardModel({
   onClearSelected: () => void;
   /** The user acted on this item; a note counts as seen. */
   onSee: (item: QueueItem | undefined) => void;
-  /** An item was dismissed: pick what shows next. */
-  onDismissed: (item: QueueItem) => void;
-  /** Undo put dismissed items back: show the first. */
-  onRestored: (items: readonly QueueItem[]) => void;
+  /** Dismiss the given items, or the item on show. */
+  dismiss: (items?: readonly QueueItem[]) => void;
 }) {
   const navigate = useBbNavigate();
   const panel = useAppPanel();
@@ -865,13 +863,6 @@ function useAskCardModel({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
-  const dismissal = useBannerDismiss(captainId, {
-    item,
-    root,
-    setError: (value) => patchUi({ error: value }),
-    onDismissed,
-    onRestored,
-  });
   const disabled = sending || pending;
   const direct = useDirectContext(captainId, item, root, patchUi);
   const actions =
@@ -929,8 +920,7 @@ function useAskCardModel({
     onOpenPlan: () => patchUi({ planOpen: true }),
     answer,
     later,
-    /** Dismiss the given items, or the item on show; `dismissed` is what Undo offers back. */
-    ...dismissal,
+    dismiss,
     see: onSee,
     pending,
     focusOther,
@@ -957,25 +947,23 @@ function useAskCardModel({
 /**
  * Dismiss and Undo as the banner offers them: Dismiss takes the given items
  * (the item on show when omitted) and lets the queue pick what shows next;
- * both keep focus in the banner, since the button pressed goes away.
+ * Undo shows the first item it brought back. Both keep focus in the banner,
+ * since the button pressed goes away.
  */
 function useBannerDismiss(
-  captainId: string,
+  dismissal: ReturnType<typeof useDismiss>,
   {
     item,
     root,
-    setError,
     onDismissed,
     onRestored,
   }: {
     item: QueueItem | undefined;
     root: HTMLElement | null;
-    setError: (value: string | null) => void;
     onDismissed: (item: QueueItem) => void;
     onRestored: (items: readonly QueueItem[]) => void;
   },
 ) {
-  const dismissal = useDismiss(captainId, { setError, labelOf: title, onRestored });
   const keepFocus = () => {
     if (root?.contains(document.activeElement)) root.focus();
   };
@@ -986,10 +974,9 @@ function useBannerDismiss(
       keepFocus();
       dismissal.dismiss(items);
     },
-    dismissed: dismissal.dismissed,
     undo: () => {
       keepFocus();
-      dismissal.undo();
+      onRestored(dismissal.undo());
     },
   };
 }
@@ -1101,6 +1088,7 @@ function Queue({
   asksError,
   crewError,
   notesError,
+  refetch,
 }: {
   captainId: string;
   items: readonly QueueItem[];
@@ -1116,12 +1104,14 @@ function Queue({
   asksError: string | undefined;
   crewError: string | undefined;
   notesError: string | undefined;
+  refetch: (read: ItemRead) => void;
 }) {
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
-  const queue = useQueueTabs(items, selected);
+  const dismissal = useDismiss(captainId, items, { labelOf: title, refetch });
+  const queue = useQueueTabs(dismissal.shown, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
   const see = useSeeNote(captainId);
   useSeeOnFocus(root, item, see);
@@ -1134,6 +1124,11 @@ function Queue({
     (tasksRead.loading && (bannerLayout?.hasHeader ?? false)) ||
     tasksRead.tasks.length > 0 ||
     tasksRead.degradedCue !== null;
+  const { dismiss, undo } = useBannerDismiss(dismissal, {
+    item,
+    root,
+    ...dismissSelection(waiting, tabs, setSelected, scrollTo),
+  });
   const model = useAskCardModel({
     captainId,
     id,
@@ -1146,7 +1141,7 @@ function Queue({
     consumeShortcutEvent,
     onClearSelected: () => setSelected(null),
     onSee: see,
-    ...dismissSelection(waiting, tabs, setSelected, scrollTo),
+    dismiss,
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
   // Answers and results only inform; with two or more, one click clears them.
@@ -1160,7 +1155,9 @@ function Queue({
           setSelected(null);
         }
       : null;
-  const undoBar = <UndoBar dismissed={model.dismissed} onUndo={model.undo} />;
+  const undoBar = (
+    <UndoBar dismissed={dismissal.dismissed} failure={dismissal.failure} onUndo={undo} />
+  );
   const hasItem = item !== undefined && model.kind !== undefined;
   const emptyReady =
     asksError !== undefined ||
@@ -1181,7 +1178,7 @@ function Queue({
     layout: bannerLayout,
     save: onSaveBannerLayout,
     // The Undo bar lasts seconds; a loading placeholder never reserves its row.
-    paused: model.dismissed !== null,
+    paused: dismissal.showing,
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, placeholderHeightRef);
   if (item === undefined || model.kind === undefined) {

@@ -40,6 +40,7 @@ import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Ask, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TrackerError } from "./tracker.ts";
+import { Refusal } from "./output.ts";
 
 /**
  * The Needs you banner's reads and writes. What counts as needing the user is
@@ -222,7 +223,8 @@ export async function crewRead(
   deps: QueueDeps,
   captainId: string,
   readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
-  options: { sessions: boolean } = { sessions: true },
+  /** `sessions: false` skips the session reads; `hidden` keeps the rows the user dismissed. */
+  options: { sessions: boolean; hidden?: boolean } = { sessions: true },
 ): Promise<{
   items: (BlockedItem | HealthItem)[];
   sessions: TaskSession[];
@@ -277,11 +279,8 @@ export async function crewRead(
     }
   }
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
-  // Hidden after the secret steps read, so a step still finds its bound request;
-  // a request a steps ask holds shows inside that ask, never on its own row.
-  const shown = items.filter(
-    (item) => (item.kind === "blocked" && item.claim != null) || !isDismissed(deps, item),
-  );
+  // Hidden after the secret steps read, so a step still finds its bound request.
+  const shown = options.hidden === true ? items : items.filter((item) => !isDismissed(deps, item));
   return { items: shown, sessions: taskSessions, secretSteps };
 }
 
@@ -631,25 +630,49 @@ export function markSeen(
  * a health row. It only hides the row, while it shows `rev`; nothing is
  * answered, denied or cancelled, and the thread's own form still works. An
  * ask is dismissed through `dismissAsk`, a note through `dismissNote`.
+ * Refused unless the row is on this Captain's banner now, and, for a crew
+ * row, still shows the `rev` the user dismissed: a request that changed since
+ * shows again rather than hiding unseen.
  */
-export function dismissRow(
-  deps: Pick<QueueDeps, "bb" | "store" | "now">,
+export async function dismissRow(
+  deps: QueueDeps,
   captainId: string,
   key: string,
   rev: string | undefined,
-): void {
-  deps.store.dismissNotice(key, rev ?? "", deps.now());
+  readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
+): Promise<void> {
+  const shown = await currentRev(deps, captainId, key, readCrew);
+  if (shown === null) {
+    throw new Refusal([{ reason: `${key} is not on this Captain's banner`, fix: "reload it" }]);
+  }
+  if (key.startsWith("blocked:") && rev !== shown) {
+    throw new Refusal([
+      { reason: "the request changed since you dismissed it", fix: "look at it and dismiss again" },
+    ]);
+  }
+  deps.store.dismissNotice(key, shown, deps.now());
   deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
 }
 
-/** Undo a row's Dismiss; the row shows again on the next read. */
-export function undismissRow(
-  deps: Pick<QueueDeps, "bb" | "store">,
+/**
+ * What a row of this Captain's shows now (its `rev`; "" for a health row), or
+ * null when the row is not this Captain's or is gone. An answer's health row
+ * is its ask's; every other row is in the crew read, dismissed ones included.
+ */
+async function currentRev(
+  deps: QueueDeps,
   captainId: string,
   key: string,
-): void {
-  if (!deps.store.undismissNotice(key)) throw new Error(`${key} is not dismissed`);
-  deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
+  readCrew: (captainId: string) => CrewSnapshot,
+): Promise<string | null> {
+  if (key.startsWith("health:answer:")) {
+    const ask = deps.store.ask(key.slice("health:answer:".length));
+    return ask?.captainId === captainId ? "" : null;
+  }
+  const { items } = await crewRead(deps, captainId, readCrew, { sessions: false, hidden: true });
+  const item = items.find((each) => each.key === key);
+  if (item === undefined) return null;
+  return item.kind === "blocked" ? (item.rev ?? "") : "";
 }
 
 /** An answer's health row reads from the asks; every other row from the crew read. */

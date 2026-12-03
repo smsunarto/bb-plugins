@@ -1,31 +1,37 @@
 /**
  * Dismiss on every banner item, and the few seconds of Undo after it.
  *
- * - An ask closes as dismissed: "not now", never an answer. Its Captain hears
- *   of it only once the undo window has passed (the server holds the wake).
- * - A crew row or health row is only hidden; the crew thread's own form is
- *   never answered, denied or cancelled.
- * - A note is taken off the banner, as before.
- *
- * Each Dismiss removes the item from the cached reads at once, and Undo puts
- * it back exactly as it was before the server confirms.
+ * - The banner hides a dismissed item at once and holds the Dismiss for
+ *   `DISMISS_UNDO_MS`. Undo inside that window sends nothing; only when the
+ *   window passes is the Dismiss sent, once. Should the banner close first,
+ *   nothing was dismissed and the item shows again.
+ * - Sent, an ask closes as dismissed ("not now", never an answer) and its
+ *   Captain is woken at once; a crew or health row is only hidden, and the
+ *   crew thread's own form is never answered, denied or cancelled; a note is
+ *   taken off the banner.
+ * - A refused Dismiss brings the item back (or leaves it gone if it was
+ *   answered meanwhile) and shows the server's reason.
  */
 import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 
-/** The read a banner item comes from, so a Dismiss and its Undo patch only that one. */
-type ItemRead = "asks" | "crew" | "notes";
+/** How long a refused Dismiss's reason stays under the banner. */
+const DISMISS_FAILURE_MS = 10_000;
 
-function readOf(item: QueueItem): ItemRead {
-  if (item.kind === "note") return "notes";
-  if (item.kind === "ask" || item.key.startsWith("health:answer:")) return "asks";
+/** The reads banner items come from. */
+export type ItemRead = "asks" | "crew" | "notes";
+
+/** The read a banner item comes from, by its key, so a Dismiss patches only that one. */
+function readOf(key: string): ItemRead {
+  if (key.startsWith("note:")) return "notes";
+  if (key.startsWith("ask:") || key.startsWith("health:answer:")) return "asks";
   return "crew";
 }
 
@@ -62,34 +68,41 @@ export function DismissButton({
   );
 }
 
-/** What the Undo bar offers: the items one Dismiss (or Dismiss all) took away. */
+/** What the Undo bar offers: every dismissed item still inside its window. */
 export type Dismissed = { items: readonly QueueItem[]; label: string };
 
+/** Dismisses the server refused: their items are back, or gone if answered meanwhile. */
+export type DismissFailure = { labels: readonly string[]; reason: string };
+
 /**
- * Dismiss and Undo for one Captain's banner. `dismiss` takes one or more
- * items off at once (Dismiss all passes every informing note) and opens the
- * Undo window for that batch; a newer Dismiss replaces the window. `undo`
- * restores the batch and closes the window.
+ * Dismiss and Undo for one Captain's banner. `dismiss` hides each item and
+ * starts its own Undo window; when a window passes, that item's Dismiss is
+ * sent. `undo` cancels every window still open and returns those items, and
+ * sends nothing. `shown` is `items` without those in their window or whose
+ * Dismiss is in flight; `showing` is whether the Undo bar or a refusal shows.
+ * Leaving the banner drops the windows still open.
  */
 export function useDismiss(
   captainId: string,
+  items: readonly QueueItem[],
   {
-    setError,
     labelOf,
-    onRestored,
+    refetch,
   }: {
-    setError: (value: string | null) => void;
     /** The Undo bar's name for one dismissed item. */
     labelOf: (item: QueueItem) => string;
-    /** The batch is back on the banner; show its first item. */
-    onRestored?: (items: readonly QueueItem[]) => void;
+    /** Read one of the banner's reads again. */
+    refetch: (read: ItemRead) => void;
   },
 ) {
   const remove = (key: string, cache: RemoveCache) => {
     const drop = <T extends QueueItem>(list: T[]) => list.filter((item) => item.key !== key);
-    cache.update("asks", { captainId }, (current) => ({ ...current, items: drop(current.items) }));
-    cache.update("crew", { captainId }, (current) => ({ ...current, items: drop(current.items) }));
-    cache.update("notes", { captainId }, (current) => ({ ...current, items: drop(current.items) }));
+    const read = readOf(key);
+    if (read === "asks")
+      cache.update("asks", { captainId }, (c) => ({ ...c, items: drop(c.items) }));
+    else if (read === "crew") {
+      cache.update("crew", { captainId }, (c) => ({ ...c, items: drop(c.items) }));
+    } else cache.update("notes", { captainId }, (c) => ({ ...c, items: drop(c.items) }));
   };
   const dismissItem = useRpcMutation({
     contract: captainContract,
@@ -101,69 +114,93 @@ export function useDismiss(
     method: "dismissNote",
     optimistic: ({ noteId }, cache) => remove(`note:${noteId}`, cache),
   });
-  const restoring = useRef(new Map<string, QueueItem>());
-  const undismiss = useRpcMutation({
-    contract: captainContract,
-    method: "undismiss",
-    optimistic({ key }, cache) {
-      const item = restoring.current.get(key);
-      if (item === undefined) return;
-      const read = readOf(item);
-      // Put it back only when it is gone, so a refetch that already holds it keeps one copy.
-      const back = <T extends QueueItem>(list: T[]): T[] =>
-        list.some((each) => each.key === key) ? list : [...list, item as T];
-      if (read === "asks") {
-        cache.update("asks", { captainId }, (c) => ({ ...c, items: back(c.items) }));
-      } else if (read === "crew") {
-        cache.update("crew", { captainId }, (c) => ({ ...c, items: back(c.items) }));
-      } else {
-        cache.update("notes", { captainId }, (c) => ({ ...c, items: back(c.items) }));
-      }
-    },
-  });
-  const [dismissed, setDismissed] = useState<Dismissed | null>(null);
-  // The window closes on its own a few seconds after the Dismiss that opened it.
+  const [pending, setPending] = useState<readonly QueueItem[]>([]);
+  const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
+  const [failure, setFailure] = useState<DismissFailure | null>(null);
+  const timers = useRef(new Map<string, number>());
+  // Leaving the banner inside a window sends nothing: the item shows again next time.
   useEffect(() => {
-    if (dismissed === null) return;
-    const timer = window.setTimeout(() => setDismissed(null), DISMISS_UNDO_MS);
+    const open = timers.current;
+    return () => {
+      for (const timer of open.values()) window.clearTimeout(timer);
+      open.clear();
+    };
+  }, []);
+  useEffect(() => {
+    if (failure === null) return;
+    const timer = window.setTimeout(() => setFailure(null), DISMISS_FAILURE_MS);
     return () => window.clearTimeout(timer);
-  }, [dismissed]);
+  }, [failure]);
 
-  const fail = useCallback((failure: unknown) => setError((failure as Error).message), [setError]);
-  const dismiss = (items: readonly QueueItem[]) => {
-    if (items.length === 0) return;
-    setError(null);
-    for (const item of items) {
-      const sent =
-        item.kind === "note"
-          ? dismissNote.mutate({ captainId, noteId: item.id })
-          : dismissItem.mutate({
-              captainId,
-              key: item.key,
-              ...(item.kind === "blocked" && item.rev !== undefined ? { rev: item.rev } : {}),
-            });
-      void sent.catch(fail);
-    }
-    const first = items[0];
-    setDismissed({
-      items,
-      label: items.length === 1 && first !== undefined ? labelOf(first) : `${items.length} items`,
+  const toggleSending = (key: string, on: boolean) =>
+    setSending((current) => {
+      const next = new Set(current);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
     });
+  /** The window passed: send this item's Dismiss, once, with what it showed when pressed. */
+  const commit = (item: QueueItem) => {
+    timers.current.delete(item.key);
+    setPending((current) => current.filter((each) => each.key !== item.key));
+    toggleSending(item.key, true);
+    const sent =
+      item.kind === "note"
+        ? dismissNote.mutate({ captainId, noteId: item.id })
+        : dismissItem.mutate({
+            captainId,
+            key: item.key,
+            ...(item.kind === "blocked" && item.rev !== undefined ? { rev: item.rev } : {}),
+          });
+    sent
+      .catch((error: unknown) => {
+        const reason = (error as Error).message;
+        setFailure((current) => ({
+          labels: [...(current?.labels ?? []), labelOf(item)],
+          reason: current?.reason ?? reason,
+        }));
+        // A refusal carries no refresh: read again, so an item answered elsewhere stays gone.
+        refetch(readOf(item.key));
+      })
+      .finally(() => toggleSending(item.key, false));
   };
-  const undo = () => {
-    if (dismissed === null) return;
-    setDismissed(null);
-    setError(null);
-    for (const item of dismissed.items) {
-      restoring.current.set(item.key, item);
-      void undismiss
-        .mutate({ captainId, key: item.key })
-        .catch(fail)
-        .finally(() => restoring.current.delete(item.key));
+  const dismiss = (items: readonly QueueItem[]) => {
+    const fresh = items.filter((item) => !timers.current.has(item.key) && !sending.has(item.key));
+    if (fresh.length === 0) return;
+    setFailure(null);
+    for (const item of fresh) {
+      timers.current.set(
+        item.key,
+        window.setTimeout(() => commit(item), DISMISS_UNDO_MS),
+      );
     }
-    onRestored?.(dismissed.items);
+    setPending((current) => [...current, ...fresh]);
   };
-  return { dismiss, undo, dismissed };
+  /** Cancel every open window; returns the items it brought back. */
+  const undo = (): readonly QueueItem[] => {
+    for (const item of pending) {
+      const timer = timers.current.get(item.key);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timers.current.delete(item.key);
+    }
+    setPending([]);
+    return pending;
+  };
+  const shown = useMemo(() => {
+    if (pending.length === 0 && sending.size === 0) return items;
+    const hidden = new Set([...pending.map((item) => item.key), ...sending]);
+    return items.filter((item) => !hidden.has(item.key));
+  }, [items, pending, sending]);
+  const first = pending[0];
+  const dismissed: Dismissed | null =
+    first === undefined
+      ? null
+      : {
+          items: pending,
+          label: pending.length === 1 ? labelOf(first) : `${pending.length} items`,
+        };
+  const showing = dismissed !== null || failure !== null;
+  return { dismiss, undo, dismissed, failure, shown, showing };
 }
 
 type RemoveCache = Parameters<
@@ -171,49 +208,79 @@ type RemoveCache = Parameters<
 >[1];
 
 /**
- * `Dismissed · Undo`, for `DISMISS_UNDO_MS` after a Dismiss. A status line at
- * the banner's foot: the next item shows above it at once, and Undo brings
- * the dismissed one back.
+ * `Dismissed · Undo` while any Dismiss is inside its window, and the reason
+ * when the server refused one. A status line at the banner's foot: the next
+ * item shows above it at once, and Undo brings the dismissed ones back.
  */
 export function UndoBar({
   dismissed,
+  failure,
   onUndo,
 }: {
-  /** Null once the window closed, and then the bar renders nothing. */
+  /** Null once every window closed. */
   dismissed: Dismissed | null;
+  failure: DismissFailure | null;
   onUndo: () => void;
 }) {
-  if (dismissed === null) return null;
+  if (dismissed === null && failure === null) return null;
+  return (
+    <>
+      {failure === null ? null : <FailureLine failure={failure} />}
+      {dismissed === null ? null : (
+        <output
+          data-captain-undo=""
+          className={cn(
+            surface.divider,
+            "flex min-h-8 min-w-0 items-center gap-1.5 bg-popover px-3 py-1 text-xs text-muted-foreground max-sm:px-2.5",
+          )}
+        >
+          <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={`Dismissed · ${dismissed.label}`}>
+            Dismissed
+            <span className="text-muted-foreground/80"> · {dismissed.label}</span>
+          </span>
+          <CompactButton
+            type="button"
+            size="xs"
+            variant="ghost"
+            className={cn(
+              TAP,
+              surface.bannerHover,
+              TEXT_ACTION_PRESS,
+              "h-6 shrink-0 px-2 font-medium text-foreground",
+            )}
+            title="Undo — put it back on the banner"
+            data-captain-undo-button=""
+            onClick={onUndo}
+          >
+            <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
+            Undo
+          </CompactButton>
+        </output>
+      )}
+    </>
+  );
+}
+
+/**
+ * `Couldn't dismiss <item>: <reason>`, naming the items the server refused.
+ * A message, so it wraps: the reason is what the user needs on a phone too.
+ */
+function FailureLine({ failure }: { failure: DismissFailure }) {
+  const [only] = failure.labels;
+  const what =
+    failure.labels.length === 1 && only !== undefined ? only : `${failure.labels.length} items`;
+  const text = `Couldn't dismiss ${what}: ${failure.reason}`;
   return (
     <output
-      data-captain-undo=""
+      data-captain-dismiss-failed=""
       className={cn(
         surface.divider,
-        "flex min-h-8 min-w-0 items-center gap-1.5 bg-popover px-3 py-1 text-xs text-muted-foreground max-sm:px-2.5",
+        "flex min-h-8 min-w-0 items-start gap-1.5 bg-popover px-3 py-2 text-xs text-destructive max-sm:px-2.5",
       )}
     >
-      <Icon name="Check" aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1 truncate" title={`Dismissed · ${dismissed.label}`}>
-        Dismissed
-        <span className="text-muted-foreground/80"> · {dismissed.label}</span>
-      </span>
-      <CompactButton
-        type="button"
-        size="xs"
-        variant="ghost"
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          TEXT_ACTION_PRESS,
-          "h-6 shrink-0 px-2 font-medium text-foreground",
-        )}
-        title="Undo — put it back on the banner"
-        data-captain-undo-button=""
-        onClick={onUndo}
-      >
-        <Icon name="RotateCcw" aria-hidden data-icon="inline-start" className="size-3.5!" />
-        Undo
-      </CompactButton>
+      <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 break-words">{text}</span>
     </output>
   );
 }

@@ -97,17 +97,21 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 Every banner item has a Dismiss button beside Remind me later. What it does depends on the item:
 
 - **An ask** (decision, ship, access, improve, plan or guided steps) closes as dismissed: "not now", never an answer. It is stored as the `Dismissed` answer by `user` with its own `dismissedAt`, so a typed answer of the same word stays an ordinary answer. `ask show` reports it as `dismissed`. A dismissed ship ask is never Ship approval, and no later answer is taken on it.
-- **A crew row** (a crew thread's pending approval, question, form, secret or sudo request) is only hidden. Captain never answers, denies or cancels the interaction; the crew thread's own form still works. The row stays hidden until that interaction changes, and a new interaction shows as usual.
+- **A crew row** (a crew thread's pending approval, question, form, secret or sudo request) is only hidden. Captain never answers, denies or cancels the interaction; the crew thread's own form still works. The dismissal holds only for the interaction as it was when dismissed: once the row shows a change, the dismissal is gone for good, and a new interaction shows as usual.
 - **A health row** is hidden by its key, which already names its condition.
 - **A note** is taken off the banner, as before.
 
-After any Dismiss the banner shows `Dismissed · <item> · Undo` for 5 seconds. Undo puts the item back exactly as it was, Later and step progress included. Nothing about a dismissed ask is posted or sent during that window. After it, the Captain gets one wake line:
+Undo lives in the banner. A Dismiss hides the item at once and shows `Dismissed · <item> · Undo` for 5 seconds; each dismissed item keeps its own 5 seconds, and Undo brings back every one still inside them. Nothing reaches the server until an item's 5 seconds pass; then the banner sends its Dismiss once. If the banner closes first, nothing was dismissed and the item shows again. Once sent, a Dismiss is final.
+
+Sent, a dismissed ask is recorded and its Captain gets one wake line at once:
 
 ```
 [captain] a7 dismissed · BBP-12 Pick the cache backend
 ```
 
-The wake is sent 8 seconds after the Dismiss, a little after Undo closes, by a server timer; the background check sends one a reload left behind. Undo is refused once the wake has started. A review verdict or a close during the window supersedes a dismissed ship ask, so Undo cannot bring back a ship ask for a stale head. When the Captain opens the same ask again, the output notes that the user dismissed it.
+A failed send keeps the Dismiss; the background check retries the wake as it does any answer. A dismissed ship ask stays dismissed through a later verdict or the task's close. When the Captain opens the same ask again, the output notes that the user dismissed it.
+
+The server refuses a Dismiss for an ask already answered, a row not on the calling Captain's banner, or a crew row whose interaction changed since the user saw it. The banner then shows the item again (or leaves it gone if it was answered) with the reason.
 
 ## Who may act for a Captain
 
@@ -125,7 +129,7 @@ The wake is sent 8 seconds after the Dismiss, a little after Undo closes, by a s
 These checks stop cooperative clients' mistakes, not a hostile caller. bb gives a plugin no authenticated caller:
 
 - The calling thread is request metadata the CLI reports. A call that drops `BB_THREAD_ID` reads as the user's terminal.
-- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `dismiss`, `undismiss`, `setLadder`, `defer`, `markSeen`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
+- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `dismiss`, `setLadder`, `defer`, `markSeen`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
 - So an ask's `answeredBy` of `user` means the answer did not come from the CLI in a thread: the banner, the user's terminal, or any client that calls `resolveAsk`. It does not prove the user clicked.
 - `ask bind` trusts the same thread context: the request it binds is the calling thread's, or the `--thread` the Captain names. A call that claims another thread could bind that thread's request; the secret step shows the bound request's host and full dotenv path beside the box, so the user sees a wrong destination before typing.
 - The `crew/` limit binds only `drive write`. Since bb 0.51.0 (#7994), bb's sandbox lets a workspace-write agent session write only its workspace and its own thread storage, so sandboxed crew cannot write the Drive by path. A process bb does not sandbox, such as a full-access session or the user's terminal, still can.

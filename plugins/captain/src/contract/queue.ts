@@ -14,12 +14,11 @@ export const ASK_KINDS = ["decision", "ship", "access", "improve", "plan"] as co
 export type AskKind = (typeof ASK_KINDS)[number];
 
 /**
- * How long the banner offers Undo after a Dismiss. The Captain hears of a
- * dismissed ask only once `DISMISS_WAKE_DELAY_MS` has passed, a little later,
- * so an Undo sent at the window's last moment still lands before the wake.
+ * How long the banner holds a Dismiss before it sends it, offering Undo.
+ * Undo inside the window sends nothing; the server hears of a Dismiss only
+ * once the window has passed, and records it and wakes the Captain then.
  */
 export const DISMISS_UNDO_MS = 5_000;
-export const DISMISS_WAKE_DELAY_MS = DISMISS_UNDO_MS + 3_000;
 
 /** An open ask, or one answered and still `Sending…` to the Captain. */
 export type AskItem = {

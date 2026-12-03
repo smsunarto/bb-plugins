@@ -510,8 +510,14 @@ function addStepsColumns(db: Database, askColumns: readonly { name: string }[]):
  * and what the row showed then.
  */
 function addDismissColumns(db: Database, askColumns: readonly { name: string }[]): void {
-  if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "dismissed_at")) {
+  const askNames = new Set(askColumns.map(({ name }) => name));
+  if (askNames.size > 0 && !askNames.has("dismissed_at")) {
     db.exec("ALTER TABLE asks ADD COLUMN dismissed_at INTEGER");
+  }
+  // A new ask looks for an earlier dismissal of the same question; only dismissed rows are indexed.
+  if (["captain_id", "kind", "task_key"].every((name) => askNames.has(name))) {
+    db.exec(`CREATE INDEX IF NOT EXISTS asks_dismissed
+      ON asks (captain_id, kind, task_key, dismissed_at) WHERE dismissed_at IS NOT NULL`);
   }
   const noticeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(notices)").all();
   if (noticeColumns.length === 0) return;

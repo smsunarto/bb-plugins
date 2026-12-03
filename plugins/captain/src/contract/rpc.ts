@@ -216,8 +216,6 @@ export const crewOfTag = (threadId: string) => `crew-of:${threadId}`;
 
 /** Later and Skip may write only these `notices` keys; the check's own keys stay its own. */
 export const DEFERRABLE_KEY = /^(ask|blocked|health):[A-Za-z0-9_:.-]{1,200}$/u;
-/** A row Dismiss can take back: every deferrable row, and a note. */
-export const DISMISSIBLE_KEY = /^(ask|blocked|health|note):[A-Za-z0-9_:.-]{1,200}$/u;
 
 /** A Captain's name: one line of at most this many characters. */
 export const CAPTAIN_NAME_MAX = 80;
@@ -701,11 +699,13 @@ export const captainContract = defineRpcContract({
     output: z.object(defer).strict(),
   },
   /**
-   * Dismiss an ask, a crew row or a health row from the banner. An ask closes
-   * as dismissed ("not now", never an answer or Ship approval) and its
-   * Captain hears of it once the undo window has passed; a crew or health row
-   * is only hidden while it shows `rev`, and its interaction is never
-   * answered, denied or cancelled. Notes take `dismissNote`.
+   * Dismiss an ask, a crew row or a health row from the banner, once its Undo
+   * window has passed in the client. An ask closes as dismissed ("not now",
+   * never an answer or Ship approval) and its Captain is woken at once; a
+   * crew or health row is only hidden while it shows `rev`, and its
+   * interaction is never answered, denied or cancelled. Notes take
+   * `dismissNote`. Refused when the row is not this Captain's, or a crew
+   * row's interaction changed since `rev`.
    */
   dismiss: {
     experimental_description:
@@ -718,16 +718,6 @@ export const captainContract = defineRpcContract({
       })
       .strict(),
     output: z.object({ dismissedAt: z.number() }).strict(),
-  },
-  /**
-   * Undo a Dismiss inside its window: the ask, row or note shows again
-   * exactly as it was, and the Captain hears nothing of it. Refused once the
-   * Captain was told.
-   */
-  undismiss: {
-    experimental_description: "Undo a Captain banner Dismiss within its undo window.",
-    input: z.object({ captainId: threadId, key: z.string().regex(DISMISSIBLE_KEY) }).strict(),
-    output: z.object({ restored: z.literal(true) }).strict(),
   },
   /** Take a note off the banner for good: Dismiss. */
   dismissNote: {

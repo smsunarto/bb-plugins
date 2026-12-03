@@ -564,7 +564,8 @@ export async function readInteractions(
               kind: "unknown",
               note: `interactions unreadable: ${(error as Error).message}`,
               createdAt: deps.now(),
-              rev: digest((error as Error).message),
+              // One rev however the read failed, so a Dismiss holds while it stays unreadable.
+              rev: "unreadable",
             },
           ],
         ];

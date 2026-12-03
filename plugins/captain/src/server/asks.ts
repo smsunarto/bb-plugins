@@ -12,7 +12,6 @@ import {
   PLAN_MAX_BYTES,
   planFeedbackProblem,
 } from "../contract/plan.ts";
-import { DISMISS_WAKE_DELAY_MS } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
@@ -323,9 +322,8 @@ export const SUPERSEDED = SUPERSEDED_ANSWER;
  * ask would cover commits or a review state no longer current. The review field
  * is the task's, so this covers every Captain's asks on it, not only the
  * recording Captain's. Each is atomically answered `Superseded` only while
- * still unanswered, or dismissed with its undo window open (so Undo cannot
- * bring back a stale ship ask), and the task gets a comment only if the row
- * changed.
+ * still unanswered, and the task gets a comment only if the row changed. A
+ * dismissed ship ask is already closed, so it stays dismissed.
  * Another Captain's ask is sent its answer as a resolved ask is, so that
  * Captain stops waiting on a Ship; the background check retries a failed send.
  * The recording Captain gets no send.
@@ -346,7 +344,7 @@ async function supersedeOneShipAsk(
   recorded: string,
 ): Promise<{ superseded: boolean; notes: string[] }> {
   const own = ask.captainId === captain.threadId;
-  if (!deps.store.supersedeAsk(ask.id, deps.now(), own)) {
+  if (!deps.store.answerAsk(ask.id, SUPERSEDED, "captain", deps.now(), { delivered: own })) {
     return { superseded: false, notes: [] };
   }
   deps.ship.evict(ask.id);
@@ -385,8 +383,8 @@ export async function supersedeShipAsks(
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
   const recorded = `review ${verdict.value}${head === null ? "" : ` at ${head}`}`;
   const stale = deps.store
-    .supersedableShipAsks(task.key)
-    .filter((ask) => !shouldKeepShipAsk(ask, keepVerdict, head));
+    .openAsksOnTask(task.key)
+    .filter((ask) => ask.kind === "ship" && !shouldKeepShipAsk(ask, keepVerdict, head));
   const owners = new Set<string>();
   for (const ask of stale) {
     const result = await supersedeOneShipAsk(deps, captain, task.id, ask, recorded);
@@ -409,7 +407,7 @@ export async function supersedeShipAsksOnClose(
 ): Promise<string[]> {
   const notes: string[] = [];
   const owners = new Set<string>();
-  for (const ask of deps.store.supersedableShipAsks(task.key)) {
+  for (const ask of deps.store.openAsksOnTask(task.key).filter((a) => a.kind === "ship")) {
     const result = await supersedeOneShipAsk(deps, captain, task.id, ask, `status ${status}`);
     if (!result.superseded) continue;
     owners.add(ask.captainId);
@@ -756,10 +754,21 @@ function retryDelayMs(attempt: number): number {
 }
 
 /**
+ * The asks whose answer is being sent right now, per store, each until the
+ * time its attempt's backoff ends. The CLI, the RPCs and the background
+ * check all run in the plugin's one server process, so this tells a send in
+ * flight from one that failed and may be retried. A send that never settles
+ * (the check gives up on it at its deadline) holds no longer than its
+ * backoff, so its answer still retries and reaches its cap.
+ */
+const sending = new WeakMap<object, Map<string, number>>();
+
+/**
  * Send the Captain one line with the answer, or with its preview and the
  * command that prints it whole when it is long or has several lines. Each send first claims its
  * attempt, so `ask resolve` and the background check never send one attempt
- * twice; `answer delivered at` is set only when the send succeeds. The check
+ * twice, and none starts while another send of the same ask is in flight;
+ * `answer delivered at` is set only when the send succeeds. The check
  * retries a failed send with backoff until `ANSWER_MAX_ATTEMPTS`; a rerun of
  * `ask resolve` tries again past the cap.
  */
@@ -767,12 +776,30 @@ export async function deliverAnswer(
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
   ask: Ask & { answer: string },
 ): Promise<string | null> {
+  const inFlight = sending.get(deps.store) ?? new Map<string, number>();
+  sending.set(deps.store, inFlight);
   const attempt = ask.deliveryAttempts + 1;
+  const until = deps.now() + retryDelayMs(attempt);
   if (
-    !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, deps.now() + retryDelayMs(attempt))
+    (inFlight.get(ask.id) ?? 0) > deps.now() ||
+    !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, until)
   ) {
     return "answer not delivered to the Captain: another send of it is in flight";
   }
+  inFlight.set(ask.id, until);
+  try {
+    return await sendAnswer(deps, ask);
+  } finally {
+    // A newer send of the same ask may have taken the slot after this one expired.
+    if (inFlight.get(ask.id) === until) inFlight.delete(ask.id);
+  }
+}
+
+/** One claimed send of `deliverAnswer`. */
+async function sendAnswer(
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
+  ask: Ask & { answer: string },
+): Promise<string | null> {
   // The attempt count decides when an answer turns into a health row.
   const changed = () => deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
@@ -919,24 +946,11 @@ function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | nu
 }
 
 /**
- * Whether a dismissed ask's wake still waits out the undo window: no send
- * has started and it is not due yet. Sending it now would beat an Undo.
- */
-function inUndoWindow(ask: Ask, now: number): boolean {
-  return ask.dismissedAt !== null && ask.deliveryAttempts === 0 && (ask.nextDeliveryAt ?? 0) > now;
-}
-
-/**
  * Why `answer` cannot be recorded on `ask`, or sent again: null asks for the
  * recorded answer. The recorded answer itself, by id or retyped the same, is
  * only sent again, so an answer recorded under an older rule still delivers.
  */
-function resolveBlockers(
-  ask: Ask,
-  captain: Captain | null,
-  answer: string | null,
-  now: number,
-): Blocker[] {
+function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | null): Blocker[] {
   const blockers: Blocker[] = [];
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
@@ -944,13 +958,6 @@ function resolveBlockers(
   // A resend, by id or by the recorded answer retyped (outer whitespace aside).
   const resend =
     ask.answer !== null && (answer === null || trimAnswer(answer) === trimAnswer(ask.answer));
-  if (resend && inUndoWindow(ask, now)) {
-    blockers.push({
-      reason: `${ask.id} was just dismissed; the Captain hears of it once Undo has expired`,
-      fix: "nothing to do",
-    });
-    return blockers;
-  }
   if (answer === null) {
     if (ask.answer === null) {
       blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
@@ -1026,7 +1033,7 @@ export async function resolveAsk(
   const captain = deps.registry.get(ask.captainId);
   const blockers = [
     ...stepsGate(ask, options.finish === true),
-    ...resolveBlockers(ask, captain, answer, deps.now()),
+    ...resolveBlockers(ask, captain, answer),
     ...feedbackBlockers(ask, answer, rawFeedback),
   ];
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
@@ -1141,18 +1148,18 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
 }
 
 /**
- * The user's Dismiss on an ask: close it as "not now", which is never an
- * answer and never Ship approval. Posts nothing and wakes no one yet: the
- * Captain's wake is due once the banner's undo window has passed, through
- * `sendDismissWake` or the background check, so an Undo leaves no trace.
+ * The user's Dismiss on an ask, sent once the banner's Undo window passed:
+ * close it as "not now", which is never an answer and never Ship approval,
+ * and wake its Captain at once. Posts nothing on the task. A failed wake
+ * does not undo the Dismiss: it stays undelivered and the background check
+ * retries it as it does any answer. Returns the send's warning, or null.
  */
-export function dismissAsk(
-  deps: Pick<CommandDeps, "store" | "bb" | "ship" | "now">,
+export async function dismissAsk(
+  deps: Pick<CommandDeps, "store" | "bb" | "ship" | "files" | "now" | "wakeCheck">,
   address: string,
-): Ask {
+): Promise<{ ask: Ask; warning: string | null }> {
   const ask = askOrRefuse(deps.store, address);
-  const at = deps.now();
-  if (ask.answer !== null || !deps.store.dismissAsk(ask.id, at, at + DISMISS_WAKE_DELAY_MS)) {
+  if (ask.answer !== null || !deps.store.dismissAsk(ask.id, deps.now())) {
     const after = deps.store.ask(ask.id) ?? ask;
     throw new Refusal([
       after.dismissedAt === null
@@ -1162,46 +1169,8 @@ export function dismissAsk(
   }
   deps.ship.evict(ask.id);
   deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
-  return deps.store.ask(ask.id) ?? ask;
-}
-
-/**
- * Undo a Dismiss: the ask opens again exactly as it was. Refused once a
- * send of its wake has started, so the Captain never hears of a dismissal
- * the user took back, nor misses one it was told of.
- */
-export function undismissAsk(
-  deps: Pick<CommandDeps, "store" | "bb" | "now">,
-  address: string,
-): Ask {
-  const ask = askOrRefuse(deps.store, address);
-  if (!deps.store.undismissAsk(ask.id)) {
-    const after = deps.store.ask(ask.id) ?? ask;
-    throw new Refusal([
-      after.dismissedAt === null
-        ? { reason: `${ask.id} is not dismissed`, fix: "nothing to undo" }
-        : { reason: `the Captain already heard ${ask.id} was dismissed`, fix: "ask it again" },
-    ]);
-  }
-  deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
-  return deps.store.ask(ask.id) ?? ask;
-}
-
-/**
- * Send a dismissed ask's wake once its undo window has passed, unless it was
- * undone, dismissed again more recently (that Dismiss's own timer sends), or
- * a send already started. The background check sends it too,
- * should this process stop first; the attempt claim keeps them to one send.
- */
-export async function sendDismissWake(
-  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
-  askId: string,
-): Promise<string | null> {
-  const ask = deps.store.ask(askId);
-  if (ask === null || ask.answer === null || ask.dismissedAt === null) return null;
-  // A timer from a Dismiss that was undone and made again is early: the newer one sends.
-  if (ask.answerDeliveredAt !== null || ask.deliveryAttempts > 0 || inUndoWindow(ask, deps.now())) {
-    return null;
-  }
-  return deliverAnswer(deps, { ...ask, answer: ask.answer });
+  const dismissed = deps.store.ask(ask.id);
+  if (dismissed === null || dismissed.answer === null) throw new Error(`${ask.id} lost its answer`);
+  const warning = await deliverAnswer(deps, { ...dismissed, answer: dismissed.answer });
+  return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
 }
