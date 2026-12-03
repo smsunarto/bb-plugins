@@ -2733,7 +2733,6 @@ export function OtherAnswer({
   className?: string;
 }) {
   const countId = useId();
-  // A touch keyboard has no Shift+Enter, so there Return starts a new line and Send sends.
   const touch = useMediaQuery("(pointer: coarse)");
   // The server's rule and count (ask-answer.ts). Nothing is cut: an answer
   // over the limit stays as typed and Send refuses it.
@@ -2747,16 +2746,9 @@ export function OtherAnswer({
       if (!showCancel || !pending) onCancel();
       return;
     }
-    // Enter sends from the box, as a one-line field did; Shift+Enter starts a new line.
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !touch &&
-      !event.nativeEvent.isComposing &&
-      event.target instanceof HTMLTextAreaElement
-    ) {
+    if (sendsOnEnter(event, touch)) {
       event.preventDefault();
-      event.target.form?.requestSubmit();
+      (event.target as HTMLTextAreaElement).form?.requestSubmit();
     }
   };
   const SendButton = showCancel ? CompactButton : Button;
@@ -2767,15 +2759,8 @@ export function OtherAnswer({
       onSubmit={(event) => {
         event.preventDefault();
         if (blocked) return;
-        const active = document.activeElement;
         // Send is about to be disabled. The read-only box can keep focus.
-        if (
-          showCancel &&
-          (active === document.body ||
-            (active instanceof HTMLButtonElement && active.form === event.currentTarget))
-        ) {
-          event.currentTarget.querySelector("textarea")?.focus({ preventScroll: true });
-        }
+        if (showCancel) keepFocusInForm(event.currentTarget);
         // Sent as typed: the server keeps leading spaces and a final newline.
         onSubmit(value);
       }}
@@ -2821,20 +2806,48 @@ export function OtherAnswer({
           </CompactButton>
         ) : null}
       </div>
-      {length > COUNT_FROM ? (
-        <p
-          id={countId}
-          aria-live="polite"
-          className={cn(
-            "text-xs tabular-nums",
-            over > 0 ? "text-destructive-text" : "text-muted-foreground",
-          )}
-        >
-          {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
-          {over > 0 ? ` · Too long to send: cut ${characters(over)}` : null}
-        </p>
-      ) : null}
+      {length > COUNT_FROM ? <AnswerCount id={countId} length={length} over={over} /> : null}
     </form>
+  );
+}
+
+/**
+ * Whether a keydown in the answer box sends: Enter, as a one-line field did,
+ * while Shift+Enter starts a new line. A touch keyboard has no Shift+Enter,
+ * so there Return is a new line and Send sends.
+ */
+function sendsOnEnter(event: KeyboardEvent<HTMLElement>, touch: boolean): boolean {
+  return (
+    event.key === "Enter" &&
+    !event.shiftKey &&
+    !touch &&
+    !event.nativeEvent.isComposing &&
+    event.target instanceof HTMLTextAreaElement
+  );
+}
+
+/** Before Send is disabled, move focus that would fall to the page back into the box. */
+function keepFocusInForm(form: HTMLFormElement): void {
+  const active = document.activeElement;
+  if (active === document.body || (active instanceof HTMLButtonElement && active.form === form)) {
+    form.querySelector("textarea")?.focus({ preventScroll: true });
+  }
+}
+
+/** The live count under Other…, and why Send refuses once it is `over` the limit. */
+function AnswerCount({ id, length, over }: { id: string; length: number; over: number }) {
+  return (
+    <p
+      id={id}
+      aria-live="polite"
+      className={cn(
+        "text-xs tabular-nums",
+        over > 0 ? "text-destructive-text" : "text-muted-foreground",
+      )}
+    >
+      {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
+      {over > 0 ? ` · Too long to send: cut ${characters(over)}` : null}
+    </p>
   );
 }
 
