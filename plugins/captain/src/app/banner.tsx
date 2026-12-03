@@ -97,7 +97,6 @@ import {
 } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -794,6 +793,7 @@ function useAskCardModel({
   item,
   isPhone,
   laterCount,
+  hiddenNotes,
   root,
   consumeShortcutEvent,
   onClearSelected,
@@ -806,6 +806,8 @@ function useAskCardModel({
   item: QueueItem | undefined;
   isPhone: boolean;
   laterCount: number;
+  /** Notes folded behind `+N more`, whose toggle lives in the header. */
+  hiddenNotes: number;
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
@@ -856,7 +858,9 @@ function useAskCardModel({
         });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
-  const showHeader = showTabStrip || kind !== "plan" || laterCount > 0;
+  // The header holds only controls: with one item and nothing snoozed or
+  // folded, it takes no height.
+  const showHeader = showTabStrip || laterCount > 0 || hiddenNotes > 0;
   const detail = itemDetail(item);
   const plan = kind === "plan" && detail;
   const onKeyDown =
@@ -1104,6 +1108,7 @@ function Queue({
     item,
     isPhone,
     laterCount,
+    hiddenNotes: queue.hiddenNotes,
     root,
     consumeShortcutEvent,
     onClearSelected: () => setSelected(null),
@@ -1193,8 +1198,6 @@ function Queue({
         captainId={captainId}
         id={id}
         tabs={tabs}
-        needsCount={queue.needsCount}
-        updatesCount={queue.updatesCount}
         hiddenNotes={queue.hiddenNotes}
         notesExpanded={queue.notesExpanded}
         onToggleNotes={queue.toggleNotes}
@@ -1312,9 +1315,12 @@ function useScrollTabIntoView(id: string, shown: string | null) {
 }
 
 /** The toolbar's name, from the counts the banner shows: what needs the user, then the updates. */
+/** The banner's counts, now only in its accessible name: `0 items` only when nothing at all waits. */
 function queueLabel(needs: number, updates: number): string {
   const head = needs === 1 ? "1 item" : `${needs} items`;
-  return updates === 0 ? head : `${head}, ${updates} ${updates === 1 ? "update" : "updates"}`;
+  const tail = `${updates} ${updates === 1 ? "update" : "updates"}`;
+  if (updates === 0) return head;
+  return needs === 0 ? tail : `${head}, ${tail}`;
 }
 
 /** The banner's key shortcuts for the item on show; a note takes none. */
@@ -1343,8 +1349,6 @@ function QueueAskSections({
   captainId,
   id,
   tabs,
-  needsCount,
-  updatesCount,
   hiddenNotes,
   notesExpanded,
   onToggleNotes,
@@ -1363,8 +1367,6 @@ function QueueAskSections({
   captainId: string;
   id: string;
   tabs: readonly QueueItem[];
-  needsCount: number;
-  updatesCount: number;
   hiddenNotes: number;
   notesExpanded: boolean;
   onToggleNotes: () => void;
@@ -1390,8 +1392,6 @@ function QueueAskSections({
           id={id}
           tabs={tabs}
           showTabStrip={model.showTabStrip}
-          needsCount={needsCount}
-          updatesCount={updatesCount}
           hiddenNotes={hiddenNotes}
           notesExpanded={notesExpanded}
           onToggleNotes={onToggleNotes}
@@ -2224,8 +2224,6 @@ function QueueTabs({
   id,
   tabs,
   showTabStrip,
-  needsCount,
-  updatesCount,
   hiddenNotes,
   notesExpanded,
   onToggleNotes,
@@ -2239,8 +2237,6 @@ function QueueTabs({
   id: string;
   tabs: readonly QueueItem[];
   showTabStrip: boolean;
-  needsCount: number;
-  updatesCount: number;
   hiddenNotes: number;
   notesExpanded: boolean;
   onToggleNotes: () => void;
@@ -2255,18 +2251,14 @@ function QueueTabs({
       className={cn(
         "flex min-h-8 min-w-0 items-center gap-x-1.5 px-3 py-1 max-sm:px-2.5",
         showTabStrip
-          ? "flex-wrap pointer-coarse:pt-1"
+          ? "flex-wrap gap-y-1 pointer-coarse:pt-1"
           : "pointer-coarse:py-0 max-sm:min-h-7 max-sm:py-0.5",
       )}
     >
-      <QueueCounts needsCount={needsCount} updatesCount={updatesCount} />
       <MoreNotes hidden={hiddenNotes} expanded={notesExpanded} onToggle={onToggleNotes} />
       {!showTabStrip && selected.since !== null ? (
-        <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-          <span aria-hidden className="shrink-0 opacity-60">
-            ·
-          </span>
-          <span className="shrink-0 tabular-nums">{age(now, selected.since)}</span>
+        <span className="shrink-0 text-muted-foreground tabular-nums">
+          {age(now, selected.since)}
         </span>
       ) : null}
       {!showTabStrip ? <LaterChip captainId={captainId} count={laterCount} /> : null}
@@ -2278,8 +2270,8 @@ function QueueTabs({
             aria-label="Captain queue"
             className={cn(
               HORIZONTAL_SCROLL,
-              // Stacked under the counts when the banner, not the window, is narrow.
-              "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:mt-1 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1 pointer-coarse:mt-0",
+              // Its own row when the banner, not the window, is narrow.
+              "-m-0.5 flex min-w-0 flex-1 items-center gap-0.5 p-0.5 @max-lg:w-full @max-lg:flex-none max-sm:items-stretch max-sm:gap-1",
             )}
             onKeyDown={(event) => {
               const index = tabs.indexOf(selected);
@@ -2418,30 +2410,6 @@ function TabPreview({
         <span className="text-2xs leading-3.5 opacity-75 tabular-nums">{meta}</span>
       </TooltipContent>
     </Tooltip>
-  );
-}
-
-/** `N waiting` for what needs the user; notes count apart, as `M updates`. */
-function QueueCounts({ needsCount, updatesCount }: { needsCount: number; updatesCount: number }) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground" aria-live="polite">
-      {needsCount > 0 || updatesCount === 0 ? (
-        <>
-          <Badge variant="warning" size="sm" className="min-w-4.5 tabular-nums">
-            {needsCount}
-          </Badge>
-          <span className="shrink-0">waiting</span>
-        </>
-      ) : null}
-      {updatesCount > 0 ? (
-        <>
-          <Badge variant="outline" size="sm" className="min-w-4.5 tabular-nums">
-            {updatesCount}
-          </Badge>
-          <span className="sr-only">{updatesCount === 1 ? "update" : "updates"}</span>
-        </>
-      ) : null}
-    </span>
   );
 }
 

@@ -219,14 +219,28 @@ test("two items show readable tabs in queue order and one answer panel", async (
   );
 });
 
-test("a lone item uses a single-line header with no redundant tab chip or duplicate title", async () => {
+test("a lone item has no header: no tabs, counts or age, and its title once", async () => {
   const { slot } = render(CAPTAIN, [decision]);
   const card = await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(slot.queryByRole("tab")).toBeNull();
   expect(slot.getAllByText("Pick the cache backend")).toHaveLength(1);
-  expect(card.textContent).toContain("1waiting");
-  expect(card.textContent).toContain("40m");
+  expect(card.textContent).not.toContain("waiting");
+  expect(card.textContent).not.toContain("40m");
+  // The panel is the banner's first row, with no divider above it.
+  expect(card.firstElementChild?.id).toMatch(/-panel$/u);
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item");
+});
+
+test("a lone item with something snoozed keeps a header for its age and N later", async () => {
+  const later = { ...decision, key: "ask:a4", id: "a4", snoozedUntil: NOW + 60_000 } as const;
+  const { slot } = render(CAPTAIN, [decision, later]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("tablist")).toBeNull();
+  expect(slot.getByText("1 later")).toBeDefined();
+  const header = card.firstElementChild!;
+  expect(header.id).not.toMatch(/-panel$/u);
+  expect(header.textContent).toBe("40m1 later");
 });
 
 test("arrow keys choose among three or more asks and keep tab focus", async () => {
@@ -2566,17 +2580,7 @@ test("in-progress collapse state persists per Captain thread in localStorage", a
   expect(otherToggle.getAttribute("aria-expanded")).toBe("true");
 });
 
-test("header keeps age outside aria-live, and returns focus when a task row unmounts", async () => {
-  // 1. Lone ask: age is outside aria-live="polite".
-  const lone = render(CAPTAIN, [decision], { tasks: activeTasksFixture });
-  const card = await lone.slot.findByTestId("captain-needs-you");
-  const live = card.querySelector('[aria-live="polite"]')!;
-  expect(live.textContent).toContain("1");
-  expect(live.textContent).toContain("waiting");
-  expect(live.textContent).not.toContain("40m");
-  cleanup();
-
-  // 2. Focused task row unmounting returns focus to the banner frame.
+test("a focused task row unmounting returns focus to the banner frame", async () => {
   let idleTasks: CaptainTaskItem[] = activeTasksFixture;
   const rowFocus = render(CAPTAIN, [], { tasks: () => idleTasks });
   const rowLink = await rowFocus.slot.findByRole("link", { name: /BBP-162/u });

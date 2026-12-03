@@ -160,8 +160,6 @@ test("an answer, a result and a decision show together, notes after the ask", as
     "The share button shipped",
   ]);
   const card = slot.getByTestId("captain-needs-you");
-  expect(card.textContent).toContain("1waiting");
-  expect(card.textContent).toContain("2updates");
   expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item, 2 updates");
   expect(slot.getByRole("button", { name: "Redis Recommended" })).toBeDefined();
 });
@@ -169,8 +167,6 @@ test("an answer, a result and a decision show together, notes after the ask", as
 test("a blocker counts as waiting alongside asks", async () => {
   const { slot } = render([decision], [answer, blocker]);
   const card = await slot.findByTestId("captain-needs-you");
-  expect(card.textContent).toContain("2waiting");
-  expect(card.textContent).toContain("1update");
   expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 1 update");
 });
 
@@ -188,7 +184,9 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   expect(jump.getAttribute("href")).toBe("/projects/proj_cap/threads/thr_captain#msg=42");
   expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
   expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
-  expect(card.textContent).toContain("1update");
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 update");
+  // A lone note has no header: nothing above its line.
+  expect(slot.queryByRole("tablist")).toBeNull();
   expect(card.textContent).not.toContain("waiting");
 });
 
@@ -390,17 +388,15 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   );
 });
 
-test("the header keeps the counts' badges, with no updates label and no Dismiss all", async () => {
+test("the header holds only the tabs: no counts and no Dismiss all; the toolbar's name keeps the counts", async () => {
   const { slot } = render([decision], [answer, result, blocker]);
   const card = await slot.findByTestId("captain-needs-you");
-  await slot.findAllByRole("tab");
+  const tablist = await slot.findByRole("tablist");
   expect(slot.queryByTestId("captain-dismiss-all")).toBeNull();
   expect(within(card).queryByRole("button", { name: /Dismiss all/u })).toBeNull();
-  const counts = card.querySelector('[aria-live="polite"]')!;
-  // The updates badge stays; its word is for screen readers only.
-  const word = [...counts.querySelectorAll("span")].find((span) => span.textContent === "updates");
-  expect(word?.className).toContain("sr-only");
-  expect(counts.textContent).toContain("2");
+  expect(tablist.parentElement?.textContent).toBe(tablist.textContent);
+  expect(card.textContent).not.toMatch(/waiting|updates?\b/u);
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 2 updates");
 });
 
 test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {
