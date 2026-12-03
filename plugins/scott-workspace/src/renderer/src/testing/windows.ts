@@ -112,6 +112,8 @@ export class Win {
   toasts: unknown[][] = [];
   /** The held toasts closed, by their place in `toasts` (from 1). */
   notesClosed: number[] = [];
+  /** How often the toasts' Undo buttons were taken away. */
+  invalidated = 0;
   /** What Copy put on the browser's clipboard, from any tab. */
   get copied(): string[] {
     return copied;
@@ -147,7 +149,7 @@ export class Win {
       toast: (...a: unknown[]) => void this.toasts.push(a),
       holdToast: (msg: string) => (this.toasts.push([msg]), this.toasts.length),
       closeToast: (id: number) => void this.notesClosed.push(id),
-      invalidateToastUndo: () => undefined,
+      invalidateToastUndo: () => void this.invalidated++,
     }));
     vi.stubGlobal("localStorage", this.storage);
     vi.stubGlobal("navigator", withLocks ? { locks, clipboard: this.clipboard } : {});

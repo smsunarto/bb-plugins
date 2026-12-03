@@ -254,7 +254,8 @@ describe("round 6, finding 1: a rename typed back while its save is out is one U
     expect(a.saver.draftOf(task, "title")).toBeUndefined();
     // Round 13: the follow-up save failed, so the Undo that reaches it says so and drops it; its resend adds nothing.
     expect(await a.data.undo()).toBe(false);
-    expect(a.said()).toContain("Can't undo: that save wasn't confirmed");
+    // Round 14: the resubmission landed its text, so it says the change can't be undone.
+    expect(a.said().at(-1)).toBe("That change can't be undone");
     expect(await a.data.undo()).toBe(true);
     await pause();
     expect(serverText(task).title).toBe("Base");

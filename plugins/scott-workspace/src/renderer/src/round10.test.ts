@@ -85,9 +85,9 @@ for (const again of [false, true])
     await pause();
     expect(w.saver.draftOf(id, "title")).toBeUndefined();
     expect(row().title).toBe("Mine");
-    // The lost save is dropped; a resave's rename, confirmed before it, then undoes.
+    // The lost save is dropped, saying Retry saved it (round 14); a resave's rename, confirmed before it, then undoes.
     expect(await w.data.undo()).toBe(false);
-    expect(w.said()).toContain("Can't undo: that save wasn't confirmed");
+    expect(w.said().at(-1)).toBe("That change can't be undone");
     expect(row().title).toBe("Mine");
     // Resave: the rename below it is refused as changed since, keeping "Mine". Retry's answer, the version the lost
     // resave moved the task to, came after the priority's undo had moved it on, so the server can't vouch for the step.
@@ -154,6 +154,7 @@ it("round 10, lost reply: typing a new title after a lost reply resends it first
   expect(await w.data.undo()).toBe(true);
   expect(row().title).toBe("Mine");
   expect(await w.data.undo()).toBe(false);
-  expect(w.said()).toContain("Can't undo: that save wasn't confirmed");
+  // Round 14: its resend landed, so Undo says the change can't be undone.
+  expect(w.said().at(-1)).toBe("That change can't be undone");
   expect(row().title).toBe("Mine");
 });

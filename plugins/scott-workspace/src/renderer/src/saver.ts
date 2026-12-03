@@ -43,10 +43,15 @@ import {
   getConn,
   getModel,
   guardUndo,
+  landed,
   newWid,
   onServerReached,
   refresh,
+  refusalOf,
   run,
+  submission,
+  whenWritten,
+  type Submission,
   type Written,
 } from "./data";
 import { toast } from "./store";
@@ -155,9 +160,30 @@ const told = new Set<string>();
  * is saved, which loses nothing.
  */
 const sources = new Map<string, string>();
+/** Submissions waiting for the send that carries their text, by `${task}:${field}`. */
+const submits = new Map<string, Submission[]>();
+
+/** The person submitted the draft `k`: out from now, and on the undo stack when `on` puts it there. */
+function submit(k: string, on?: SaveHooks): Submission {
+  const s = submission(k);
+  on?.sent?.(s.promise);
+  awaitSend(k, s);
+  return s;
+}
+/** `s` takes the answer of the next new send of `k`. */
+const awaitSend = (k: string, s: Submission) => submits.set(k, [...(submits.get(k) ?? []), s]);
+
+/** No send will carry `k`'s waiting submissions: their outcome isn't known, so each stays a barrier on the undo stack. */
+function unsent(k: string): void {
+  for (const s of submits.get(k) ?? []) s.fail(new Error("Not sent"));
+  submits.delete(k);
+}
 
 export interface SaveHooks {
-  /** Called with each attempt once it's sent, as the list's rename puts it on the undo stack. */
+  /**
+   * Called once the save is submitted (Enter, Keep mine), with its write's answer to come, as the list's rename puts
+   * it on the undo stack then. A resend or an autosave is never a new submission.
+   */
   sent?: (p: Promise<Written>) => void;
   /** Called when the save waits for Keep mine or Use theirs, as the list's rename opens the task to ask. */
   conflict?: () => void;
@@ -404,7 +430,13 @@ function noRoom(field: Field, value: string): void {
  * it stays a draft that's neither sent nor shown as the title; otherwise it's saved with the rename's callbacks, so it's
  * undoable, and offered for Copy if the task is gone.
  */
-export function release(id: string, field: Field, opened: Shown, on?: SaveHooks): void {
+export function release(
+  id: string,
+  field: Field,
+  opened: Shown,
+  on?: SaveHooks,
+  submitted = false,
+): void {
   const k = key(id, field);
   const d = drafts.get(k);
   if (!d?.unsubmitted) return;
@@ -418,6 +450,7 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   // put it, and is sent as the rename it was, with the rename's Undo.
   if (opened.gen === d.gen && (!text || text === opened.text)) {
     if (given && !hooksOf(k, d)) hooks.set(k, { gen: d.gen, on: given });
+    if (given && !submitted) submit(k, given);
     return cancel(id, field, opened);
   }
   if (!text) {
@@ -427,6 +460,7 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   if (text === opened.text) return cancel(id, field, opened);
   setDraft(k, { ...rest, notes: text, edit: newGen() });
   if (given) hooks.set(k, { gen: d.gen, on: given });
+  if (given && !submitted) submit(k, given);
   flush(id, field);
 }
 
@@ -478,6 +512,7 @@ export function save(
     return;
   }
   hooks.set(key(id, field), { gen: next.gen!, on });
+  submit(key(id, field), on);
   flush(id, field);
 }
 
@@ -517,6 +552,7 @@ export function discard(id: string, field: Field): void {
 
 /** Forgets a field's draft and everything kept for it. */
 function drop(k: string): void {
+  unsent(k);
   clearTimeout(timers.get(k));
   timers.delete(k);
   hooks.delete(k);
@@ -540,6 +576,8 @@ function settled(k: string, rev: number | null): void {
   const from = sources.get(k);
   drop(k);
   if (!d) return;
+  // Its text is on the server: a submission of it that Undo couldn't confirm says so.
+  if (rev !== null) landed(k);
   if (d.shown) {
     delete d.shown.gen;
     d.shown.text = d.notes;
@@ -590,11 +628,20 @@ function park(k: string, d: Draft): boolean {
  * earlier attempt whose outcome wasn't known is let go, since this save replaces whatever it did.
  */
 export async function keepMine(id: string, field: Field): Promise<void> {
-  await refresh();
   const k = key(id, field);
+  const d0 = drafts.get(k);
+  // Submitted now, before the read: Undo waits for it from the click. It waits for a send only after the read, which
+  // may try (and refuse) the draft still asked about.
+  const s = submission(k);
+  (
+    hooksOf(k, d0) ??
+    (field === "title" && (d0?.unsure || d0?.unsubmitted) ? renameHooks?.(id) : undefined)
+  )?.sent?.(s.promise);
+  await refresh();
+  awaitSend(k, s);
   const d = drafts.get(k),
     now = revOf(confirmedTask(id)?._v?.[field]);
-  if (!d || now === null) return;
+  if (!d || now === null) return unsent(k);
   const { attempt, conflict, ...rest } = d;
   void attempt;
   void conflict;
@@ -605,11 +652,13 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   if (rest.unsure) return keepUnsure(id, field, k, { ...rest, base: now, gen });
   // Another tab's inline rename, still being typed: kept by the rules its own editor would have submitted it by.
   if (rest.unsubmitted)
-    return release(id, field, {
-      text: rest.opened ?? "",
-      base: now,
-      ...(rest.openedOnDraft ? { gen } : {}),
-    });
+    return release(
+      id,
+      field,
+      { text: rest.opened ?? "", base: now, ...(rest.openedOnDraft ? { gen } : {}) },
+      undefined,
+      true,
+    );
   void send(k);
 }
 
@@ -622,7 +671,7 @@ function keepUnsure(id: string, field: Field, k: string, d: Draft): void {
   const text = field === "title" ? rest.notes.trim() : rest.notes;
   if (!text) {
     setDraft(k, { ...rest, invalid: true });
-    return;
+    return unsent(k);
   }
   setDraft(k, { ...rest, notes: text, edit: newGen() });
   const given = field === "title" ? renameHooks?.(id) : undefined;
@@ -720,15 +769,15 @@ function goneElsewhere(k: string, d: Draft, field: Field): void {
   });
 }
 
-/** The server's refusal code (`conflict`, `not_found`, `invalid`, `forbidden`); none when the request didn't get an answer. */
-/** Why the server refused a save; undefined when no answer came (the SDK's `transport_error` included). */
-const codeOf = (e: unknown): unknown => {
-  const code = typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
-  return code === "transport_error" ? undefined : code;
-};
-
 async function send(k: string): Promise<void> {
-  if (inFlight.has(k) || decide(k) !== "apply") return;
+  if (inFlight.has(k)) return;
+  const decision = decide(k);
+  if (decision !== "apply") {
+    // Asked about or gone, or waiting with no write out whose answer could let it go (a create, a delete): no send will
+    // carry what was submitted.
+    if (submits.has(k) && (decision !== "wait" || !whenWritten(() => void send(k)))) unsent(k);
+    return;
+  }
   const [id, field] = parse(k);
   const d0 = drafts.get(k)!;
   // The attempt is stored before the request, so a tab that closes before the reply still resends it under its id.
@@ -753,8 +802,11 @@ async function send(k: string): Promise<void> {
       },
       attempt.wid,
     );
-    // A resend answers a save already on the undo history, or one Undo dropped as unconfirmed: never a new step.
-    if (!d0.attempt) on?.sent?.(p);
+    // A new attempt carries the newest text: the submissions waiting take its answer. A resend answers only its own.
+    if (!d0.attempt) {
+      for (const s of submits.get(k) ?? []) s.follow(p);
+      submits.delete(k);
+    }
     const r = await p;
     const rev = r.versions?.[id]?.[field];
     const now = drafts.get(k);
@@ -789,7 +841,7 @@ async function send(k: string): Promise<void> {
   } catch (e) {
     const now = drafts.get(k);
     if (now && now.gen === d.gen) {
-      const code = codeOf(e);
+      const code = refusalOf(e);
       if (code === undefined) {
         // No answer: the save may have landed or not. It stays the attempt, sent again under the same id.
         setDraft(k, { ...now, failed: errorText(e) });
@@ -828,6 +880,8 @@ async function send(k: string): Promise<void> {
     !timers.has(k)
   )
     void send(k);
+  // Failed, asked about or done, with nothing more to send: what was submitted meanwhile has no send to carry it.
+  else if (!timers.has(k)) unsent(k);
 }
 
 /** Undo's guard: refuses an undo that would remove a task this tab holds unsaved text for (a blank rename isn't text). */

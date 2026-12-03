@@ -59,7 +59,15 @@ vi.mock("./data", () => ({
     return out;
   },
   answerOf: () => undefined,
-  abandonWrite: () => undefined,
+  refusalOf: (e: { code?: string } | undefined) =>
+    ["conflict", "not_found", "invalid", "forbidden"].includes(e?.code ?? "") ? e!.code : undefined,
+  submission: () => ({
+    promise: new Promise(() => undefined),
+    follow: () => undefined,
+    fail: () => undefined,
+  }),
+  landed: () => undefined,
+  whenWritten: () => false,
   refresh,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   onServerReached: (fn: () => void) => reached.push(fn),
