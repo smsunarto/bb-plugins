@@ -1004,6 +1004,28 @@ describe("bb captain verdict", () => {
     });
   });
 
+  test("a terminal Ship with outer whitespace is Ship: stored as typed, matched trimmed", async () => {
+    const { host, as } = await crewHost();
+    const head = "c".repeat(40);
+    const ship = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head, "--ship", "--json"];
+    const opened = await as(ship);
+    const askOf = (stdout: string) =>
+      (json(stdout).results as { id: string; kind?: string }[]).find((row) => row.kind === "ship")
+        ?.id;
+    const id = askOf(opened.stdout) ?? "";
+    expect(id).toBe("a1");
+    const answered = await run(host, ["ask", "resolve", id, "--answer", "Ship "]);
+    expect(answered.exitCode).toBe(0);
+    expect(host.server.store.ask(id)?.answer).toBe("Ship ");
+    expect(isShipApproval(host.server.store.ask(id)?.answer)).toBe(true);
+    // Retyped without the space it is the same answer: a retry, not a second one.
+    expect((await run(host, ["ask", "resolve", id, "--answer", "Ship"])).exitCode).toBe(0);
+    // The approved head keeps its one ship ask: the lookup trims as the rule does.
+    const again = await as(ship);
+    expect(askOf(again.stdout)).toBe(id);
+    expect(host.server.store.ask(id)?.answer).toBe("Ship ");
+  });
+
   test("supersede is atomic: a user answer recorded mid-supersede is neither marked delivered nor commented Superseded", async () => {
     const { host, captainId, as } = await crewHost();
     const first = "a".repeat(40);

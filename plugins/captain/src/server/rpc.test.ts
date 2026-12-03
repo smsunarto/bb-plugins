@@ -316,6 +316,16 @@ describe("answering from the banner", () => {
     expect(cli.stderr).toContain("a1 has no answer to send again");
   });
 
+  test("a short answer with a trailing newline reaches the Captain whole, stored as typed", async () => {
+    const { host, rpc } = await bannerHost();
+    await rpc("resolveAsk", { askId: "a1", answer: "Redis\n" });
+    expect(host.sent.at(-1)?.text).toBe(
+      '[captain] a1 answered "Redis" · BBPLUGINS-1 Pick the cache backend',
+    );
+    const shown = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+    expect(JSON.parse(shown.stdout).results[0].answer).toBe("Redis\n");
+  });
+
   test("option answers keep their one-line wake and comment", async () => {
     const { host, rpc } = await bannerHost();
     await rpc("resolveAsk", { askId: "a1", answer: "Redis" });

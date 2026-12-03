@@ -1,5 +1,6 @@
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
+import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
 import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import type { ShipVerdict } from "../roles.ts";
 import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
@@ -219,7 +220,7 @@ export function asksTables(db: Database) {
         .prepare<[string, string, string, ShipVerdict], AskRecord>(
           `SELECT * FROM asks
            WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
-             AND (answer IS NULL OR answer IN ('Ship', 'Merge'))
+             AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge'))
            ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
         )
         .get(captainId, taskKey, head, verdict);

@@ -2864,7 +2864,7 @@ function focusOnMount(node: HTMLTextAreaElement | null): void {
  * typing the Ship answer itself is refused; Ship is its button's alone.
  */
 export function typedAnswerProblem(item: QueueItem, text: string): string | null {
-  if (item.kind !== "ask" || item.askKind !== "ship" || !isShipApproval(text.trim())) return null;
+  if (item.kind !== "ask" || item.askKind !== "ship" || !isShipApproval(text)) return null;
   return "Ship only with the Ship button; a typed answer holds the change";
 }
 

@@ -1556,6 +1556,26 @@ test("a long typed answer over several lines goes whole, with a count and no cut
   await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
 });
 
+test("Retry on an undelivered answer's health row sends the recorded answer by the ask's id", async () => {
+  const undelivered: QueueItem = {
+    kind: "health",
+    key: "health:answer:a1",
+    title: "Answer not delivered",
+    detail: "Pick the cache backend · aaaa… · 6 sends failed",
+    task: "PLUG-8",
+    since: NOW,
+    action: { kind: "retry-answer", askId: "a1" },
+    snoozedUntil: null,
+    skipOrder: null,
+  };
+  const { slot, of } = render(CAPTAIN, [undelivered]);
+  const retry = await slot.findByRole("button", { name: /Retry/u });
+  act(() => retry.click());
+  await waitFor(() =>
+    expect(of("resolveAsk").map((call) => call.input)).toEqual([{ askId: "a1" }]),
+  );
+});
+
 describe("Other… applies the answer rule", () => {
   test.each(ANSWER_CASES)("$name", async (each) => {
     const { slot, of } = render(CAPTAIN, [decision]);

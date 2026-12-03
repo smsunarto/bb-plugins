@@ -3,6 +3,7 @@ import {
   answerProblem,
   describeAnswerProblem,
   normalizeAnswer,
+  trimAnswer,
 } from "../contract/ask-answer.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
@@ -665,7 +666,8 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
     }
     return blockers;
   }
-  if (answer === ask.answer) return blockers;
+  // The recorded answer again, retyped with other outer whitespace, is a retry.
+  if (ask.answer !== null && trimAnswer(answer) === trimAnswer(ask.answer)) return blockers;
   const problem = answerProblem(answer);
   if (problem !== null) {
     blockers.push({

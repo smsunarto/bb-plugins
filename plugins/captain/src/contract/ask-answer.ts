@@ -19,8 +19,36 @@ export const ASK_ANSWER_MAX = 4000;
 const INLINE_MAX = 200;
 /** A longer answer's preview: its first line, cut to this many code points. */
 const PREVIEW_MAX = 120;
-/** What breaks a line on a one-line surface, LINE and PARAGRAPH SEPARATOR included. */
-const LINE_BREAK = /\r\n?|[\n\u2028\u2029]/u;
+/**
+ * What breaks a line on a one-line surface: LF, CR, vertical tab, form feed,
+ * NEXT LINE (U+0085), and LINE and PARAGRAPH SEPARATOR.
+ */
+const LINE_BREAK = /\r\n?|[\n\v\f\u0085\u2028\u2029]/u;
+
+/**
+ * The code points trimmed off an answer's ends: JavaScript's whitespace
+ * (`\s`) plus NEXT LINE, which `\s` leaves out. SQL that compares a stored
+ * answer trims the same set (`ANSWER_TRIM_SQL`).
+ */
+const ANSWER_SPACE = [
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+  0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+] as const;
+const SPACE_CLASS = `[${ANSWER_SPACE.map((point) => `\\u{${point.toString(16)}}`).join("")}]`;
+const ENDS = new RegExp(`^${SPACE_CLASS}+|${SPACE_CLASS}+$`, "gu");
+
+/** SQLite `TRIM(answer, …)`'s second argument: the same set `trimAnswer` trims. */
+export const ANSWER_TRIM_SQL = `char(${ANSWER_SPACE.join(", ")})`;
+
+/** The answer without its outer whitespace, as it is compared and shown on one line. */
+export function trimAnswer(answer: string): string {
+  return answer.replace(ENDS, "");
+}
+
+/** Whether `answer`, trimmed, is exactly `option`: `Ship ` from a terminal is Ship. */
+export function answerIs(answer: string | null | undefined, option: string): boolean {
+  return answer != null && trimAnswer(normalizeAnswer(answer)) === option;
+}
 
 /** The answer as stored and compared: CRLF and CR become LF; nothing else changes. */
 export function normalizeAnswer(raw: string): string {
@@ -40,7 +68,7 @@ export type AnswerProblem = { kind: "blank" } | { kind: "too-long"; length: numb
 /** Why `raw`, as typed or passed, cannot be recorded, or null when it can. */
 export function answerProblem(raw: string): AnswerProblem | null {
   const answer = normalizeAnswer(raw);
-  if (answer.trim() === "") return { kind: "blank" };
+  if (trimAnswer(answer) === "") return { kind: "blank" };
   const length = answerLength(answer);
   return length > ASK_ANSWER_MAX
     ? { kind: "too-long", length, over: length - ASK_ANSWER_MAX }
@@ -61,15 +89,16 @@ export function describeAnswerProblem(problem: AnswerProblem): string {
 }
 
 /**
- * The answer for a one-line surface: the whole answer when it is one line of
- * at most `INLINE_MAX` code points (`full`), otherwise its first non-blank
- * line cut at a whole code point and ending in `…`.
+ * The answer for a one-line surface, trimmed: whole when it is one line of at
+ * most `INLINE_MAX` code points (`full`), so `Redis\n` shows as `Redis`;
+ * otherwise its first line cut at a whole code point and ending in `…`.
  */
 export function answerLine(answer: string): { text: string; full: boolean } {
-  if (!LINE_BREAK.test(answer) && answerLength(answer) <= INLINE_MAX) {
-    return { text: answer, full: true };
+  const trimmed = trimAnswer(answer);
+  if (!LINE_BREAK.test(trimmed) && answerLength(trimmed) <= INLINE_MAX) {
+    return { text: trimmed, full: true };
   }
-  const first = answer.trim().split(LINE_BREAK, 1)[0]!.trimEnd();
+  const first = trimAnswer(trimmed.split(LINE_BREAK, 1)[0]!);
   const points = Array.from(first);
   const cut = points.length > PREVIEW_MAX ? points.slice(0, PREVIEW_MAX).join("") : first;
   // `…` stands for the rest, so the cut drops its own closing space or punctuation.

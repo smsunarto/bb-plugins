@@ -6,6 +6,7 @@
  * server import it.
  */
 import { z } from "zod";
+import { answerIs } from "./ask-answer.ts";
 
 export const FULL_SHA_RE = /^[0-9a-f]{40}$/u;
 export const SAFE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u;
@@ -27,9 +28,12 @@ export const SUPERSEDED_ANSWER = "Superseded" as const;
 /** Pre-rename approval answer kept so already-answered asks still ship. */
 const LEGACY_SHIP_ANSWER = "Merge" as const;
 
-/** Whether an ask answer grants shipping: `"Ship"`, or legacy pre-rename approval. */
+/**
+ * Whether an ask answer grants shipping: `"Ship"`, or legacy pre-rename
+ * approval, exactly once trimmed, so `--answer "Ship "` from a terminal counts.
+ */
 export function isShipApproval(answer: string | null | undefined): boolean {
-  return answer === SHIP_ANSWER || answer === LEGACY_SHIP_ANSWER;
+  return answerIs(answer, SHIP_ANSWER) || answerIs(answer, LEGACY_SHIP_ANSWER);
 }
 
 const httpsUrlSchema = z
