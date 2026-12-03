@@ -15,7 +15,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { useModel } from "../data";
+import { busyRows, useModel } from "../data";
 import { I } from "../icons";
 import { keyCap } from "../platform";
 import type { MenuItem, Picker } from "../store";
@@ -226,6 +226,7 @@ export function SubmenuCard({
   const choose = (i: number) => {
     const o = items[i];
     if (!o) return;
+    if ("items" in spec && busyRows(spec)) return;
     if (multi) return o.run();
     onDone();
     o.run();

@@ -352,3 +352,128 @@ it("round 20, #2: a newer draft on a task deleted again gets its own notificatio
   expect(a.copied.at(-1)).toBe(ONE);
   expect(a.saver.draftOf(id, "title")?.notes).toBe(TWO);
 });
+
+it("round 20, #1: the list's subtask add is the same kept text, read-only while Redo is out", async () => {
+  const { id, w } = await undoneDelete();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const { SubAdd } = await import("./TasksView");
+  function Live() {
+    const task = w.data.useModel().task(id);
+    return task ? createElement(SubAdd, { t: task, D: { prio: false, id: false } as never }) : null;
+  }
+  try {
+    await act(async () => {
+      root.render(createElement(Live));
+      await settle();
+    });
+    w.mode = "holdRequest";
+    let p!: Promise<boolean>;
+    await act(async () => {
+      p = w.data.redo();
+      await settle();
+    });
+    expect(host.querySelector<HTMLInputElement>("input")!.readOnly).toBe(true);
+    await act(async () => {
+      w.mode = "online";
+      await w.release();
+      expect(await p).toBe(true);
+    });
+    // Undone again, the field keeps what's typed, as the task page's add field does (the same kept text).
+    expect(await w.data.undo()).toBe(true);
+    await act(async () => {
+      await w.sync();
+    });
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    expect(input.readOnly).toBe(false);
+    setValue(input, "list subtask text");
+    expect(storedTexts()).toContain("list subtask text");
+    expect(w.saver.retained().locals).toBe(1);
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(w.saver.retained().locals).toBe(0);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+for (const which of ["link picker", "rename dialog"] as const)
+  it(`round 20, #1: a ${which} opened before Redo keeps its text: the pick is refused while Redo is out`, async () => {
+    const { ws, id, w } = await undoneDelete();
+    const store = await import("./store");
+    store.setUI({ sel: { kind: "task", id } });
+    if (which === "link picker") w.actions.pick("link");
+    else w.actions.renameTask(w.data.getModel().task(id)!);
+    const spec = (store.getUI().layers.at(-1) as { spec: import("./store").MenuSpec }).spec;
+    expect(spec.rows).toEqual([id]);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const { Menu } = await import("./layers/Menu");
+    Element.prototype.scrollIntoView ??= () => undefined;
+    try {
+      await act(async () => {
+        root.render(createElement(Menu, { spec }));
+        await settle();
+      });
+      const field = host.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")!;
+      const typed = which === "link picker" ? "https://example.com/r20" : "Renamed in the dialog";
+      setValue(field, typed);
+      w.mode = "holdRequest";
+      let p!: Promise<boolean>;
+      await act(async () => {
+        p = w.data.redo();
+        await settle();
+      });
+      expect(field.readOnly).toBe(true);
+      act(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      expect(w.said().at(-1)).toBe(LOCKED);
+      // Still open, with what was typed.
+      expect(store.getUI().layers.at(-1)).toMatchObject({ spec });
+      expect(field.value).toBe(typed);
+      await act(async () => {
+        w.mode = "online";
+        await w.release();
+        expect(await p).toBe(true);
+        await w.sync();
+      });
+      expect(ws.snapshot().tasks).toEqual([]);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      store.setUI({ layers: [], sel: null });
+    }
+  });
+
+it("round 20, #1: a kept subtask rename whose subtask changed moves to the add field, so it can be cleared", async () => {
+  const { ws, id, w } = await undoneDelete();
+  const { host, done } = await page(w, id);
+  try {
+    act(() => host.querySelector<HTMLElement>(".subtask-text")!.click());
+    setValue(
+      host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!,
+      "my rename",
+    );
+    done();
+    // A peer renames the subtask before this page shows it again.
+    ws.run({
+      kind: "updateTask",
+      id,
+      patch: { checklist: [{ text: "Peer's item", done: false }] },
+    });
+    await w.sync();
+    const again = await page(w, id);
+    try {
+      expect(again.host.querySelector("[data-subtask] .subtask-field")).toBeNull();
+      const add = again.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!;
+      expect(add.value).toBe("my rename");
+      setValue(add, "");
+      expect(w.saver.retained().locals).toBe(0);
+      expect(await w.data.redo()).toBe(false);
+    } finally {
+      again.done();
+    }
+  } catch (e) {
+    done();
+    throw e;
+  }
+});

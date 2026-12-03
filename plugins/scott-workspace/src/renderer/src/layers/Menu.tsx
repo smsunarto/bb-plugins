@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type ReactElement,
 } from "react";
-import { useModel } from "../data";
+import { busyRows, useLocked, useModel } from "../data";
 import { I } from "../icons";
 import { closeTop, type MenuItem, type MenuSpec } from "../store";
 import { keyCap } from "../platform";
@@ -25,6 +25,8 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
   useSyncExternalStore(spec.watch?.subscribe ?? still, spec.watch?.version ?? zero);
   const t = useT();
   const [q, setQ] = useState(spec.text?.initial ?? "");
+  // A menu over a row an Undo or Redo is writing takes no typing until it's done (data.ts useLocked).
+  const busy = useLocked(spec.rows);
   const [idx, setIdx] = useState(0);
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -55,6 +57,7 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
     const o = cur[i];
     if (!o) return;
     if (o.submenu) return sub.open(i);
+    if (busyRows(spec)) return;
     if (spec.multi || o.stay) {
       o.run();
       return;
@@ -120,6 +123,7 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
           className={spec.text ? "ck-text" : spec.bare ? "bare" : undefined}
           placeholder={spec.placeholder}
           spellCheck={false}
+          readOnly={busy}
           value={q}
           onChange={(e) => {
             setQ(spec.text ? e.target.value.replace(/\s*\n\s*/g, " ") : e.target.value);
@@ -172,7 +176,7 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
                 key={o.label}
                 type="button"
                 className="ck-chip"
-                onClick={() => (closeTop(), o.run())}
+                onClick={() => void (busyRows(spec) || (closeTop(), o.run()))}
               >
                 {o.icon}
                 {o.label}

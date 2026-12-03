@@ -95,6 +95,11 @@ export interface MenuSpec {
   watch?: { subscribe: (fn: () => void) => () => void; version: () => number };
   /** Rows a finger can hit: at least 44px tall under a coarse pointer. */
   touch?: boolean;
+  /**
+   * The tasks it edits. While an Undo or Redo of any of them is out (data.ts busy), a pick is refused and the menu stays
+   * open with what was typed in it, as the row's other editors keep theirs.
+   */
+  rows?: string[];
 }
 
 /** A prefilled task for quick add to confirm or edit, e.g. from an inbox message; `onCreated` hears the new task's id. */

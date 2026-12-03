@@ -406,8 +406,3 @@
 [data-bb-plugin="scott-workspace"] .tp-link .tp-ib:focus-visible {
   opacity: 1;
 }
-/* An Undo or Redo of this task is out (Detail.tsx, data.ts busy): its properties read as unavailable until it's done. */
-[data-bb-plugin="scott-workspace"] .tp-side[data-busy] .tp-prop {
-  opacity: 0.5;
-  cursor: default;
-}

@@ -47,7 +47,7 @@ import {
 import { parseKey, prunePicks, subKey } from "../../shared/selection";
 import { Board } from "./Board";
 import { Offline, useLoadState } from "./Connection";
-import { act, getModel, useLocked, useModel } from "./data";
+import { act, getModel, isLocked, useLocked, useModel } from "./data";
 import { openSubtask, subtaskMenu } from "./Detail";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { useFlip } from "./motion";
@@ -76,6 +76,7 @@ import {
   retryField,
   shownOf,
   useDraft,
+  useRowText,
   type Shown,
 } from "./saver";
 import { TitleText } from "./TitleText";
@@ -497,18 +498,22 @@ const useAddingSub = () =>
   );
 
 /** The inline field under a task's subtasks, opened from the row's hover plus. Enter adds and stays open for the next one. */
-function SubAdd({ t: task, D }: { t: Task; D: Display }) {
+export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
   const t = useT();
-  const [text, setText] = useState("");
+  // The same new-subtask text as the task page's add field: kept as typed, read-only while the row is busy (saver.ts).
+  const row = useRowText(task._id, "subtask");
+  const text = row.kept?.text ?? "";
   const add = () => {
     const v = text.trim();
     if (!v) return setAddingSub(null);
+    // Busy, it stays kept for when the row is free.
+    if (isLocked(task._id)) return;
     void act({
       kind: "updateTask",
       id: task._id,
       patch: { checklist: [...task.checklist, { text: v, done: false }] },
     });
-    setText("");
+    row.drop();
   };
   return (
     <div
@@ -525,8 +530,9 @@ function SubAdd({ t: task, D }: { t: Task; D: Display }) {
           className="ti-edit"
           aria-label={t("tasks.subtask.title")}
           placeholder={t("tasks.subtask.addHint")}
+          readOnly={row.busy}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => row.keep({ text: e.target.value })}
           onBlur={() => {
             if (text.trim()) add();
             setAddingSub(null);
@@ -534,7 +540,10 @@ function SubAdd({ t: task, D }: { t: Task; D: Display }) {
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.key === "Enter") add();
-            if (e.key === "Escape") setAddingSub(null);
+            if (e.key === "Escape") {
+              row.drop();
+              setAddingSub(null);
+            }
           }}
         />
       </span>
