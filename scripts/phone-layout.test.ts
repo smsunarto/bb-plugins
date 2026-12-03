@@ -220,6 +220,61 @@ describe("clip", () => {
         <div style="width: 160px; overflow-x: auto; white-space: nowrap">${long}</div>`),
     ).toEqual([]);
   });
+
+  const heading = "Onboarding Platform";
+  const clipped = "width: 150px; overflow: hidden; white-space: nowrap";
+
+  test("reports a heading its own narrow box cuts off", async () => {
+    const issues = await issuesIn(`<h2 style="${clipped}">${heading}</h2>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      `clip h2 "${heading}"`,
+    ]);
+  });
+
+  test("reports a heading that fits its own box but an ancestor cuts off", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 150px; overflow: hidden">
+        <h2 style="width: 440px; overflow: hidden; white-space: nowrap">${heading}</h2>
+      </div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      `clip div "${heading}"`,
+    ]);
+    // An ellipsis on the outer box draws nothing on a block child's text.
+    const ellipsis = await issuesIn(`
+      <div style="width: 150px; overflow: hidden; text-overflow: ellipsis">
+        <h2 style="width: 440px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${heading}</h2>
+      </div>`);
+    expect(ellipsis.map(({ kind }) => kind)).toEqual(["clip"]);
+    const faded = "mask-image: linear-gradient(90deg, #000 80%, transparent)";
+    expect(
+      await issuesIn(`
+        <div style="width: 150px; overflow: hidden; ${faded}">
+          <h2 style="width: 440px; overflow: hidden; white-space: nowrap">${heading}</h2>
+        </div>`),
+    ).toEqual([]);
+  });
+
+  test("reports a heading cut off by more than 2,000 px", async () => {
+    const issues = await issuesIn(`<h2 style="${clipped}">${"Workstream ".repeat(40)}</h2>`);
+    const overflow = await page.evaluate(() => {
+      const h2 = document.querySelector("h2")!;
+      return h2.scrollWidth - h2.clientWidth;
+    });
+    expect(overflow).toBeGreaterThan(2000);
+    expect(issues.map(({ kind }) => kind)).toEqual(["clip"]);
+  });
+
+  test("reports an editable title cut off at rest, but not while it is being edited", async () => {
+    const issues = await issuesIn(`
+      <h2 contenteditable style="${clipped}">${heading}</h2>
+      <div role="textbox" contenteditable aria-label="Task title" style="${clipped}">${heading} Reliability</div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element}`)).toEqual([
+      `clip h2 "${heading}"`,
+      'clip div "Task title"',
+    ]);
+    await page.focus("h2");
+    expect((await fixtureIssues()).map(({ element }) => element)).toEqual(['div "Task title"']);
+  });
 });
 
 describe("uniqueIssues", () => {

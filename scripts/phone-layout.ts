@@ -341,30 +341,69 @@ function fades(element: Element, root: Element): boolean {
 }
 
 /**
+ * What one box does to text spanning `left` to `right`: cut it, end the walk
+ * ("handled"), or "next". An ellipsis shows only on `holder`, the box whose
+ * lines the text flows in; one on an outer box draws nothing.
+ */
+function clipVerdict(
+  box: Element,
+  holder: Element | null,
+  left: number,
+  right: number,
+): "cut" | "handled" | "next" {
+  const style = getComputedStyle(box);
+  const { slack } = limits();
+  if (style.overflowX === "hidden" || style.overflowX === "clip") {
+    const outer = box.getBoundingClientRect();
+    // A screen-reader-only box is 1px wide on purpose.
+    if (outer.width <= 2 || outer.height <= 2) return "handled";
+    const edge = outer.right - px(style.paddingRight);
+    // Text that starts past the edge is hidden whole, not cut.
+    if (right <= edge + slack || left >= edge) return "next";
+    return box === holder && style.textOverflow === "ellipsis" ? "handled" : "cut";
+  }
+  // Text running out of a card or row it is drawn in reads as cut off too.
+  const runsOut = right > box.getBoundingClientRect().right + slack;
+  if (style.overflowX === "visible" && painted(style) && runsOut) return "cut";
+  // A scroll region shows the rest by scrolling.
+  return style.overflowX === "visible" ? "next" : "handled";
+}
+
+/**
  * The nearest box up to `root` that cuts `text` off: one that hides its overflow
- * with no ellipsis, or a painted card the text runs out of.
+ * with no ellipsis, or a painted card the text runs out of. A box that fits the
+ * text does not end the walk, since an ancestor may still cut it.
  */
 function cuttingBox(text: Text, parent: Element, root: Element): Element | null {
   const range = document.createRange();
   range.selectNodeContents(text);
-  const right = Math.max(...[...range.getClientRects()].map((rect) => rect.right));
+  const rects = [...range.getClientRects()];
+  if (rects.length === 0) return null;
+  const left = Math.min(...rects.map((rect) => rect.left));
+  const right = Math.max(...rects.map((rect) => rect.right));
+  const holder = lineBox(text);
   for (let box: Element | null = parent; box; box = box.parentElement) {
-    const style = getComputedStyle(box);
-    if (style.overflowX === "hidden" || style.overflowX === "clip") {
-      const outer = box.getBoundingClientRect();
-      // A screen-reader-only box is 1px wide on purpose.
-      const hidden = outer.width <= 2 || outer.height <= 2;
-      const edge = outer.right - px(style.paddingRight);
-      const cut = right > edge + limits().slack && right - edge < 2000;
-      return cut && !hidden && style.textOverflow !== "ellipsis" ? box : null;
-    }
-    // Text running out of a card or row it is drawn in reads as cut off too.
-    const runsOut = right > box.getBoundingClientRect().right + limits().slack;
-    if (style.overflowX === "visible" && painted(style) && runsOut) return box;
-    // A scroll region shows the rest by scrolling.
-    if (style.overflowX !== "visible" || box === root) return null;
+    const verdict = clipVerdict(box, holder, left, right);
+    if (verdict === "cut") return box;
+    if (verdict === "handled" || box === root) return null;
   }
   return null;
+}
+
+/**
+ * Whether a reader is editing `parent`'s text, or it is prose: the caret scrolls
+ * a focused editor, and prose wraps. An editable title at rest still counts.
+ */
+function clipExempt(parent: Element): boolean {
+  if (parent.closest('p, blockquote, dd, pre, textarea, [data-slot$="-description"]')) return true;
+  const editor = parent.closest(
+    '[contenteditable]:not([contenteditable="false"]), [role="textbox"]',
+  );
+  const active = document.activeElement;
+  if (!editor || !active) return false;
+  // Focus sits on the editing host, which may be an outer editable element.
+  const host = active instanceof HTMLElement && active.isContentEditable;
+  return editor.contains(active) || (host && active.contains(editor));
 }
 
 /**
@@ -374,7 +413,7 @@ function cuttingBox(text: Text, parent: Element, root: Element): Element | null 
 function clipIssues(root: Element): PhoneLayoutIssue[] {
   const issues = new Map<Element, PhoneLayoutIssue>();
   for (const { text, parent } of textNodes(root)) {
-    if (parent.closest(proseSelector())) continue;
+    if (clipExempt(parent)) continue;
     const box = cuttingBox(text, parent, root);
     if (!box || issues.has(box) || fades(parent, root)) continue;
     const detail = `"${quoted(text.data)}" is cut off with no ellipsis or fade; truncate it`;
@@ -435,7 +474,9 @@ const PAGE_FUNCTIONS = [
   quoted,
   wrapIssues,
   fades,
+  clipVerdict,
   cuttingBox,
+  clipExempt,
   clipIssues,
   phoneLayoutIssues,
 ];
