@@ -4,8 +4,8 @@
 import { opDeps, type Op } from "./ops";
 
 /**
- * How many revisions a used client write id is remembered for (server/docs.ts). The page uses it to tell a refusal for
- * an id older than that from one for what it asked (data.ts undo).
+ * How many revisions a used client write id is remembered for (server/docs.ts): an id made from a read older than that
+ * is refused, and the refusal says so (server/lib.ts ReplayRefused).
  */
 export const WRITES_KEPT = 50_000;
 

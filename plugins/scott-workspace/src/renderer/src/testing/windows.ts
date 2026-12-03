@@ -78,8 +78,14 @@ export async function pause(): Promise<void> {
 function refusal(e: unknown): unknown {
   if (!(e instanceof Error)) return e;
   const name = e.constructor.name;
-  const code = name === "EditConflict" ? "conflict" : name === "TaskGone" ? "not_found" : "invalid";
-  return Object.assign(new Error(e.message), { code });
+  const code =
+    name === "EditConflict" || name === "ReplayRefused"
+      ? "conflict"
+      : name === "TaskGone"
+        ? "not_found"
+        : "invalid";
+  const issues = (e as { issues?: unknown }).issues;
+  return Object.assign(new Error(e.message), { code, ...(issues ? { issues } : {}) });
 }
 
 /** One browser tab. */

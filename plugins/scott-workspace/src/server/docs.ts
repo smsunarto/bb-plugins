@@ -122,13 +122,20 @@ export interface WriteLimits {
 const utf8 = new TextEncoder();
 
 /**
- * The store revision a client write id says its page had read when it made the id (`w_<rev>s<random>`, data.ts
+ * The store revision a client write id says its page had read when it made the id (`w_<rev>x<random>`, data.ts
  * newWid), or null for an id without one (made by an earlier version).
  */
 export function seenBy(wid: string): number | null {
-  const m = /^w_(\d{1,10})s[0-9a-f]{20}$/.exec(wid);
+  const m = /^w_(\d{1,10})x[0-9a-f]{20}$/.exec(wid);
   return m ? Number(m[1]) : null;
 }
+
+/**
+ * An id in the form the version-7 and version-8 writers stamped (`w_<rev>s<random>`). Those writers accepted ids
+ * stamped ahead of the store, and migration 8 forgot their receipts, so no revision cutoff covers them all: a first use
+ * of one is refused outright. Their replays, where a receipt is still kept, are answered as before.
+ */
+const STAMPED_BEFORE = /^w_\d{1,10}s[0-9a-f]{20}$/;
 
 /** What the client reads of a document besides its fields: its row version, and a task's field revisions. */
 export interface Versioned {
@@ -292,7 +299,8 @@ export class Docs {
     const row = this.sql<[string], { result: string | null }>(
       "SELECT result FROM writes WHERE wid = ?",
     ).get(wid);
-    if (!row) return this.expired(wid) || this.ahead(wid) ? null : undefined;
+    if (!row)
+      return STAMPED_BEFORE.test(wid) || this.expired(wid) || this.ahead(wid) ? null : undefined;
     return row.result === null ? null : { result: JSON.parse(row.result) as unknown };
   }
 

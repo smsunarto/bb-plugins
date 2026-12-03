@@ -23,7 +23,7 @@ it("round 4, finding 7: refuses a write id whose read revision is ahead of a res
   bb.storage.migrate(db, MIGRATIONS);
   const ws = createWorkspace(db);
   const readBeforeRollback = ws.docs.revision() + WRITES_KEPT + 10;
-  const id = "w_" + readBeforeRollback + "s" + "ab".repeat(10);
+  const id = "w_" + readBeforeRollback + "x" + "ab".repeat(10);
   expect(() => ws.batch([], id)).toThrow();
   expect(ws.docs.db.prepare("SELECT count(*) AS n FROM writes").get()).toEqual({ n: 0 });
 });

@@ -18,6 +18,15 @@ export class WorkspaceError extends Error {}
 /** A typed field the task no longer holds as the typist saw it: another window saved over it. Nothing is written. */
 export class EditConflict extends WorkspaceError {}
 
+/**
+ * A write id the server can't vouch for: too old to tell whether it ran, made before ids took their current form, or
+ * naming a read the store hasn't reached. Nothing is written, and nothing about the change itself was judged, so the
+ * reply says why (`issues`): the page may send the same change again under a new id after reading.
+ */
+export class ReplayRefused extends EditConflict {
+  readonly issues = [{ message: "too-old", path: ["wid"] }];
+}
+
 /** A typed field's task is gone: deleted (or its creation undone) in another window. Nothing is written. */
 export class TaskGone extends WorkspaceError {}
 

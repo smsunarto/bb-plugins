@@ -3,7 +3,7 @@ import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-
 import { workspaceRpcContract } from "./contract";
 import { changes, init, snapshot } from "./data";
 import { Docs, MIGRATIONS, type WriteLimits } from "./docs";
-import { EditConflict, runOps, TaskGone, WorkspaceError } from "./lib";
+import { EditConflict, ReplayRefused, runOps, TaskGone, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
 import { finishUndo, restoreEntries } from "./undo";
@@ -37,7 +37,7 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
           if (wid === undefined) return fn();
           const seen = docs.replayOf(wid);
           if (seen === null)
-            throw new EditConflict(
+            throw new ReplayRefused(
               "This change was sent before, and what it did is no longer known; read the task again",
             );
           if (seen) return seen.result as R;
@@ -119,6 +119,7 @@ export default function plugin(bb: BbPluginApi): void {
                 ? "not_found"
                 : "invalid",
           message: e.message,
+          ...(e instanceof ReplayRefused ? { issues: e.issues } : {}),
         });
       throw e;
     }

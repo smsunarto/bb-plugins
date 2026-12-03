@@ -12,7 +12,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import type { WorkspaceBatchOp, WorkspaceOp } from "../../server/contract";
 import { t } from "../../shared/i18n";
 import { Model } from "../../shared/model";
-import { TASK_LIMIT, WRITES_KEPT, withinTaskLimit } from "../../shared/limits";
+import { TASK_LIMIT, withinTaskLimit } from "../../shared/limits";
 import { opDeps, type Op } from "../../shared/ops";
 import {
   applyChanges,
@@ -109,14 +109,14 @@ let confirmedIds: { snap: Snap; ids: Map<string, Task> } | null = null;
 
 /** A new client write id (validators.ts writeId): the server stamps it on the versions and tombstones a write leaves. */
 /**
- * A new client write id. It names the store revision this page has read (`w_<rev>s<random>`): any write it names lands
+ * A new client write id. It names the store revision this page has read (`w_<rev>x<random>`): any write it names lands
  * after that revision, so the server can tell an id too old for it to remember from one that never ran, and refuses the
  * former rather than run a long-delayed resend twice (server/docs.ts expired).
  */
 export function newWid(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(10));
   const random = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `w_${confirmed?.revision ?? 0}s${random}`;
+  return `w_${confirmed?.revision ?? 0}x${random}`;
 }
 
 /** Ids of this page's writes that deleted tasks (a delete, or undoing a create), so it knows its own deletions. */
@@ -209,9 +209,15 @@ export function onServerReached(fn: () => void): () => void {
   return () => void reached.delete(fn);
 }
 
-/** How many reads have reached the server: a draft waiting for a read after some moment compares against this. */
-let reads = 0;
-export const readCount = (): number => reads;
+/**
+ * Reads are numbered when they're sent, not when they answer: a draft waiting for a read made after some moment (a
+ * reply) records `readsSent()` then, and only a read sent later, and kept, counts (`readThrough()` past it). A read
+ * already on its way may have been answered by the server before that moment.
+ */
+let sentReads = 0;
+let keptThrough = 0;
+export const readsSent = (): number => sentReads;
+export const readThrough = (): number => keptThrough;
 
 let fetching: Promise<void> | null = null;
 let again = false;
@@ -241,6 +247,7 @@ export function refresh(): Promise<void> {
  * Kept when it's no older than the one held, and only while `c` is still the page's client.
  */
 async function load(c: Client): Promise<void> {
+  const seq = ++sentReads;
   try {
     let snap: Snap | null = null;
     let delta: WorkspaceChanges | null = null;
@@ -261,9 +268,9 @@ async function load(c: Client): Promise<void> {
         for (const t of delta.tasks) gone.delete(t._id);
       } else if (gone.size) for (const t of snap.tasks) gone.delete(t._id);
       confirmed = snap;
+      keptThrough = Math.max(keptThrough, seq);
     }
     conn = { ready: true, error: null };
-    reads++;
     rebuild();
     for (const fn of reached) fn();
   } catch (e) {
@@ -504,9 +511,18 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   return p.catch(failed);
 }
 
+/** Undos run one at a time, so a refused step goes back where it was before the next one is taken. */
+let undoing: Promise<unknown> = Promise.resolve();
+
 /** ⌘Z: puts back the documents the latest action changed. */
-export async function undo(): Promise<boolean> {
+export function undo(): Promise<boolean> {
   invalidateToastUndo();
+  const r = undoing.then(undoNext);
+  undoing = r.catch(() => undefined);
+  return r;
+}
+
+async function undoNext(): Promise<boolean> {
   const item = UNDO.pop();
   if (!item || !client) {
     toast(t("shell.nothingToUndo"));
@@ -537,10 +553,12 @@ export async function undo(): Promise<boolean> {
     );
     toast(t("shell.undone"), false, "success");
   } catch (e) {
-    // Refused only because this page's read was older than the server remembers write ids for (WRITES_KEPT): it
-    // judged nothing about the step, so the step stays, for an undo after the read this starts.
-    if (codeOf(e) === "conflict" && (await readTooOld(wid))) {
+    // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
+    // where it was, for an undo after the read this starts.
+    if (replayRefused(e)) {
       UNDO.push(item);
+      // The next undo, queued behind this one, then names a current read (it reads nothing new when offline).
+      await refresh();
       toast(errorText(e), false, "error");
       return false;
     }
@@ -552,15 +570,15 @@ export async function undo(): Promise<boolean> {
   return true;
 }
 
-/** The server's refusal code, if `e` is one. */
-const codeOf = (e: unknown): unknown =>
-  typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
-
-/** Reads, then answers whether write id `wid` was made from a read more than WRITES_KEPT revisions behind the store. */
-async function readTooOld(wid: string): Promise<boolean> {
-  const seen = Number(/^w_(\d+)s/.exec(wid)?.[1] ?? 0);
-  await refresh();
-  return confirmed !== null && seen < confirmed.revision - WRITES_KEPT;
+/** Whether the server refused a write for its id alone (server/lib.ts ReplayRefused), saying so in the refusal. */
+function replayRefused(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const { code, issues } = e as { code?: unknown; issues?: unknown };
+  return (
+    code === "conflict" &&
+    Array.isArray(issues) &&
+    issues.some((i) => (i as { message?: unknown } | null)?.message === "too-old")
+  );
 }
 
 /** Project create, edit and delete: applied optimistically and undoable with ⌘Z. */

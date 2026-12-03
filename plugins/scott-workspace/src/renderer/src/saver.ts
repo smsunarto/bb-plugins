@@ -44,7 +44,8 @@ import {
   guardUndo,
   newWid,
   onServerReached,
-  readCount,
+  readsSent,
+  readThrough,
   refresh,
   run,
   type Written,
@@ -102,6 +103,11 @@ export interface Draft {
    * puts the draft back as it was instead of dropping it, in this page or the one that adopts it after a reload.
    */
   openedOnDraft?: true;
+  /**
+   * An open inline rename stored before renames recorded what they opened on: asked about (`conflict`) rather than
+   * guessed, and submitted by the rename's rules if kept (`keepMine`).
+   */
+  unsure?: true;
   /** A rename left blank: kept as typed, but never sent and never shown as the task's title. */
   invalid?: true;
   /** In memory only: the editors' view of this draft, which a reply updates (see `Shown`). */
@@ -110,8 +116,9 @@ export interface Draft {
   waiting?: true;
   /**
    * In memory only: a reply answered an earlier edit than this one, and `wrote` is its revision. A snapshot settles
-   * this edit only once read after that reply (`readCount` past this); until then only a save of it (the server's
-   * check) decides. A reloaded page reads before it decides anything, so this isn't stored.
+   * this edit only when the read that brought it was sent after that reply (`readThrough` past this `readsSent`); a
+   * read already on its way may predate the edit. Until then only a save of it (the server's check) decides. A reloaded
+   * page reads before it decides anything, so this isn't stored.
    */
   readAfter?: number;
 }
@@ -605,6 +612,9 @@ export async function keepMine(id: string, field: Field): Promise<void> {
   void conflict;
   const gen = d.gen ?? newGen();
   setDraft(k, { ...rest, v: FORMAT, base: now, gen });
+  // A rename from before renames said what they opened on, kept: submitted by the rename's rules, trimmed and with its
+  // Undo. Kept as it is even when it reads as what it opened on, since that may be an unsaved title it held.
+  if (rest.unsure) return keepUnsure(id, field, k, { ...rest, base: now, gen });
   // Another tab's inline rename, still being typed: kept by the rules its own editor would have submitted it by.
   if (rest.unsubmitted)
     return release(id, field, {
@@ -612,6 +622,23 @@ export async function keepMine(id: string, field: Field): Promise<void> {
       base: now,
       ...(rest.openedOnDraft ? { gen } : {}),
     });
+  void send(k);
+}
+
+/** Keeps an `unsure` rename (`askIfRenaming`): trimmed, never blank, sent with the rename's callbacks. */
+function keepUnsure(id: string, field: Field, k: string, d: Draft): void {
+  const { unsure, unsubmitted, opened, ...rest } = d;
+  void unsure;
+  void unsubmitted;
+  void opened;
+  const text = field === "title" ? rest.notes.trim() : rest.notes;
+  if (!text) {
+    setDraft(k, { ...rest, invalid: true });
+    return;
+  }
+  setDraft(k, { ...rest, notes: text, edit: newGen() });
+  const given = field === "title" ? renameHooks?.(id) : undefined;
+  if (given) hooks.set(k, { gen: rest.gen, on: given });
   void send(k);
 }
 
@@ -670,7 +697,7 @@ function decide(k: string): Decision {
   if (d.attempt) return "apply";
   const at = revOf(held._v?.[field]);
   if (at === null) return "wait";
-  const fresh = d.readAfter === undefined || readCount() > d.readAfter;
+  const fresh = d.readAfter === undefined || readThrough() > d.readAfter;
   if (d.wrote !== undefined && fresh && at >= d.wrote && held[field] === d.notes) {
     settled(k, at);
     return "none";
@@ -768,7 +795,7 @@ async function send(k: string): Promise<void> {
         } else {
           // Typed again since: the newer edit builds on this revision. Read, so it's decided against what's there now
           // (`decide`): settled when that holds its text at or after this revision, asked about when a peer saved since.
-          setDraft(k, { ...rest, base, wrote: rev, readAfter: readCount() });
+          setDraft(k, { ...rest, base, wrote: rev, readAfter: readsSent() });
           void refresh();
         }
       }
@@ -853,8 +880,8 @@ function upgrade(raw: Draft & { sent?: string[]; editing?: true; base: unknown }
 
 /**
  * An open inline rename stored before renames recorded what they opened on: it may hold the only copy of an unsaved
- * title, so it's kept and asked about (Keep mine, Use theirs), never submitted or dropped by a guess. Left blank, the
- * text it opened with is what's kept.
+ * title, so it's kept and asked about (Keep mine, Use theirs), never submitted or dropped by a guess. It stays a
+ * rename (`unsure`), so keeping it submits it as one. Left blank, the text it opened with is what's kept.
  */
 function askIfRenaming(d: Draft): Draft {
   if (!d.unsubmitted) return d;
@@ -862,9 +889,8 @@ function askIfRenaming(d: Draft): Draft {
     ...d,
     notes: d.notes.trim() ? d.notes : (d.opened ?? d.notes),
     conflict: true,
+    unsure: true,
   };
-  delete out.unsubmitted;
-  delete out.opened;
   delete out.openedOnDraft;
   if (!out.notes.trim()) out.invalid = true;
   return out;
@@ -932,7 +958,7 @@ async function adopt(): Promise<void> {
         drafts.set(k, copy);
         kept = changed(k);
         taken.push(k);
-        if (handed && copy.unsubmitted)
+        if (handed && copy.unsubmitted && !copy.unsure)
           renames.push([
             k,
             {
