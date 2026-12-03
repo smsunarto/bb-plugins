@@ -115,6 +115,8 @@ function Comparisons({ report }: { report: CompareReport }) {
     <>
       <Heading
         title={parts.flatMap((part, index) => (index === 0 ? [part] : [<span key={`sep${index}`} className="text-muted-foreground"> · </span>, part]))}
+        // It explains the verdict in sentences, so it wraps.
+        metaProse
         meta={[
           overall,
           "a change under 1% or within the spread counts as noise",
@@ -529,6 +531,7 @@ function AllRuns({ report, persistId }: { report: AllRunsReport; persistId: stri
             ))}
           </>
         }
+        metaProse
         meta={[
           report.varying.length === 0 ? "Same conditions for every run" : `Conditions differ in ${report.varying.join(", ")}`,
           report.metrics.length === 0

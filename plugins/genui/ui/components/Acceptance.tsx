@@ -382,7 +382,8 @@ function EvidenceFile({ item, tone }: { item: Extract<Evidence, { kind: "file" }
   );
 }
 
-function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
+/** Exported for tests. */
+export function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
   let host = item.url;
   try {
     const url = new URL(item.url);
@@ -395,7 +396,8 @@ function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }> }) {
       <UrlLink href={item.url} title={item.url}>
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col">
-          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground">{item.label}</span>}
+          {/* The label line carries its own full text; the host line inherits the link's full URL. */}
+          {item.label === null ? null : <span className="truncate text-xs leading-4 text-foreground" title={item.label}>{item.label}</span>}
           <span className="truncate text-[11.5px] leading-5 text-primary group-hover/link:underline">{host}</span>
         </span>
         <Icon name="ExternalLink" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />

@@ -8,14 +8,33 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { InTableContext } from "../runtime";
+import { InTableContext, UiRuntimeContext, type UiRuntime } from "../runtime";
+import { EvidenceLink } from "./Acceptance";
 import { Badge } from "./display";
 import { CAPTION_LINE } from "./inputs";
+import { Heading } from "./kit";
 import { Tabs } from "./layout";
+import { EvidenceItem } from "./Provenance";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
   experimental_Icon: ({ name }: { name: string }) => <i data-icon={name} />,
+  // BB draws links; here a link is a plain anchor that keeps its title.
+  UrlLink: ({
+    href,
+    title,
+    className,
+    children,
+  }: {
+    href: string;
+    title?: string;
+    className?: string;
+    children: ReactNode;
+  }) => (
+    <a href={href} title={title} className={className}>
+      {children}
+    </a>
+  ),
   useSettings: () => ({ values: undefined, isLoading: true }),
 }));
 
@@ -35,8 +54,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const runtime: UiRuntime = {
+  setValue() {},
+  run: async () => {},
+  openFile: null,
+  loadImage: null,
+  holdHeight: () => () => {},
+  readText: null,
+  loadVideo: null,
+  superseded: false,
+  threadId: null,
+  blockKey: null,
+};
+
 function render(element: ReactNode): void {
-  act(() => root.render(element));
+  act(() => root.render(<UiRuntimeContext value={runtime}>{element}</UiRuntimeContext>));
 }
 
 /** The innermost element whose whole text is `text`. */
@@ -78,5 +110,39 @@ describe("one-line names", () => {
     expect(CAPTION_LINE.split(/\s+/)).toEqual(
       expect.arrayContaining(["block", "min-w-0", "max-w-full", "truncate"]),
     );
+  });
+
+  it("a heading's status line stays on one line; explanatory meta wraps", () => {
+    render(
+      <>
+        <Heading title="Sizes" meta="75 · 88% of src · 2 items" />
+        <Heading
+          title="Context"
+          metaProse
+          meta="a change under 1% or within the spread counts as noise"
+        />
+      </>,
+    );
+    const status = holder("75 · 88% of src · 2 items");
+    expect(status.className).toContain("truncate");
+    expect(status.title).toBe("75 · 88% of src · 2 items");
+    const prose = holder("a change under 1% or within the spread counts as noise");
+    expect(prose.className).not.toContain("truncate");
+    expect(prose.hasAttribute("title")).toBe(false);
+  });
+
+  it("a labelled Acceptance link titles its label line with the label and the link with the full URL", () => {
+    const url = "https://example.com/build?revision=42";
+    render(<EvidenceLink item={{ kind: "url", url, label: `${LONG} build log` }} />);
+    expect(holder(`${LONG} build log`).title).toBe(`${LONG} build log`);
+    const host = holder("example.com/build");
+    expect(host.hasAttribute("title")).toBe(false);
+    expect(host.closest("[title]")?.getAttribute("title")).toBe(url);
+  });
+
+  it("a labelled Provenance link's tooltip holds both the label and the full URL", () => {
+    const url = "https://example.com/build?revision=42";
+    render(<EvidenceItem evidence={{ kind: "url", url, label: `${LONG} build log` }} order={0} />);
+    expect(holder(`${LONG} build log`).title).toBe(`${LONG} build log\n${url}`);
   });
 });

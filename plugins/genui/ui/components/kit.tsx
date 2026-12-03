@@ -107,14 +107,20 @@ export function Panel({
   );
 }
 
-/** A title with a quiet line under it; `aside` (a switch, a toggle) sits at the right, or under the title when the frame is narrow. */
+/**
+ * A title with a quiet line under it; `aside` (a switch, a toggle) sits at the right, or under the title when the frame is narrow.
+ * `meta` is a status line ("75 · 88% of src · 2 items") that stays on one line and ends in "…";
+ * pass `metaProse` when it explains in sentences, so it wraps like a paragraph.
+ */
 export function Heading({
   title,
   meta,
+  metaProse = false,
   aside,
 }: {
   title: ReactNode;
   meta?: ReactNode;
+  metaProse?: boolean;
   aside?: ReactNode;
 }) {
   return (
@@ -127,10 +133,12 @@ export function Heading({
           {title}
         </h3>
         {meta === undefined || meta === null ? null : (
-          // A status line ("75 · 88% of src · 2 items"): one line, the whole of it in title.
           <p
-            className="m-0 min-w-0 truncate text-xs leading-5 text-muted-foreground"
-            title={plainMeta(meta)}
+            className={cn(
+              "m-0 min-w-0 text-xs leading-5 text-muted-foreground",
+              !metaProse && "truncate",
+            )}
+            title={metaProse ? undefined : plainMeta(meta)}
           >
             {meta}
           </p>

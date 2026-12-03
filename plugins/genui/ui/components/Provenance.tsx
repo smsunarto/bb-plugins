@@ -325,7 +325,8 @@ function ImageEvidence({ evidence, order }: { evidence: Extract<Evidence, { kind
   );
 }
 
-function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }) {
+/** Exported for tests. */
+export function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }) {
   if (evidence.kind === "file") return <FileEvidence evidence={evidence} />;
   if (evidence.kind === "image") return <ImageEvidence evidence={evidence} order={order} />;
   if (evidence.kind === "url") {
@@ -335,7 +336,10 @@ function EvidenceItem({ evidence, order }: { evidence: Evidence; order: number }
         className={cn("flex w-fit min-w-0 max-w-full items-center gap-1 rounded-sm text-xs leading-5 text-foreground no-underline hover:underline", FOCUS_RING)}
       >
         <Icon name="Globe" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 truncate" title={evidence.url}>{evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}</span>
+        {/* One line shows the label or the URL; the title holds both in full. */}
+        <span className="min-w-0 truncate" title={evidence.label === null ? evidence.url : `${evidence.label}\n${evidence.url}`}>
+          {evidence.label ?? evidence.url.replace(/^https?:\/\//, "")}
+        </span>
         <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </UrlLink>
     );
