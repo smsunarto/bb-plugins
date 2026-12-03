@@ -12,12 +12,14 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@bb-plugins/ui/field";
+import { Icon } from "@bb-plugins/ui/icon";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
 } from "@bb-plugins/ui/input-group";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
 type SubmitEvent = { preventDefault(): void };
 type Busy = "submit" | "cancel" | null;
@@ -115,6 +117,39 @@ function Actions({
   );
 }
 
+/**
+ * An icon button inside a secret field: the kit's input-group button, 44px on a phone, with
+ * its short name in a tooltip and the field's name in its accessible name.
+ */
+function FieldAction(props: {
+  hint: string;
+  label: string;
+  /** A bb icon name, or this plugin's declared `scott-secrets/<name>` glyph. */
+  icon: string;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <InputGroupButton
+          type="button"
+          size="icon-xs"
+          aria-label={props.label}
+          // The press leaves focus in the field, so a phone keeps its keyboard up.
+          onPointerDown={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={props.onPress}
+          disabled={props.disabled}
+        >
+          <Icon name={props.icon} aria-hidden />
+        </InputGroupButton>
+      </TooltipTrigger>
+      <TooltipContent>{props.hint}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function SecretField(props: {
   id: string;
   /** The form field's `name`. */
@@ -175,33 +210,25 @@ function SecretField(props: {
         className="font-mono"
       />
       <InputGroupAddon align="inline-end">
-        {canPaste ? (
-          <InputGroupButton
-            type="button"
-            aria-label={`Paste ${props.label}`}
-            className="relative max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-2.5 max-md:pointer-coarse:after:content-['']"
-            onPointerDown={(event) => event.preventDefault()}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => void pasteValue()}
+        <TooltipProvider delayDuration={300}>
+          {canPaste ? (
+            <FieldAction
+              hint="Paste"
+              label={`Paste ${props.label}`}
+              icon="scott-secrets/clipboard-paste"
+              disabled={props.disabled}
+              onPress={() => void pasteValue()}
+            />
+          ) : null}
+          {/* The name flips with the state, so it carries it; no aria-pressed. */}
+          <FieldAction
+            hint={visible ? "Hide" : "Show"}
+            label={`${visible ? "Hide" : "Show"} ${props.label}`}
+            icon={visible ? "EyeOff" : "Eye"}
             disabled={props.disabled}
-          >
-            Paste
-          </InputGroupButton>
-        ) : null}
-        {/* The name flips with the visible text, so it carries the state; no aria-pressed.
-            On a phone an ::after extends the 24px button to a 44px tap target. */}
-        <InputGroupButton
-          type="button"
-          aria-label={`${visible ? "Hide" : "Show"} ${props.label}`}
-          className="relative max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-1 max-md:pointer-coarse:after:-inset-y-2.5 max-md:pointer-coarse:after:content-['']"
-          // The press leaves focus in the field, so a phone keeps its keyboard up.
-          onPointerDown={(event) => event.preventDefault()}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setVisible((shown) => !shown)}
-          disabled={props.disabled}
-        >
-          {visible ? "Hide" : "Show"}
-        </InputGroupButton>
+            onPress={() => setVisible((shown) => !shown)}
+          />
+        </TooltipProvider>
       </InputGroupAddon>
     </InputGroup>
   );

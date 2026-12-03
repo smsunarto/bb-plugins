@@ -483,3 +483,11 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
+
+## Hugeicons — `@hugeicons/core-free-icons`
+
+The ClipboardPaste glyph in `plugins/scott-secrets/assets/clipboard-paste.svg` is
+taken from the npm package `@hugeicons/core-free-icons` 4.2.3 (<https://hugeicons.com>),
+the stroke-rounded set bb draws its own `Eye` and `EyeOff` icons from, so the Secrets
+form's Paste icon matches them. The package's `package.json` declares the MIT licence;
+the published package ships no licence file of its own.
