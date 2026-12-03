@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/renderer/src/toasts.test.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TOAST_MS } from "../../shared/toasts";
 import {

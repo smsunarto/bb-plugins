@@ -15,9 +15,7 @@
   min-width: 0;
 }
 [data-bb-plugin="scott-workspace"] .qa .qc-content {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -25,7 +23,9 @@
 }
 [data-bb-plugin="scott-workspace"] .qa .qc-content > svg,
 [data-bb-plugin="scott-workspace"] .qa .qc-content > .dot {
-  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+  margin: -2px 6px 0 0;
 }
 [data-bb-plugin="scott-workspace"] .qa button.qc[aria-expanded="true"],
 [data-bb-plugin="scott-workspace"] .qa button.qc:focus-visible {

@@ -17,37 +17,38 @@
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --bg: var(--background);
   --panel: var(--background);
-  --card-hover: var(--accent);
+  --card: var(--surface-recessed-solid);
+  --card-hover: var(--surface-raised-solid);
+  --popover: var(--surface-raised-solid);
   --text: var(--foreground);
   --text-2: var(--muted-foreground);
   --text-3: var(--subtle-foreground);
   --icon: var(--subtle-foreground);
-  --b1: var(--border);
-  --b2: var(--border);
+  --b1: var(--bb-monokai-edge-soft, var(--border));
+  --b2: var(--bb-monokai-edge, var(--border));
   --b3: var(--input);
   --sec: var(--state-hover);
-  --sec-h: var(--state-active);
-  --section: var(--surface-raised);
-  --tab-h: var(--state-hover);
-  --hl: var(--state-hover);
-  --hover: var(--state-hover);
-  --row-hover: var(--state-hover);
+  --sec-h: var(--surface-selected);
+  --section: var(--surface-recessed);
+  --tab-h: var(--surface-raised);
+  --hl: var(--border-seam);
+  --hover: var(--surface-recessed);
+  --row-hover: var(--surface-recessed);
   --faint: var(--surface-recessed);
   --well: var(--surface-recessed);
-  --hair: var(--border);
-  --shine: var(--border);
-  --flash: var(--state-active);
-  --thumb: var(--state-active);
-  --dash: var(--input);
+  --hair: var(--surface-raised);
+  --shine: var(--state-hover);
+  --thumb: var(--state-hover);
+  --dash: var(--state-active);
   --sunken: var(--surface-recessed);
-  --scrim: var(--surface-scrim);
+  --scrim: var(--bb-monokai-scrim-soft, var(--surface-scrim));
   --focus: var(--ring);
-  --sel: var(--state-active);
+  --sel: var(--surface-raised);
   --focus-ring: inset 0 0 0 1px var(--focus);
   --focus-ring-round: 0 0 0 2px var(--focus);
   --focus-ring-gap: 0 0 0 2px var(--popover), 0 0 0 3.5px var(--text-2);
   --sh-overlay: var(--shadow-md);
-  --sh-pop: var(--shadow-lg);
+  --sh-pop: var(--shadow-xl);
   --sh-card: var(--shadow-xs);
   --sh-lift: var(--shadow-lift);
   --sh-xlift: var(--shadow-lift);
@@ -59,7 +60,7 @@
   --on-acc: var(--primary-foreground);
   --red: var(--destructive-text);
   --orange: var(--warning);
-  --yellow: var(--attention);
+  --yellow: var(--ansi-11);
   --green: var(--success);
   --purple: var(--ansi-5);
   --blue: var(--ansi-4);
@@ -228,12 +229,15 @@
 [data-bb-plugin="scott-workspace"] [contenteditable]:focus-visible {
   outline: none;
 }
-[data-bb-plugin="scott-workspace"] button:focus-visible,
-[data-bb-plugin="scott-workspace"] select:focus-visible,
-[data-bb-plugin="scott-workspace"] a:focus-visible,
-[data-bb-plugin="scott-workspace"] [role="option"]:focus-visible,
-[data-bb-plugin="scott-workspace"] [role="checkbox"]:focus-visible,
-[data-bb-plugin="scott-workspace"] [role="switch"]:focus-visible {
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) button:focus-visible,
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) select:focus-visible,
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) a:focus-visible,
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer]))
+  [role="option"]:focus-visible,
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer]))
+  [role="checkbox"]:focus-visible,
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer]))
+  [role="switch"]:focus-visible {
   box-shadow: var(--focus-ring);
 }
 
@@ -568,18 +572,7 @@
 [data-bb-plugin="scott-workspace"] .row.done .ti {
   color: var(--text-3);
 }
-[data-bb-plugin="scott-workspace"] .row.flash {
-  animation: ws-flash var(--dur-highlight) var(--ease-enter);
-}
-@keyframes ws-flash {
-  0%,
-  30% {
-    background: var(--flash);
-  }
-  100% {
-    background: transparent;
-  }
-}
+
 [data-bb-plugin="scott-workspace"] .meta {
   display: flex;
   align-items: center;
@@ -599,7 +592,7 @@
   gap: 5px;
   padding: 0 8px;
   border: 1px solid var(--b1);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   font-size: 12px;
   color: var(--text-2);
   white-space: nowrap;
@@ -662,7 +655,7 @@
   border-bottom: 1.5px solid var(--on-acc);
   transform: translateY(-1px) rotate(-45deg);
 }
-[data-bb-plugin="scott-workspace"] .cb:focus-visible {
+[data-bb-plugin="scott-workspace"]:where(.ws-page:not([data-pointer])) .cb:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 [data-bb-plugin="scott-workspace"] .rs {
@@ -688,7 +681,7 @@
   gap: 6px;
   height: 22px;
   padding: 0 8px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--section);
   border: 1px solid var(--b1);
   font-size: 12px;
@@ -1115,7 +1108,7 @@
 [data-bb-plugin="scott-workspace"] .tog i {
   width: 26px;
   height: 16px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--muted);
   position: relative;
   display: block;
@@ -1389,6 +1382,12 @@
   font-size: 13px;
   font-weight: 500;
 }
+[data-bb-plugin="scott-workspace"] .bcol-h .nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 [data-bb-plugin="scott-workspace"] .bcol-h .n {
   color: var(--text-3);
   font-weight: 450;
@@ -1580,6 +1579,7 @@
   padding: 2px;
 }
 [data-bb-plugin="scott-workspace"] .dlay {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1604,11 +1604,21 @@
   margin-bottom: 4px;
 }
 [data-bb-plugin="scott-workspace"] .dlay .nm {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 550;
   color: var(--text-2);
 }
 [data-bb-plugin="scott-workspace"] .dlay .hint {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--text-3);
 }
@@ -1953,7 +1963,7 @@
   right: 16px;
   top: -1px;
   height: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-2xl);
   background: var(--acc);
   z-index: 3;
 }
@@ -1988,7 +1998,7 @@
   right: 16px;
   bottom: -1px;
   height: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-2xl);
   background: var(--acc);
   z-index: 3;
 }
@@ -1999,7 +2009,7 @@
   right: 4px;
   bottom: -4px;
   height: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-2xl);
   background: var(--acc);
   z-index: 3;
 }
@@ -2037,7 +2047,7 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--acc-fill);
   color: var(--on-acc);
   font-size: 10px;
@@ -2221,7 +2231,7 @@
 [data-bb-plugin="scott-workspace"] .skel i {
   display: block;
   height: 10px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2xl);
   background: linear-gradient(90deg, var(--section) 0%, var(--shine) 50%, var(--section) 100%);
   background-size: 200% 100%;
   animation: ws-shimmer 1.4s linear infinite;
@@ -2644,6 +2654,9 @@
 [data-bb-plugin="scott-workspace"] .dp {
   transform-origin: top left;
 }
+[data-bb-plugin="scott-workspace"].ws-page[data-input="key"] .pop {
+  animation-duration: 0s;
+}
 @keyframes ws-fade {
   from {
     opacity: 0;
@@ -2742,6 +2755,11 @@
 [data-bb-plugin="scott-workspace"] .psec.collapsed .pgh .chev {
   transform: rotate(-90deg);
 }
+@media (hover: hover) {
+  [data-bb-plugin="scott-workspace"] .pgh:hover {
+    background: linear-gradient(var(--row-hover), var(--row-hover)), var(--panel);
+  }
+}
 [data-bb-plugin="scott-workspace"] .pgh .pgname {
   min-width: 0;
   overflow: hidden;
@@ -2771,46 +2789,53 @@
 [data-bb-plugin="scott-workspace"] .psec .row {
   padding-left: 46px;
 }
+[data-bb-plugin="scott-workspace"].ws-page .pop[data-still] {
+  animation: none;
+}
 @media (max-width: 640px) {
-  [data-bb-plugin="scott-workspace"] .pop.modal,
-  [data-bb-plugin="scott-workspace"] .pop.modal.ck {
+  [data-bb-plugin="scott-workspace"].ws-page .pop.modal,
+  [data-bb-plugin="scott-workspace"].ws-page .pop.modal.ck {
     width: calc(100vw - 16px);
   }
-  [data-bb-plugin="scott-workspace"] .keys-sheet {
+  [data-bb-plugin="scott-workspace"].ws-page .keys-sheet {
     max-height: calc(85dvh - 16px);
     overflow-y: auto;
   }
-  [data-bb-plugin="scott-workspace"] .keys-sheet .ks-grid {
+  [data-bb-plugin="scott-workspace"].ws-page .keys-sheet .ks-grid {
     grid-template-columns: 1fr;
   }
-  [data-bb-plugin="scott-workspace"] .bpop,
-  [data-bb-plugin="scott-workspace"] .dpop {
+  [data-bb-plugin="scott-workspace"].ws-page .bpop,
+  [data-bb-plugin="scott-workspace"].ws-page .dpop {
     max-width: calc(100vw - 16px);
   }
-  [data-bb-plugin="scott-workspace"] .st-dialog {
+  [data-bb-plugin="scott-workspace"].ws-page .st-dialog {
     width: calc(100% - 16px);
   }
-  [data-bb-plugin="scott-workspace"] .st-ph {
+  [data-bb-plugin="scott-workspace"].ws-page .st-ph {
     flex-wrap: wrap;
   }
 }
 @container ws (max-width:600px) {
-  [data-bb-plugin="scott-workspace"] .row > .opt-col {
+  [data-bb-plugin="scott-workspace"].ws-page .row > .opt-col {
     display: none;
   }
-  [data-bb-plugin="scott-workspace"] .row {
+  [data-bb-plugin="scott-workspace"].ws-page .row {
     grid-template-columns: 16px minmax(0, 1fr) auto;
     column-gap: calc(var(--spacing) * 2.5);
     padding: 0 calc(var(--spacing) * 3);
   }
-  [data-bb-plugin="scott-workspace"] .gh,
-  [data-bb-plugin="scott-workspace"] .vh {
+  [data-bb-plugin="scott-workspace"].ws-page .gh,
+  [data-bb-plugin="scott-workspace"].ws-page .vh {
     padding: 0 calc(var(--spacing) * 2) 0 calc(var(--spacing) * 3);
   }
-  [data-bb-plugin="scott-workspace"] .row .meta .tag {
+  [data-bb-plugin="scott-workspace"].ws-page .row .meta .tag {
     display: none;
   }
-  [data-bb-plugin="scott-workspace"] .bulk {
+  /* The header's List and Board give way on a phone; the Display popover picks the same layout. */
+  [data-bb-plugin="scott-workspace"].ws-page .vh .seg {
+    display: none;
+  }
+  [data-bb-plugin="scott-workspace"].ws-page .bulk {
     left: calc(var(--spacing) * 2);
     right: calc(var(--spacing) * 2);
     bottom: calc(var(--spacing) * 2 + env(safe-area-inset-bottom));
@@ -2820,13 +2845,13 @@
     scrollbar-width: none;
     animation-name: ws-bulk-in-narrow;
   }
-  [data-bb-plugin="scott-workspace"] .bulk button {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk button {
     flex: none;
   }
-  [data-bb-plugin="scott-workspace"] .bulk kbd {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk kbd {
     display: none;
   }
-  [data-bb-plugin="scott-workspace"] .bulk .cnt {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk .cnt {
     position: sticky;
     left: 0;
     z-index: 1;
@@ -2835,7 +2860,7 @@
     align-items: center;
     background: var(--popover);
   }
-  [data-bb-plugin="scott-workspace"] .bulk .bx {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk .bx {
     position: sticky;
     right: 0;
     z-index: 1;
@@ -2843,10 +2868,10 @@
     border-left: 1px solid var(--b2);
     border-radius: 0;
   }
-  [data-bb-plugin="scott-workspace"] .bulk {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk {
     padding-inline: 0;
   }
-  [data-bb-plugin="scott-workspace"] .bulk .cnt {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk .cnt {
     padding-left: calc(var(--spacing) * 3);
   }
 }
@@ -2858,168 +2883,175 @@
 }
 /* Touch, and phone-wide windows whatever the pointer: the toast's controls take a finger. */
 @media (pointer: coarse), (max-width: 640px) {
-  [data-bb-plugin="scott-workspace"] #toasts {
+  [data-bb-plugin="scott-workspace"].ws-page #toasts {
     height: 60px;
   }
-  [data-bb-plugin="scott-workspace"] .toast {
+  [data-bb-plugin="scott-workspace"].ws-page .toast {
     min-height: 52px;
   }
-  [data-bb-plugin="scott-workspace"] .toast-action {
+  [data-bb-plugin="scott-workspace"].ws-page .toast-action {
     height: 44px;
     min-width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .toast-dismiss {
+  [data-bb-plugin="scott-workspace"].ws-page .toast-dismiss {
     width: 44px;
     height: 44px;
   }
 }
 @media (pointer: coarse) {
-  [data-bb-plugin="scott-workspace"] .gh,
-  [data-bb-plugin="scott-workspace"] .bcol-h {
+  [data-bb-plugin="scott-workspace"].ws-page .gh,
+  [data-bb-plugin="scott-workspace"].ws-page .bcol-h {
     height: auto;
     min-height: 48px;
   }
-  [data-bb-plugin="scott-workspace"] .gh .add,
-  [data-bb-plugin="scott-workspace"] .gh .hide,
-  [data-bb-plugin="scott-workspace"] .bcol-h .hide,
-  [data-bb-plugin="scott-workspace"] .bcol-h .add {
+  [data-bb-plugin="scott-workspace"].ws-page .gh .add,
+  [data-bb-plugin="scott-workspace"].ws-page .gh .hide,
+  [data-bb-plugin="scott-workspace"].ws-page .bcol-h .hide,
+  [data-bb-plugin="scott-workspace"].ws-page .bcol-h .add {
     opacity: 1;
     width: 44px;
     height: 44px;
     margin-left: 0;
   }
-  [data-bb-plugin="scott-workspace"] .gh .hide {
+  [data-bb-plugin="scott-workspace"].ws-page .gh .hide {
     margin-left: auto;
   }
-  [data-bb-plugin="scott-workspace"] .bulk button,
-  [data-bb-plugin="scott-workspace"] .save-state .btn,
-  [data-bb-plugin="scott-workspace"] .ti-retry {
+  [data-bb-plugin="scott-workspace"].ws-page .bulk button,
+  [data-bb-plugin="scott-workspace"].ws-page .save-state .btn,
+  [data-bb-plugin="scott-workspace"].ws-page .ti-retry {
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
   }
-  [data-bb-plugin="scott-workspace"] .pjtabs {
+  [data-bb-plugin="scott-workspace"].ws-page .pjtabs {
     height: auto;
     min-height: 52px;
   }
-  [data-bb-plugin="scott-workspace"] .empty-state .btn {
+  [data-bb-plugin="scott-workspace"].ws-page .empty-state .btn {
     min-height: 44px;
     min-width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .pjtab,
-  [data-bb-plugin="scott-workspace"] .pj-more {
-    min-height: 44px;
-    min-width: 44px;
-    justify-content: center;
-  }
-  [data-bb-plugin="scott-workspace"] .pj-input {
-    min-height: 44px;
-  }
-  [data-bb-plugin="scott-workspace"] .tags-sheet .btn {
+  [data-bb-plugin="scott-workspace"].ws-page .pjtab,
+  [data-bb-plugin="scott-workspace"].ws-page .pj-more {
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
   }
-  [data-bb-plugin="scott-workspace"] .st-grip {
+  [data-bb-plugin="scott-workspace"].ws-page .pj-input {
+    min-height: 44px;
+  }
+  [data-bb-plugin="scott-workspace"].ws-page .tags-sheet .btn {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+  [data-bb-plugin="scott-workspace"].ws-page .st-grip {
     display: none;
   }
-  [data-bb-plugin="scott-workspace"] .st-th,
-  [data-bb-plugin="scott-workspace"] .st-tr {
+  [data-bb-plugin="scott-workspace"].ws-page .st-th,
+  [data-bb-plugin="scott-workspace"].ws-page .st-tr {
     grid-template-columns: 44px minmax(0, 1fr) 48px 92px;
   }
-  [data-bb-plugin="scott-workspace"] .st-th span:first-child {
+  [data-bb-plugin="scott-workspace"].ws-page .st-th span:first-child {
     grid-column: 2;
   }
-  [data-bb-plugin="scott-workspace"] .st-th span:last-child {
+  [data-bb-plugin="scott-workspace"].ws-page .st-th span:last-child {
     grid-column: 3;
   }
-  [data-bb-plugin="scott-workspace"] .st-dot,
-  [data-bb-plugin="scott-workspace"] .st-acts .ib {
+  [data-bb-plugin="scott-workspace"].ws-page .st-dot,
+  [data-bb-plugin="scott-workspace"].ws-page .st-acts .ib {
     width: 44px;
     height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .st-name {
+  [data-bb-plugin="scott-workspace"].ws-page .st-name {
     min-height: 44px;
     display: flex;
     align-items: center;
   }
-  [data-bb-plugin="scott-workspace"] .st-acts {
+  [data-bb-plugin="scott-workspace"].ws-page .st-acts {
     opacity: 1;
   }
-  [data-bb-plugin="scott-workspace"] .st-in,
-  [data-bb-plugin="scott-workspace"] .st-nf .st-in {
+  [data-bb-plugin="scott-workspace"].ws-page .st-in,
+  [data-bb-plugin="scott-workspace"].ws-page .st-nf .st-in {
     min-height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .st-swatch {
+  [data-bb-plugin="scott-workspace"].ws-page .st-swatch {
     width: 44px;
     height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .st-pop {
+  [data-bb-plugin="scott-workspace"].ws-page .st-pop {
     grid-template-columns: repeat(6, 44px);
   }
   [data-bb-plugin="scott-workspace"],
   [data-bb-plugin="scott-workspace"][data-density] {
     --row-h: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .vh {
+  [data-bb-plugin="scott-workspace"].ws-page .vh {
     height: auto;
     min-height: 60px;
   }
-  [data-bb-plugin="scott-workspace"] .vh .btn,
-  [data-bb-plugin="scott-workspace"] .vh .seg button,
-  [data-bb-plugin="scott-workspace"] .hchip {
+  [data-bb-plugin="scott-workspace"].ws-page .vh .btn,
+  [data-bb-plugin="scott-workspace"].ws-page .vh .seg button,
+  [data-bb-plugin="scott-workspace"].ws-page .hchip {
     min-height: 44px;
     min-width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .row .subc {
+  [data-bb-plugin="scott-workspace"].ws-page .row .subc {
     min-height: 44px;
     border-color: transparent;
   }
-  [data-bb-plugin="scott-workspace"] .row .pk {
+  [data-bb-plugin="scott-workspace"].ws-page .row .pk {
     width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .subck {
+  [data-bb-plugin="scott-workspace"].ws-page .subck {
     width: 44px;
     height: 44px;
   }
   /* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
-  [data-bb-plugin="scott-workspace"] .row .sub-add {
+  [data-bb-plugin="scott-workspace"].ws-page .row .sub-add {
     opacity: 1;
     width: 44px;
     height: 44px;
   }
   /* Full-row target; drawn like the task page's add row, without the inline edit box a 44px input would clip. */
-  [data-bb-plugin="scott-workspace"] .sub-adding input {
+  [data-bb-plugin="scott-workspace"].ws-page .sub-adding input {
     min-height: 44px;
     box-shadow: none;
     background: none;
   }
-  [data-bb-plugin="scott-workspace"] .qa .qc,
-  [data-bb-plugin="scott-workspace"] .qa .btn,
-  [data-bb-plugin="scott-workspace"] .qa .tog {
+  [data-bb-plugin="scott-workspace"].ws-page .qa .qc,
+  [data-bb-plugin="scott-workspace"].ws-page .qa .btn,
+  [data-bb-plugin="scott-workspace"].ws-page .qa .tog {
     min-height: 44px;
     min-width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .qa .qhead .qx {
+  [data-bb-plugin="scott-workspace"].ws-page .qa .qhead .qx {
     width: 44px;
     height: 44px;
     margin: 0;
   }
-  [data-bb-plugin="scott-workspace"] .qa textarea {
+  [data-bb-plugin="scott-workspace"].ws-page .qa textarea {
     min-height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .qhead {
+  [data-bb-plugin="scott-workspace"].ws-page .qhead {
     min-height: 52px;
   }
-  [data-bb-plugin="scott-workspace"] .dprop,
-  [data-bb-plugin="scott-workspace"] .dpop .linkbtn,
-  [data-bb-plugin="scott-workspace"] .ctxm .opt,
-  [data-bb-plugin="scott-workspace"] .dpop .dsel {
+  [data-bb-plugin="scott-workspace"].ws-page .dprop,
+  [data-bb-plugin="scott-workspace"].ws-page .dpop .linkbtn,
+  [data-bb-plugin="scott-workspace"].ws-page .ctxm .opt,
+  [data-bb-plugin="scott-workspace"].ws-page .dpop .dsel,
+  [data-bb-plugin="scott-workspace"].ws-page .qpicker .opt,
+  [data-bb-plugin="scott-workspace"].ws-page .qpicker-search,
+  [data-bb-plugin="scott-workspace"].ws-page .pgh {
     min-height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .dprop,
-  [data-bb-plugin="scott-workspace"] .dpop .tog,
-  [data-bb-plugin="scott-workspace"] .dpop .seg button {
+  [data-bb-plugin="scott-workspace"].ws-page .qpicker-reset {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  [data-bb-plugin="scott-workspace"].ws-page .dprop,
+  [data-bb-plugin="scott-workspace"].ws-page .dpop .tog,
+  [data-bb-plugin="scott-workspace"].ws-page .dpop .seg button {
     min-height: 44px;
     min-width: 44px;
     justify-content: center;
@@ -3027,34 +3059,34 @@
 }
 @media (pointer: coarse), (max-width: 640px) {
   /* The task page's controls a finger taps, on a phone however its pointer reports. */
-  [data-bb-plugin="scott-workspace"] .tp-head .crumb,
-  [data-bb-plugin="scott-workspace"] .tp-ib,
-  [data-bb-plugin="scott-workspace"] .tp-side .tp-prop,
-  [data-bb-plugin="scott-workspace"] .subtask-plus {
+  [data-bb-plugin="scott-workspace"].ws-page .tp-head .crumb,
+  [data-bb-plugin="scott-workspace"].ws-page .tp-ib,
+  [data-bb-plugin="scott-workspace"].ws-page .tp-side .tp-prop,
+  [data-bb-plugin="scott-workspace"].ws-page .subtask-plus {
     min-height: 44px;
     min-width: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .tp-title {
+  [data-bb-plugin="scott-workspace"].ws-page .tp-title {
     min-height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .tp-subhead {
+  [data-bb-plugin="scott-workspace"].ws-page .tp-subhead {
     min-height: 52px;
   }
-  [data-bb-plugin="scott-workspace"] .tp-check {
+  [data-bb-plugin="scott-workspace"].ws-page .tp-check {
     width: 44px;
     height: 44px;
   }
-  [data-bb-plugin="scott-workspace"] .subtasks .chk .subtask-field,
-  [data-bb-plugin="scott-workspace"] .subtasks .chk.subtask-add {
+  [data-bb-plugin="scott-workspace"].ws-page .subtasks .chk .subtask-field,
+  [data-bb-plugin="scott-workspace"].ws-page .subtasks .chk.subtask-add {
     min-height: 44px;
   }
   /* The add row grows to hold its 44px plus and field instead of a fixed 36px the plus spills out of. */
-  [data-bb-plugin="scott-workspace"] .tp-subs .chk.subtask-add {
+  [data-bb-plugin="scott-workspace"].ws-page .tp-subs .chk.subtask-add {
     height: auto;
     padding-block: 0;
   }
   /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
-  [data-bb-plugin="scott-workspace"] .subtasks .chk .subtask-field {
+  [data-bb-plugin="scott-workspace"].ws-page .subtasks .chk .subtask-field {
     padding-block: 12px;
   }
 }

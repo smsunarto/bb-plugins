@@ -265,7 +265,8 @@ export interface UI {
   language: LanguagePref;
   /** Your profile: this device's copy of the one in Convex prefs (integrationsData useSharedPrefs). */
   profile: Profile;
-  flash: { id: string; n: number } | null;
+  /** Workspace: the task a quick add just created, kept mounted in the list window so it can be scrolled to (no fill). */
+  reveal: string | null;
   /** Bumped every 20 seconds so time-based labels refresh. */
   tick: number;
 }
@@ -422,7 +423,7 @@ let state: UI = {
   flightOffered: true,
   settingsSection: "general",
   toasts: [],
-  flash: null,
+  reveal: null,
   tick: 0,
 };
 

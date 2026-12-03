@@ -71,26 +71,33 @@ const SOURCES: { file: string; to?: string; keep?: [number, number][] }[] = [
 ];
 
 /**
- * yoji's palette as bb tokens. yoji's names stay so its rules read as they did; `--card`, `--popover`, `--muted` and
- * `--ink` mean the same in both apps, so bb's own values apply. Hover fills step up through bb's state tokens, so a
- * hovered control is always lighter than at rest.
+ * yoji's palette as bb tokens (BBP-266, look C): yoji's neutral ladder, scrim, shadows and edges, each read from the
+ * nearest bb or Monokai token, with bb's accent, hues and UI font. yoji's names stay so its rules read as they did.
+ *
+ * - Surfaces lift as yoji's do: page < card (recessed solid) < popover and hovered card (raised solid).
+ * - Edges are translucent ink (Monokai's soft edge and edge tokens), fills step 4% → 6% → 8% → 14% through bb's layers,
+ *   and a modal picker dims the page with Monokai's soft scrim. Under another palette the Monokai-only tokens fall back
+ *   to bb's own.
+ * - Text keeps bb's ladder: yoji's 34% tertiary text would fail the 4.5:1 floor Monokai's contract sets for text.
+ * - Tomorrow and In Progress take the bright yellow (--ansi-11), so they read apart from Today's orange: Monokai's
+ *   --attention is the same colour as --warning.
  */
 const TOKENS = `
   --ws-sat:env(safe-area-inset-top,0px);--ws-sab:env(safe-area-inset-bottom,0px);
   --dur-instant:100ms;--dur-fast:150ms;--dur-base:200ms;--dur-slow:250ms;--dur-long:600ms;--dur-highlight:1200ms;
   --ease-standard:cubic-bezier(.35,.67,.04,.98);--ease-enter:cubic-bezier(.23,1,.32,1);--ease-exit:cubic-bezier(.4,0,1,1);
-  --bg:var(--background);--panel:var(--background);--card-hover:var(--accent);
+  --bg:var(--background);--panel:var(--background);--card:var(--surface-recessed-solid);--card-hover:var(--surface-raised-solid);--popover:var(--surface-raised-solid);
   --text:var(--foreground);--text-2:var(--muted-foreground);--text-3:var(--subtle-foreground);--icon:var(--subtle-foreground);
-  --b1:var(--border);--b2:var(--border);--b3:var(--input);
-  --sec:var(--state-hover);--sec-h:var(--state-active);--section:var(--surface-raised);--tab-h:var(--state-hover);
-  --hl:var(--state-hover);--hover:var(--state-hover);--row-hover:var(--state-hover);--faint:var(--surface-recessed);--well:var(--surface-recessed);
-  --hair:var(--border);--shine:var(--border);--flash:var(--state-active);--thumb:var(--state-active);--dash:var(--input);
-  --sunken:var(--surface-recessed);--scrim:var(--surface-scrim);
-  --focus:var(--ring);--sel:var(--state-active);
+  --b1:var(--bb-monokai-edge-soft,var(--border));--b2:var(--bb-monokai-edge,var(--border));--b3:var(--input);
+  --sec:var(--state-hover);--sec-h:var(--surface-selected);--section:var(--surface-recessed);--tab-h:var(--surface-raised);
+  --hl:var(--border-seam);--hover:var(--surface-recessed);--row-hover:var(--surface-recessed);--faint:var(--surface-recessed);--well:var(--surface-recessed);
+  --hair:var(--surface-raised);--shine:var(--state-hover);--thumb:var(--state-hover);--dash:var(--state-active);
+  --sunken:var(--surface-recessed);--scrim:var(--bb-monokai-scrim-soft,var(--surface-scrim));
+  --focus:var(--ring);--sel:var(--surface-raised);
   --focus-ring:inset 0 0 0 1px var(--focus);--focus-ring-round:0 0 0 2px var(--focus);--focus-ring-gap:0 0 0 2px var(--popover),0 0 0 3.5px var(--text-2);
-  --sh-overlay:var(--shadow-md);--sh-pop:var(--shadow-lg);--sh-card:var(--shadow-xs);--sh-lift:var(--shadow-lift);--sh-xlift:var(--shadow-lift);--sh-toast:var(--shadow-lg);
+  --sh-overlay:var(--shadow-md);--sh-pop:var(--shadow-xl);--sh-card:var(--shadow-xs);--sh-lift:var(--shadow-lift);--sh-xlift:var(--shadow-lift);--sh-toast:var(--shadow-lg);
   --acc:var(--primary);--acc-soft:var(--surface-selected);--acc-ink:var(--primary);--acc-fill:var(--primary);--on-acc:var(--primary-foreground);
-  --red:var(--destructive-text);--orange:var(--warning);--yellow:var(--attention);--green:var(--success);--purple:var(--ansi-5);--blue:var(--ansi-4);
+  --red:var(--destructive-text);--orange:var(--warning);--yellow:var(--ansi-11);--green:var(--success);--purple:var(--ansi-5);--blue:var(--ansi-4);
   --on-warn:var(--attention-foreground);--knob:var(--muted-foreground);--knob-sh:none;
   --md-bg:var(--popover);--md-line:var(--border);--md-sh:var(--shadow-lg);--md-text:var(--popover-foreground);--md-dim:var(--muted-foreground);
   --md-task:var(--foreground);--md-done:var(--subtle-foreground);--md-item:var(--foreground);--md-hover:var(--state-hover);
@@ -116,84 +123,102 @@ ${ROOT} .pj-more:hover{background:var(--sec);color:var(--text)}
 ${ROOT} .pjtab.pj-new{color:var(--text-3)}`;
 
 /**
+ * The selector prefix for NARROW's rules: the page root's class outranks every base rule's root, so a touch size wins
+ * over a size set in a sheet that loads after styles.css (QuickAdd.css, subtasks.css, TaskPage.css).
+ */
+const TOUCH = `${ROOT}.ws-page`;
+
+/** A popover the keyboard opened keeps no entrance (inputMode.ts); after `.pop.modal.ck` so it wins on order. */
+const STILL = `${TOUCH} .pop[data-still]{animation:none}`;
+
+/** One line ending in an ellipsis: titles, names and labels at every width (BBP-285). */
+const ONE_LINE = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+
+/**
  * Below 600px, and on touch, where yoji never ran: last in the sheet, so it overrides the rules it narrows. Modals and
  * popovers sit fixed over the viewport, outside the `ws` container, so a viewport query fits them to a phone. Touch gives
  * rows and the controls on them a 44px target (AGENTS.md, Touch targets).
  */
 const NARROW = `@media (max-width:640px){
-${ROOT} .pop.modal,${ROOT} .pop.modal.ck{width:calc(100vw - 16px)}
-${ROOT} .keys-sheet{max-height:calc(85dvh - 16px);overflow-y:auto}
-${ROOT} .keys-sheet .ks-grid{grid-template-columns:1fr}
-${ROOT} .bpop,${ROOT} .dpop{max-width:calc(100vw - 16px)}
-${ROOT} .st-dialog{width:calc(100% - 16px)}
-${ROOT} .st-ph{flex-wrap:wrap}
+${TOUCH} .pop.modal,${TOUCH} .pop.modal.ck{width:calc(100vw - 16px)}
+${TOUCH} .keys-sheet{max-height:calc(85dvh - 16px);overflow-y:auto}
+${TOUCH} .keys-sheet .ks-grid{grid-template-columns:1fr}
+${TOUCH} .bpop,${TOUCH} .dpop{max-width:calc(100vw - 16px)}
+${TOUCH} .st-dialog{width:calc(100% - 16px)}
+${TOUCH} .st-ph{flex-wrap:wrap}
 }
 @container ws (max-width:600px){
-${ROOT} .row>.opt-col{display:none}
-${ROOT} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:calc(var(--spacing) * 2.5);padding:0 calc(var(--spacing) * 3)}
-${ROOT} .gh,${ROOT} .vh{padding:0 calc(var(--spacing) * 2) 0 calc(var(--spacing) * 3)}
-${ROOT} .row .meta .tag{display:none}
-${ROOT} .bulk{left:calc(var(--spacing) * 2);right:calc(var(--spacing) * 2);bottom:calc(var(--spacing) * 2 + env(safe-area-inset-bottom));transform:none;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;animation-name:ws-bulk-in-narrow}
-${ROOT} .bulk button{flex:none}
-${ROOT} .bulk kbd{display:none}
-${ROOT} .bulk .cnt{position:sticky;left:0;z-index:1;align-self:stretch;display:flex;align-items:center;background:var(--popover)}
-${ROOT} .bulk .bx{position:sticky;right:0;z-index:1;background:var(--popover);border-left:1px solid var(--b2);border-radius:0}
-${ROOT} .bulk{padding-inline:0}
-${ROOT} .bulk .cnt{padding-left:calc(var(--spacing) * 3)}
+${TOUCH} .row>.opt-col{display:none}
+${TOUCH} .row{grid-template-columns:16px minmax(0,1fr) auto;column-gap:calc(var(--spacing) * 2.5);padding:0 calc(var(--spacing) * 3)}
+${TOUCH} .gh,${TOUCH} .vh{padding:0 calc(var(--spacing) * 2) 0 calc(var(--spacing) * 3)}
+${TOUCH} .row .meta .tag{display:none}
+/* The header's List and Board give way on a phone; the Display popover picks the same layout. */
+${TOUCH} .vh .seg{display:none}
+${TOUCH} .bulk{left:calc(var(--spacing) * 2);right:calc(var(--spacing) * 2);bottom:calc(var(--spacing) * 2 + env(safe-area-inset-bottom));transform:none;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;animation-name:ws-bulk-in-narrow}
+${TOUCH} .bulk button{flex:none}
+${TOUCH} .bulk kbd{display:none}
+${TOUCH} .bulk .cnt{position:sticky;left:0;z-index:1;align-self:stretch;display:flex;align-items:center;background:var(--popover)}
+${TOUCH} .bulk .bx{position:sticky;right:0;z-index:1;background:var(--popover);border-left:1px solid var(--b2);border-radius:0}
+${TOUCH} .bulk{padding-inline:0}
+${TOUCH} .bulk .cnt{padding-left:calc(var(--spacing) * 3)}
 }
 @keyframes ws-bulk-in-narrow{from{opacity:0;transform:translateY(10px)}}
+/* Touch, and phone-wide windows whatever the pointer: the toast's controls take a finger. */
+@media (pointer:coarse),(max-width:640px){
+${TOUCH} #toasts{height:60px}
+${TOUCH} .toast{min-height:52px}
+${TOUCH} .toast-action{height:44px;min-width:44px}
+${TOUCH} .toast-dismiss{width:44px;height:44px}
+}
 @media (pointer:coarse){
-${ROOT} .gh,${ROOT} .bcol-h{height:auto;min-height:48px}
-${ROOT} .gh .add,${ROOT} .gh .hide,${ROOT} .bcol-h .hide,${ROOT} .bcol-h .add{opacity:1;width:44px;height:44px;margin-left:0}
-${ROOT} .gh .hide{margin-left:auto}
-${ROOT} .bulk button,${ROOT} .save-state .btn{min-height:44px;min-width:44px;justify-content:center}
-${ROOT} .pjtabs{height:auto;min-height:52px}
-${ROOT} .empty-state .btn{min-height:44px;min-width:44px}
-${ROOT} #toasts{height:60px}
-${ROOT} .toast{min-height:52px}
-${ROOT} .toast-action{height:44px;min-width:44px}
-${ROOT} .toast-dismiss{width:44px;height:44px}
-${ROOT} .pjtab,${ROOT} .pj-more{min-height:44px;min-width:44px;justify-content:center}
-${ROOT} .pj-input{min-height:44px}
-${ROOT} .tags-sheet .btn{min-height:44px;min-width:44px;justify-content:center}
-${ROOT} .st-grip{display:none}
-${ROOT} .st-th,${ROOT} .st-tr{grid-template-columns:44px minmax(0,1fr) 48px 92px}
-${ROOT} .st-th span:first-child{grid-column:2}
-${ROOT} .st-th span:last-child{grid-column:3}
-${ROOT} .st-dot,${ROOT} .st-acts .ib{width:44px;height:44px}
-${ROOT} .st-name{min-height:44px;display:flex;align-items:center}
-${ROOT} .st-acts{opacity:1}
-${ROOT} .st-in,${ROOT} .st-nf .st-in{min-height:44px}
-${ROOT} .st-swatch{width:44px;height:44px}
-${ROOT} .st-pop{grid-template-columns:repeat(6,44px)}
+${TOUCH} .gh,${TOUCH} .bcol-h{height:auto;min-height:48px}
+${TOUCH} .gh .add,${TOUCH} .gh .hide,${TOUCH} .bcol-h .hide,${TOUCH} .bcol-h .add{opacity:1;width:44px;height:44px;margin-left:0}
+${TOUCH} .gh .hide{margin-left:auto}
+${TOUCH} .bulk button,${TOUCH} .save-state .btn,${TOUCH} .ti-retry{min-height:44px;min-width:44px;justify-content:center}
+${TOUCH} .pjtabs{height:auto;min-height:52px}
+${TOUCH} .empty-state .btn{min-height:44px;min-width:44px}
+${TOUCH} .pjtab,${TOUCH} .pj-more{min-height:44px;min-width:44px;justify-content:center}
+${TOUCH} .pj-input{min-height:44px}
+${TOUCH} .tags-sheet .btn{min-height:44px;min-width:44px;justify-content:center}
+${TOUCH} .st-grip{display:none}
+${TOUCH} .st-th,${TOUCH} .st-tr{grid-template-columns:44px minmax(0,1fr) 48px 92px}
+${TOUCH} .st-th span:first-child{grid-column:2}
+${TOUCH} .st-th span:last-child{grid-column:3}
+${TOUCH} .st-dot,${TOUCH} .st-acts .ib{width:44px;height:44px}
+${TOUCH} .st-name{min-height:44px;display:flex;align-items:center}
+${TOUCH} .st-acts{opacity:1}
+${TOUCH} .st-in,${TOUCH} .st-nf .st-in{min-height:44px}
+${TOUCH} .st-swatch{width:44px;height:44px}
+${TOUCH} .st-pop{grid-template-columns:repeat(6,44px)}
 ${ROOT},${ROOT}[data-density]{--row-h:44px}
-${ROOT} .vh{height:auto;min-height:60px}
-${ROOT} .vh .btn,${ROOT} .vh .seg button,${ROOT} .hchip{min-height:44px;min-width:44px}
-${ROOT} .row .subc{min-height:44px;border-color:transparent}
-${ROOT} .row .pk{width:44px}
-${ROOT} .subck{width:44px;height:44px}
+${TOUCH} .vh{height:auto;min-height:60px}
+${TOUCH} .vh .btn,${TOUCH} .vh .seg button,${TOUCH} .hchip{min-height:44px;min-width:44px}
+${TOUCH} .row .subc{min-height:44px;border-color:transparent}
+${TOUCH} .row .pk{width:44px}
+${TOUCH} .subck{width:44px;height:44px}
 /* No hover on touch: the row's Add subtask shows, at a full-size target, like the group headers' Add. */
-${ROOT} .row .sub-add{opacity:1;width:44px;height:44px}
+${TOUCH} .row .sub-add{opacity:1;width:44px;height:44px}
 /* Full-row target; drawn like the task page's add row, without the inline edit box a 44px input would clip. */
-${ROOT} .sub-adding input{min-height:44px;box-shadow:none;background:none}
-${ROOT} .qa .qc,${ROOT} .qa .btn,${ROOT} .qa .tog{min-height:44px;min-width:44px}
-${ROOT} .qa .qhead .qx{width:44px;height:44px;margin:0}
-${ROOT} .qa textarea{min-height:44px}
-${ROOT} .qhead{min-height:52px}
-${ROOT} .dprop,${ROOT} .dpop .linkbtn,${ROOT} .ctxm .opt,${ROOT} .dpop .dsel{min-height:44px}
-${ROOT} .dprop,${ROOT} .dpop .tog,${ROOT} .dpop .seg button{min-height:44px;min-width:44px;justify-content:center}
+${TOUCH} .sub-adding input{min-height:44px;box-shadow:none;background:none}
+${TOUCH} .qa .qc,${TOUCH} .qa .btn,${TOUCH} .qa .tog{min-height:44px;min-width:44px}
+${TOUCH} .qa .qhead .qx{width:44px;height:44px;margin:0}
+${TOUCH} .qa textarea{min-height:44px}
+${TOUCH} .qhead{min-height:52px}
+${TOUCH} .dprop,${TOUCH} .dpop .linkbtn,${TOUCH} .ctxm .opt,${TOUCH} .dpop .dsel,${TOUCH} .qpicker .opt,${TOUCH} .qpicker-search,${TOUCH} .pgh{min-height:44px}
+${TOUCH} .qpicker-reset{min-height:44px;min-width:44px}
+${TOUCH} .dprop,${TOUCH} .dpop .tog,${TOUCH} .dpop .seg button{min-height:44px;min-width:44px;justify-content:center}
 }
 @media (pointer:coarse),(max-width:640px){
 /* The task page's controls a finger taps, on a phone however its pointer reports. */
-${ROOT} .tp-head .crumb,${ROOT} .tp-ib,${ROOT} .tp-side .tp-prop,${ROOT} .subtask-plus{min-height:44px;min-width:44px}
-${ROOT} .tp-title{min-height:44px}
-${ROOT} .tp-subhead{min-height:52px}
-${ROOT} .tp-check{width:44px;height:44px}
-${ROOT} .subtasks .chk .subtask-field,${ROOT} .subtasks .chk.subtask-add{min-height:44px}
+${TOUCH} .tp-head .crumb,${TOUCH} .tp-ib,${TOUCH} .tp-side .tp-prop,${TOUCH} .subtask-plus{min-height:44px;min-width:44px}
+${TOUCH} .tp-title{min-height:44px}
+${TOUCH} .tp-subhead{min-height:52px}
+${TOUCH} .tp-check{width:44px;height:44px}
+${TOUCH} .subtasks .chk .subtask-field,${TOUCH} .subtasks .chk.subtask-add{min-height:44px}
 /* The add row grows to hold its 44px plus and field instead of a fixed 36px the plus spills out of. */
-${ROOT} .tp-subs .chk.subtask-add{height:auto;padding-block:0}
+${TOUCH} .tp-subs .chk.subtask-add{height:auto;padding-block:0}
 /* The 44px field keeps its 20px line in the middle, level with the row's plus. */
-${ROOT} .subtasks .chk .subtask-field{padding-block:12px}
+${TOUCH} .subtasks .chk .subtask-field{padding-block:12px}
 }`;
 
 /**
@@ -316,6 +341,76 @@ const REWRITES: [string | RegExp, string][] = [
     ".pjtabs{height:44px;flex:none;display:flex;align-items:center;gap:calc(var(--spacing) * 0.5);padding:0 calc(var(--spacing) * 4.5);",
   ],
   ["#fff", "var(--on-acc)"],
+  // A row's failed title save (TitleRetry, BBP-250): Retry beside the title, never truncated with it.
+  [
+    ".btn.icon{",
+    "/* A row's failed title save (TitleRetry): Retry in the save-state red, after .btn so it wins; beside the title, never truncated with it. */\n.ti-retry{flex:none;background:none;color:var(--red)}\n.btn.icon{",
+  ],
+  // A picker opened by touch (Menu.tsx's touch class) gives each option a finger's height.
+  [".opt .lab{", "@media (pointer:coarse){.ck.touch .opt{height:44px}}\n.opt .lab{"],
+  // Undo waits on earlier saves (BBP-250): a disabled toast action dims and takes no hover.
+  [
+    ".toast-action:hover{background:var(--ink)}",
+    ".toast-action:not(:disabled):hover{background:var(--ink)}\n.toast-action:disabled{opacity:.4;cursor:default}",
+  ],
+  // Display's footer holds Recently removed on the left and Reset on the right (BBP-250).
+  [
+    ".dfoot2{display:flex;justify-content:flex-end;",
+    ".dfoot2{display:flex;justify-content:space-between;",
+  ],
+  // Titles and names stay on one line and end in an ellipsis at every width (BBP-285).
+  [".col-b{flex:0 0 272px;", ".col-b{flex:0 0 272px;min-width:0;"],
+  [".card{background:var(--card);", ".card{min-width:0;background:var(--card);"],
+  [".card-title{display:flex;", ".card-title{min-width:0;display:flex;"],
+  [
+    ".card-title>span{cursor:text}",
+    ".card-title>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text}",
+  ],
+  [".pjtab{height:28px;", ".pjtab{max-width:15rem;height:28px;"],
+  [".dlay{display:flex;", ".dlay{min-width:0;display:flex;"],
+  [".dlay .nm{font-size:12.5px;", `.dlay .nm{max-width:100%;${ONE_LINE};font-size:12.5px;`],
+  [".dlay .hint{font-size:11px;", `.dlay .hint{max-width:100%;${ONE_LINE};font-size:11px;`],
+  [".col-h .n{", `.col-h .nm{${ONE_LINE}}\n.col-h .n{`],
+  // A flex box can't end its text in an ellipsis, so the chip's icon and label sit inline.
+  [
+    ".qa .qc-content{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+    `.qa .qc-content{display:block;${ONE_LINE}}`,
+  ],
+  [
+    ".qa .qc-content>svg,.qa .qc-content>.dot{flex-shrink:0}",
+    ".qa .qc-content>svg,.qa .qc-content>.dot{display:inline-block;vertical-align:middle;margin:-2px 6px 0 0}",
+  ],
+  // At rest the task page title is one line fading at the edge (a textarea draws no ellipsis in WebKit); editing shows it all.
+  [
+    ".tp-title{width:100%;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-.025em;overflow:hidden;cursor:text}",
+    ".tp-title{width:100%;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-.025em;overflow:hidden;cursor:text}\n.tp-title:not(:focus){white-space:nowrap;mask-image:linear-gradient(to left,transparent,currentColor 32px)}",
+  ],
+  // The project header is clickable like a row, so it lightens on hover like one, over its sticky panel fill.
+  [
+    ".pgh .n{",
+    ".pgh:hover{background:linear-gradient(var(--row-hover),var(--row-hover)),var(--panel)}\n.pgh .n{",
+  ],
+  // Keyboard-opened popovers skip their entrance by length, not by removing it, so the entrance still starts and
+  // inputMode.ts can mark the popover still (STILL) before a click could replay it.
+  // No reveal fill on the row a quick add created (a688).
+  [".row.flash{animation:flash var(--dur-highlight) var(--ease-enter)}", ""],
+  ["@keyframes flash{0%,30%{background:var(--flash)}100%{background:transparent}}", ""],
+  [
+    ":root[data-input=key] .pop{animation:none}",
+    ":root[data-input=key] .pop{animation-duration:0s}",
+  ],
+  [
+    /(\.pjtab\{[^}]*\})/,
+    "$1\n/* A long project name ends in an ellipsis; the tab never wraps or runs off the strip. */\n.pjtab .pjname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+  ],
+  [
+    ".pgh .n{",
+    ".pgh .pgname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.pgh .chev,.pgh svg{flex:none}\n.pgh .n{",
+  ],
+  [
+    ".subtask-text{flex:0 1 auto;margin-right:auto;min-width:0;overflow-wrap:anywhere;cursor:text}",
+    ".subtask-text{flex:0 1 auto;margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text}",
+  ],
 ];
 
 /** Selectors for features Workspace cuts (calendar blocks, the sidebar, agents, the inbox, yoji's window chrome). */
@@ -381,8 +476,8 @@ function expand(selector: string): string[] {
   const inner = selector.slice(m.index + m[0].length, end - 1);
   const before = selector.slice(0, m.index);
   const after = selector.slice(end);
-  // `:where(:root:not(.pointer)) x` was yoji's "keyboard in use" guard; :focus-visible already covers it.
-  if (inner.startsWith(":root")) return expand(after.trimStart());
+  // `:where(:root:not(.pointer)) x` is yoji's "the keyboard moved focus" gate on focus rings (keyboard.ts input mode).
+  if (inner.startsWith(":root")) return expand(after.trimStart()).map((s) => `${KEY_FOCUS} ${s}`);
   return splitTop(inner).flatMap((alt) => expand(`${before}${alt}${after}`));
 }
 
@@ -393,12 +488,25 @@ function anchored(selector: string): boolean {
   return /^[a-z]|[.#[]/i.test(bare);
 }
 
+/**
+ * yoji gates focus rings and keyboard-opened popover motion on its input mode, marked on <html>. Workspace marks the
+ * page root instead (inputMode.ts): `data-pointer` from a click until a key moves focus, and
+ * `data-input` naming the last input. `.ws-page` names the page root alone; nested roots carry the plugin attribute too.
+ * The ring's gate sits in :where() so a ring weighs what yoji's did and a control's own focus rule still wins.
+ */
+const KEY_FOCUS = "\u0000key-focus";
+const PAGE_ROOT = `${ROOT}.ws-page`;
+
 function scopeSelector(selector: string): string[] {
   const renamed = selector.replace(/\.([\w-]+)/g, (m, name: string) =>
     RENAMES[name] ? `.${RENAMES[name]}` : m,
   );
   return expand(renamed).flatMap((s) => {
     if (AS_ROOT.has(s)) return [ROOT];
+    if (s.startsWith(`${KEY_FOCUS} `))
+      return [`${ROOT}:where(.ws-page:not([data-pointer])) ${s.slice(KEY_FOCUS.length + 1)}`];
+    if (s.startsWith(":root[data-input=key] "))
+      return [`${PAGE_ROOT}[data-input=key] ${s.slice(":root[data-input=key] ".length)}`];
     // yoji's density switch sat on <body>; the page root carries it here.
     if (s.startsWith("body[data-density")) return [ROOT + s.slice(4)];
     if (CUT.test(s)) return [];
@@ -432,11 +540,16 @@ function transform(container: Container, source: string): void {
     for (const s of selectors)
       if (!anchored(s)) problems.push(`${source}: universal-bucket selector ${s}`);
     rule.selector = selectors.join(",");
+    // A radius at least half the rule's height is a pill (yoji's 11px on a 22px chip): bb's largest step keeps it one.
+    const height = rule.nodes.find(
+      (n): n is Declaration =>
+        n.type === "decl" && n.prop === "height" && /^\d+(?:\.\d+)?px$/.test(n.value),
+    );
+    const pill = (n: number) => height !== undefined && n * 2 >= parseFloat(height.value);
     rule.walkDecls((d: Declaration) => {
       const r = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/.test(d.prop)
-        ? d.value.replace(
-            /(?<![\w.-])(\d+(?:\.\d+)?)px\b/g,
-            (px, n: string) => radius(Number(n)) ?? px,
+        ? d.value.replace(/(?<![\w.-])(\d+(?:\.\d+)?)px\b/g, (px, n: string) =>
+            pill(Number(n)) ? "var(--radius-2xl)" : (radius(Number(n)) ?? px),
           )
         : d.value;
       d.value = r;
@@ -524,7 +637,7 @@ function port(yoji: string): Map<string, string> {
     renameAnimations(root);
     widthQueries(root);
     let body = root.toString().replace(/\n{3,}/g, "\n\n");
-    if (file === "styles.css") body = `${ROOT}{${TOKENS}\n}\n${PAGE}\n${body}\n${NARROW}`;
+    if (file === "styles.css") body = `${ROOT}{${TOKENS}\n}\n${PAGE}\n${body}\n${STILL}\n${NARROW}`;
     const gated = parse(body);
     hoverOnly(gated);
     body = gated.toString();
@@ -535,12 +648,12 @@ function port(yoji: string): Map<string, string> {
   return out;
 }
 
-/** Every word in the plugin's .ts and .tsx files: a class no file mentions can match nothing. */
+/** Every word in the plugin's .ts and .tsx files, tests aside: a class no shipped file mentions can match nothing. */
 const sources = (dir = join(plugin, "src")): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory()
       ? sources(join(dir, e.name))
-      : /\.tsx?$/.test(e.name)
+      : /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)
         ? [join(dir, e.name)]
         : [],
   );

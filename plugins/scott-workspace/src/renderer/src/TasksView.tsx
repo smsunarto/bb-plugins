@@ -320,8 +320,6 @@ interface RowProps {
   editing: boolean;
   open: boolean;
   foldable: boolean;
-  /** The flash count while this row flashes, else 0. */
-  flash: number;
 }
 
 const sameRow = (a: RowProps, b: RowProps): boolean =>
@@ -341,7 +339,6 @@ const Row = memo(function Row({
   editing,
   open,
   foldable,
-  flash,
 }: RowProps) {
   const t = useT();
   const [drop, setDrop] = useState<"above" | null>(null);
@@ -352,8 +349,7 @@ const Row = memo(function Row({
   };
   return (
     <div
-      key={flash ? `f${flash}` : "r"}
-      className={`row ${sel ? "sel" : ""} ${picked ? "picked" : ""} ${task.status === "done" ? "done" : ""} ${flash ? "flash" : ""} ${drop ? "drop-above" : ""}`}
+      className={`row ${sel ? "sel" : ""} ${picked ? "picked" : ""} ${task.status === "done" ? "done" : ""} ${drop ? "drop-above" : ""}`}
       data-task={task._id}
       aria-selected={sel || picked}
       draggable={!editing}
@@ -957,73 +953,71 @@ function ProjectCrumb({ id }: { id: string }): ReactElement | null {
 /**
  * All and each project above the Tasks overview. The pick is remembered across launches. Workspace: yoji managed
  * projects in its sidebar, which is cut, so they're made, renamed and deleted here: New project at the end, and the
- * open project's actions behind its ⋯ (or a right-click or double-click on any project).
+ * open project's actions behind its ⋯ (or a right-click or double-click on any project). Like yoji's, the row shows
+ * only once a project exists; until then the view header's + starts the first one here (`adding`).
  */
-function ProjectTabs() {
+function ProjectTabs({ adding, setAdding }: { adding: boolean; setAdding: (on: boolean) => void }) {
   const ui = useUI(),
     m = useModel(),
     t = useT(),
     on = overviewTab(m, ui);
-  const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   return (
     <div className="pjtabs" role="tablist" aria-label={t("tasks.projects")}>
-      {m.projects.length
-        ? projectTabs(m).map((tab) => {
-            const p = m.project(tab.id);
-            if (p && renaming === p._id)
-              return (
-                <span key={p._id} className="pjtab on editing">
-                  <ProjectIcon c={p.color} icon={p.icon} />
-                  <NameInput
-                    initial={p.name}
-                    onDone={(v) => {
-                      setRenaming(null);
-                      if (v) renameProject(p._id, v);
-                    }}
-                  />
-                </span>
-              );
-            return (
-              <Fragment key={tab.id ?? "all"}>
-                <button
-                  role="tab"
-                  aria-selected={on === tab.id}
-                  className={`pjtab ${on === tab.id ? "on" : ""}`}
-                  onClick={() => setUI({ pjTab: tab.id, sel: null, picked: [] })}
-                  onDoubleClick={p ? () => setRenaming(p._id) : undefined}
-                  onContextMenu={
-                    p
-                      ? (e) => {
-                          e.preventDefault();
-                          openMenu(projectMenu(p._id, () => setRenaming(p._id)));
-                        }
-                      : undefined
-                  }
-                >
-                  {p ? (
-                    <ProjectIcon c={p.color} icon={p.icon} />
-                  ) : (
-                    <span className="pjall">{I.list}</span>
-                  )}
-                  <span className="pjname" title={tab.name}>
-                    {tab.name}
-                  </span>
-                </button>
-                {p && on === p._id ? (
-                  <button
-                    className="pj-more"
-                    aria-label={t("tasks.project.actionsFor", { name: p.name })}
-                    title={t("tasks.project.actions")}
-                    onClick={() => openMenu(projectMenu(p._id, () => setRenaming(p._id)))}
-                  >
-                    {I.dots}
-                  </button>
-                ) : null}
-              </Fragment>
-            );
-          })
-        : null}
+      {projectTabs(m).map((tab) => {
+        const p = m.project(tab.id);
+        if (p && renaming === p._id)
+          return (
+            <span key={p._id} className="pjtab on editing">
+              <ProjectIcon c={p.color} icon={p.icon} />
+              <NameInput
+                initial={p.name}
+                onDone={(v) => {
+                  setRenaming(null);
+                  if (v) renameProject(p._id, v);
+                }}
+              />
+            </span>
+          );
+        return (
+          <Fragment key={tab.id ?? "all"}>
+            <button
+              role="tab"
+              aria-selected={on === tab.id}
+              className={`pjtab ${on === tab.id ? "on" : ""}`}
+              onClick={() => setUI({ pjTab: tab.id, sel: null, picked: [] })}
+              onDoubleClick={p ? () => setRenaming(p._id) : undefined}
+              onContextMenu={
+                p
+                  ? (e) => {
+                      e.preventDefault();
+                      openMenu(projectMenu(p._id, () => setRenaming(p._id)));
+                    }
+                  : undefined
+              }
+            >
+              {p ? (
+                <ProjectIcon c={p.color} icon={p.icon} />
+              ) : (
+                <span className="pjall">{I.list}</span>
+              )}
+              <span className="pjname" title={tab.name}>
+                {tab.name}
+              </span>
+            </button>
+            {p && on === p._id ? (
+              <button
+                className="pj-more"
+                aria-label={t("tasks.project.actionsFor", { name: p.name })}
+                title={t("tasks.project.actions")}
+                onClick={() => openMenu(projectMenu(p._id, () => setRenaming(p._id)))}
+              >
+                {I.dots}
+              </button>
+            ) : null}
+          </Fragment>
+        );
+      })}
       {adding ? (
         <span className="pjtab on editing">
           <ProjectIcon />
@@ -1046,7 +1040,6 @@ function ProjectTabs() {
           onClick={() => setAdding(true)}
         >
           {I.plus}
-          {m.projects.length ? null : <span>{t("tasks.project.new")}</span>}
         </button>
       )}
     </div>
@@ -1273,7 +1266,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     ui.sel?.kind === "task" ? ui.sel.id : "",
     ui.editing,
     ui.peek,
-    ui.flash?.id,
+    ui.reveal,
     adding,
     adding && `+${adding}`,
     dragId,
@@ -1331,7 +1324,6 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
               editing={ui.editing === t._id}
               open={!ui.folded[t._id]}
               foldable={ui.showSubtasks && !ui.picked.length}
-              flash={ui.flash?.id === t._id ? ui.flash.n : 0}
             />,
           );
       }
@@ -1372,6 +1364,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     if (moved) remeasure((n) => n + 1);
   });
   const filtered = filterCount(ui.filters) > 0 || !!ui.tag;
+  const [pjAdding, setPjAdding] = useState(false);
   const total = gs.reduce((n, g) => n + g.items.length, 0);
   const shown = useLoadState(!loading);
   useLayoutEffect(() => {
@@ -1438,8 +1431,20 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
           <span>{I.sliders}</span>
           {t("tasks.display")}
         </button>
+        {ui.project || m.projects.length || pjAdding ? null : (
+          <button
+            className="btn ghost icon"
+            aria-label={t("tasks.project.new")}
+            title={t("tasks.project.new")}
+            onClick={() => setPjAdding(true)}
+          >
+            {I.plus}
+          </button>
+        )}
       </div>
-      {ui.project ? null : <ProjectTabs />}
+      {ui.project || !(m.projects.length || pjAdding) ? null : (
+        <ProjectTabs adding={pjAdding} setAdding={setPjAdding} />
+      )}
       <FilterBar />
       {shown === "loading" ? (
         <Skeleton />

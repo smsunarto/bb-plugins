@@ -491,3 +491,18 @@ taken from the npm package `@hugeicons/core-free-icons` 4.2.3 (<https://hugeicon
 the stroke-rounded set bb draws its own `Eye` and `EyeOff` icons from, so the Secrets
 form's Paste icon matches them. The package's `package.json` declares the MIT licence;
 the published package ships no licence file of its own.
+
+---
+
+## yoji — `firecrawl/yoji`
+
+The Workspace plugin's tasks UI in `plugins/scott-workspace/` is ported from
+[yoji](https://github.com/firecrawl/yoji) at commit `62f6881`, under the Apache License 2.0.
+Its look (neutrals, scrim, shadows, radii and text ladder) follows yoji's stylesheets,
+regenerated from them by `plugins/scott-workspace/scripts/port-css.ts` and mapped onto bb
+theme tokens. Each ported file carries yoji's header, and `plugins/scott-workspace/PORTING.md`
+lists every file and how it changed. The licence and yoji's NOTICE travel with the plugin as
+`plugins/scott-workspace/LICENSE` and `plugins/scott-workspace/NOTICE`.
+
+The yoji name, logo, blossom mark and app icons are trademarks of Firecrawl, are not licensed
+under the Apache License 2.0, and do not appear in the plugin's UI.

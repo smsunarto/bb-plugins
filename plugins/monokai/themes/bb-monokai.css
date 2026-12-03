@@ -232,6 +232,9 @@
   --readback-foreground: #ebebec8c;
   --subtle-foreground: #ebebec8c;
   --bb-monokai-faint: #ebebec4d;
+  --bb-monokai-edge-soft: #ebebec14;
+  --bb-monokai-edge: #ebebec1f;
+  --bb-monokai-scrim-soft: #00000073;
   --tertiary-foreground: #adada9;
   --info: #6796e6;
   --accent-foreground: #ebebec;
