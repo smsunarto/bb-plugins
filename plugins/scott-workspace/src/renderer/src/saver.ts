@@ -35,6 +35,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { t as tr } from "../../shared/i18n";
 import { documentText } from "../../shared/documentContent";
 import type { UndoEntry } from "../../shared/sync";
+import type { ChecklistItem } from "../../shared/types";
 import {
   answerOf,
   confirmedTask,
@@ -287,6 +288,8 @@ export interface LocalText {
   text: string;
   opened?: string;
   at?: number;
+  /** A subtask rename's: the subtask as the rename opened on it, which tells it from another of the same text. */
+  item?: ChecklistItem;
   /** Sent only by the person's own choice (see above). */
   held?: true;
   /**
@@ -822,17 +825,32 @@ function localGone(k: string): void {
   if (!v || getModel().task(id) || deletedBy(id) !== "elsewhere") return;
   if (told.get(`local:${k}`) === v.text) return;
   told.set(`local:${k}`, v.text);
-  const clipboard = globalThis.navigator?.clipboard;
-  toast(tr("tasks.save.gone"), false, "error", {
-    label: tr(clipboard ? "tasks.save.copy" : "tasks.save.dismiss"),
-    run: () =>
-      void (clipboard ? clipboard.writeText(v.text) : Promise.resolve())
-        .then(() => {
-          // Only the text the notification was about: a newer one typed since stays.
-          if (locals.get(k)?.text === v.text) dropLocal(id, slot);
-        })
-        .catch(() => undefined),
+  goneNotice(`local:${k}`, v.text, () => {
+    // Only the text the notification was about: a newer one typed since stays.
+    if (locals.get(k)?.text === v.text) dropLocal(id, slot);
   });
+}
+
+/**
+ * Tells the person that text kept for a task deleted elsewhere can't be saved, one notice per draft (`key`), with the
+ * text in it so it can be read anywhere. Copy text copies it and lets it go (`drop`); where the clipboard isn't available
+ * (not a secure context) the action is Dismiss.
+ */
+function goneNotice(key: string, text: string, drop: () => void): void {
+  const clipboard = globalThis.navigator?.clipboard;
+  toast(
+    tr("tasks.save.gone"),
+    false,
+    "error",
+    {
+      label: tr(clipboard ? "tasks.save.copy" : "tasks.save.dismiss"),
+      run: () =>
+        void (clipboard ? clipboard.writeText(text) : Promise.resolve())
+          .then(drop)
+          .catch(() => undefined),
+    },
+    { key, text },
+  );
 }
 
 /** Sends a field's failed draft again. */
@@ -1079,17 +1097,9 @@ function goneElsewhere(k: string, d: Draft, field: Field): void {
   const stamp = `${d.gen}:${d.edit ?? ""}`;
   if (told.get(k) === stamp) return;
   told.set(k, stamp);
-  const text = field === "notes" ? documentText(d.notes) : d.notes;
-  const clipboard = globalThis.navigator?.clipboard;
   const mark = markOf(k, d);
-  toast(tr("tasks.save.gone"), false, "error", {
-    label: tr(clipboard ? "tasks.save.copy" : "tasks.save.dismiss"),
-    run: () =>
-      void (clipboard ? clipboard.writeText(text) : Promise.resolve())
-        .then(() => {
-          if (stillDraft(mark)) discard(...parse(k));
-        })
-        .catch(() => undefined),
+  goneNotice(k, field === "notes" ? documentText(d.notes) : d.notes, () => {
+    if (stillDraft(mark)) discard(...parse(k));
   });
 }
 

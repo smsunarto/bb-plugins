@@ -21,6 +21,21 @@ describe("toast feedback", () => {
     expect(getUI().toasts.map((t) => t.msg)).toEqual(["two", "three", "four"]);
   });
 
+  it("brings back a notice about kept text that the limit pushed out, once a toast leaves (BBP-291 review 2)", () => {
+    const run = () => undefined;
+    for (const n of [1, 2, 3, 4])
+      toast(
+        "Kept",
+        false,
+        "error",
+        { label: "Copy text", run },
+        { key: `d${n}`, text: `draft ${n}` },
+      );
+    expect(getUI().toasts.map((t) => t.about?.text)).toEqual(["draft 2", "draft 3", "draft 4"]);
+    dismissToast(getUI().toasts[0].id);
+    expect(getUI().toasts.map((t) => t.about?.text)).toEqual(["draft 3", "draft 4", "draft 1"]);
+  });
+
   it("dismisses only the requested notification", () => {
     toast("first");
     toast("second");

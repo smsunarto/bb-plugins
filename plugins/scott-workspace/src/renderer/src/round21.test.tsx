@@ -755,3 +755,260 @@ it("review 1, #4: the Add link card is read-only while its row's Redo is out", a
   act(() => root.unmount());
   host.remove();
 });
+
+// BBP-291 review round 2.
+
+// #1: a failed rename coming back opens on its subtask without taking the keyboard from the editor the person is in.
+it("review 2, #1: a failed rename coming back doesn't take focus from another subtask's unfinished rename", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: {
+      checklist: [
+        { text: "Alpha", done: false },
+        { text: "Bravo", done: false },
+      ],
+    },
+  });
+  const w = await window("W");
+  const shown = await page(w, id);
+  const textOf = (t: string) =>
+    [...shown.host.querySelectorAll<HTMLElement>(".subtask-text")].find(
+      (e) => e.textContent === t,
+    )!;
+  act(() => textOf("Alpha").click());
+  const alpha = shown.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  setValue(alpha, "Alpha after failure");
+  w.mode = "holdRequest";
+  await act(async () => {
+    press(alpha, "Enter");
+    await settle();
+  });
+  act(() => textOf("Bravo").click());
+  const bravo = shown.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  setValue(bravo, "still typing Br");
+  expect(document.activeElement).toBe(bravo);
+  const run = ws.run.bind(ws);
+  ws.run = () => {
+    throw new Error("Refused");
+  };
+  await act(async () => {
+    w.mode = "online";
+    await w.release();
+    await settle();
+  });
+  ws.run = run;
+  // Alpha's text is back in its editor, and Bravo's editor still has the keyboard: nothing of Bravo's was submitted.
+  expect(values(shown.host)).toEqual(
+    expect.arrayContaining(["Alpha after failure", "still typing Br"]),
+  );
+  expect(document.activeElement).toBe(bravo);
+  await act(async () => {
+    await w.sync();
+    await settle();
+  });
+  expect(ws.snapshot().tasks[0]!.checklist.map((i) => i.text)).toEqual(["Alpha", "Bravo"]);
+  shown.done();
+});
+
+// #2: a rename lands on the subtask it was typed over, wherever a peer moved it, or nowhere: never on another subtask.
+for (const mutation of [
+  "append",
+  "reorder",
+  "delete-edited",
+  "delete-before",
+  "insert-before",
+  "duplicate-swap",
+] as const)
+  for (const state of ["active", "held", "keyed-held"] as const)
+    it(`review 2, #2: a ${state} rename after a peer's ${mutation} writes no other subtask`, async () => {
+      const ws = resetServer(),
+        id = ws.run({ kind: "createTask", task: card() }).taskId!;
+      const duplicate = mutation === "duplicate-swap";
+      const first = { text: duplicate ? "Repeat" : "Alpha", done: false },
+        second = { text: duplicate ? "Repeat" : "Bravo", done: duplicate },
+        third = { text: "Charlie", done: false };
+      let items = [first, second, third];
+      const update = () => ws.run({ kind: "updateTask", id, patch: { checklist: items } });
+      update();
+      const w = await window("A");
+      await w.sync();
+      if (state !== "active") {
+        let h = 0x811c9dc5;
+        for (const ch of second.text) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
+        // Kept by a page before review 2: by its place and text only, in the shared slot or the round-1 key.
+        w.saver.keepLocal(
+          id,
+          state === "held" ? "subtask-edit" : `subtask-edit-1-${(h >>> 0).toString(36)}`,
+          { text: MARK, at: 1, opened: second.text, held: true },
+        );
+      }
+      const A = await page(w, id);
+      const field = () => A.host.querySelector<HTMLTextAreaElement>("[data-subtask] textarea");
+      if (state === "active") {
+        act(() => A.host.querySelectorAll<HTMLElement>(".subtask-text")[1]!.click());
+        setValue(field()!, MARK);
+      }
+      if (mutation === "append") items.push({ text: "Delta", done: false });
+      if (mutation === "reorder" || duplicate) items = [second, first, third];
+      if (mutation === "delete-edited") items = [first, third];
+      if (mutation === "delete-before") items = [second, third];
+      if (mutation === "insert-before") items = [{ text: "Delta", done: false }, ...items];
+      update();
+      await act(async () => {
+        await w.sync();
+        await settle();
+      });
+      if (duplicate && state !== "active" && field()) press(field()!, "Enter");
+      await act(async () => {
+        A.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+        await settle();
+        await w.sync();
+      });
+      const after = ws.snapshot().tasks[0]!.checklist;
+      // Every subtask but the one renamed is as the peer left it, and the renamed one is the subtask typed over.
+      const changed = after.findIndex((v, i) => v.text !== items[i]!.text);
+      if (changed !== -1) expect(items[changed]).toBe(second);
+      expect(after.length).toBe(items.length);
+      // The text is never lost: written to its subtask, or still kept and shown.
+      if (changed === -1) {
+        expect(storedTexts()).toContain(MARK);
+        expect(values(A.host).join(" ")).toContain(MARK);
+      }
+      A.done();
+    });
+
+// #3: a rename's key is made when its editor opens, so a later rename of a subtask that came back can't take the key
+// that holds an orphaned rename's only stored copy.
+it("review 2, #3: a new rename of a subtask that came back keeps the orphan's stored copy", async () => {
+  const { ws, id } = withItem();
+  const w = await window("W");
+  const A = await page(w, id);
+  const aText = "Add draft " + "a".repeat(120),
+    rText = "Rename draft " + "r".repeat(120);
+  setValue(A.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!, aText);
+  act(() => A.host.querySelector<HTMLElement>(".subtask-text")!.click());
+  setValue(A.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, rText);
+  A.done();
+  // A peer removes the subtask; the page opens again where the joined add can't be stored.
+  ws.run({ kind: "updateTask", id, patch: { checklist: [] } });
+  await w.sync();
+  quota.max = 250;
+  const B = await page(w, id);
+  // The peer puts the subtask back as it was, and a short rename of it is typed.
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: { checklist: [{ text: "Original item", done: false }] },
+  });
+  await act(async () => {
+    await w.sync();
+    await settle();
+  });
+  act(() => B.host.querySelector<HTMLElement>(".subtask-text")!.click());
+  setValue(B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, "short");
+  expect(storedTexts()).toEqual(expect.arrayContaining([aText, rText, "short"]));
+  B.done();
+  w.close();
+  quota.max = Infinity;
+  const fresh = await window("Reload");
+  const C = await page(fresh, id);
+  const shownText = values(C.host).join(" ");
+  for (const text of [aText, rText, "short"]) expect(shownText).toContain(text);
+  C.done();
+});
+
+/** Draws tab `w`'s toasts from the real store. */
+async function drawToasts(w: Tab) {
+  w.liveToasts = true;
+  stubBrowser();
+  const { Toasts } = await import("./Toasts");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(createElement(Toasts));
+    await settle();
+  });
+  return {
+    host,
+    done: () => {
+      act(() => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+/** A task with an unfinished subtask and Add link text, deleted in another window; the page reloaded after. */
+async function draftsOnDeleted(locks: boolean) {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const a = await window("A", locks);
+  await a.sync();
+  a.saver.keepLocal(id, "subtask", { text: "pending subtask" });
+  const d = await openDialog(a, id, "link");
+  setValue(d.field, "https://example.com/gone");
+  ws.run({ kind: "deleteTask", id });
+  d.done();
+  a.close();
+  const f = await window("Reload", locks);
+  await f.sync();
+  await settle();
+  // The notices came as the page opened: shown now in the real store, as the page draws them.
+  const shown = await drawToasts(f);
+  const store = await import("./store");
+  await act(async () => {
+    // A copy: showing each adds it to `toasts` again.
+    const said = f.toasts.slice();
+    for (const a of said) store.toast(...(a as Parameters<typeof store.toast>));
+    await settle();
+  });
+  return { f, shown };
+}
+const noticeOf = (host: HTMLElement, text: string) =>
+  [...host.querySelectorAll<HTMLElement>(".toast")].find(
+    (t) => t.querySelector(".toast-about")?.textContent === text,
+  );
+
+// #4: each draft of a deleted task gets its own notice and its own Copy.
+it("review 2, #4: two drafts on a task deleted elsewhere each get a notice with Copy", async () => {
+  const { f, shown } = await draftsOnDeleted(true);
+  const sub = noticeOf(shown.host, "pending subtask"),
+    link = noticeOf(shown.host, "https://example.com/gone");
+  expect(sub).toBeTruthy();
+  expect(link).toBeTruthy();
+  const copy = (n: HTMLElement) =>
+    [...n.querySelectorAll("button")].find((b) => b.textContent === "Copy text")!;
+  await act(async () => {
+    copy(link!).click();
+    await settle();
+  });
+  expect(f.copied.at(-1)).toBe("https://example.com/gone");
+  expect(storedTexts()).not.toContain("https://example.com/gone");
+  // The other draft's notice and its Copy are still there.
+  const left = noticeOf(shown.host, "pending subtask")!;
+  await act(async () => {
+    copy(left).click();
+    await settle();
+  });
+  expect(f.copied.at(-1)).toBe("pending subtask");
+  expect(storedTexts()).not.toContain("pending subtask");
+  shown.done();
+});
+
+// #5: without a clipboard (not a secure context) the notice shows the kept text, offering Dismiss and no Copy.
+it("review 2, #5: without a clipboard the notice shows the kept text itself", async () => {
+  const { shown } = await draftsOnDeleted(false);
+  const link = noticeOf(shown.host, "https://example.com/gone")!;
+  expect(link).toBeTruthy();
+  const about = link.querySelector<HTMLElement>(".toast-about")!;
+  expect(about.title).toBe("https://example.com/gone");
+  const labels = [...link.querySelectorAll("button")].map((b) => b.textContent);
+  expect(labels).toContain("Dismiss");
+  expect(labels).not.toContain("Copy text");
+  // A tap opens the whole text in place.
+  act(() => about.click());
+  expect(about.closest(".toast-stack")!.classList.contains("open")).toBe(true);
+  shown.done();
+});

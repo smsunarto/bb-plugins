@@ -4,7 +4,15 @@
 // What yoji's Convex mutations share, on the plugin's SQLite documents: the task counter, and runOps, which loads what
 // ops touch, applies the shared rules (src/shared/ops.ts) and writes the result with an undo entry per document.
 // Convex ran each mutation as a transaction; here the caller wraps runOps in Docs.transaction.
-import { applyOp, Draft, opDeps, type DTask, type Op, type OpResult } from "../shared/ops";
+import {
+  applyOp,
+  Draft,
+  editedSubtasks,
+  opDeps,
+  type DTask,
+  type Op,
+  type OpResult,
+} from "../shared/ops";
 import type { TaskFields } from "../shared/types";
 import { distinctOps } from "../shared/limits";
 import type { Docs } from "./docs";
@@ -29,6 +37,18 @@ export class ReplayRefused extends EditConflict {
 
 /** A typed field's task is gone: deleted (or its creation undone) in another window. Nothing is written. */
 export class TaskGone extends WorkspaceError {}
+
+/**
+ * Refuses subtask writes that can't find the subtask they were made for (ops.ts whichSubtask): it went, or another
+ * one took its place and nothing tells them apart. Nothing is written, never to another subtask.
+ */
+function checkSubtasks(d: Draft, op: Extract<Op, { kind: "updateTask" }>): void {
+  if (!op.patch.subtasks) return;
+  const t = d.tasks.get(op.id);
+  if (!t) throw new TaskGone("This task was deleted in another window");
+  if (!editedSubtasks(t.checklist, op.patch.subtasks))
+    throw new EditConflict("This subtask changed in another window");
+}
 
 /** The task number counter, created on first use from the highest existing number. */
 export function counter(docs: Docs): number {
@@ -123,6 +143,7 @@ export function runOps(docs: Docs, given: Op[]): OpReturn {
       docs.setCounter("tasks", num);
     }
     if (op.kind === "updateTask" && op.from) checkTypedOver(docs, op.id, op.from);
+    if (op.kind === "updateTask") checkSubtasks(d, op);
     res = applyOp(d, op, { now, num });
   }
   const ids = commit(docs, d, now, undo);

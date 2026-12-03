@@ -17,6 +17,38 @@ import { useT } from "../../shared/i18n/react";
 /** Half the widest a toast gets (max-width 512 px in styles.css). */
 const TOAST_HALF_WIDTH = 256;
 
+/**
+ * A notice about kept text: its message over the text, one line each, selectable, the whole of both on hover and opened
+ * in place by a click or tap anywhere on them.
+ */
+function AboutMessage({ msg, text }: { msg: Toast["msg"]; text: string }): ReactElement {
+  const [open, setOpen] = useState(false);
+  return (
+    <span
+      className={`toast-message toast-stack ${open ? "open" : ""}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={open}
+      onClick={() => {
+        // A drag that selected some of the text isn't a click to open or close it.
+        if (!window.getSelection()?.toString()) setOpen((o) => !o);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        setOpen((o) => !o);
+      }}
+    >
+      <span className="toast-line" title={typeof msg === "string" ? msg : undefined}>
+        {msg}
+      </span>
+      <span className="toast-about" title={text}>
+        {text}
+      </span>
+    </span>
+  );
+}
+
 function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElement {
   const start = useRef<{ x: number; y: number } | null>(null);
   const t = useT();
@@ -32,7 +64,8 @@ function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElemen
         role={note.tone === "error" ? "alert" : "status"}
         aria-atomic="true"
         onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
+          // A press on a button or on the kept text (to select or open it) isn't the start of a swipe.
+          if ((e.target as HTMLElement).closest("button, .toast-stack")) return;
           start.current = { x: e.clientX, y: e.clientY };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
@@ -53,9 +86,16 @@ function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElemen
             {note.tone === "success" ? I.check : I.x}
           </span>
         ) : null}
-        <span className="toast-message" title={typeof note.msg === "string" ? note.msg : undefined}>
-          {note.msg}
-        </span>
+        {note.about ? (
+          <AboutMessage msg={note.msg} text={note.about.text} />
+        ) : (
+          <span
+            className="toast-message"
+            title={typeof note.msg === "string" ? note.msg : undefined}
+          >
+            {note.msg}
+          </span>
+        )}
         {note.undoable && note.onUndo ? (
           <button
             className="toast-action"

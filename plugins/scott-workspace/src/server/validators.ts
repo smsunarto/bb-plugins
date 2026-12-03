@@ -150,6 +150,33 @@ const typedOver = z.object({ title: versions.optional(), notes: versions.optiona
  */
 export const writeId = z.string().regex(/^(?:w_[0-9a-z]{8,32}|wr_\d{1,10}_[0-9a-f]{20})$/);
 
+/** A subtask write (ops.ts SubtaskEdit): the subtask it saw, and what it does to it; or a subtask added at the end. */
+const subtaskSeen = {
+  at: z.number().int().min(0),
+  was: checklistItem.partial().required({ text: true }),
+};
+const subtaskEdit = z.union([
+  z.object({ add: checklistItem }).strict(),
+  z
+    .object({
+      ...subtaskSeen,
+      set: z
+        .object({
+          text: z.string(),
+          done: z.boolean(),
+          date: z.string().nullable(),
+          status: status.nullable(),
+          owner: taskOwner.nullable(),
+        })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z.object({ ...subtaskSeen, remove: z.literal(true) }).strict(),
+  z.object({ ...subtaskSeen, copy: z.literal(true) }).strict(),
+  z.object({ ...subtaskSeen, move: z.number().int().min(0) }).strict(),
+]);
+
 const taskPatch = z.object({
   title: z.string().optional(),
   notes: z.string().optional(),
@@ -158,6 +185,7 @@ const taskPatch = z.object({
   due: z.string().nullable().optional(),
   link: z.string().optional(),
   checklist: z.array(checklistItem).optional(),
+  subtasks: z.array(subtaskEdit).min(1).max(TASK_LIMIT).optional(),
   rank: z.number().optional(),
   project: z.string().nullable().optional(),
   owner: taskOwner.nullable().optional(),
@@ -180,6 +208,12 @@ export const op = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch, from: typedOver })
     .superRefine((v, ctx) => {
+      if (v.patch.checklist && v.patch.subtasks)
+        ctx.addIssue({
+          code: "custom",
+          path: ["patch", "subtasks"],
+          message: "A change writes the whole subtask list or single subtasks, not both",
+        });
       // Every title and description save replaces only text its window showed (saver.ts), so none goes without `from`.
       for (const field of ["title", "notes"] as const)
         if (v.patch[field] !== undefined && !v.from?.[field])

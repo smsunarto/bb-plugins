@@ -1259,6 +1259,31 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A notice about kept text: its message over the text, each one line until the text is opened (Toasts.tsx About). */
+[data-bb-plugin="scott-workspace"] .toast-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 44px;
+  padding: 4px 0;
+  user-select: text;
+  cursor: text;
+}
+[data-bb-plugin="scott-workspace"] .toast-line,
+[data-bb-plugin="scott-workspace"] .toast-about {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-bb-plugin="scott-workspace"] .toast-about {
+  color: var(--text-2);
+}
+[data-bb-plugin="scott-workspace"] .toast-stack.open {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow-y: auto;
+}
 [data-bb-plugin="scott-workspace"] .toast b {
   font-weight: 560;
 }

@@ -42,6 +42,7 @@ import {
   reorder,
   toggleDone,
   togglePick,
+  writeSubtask,
   type PickKind,
 } from "./actions";
 import { parseKey, prunePicks, subKey } from "../../shared/selection";
@@ -58,7 +59,6 @@ import {
   groupFolded,
   groups,
   hiddenStatuses,
-  movedSubtask,
   OPEN_STATUSES,
   overviewTab,
   projectTabs,
@@ -509,7 +509,7 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
       act({
         kind: "updateTask",
         id: task._id,
-        patch: { checklist: [...task.checklist, { text: v, done: false }] },
+        patch: { subtasks: [{ add: { text: v, done: false } }] },
       }),
     );
   };
@@ -574,12 +574,7 @@ const SubRow = memo(function SubRow({
   const it = task.checklist[i],
     key = subKey(task._id, i);
   const [drop, setDrop] = useState<"above" | "below" | null>(null);
-  const toggle = () =>
-    void act({
-      kind: "updateTask",
-      id: task._id,
-      patch: { checklist: task.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)) },
-    });
+  const toggle = () => void writeSubtask(task._id, i, it, toggledSubtask(it));
   const slot = (e: DragEvent) => {
     const r = e.currentTarget.getBoundingClientRect(),
       above = e.clientY < r.top + r.height / 2,
@@ -623,11 +618,12 @@ const SubRow = memo(function SubRow({
         const { to, side } = slot(e),
           from = subDrag.from;
         subDrag = null;
-        if (side)
+        const was = task.checklist[from];
+        if (side && was)
           void act({
             kind: "updateTask",
             id: task._id,
-            patch: { checklist: movedSubtask(task.checklist, from, to) },
+            patch: { subtasks: [{ at: from, was, move: to }] },
           });
       }}
       aria-selected={picked}

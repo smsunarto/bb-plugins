@@ -152,6 +152,11 @@ export interface Toast {
   leaving?: boolean;
   /** A button beside the message, like Reveal in Finder. */
   action?: { label: string; run: () => void };
+  /**
+   * The kept text a notice is about (a draft whose task went), shown under the message so it can be read where Copy
+   * can't be offered; `key` names the draft, and only a notice about the same draft replaces this one.
+   */
+  about?: { key: string; text: string };
   /** What its Undo does, when it isn't ⌘Z: undo only the action it reports. */
   onUndo?: () => unknown;
 }
@@ -541,11 +546,18 @@ const toastTimers = createToastTimers(closeToast);
  * Shows a toast, and answers its id (for `closeToast`). The same words while that toast is still up (⌘Z pressed three times on nothing) don't stack another
  * copy: the one showing moves to the front with the newest action and restarts its countdown.
  */
+/**
+ * Notices about kept text (`about`) that newer toasts pushed past the three shown before anyone acted on them: each
+ * shows again as a toast leaves, so no draft's notice is lost to the limit.
+ */
+let waiting: Toast[] = [];
+
 export function toast(
   msg: ReactNode,
   undoable: false | (() => unknown) = false,
   tone: Toast["tone"] = "info",
   action?: Toast["action"],
+  about?: Toast["about"],
 ): number {
   const offers = typeof undoable === "function";
   const same =
@@ -556,9 +568,11 @@ export function toast(
             t.msg === msg &&
             t.tone === tone &&
             t.undoable === offers &&
-            t.action?.label === action?.label,
+            t.action?.label === action?.label &&
+            t.about?.key === about?.key,
         )
       : undefined;
+  if (about) waiting = waiting.filter((w) => w.about?.key !== about.key);
   const id = same?.id ?? ++toastId;
   const all = [
     ...state.toasts.filter((t) => t !== same),
@@ -569,9 +583,13 @@ export function toast(
       tone,
       ...(typeof undoable === "function" ? { onUndo: undoable } : {}),
       ...(action ? { action } : {}),
+      ...(about ? { about } : {}),
     },
   ];
-  for (const dropped of all.slice(0, -3)) toastTimers.clear(dropped.id);
+  for (const dropped of all.slice(0, -3)) {
+    toastTimers.clear(dropped.id);
+    if (dropped.about) waiting.push(dropped);
+  }
   setUI({ toasts: all.slice(-3) });
   toastTimers.start(id, toastDuration(tone, offers || !!action));
   return id;
@@ -595,6 +613,8 @@ export function closeToast(id: number): void {
 export function dismissToast(id: number): void {
   toastTimers.clear(id);
   setUI((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  const next = state.toasts.length < 3 ? waiting.shift() : undefined;
+  if (next) toast(next.msg, false, next.tone, next.action, next.about);
 }
 
 /** Hover or keyboard focus on the toasts freezes their countdowns. */

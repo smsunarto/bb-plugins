@@ -30,7 +30,7 @@ import {
   tshort,
 } from "../../shared/time";
 import { DUR, EASE, easeCss } from "../../shared/motion";
-import type { Op } from "../../shared/ops";
+import { subtaskEdit, type Op, type SubtaskSeen } from "../../shared/ops";
 import {
   idOf,
   NEUTRAL,
@@ -110,6 +110,18 @@ import {
 
 export { TAG_COLORS, tagSlug };
 import { openTab, openTask } from "./Tabs";
+
+/**
+ * Writes subtask `it` of task `id`, seen at `at`, as `next` (null removes it). It lands on that subtask wherever it is
+ * now, or the server refuses it: never on another subtask that took its place (ops.ts whichSubtask).
+ */
+export const writeSubtask = (
+  id: string,
+  at: number,
+  it: SubtaskSeen["was"],
+  next: SubtaskSeen["was"] | null,
+  msg?: ReactNode,
+) => act({ kind: "updateTask", id, patch: { subtasks: [subtaskEdit(at, it, next)] } }, msg);
 
 export const HOUR = 52;
 
@@ -229,15 +241,12 @@ export function subtaskOwnerMenu(id: string, index: number): Picker | undefined 
         !!now?.owner,
         (p) => now?.owner?.id === p.id,
         (p) => {
-          const cur = getModel().task(id);
-          if (!cur?.checklist[index]) return;
-          const checklist = cur.checklist.map((x, j) => {
-            if (j !== index) return x;
-            const { owner: _, ...rest } = x;
-            return p ? { ...rest, owner: ownerOf(p) } : rest;
-          });
-          void act(
-            { kind: "updateTask", id, patch: { checklist } },
+          const { owner: _, ...rest } = it;
+          void writeSubtask(
+            id,
+            index,
+            it,
+            p ? { ...rest, owner: ownerOf(p) } : rest,
             <>
               {trunc(it.text, 28)} → <b>{p?.name ?? tr("tasks.owner.none")}</b>
             </>,
@@ -744,12 +753,11 @@ function subtaskOps(
   return [...by].flatMap(([id, idx]): BatchOp[] => {
     const t = getModel().task(id);
     if (!t) return [];
-    const checklist = t.checklist.flatMap((it, i) => {
-      if (!idx.has(i)) return [it];
-      const next = edit(it);
-      return next ? [next] : [];
+    const subtasks = [...idx].flatMap((i) => {
+      const it = t.checklist[i];
+      return it ? [subtaskEdit(i, it, edit(it))] : [];
     });
-    return [{ kind: "updateTask", id, patch: { checklist } }];
+    return subtasks.length ? [{ kind: "updateTask", id, patch: { subtasks } }] : [];
   });
 }
 
@@ -1035,18 +1043,12 @@ export function pickSubtaskDate(id: string, index: number): void {
     it = t?.checklist[index];
   if (!t || !it) return;
   const apply = (date: string | null) => {
-    const cur = getModel().task(id);
-    if (!cur?.checklist[index]) return;
-    void act(
-      {
-        kind: "updateTask",
-        id,
-        patch: {
-          checklist: cur.checklist.map((x, j) =>
-            j === index ? { ...x, date: date ?? undefined } : x,
-          ),
-        },
-      },
+    const { date: _, ...rest } = it;
+    void writeSubtask(
+      id,
+      index,
+      it,
+      date ? { ...rest, date } : rest,
       date ? (
         <>
           {trunc(it.text, 28)} → <b>{dayLabel(date)}</b>
@@ -1109,18 +1111,11 @@ export function subtaskStatusMenu(id: string, index: number): MenuSpec | undefin
           keys: q ? [] : [STATUS_LETTERS[s]],
           current: subtaskStatus(getModel().task(id)?.checklist[index] ?? it) === s,
           run: () => {
-            const cur = getModel().task(id);
-            if (!cur?.checklist[index]) return;
-            void act(
-              {
-                kind: "updateTask",
-                id,
-                patch: {
-                  checklist: cur.checklist.map((x, j) =>
-                    j === index ? withSubtaskStatus(x, s) : x,
-                  ),
-                },
-              },
+            void writeSubtask(
+              id,
+              index,
+              it,
+              withSubtaskStatus(it, s),
               <>
                 {trunc(it.text, 28)} → <b>{label}</b>
               </>,

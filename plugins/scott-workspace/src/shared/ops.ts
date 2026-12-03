@@ -291,6 +291,111 @@ export interface NewTask {
   checklist?: ChecklistItem[];
 }
 
+/**
+ * A subtask as a write saw it. Subtasks have no ids, so a write names the one it means by where it was (`at`) and what
+ * it read: its text, and, from pages since BBP-291, the rest of it, which tells apart subtasks that share a text.
+ */
+export interface SubtaskSeen {
+  at: number;
+  was: { text: string } & Partial<Omit<ChecklistItem, "text">>;
+}
+/** Fields a subtask write sets; null clears an optional one. */
+export type SubtaskSet = Partial<{
+  text: string;
+  done: boolean;
+  date: string | null;
+  status: Status | null;
+  owner: TaskOwner | null;
+}>;
+/**
+ * One subtask write (TaskPatch `subtasks`): set fields of, remove, duplicate (`copy`) or move (to slot `move`, counted
+ * as movedSubtask does) the subtask it saw, or add one at the end. It lands on that subtask wherever it is now, or not
+ * at all (whichSubtask): never on another one that took its place.
+ */
+export type SubtaskEdit =
+  | { add: ChecklistItem }
+  | (SubtaskSeen & ({ set: SubtaskSet } | { remove: true } | { copy: true } | { move: number }));
+
+const sameSubtask = (a: ChecklistItem, b: SubtaskSeen["was"]): boolean =>
+  a.text === b.text &&
+  a.done === b.done &&
+  a.status === b.status &&
+  a.date === b.date &&
+  a.owner?.id === b.owner?.id;
+
+/**
+ * Where the subtask a write saw is now, or -1. The one subtask with its text; among several, the one that also matches
+ * the rest of what the write saw, preferring its old place. A write that saw only the text (an older page's) can't
+ * tell same-text subtasks apart, so it finds none.
+ */
+export function whichSubtask(list: readonly ChecklistItem[], { at, was }: SubtaskSeen): number {
+  const same = list.flatMap((x, i) => (x.text === was.text ? [i] : []));
+  if (same.length === 1) return same[0]!;
+  if (!same.length || was.done === undefined) return -1;
+  const exact = same.filter((i) => sameSubtask(list[i]!, was));
+  if (exact.includes(at)) return at;
+  return exact.length === 1 ? exact[0]! : -1;
+}
+
+const withSet = (x: ChecklistItem, set: SubtaskSet): ChecklistItem => {
+  const next = { ...x } as Record<string, unknown>;
+  for (const [k, v] of Object.entries(set)) {
+    if (v === undefined) continue;
+    if (v === null) delete next[k];
+    else next[k] = v;
+  }
+  return next as unknown as ChecklistItem;
+};
+
+/**
+ * The subtasks after `edits`, or null when one of them names a subtask that isn't there any more (or two name the same
+ * one): then none of them applies. Every edit is placed before any applies, so a bulk edit's places all count from the
+ * list it saw. A move goes alone.
+ */
+export function editedSubtasks(
+  list: readonly ChecklistItem[],
+  edits: readonly SubtaskEdit[],
+): ChecklistItem[] | null {
+  const at = edits.map((e) => ("add" in e ? -1 : whichSubtask(list, e)));
+  const placed = at.filter((i, j) => !("add" in edits[j]!));
+  if (placed.some((i) => i < 0) || new Set(placed).size !== placed.length) return null;
+  const move = edits.find((e): e is SubtaskSeen & { move: number } => "move" in e);
+  if (move) {
+    if (edits.length !== 1) return null;
+    return movedSubtask(list, at[0]!, Math.max(0, Math.min(list.length, move.move)));
+  }
+  const slots = list.map((x): ChecklistItem[] => [x]);
+  edits.forEach((e, j) => {
+    const i = at[j]!;
+    if ("set" in e) slots[i] = [withSet(list[i]!, e.set)];
+    else if ("remove" in e) slots[i] = [];
+    else if ("copy" in e) slots[i] = [list[i]!, { ...list[i]!, done: false }];
+  });
+  return [...slots.flat(), ...edits.flatMap((e) => ("add" in e ? [e.add] : []))];
+}
+
+/** The write that turns subtask `it`, seen at `at`, into `next` (null removes it): only the fields that differ. */
+export function subtaskEdit(
+  at: number,
+  it: SubtaskSeen["was"],
+  next: SubtaskSeen["was"] | null,
+): SubtaskEdit {
+  const seen = { at, was: { ...it } };
+  if (!next) return { ...seen, remove: true };
+  const set: Record<string, unknown> = {};
+  for (const k of ["text", "done", "date", "status", "owner"] as const)
+    if (JSON.stringify(it[k]) !== JSON.stringify(next[k])) set[k] = next[k] ?? null;
+  return { ...seen, set: set as SubtaskSet };
+}
+
+/** The subtasks with the one at `from` moved to slot `to` (0 is first, `length` is last), counted before the move. */
+export function movedSubtask<T>(list: readonly T[], from: number, to: number): T[] {
+  const next = [...list],
+    [item] = next.splice(from, 1);
+  next.splice(to > from ? to - 1 : to, 0, item!);
+  return next;
+}
+
 export type TaskPatch = Partial<{
   title: string;
   notes: string;
@@ -298,7 +403,9 @@ export type TaskPatch = Partial<{
   tags: string[];
   due: string | null;
   link: string;
+  /** The whole list, as pages before BBP-291 and new tasks write it; a page's subtask writes go as `subtasks`. */
   checklist: ChecklistItem[];
+  subtasks: SubtaskEdit[];
   rank: number;
   project: string | null;
   owner: TaskOwner | null;
@@ -470,7 +577,15 @@ export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
   switch (op.kind) {
     case "updateTask": {
       const p = op.patch;
-      for (const { date } of p.checklist ?? []) {
+      // A subtask write that finds its subtask gone does nothing here; the server refuses it (runOps).
+      const edited = p.subtasks && editedSubtasks(t.checklist, p.subtasks);
+      const dates: (string | undefined)[] = [
+        ...(p.checklist ?? []).map((x) => x.date),
+        ...(p.subtasks ?? []).map((e) =>
+          "add" in e ? e.add.date : "set" in e ? (e.set.date ?? undefined) : undefined,
+        ),
+      ];
+      for (const date of dates) {
         if (date === undefined) continue;
         const parsed = new Date(`${date}T00:00:00Z`);
         if (
@@ -489,6 +604,7 @@ export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
       if (p.due !== undefined) t.due = p.due ?? undefined;
       if (p.link !== undefined) t.link = p.link;
       if (p.checklist !== undefined) t.checklist = p.checklist;
+      if (edited) t.checklist = edited;
       if (p.rank !== undefined) t.rank = p.rank;
       if (p.project !== undefined) t.project = p.project ?? undefined;
       if (p.owner !== undefined) t.owner = p.owner ?? undefined;
