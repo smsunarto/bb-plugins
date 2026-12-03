@@ -7,7 +7,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
-const css = ["styles.css", "layers/QuickAdd.css"]
+const css = ["styles.css", "layers/QuickAdd.css", "Prose.css"]
   .map((f) => readFileSync(here(f), "utf8"))
   .join("\n");
 const script = buildSync({
@@ -31,6 +31,9 @@ ${css}
   <button id="reset" class="qpicker-reset">Reset</button>
   <button id="plain">Plain</button>
   <div id="slot"></div>
+  <div id="notes" class="docs-prose" contenteditable="true"><p>Notes</p>
+    <ul data-type="taskList"><li><label contenteditable="false"><input type="checkbox" id="cb"></label><div><p>Item</p></div></li></ul>
+  </div>
 </div>
 <script>${script}</script>
 </body></html>`;
@@ -88,6 +91,14 @@ describe("focus rings", () => {
     await page.keyboard.up("Shift");
     await page.keyboard.press("Shift");
     expect(await shadow("plain")).toBe("none");
+  });
+
+  it("rings a checklist checkbox Tab reaches from the notes text, after a click into them", async () => {
+    await page.click("#notes p");
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("notes");
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("cb");
+    expect(await shadow("cb")).toContain("rgb(255, 0, 0)");
   });
 
   it("leaves a control's own focus rule in charge", async () => {

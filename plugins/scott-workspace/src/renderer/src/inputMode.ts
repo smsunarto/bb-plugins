@@ -2,7 +2,6 @@
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
 // Changed for bb; PORTING.md says how.
 import { PAGE_ROOT } from "./splitBridge";
-import { inTextField } from "./textField";
 
 /** A key or click meant for the Workspace page: on the page or its layers, or with nothing in particular focused. */
 export const forPage = (target: EventTarget | null): boolean =>
@@ -20,7 +19,8 @@ export const forPage = (target: EventTarget | null): boolean =>
  *   never replays it.
  * - `data-pointer` holds from a click on the page until the browser itself shows focus (`:focus-visible` on a focus
  *   change: Tab, or a key moving focus in a menu). It gates the rings, because Chromium also rings a clicked control
- *   as soon as any key is pressed. A text field always shows focus, so focusing one leaves the mark alone.
+ *   as soon as any key is pressed. A field you type text into always shows focus, so focusing one leaves the mark
+ *   alone; a checkbox or other control does not, even inside the notes editor.
  *
  * Attributes are written only when they change. Returns the uninstaller.
  */
@@ -37,7 +37,7 @@ export function installInputMode(root: HTMLElement): () => void {
   };
   const onFocusIn = (e: FocusEvent): void => {
     const el = e.target as Element;
-    if ("pointer" in root.dataset && !inTextField(el) && el.matches(":focus-visible"))
+    if ("pointer" in root.dataset && !takesText(el) && el.matches(":focus-visible"))
       delete root.dataset.pointer;
   };
   const onAnimationStart = (e: AnimationEvent): void => {
@@ -55,4 +55,23 @@ export function installInputMode(root: HTMLElement): () => void {
     root.removeEventListener("focusin", onFocusIn, true);
     root.removeEventListener("animationstart", onAnimationStart, true);
   };
+}
+
+/** Input types that take no typed text; every other input is a text field. */
+const NOT_TEXT = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "range",
+  "color",
+  "file",
+  "image",
+]);
+
+/** Whether focus on `el` is focus for typing text: a text-like input, a textarea, or editable rich text. */
+function takesText(el: Element): boolean {
+  if (el instanceof HTMLInputElement) return !NOT_TEXT.has(el.type);
+  return el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable === true;
 }

@@ -173,13 +173,13 @@ function onKeyDown(e: KeyboardEvent) {
     getUI().page === "tasks"
   ) {
     e.preventDefault();
-    extendPick(k === "ArrowUp" ? -1 : 1);
+    navigate(e, () => extendPick(k === "ArrowUp" ? -1 : 1));
     return;
   }
   if (
     (k === "ArrowLeft" || k === "ArrowRight") &&
     !mod &&
-    boardStep(k === "ArrowLeft" ? -1 : 1, e.shiftKey)
+    navigate(e, () => boardStep(k === "ArrowLeft" ? -1 : 1, e.shiftKey))
   ) {
     e.preventDefault();
     return;
@@ -263,14 +263,30 @@ function onKeyDown(e: KeyboardEvent) {
   const f = map[k];
   if (f) {
     e.preventDefault();
-    // Workspace: moving the selection takes focus off the control it started on, so Enter and Space then act on the
-    // selected task instead of pressing that control.
-    if (MOVE_KEYS.has(k) && isControl(e.target)) (e.target as HTMLElement).blur();
-    f();
+    if (MOVE_KEYS.has(k)) navigate(e, f);
+    else f();
   }
 }
 
 const MOVE_KEYS = new Set(["j", "k", "ArrowDown", "ArrowUp"]);
+
+/** What a navigation command can move: the selection, the picked rows, and the task the task page shows. */
+const selection = (): string => {
+  const ui = getUI();
+  return JSON.stringify([ui.sel, ui.picked, ui.page === "task" ? ui.detail : null]);
+};
+
+/**
+ * Workspace: runs a navigation command (J/K, arrows, Board steps, ⇧↑/⇧↓ range picks) and returns what it returns. When
+ * it moved the selection, focus leaves the control it started on, so Enter and Space then act on the selected task
+ * instead of pressing that control; with nowhere to go, focus stays put.
+ */
+function navigate<T>(e: KeyboardEvent, go: () => T): T {
+  const before = selection();
+  const out = go();
+  if (isControl(e.target) && selection() !== before) (e.target as HTMLElement).blur();
+  return out;
+}
 
 function onPointerDown(e: PointerEvent) {
   const top = topLayer();

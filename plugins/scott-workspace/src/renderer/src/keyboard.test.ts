@@ -15,6 +15,7 @@ const { commands, ui, layer, hovered, setUI, settings, closeTop } = vi.hoisted((
       "boardStep",
       "copyId",
       "delSel",
+      "extendPick",
       "goPage",
       "goToday",
       "moveSel",
@@ -120,13 +121,40 @@ describe("activation keys", () => {
     expect(commands.openSel).not.toHaveBeenCalled();
   });
 
-  it("takes focus off the control when J moves the selection, so Enter then opens the task", () => {
-    ui.page = "tasks";
-    const target = { ...control(false), blur: vi.fn() };
-    press("j", { target });
-    expect(target.blur).toHaveBeenCalled();
-    expect(commands.moveSel).toHaveBeenCalledWith(1);
-  });
+  // Each navigation command, run from a focused control: one that moves the selection takes focus off the control.
+  const moves: [string, Record<string, unknown>, string, () => void][] = [
+    ["J", { key: "j" }, "moveSel", () => (ui.sel = { kind: "task", id: "t1" })],
+    ["Down", { key: "ArrowDown" }, "moveSel", () => (ui.sel = { kind: "task", id: "t1" })],
+    [
+      "Board Right",
+      { key: "ArrowRight" },
+      "boardStep",
+      () => (ui.sel = { kind: "task", id: "t1" }),
+    ],
+    ["Shift+Down", { key: "ArrowDown", shiftKey: true }, "extendPick", () => (ui.picked = ["t1"])],
+  ];
+  for (const [name, options, command, moved] of moves) {
+    it(`takes focus off the control when ${name} moves the selection`, () => {
+      ui.page = "tasks";
+      ui.picked = [];
+      const target = { ...control(false), blur: vi.fn() };
+      vi.mocked(commands[command]).mockImplementationOnce(() => {
+        moved();
+        return true;
+      });
+      press(options.key as string, { ...options, target });
+      expect(commands[command]).toHaveBeenCalled();
+      expect(target.blur).toHaveBeenCalled();
+    });
+
+    it(`leaves focus on the control when ${name} has nowhere to go`, () => {
+      ui.page = "tasks";
+      ui.picked = [];
+      const target = { ...control(false), blur: vi.fn() };
+      press(options.key as string, { ...options, target });
+      expect(target.blur).not.toHaveBeenCalled();
+    });
+  }
 
   it("keeps Enter as the open key after a click", () => {
     ui.page = "tasks";
