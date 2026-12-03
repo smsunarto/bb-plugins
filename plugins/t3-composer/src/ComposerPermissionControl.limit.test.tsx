@@ -509,6 +509,25 @@ describe("ComposerPermissionControl's machine limit", () => {
     }
   });
 
+  it("keeps and retries a failed re-read after a machine connects again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderControl();
+      render(<CatalogProbe />);
+      await waitFor(() => expect(probe.status).toBe("ready"));
+      server.failNext = 1;
+      await hostConnected("mac");
+      await settle(100);
+      expect(server.reads).toHaveLength(2);
+      expect(probe.status).toBe("error");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitFor(() => expect(probe.status).toBe("ready"));
+      expect(server.reads).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("re-renders nothing for re-reads that find the limit unchanged", async () => {
     let commits = 0;
     render(

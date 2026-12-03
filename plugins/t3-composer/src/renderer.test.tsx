@@ -2030,6 +2030,27 @@ describe("providers the model picker offers", () => {
     }
   });
 
+  it("clears a kept failure once a later refresh succeeds, before the retry is due", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
+    const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
+    const { slot } = await mountComposer({}, undefined, options);
+    try {
+      await openOnCodex(slot);
+      control.reject = true;
+      listed = [{ id: "claude-code" }];
+      configChanged();
+      expect(await slot.findByRole("button", { name: "Retry" })).toBeTruthy();
+      control.reject = false;
+      configChanged();
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      await waitFor(() => expect(slot.queryByRole("button", { name: "Retry" })).toBeNull());
+    } finally {
+      slot.lifecycle.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("re-reads a machine before offering anything once no composer watched it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];

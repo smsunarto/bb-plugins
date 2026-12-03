@@ -227,10 +227,9 @@ function load(
   const key = catalogKey(routing, providerId);
   if (inFlight.has(key)) return queueRerun(key, options);
   const cached = catalogs.get(key);
-  // A re-read behind a list already shown: whatever goes wrong, the list stays as it is.
-  const background = Boolean(
-    options.revalidate && !options.force && cached && cached.status !== "loading",
-  );
+  // A re-read behind a list already shown keeps its models. Behind a kept failure it is a full
+  // read, so its success clears the failure.
+  const background = Boolean(options.revalidate && !options.force && cached?.status === "ready");
   // A stale model list is due a full read anyway, which reads the limit too.
   const staleModels = cached?.status === "ready" && Date.now() - cached.fetchedAt >= STALE_AFTER_MS;
   const permissionsOnly = background && !staleModels;
