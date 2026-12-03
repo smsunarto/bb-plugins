@@ -565,6 +565,14 @@ const darkTokenEntries: Record<string, string> = {
   // the 30% tier stays for decoration (rules and edges) that carries no text.
   "--subtle-foreground": roleValues["shell.ink55"],
   "--bb-monokai-faint": roleValues["shell.ink30"],
+  // Translucent edges for a plugin page's own surfaces: a soft line (8%) and a
+  // firmer one for floating surfaces (12%). They take the ground under them,
+  // where --border is an opaque hairline flattened on the panel.
+  "--bb-monokai-edge-soft": roleValues["layer.hover"],
+  "--bb-monokai-edge": roleValues["layer.edge"],
+  // A page-level dimmer that keeps the page legible behind a modal picker,
+  // lighter than the panel scrim bb's own sheets and drawers use.
+  "--bb-monokai-scrim-soft": roleValues["shadow.key45"],
   // The contract's normal-white gray (#ADADA9): opaque, so it holds on tinted fills.
   "--tertiary-foreground": palette.contentTint.white,
   "--info": palette.feedback.info,

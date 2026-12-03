@@ -278,6 +278,13 @@ Syntax rules may never borrow these for non-feedback meaning:
   faint tier is decoration only (rules and edges, `--bb-monokai-faint`):
   bb's `--subtle-foreground` paints palette headings, shortcut hints,
   placeholders, and timestamps, so it takes the 55% step and clears 4.5:1.
+- **Plugin page surfaces** may draw translucent edges from the shell ink:
+  `--bb-monokai-edge-soft` (8%) for rows, chips, and cards, and
+  `--bb-monokai-edge` (12%) for floating surfaces. A modal picker on a plugin
+  page may dim the page with `--bb-monokai-scrim-soft` (45% black), which keeps
+  the content behind it legible; bb's own sheets and drawers keep their scrims.
+  These are Monokai-only: a plugin that reads them falls back to `--border`
+  and `--surface-scrim` under other palettes.
 - **One accent**: `#88C0D0`, meaning interactive/attention (the activity-bar
   badge, find matches, links). It is the only chromatic voice in the chrome
   and is distinct from all six code hues.
