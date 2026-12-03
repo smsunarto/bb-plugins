@@ -1,11 +1,10 @@
 /**
- * Rendered press states of the shared kit buttons on a phone (coarse pointer,
- * no hover). Source-order checks in shared-ui.test.ts cannot see a theme's
- * unlayered fill masking the kit's layered press, so this renders the real
- * controls.css under bb's light and dark tokens and under bb Monokai Dark,
- * presses each button with a real touch through Chrome's gesture pipeline,
- * and compares the pixels it paints at rest, over a stuck :hover (Chrome
- * Android keeps it after a tap), and pressed.
+ * The shared kit buttons paint nothing on a press. This renders the real
+ * controls.css under bb's light and dark tokens and under bb Monokai Dark and
+ * Light, presses each button with a real touch through Chrome's gesture
+ * pipeline on a phone and with a held mouse button on a desktop, and compares
+ * the pixels: a phone press and its release look like rest, and a desktop
+ * press looks like the hover under it.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -64,6 +63,7 @@ const themes = {
   "bb light": { html: "light", css: BB_LIGHT, dark: false },
   "bb dark": { html: "dark", css: BB_DARK, dark: true },
   "bb Monokai Dark": { html: "dark", css: `${BB_DARK}\n${monokaiCss}`, dark: true },
+  "bb Monokai Light": { html: "light", css: `${BB_LIGHT}\n${monokaiCss}`, dark: false },
 } as const;
 type Theme = keyof typeof themes;
 
@@ -137,14 +137,9 @@ type Case = {
   wrap?: (html: string) => string;
   /** A case that stands in for another theme runs under bb light only. */
   lightOnly?: true;
-  /** Ink-only: its press repaints the glyphs, a smaller share of the box. */
-  ink?: true;
-  /** The ladder layer, as ink alpha, its press fills under bb Monokai Dark:
-   * one step past its hover or open state (CONTRACT.md, the neutral ladder). */
-  monokai?: number;
 };
 const cases: Case[] = [
-  { id: "primary", node: createElement(Button, null, "Save"), monokai: 0.28 },
+  { id: "primary", node: createElement(Button, null, "Save") },
   { id: "primary-no-role", node: createElement(BorderedButton, null, "Save") },
   {
     id: "primary-own-tokens",
@@ -156,13 +151,11 @@ const cases: Case[] = [
   {
     id: "secondary",
     node: createElement(Button, { variant: "secondary" }, "More"),
-    monokai: 0.14,
   },
   { id: "destructive", node: createElement(Button, { variant: "destructive" }, "Drop") },
   {
     id: "outline",
     node: createElement(Button, { variant: "outline" }, "Edit"),
-    monokai: 0.14,
   },
   {
     id: "outline-open",
@@ -171,25 +164,21 @@ const cases: Case[] = [
       { variant: "outline", "aria-expanded": true, ...dataState("open") },
       "Menu",
     ),
-    monokai: 0.2,
   },
   {
     id: "outline-on",
     node: createElement(Button, { variant: "outline", ...dataState("on") }, "Bold"),
-    monokai: 0.2,
   },
-  { id: "ghost", node: createElement(Button, { variant: "ghost" }, "Menu"), monokai: 0.14 },
+  { id: "ghost", node: createElement(Button, { variant: "ghost" }, "Menu") },
   {
     id: "ghost-open",
     node: createElement(Button, { variant: "ghost", "aria-expanded": true }, "Open"),
-    monokai: 0.28,
   },
   // Popovers rest an open ghost at the hover layer, so its press is one step past that.
   {
     id: "ghost-open-in-popover",
     node: createElement(Button, { variant: "ghost", "aria-expanded": true }, "Open"),
     wrap: inPopover,
-    monokai: 0.14,
   },
   {
     id: "outline-open-in-popover",
@@ -199,7 +188,6 @@ const cases: Case[] = [
       "Due",
     ),
     wrap: inPopover,
-    monokai: 0.2,
   },
   // scott-tasks' New task Due date chip: border-input, open, in a popover dialog.
   {
@@ -215,7 +203,6 @@ const cases: Case[] = [
       "Due date",
     ),
     wrap: inPopover,
-    monokai: 0.2,
   },
   // The same chip toggled on, which bb's border-input press would otherwise hold at 14%.
   {
@@ -226,31 +213,26 @@ const cases: Case[] = [
       "Flagged",
     ),
     wrap: inPopover,
-    monokai: 0.2,
   },
   {
     id: "outline-on-in-popover",
     node: createElement(Button, { variant: "outline", ...dataState("on") }, "Bold"),
     wrap: inPopover,
-    monokai: 0.2,
   },
   // CompactButton outline carries no role, so only the kit's own press reaches it.
   {
     id: "compact-outline",
     node: createElement(CompactButton, { variant: "outline" }, "Edit"),
-    monokai: 0.14,
   },
   {
     id: "compact-outline-in-popover",
     node: createElement(CompactButton, { variant: "outline" }, "Edit"),
     wrap: inPopover,
-    monokai: 0.14,
   },
   {
     id: "ghost-in-menu",
     node: createElement(Button, { variant: "ghost" }, "Item"),
     wrap: (html) => `<div role="menu" class="bg-popover">${html}</div>`,
-    monokai: 0.14,
   },
   {
     id: "ghost-danger",
@@ -261,30 +243,26 @@ const cases: Case[] = [
     id: "plain-icon",
     node: createElement(Button, { variant: "plain", size: "icon", "aria-label": "Expand" }, icon),
   },
-  { id: "link", node: createElement(Button, { variant: "link" }, "Link"), ink: true },
+  { id: "link", node: createElement(Button, { variant: "link" }, "Link") },
   // A caller's text-* utility outranks the kit's components layer.
   {
     id: "link-muted",
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "Open"),
-    ink: true,
   },
   // An inline link: no padding, so its box is little more than its glyphs,
   // and the press must fill that box without painting past it.
   {
     id: "link-unpadded",
     node: createElement(Button, { variant: "link", className: "h-auto p-0" }, "Start again"),
-    ink: true,
   },
   // Monokai's foreground ink is near white, with little room left to brighten.
   {
     id: "link-foreground",
     node: createElement(Button, { variant: "link", className: "text-foreground" }, "Edit rule"),
-    ink: true,
   },
   {
     id: "link-destructive",
     node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
-    ink: true,
   },
   // genui Treemap's breadcrumb: an inline link 4px from its separator. Its
   // press must leave the separator alone.
@@ -292,7 +270,6 @@ const cases: Case[] = [
     id: "link-in-breadcrumb",
     node: treemapCrumbs("link-in-breadcrumb", ["All", "src", "components"], 1),
     wrap: heading,
-    ink: true,
   },
   // A crumb too long for a row that clips: the press shows on the part left
   // on screen, and paints nothing past the row's edge.
@@ -304,13 +281,11 @@ const cases: Case[] = [
       1,
     ),
     wrap: (html) => `<div style="width: 180px; overflow: hidden">${heading(html)}</div>`,
-    ink: true,
   },
   {
     id: "link-in-popover",
     node: createElement(Button, { variant: "link", className: "text-muted-foreground" }, "More"),
     wrap: inPopover,
-    ink: true,
   },
 ];
 
@@ -563,11 +538,6 @@ function measure(page: Page, press: Shot, rest: Shot, hover: Shot): Promise<Meas
   );
 }
 
-async function nodeId(cdp: CDPSession, id: string) {
-  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
-  return (await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: `#${id}` })).nodeId;
-}
-
 /** Holds a real touch on the element's centre, through Chrome's gesture recognizer. */
 async function touch(cdp: CDPSession, page: Page, id: string, type: "down" | "up") {
   const box = await visible(page, id);
@@ -600,22 +570,21 @@ async function phonePage(theme: Theme) {
   const cdp = await context.newCDPSession(page);
   await page.setContent(fixture(theme));
   expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+  expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(false);
   return { context, page, cdp };
 }
 
+/** Share of pixels a press may change: antialiasing, never a fill or a ring. */
+const STILL = 0.005;
+
 for (const theme of Object.keys(themes) as Theme[]) {
   describe(`kit press on a phone, ${theme}`, () => {
-    test("every variant's press visibly differs from its rest and its stuck hover", async () => {
+    test("a held touch and its release look like rest", async () => {
       const { context, page, cdp } = await phonePage(theme);
       try {
-        await cdp.send("DOM.enable");
-        await cdp.send("CSS.enable");
-        for (const { id, lightOnly, ink, monokai } of cases) {
+        for (const { id, lightOnly } of cases) {
           if (lightOnly && theme !== "bb light") continue;
-          const node = await nodeId(cdp, id);
           const rest = await shoot(page, id);
-          await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: ["hover"] });
-          const hover = await shoot(page, id);
           await touch(cdp, page, id, "down");
           // Chrome sets :active once its gesture recognizer shows the press.
           await page.waitForFunction(
@@ -624,67 +593,61 @@ for (const theme of Object.keys(themes) as Theme[]) {
             { timeout: 2_000 },
           );
           const press = await shoot(page, id);
-          const { pressFill, pressFade } = await page.evaluate((target) => {
-            const style = getComputedStyle(document.getElementById(target)!);
-            return { pressFill: style.backgroundColor, pressFade: style.transitionDuration };
-          }, id);
-          // A link's press shows at once, even under a caller's transition
-          // utility such as BreadcrumbLink's. Shots skip transitions, so this
-          // reads the duration itself.
-          if (ink) {
-            expect(pressFade.split(", "), `${id} press fades in`).toEqual(
-              pressFade.split(", ").map(() => "0s"),
-            );
-          }
           await touch(cdp, page, id, "up");
-          await cdp.send("CSS.forcePseudoState", { nodeId: node, forcedPseudoClasses: [] });
+          await page.waitForFunction(
+            (target) => !document.getElementById(target)!.matches(":active"),
+            id,
+            { timeout: 2_000 },
+          );
+          // Chrome Android keeps :hover on the button it last tapped.
+          const released = await shoot(page, id);
 
-          const { inside, outside, contrast } = await measure(page, press, rest, hover);
-          const seen = JSON.stringify({ inside, outside, contrast });
-          // A press repaints a visible share of the control, not a hairline.
-          expect(inside.fromRest.changed, `${id} press vs rest ${seen}`).toBeGreaterThan(
-            ink ? 0.03 : 0.08,
-          );
-          expect(inside.fromHover.changed, `${id} press vs stuck hover ${seen}`).toBeGreaterThan(
-            ink ? 0.03 : 0.08,
-          );
-          // On a dark ground every press lightens, never darkens.
-          if (themes[theme].dark) {
-            expect(
-              inside.fromRest.lighter,
-              `${id} press lightens past rest ${seen}`,
-            ).toBeGreaterThan(4);
-            expect(
-              inside.fromHover.lighter,
-              `${id} press lightens past hover ${seen}`,
-            ).toBeGreaterThan(4);
-          }
-          // A press paints nothing past its box: no neighbour within a few
-          // px changes, and no clipping parent can cut part of it away.
+          const { inside, outside } = await measure(page, press, rest, released);
+          const seen = JSON.stringify({ inside, outside });
+          expect(inside.fromRest.changed, `${id} press paints its box ${seen}`).toBeLessThan(STILL);
           expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
-            0.01,
+            STILL,
           );
-          if (ink) {
-            // A link's re-press, over the stuck hover that already underlines
-            // it, shows on any ground and under any ink: a tap highlight fills
-            // most of its box.
-            expect(
-              inside.fromHover.changed,
-              `${id} re-press fills its box ${seen}`,
-            ).toBeGreaterThan(0.5);
-            // Its ink keeps its contrast against the pressed ground: AA, or no
-            // lower than at rest where the theme's own ink is below AA.
-            expect(contrast.press, `${id} pressed ink contrast ${seen}`).toBeGreaterThan(
-              Math.min(4.5, contrast.rest),
-            );
-          }
-          if (monokai !== undefined && theme === "bb Monokai Dark") {
-            expect(pressFill, `${id} press fills with Monokai ink`).toMatch(
-              /^rgba\(235, 235, 236, [\d.]+\)$/,
-            );
-            const alpha = Number(/([\d.]+)\)$/.exec(pressFill)![1]);
-            expect(alpha, `${id} press lands on the ladder`).toBeCloseTo(monokai, 2);
-          }
+          expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
+          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
+        }
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+  });
+
+  describe(`kit press with a mouse, ${theme}`, () => {
+    test("a held mouse button looks like the hover under it", async () => {
+      const context = await browser.newContext({
+        viewport: { width: 1024, height: 900 },
+        deviceScaleFactor: 2,
+      });
+      const page = await context.newPage();
+      try {
+        await page.setContent(fixture(theme));
+        expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
+        for (const { id, lightOnly } of cases) {
+          if (lightOnly && theme !== "bb light") continue;
+          const box = await visible(page, id);
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          const hover = await shoot(page, id);
+          await page.mouse.down();
+          const press = await shoot(page, id);
+          await page.mouse.up();
+          const released = await shoot(page, id);
+          await page.mouse.move(0, 0);
+          await page.evaluate((target) => document.getElementById(target)!.blur(), id);
+
+          const { inside, outside } = await measure(page, press, hover, released);
+          const seen = JSON.stringify({ inside, outside });
+          expect(inside.fromRest.changed, `${id} press repaints its hover ${seen}`).toBeLessThan(
+            STILL,
+          );
+          expect(outside.fromRest.changed, `${id} press paints past its box ${seen}`).toBeLessThan(
+            STILL,
+          );
+          expect(inside.fromHover.changed, `${id} release repaints ${seen}`).toBeLessThan(STILL);
         }
       } finally {
         await context.close();

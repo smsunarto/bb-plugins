@@ -98,7 +98,7 @@ function blockEnd(source: string, from: number) {
   return -1;
 }
 
-const pressVariants = [
+const buttonVariants = [
   "default",
   "destructive",
   "outline",
@@ -109,39 +109,25 @@ const pressVariants = [
   "danger",
 ] as const satisfies readonly (keyof typeof styles)[];
 
-test("each button variant has a coarse-pointer press that outranks its hover", () => {
+test("no button variant paints a press, and hover waits for a hovering pointer", () => {
   const source = readFileSync("packages/ui/src/controls.css", "utf8").replace(
     /\/\*[\s\S]*?\*\//g,
     "",
   );
-  const start = source.indexOf("@media (pointer: coarse) {");
-  expect(start, "coarse press block").toBeGreaterThan(-1);
-  const end = blockEnd(source, start);
-  expect(end, "coarse press block closes").toBeGreaterThan(start);
-  const block = source.slice(start, end);
-  const layerEnd = source.indexOf("@layer utilities");
-  // Inside @layer components, after every hover and open rule it has to beat on source order.
-  expect(end).toBeLessThan(layerEnd);
-  // Rules under (hover: hover) never match where a finger is the only pointer.
-  let later = source.slice(end, layerEnd);
-  for (let at = later.indexOf("@media (hover: hover)"); at !== -1;) {
-    const close = blockEnd(later, at);
+  // No fill, flash, or scale on pointer-down, click, or tap, by mouse or touch.
+  expect(source).not.toMatch(/:active\b/);
+  // Chrome Android keeps :hover on the last button tapped, so an ungated hover
+  // fill would stay behind after a tap.
+  let ungated = source;
+  for (let at = ungated.indexOf("@media (hover: hover)"); at !== -1;) {
+    const close = blockEnd(ungated, at);
     expect(close).toBeGreaterThan(at);
-    later = later.slice(0, at) + later.slice(close);
-    at = later.indexOf("@media (hover: hover)");
+    ungated = ungated.slice(0, at) + ungated.slice(close);
+    at = ungated.indexOf("@media (hover: hover)");
   }
-  for (const variant of pressVariants) {
-    const name = styles[variant];
-    expect(block, variant).toContain(`.${name}:active`);
-    // A hover rule for the same variant later in the layer would win on source order.
-    expect(later, `${variant} hover after its press`).not.toMatch(
-      new RegExp(`\\.${name}(?:\\.[\\w-]+|:where\\([^)]*\\))*:hover`),
+  for (const variant of buttonVariants) {
+    expect(ungated, `${variant} hover outside (hover: hover)`).not.toMatch(
+      new RegExp(`\\.${styles[variant]}(?:\\.[\\w-]+|:where\\([^)]*\\))*:hover`),
     );
   }
-  // .ghost.danger:hover has three classes; the press needs as many to win.
-  expect(block).toContain(`.${styles.ghost}.${styles.danger}:active`);
-  expect(block).toMatch(new RegExp(`\\.${styles.motion}:active \\{\\s*transition-duration: 0ms;`));
-  // Colour only: BBP-166 found that clip-path and pseudo-elements move the hit area,
-  // and 9ce143f78 dropped the press shift as a shake.
-  expect(block).not.toMatch(/clip-path|::?after|::?before|translate|scale|transform/);
 });
