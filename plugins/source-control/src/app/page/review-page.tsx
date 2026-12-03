@@ -50,7 +50,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending, TEXT_LINK } from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
-import { usePublishPhoneList } from "./phone-list.ts";
+import { usePhoneViewport, usePublishPhoneList } from "./phone-list.ts";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
@@ -1024,6 +1024,8 @@ function ReviewFrame({
   subPath: string;
 }) {
   const { key } = location;
+  // A narrow viewport means a phone-wide page now, a render before its measured width says so.
+  const phoneList = usePhoneViewport() || (width !== null && width < PHONE);
   return (
     <div
       ref={root}
@@ -1037,7 +1039,7 @@ function ReviewFrame({
         <AskHost changeKey={key} phone={width < PHONE}>
           {key ? (
             <Review key={key} location={{ ...location, key }} width={width} />
-          ) : width < PHONE ? (
+          ) : phoneList ? (
             <PhoneList subPath={subPath} />
           ) : (
             <NoSelection />

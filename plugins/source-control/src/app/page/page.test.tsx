@@ -695,7 +695,7 @@ test("the sidebar keeps the Changes list unless it is a drawer beside the page's
   }
 });
 
-test("resizing to a phone never shows the drawer's list before the page's own", async () => {
+test("resizing to a phone shows one list, the page's, from the resize's first render", async () => {
   const inbox = () => ({ smsunarto: read([row("scott/listed", { title: "Listed" })]) });
   const viewport = stubViewport(1440);
   try {
@@ -705,11 +705,13 @@ test("resizing to a phone never shows the drawer's list before the page's own", 
     expect(slot.getByTestId("sc-review-empty")).toBeTruthy();
     expect(sidebarRows(slot)).toBe(1);
     for (let round = 0; round < 2; round += 1) {
-      // The media queries change first; the page still has its old width for this render.
+      // The media queries change first: before its ResizeObserver width, the page is the list,
+      // and the drawer leaves it to the page. One list, never the placeholder.
       act(() => viewport.resize(390));
-      expect(slot.getByTestId("sc-review-empty")).toBeTruthy();
+      expect(slot.queryByTestId("sc-review-empty")).toBeNull();
+      expect(navRows(slot)).toHaveLength(1);
       expect(sidebarRows(slot)).toBe(0);
-      // The page hears its width a render later and draws the list: once, on the page.
+      // The page's measured width agrees a render later: still one list, on the page.
       act(() => viewport.deliver());
       await waitFor(() => expect(navRows(slot)).toHaveLength(1));
       expect(sidebarRows(slot)).toBe(0);

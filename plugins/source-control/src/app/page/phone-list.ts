@@ -27,6 +27,14 @@ function subscribe(listener: () => void): () => void {
 const snapshot = () => mounted > 0;
 const serverSnapshot = () => false;
 
+/**
+ * True while the viewport is narrower than PHONE. It changes in the resize's first render, before
+ * the page's ResizeObserver width, so the page and the sidebar can switch to the phone list then.
+ */
+export function usePhoneViewport(): boolean {
+  return useMediaQuery(PHONE_VIEWPORT);
+}
+
 /** Marks the page's phone list as drawn while the calling component is mounted. */
 export function usePublishPhoneList(): void {
   // A layout effect, so the sidebar drops its copy before the frame paints.
@@ -49,7 +57,7 @@ export function usePublishPhoneList(): void {
  */
 export function usePagePhoneList(subPath: string): boolean {
   const published = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
-  const narrow = useMediaQuery(PHONE_VIEWPORT);
+  const narrow = usePhoneViewport();
   const picked = useMemo(() => parseReviewPath(subPath).key !== null, [subPath]);
   return published || (narrow && !picked);
 }
