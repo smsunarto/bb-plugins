@@ -1,6 +1,6 @@
 /**
- * The ship ask's two links, which sit in the banner's action row after Ship
- * and Don't ship, as quiet actions beside Later:
+ * The ship ask's two links, a quiet group that trails the banner's answer
+ * row and stays while that row swaps for the answer box or Sending…:
  * 1. Source Control / GitHub link:
  *    - PR path: opens bb's Source Control review page via a deterministic `gh:` key
  *      (or GitHub PR URL if no deterministic key exists).
@@ -11,6 +11,7 @@
  *    - Falls back to opening the task detail page in Tasks when no message is persisted.
  */
 import { UrlLink } from "@get-bb/plugin-sdk/app";
+import type { ReactNode } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import {
@@ -61,7 +62,7 @@ export function resolveDisplayedShipLinks(input: {
 }
 
 /**
- * A quiet action in the ship row, the height of the row's Later: muted ink
+ * A quiet link beside the ship row, the height of the row's Later: muted ink
  * that turns foreground on hover, 44px on touch, and a label that truncates
  * on one line with its whole text in the tooltip.
  */
@@ -120,18 +121,69 @@ const EDGE_CLASS: Record<ReviewLinkEdge, string | undefined> = {
   inline: undefined,
 };
 
+/** Where a review link goes, the icon that says so, and its default tooltip. */
+function reviewDestination(review: ShipReviewLink): {
+  href: string;
+  icon: string;
+  title: string;
+} {
+  return review.kind === "message"
+    ? {
+        href: threadMessageUrl(review.projectId, review.threadId, review.seq),
+        icon: "MessageSquare",
+        title: "Jump to the Captain’s review message",
+      }
+    : { href: review.href, icon: "FileText", title: `Open ${review.taskKey} in Tasks` };
+}
+
 /**
- * Jump to the Captain's message, or open the task when no message is known.
- * Ship asks label the jump `Jump to review`; banner notes pass their own label
- * and test id. `edge` pulls a link at the row's start or end flush with the
- * text; an `inline` link keeps the row's gap on both sides.
+ * The one anchor both review links render: the destination, its icon, the
+ * review kind and the tooltip. A message link may name its own tooltip; a
+ * task link always says which task it opens. Callers give the label and look.
+ */
+function ReviewAnchor({
+  review,
+  testId,
+  title,
+  className,
+  onClick,
+  children,
+}: {
+  review: ShipReviewLink;
+  testId: string;
+  title?: string;
+  className: string;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  const destination = reviewDestination(review);
+  return (
+    <UrlLink
+      href={destination.href}
+      data-testid={testId}
+      data-review-kind={review.kind}
+      title={review.kind === "message" ? (title ?? destination.title) : destination.title}
+      onClick={onClick}
+      className={className}
+    >
+      <Icon name={destination.icon} aria-hidden className="size-3.5 shrink-0" />
+      {children}
+    </UrlLink>
+  );
+}
+
+/**
+ * Jump to the Captain's message, or open the task when no message is known,
+ * as banner notes show it: notes pass their own label and test id. `edge`
+ * pulls a link at the row's start or end flush with the text; an `inline`
+ * link keeps the row's gap on both sides.
  */
 export function ReviewLinkItem({
   review,
   edge,
   label = "Jump to review",
   testId = "ship-jump-to-review",
-  title = "Jump to the Captain’s review message",
+  title,
   className,
   onClick,
 }: {
@@ -143,55 +195,34 @@ export function ReviewLinkItem({
   className?: string;
   onClick?: () => void;
 }) {
-  const edgeClass = cn(EDGE_CLASS[edge], className);
-  if (review.kind === "message") {
-    return (
-      <UrlLink
-        href={threadMessageUrl(review.projectId, review.threadId, review.seq)}
-        data-testid={testId}
-        data-review-kind="message"
-        title={title}
-        onClick={onClick}
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          TEXT_ACTION_PRESS,
-          edgeClass,
-          "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
-        )}
-      >
-        <Icon name="MessageSquare" aria-hidden className="size-3.5 shrink-0" />
-        <span>{label}</span>
-      </UrlLink>
-    );
-  }
   return (
-    <UrlLink
-      href={review.href}
-      data-testid={testId}
-      data-review-kind="task"
+    <ReviewAnchor
+      review={review}
+      testId={testId}
+      title={title}
       onClick={onClick}
-      title={`Open ${review.taskKey} in Tasks`}
       className={cn(
         TAP,
         surface.bannerHover,
         TEXT_ACTION_PRESS,
-        edgeClass,
+        EDGE_CLASS[edge],
+        className,
         "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1 max-sm:py-2",
       )}
     >
-      <Icon name="FileText" aria-hidden className="size-3.5 shrink-0" />
-      <span>{`Open ${review.taskKey}`}</span>
-    </UrlLink>
+      <span>{review.kind === "message" ? label : `Open ${review.taskKey}`}</span>
+    </ReviewAnchor>
   );
 }
 
 /**
- * The Source Control and review links as quiet actions for the ship ask's
- * action row, or nothing when neither is known. Each truncates rather than
- * wraps; on a phone the review link says Review.
+ * The ship ask's Source Control and review links as one quiet group, or
+ * nothing when neither is known. The banner renders it after the answer row,
+ * and keeps it there while that row swaps for the answer box or Sending…, so
+ * the review stays one tap away while the user writes why not to ship. Each
+ * label truncates rather than wraps; on a phone the review link says Review.
  */
-export function ShipRowLinks({
+export function ShipLinkGroup({
   captainId,
   item,
   preview,
@@ -208,47 +239,32 @@ export function ShipRowLinks({
     preview,
     liveLinks,
   });
+  if (sourceControl === null && review === null) return null;
   const isPr =
     item.shipPath === "pr" ||
     (preview !== null && preview.path !== "direct" && preview.pr !== null);
   return (
-    <>
+    <div
+      data-captain-ship-links=""
+      className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1"
+    >
       {sourceControl !== null ? (
         <SourceControlLinkItem sourceControl={sourceControl} isPr={isPr} />
       ) : null}
-      {review !== null ? <ReviewRowLink review={review} /> : null}
-    </>
-  );
-}
-
-function ReviewRowLink({ review }: { review: ShipReviewLink }) {
-  if (review.kind === "message") {
-    return (
-      <UrlLink
-        href={threadMessageUrl(review.projectId, review.threadId, review.seq)}
-        data-testid="ship-jump-to-review"
-        data-review-kind="message"
-        title="Jump to the Captain’s review message"
-        className={ROW_LINK}
-      >
-        <Icon name="MessageSquare" aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">
-          <span className="max-sm:hidden">Jump to review</span>
-          <span className="sm:hidden">Review</span>
-        </span>
-      </UrlLink>
-    );
-  }
-  return (
-    <UrlLink
-      href={review.href}
-      data-testid="ship-jump-to-review"
-      data-review-kind="task"
-      title={`Open ${review.taskKey} in Tasks`}
-      className={ROW_LINK}
-    >
-      <Icon name="FileText" aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0 truncate">{`Open ${review.taskKey}`}</span>
-    </UrlLink>
+      {review !== null ? (
+        <ReviewAnchor review={review} testId="ship-jump-to-review" className={ROW_LINK}>
+          <span className="min-w-0 truncate">
+            {review.kind === "message" ? (
+              <>
+                <span className="max-sm:hidden">Jump to review</span>
+                <span className="sm:hidden">Review</span>
+              </>
+            ) : (
+              `Open ${review.taskKey}`
+            )}
+          </span>
+        </ReviewAnchor>
+      ) : null}
+    </div>
   );
 }

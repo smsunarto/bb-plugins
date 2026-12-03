@@ -849,10 +849,12 @@ function VerificationStrip({
 }) {
   const verdictStatus = formatVerdict(summary.verdict, summary.reviewRounds);
   const effectiveStale = summary.checksStale || errorMessage !== null;
-  const checkStatus = formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt);
+  // The label and its per-check tooltip are built only for a badge that shows.
+  const checkStatus = checksNeedSaying(summary.checks.status, effectiveStale)
+    ? formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt)
+    : null;
   const showRetry = summary.checks.status === "unavailable" || effectiveStale;
-  const showChecks = checksNeedSaying(summary.checks.status, effectiveStale);
-  if (verdictStatus === null && !showChecks && errorMessage === null) return null;
+  if (verdictStatus === null && checkStatus === null && errorMessage === null) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-verification-strip">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-snug">
@@ -865,7 +867,7 @@ function VerificationStrip({
             <span>{verdictStatus.label}</span>
           </span>
         ) : null}
-        {showChecks ? (
+        {checkStatus !== null ? (
           <span
             className={cn(
               "inline-flex max-w-full min-w-0 items-center gap-1",

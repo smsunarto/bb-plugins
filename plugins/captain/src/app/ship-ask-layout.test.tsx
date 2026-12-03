@@ -6,7 +6,7 @@
  * and the ship row's quiet Later.
  */
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
 import type { QueueItem } from "../contract/queue.ts";
@@ -91,6 +91,8 @@ function renderShip(
     legacy?: boolean;
     /** What the one-time `shipTaskTitle` read returns. */
     readTitle?: string | null;
+    /** An answer already given, so the row shows Sending…. */
+    answer?: string;
   } = {},
 ) {
   const item: QueueItem = {
@@ -103,7 +105,7 @@ function renderShip(
     options: ["Ship", "Hold"],
     task: TASK,
     since: Date.now() - 60_000,
-    answer: null,
+    answer: options.answer ?? null,
     head: HEAD,
     verdict: "passed",
     shipPath: data.path,
@@ -293,32 +295,57 @@ describe("ship ask layout", () => {
     expect(link.querySelector('[data-icon="GitPullRequest"]')).not.toBeNull();
   });
 
-  test("the links sit in the action row as quiet actions after Ship and Don't ship, before Later", async () => {
+  test("the links trail the action row as a quiet group, after Ship, Don't ship and Later", async () => {
     const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
     const later = await slot.findByRole("button", { name: "Remind me later" });
-    const row = later.closest("[data-captain-answer-row]")!;
-    const order = [...row.querySelectorAll("a, button")].map(
+    const footer = later.closest("[data-captain-ship-footer]")!;
+    const order = [...footer.querySelectorAll("a, button")].map(
       (each) =>
         each.getAttribute("data-testid") ?? each.getAttribute("aria-label") ?? each.textContent,
     );
     // Room for one more quiet action after Later, such as Dismiss.
-    expect(order.slice(0, 5)).toEqual([
-      "ShipRecommended",
-      "Don’t ship",
-      "ship-source-control-link",
-      "ship-jump-to-review",
-      "Remind me later",
-    ]);
-    // Quiet: they share Later's group, not the answers'.
-    const quiet = later.closest("[data-captain-secondary-actions]")!;
-    expect(quiet.contains(slot.getByTestId("ship-source-control-link"))).toBe(true);
-    expect(quiet.contains(slot.getByTestId("ship-jump-to-review"))).toBe(true);
-    // Each label truncates on one line, its whole text in the tooltip.
+    expect(order.slice(0, 3)).toEqual(["ShipRecommended", "Don’t ship", "Remind me later"]);
+    expect(order.slice(-2)).toEqual(["ship-source-control-link", "ship-jump-to-review"]);
+    // Their own group, outside the answer row that swaps out.
+    const group = footer.querySelector("[data-captain-ship-links]")!;
+    expect(group.closest("[data-captain-answer-row]")).toBeNull();
     for (const id of ["ship-source-control-link", "ship-jump-to-review"]) {
-      const link = slot.getByTestId(id);
-      expect(link.getAttribute("title")).toBeTruthy();
-      expect(link.querySelector(".truncate")).not.toBeNull();
+      expect(group.contains(slot.getByTestId(id))).toBe(true);
+      expect(slot.getByTestId(id).getAttribute("title")).toBeTruthy();
     }
+  });
+
+  test("the links stay, unremounted, while the Don't ship answer box is open", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const group = (await slot.findByTestId("ship-source-control-link")).closest(
+      "[data-captain-ship-links]",
+    )!;
+    // Shift-click opens the answer box prefilled with the option.
+    fireEvent.click(slot.getByRole("button", { name: "Don’t ship" }), { shiftKey: true });
+    const box = await slot.findByRole("textbox");
+    expect(slot.queryByRole("button", { name: "Remind me later" })).toBeNull();
+    const footer = box.closest("[data-captain-ship-footer]")!;
+    // The same group node: the review stays one tap away, and the draft is kept.
+    expect(footer.querySelector("[data-captain-ship-links]")).toBe(group);
+    expect(group.isConnected).toBe(true);
+    expect(within(group as HTMLElement).getByTestId("ship-jump-to-review")).toBeTruthy();
+    expect(within(group as HTMLElement).getByTestId("ship-source-control-link")).toBeTruthy();
+  });
+
+  test("the links stay while an answered ask shows Sending…", async () => {
+    const slot = renderShip(
+      summary(),
+      () => ({ summary: summary(), unavailableReason: null }),
+      undefined,
+      undefined,
+      { answer: "Hold" },
+    );
+    const status = await slot.findByText(/Sending/u);
+    expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
+    const footer = status.closest("[data-captain-ship-footer]")!;
+    const group = footer.querySelector<HTMLElement>("[data-captain-ship-links]")!;
+    expect(within(group).getByTestId("ship-source-control-link")).toBeTruthy();
+    expect(within(group).getByTestId("ship-jump-to-review")).toBeTruthy();
   });
 
   test("Remind me later is the ship row's quiet Later, after Ship and Don't ship", async () => {

@@ -144,7 +144,7 @@ describe("the ship ask's links in its action row", () => {
     // The PR repeats the path line, so the row names only where the link goes.
     expect(scLink.textContent).not.toContain("PR #297");
     expect(scLink.getAttribute("title")).toBe("Open PR #297 in Source Control");
-    expect(scLink.closest("[data-captain-answer-row]")).not.toBeNull();
+    expect(scLink.closest("[data-captain-ship-footer]")).not.toBeNull();
 
     const jumpLink = await slot.findByTestId("ship-jump-to-review");
     expect(jumpLink.getAttribute("data-review-kind")).toBe("message");
