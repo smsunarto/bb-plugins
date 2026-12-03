@@ -329,6 +329,37 @@ export const MIGRATIONS: readonly string[] = [
   // again. This marker asks `ensureUnnumberedTables`, which owns the
   // `held_*` columns, to clear those stamps once and drop it.
   FALLBACK_RECHECK_MIGRATION,
+  // BBP-292: a Captain started in its own bb project (`own_project` 1) gets its
+  // Drive and repos as that project's folders; a Captain in the shared
+  // "Captains" project keeps 0, and nothing adds folders there.
+  // `migrated_to` is the Captain `bb captain migrate` recreated this one as,
+  // set on the archived row so crew still under it reach their new Captain.
+  "ALTER TABLE captains ADD COLUMN own_project INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE captains ADD COLUMN migrated_to TEXT",
+  // The folder `repo add` put on the Captain's project for this repo, so
+  // `repo remove` removes that path even after the checkout moved.
+  "ALTER TABLE captain_repos ADD COLUMN folder_path TEXT",
+  // One `bb captain migrate` run per old Captain: each step's mark, so a rerun
+  // resumes at the first step not done.
+  `CREATE TABLE captain_migrations (
+    old_id TEXT PRIMARY KEY CHECK (old_id GLOB 'thr_*'),
+    new_id TEXT,
+    project_id TEXT,
+    started_at INTEGER NOT NULL,
+    drive_copied_at INTEGER,
+    rewritten_at INTEGER,
+    finished_at INTEGER
+  )`,
+  // A routine's automation as migrate moves it: the copy made in the new
+  // project, disabled until the rewrite, and whether the old one was enabled.
+  `CREATE TABLE captain_migration_routines (
+    old_id TEXT NOT NULL,
+    routine_id TEXT NOT NULL,
+    old_automation_id TEXT NOT NULL,
+    new_automation_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    PRIMARY KEY (old_id, routine_id)
+  )`,
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import type { Role } from "./roles.ts";
-import type { CaptainRow, Repo, Store } from "./store.ts";
+import type { CaptainInput, CaptainRow, Repo, Store } from "./store.ts";
 
-export type Captain = Omit<CaptainRow, "archivedAt">;
+export type Captain = CaptainInput;
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/;
 
@@ -19,7 +19,13 @@ export type Registry = ReturnType<typeof createRegistry>;
 
 export function createRegistry(store: Store) {
   const captains = new Map<string, Captain>(
-    store.liveCaptains().map((row) => [row.threadId, withoutArchived(row)]),
+    store.liveCaptains().map((row) => [row.threadId, toCaptain(row)]),
+  );
+  /** A migrated Captain's thread id → the Captain that replaced it. */
+  const successors = new Map<string, string>(
+    store
+      .allCaptains()
+      .flatMap((row) => (row.migratedTo === null ? [] : [[row.threadId, row.migratedTo] as const])),
   );
   /** Captain id → task key → role, and the Captain's children before that dispatch. */
   const pending = new Map<string, Map<string, { role: Role; known: ReadonlySet<string> }>>();
@@ -33,6 +39,45 @@ export function createRegistry(store: Store) {
   return {
     get(threadId: string | null): Captain | null {
       return threadId === null ? null : (captains.get(threadId) ?? null);
+    },
+    /**
+     * The live Captain a thread with this parent reports to: the parent itself,
+     * or, for crew still under a Captain `bb captain migrate` replaced, its
+     * live successor.
+     */
+    forParent(parentId: string | null): Captain | null {
+      if (parentId === null) return null;
+      const own = captains.get(parentId);
+      if (own !== undefined) return own;
+      // In memory, so `configure` stays a Map lookup: a parent that is no Captain reads nothing.
+      let id = successors.get(parentId);
+      for (let hop = 0; id !== undefined && hop < 8; hop += 1) {
+        const live = captains.get(id);
+        if (live !== undefined) return live;
+        id = successors.get(id);
+      }
+      return null;
+    },
+    /**
+     * A Captain's id with every Captain `migrate` replaced with it: crew stamped
+     * under a predecessor still count as its crew.
+     */
+    aliasesOf(captainId: string): ReadonlySet<string> {
+      const ids = new Set([captainId]);
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const [oldId, newId] of successors) {
+          if (ids.has(newId) && !ids.has(oldId)) {
+            ids.add(oldId);
+            grew = true;
+          }
+        }
+      }
+      return ids;
+    },
+    /** Record that `bb captain migrate` replaced `oldId` with `newId`. */
+    setSuccessor(oldId: string, newId: string): void {
+      successors.set(oldId, newId);
     },
     byName(name: string): Captain | null {
       const wanted = name.trim().toLowerCase();
@@ -104,6 +149,10 @@ export function createRegistry(store: Store) {
   };
 }
 
-function withoutArchived({ archivedAt: _archived, ...captain }: CaptainRow): Captain {
+function toCaptain({
+  archivedAt: _archived,
+  migratedTo: _migrated,
+  ...captain
+}: CaptainRow): Captain {
   return captain;
 }

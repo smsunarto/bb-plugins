@@ -14,6 +14,15 @@ export type CaptainRow = {
   createdAt: number;
   archivedAt: number | null;
   repos: Repo[];
+  /** Whether the home project is this Captain's alone, so its Drive and repos are its folders. */
+  ownProject: boolean;
+  /** The Captain `bb captain migrate` recreated this one as; null for any other row. */
+  migratedTo: string | null;
+};
+
+/** What `putCaptain` writes; `ownProject` defaults to false, the shared project. */
+export type CaptainInput = Omit<CaptainRow, "archivedAt" | "ownProject" | "migratedTo"> & {
+  ownProject?: boolean;
 };
 
 type CaptainRecord = {
@@ -22,6 +31,8 @@ type CaptainRecord = {
   home_project_id: string;
   created_at: number;
   archived_at: number | null;
+  own_project: number;
+  migrated_to: string | null;
 };
 type RepoRecord = { captain_id: string; bb_project_id: string; tasks_project_key: string };
 
@@ -48,6 +59,8 @@ export function captainsTables(db: Database) {
     homeProjectId: row.home_project_id,
     createdAt: row.created_at,
     archivedAt: row.archived_at,
+    ownProject: row.own_project === 1,
+    migratedTo: row.migrated_to,
     repos: reposOf.all(row.thread_id).map((repo) => ({
       bbProjectId: repo.bb_project_id,
       tasksProjectKey: repo.tasks_project_key,
@@ -68,15 +81,28 @@ export function captainsTables(db: Database) {
       const row = selectCaptain.get(threadId);
       return row === undefined ? null : toCaptain(row);
     },
+    /** Every Captain ever registered, archived ones included, oldest first. */
+    allCaptains(): CaptainRow[] {
+      return db
+        .prepare<[], CaptainRecord>("SELECT * FROM captains ORDER BY created_at, thread_id")
+        .all()
+        .map(toCaptain);
+    },
     /** Insert a Captain and its repos, or converge an existing row to them. */
-    putCaptain(captain: Omit<CaptainRow, "archivedAt">): void {
+    putCaptain(captain: CaptainInput): void {
       db.transaction(() => {
         db.prepare(
-          `INSERT INTO captains (thread_id, name, home_project_id, created_at)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO captains (thread_id, name, home_project_id, created_at, own_project)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (thread_id) DO UPDATE SET name = excluded.name,
-             home_project_id = excluded.home_project_id`,
-        ).run(captain.threadId, captain.name, captain.homeProjectId, captain.createdAt);
+             home_project_id = excluded.home_project_id, own_project = excluded.own_project`,
+        ).run(
+          captain.threadId,
+          captain.name,
+          captain.homeProjectId,
+          captain.createdAt,
+          captain.ownProject === true ? 1 : 0,
+        );
         for (const repo of captain.repos) putRepoRow(db, captain.threadId, repo);
       })();
     },
@@ -91,6 +117,21 @@ export function captainsTables(db: Database) {
     },
     putRepo(captainId: string, repo: Repo): void {
       putRepoRow(db, captainId, repo);
+    },
+    /** The folder `repo add` put on the Captain's project for a repo; null when none. */
+    repoFolder(captainId: string, bbProjectId: string): string | null {
+      return (
+        db
+          .prepare<[string, string], { folder_path: string | null }>(
+            "SELECT folder_path FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?",
+          )
+          .get(captainId, bbProjectId)?.folder_path ?? null
+      );
+    },
+    setRepoFolder(captainId: string, bbProjectId: string, path: string | null): void {
+      db.prepare(
+        "UPDATE captain_repos SET folder_path = ? WHERE captain_id = ? AND bb_project_id = ?",
+      ).run(path, captainId, bbProjectId);
     },
     removeRepo(captainId: string, bbProjectId: string): void {
       db.prepare("DELETE FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?").run(

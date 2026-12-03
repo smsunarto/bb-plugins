@@ -1,0 +1,1 @@
+Start as the {{name}} Captain. You replace {{oldId}}: Captain moved it into your own bb project with its Drive, crew, asks, tasks and routines, but not its conversation. Read CAPTAIN.md and NOTES.md, check `bb captain status`, then tell me what is open.

@@ -49,7 +49,9 @@ async function boundCrew(
   if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
   const { task } = resolved;
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
-  const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
+  const meta = (
+    await listCrewMetadata(deps.bb, deps.registry.aliasesOf(captain.threadId), [threadId])
+  ).get(threadId);
   if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
   if (meta.taskId !== task.id) {
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);

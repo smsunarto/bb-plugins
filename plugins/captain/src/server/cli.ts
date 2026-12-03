@@ -10,6 +10,7 @@ import { postClearCommand, postCommand } from "./commands/post.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
 import { milestoneCommand, reportCommand } from "./commands/report.ts";
 import { repoAddCommand, repoRemoveCommand } from "./commands/repo.ts";
+import { migrateCommand } from "./commands/migrate.ts";
 import {
   routineAddCommand,
   routineFireCommand,
@@ -37,6 +38,7 @@ export function captainCli(deps: CommandDeps, owners: Owners) {
       archive: archiveCommand(deps),
       "repo add": repoAddCommand(deps),
       "repo remove": repoRemoveCommand(deps),
+      migrate: migrateCommand(deps),
       "drive read": driveReadCommand(deps),
       "drive write": driveWriteCommand(deps),
       create: createCommand(deps),

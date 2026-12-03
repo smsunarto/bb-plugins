@@ -25,7 +25,11 @@ async function reviewHost() {
 async function upgradeFromMain(host: CaptainHost, before?: () => void): Promise<void> {
   const db = host.bb.storage.database();
   for (const table of ISSUE_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
-  db.prepare("DELETE FROM _bb_migrations WHERE id >= ?").run(FIRST_ISSUE_MIGRATION);
+  // Only the issue tables' range: the BBP-292 columns after it stay applied.
+  db.prepare("DELETE FROM _bb_migrations WHERE id >= ? AND id < ?").run(
+    FIRST_ISSUE_MIGRATION,
+    MIGRATIONS.findIndex((sql) => sql.includes("own_project")),
+  );
   db.prepare("DELETE FROM notices WHERE key = ?").run(NOTICE.issueBackfill);
   before?.();
   await host.reload();

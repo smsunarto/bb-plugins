@@ -11,7 +11,7 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 import type { z } from "zod";
@@ -113,6 +113,8 @@ export type FakeOptions = {
   metadataDelayMs?: number;
   /** Another plugin holds a spawn's first message, as concurrency-limit does at its cap. */
   pluginHold?: boolean;
+  /** bb before project folders (0.50): `sources.experimental_folders` is missing. */
+  noProjectFolders?: boolean;
   /** Captain's Tasks deadline; short, so a hung call fails fast. */
   tasksDeadlineMs?: number;
   /** How often a watched banner rechecks the crew. */
@@ -589,6 +591,12 @@ function createFakeHostState(options: FakeOptions, root: string) {
   } = { value: defaultProviderStates(), byHost: {}, reads: [], hold: null };
   /** Each bb project's source machines, as `projects.get` serves them; every project lives on the server by default. */
   const projectSources = new Map<string, { hostId: string; isDefault: boolean }[]>();
+  /** Projects `projects.create` made, by main folder: the shared Captains folder is `proj_captains`. */
+  const createdProjects = new Map<string, { id: string; name: string; hostId: string }>();
+  /** Threads whose `threads.update` rejects. */
+  const updateFails = new Set<string>();
+  /** Each project's extra folders, as `sources.experimental_folders` serves them. */
+  const projectFolders = new Map<string, { id: string; path: string }[]>();
   /** Each bb project's kind, as `projects.get` serves it; `"standard"` by default. */
   const projectKinds = new Map<string, "standard" | "personal">();
   /** Default worktree base branch per `<projectId>:<hostId>` (or `<projectId>`), as `projects.branches` serves it. */
@@ -678,6 +686,9 @@ function createFakeHostState(options: FakeOptions, root: string) {
     providerCatalog,
     providerStates,
     projectSources,
+    createdProjects,
+    projectFolders,
+    updateFails,
     projectKinds,
     projectBranches,
     connectedHosts,
@@ -1107,6 +1118,7 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
 }
 
 function createFakeHostsAndProjectsSdk(state: FakeHostState) {
+  let folderSerial = 0;
   return {
     hosts: {
       list: async () => {
@@ -1125,10 +1137,27 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
       }),
     },
     projects: {
-      list: async () => state.bbProjects as never,
+      // Each repo project has a checkout on the server, `<root>/git/<name>`, unless `projectSources` says otherwise.
+      list: async () =>
+        state.bbProjects.map((project) => ({
+          ...project,
+          sources: repoSources(state, project.id, project.name),
+        })) as never,
       get: async ({ projectId }: { projectId: string }) => {
         state.sdkReads.projectsGet += 1;
         if (state.sdkFailing.has("projects.get")) throw new Error("projects.get timed out");
+        const created = [...state.createdProjects.entries()].find(
+          ([, project]) => project.id === projectId,
+        );
+        if (created !== undefined) {
+          const [path, project] = created;
+          return {
+            id: project.id,
+            name: project.name,
+            kind: "standard",
+            sources: [{ id: `src_${project.id}`, hostId: project.hostId, path, isDefault: true }],
+          } as never;
+        }
         return {
           id: projectId,
           name: projectId,
@@ -1138,6 +1167,50 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
           ],
         } as never;
       },
+      sources:
+        state.options.noProjectFolders === true
+          ? {}
+          : {
+              experimental_folders: {
+                list: async ({ projectId }: { projectId: string; sourceId: string }) =>
+                  [...(state.projectFolders.get(projectId) ?? [])] as never,
+                add: async ({
+                  projectId,
+                  path,
+                }: {
+                  projectId: string;
+                  sourceId: string;
+                  path: string;
+                }) => {
+                  const folders = state.projectFolders.get(projectId) ?? [];
+                  if (folders.some((folder) => folder.path === path)) {
+                    throw Object.assign(new Error(`Folder ${path} is already listed`), {
+                      status: 409,
+                    });
+                  }
+                  // Its own counter: thread and task ids other tests pin must not shift.
+                  folderSerial += 1;
+                  const folder = { id: `fld_${folderSerial}`, path };
+                  state.projectFolders.set(projectId, [...folders, folder]);
+                  return folder as never;
+                },
+                remove: async ({
+                  projectId,
+                  folderId,
+                }: {
+                  projectId: string;
+                  folderId: string;
+                }) => {
+                  state.projectFolders.set(
+                    projectId,
+                    (state.projectFolders.get(projectId) ?? []).filter(
+                      (folder) => folder.id !== folderId,
+                    ),
+                  );
+                  return { ok: true } as never;
+                },
+              },
+            },
       branches: async ({ projectId, hostId }: { projectId: string; hostId?: string }) => {
         if (state.sdkFailing.has("projects.branches")) {
           throw (
@@ -1158,14 +1231,47 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
               : "main";
         return { defaultWorktreeBaseBranch } as never;
       },
-      create: async (args: { name: string; source: Record<string, unknown> }) =>
-        ({
-          id: "proj_captains",
+      // As bb does: the project already at a path is returned, not made again.
+      create: async (args: { name: string; source: { hostId: string; path: string } }) => {
+        const { path, hostId } = args.source;
+        const project = state.createdProjects.get(path) ?? {
+          id:
+            path === state.captainsDir
+              ? "proj_captains"
+              : `proj_cap_${basename(path).replace(/[^a-z0-9]/gu, "_")}`,
           name: args.name,
-          sources: [{ ...args.source, id: "src_1", isDefault: true }],
-        }) as never,
+          hostId,
+        };
+        state.createdProjects.set(path, project);
+        return {
+          id: project.id,
+          name: project.name,
+          sources: [{ ...args.source, id: `src_${project.id}`, isDefault: true }],
+        } as never;
+      },
     },
   };
+}
+
+/** A repo project's sources with paths: `projectSources` when set, else one checkout on the server. */
+function repoSources(state: FakeHostState, projectId: string, name: string) {
+  const listed = state.projectSources.get(projectId);
+  if (listed !== undefined) {
+    return listed.map((source) =>
+      Object.assign(
+        { id: `src_${projectId}_${source.hostId}`, path: join(state.root, "git", name) },
+        source,
+      ),
+    );
+  }
+  return [
+    {
+      id: `src_${projectId}`,
+      hostId: SERVER_HOST,
+      path: join(state.root, "git", name),
+      isDefault: true,
+    },
+  ];
 }
 
 function createFakeThreadsLifecycleSdk(state: FakeHostState) {
@@ -1340,6 +1446,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
       ) as never;
     },
     update: async ({ threadId, ...patch }: { threadId: string } & Partial<Thread>) => {
+      if (state.updateFails.has(threadId)) throw new Error(`update of ${threadId} failed`);
       const thread = state.threads.get(threadId);
       if (thread === undefined) throw new Error(`thread ${threadId} not found`);
       const next = { ...thread, ...patch } as Thread;
@@ -1658,6 +1765,12 @@ export async function captainHost(options: FakeOptions = {}) {
     providerCatalog: state.providerCatalog,
     providerStates: state.providerStates,
     projectSources: state.projectSources,
+    /** Projects `projects.create` made, by main folder. */
+    createdProjects: state.createdProjects,
+    /** Each project's extra folders, by project id. */
+    projectFolders: state.projectFolders,
+    /** Threads whose `threads.update` rejects. */
+    updateFails: state.updateFails,
     projectKinds: state.projectKinds,
     projectBranches: state.projectBranches,
     connectedHosts: state.connectedHosts,

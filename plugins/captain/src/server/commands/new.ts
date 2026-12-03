@@ -1,5 +1,4 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
@@ -21,8 +20,8 @@ import type { TasksPreset } from "../tasks-client.ts";
 import { TrackerError, type TrackerProject } from "../tracker.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
-
-export const CAPTAINS_PROJECT_NAME = "Captains";
+import { ensureCaptainProject, syncCaptainFolders } from "../captain-project.ts";
+import type { Captain } from "../registry.ts";
 
 /** What starting a Captain asks for; without `promptFile` the first message is `first-turn`. */
 export type CaptainRequest = {
@@ -229,13 +228,8 @@ async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
   const { bb, registry } = deps;
   const notes: string[] = [];
   const warnings: string[] = [];
-  mkdirSync(deps.captainsDir, { recursive: true });
-  // bb returns the existing project for a path it already has, so this is find-or-create.
-  const home = await bb.sdk.projects.create({
-    name: CAPTAINS_PROJECT_NAME,
-    source: { type: "local_path", hostId: plan.hostId, path: deps.captainsDir },
-  });
   const existing = registry.byName(plan.name);
+  const { home, ownProject, source } = await homeOf(deps, plan, existing);
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
   for (const { project, plan: link } of plan.links) {
     const { repo, note } = await applyLink(deps.tracker, project, link);
@@ -244,14 +238,21 @@ async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
   }
 
   const threadId = existing?.threadId ?? (await spawnCaptain(deps, plan, home.id));
-  warnings.push(...createDriveFiles(deps, join(plan.storageRoot, threadId)));
-  registry.put({
+  const captain = {
     threadId,
     name: existing?.name ?? plan.name,
     homeProjectId: home.id,
     createdAt: existing?.createdAt ?? deps.now(),
     repos: [...repos.values()],
-  });
+    ownProject,
+  };
+  registry.put(captain);
+  const driveDir = join(plan.storageRoot, threadId);
+  warnings.push(...createDriveFiles(deps, driveDir));
+  // Before the first turn is released: bb applies a project's folders when a turn starts.
+  warnings.push(
+    ...(await syncCaptainFolders(deps, captain, { hostId: plan.hostId, driveDir, source })),
+  );
   // Started with its name as its title: nothing for the suffix rename to do.
   if (existing === null) deps.store.markNoticeSent(NOTICE.titleSuffix(threadId), deps.now());
   bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
@@ -288,7 +289,29 @@ async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
   };
 }
 
-async function spawnCaptain(deps: CommandDeps, plan: Plan, projectId: string): Promise<string> {
+/**
+ * The Captain's project. A rerun keeps the Captain's home: a thread cannot
+ * change project, and one started in the shared "Captains" project stays there
+ * until `migrate`. A new Captain gets its own.
+ */
+async function homeOf(deps: CommandDeps, plan: Plan, existing: Captain | null) {
+  if (existing !== null) {
+    return {
+      home: { id: existing.homeProjectId },
+      ownProject: existing.ownProject === true,
+      source: null,
+    };
+  }
+  const made = await ensureCaptainProject(deps, { name: plan.name, hostId: plan.hostId });
+  return { home: { id: made.projectId }, ownProject: true, source: made.source };
+}
+
+export async function spawnCaptain(
+  deps: CommandDeps,
+  plan: Pick<Plan, "name" | "hostId" | "prompt">,
+  projectId: string,
+  holdMs: number = FIRST_TURN_HOLD_MS,
+): Promise<string> {
   const thread = await deps.bb.sdk.threads.spawn({
     projectId,
     // Fixed, not checked: the Drive and `configure` need the server's disk, and
@@ -308,7 +331,7 @@ async function spawnCaptain(deps: CommandDeps, plan: Plan, projectId: string): P
     pinned: true,
     pluginMetadata: { captain: { name: plan.name } },
     // Held so no turn starts before `apply` marks the thread; `releaseFirstTurn` sends it.
-    sendAt: deps.now() + FIRST_TURN_HOLD_MS,
+    sendAt: deps.now() + holdMs,
   });
   return thread.id;
 }
@@ -321,7 +344,10 @@ const FIRST_TURN_HOLD_MS = 60_000;
  * `sendAt` holds is sent: a row another plugin or bb holds keeps its wait,
  * since send-now would override it. Returns a warning instead of failing.
  */
-async function releaseFirstTurn(deps: CommandDeps, threadId: string): Promise<string | null> {
+export async function releaseFirstTurn(
+  deps: CommandDeps,
+  threadId: string,
+): Promise<string | null> {
   try {
     const rows = await deps.bb.sdk.threads.queuedMessages.list({ threadId });
     for (const row of rows.filter((entry) => entry.waitingOn?.kind === "time")) {
@@ -338,7 +364,7 @@ async function releaseFirstTurn(deps: CommandDeps, threadId: string): Promise<st
 }
 
 /** Create-only, so a rerun never clobbers what the Captain's first turn wrote. */
-function createDriveFiles(deps: CommandDeps, dir: string): string[] {
+export function createDriveFiles(deps: CommandDeps, dir: string): string[] {
   const warnings: string[] = [];
   for (const file of DRIVE_FILES) {
     try {

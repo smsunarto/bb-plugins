@@ -1,7 +1,9 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
+import { removeFolder, syncCaptainFolders } from "../captain-project.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
+import type { Captain } from "../registry.ts";
 import type { Repo } from "../store.ts";
 import { TrackerError } from "../tracker.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
@@ -57,7 +59,9 @@ export function repoAddCommand(deps: CommandDeps) {
           ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
           repo,
         ]);
-        return render([repoItem(repo, "added", project.name)], json, note === null ? [] : [note]);
+        const notes = note === null ? [] : [note];
+        notes.push(...(await folderNotes(deps, captain, [repo])));
+        return render([repoItem(repo, "added", project.name)], json, notes);
       });
     },
   });
@@ -100,15 +104,44 @@ export function repoRemoveCommand(deps: CommandDeps) {
           ]);
         }
         const removed = repo;
+        const folder = deps.store.repoFolder(captain.threadId, removed.bbProjectId);
         deps.store.removeRepo(captain.threadId, removed.bbProjectId);
-        deps.registry.setRepos(
-          captain.threadId,
-          captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId),
+        const rest = captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId);
+        deps.registry.setRepos(captain.threadId, rest);
+        // Another repo of this Captain may share the path; its folder stays.
+        const shared = rest.some(
+          (entry) => deps.store.repoFolder(captain.threadId, entry.bbProjectId) === folder,
         );
-        return render([repoItem(removed, "removed", null)], json);
+        const warnings =
+          captain.ownProject === true && folder !== null && !shared
+            ? await removeFolder(deps, captain.homeProjectId, folder)
+            : [];
+        return render(
+          [repoItem(removed, "removed", null)],
+          json,
+          warnings.map((warning) => `warning: ${warning}`),
+        );
       });
     },
   });
+}
+
+/** Add a repo's folder to the Captain's own project; a shared-project Captain gets a note instead. */
+async function folderNotes(deps: CommandDeps, captain: Captain, repos: Repo[]): Promise<string[]> {
+  if (captain.ownProject !== true) {
+    return [
+      "no folder added: this Captain lives in the shared Captains project; bb captain migrate moves it to its own",
+    ];
+  }
+  const { primaryHostId } = await deps.bb.sdk.system.config();
+  if (primaryHostId === null)
+    return ["warning: no folder added: the bb server has no local machine"];
+  const warnings = await syncCaptainFolders(
+    deps,
+    { ...captain, repos },
+    { hostId: primaryHostId, drive: false },
+  );
+  return warnings.map((warning) => `warning: ${warning}`);
 }
 
 function repoItem(repo: Repo, state: string, name: string | null) {

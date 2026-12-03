@@ -186,7 +186,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
         wakeSleep?.();
       });
       const nudge = ({ thread }: { thread: { parentThreadId: string | null } }) => {
-        if (deps.registry.get(thread.parentThreadId) !== null) poke();
+        if (deps.registry.forParent(thread.parentThreadId) !== null) poke();
       };
       bb.events.on("thread.created", nudge);
       // A crew thread that fails on a rate limit is restarted on the next rung.
@@ -240,7 +240,7 @@ async function readCaptainMetadata(
   try {
     return await listCrewMetadata(
       deps.bb,
-      captain.threadId,
+      deps.registry.aliasesOf(captain.threadId),
       threads.map((thread) => thread.id),
       signal,
     );

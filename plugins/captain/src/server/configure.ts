@@ -38,7 +38,7 @@ export function identify(
   const meta = context.pluginMetadata;
   const name = captainName(meta["captain"]);
   if (name !== null) return { kind: "captain", captainId: context.thread.id, name };
-  const parent = deps.registry.get(context.thread.parentThreadId);
+  const parent = deps.registry.forParent(context.thread.parentThreadId);
   const metaRole = parseRole(meta["role"]);
   if (metaRole !== null && METADATA_ROLES.has(metaRole)) {
     return { kind: "crew", captain: parent, role: metaRole };

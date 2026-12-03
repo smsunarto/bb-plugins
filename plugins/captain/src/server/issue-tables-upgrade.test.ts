@@ -120,8 +120,10 @@ const ISSUE_TABLES = ["issue_threads", "issue_verdicts", "crew_reports", "issue_
 async function upgradeFromMain(host: CaptainHost): Promise<void> {
   const db = host.bb.storage.database();
   for (const table of ISSUE_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
-  db.prepare("DELETE FROM _bb_migrations WHERE id >= ?").run(
+  // Only the issue tables' range: the BBP-292 columns after it stay applied.
+  db.prepare("DELETE FROM _bb_migrations WHERE id >= ? AND id < ?").run(
     MIGRATIONS.findIndex((sql) => sql.startsWith("CREATE TABLE issue_threads")),
+    MIGRATIONS.findIndex((sql) => sql.includes("own_project")),
   );
   db.prepare("DELETE FROM notices WHERE key = ?").run(NOTICE.issueBackfill);
   await host.reload();
