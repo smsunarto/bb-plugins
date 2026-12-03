@@ -9,7 +9,7 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
 
 ## Launch
 
-1. Start or update the instance from the repository root. On the first verification in a thread, run:
+1. Start or update the instance from the repository root, on a Linux host. The script refuses on macOS, where the instance would share the login Keychain; for iOS-app checks, run it on Linux and connect the Dev Mac to that server. On the first verification in a thread, run:
 
    ```bash
    bun scripts/test-instance.ts up
@@ -135,7 +135,7 @@ After every run, including a failed one:
 3. Restore any setting the run changed, as each feature file's Gotchas say.
 4. Confirm the proof survived: `test -s "$EV/result.md" && ls "$EV"`.
 
-At the end of the thread's work, once it has shipped or been dropped, run `bun scripts/test-instance.ts down`. It deletes everything under `$INST`, never `$EV`. Never stop processes by name. `down` stops only the instance it owns.
+At the end of the thread's work, once it has shipped or been dropped, run `bun scripts/test-instance.ts down`. It deletes everything under `$INST`, never `$EV`. Never stop processes by name. `down` stops only the instance it owns: every process whose HOME is `$INST/home`, detached providers included. It deletes nothing while one still runs.
 
 ## Helpers
 

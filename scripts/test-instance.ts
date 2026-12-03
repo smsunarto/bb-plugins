@@ -32,9 +32,13 @@
  * install get an environment built from an allowlist, with HOME, XDG, TMPDIR,
  * and package caches under `home` and no provider directories or credentials;
  * the instance, `src`, and `data` roots and every local `path:` plugin source
- * must resolve inside the instance; `.env` files are never copied. Links or
- * files planted inside an instance directory on purpose are out of scope: only
- * this script writes there.
+ * must resolve inside the instance, and so must every copied workspace
+ * directory and its @bb-plugins links before dependencies install; `.env` files
+ * and proxy URLs with credentials never cross; `down` stops every process whose
+ * HOME is the instance's, detached ones included, and deletes nothing while one
+ * runs. Linux only: on macOS the processes would share the login Keychain.
+ * Links or files planted inside an instance directory on purpose are out of
+ * scope: only this script writes there.
  *
  * An instance made by an older layout of this script is never reused: `up` and
  * `sync` stop before changing anything and ask for `down`, then `up`. `down`
@@ -61,6 +65,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -171,6 +176,38 @@ export function assertOwnedLayout(name: string, root = ROOT): void {
     const real = realpathSync(path);
     if (real !== (path === owned.dir ? canonical : join(canonical, basename(path)))) {
       throw new Error(`refusing: ${path} resolves to ${real}, outside the instance`);
+    }
+  }
+}
+
+/**
+ * Throws if a copied workspace directory (plugins/*, packages/*) or one of its
+ * node_modules/@bb-plugins links resolves outside the copy. A developer's link
+ * to another worktree would otherwise let postinstall or a rebuild write there.
+ */
+export function assertWorkspaceInside(src: string): void {
+  const root = realpathSync(src);
+  const check = (path: string) => {
+    if (!existsSync(path)) return;
+    const real = realpathSync(path);
+    if (inside(root, real) === null) {
+      throw new Error(
+        `refusing: ${path} resolves to ${real}, outside the copy; remove the link from the checkout`,
+      );
+    }
+  };
+  const scope = (dir: string) => {
+    const deps = join(dir, "node_modules", "@bb-plugins");
+    check(deps);
+    if (existsSync(deps)) for (const dep of readdirSync(deps)) check(join(deps, dep));
+  };
+  scope(src);
+  for (const group of ["plugins", "packages"]) {
+    const dir = join(src, group);
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      check(join(dir, name));
+      scope(join(dir, name));
     }
   }
 }
@@ -546,6 +583,14 @@ function cliEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...env, ...extra };
 }
 
+/** A URL with `user:pass@`, such as an authenticated proxy: a credential, so never passed on. */
+const hasUserInfo = (value: string | undefined) => /^[a-z][\w+.-]*:\/\/[^/@]*@/i.test(value ?? "");
+
+/** Allowlisted caller variables a child loses because they carry credentials. */
+export function droppedCredentials(base: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.keys(base).filter((key) => CHILD_KEEP.test(key) && hasUserInfo(base[key]));
+}
+
 /** Caller variables a child keeps: how to find programs, and locale and terminal. */
 const CHILD_KEEP =
   /^(PATH|LANG|LANGUAGE|LC_\w+|TERM|COLORTERM|TZ|USER|LOGNAME|SHELL|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|BB_(TEST|SKIP)_\w+)$/;
@@ -558,7 +603,9 @@ const CHILD_KEEP =
  */
 export function childEnv(home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(base)) if (CHILD_KEEP.test(key)) env[key] = value;
+  for (const [key, value] of Object.entries(base)) {
+    if (CHILD_KEEP.test(key) && !hasUserInfo(value)) env[key] = value;
+  }
   return {
     ...env,
     HOME: home,
@@ -713,11 +760,66 @@ async function launch(state: State, hours: number): Promise<State> {
   throw new Error(`bb did not come up; read ${join(dir, "launcher.log")}`);
 }
 
-/** Stop the instance's server. Works after its bb package is pruned, by signal alone. */
+/**
+ * This user's processes that belong to an instance: those whose HOME is its
+ * home, which everything it launches inherits, and those in its launcher group.
+ */
+export function instanceProcesses(home: string, group: number | null): number[] {
+  if (!existsSync("/proc")) return [];
+  const found: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    const pid = Number(entry);
+    if (!Number.isInteger(pid) || pid === process.pid) continue;
+    try {
+      const [, state = "", , pgrp] = readFileSync(`/proc/${pid}/stat`, "utf8")
+        .replace(/^.*\) /s, "")
+        .split(" ");
+      if (state === "Z") continue;
+      const environ = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
+      if (Number(pgrp) === group || environ.includes(`HOME=${home}`)) found.push(pid);
+    } catch {
+      // Another user's process, or one that already exited.
+    }
+  }
+  return found;
+}
+
+/** TERM every instance process, KILL what remains, and throw if any still runs. */
+export function stopInstanceProcesses(home: string, group: number | null, graceMs = 10_000): void {
+  const settle = (ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end; Bun.sleepSync(200)) {
+      if (!instanceProcesses(home, group).length) return [];
+    }
+    return instanceProcesses(home, group);
+  };
+  const send = (pids: number[], signal: NodeJS.Signals) => {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // It exited meanwhile.
+      }
+    }
+  };
+  let left = instanceProcesses(home, group);
+  if (!left.length) return;
+  send(left, "SIGTERM");
+  left = settle(graceMs);
+  if (left.length) {
+    send(left, "SIGKILL");
+    left = settle(5_000);
+  }
+  if (left.length) throw new Error(`refusing: instance processes ${left.join(" ")} still run`);
+}
+
+/**
+ * Stop the instance's server and every process it started, detached ones
+ * included. Works after its bb package is pruned, by signal alone.
+ */
 function stop(state: State): void {
   const { data, home } = dirs(state.name);
   // Read the group before the app stops: its leader exits with the app.
-  const pid = runningPid(state);
+  const group = runningPid(state);
   const launcher = join(
     state.live.dataDir,
     "app-versions",
@@ -730,13 +832,7 @@ function stop(state: State): void {
   if (existsSync(data) && existsSync(launcher)) {
     run("node", [launcher, "stop", "--data-dir", data], { env: childEnv(home) });
   }
-  if (pid) {
-    try {
-      process.kill(-pid, "SIGTERM");
-    } catch {
-      // The group already exited.
-    }
-  }
+  stopInstanceProcesses(home, group);
 }
 
 export function syncSource(src: string, checkout = CHECKOUT): string[] {
@@ -806,11 +902,19 @@ function installDependencies(name: string, pending: string[]): void {
 /** Changed paths not yet installed and reloaded; kept until a run completes both. */
 export function readPending(path: string): string[] {
   if (!existsSync(path)) return [];
-  const value = JSON.parse(readFileSync(path, "utf8")) as { paths?: unknown };
-  return Array.isArray(value.paths) ? value.paths.filter((p) => typeof p === "string") : [];
+  try {
+    const { paths } = JSON.parse(readFileSync(path, "utf8")) as { paths?: unknown };
+    if (Array.isArray(paths)) return paths.filter((p) => typeof p === "string");
+  } catch {
+    // An unreadable journal falls through to a full transfer.
+  }
+  return [EVERYTHING];
 }
+/** Replace the journal atomically, so an interrupted write leaves the old one. */
 export function writePending(path: string, paths: string[]): void {
-  writeFileSync(path, `${JSON.stringify({ paths: [...new Set(paths)].sort() }, null, 2)}\n`);
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify({ paths: [...new Set(paths)].sort() }, null, 2)}\n`);
+  renameSync(temp, path);
 }
 
 function writeWrapper(state: State): string {
@@ -1037,6 +1141,9 @@ export function refuseReuse(
 
 async function up(name: string, hours: number, launchIfStopped: boolean): Promise<number> {
   const live = readLive();
+  for (const key of droppedCredentials()) {
+    console.error(`note: ${key} holds credentials, so the test instance runs without it`);
+  }
   assertOwnedLayout(name);
   let state = readState(name);
   if (!state) {
@@ -1075,6 +1182,7 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
   writePending(owned.pending, [...carried, EVERYTHING]);
   const pending = [...carried, ...syncSource(owned.src)];
   writePending(owned.pending, pending);
+  assertWorkspaceInside(owned.src);
   installDependencies(name, pending);
   if (!running) {
     stop(state);
@@ -1170,6 +1278,11 @@ export function parseArgs(argv: string[]): { command: string; name: string; hour
 
 export async function main(argv: string[]): Promise<number> {
   const { command, name, hours } = parseArgs(argv);
+  if ((command === "up" || command === "sync") && process.platform !== "linux") {
+    throw new Error(
+      "test-instance runs on Linux only: on macOS its processes would share the login Keychain. Run the instance on a Linux host, and connect the Mac (or its iOS simulator) to that server.",
+    );
+  }
   if (command === "status") return status();
   if (command === "gc") return gc();
   if (command === "down") {

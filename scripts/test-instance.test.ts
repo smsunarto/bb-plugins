@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -16,13 +17,17 @@ import {
   LAYOUT,
   assertInstallSource,
   assertOwnedLayout,
+  assertWorkspaceInside,
   assertSeparate,
   changedPaths,
   childEnv,
   dirs,
+  droppedCredentials,
+  instanceProcesses,
   needsInstall,
   readPending,
   refuseReuse,
+  stopInstanceProcesses,
   syncSource,
   writePending,
   defaultsToRealPath,
@@ -455,6 +460,20 @@ describe("isolation from the user's environment", () => {
     });
   });
 
+  test("a proxy URL with user:pass@ is a credential: dropped, and named for the notice", () => {
+    const proxied = {
+      PATH: "/usr/bin",
+      HTTPS_PROXY: "http://user:secret@proxy:3128",
+      http_proxy: "http://proxy:3128",
+      NO_PROXY: "localhost",
+    };
+    const env = childEnv("/i/home", proxied);
+    expect(env.HTTPS_PROXY).toBeUndefined();
+    expect(env.http_proxy).toBe("http://proxy:3128");
+    expect(env.NO_PROXY).toBe("localhost");
+    expect(droppedCredentials(proxied)).toEqual(["HTTPS_PROXY"]);
+  });
+
   test("a child resolves its home, and so a provider's ~/.pi or ~/.omp, inside the instance", () => {
     const home = scratch("home");
     const child = spawnSync(process.execPath, ["-e", "console.log(require('node:os').homedir())"], {
@@ -498,6 +517,30 @@ describe("writes stay inside the instance", () => {
     ]) {
       expect(() => assertInstallSource(src, managed)).not.toThrow();
     }
+  });
+
+  test("a workspace dir or @bb-plugins link from the checkout that leads outside the copy is refused", () => {
+    const src = scratch("src");
+    mkdirSync(join(src, "packages", "ui"), { recursive: true });
+    mkdirSync(join(src, "plugins", "a", "node_modules", "@bb-plugins"), { recursive: true });
+    symlinkSync(
+      join(src, "packages", "ui"),
+      join(src, "plugins", "a", "node_modules", "@bb-plugins", "ui"),
+    );
+    expect(() => assertWorkspaceInside(src)).not.toThrow();
+
+    const linkedPlugin = scratch("src");
+    mkdirSync(join(linkedPlugin, "plugins"), { recursive: true });
+    symlinkSync(scratch("other-worktree"), join(linkedPlugin, "plugins", "b"));
+    expect(() => assertWorkspaceInside(linkedPlugin)).toThrow("plugins/b resolves to");
+
+    const linkedUi = scratch("src");
+    mkdirSync(join(linkedUi, "plugins", "c", "node_modules", "@bb-plugins"), { recursive: true });
+    symlinkSync(
+      scratch("other-ui"),
+      join(linkedUi, "plugins", "c", "node_modules", "@bb-plugins", "ui"),
+    );
+    expect(() => assertWorkspaceInside(linkedUi)).toThrow("@bb-plugins/ui resolves to");
   });
 
   test("down removes a stopped instance whose bb package was pruned", () => {
@@ -567,6 +610,16 @@ describe("pending work", () => {
     expect(readPending(pending)).toEqual([]);
   });
 
+  test("an unreadable journal means a full transfer; a write replaces it whole", () => {
+    const { pending } = dirs("thr_a", scratch("root"));
+    mkdirSync(join(pending, ".."), { recursive: true });
+    writeFileSync(pending, '{"paths": ["plugins/a/x.ts", "plu');
+    expect(readPending(pending)).toEqual([EVERYTHING]);
+    writePending(pending, ["plugins/a/x.ts"]);
+    expect(readPending(pending)).toEqual(["plugins/a/x.ts"]);
+    expect(readdirSync(join(pending, ".."))).toEqual(["pending.json"]);
+  });
+
   test("a transfer journaled but never finished rebuilds and reinstalls everything", () => {
     const { pending } = dirs("thr_a", scratch("root"));
     mkdirSync(join(pending, ".."), { recursive: true });
@@ -613,5 +666,46 @@ describe("reusing an instance", () => {
     );
     expect(refuseReuse(current, live({ version: "0.52.0", canLaunch: true }))).toBeNull();
     expect(refuseReuse(current, live({ running: false, canLaunch: true }))).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("teardown", () => {
+  // Running, as opposed to exited or a zombie this test process has not reaped yet.
+  const alive = (pid: number) => {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "")[0] !== "Z";
+    } catch {
+      return false;
+    }
+  };
+  // A provider-like process in its own session, outside any launcher group.
+  const detached = (home: string, ignoreTerm: boolean) => {
+    const body = `${ignoreTerm ? "process.on('SIGTERM', () => {});" : ""} setInterval(() => {}, 1000);`;
+    const child = spawn(process.execPath, ["-e", body], {
+      detached: true,
+      stdio: "ignore",
+      env: { PATH: process.env.PATH, HOME: home },
+    });
+    child.unref();
+    return child.pid!;
+  };
+
+  test("finds and stops a detached process whose HOME is the instance's", () => {
+    const home = scratch("home");
+    const pid = detached(home, false);
+    Bun.sleepSync(300);
+    expect(instanceProcesses(home, null)).toEqual([pid]);
+    expect(instanceProcesses(scratch("other-home"), null)).toEqual([]);
+    stopInstanceProcesses(home, null);
+    expect(instanceProcesses(home, null)).toEqual([]);
+    expect(alive(pid)).toBe(false);
+  });
+
+  test("a process that ignores TERM is killed before teardown continues", () => {
+    const home = scratch("home");
+    const pid = detached(home, true);
+    Bun.sleepSync(300);
+    stopInstanceProcesses(home, null, 500);
+    expect(alive(pid)).toBe(false);
   });
 });
