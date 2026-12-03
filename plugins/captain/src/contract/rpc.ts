@@ -827,6 +827,16 @@ export const captainContract = defineRpcContract({
     output: shipReviewResultSchema,
     tags: ({ captainId }) => [asksTag(captainId)],
   },
+  /**
+   * A ship ask's whole task title, read once from Tasks, for a banner whose
+   * ask text the 80-character cut ended and whose task is not in its
+   * `activeTasks` read. Null when the ask is not this Captain's ship ask, has
+   * no task, or Tasks cannot be read.
+   */
+  shipTaskTitle: {
+    input: z.object({ captainId: threadId, askId }).strict(),
+    output: z.object({ title: z.string().nullable() }).strict(),
+  },
   /** Unified file patch(es) for one ship ask at its exact recorded head: one file when `path` is named, or all files when null. */
   shipDiff: {
     input: z

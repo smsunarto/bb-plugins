@@ -60,9 +60,9 @@ const EAGER_DIFF_CARDS = 3;
 const FILE_STATUS_META: Readonly<
   Record<ShipFileStatus, { letter: string; label: string; tone: string }>
 > = {
-  added: { letter: "A", label: "Added", tone: "text-success" },
+  added: { letter: "A", label: "Added", tone: "text-success-foreground" },
   modified: { letter: "M", label: "Modified", tone: "text-warning-text" },
-  deleted: { letter: "D", label: "Deleted", tone: "text-destructive" },
+  deleted: { letter: "D", label: "Deleted", tone: "text-destructive-text" },
   renamed: { letter: "R", label: "Renamed", tone: "text-muted-foreground" },
   copied: { letter: "C", label: "Copied", tone: "text-muted-foreground" },
 };
@@ -77,29 +77,63 @@ function pickFocusReturnTarget(
   return viewDiff?.isConnected ? viewDiff : null;
 }
 
+/** `Ship KEY: ` or a pre-rename ask's `Merge KEY: `: the verb the server wrote. */
+const SHIP_TEXT_VERB = /^(Ship|Merge) /u;
+
 /**
- * The ship ask's title in full. The server cuts `Ship KEY: <title>` to an
- * ask's 80 characters with a trailing `…`; when the banner's task read has
- * that task's whole title, and the cut text is its start, show the whole one.
+ * The ship ask's title in full. The server cuts `Ship KEY: <title>` (before
+ * the rename, `Merge KEY: <title>`) to an ask's 80 characters with a trailing
+ * `…`; given that task's whole title, and when the cut text is its start,
+ * show the whole one under the same verb.
  */
 export function shipAskTitle(
   text: string,
   taskKey: string | null,
-  taskTitle: string | undefined,
+  taskTitle: string | null | undefined,
 ): string {
-  if (taskKey === null || taskTitle === undefined || !text.endsWith("…")) return text;
-  const full = `Ship ${taskKey}: ${taskTitle.replace(/\s+/gu, " ").trim()}`;
+  if (taskKey === null || taskTitle == null || !text.endsWith("…")) return text;
+  const verb = SHIP_TEXT_VERB.exec(text)?.[1];
+  if (verb === undefined) return text;
+  const full = `${verb} ${taskKey}: ${taskTitle.replace(/\s+/gu, " ").trim()}`;
   const cut = text.slice(0, -1).trimEnd();
   return full.length > cut.length && full.startsWith(cut) ? full : text;
 }
 
 /**
- * The ship ask's title, clamped to two lines. A
- * longer one shows More, which opens it in full. The ResizeObserver measures
- * after layout and sets the toggle's `hidden` before paint, as the banner's
- * Detail does, so More paints with the text it belongs to.
+ * The ship ask's title, clamped to two lines; a longer one shows More, which
+ * opens it in full. A cut title takes the task's whole title from the
+ * banner's `activeTasks` read, or, for a task outside it, from one
+ * `shipTaskTitle` read. The ResizeObserver measures after layout and sets the
+ * toggle's `hidden` before paint, as the banner's Detail does, so More paints
+ * with the text it belongs to; should More go while it holds focus, as when
+ * the banner widens, `onToggleGone` first keeps focus in the banner.
  */
-export function ShipTitle({ text }: { text: string }) {
+export function ShipTitle({
+  captainId,
+  askId,
+  text,
+  taskKey,
+  activeTitle,
+  onToggleGone,
+}: {
+  captainId: string;
+  askId: string;
+  text: string;
+  taskKey: string | null;
+  /** The task's title from the banner's `activeTasks` read, when it is there. */
+  activeTitle: string | undefined;
+  onToggleGone: () => void;
+}) {
+  const fromActive = shipAskTitle(text, taskKey, activeTitle);
+  const needsRead = fromActive === text && taskKey !== null && text.endsWith("…");
+  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
+  const read = useRpcQuery({
+    contract: captainContract,
+    method: "shipTaskTitle",
+    input,
+    enabled: needsRead,
+  });
+  const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromActive;
   const [open, setOpen] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -110,12 +144,14 @@ export function ShipTitle({ text }: { text: string }) {
     if (node === null || toggle === null || open) return;
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => {
-      toggle.hidden = node.scrollHeight <= node.clientHeight + 1;
+      const fits = node.scrollHeight <= node.clientHeight + 1;
+      if (fits && toggle.contains(document.activeElement)) onToggleGone();
+      toggle.hidden = fits;
     });
     sizes.observe(node);
     return () => sizes.disconnect();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new title is measured afresh.
-  }, [open, text]);
+  }, [open, shown, onToggleGone]);
   return (
     <div className="flex min-w-0 flex-col items-start">
       <p
@@ -128,7 +164,7 @@ export function ShipTitle({ text }: { text: string }) {
           !open && "line-clamp-2",
         )}
       >
-        {text}
+        {shown}
       </p>
       <CompactButton
         ref={toggleRef}
@@ -216,7 +252,12 @@ export function ShipAskBody({
       data-ship-head={head ?? undefined}
     >
       {loading ? (
-        <ShipSkeleton head={head} verdict={verdict} />
+        <ShipSkeleton
+          head={head}
+          verdict={verdict}
+          isPr={item.shipPath === "pr"}
+          hasLinks={item.task !== null || item.messageSeq != null}
+        />
       ) : preview !== null ? (
         <ShipAskLoaded
           captainId={captainId}
@@ -424,6 +465,7 @@ function DesktopWorkArea({
       commitCount={commitCount}
       fileCount={fileCount}
       filesTruncated={preview.filesTruncated}
+      diffAvailable={preview.diffAvailable}
     />
   );
 }
@@ -527,8 +569,8 @@ function WorkSummaryRow({
         ) : null}
         <span>{countLabel(fileCount, "file", "files", filesTruncated)}</span>
         <span className="inline-flex items-center gap-1.5 font-mono">
-          <span className="text-success">+{totalAdditions}</span>
-          <span className="text-destructive">−{totalDeletions}</span>
+          <span className="text-success-foreground">+{totalAdditions}</span>
+          <span className="text-destructive-text">−{totalDeletions}</span>
         </span>
       </div>
       {showDiffButton ? (
@@ -600,7 +642,7 @@ function ListHeading({
   onToggle?: () => void;
 }) {
   return (
-    <div className="flex h-6 items-center justify-between gap-2 px-1.5 text-2xs font-medium text-muted-foreground">
+    <div className="flex h-6 items-center justify-between gap-2 px-1.5 text-2xs font-medium text-muted-foreground pointer-coarse:h-11">
       <span>{label}</span>
       {count > limit && onToggle !== undefined ? (
         <CompactButton
@@ -631,10 +673,13 @@ function DesktopWorkListSkeleton({
   commitCount,
   fileCount,
   filesTruncated,
+  diffAvailable,
 }: {
   commitCount: number;
   fileCount: number;
   filesTruncated: boolean;
+  /** Loaded file rows are buttons, 44px on touch, only when a diff can open. */
+  diffAvailable: boolean;
 }) {
   const commitRows = Math.min(commitCount, COMMITS_PREVIEW);
   const fileRows = Math.min(fileCount, FILES_PREVIEW);
@@ -667,7 +712,12 @@ function DesktopWorkListSkeleton({
           <ul className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0">
             {Array.from({ length: fileRows }, (_, index) => (
               <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
-                <div className="flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs">
+                <div
+                  className={cn(
+                    "flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs",
+                    diffAvailable && "pointer-coarse:min-h-11",
+                  )}
+                >
                   <span className={cn(pulse, "w-3 shrink-0 text-2xs")}>&nbsp;</span>
                   <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
                   <span className={cn(pulse, "w-12 shrink-0 text-2xs")}>&nbsp;</span>
@@ -794,10 +844,15 @@ function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
 /** A status's text tone; the icon beside it carries the same meaning for color-blind readers. */
 type StatusTone = "success" | "warning" | "danger" | "muted";
 
+/**
+ * Text tokens, not the fill colours: `success-foreground`, `warning-text` and
+ * `destructive-text` are the themes' tones that hold 4.5:1 on the banner in
+ * Light and Dark, where `success` and `destructive` are tuned for fills.
+ */
 const TONE_CLASS: Record<StatusTone, string> = {
-  success: "text-success",
+  success: "text-success-foreground",
   warning: "text-warning-text",
-  danger: "text-destructive",
+  danger: "text-destructive-text",
   muted: "text-muted-foreground",
 };
 
@@ -1094,10 +1149,14 @@ function FileRow({
         <span className="shrink-0 font-mono text-2xs text-muted-foreground">binary</span>
       ) : (
         <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
-          <span className={file.additions === 0 ? "text-muted-foreground" : "text-success"}>
+          <span
+            className={file.additions === 0 ? "text-muted-foreground" : "text-success-foreground"}
+          >
             +{file.additions}
           </span>
-          <span className={file.deletions === 0 ? "text-muted-foreground" : "text-destructive"}>
+          <span
+            className={file.deletions === 0 ? "text-muted-foreground" : "text-destructive-text"}
+          >
             −{file.deletions}
           </span>
         </span>
@@ -1129,11 +1188,23 @@ function FileRow({
 }
 
 /**
- * Before any preview is known: the reviewed head and verdict if the queue has
- * them, and placeholders the height of the path line, the statuses and the
- * counts row, so the loaded ask lands without moving the actions below.
+ * Before any preview is known (an ask from before previews were cached):
+ * the reviewed head and verdict if the queue has them, and placeholders the
+ * height of each row the loaded ask draws, so it lands without moving the
+ * actions below. Touch rows are 44px like their controls: the path line, the
+ * links row and the counts row. A PR path reserves its title's line too.
  */
-function ShipSkeleton({ head, verdict }: { head: string | null; verdict: ShipSummary["verdict"] }) {
+function ShipSkeleton({
+  head,
+  verdict,
+  isPr,
+  hasLinks,
+}: {
+  head: string | null;
+  verdict: ShipSummary["verdict"];
+  isPr: boolean;
+  hasLinks: boolean;
+}) {
   const pulse = "animate-pulse rounded bg-muted motion-reduce:animate-none";
   return (
     <div
@@ -1143,13 +1214,26 @@ function ShipSkeleton({ head, verdict }: { head: string | null; verdict: ShipSum
       data-testid="ship-loading"
     >
       <div className={GROUP}>
-        <div className="flex h-[1lh] items-center gap-1.5 text-xs leading-snug">
-          <span className={cn(pulse, "size-3.5 shrink-0")} />
-          <span className={cn(pulse, "h-3 w-40")} />
-          {head !== null ? (
-            <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
+        <div className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug">
+          <div className="flex h-[1lh] items-center gap-1.5 pointer-coarse:h-11">
+            <span className={cn(pulse, "size-3.5 shrink-0")} />
+            <span className={cn(pulse, "h-3 w-40")} />
+            {head !== null ? (
+              <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
+            ) : null}
+          </div>
+          {isPr ? (
+            <div className="flex h-[1lh] items-center pl-5">
+              <span className={cn(pulse, "h-3 w-48")} />
+            </div>
           ) : null}
         </div>
+        {hasLinks ? (
+          <div className="flex h-6 items-center gap-3 pl-5 pointer-coarse:h-11">
+            <span className={cn(pulse, "h-3 w-28")} />
+            <span className={cn(pulse, "h-3 w-24")} />
+          </div>
+        ) : null}
       </div>
       <div className={GROUP}>
         <div className="flex h-[1lh] items-center gap-3 text-xs leading-snug">
@@ -1157,7 +1241,7 @@ function ShipSkeleton({ head, verdict }: { head: string | null; verdict: ShipSum
             <span
               className={cn(
                 "inline-flex items-center gap-1",
-                verdict === "passed" ? "text-success" : "text-warning-text",
+                verdict === "passed" ? TONE_CLASS.success : TONE_CLASS.warning,
               )}
             >
               <Icon

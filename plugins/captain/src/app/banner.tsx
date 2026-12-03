@@ -111,7 +111,7 @@ import {
 export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
 import { useOverviewOnOpen } from "./overview-default.ts";
-import { ShipAskBody, shipAskTitle, ShipTitle } from "./ship-ask.tsx";
+import { ShipAskBody, ShipTitle } from "./ship-ask.tsx";
 import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
@@ -1281,13 +1281,13 @@ function QueueAskSections({
           item={item}
           asksError={asksError}
           crewError={crewError}
-          shipTitle={
-            model.kind === "ship" && item.kind === "ask"
-              ? shipAskTitle(
-                  item.text,
-                  item.task,
-                  tasksRead.tasks.find((task) => task.key === item.task)?.title,
-                )
+          ship={
+            model.kind === "ship"
+              ? {
+                  captainId,
+                  activeTitle: tasksRead.tasks.find((task) => task.key === item.task)?.title,
+                  onToggleGone,
+                }
               : undefined
           }
         />
@@ -2255,19 +2255,29 @@ function Heading({
   item,
   asksError,
   crewError,
-  shipTitle,
+  ship,
 }: {
   item: QueueItem;
   asksError: string | undefined;
   crewError: string | undefined;
-  /** A ship ask's title, whole when the task read has it; it clamps to two lines. */
-  shipTitle?: string | undefined;
+  /** A ship ask's title reads whole and clamps to two lines (see `ShipTitle`). */
+  ship?:
+    | { captainId: string; activeTitle: string | undefined; onToggleGone: () => void }
+    | undefined;
 }) {
-  const text = shipTitle ?? title(item);
+  const text = title(item);
   return (
     <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
-      {shipTitle !== undefined ? (
-        <ShipTitle key={item.key} text={shipTitle} />
+      {ship !== undefined && item.kind === "ask" ? (
+        <ShipTitle
+          key={item.key}
+          captainId={ship.captainId}
+          askId={item.id}
+          text={item.text}
+          taskKey={item.task}
+          activeTitle={ship.activeTitle}
+          onToggleGone={ship.onToggleGone}
+        />
       ) : (
         <p
           dir="auto"

@@ -6,7 +6,7 @@
  * and the ship row's quiet Later.
  */
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
 import type { QueueItem } from "../contract/queue.ts";
@@ -86,6 +86,12 @@ function renderShip(
   review: () => ShipReviewResult | Promise<ShipReviewResult>,
   text = `Ship ${TASK}: Ship ask banner layout`,
   taskTitle?: string,
+  options: {
+    /** An ask from before previews were cached: no `ship` on the queue item. */
+    legacy?: boolean;
+    /** What the one-time `shipTaskTitle` read returns. */
+    readTitle?: string | null;
+  } = {},
 ) {
   const item: QueueItem = {
     kind: "ask",
@@ -101,7 +107,7 @@ function renderShip(
     head: HEAD,
     verdict: "passed",
     shipPath: data.path,
-    ship: toShipPreview(data),
+    ship: options.legacy ? null : toShipPreview(data),
     captainProjectId: "proj_home",
     snoozedUntil: null,
     skipOrder: null,
@@ -136,18 +142,34 @@ function renderShip(
         owners: "ready",
       }),
       shipReview: review,
+      shipTaskTitle: () => {
+        titleReads += 1;
+        return { title: options.readTitle ?? null };
+      },
     },
   });
 }
+
+let titleReads = 0;
 
 /** A class token that draws a border: `border`, `border-t`, `border-2`, `border-x-4`… */
 const BORDER_WIDTH = /^(?:[a-z-]+:)*border(?:-[xytrbse])?(?:-\d+|-\[[^\]]+\])?$/u;
 const EDGE = surface.edge === undefined ? [] : String(surface.edge).split(/\s+/u).filter(Boolean);
 
-/** Every element inside the ask that draws a surface of its own; controls are not surfaces. */
+/**
+ * Every element of the ask that draws a surface of its own inside the banner
+ * card: the ask's wrapper and everything in it, and likewise the title's and
+ * the action row's wrappers. Controls are not surfaces.
+ */
 function nestedSurfaces(ask: HTMLElement): string[] {
+  const card = ask.closest<HTMLElement>("[data-testid=captain-needs-you]");
+  const title = card?.querySelector<HTMLElement>("[data-testid=ship-title]")?.parentElement;
+  const actions = card?.querySelector<HTMLElement>("[data-captain-answer-row]");
+  const roots = [ask, title, actions].filter((root): root is HTMLElement => root != null);
   const found: string[] = [];
-  for (const node of ask.querySelectorAll<HTMLElement>("*")) {
+  const nodes: HTMLElement[] = [];
+  for (const root of roots) nodes.push(root, ...root.querySelectorAll<HTMLElement>("*"));
+  for (const node of nodes) {
     if (node.closest("button, a, [role=dialog]") !== null) continue;
     const slot = node.getAttribute("data-slot");
     if (slot === "badge" || slot === "alert" || slot === "card") {
@@ -294,5 +316,159 @@ describe("shipAskTitle", () => {
     expect(shipAskTitle("Ship BBP-1: Cut…", null, "Cut off")).toBe("Ship BBP-1: Cut…");
     expect(shipAskTitle("Ship BBP-1: Cut…", "BBP-1", undefined)).toBe("Ship BBP-1: Cut…");
     expect(shipAskTitle("Ship BBP-1: Cut…", "BBP-1", "Renamed since")).toBe("Ship BBP-1: Cut…");
+    expect(shipAskTitle("Other BBP-1: Cut…", "BBP-1", "Cut off")).toBe("Other BBP-1: Cut…");
+  });
+
+  test("restores a pre-rename Merge ask under its own verb", () => {
+    const clipped = `Merge ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
+    expect(shipAskTitle(clipped, TASK, LONG_TITLE)).toBe(`Merge ${TASK}: ${LONG_TITLE}`);
+  });
+});
+
+describe("ship ask layout, round 1", () => {
+  test("a surface drawn on the ask's own wrapper fails the contract", async () => {
+    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const ask = await slot.findByTestId("captain-ship-ask");
+    await slot.findByText("feat(captain): flatten the ship ask");
+    expect(nestedSurfaces(ask)).toEqual([]);
+    expect(EDGE.length).toBeGreaterThan(0);
+    ask.classList.add(...EDGE);
+    expect(nestedSurfaces(ask)).toEqual(["div.surface-edge"]);
+    ask.classList.remove(...EDGE);
+    // The title's and the action row's wrappers are covered too.
+    const title = slot.getByTestId("ship-title").parentElement!;
+    title.classList.add("border");
+    const row = ask
+      .closest("[data-testid=captain-needs-you]")!
+      .querySelector<HTMLElement>("[data-captain-answer-row]")!;
+    row.classList.add("border-t");
+    expect(nestedSurfaces(ask)).toEqual(["div.border", "div.border-t"]);
+  });
+
+  test("a task outside activeTasks gets its whole title from one shipTaskTitle read", async () => {
+    titleReads = 0;
+    const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
+    const slot = renderShip(
+      summary(),
+      () => ({ summary: summary(), unavailableReason: null }),
+      clipped,
+      undefined,
+      { readTitle: LONG_TITLE },
+    );
+    await waitFor(() =>
+      expect(slot.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
+    );
+    expect(titleReads).toBe(1);
+  });
+
+  test("a whole title in activeTasks needs no read, and an uncut title reads nothing", async () => {
+    titleReads = 0;
+    const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
+    const active = renderShip(
+      summary(),
+      () => ({ summary: summary(), unavailableReason: null }),
+      clipped,
+      LONG_TITLE,
+    );
+    await waitFor(() =>
+      expect(active.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
+    );
+    cleanup();
+    const short = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    await short.findByText("feat(captain): flatten the ship ask");
+    expect(titleReads).toBe(0);
+  });
+
+  test("a pre-rename Merge ask gets its whole title back under its own verb", async () => {
+    const clipped = `Merge ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
+    const slot = renderShip(
+      summary(),
+      () => ({ summary: summary(), unavailableReason: null }),
+      clipped,
+      LONG_TITLE,
+    );
+    await waitFor(() =>
+      expect(slot.getByTestId("ship-title").textContent).toBe(`Merge ${TASK}: ${LONG_TITLE}`),
+    );
+  });
+
+  test("when a resize makes More go while it has focus, focus moves to the banner", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    let clipped = true;
+    const previous = globalThis.ResizeObserver;
+    const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? (clipped ? 72 : 36) : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? 36 : 0;
+      },
+    });
+    globalThis.ResizeObserver = class {
+      readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+        this.entry.callback([{ target } as ResizeObserverEntry], this as never);
+      }
+      unobserve() {}
+      disconnect() {
+        observers.splice(observers.indexOf(this.entry), 1);
+      }
+    } as unknown as typeof ResizeObserver;
+    try {
+      const slot = renderShip(
+        summary(),
+        () => ({ summary: summary(), unavailableReason: null }),
+        `Ship ${TASK}: ${LONG_TITLE}`,
+      );
+      const card = await slot.findByTestId("captain-needs-you");
+      const more = await slot.findByRole("button", { name: "More" });
+      expect(more.hidden).toBe(false);
+      act(() => more.focus());
+      expect(document.activeElement).toBe(more);
+      // The banner widens: two lines now hold the whole title.
+      clipped = false;
+      act(() => {
+        for (const each of observers) {
+          each.callback(
+            each.targets.map((target) => ({ target }) as ResizeObserverEntry),
+            {} as ResizeObserver,
+          );
+        }
+      });
+      expect(more.hidden).toBe(true);
+      expect(document.activeElement).toBe(card);
+    } finally {
+      globalThis.ResizeObserver = previous;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+    }
+  });
+
+  test("an ask without a cached preview reserves its touch rows while it loads", async () => {
+    const slot = renderShip(
+      summary(DIRECT),
+      () => new Promise<never>(() => {}),
+      undefined,
+      undefined,
+      {
+        legacy: true,
+      },
+    );
+    const loading = await slot.findByTestId("ship-loading");
+    const coarse = [...loading.querySelectorAll("div")].filter((node) =>
+      node.className.includes("pointer-coarse:h-11"),
+    );
+    // The path line, the links row and the counts row.
+    expect(coarse).toHaveLength(3);
   });
 });
