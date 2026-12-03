@@ -36,8 +36,8 @@ import { t as tr } from "../../shared/i18n";
 import { documentText } from "../../shared/documentContent";
 import type { UndoEntry } from "../../shared/sync";
 import {
+  abandonWrite,
   answerOf,
-  carryUndo,
   confirmedTask,
   deletedBy,
   errorText,
@@ -147,28 +147,8 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlight = new Set<string>();
 /** Who redraws when a field's draft changes, by `${task}:${field}`. */
 const listeners = new Map<string, Set<() => void>>();
-/** What a save under a rename's callbacks wrote: its text and the field revision it left. */
-interface Landed {
-  text: string;
-  rev: number;
-}
-
-/**
- * A rename's callbacks, by the draft they were given for; they stay through retries until the draft is done. `landed` is
- * what a save under them last wrote: a later save of that same text over the revision it left (an edit typed back to
- * it, nothing written in between) is no new step. One over anything else (Keep mine over a peer's title) is its own.
- */
-const hooks = new Map<string, { gen: string; on: SaveHooks; landed?: Landed }>();
-
-/** Gives draft `gen`'s saves callbacks `on`, keeping what a save under earlier ones for the same draft wrote. */
-function hook(k: string, gen: string, on: SaveHooks): void {
-  const was = hooks.get(k);
-  hooks.set(k, {
-    gen,
-    on,
-    ...(was?.gen === gen && was.landed !== undefined ? { landed: was.landed } : {}),
-  });
-}
+/** A rename's callbacks, by the draft they were given for; they stay through retries until the draft is done. */
+const hooks = new Map<string, { gen: string; on: SaveHooks }>();
 /** Drafts for tasks the server has deleted that this page already told the person about. */
 const told = new Set<string>();
 /**
@@ -438,7 +418,7 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   // Left blank or unchanged over a draft it opened on (an unsaved title): that draft goes back, as Esc or Enter would
   // put it, and is sent as the rename it was, with the rename's Undo.
   if (opened.gen === d.gen && (!text || text === opened.text)) {
-    if (given && !hooksOf(k, d)) hook(k, d.gen, given);
+    if (given && !hooksOf(k, d)) hooks.set(k, { gen: d.gen, on: given });
     return cancel(id, field, opened);
   }
   if (!text) {
@@ -447,7 +427,7 @@ export function release(id: string, field: Field, opened: Shown, on?: SaveHooks)
   }
   if (text === opened.text) return cancel(id, field, opened);
   setDraft(k, { ...rest, notes: text, edit: newGen() });
-  if (given) hook(k, d.gen, given);
+  if (given) hooks.set(k, { gen: d.gen, on: given });
   flush(id, field);
 }
 
@@ -498,7 +478,7 @@ export function save(
       );
     return;
   }
-  hook(key(id, field), next.gen!, on);
+  hooks.set(key(id, field), { gen: next.gen!, on });
   flush(id, field);
 }
 
@@ -538,6 +518,8 @@ export function discard(id: string, field: Field): void {
 
 /** Forgets a field's draft and everything kept for it. */
 function drop(k: string): void {
+  const wid = drafts.get(k)?.attempt?.wid;
+  if (wid) abandonWrite(wid);
   clearTimeout(timers.get(k));
   timers.delete(k);
   hooks.delete(k);
@@ -617,7 +599,7 @@ export async function keepMine(id: string, field: Field): Promise<void> {
     now = revOf(confirmedTask(id)?._v?.[field]);
   if (!d || now === null) return;
   const { attempt, conflict, ...rest } = d;
-  void attempt;
+  if (attempt) abandonWrite(attempt.wid);
   void conflict;
   const gen = d.gen ?? newGen();
   setDraft(k, { ...rest, v: FORMAT, base: now, gen });
@@ -647,7 +629,7 @@ function keepUnsure(id: string, field: Field, k: string, d: Draft): void {
   }
   setDraft(k, { ...rest, notes: text, edit: newGen() });
   const given = field === "title" ? renameHooks?.(id) : undefined;
-  if (given) hook(k, rest.gen, given);
+  if (given) hooks.set(k, { gen: rest.gen, on: given });
   void send(k);
 }
 
@@ -771,17 +753,9 @@ async function send(k: string): Promise<void> {
       },
       attempt.wid,
     );
-    // A save of the text an earlier one under these callbacks wrote, over the revision it left, is no new step: the
-    // steps waiting on the row version it found carry over the one it leaves.
-    const landed = on && hooks.get(k)?.landed;
-    const resave =
-      landed !== undefined && landed.text === attempt.text && landed.rev === attempt.base;
-    if (resave) carryUndo(p);
-    else on?.sent?.(p);
+    on?.sent?.(p);
     const r = await p;
     const rev = r.versions?.[id]?.[field];
-    const h = hooks.get(k);
-    if (h && h.gen === d.gen && rev !== undefined) h.landed = { text: attempt.text, rev };
     const now = drafts.get(k);
     // Only this draft's reply settles it: one that replaced it meanwhile (a rename over it) keeps its own.
     if (now && now.gen === d.gen) {

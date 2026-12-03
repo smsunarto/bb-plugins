@@ -1136,8 +1136,10 @@ export function toggleDone(): void {
     return;
   }
   const ts = selTargets();
-  if (!ts.length)
-    return toast(getUI().sel ? tr("tasks.note.sessionEmpty") : tr("tasks.note.selectFirst"));
+  if (!ts.length) {
+    toast(getUI().sel ? tr("tasks.note.sessionEmpty") : tr("tasks.note.selectFirst"));
+    return;
+  }
   const all = ts.every((t) => t.status === "done");
   flashTasks(ts.map((t) => t._id));
   void act(

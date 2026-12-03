@@ -514,7 +514,7 @@ let toastId = 0;
 const toastTimers = createToastTimers(closeToast);
 
 /**
- * Shows a toast. The same words while that toast is still up (⌘Z pressed three times on nothing) don't stack another
+ * Shows a toast, and answers its id (for `closeToast`). The same words while that toast is still up (⌘Z pressed three times on nothing) don't stack another
  * copy: the one showing moves to the front with the newest action and restarts its countdown.
  */
 export function toast(
@@ -522,7 +522,7 @@ export function toast(
   undoable = false,
   tone: Toast["tone"] = "info",
   action?: Toast["action"],
-): void {
+): number {
   const same =
     typeof msg === "string"
       ? state.toasts.find(
@@ -542,6 +542,7 @@ export function toast(
   for (const dropped of all.slice(0, -3)) toastTimers.clear(dropped.id);
   setUI({ toasts: all.slice(-3) });
   toastTimers.start(id, toastDuration(tone, undoable || !!action));
+  return id;
 }
 
 /** Plays the exit animation, then removes the toast. */

@@ -150,11 +150,16 @@ describe("round 7, also: a taken step whose write isn't answered yet accepts wha
     a.mode = "online";
     await a.data.act({ kind: "setStatus", ids: [task], status: "done" });
     await a.sync();
+    // Round 10 (Undo runs on settled state): both presses wait for the first action's answer, then walk back both.
     const undo1 = a.data.undo();
     const undo2 = a.data.undo();
-    expect(await undo1).toBe(true);
+    let ran = false;
+    void undo1.then(() => (ran = true));
+    await settle();
+    expect(ran).toBe(false);
     await a.release();
     await first;
+    expect(await undo1).toBe(true);
     expect(await undo2).toBe(true);
     expect(server().snapshot().tasks[0]!.priority).toBe(0);
   });

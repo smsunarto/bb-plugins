@@ -20,6 +20,7 @@ import {
   optimisticOps,
   optimisticProject,
   optimisticTag,
+  rebaseUndo,
   restoreLocal,
   type BatchOp,
   type OpReturn,
@@ -30,7 +31,7 @@ import {
   type WorkspaceChanges,
 } from "../../shared/sync";
 import type { Task } from "../../shared/types";
-import { invalidateToastUndo, toast } from "./store";
+import { closeToast, invalidateToastUndo, toast } from "./store";
 
 export { errorText, type OpReturn };
 
@@ -193,27 +194,6 @@ export function retained(): { pending: number; creating: number } {
   return { pending: pending.length, creating: creating.size };
 }
 
-/**
- * Test-only probe (BBP-250 rounds 8-9): what each undo step keeps besides its own entries (serialized length, and the
- * transitions it logged while its write waits), and how many logs are open.
- */
-export function undoRetained(): {
-  steps: { known: boolean; bytes: number; logged: number }[];
-  logs: number;
-} {
-  return {
-    steps: UNDO.map(({ entries, ready, log, ...rest }) => {
-      void ready;
-      return {
-        known: entries !== null,
-        bytes: JSON.stringify(rest).length,
-        logged: log?.size ?? 0,
-      };
-    }),
-    logs: logs.size,
-  };
-}
-
 export function answerOf(wid: string): Promise<TextRevisions | undefined> | undefined {
   return pending.find((p) => p.wid === wid)?.answer;
 }
@@ -325,8 +305,15 @@ function write<R extends { revision: number; versions?: TextRevisions }>(
     (r) => r.versions,
     () => undefined,
   );
+  outstanding.add(sent);
+  void p.answer.then(() => outstanding.delete(sent));
   return sent;
 }
+
+/** This page's writes still waiting for their answers: an undo runs only once there are none (`settled`). */
+const outstanding = new Set<Promise<unknown>>();
+/** What each write run() sent was, for its undo step (`remember`). */
+const sentAs = new WeakMap<Promise<unknown>, { op: Op; wid: string }>();
 
 /** The ops this plugin's server takes: yoji's, without calendar sessions. */
 function serverOp(op: Op): WorkspaceOp {
@@ -399,7 +386,9 @@ export function run(raw: Op, wid = newWid()): Promise<Written> {
     return Promise.reject(e);
   }
   deleting([op], wid);
-  return write(optimisticOps([op], wid), (c) => ordered([op], () => c.run(sent, wid)), wid);
+  const p = write(optimisticOps([op], wid), (c) => ordered([op], () => c.run(sent, wid)), wid);
+  sentAs.set(p, { op, wid });
+  return p;
 }
 
 /** yoji uploaded images to Convex storage; this plugin has no file storage yet, so descriptions keep text only. */
@@ -412,12 +401,14 @@ interface UndoItem {
   ready: Promise<void>;
   /** Its place among the page's actions: a step put back goes below every newer one (`putBack`). */
   seq: number;
+  /** Its write changed nothing (a title saved again as it was): undone on the way to the step below (`undoStep`). */
+  noop?: true;
+  /** Its reply was lost and the saver will send it again under this write id: the resend answers for it (`remember`). */
+  lost?: string;
   /** Taken by a press, but a newer step went back meanwhile: it goes back too, below it (`stepBack`). */
   deferred?: true;
   /** Taken by a press when the history outgrew its limit: dropped rather than put back. */
   evicted?: true;
-  /** While its write waits: the transitions made meanwhile, which its entries follow once they arrive (`Log`). */
-  log?: Log;
 }
 /** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
@@ -425,21 +416,58 @@ const UNDO: UndoItem[] = [];
 const UNDO_MAX = 80;
 let actions = 0;
 
-function remember(p: Promise<{ undo: UndoEntry[] }>): UndoItem {
-  const item: UndoItem = { entries: null, ready: Promise.resolve(), seq: ++actions, log: open() };
+/**
+ * Puts a sent write on the undo stack. A write the server didn't take leaves it again, unless `resent`: a reply lost on
+ * the way (no refusal code) to a save the saver sends again under the same id, whose resend then answers for this step.
+ */
+function remember(p: Promise<{ undo: UndoEntry[] }>, resent = false): UndoItem {
+  const as = sentAs.get(p);
+  const again = as && lostStep(as.wid);
+  const item: UndoItem = again ?? { entries: null, ready: Promise.resolve(), seq: ++actions };
+  if (again) lostChanged();
+  delete item.lost;
   item.ready = p.then(
     (r) => {
-      // Answered after undos or no-op writes moved its documents on: it follows what they did meanwhile.
-      for (const e of r.undo) follow(e, item.log);
       item.entries = r.undo;
-      close(item);
+      if (as && changedNothing(as.op, r.undo)) item.noop = true;
     },
-    () => close(item),
+    (e: unknown) => {
+      if (resent && as && codeOf(e) === undefined) item.lost = as.wid;
+      else forget(item);
+    },
   );
-  UNDO.push(item);
-  trim();
+  if (!again) {
+    UNDO.push(item);
+    trim();
+  }
   return item;
 }
+
+/** Wakes the undo waiting on a lost reply (`settled`): its resend went, or the saver let it go. Undos run one at a time. */
+let lostChanged = () => {};
+
+/** The saver let write `wid` go without sending it again (Keep mine, Use theirs): its lost step goes too. */
+export function abandonWrite(wid: string): void {
+  const item = lostStep(wid);
+  if (item) forget(item);
+}
+
+/** The step, on the stack or taken by a press, whose lost reply write `wid` answers for; any lost one without `wid`. */
+const lostStep = (wid?: string) =>
+  [...UNDO, ...taken].find((x) => (wid === undefined ? x.lost : x.lost === wid));
+
+/** Whether an edit found its task already holding everything it wrote. */
+function changedNothing(op: Op, undo: readonly UndoEntry[]): boolean {
+  const before = undo.length === 1 ? (undo[0]!.before as Record<string, unknown> | null) : null;
+  return (
+    op.kind === "updateTask" &&
+    before !== null &&
+    Object.entries(op.patch).every(([k, v]) => JSON.stringify(before[k]) === JSON.stringify(v))
+  );
+}
+
+const codeOf = (e: unknown): unknown =>
+  typeof e === "object" && e !== null ? (e as { code?: unknown }).code : undefined;
 
 /**
  * Keeps at most UNDO_MAX steps, counting those presses have taken: the oldest go. A taken one can't be recalled from
@@ -458,60 +486,11 @@ function trim(): void {
 /** Puts a step back on the stack where it was: above the older steps, below every action made after it. */
 function putBack(item: UndoItem): void {
   taken.delete(item);
-  if (item.evicted) return close(item);
+  if (item.evicted) return;
   const at = UNDO.findIndex((x) => x.seq > item.seq);
   if (at < 0) UNDO.push(item);
   else UNDO.splice(at, 0, item);
   trim();
-}
-
-/**
- * Transitions between row versions that hold the same content, by `table:id@from`: an undo put back at `to` what the
- * document held at `from`, or a no-op write (a rename saved again over its own revision) moved it from `from` to `to`
- * changing nothing. A step expecting `from` accepts `to`. A step ready when a transition is made takes it then; a step
- * whose write isn't answered yet, and a no-op write waiting for its reply, each log the transitions made while it
- * waits and follow them once it's answered. A log is freed then, or when its step leaves the history.
- */
-type Log = Map<string, number>;
-const logs = new Set<Log>();
-const open = (): Log => {
-  const log: Log = new Map();
-  logs.add(log);
-  return log;
-};
-/** Frees a step's log: its write was answered or failed, or the step left the history. */
-function close(item: UndoItem): void {
-  if (!item.log) return;
-  logs.delete(item.log);
-  delete item.log;
-}
-
-/** Moves an entry along the transitions `log` holds from the version it expects. */
-function follow(e: UndoEntry, log: Log | undefined): void {
-  for (let to = log?.get(`${e.table}:${e.id}@${e.afterRev}`); to !== undefined;) {
-    e.afterRev = to;
-    to = log!.get(`${e.table}:${e.id}@${to}`);
-  }
-}
-
-/**
- * Records that each of `undone`'s documents holds at `revs[i]` what it held at its `beforeRev`: every ready step accepts
- * it now (as rebaseUndo does), the ones presses took included, and every open log keeps it for its write's answer.
- */
-function rebaseAll(undone: readonly UndoEntry[], revs: readonly number[], except?: UndoItem): void {
-  const moved: Log = new Map();
-  undone.forEach((e, i) => {
-    const to = revs[i];
-    if (to !== undefined && to !== e.beforeRev) moved.set(`${e.table}:${e.id}@${e.beforeRev}`, to);
-  });
-  if (!moved.size) return;
-  for (const x of [...UNDO, ...taken])
-    if (x !== except)
-      for (const e of x.entries ?? []) {
-        const to = moved.get(`${e.table}:${e.id}@${e.afterRev}`);
-        if (to !== undefined) e.afterRev = to;
-      }
-  for (const log of logs) for (const [k, to] of moved) log.set(k, to);
 }
 
 const failed = (e: unknown): null => {
@@ -521,15 +500,15 @@ const failed = (e: unknown): null => {
 };
 
 /**
- * Puts a write already sent on the undo stack, with a toast offering Undo once the server has taken it. A write the
- * server didn't take leaves the stack again, so a failed attempt (one the saver retries) leaves nothing to undo.
+ * Puts a saver's write already sent on the undo stack, with a toast offering Undo once the server has taken it. A write
+ * the server refused leaves the stack; one whose reply was lost keeps its step for the saver's resend (`remember`).
  */
 export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): void {
   invalidateToastUndo();
-  const item = remember(p);
+  remember(p, true);
   p.then(
     () => toast(msg, true),
-    () => forget(item),
+    () => undefined,
   );
 }
 
@@ -537,7 +516,10 @@ export function undoable(p: Promise<{ undo: UndoEntry[] }>, msg: ReactNode): voi
 function forget(item: UndoItem): void {
   const at = UNDO.indexOf(item);
   if (at >= 0) UNDO.splice(at, 1);
-  close(item);
+  if (item.lost) {
+    delete item.lost;
+    lostChanged();
+  }
 }
 
 /** Remembers a write that deletes tasks as this page's own, before it's sent. */
@@ -613,11 +595,12 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
 }
 
 /**
- * Undos run one at a time, in the order pressed. Each takes its step when it's pressed (`undo`), so one waiting behind
- * another never picks up an action made after it was pressed.
+ * Undos run one at a time, in the order pressed, each only once every write this page sent has its answer (`settled`),
+ * so a step's versions are the ones its write and the undos before it left. Each takes its step when it's pressed
+ * (`undo`), so one waiting behind another never picks up an action made after it was pressed.
  */
 let undoing: Promise<unknown> = Promise.resolve();
-/** Steps taken by presses still waiting their turn: later undos' new revisions reach them too (`rebaseAll`). */
+/** Steps taken by presses still waiting their turn: an undo's new versions reach them too. */
 const taken = new Set<UndoItem>();
 
 /** ⌘Z: puts back the documents the latest action changed when it was pressed. */
@@ -630,30 +613,72 @@ export function undo(): Promise<boolean> {
   return r;
 }
 
+/** Waits until no write of this page's is waiting for its answer, saying so when that takes a moment. */
+async function settled(): Promise<void> {
+  let note: number | undefined;
+  const slow = setTimeout(() => (note = toast(t("shell.undoWaiting"))), 300);
+  try {
+    // An answer can send another write (the saver's next edit), and a lost reply waits for its resend, which the saver
+    // makes after a read that reaches the server: wait for those too, reading to prompt it.
+    for (;;) {
+      if (outstanding.size) await Promise.allSettled(outstanding);
+      else if (lostStep()) {
+        const resent = new Promise<void>((r) => (lostChanged = r));
+        void refresh();
+        await resent;
+      } else break;
+    }
+  } finally {
+    clearTimeout(slow);
+    if (note !== undefined) closeToast(note);
+  }
+}
+
 async function undoStep(item: UndoItem | undefined): Promise<boolean> {
   if (!item || !client) {
     if (item) putBack(item);
     toast(t("shell.nothingToUndo"));
     return false;
   }
+  await settled();
   // A newer step went back, unjudged, while this one waited: this older one goes back below it, to be undone after it.
   if (item.deferred) {
     delete item.deferred;
     putBack(item);
     return false;
   }
+  // Saves made since that changed nothing moved its documents to new versions: undone first, they move them back.
+  for (const x of UNDO.filter((x) => x.noop && x.seq > item.seq).reverse()) {
+    forget(x);
+    if ((await restore(x, true)) !== "done") break;
+  }
+  // A step that changed nothing is undone on the way to the one below it, in the same press.
+  for (let step = item; ;) {
+    const r = await restore(step, step.noop === true);
+    const below = r === "done" && step.noop ? UNDO.findLast((x) => x.seq < step.seq) : undefined;
+    if (!below) return r === "done";
+    forget(below);
+    step = below;
+  }
+}
+
+/**
+ * Undoes one step, now that its write is answered: refused by the unsaved-text guard or for its write id alone, it
+ * goes back where it was; refused for a change since, it's dropped.
+ */
+async function restore(item: UndoItem, quiet: boolean): Promise<"done" | "back" | "refused"> {
   await item.ready;
   const entries = item.entries;
   if (!entries) {
     toast(t("shell.nothingToUndo"));
-    return false;
+    return "refused";
   }
-  const refused = undoGuard?.(entries);
-  if (refused) {
+  const guarded = undoGuard?.(entries);
+  if (guarded) {
     // The step stays: once the text is saved or discarded, the server decides as usual.
     stepBack(item);
-    toast(refused, false, "error");
-    return false;
+    toast(guarded, false, "error");
+    return "back";
   }
   const wid = newWid();
   if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
@@ -661,8 +686,13 @@ async function undoStep(item: UndoItem | undefined): Promise<boolean> {
     const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
     // What this undo put back is what older steps left, at a new version: let them accept it, the ones presses waiting
     // their turn took included.
-    rebaseAll(entries, r.revs, item);
-    toast(t("shell.undone"), false, "success");
+    rebaseUndo(
+      [...UNDO, ...taken].filter((x) => x !== item).map((x) => x.entries),
+      entries,
+      r.revs,
+    );
+    if (!quiet) toast(t("shell.undone"), false, "success");
+    return "done";
   } catch (e) {
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
     // where it was, for an undo after the read this starts.
@@ -671,37 +701,13 @@ async function undoStep(item: UndoItem | undefined): Promise<boolean> {
       // The next press then names a current read (it reads nothing new when offline).
       await refresh();
       toast(errorText(e), false, "error");
-      return false;
+      return "back";
     }
     // All or nothing: the server refuses ("Can't undo: changed since") when anything changed after the action, and
     // the step is dropped, since it can't succeed later either.
     toast(errorText(e), false, "error");
-    return false;
+    return "refused";
   }
-  return true;
-}
-
-/**
- * A write sent that changes nothing a step would put back (a save of the text an earlier save of the same rename wrote,
- * over the field revision that save left): once answered, it moved the documents it touched from the versions it found
- * to new ones, and steps expecting the versions it found accept the new ones, and what was done to them since.
- */
-export function carryUndo(p: Promise<{ undo: UndoEntry[] }>): void {
-  const log = open();
-  void p
-    .then(
-      (r) => {
-        logs.delete(log);
-        rebaseAll(
-          r.undo,
-          r.undo.map((e) => e.afterRev),
-        );
-        // Undos made while it was out moved those documents on from where it left them.
-        for (const x of [...UNDO, ...taken]) for (const e of x.entries ?? []) follow(e, log);
-      },
-      () => undefined,
-    )
-    .finally(() => logs.delete(log));
 }
 
 /**
@@ -747,13 +753,12 @@ export async function tagAct(
 ): Promise<{ id: string | null; error: string | null }> {
   invalidateToastUndo();
   const p = write(optimisticTag(call), (c) => c.tag(call));
-  const item = remember(p);
+  remember(p);
   try {
     const r = await p;
     if (msg) toast(msg, true);
     return { id: r.id ?? null, error: null };
   } catch (e) {
-    forget(item);
     return { id: null, error: errorText(e) };
   }
 }
