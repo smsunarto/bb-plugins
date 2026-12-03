@@ -9,14 +9,8 @@ import {
   type RevealMessage,
   type ThreadRailProps,
 } from "./sdk.ts";
-import {
-  MIN_PROMPTS,
-  openingTargets,
-  promptTargets,
-  sameTargets,
-  type PromptTargets,
-} from "./targets.ts";
-import { followReveal, locateTop, scrollerBeside, type PendingReveal } from "./timeline-dom.ts";
+import { MIN_PROMPTS, openingTargets, sameTargets, type PromptTargets } from "./targets.ts";
+import { locateTargets, scrollerBeside } from "./timeline-dom.ts";
 
 /** Re-check the ends this long after scrolling stops, as bb's viewport does. */
 const SETTLE_MS = 120;
@@ -73,19 +67,19 @@ function NavButton({
  *
  * Every press measures where the top of the view is at that moment and jumps
  * with bb's own reveal, which loads history as needed, lands the prompt just
- * below the top, and handles the scroll limit and following the latest message.
+ * below the top, and handles following the latest message. At the scroll limit
+ * Next has no target, since nothing below the top can move up to it.
  */
 function ShownNavigator({ threadId, users }: { threadId: string; users: readonly OutlineItem[] }) {
   // bb's viewport changes when rows mount or the settled view moves; re-check the ends then.
   const viewport = useTimelineViewport();
   // Replies place the top only when the window holds no user prompt; read them from then on.
   const [readReplies, setReadReplies] = useState(false);
-  const replies = useConversationOutline(threadId, "assistant", { enabled: readReplies }).items;
+  const assistant = useConversationOutline(threadId, "assistant", { enabled: readReplies });
+  // Null until loaded: an empty list while loading would read as "no replies".
+  const replies = readReplies && assistant.status === "ready" ? assistant.items : null;
   const navigate = useBbNavigate() as unknown as { toThread: RevealMessage };
   const navRef = useRef<HTMLElement>(null);
-  const pending = useRef<PendingReveal | null>(null);
-  // The targets from the last time the window placed the top; the opening guess is not one.
-  const measured = useRef<PromptTargets | null>(null);
   const [targets, setTargets] = useState<PromptTargets>(() => openingTargets(users));
 
   useEffect(() => {
@@ -93,16 +87,13 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
     const scroller = rail === null || viewport === null ? null : scrollerBeside(rail);
     if (scroller === null) return;
     const update = () => {
-      const located = locateTop(scroller, users, readReplies ? replies : null, pending.current);
+      const located = locateTargets(scroller, users, replies);
       if (located.needsReplies && !readReplies) setReadReplies(true);
-      if (located.top === null) return;
-      const next = promptTargets(users, located.top);
-      measured.current = next;
-      setTargets((current) => (sameTargets(current, next) ? current : next));
+      const next = located.targets;
+      if (next !== null) setTargets((current) => (sameTargets(current, next) ? current : next));
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = () => {
-      followReveal(pending.current, scroller, performance.now());
       clearTimeout(timer);
       timer = setTimeout(update, SETTLE_MS);
     };
@@ -119,51 +110,50 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
     const rail = navRef.current;
     const scroller = rail === null ? null : scrollerBeside(rail);
     if (scroller === null) return;
-    const located = locateTop(scroller, users, readReplies ? replies : null, pending.current);
+    // Fresh geometry on every press: nothing is remembered from an earlier jump.
+    const located = locateTargets(scroller, users, replies);
     if (located.needsReplies && !readReplies) setReadReplies(true);
-    // Only tool rows in the window: fall back to the last placed targets, never a guess.
-    const target =
-      located.top === null
-        ? (measured.current?.[direction] ?? null)
-        : promptTargets(users, located.top)[direction];
-    if (target === null) return;
-    pending.current = {
-      seq: target.messageSeq,
-      scrollTop: scroller.scrollTop,
-      at: performance.now(),
-    };
-    const next = promptTargets(users, target.messageSeq);
-    measured.current = next;
+    const next = located.targets;
+    // The window's replies are still loading: a jump now could skip prompts.
+    if (next === null) return;
     setTargets((current) => (sameTargets(current, next) ? current : next));
+    const target = next[direction];
+    if (target === null) return;
     navigate.toThread(threadId, { messageSeq: target.messageSeq });
   };
 
+  /*
+   * bb wraps each rail item in a `display: contents` root, so the two arrow
+   * cells are items of the rail's own column: Previous takes `order-first`
+   * to sit above bb's outline, Next stays below it. Equal cells either side
+   * keep the centred outline where it was.
+   */
   return (
     <TooltipProvider delayDuration={200}>
-      <nav
-        ref={navRef}
-        aria-label="Your prompts"
-        className="flex w-8 flex-col items-center gap-1 pointer-coarse:gap-4"
-      >
-        <NavButton
-          label="Previous prompt"
-          icon="ChevronUp"
-          atEnd={targets.previous === null}
-          onPress={() => go("previous")}
-        />
-        <NavButton
-          label="Next prompt"
-          icon="ChevronDown"
-          atEnd={targets.next === null}
-          onPress={() => go("next")}
-        />
+      <nav ref={navRef} aria-label="Your prompts" className="contents">
+        <div className="order-first flex w-8 justify-center">
+          <NavButton
+            label="Previous prompt"
+            icon="ChevronUp"
+            atEnd={targets.previous === null}
+            onPress={() => go("previous")}
+          />
+        </div>
+        <div className="flex w-8 justify-center">
+          <NavButton
+            label="Next prompt"
+            icon="ChevronDown"
+            atEnd={targets.next === null}
+            onPress={() => go("next")}
+          />
+        </div>
       </nav>
     </TooltipProvider>
   );
 }
 
 /**
- * Up and down arrows under bb's thread outline that move to the person's own
+ * Up and down arrows above and below bb's thread outline that move to the person's own
  * prompt just above or below the top of the view.
  */
 export function PromptNavigator({ threadId, visible }: ThreadRailProps) {

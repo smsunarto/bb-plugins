@@ -1,5 +1,11 @@
 import type { OutlineItem } from "./sdk.ts";
-import { topSequence, windowAtTop, type RowBox, type SpacerBox } from "./targets.ts";
+import {
+  targetsFromTimeline,
+  windowAtTop,
+  type PromptTargets,
+  type RowBox,
+  type SpacerBox,
+} from "./targets.ts";
 
 /*
  * Read-only use of bb's timeline DOM, which no SDK API exposes: the rail's
@@ -31,7 +37,7 @@ export function readTimeline(scroller: HTMLElement): TimelineBoxes {
     const id = element.dataset.timelineRowId;
     if (id === undefined) continue;
     const rect = element.getBoundingClientRect();
-    rows.push({ id, top: rect.top - viewTop, bottom: rect.bottom - viewTop });
+    rows.push({ id, top: rect.top - viewTop, bottom: rect.bottom - viewTop, index: rows.length });
   }
   const spacers: SpacerBox[] = [];
   for (const element of scroller.querySelectorAll<HTMLElement>(SPACER)) {
@@ -41,60 +47,39 @@ export function readTimeline(scroller: HTMLElement): TimelineBoxes {
   return { rows, spacers };
 }
 
-/** How long after a press a scroll counts as bb's reveal moving the view, not the person. */
-export const REVEAL_FOLLOW_MS = 600;
-
-/**
- * The prompt the navigator last asked bb to reveal, the scroll position since,
- * and when it asked. Scrolling within REVEAL_FOLLOW_MS of the press moves
- * `scrollTop` along (bb's reveal); any later scroll ends it.
- */
-export interface PendingReveal {
-  seq: number;
-  scrollTop: number;
-  at: number;
-}
-
-/** Let bb's reveal move the view without ending the pending reveal. */
-export function followReveal(
-  pending: PendingReveal | null,
-  scroller: HTMLElement,
-  now: number,
-): void {
-  if (pending !== null && now - pending.at < REVEAL_FOLLOW_MS)
-    pending.scrollTop = scroller.scrollTop;
-}
+/** Within this distance of the bottom, the view cannot scroll further down. */
+const AT_LIMIT_PX = 1;
 
 export interface Located {
-  /** The top of the view as a message sequence, or null when nothing in the window places it. */
-  top: number | null;
+  /** Null while the top cannot be placed yet (the window's replies are still loading). */
+  targets: PromptTargets | null;
   /** The window holds no user prompt, so replies' sequences are needed to place the top. */
   needsReplies: boolean;
 }
 
 /**
- * Where the top of the view is now. Until the person scrolls after a reveal
- * was asked for, the revealed prompt is the top: bb reveals a frame or more
- * later, and stops short when the scroll reaches its limit, so a quick second
- * click and a click at the limit both step on from it.
+ * The person's own prompts either side of the top of the view now, from fresh
+ * geometry. `replies` is null until the assistant outline has loaded. At the
+ * scroll limit nothing below the top can move up, so Next has no target.
  */
-export function locateTop(
+export function locateTargets(
   scroller: HTMLElement,
   users: readonly OutlineItem[],
   replies: readonly OutlineItem[] | null,
-  pending: PendingReveal | null,
 ): Located {
-  if (pending !== null && scroller.scrollTop === pending.scrollTop) {
-    return { top: pending.seq, needsReplies: false };
-  }
   const { rows, spacers } = readTimeline(scroller);
-  const window = windowAtTop(rows, spacers);
   const userSeq = new Map(users.map((item) => [item.id, item.messageSeq]));
   const replySeq = new Map((replies ?? []).map((item) => [item.id, item.messageSeq]));
-  const top = topSequence(
-    window,
+  const placed = targetsFromTimeline(
+    users,
+    rows,
+    spacers,
     (id) => userSeq.get(id) ?? replySeq.get(id),
     (id) => userSeq.has(id),
+    replies !== null,
   );
-  return { top, needsReplies: !window.some((row) => userSeq.has(row.id)) };
+  const atLimit = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= AT_LIMIT_PX;
+  const targets = placed !== null && atLimit ? { ...placed, next: null } : placed;
+  const window = windowAtTop(rows, spacers);
+  return { targets, needsReplies: !window.some((row) => userSeq.has(row.id)) };
 }

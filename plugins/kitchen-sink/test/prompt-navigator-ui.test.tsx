@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { useSyncExternalStore } from "react";
 import { installDom } from "@bb-plugins/testing";
 import type {
   OutlineItem,
@@ -25,6 +26,17 @@ const hooks = {
   viewport: { visibleMessageIds: [], atLatest: false } as TimelineViewport | null,
   viewportCalls: 0,
   assistantEnabled: [] as boolean[],
+  repliesStatus: "ready" as "loading" | "ready",
+  listeners: new Set<() => void>(),
+};
+/** Change what the replies outline reports, re-rendering its readers as bb's store would. */
+function setRepliesStatus(status: "loading" | "ready") {
+  hooks.repliesStatus = status;
+  for (const listener of hooks.listeners) listener();
+}
+const subscribe = (listener: () => void) => {
+  hooks.listeners.add(listener);
+  return () => hooks.listeners.delete(listener);
 };
 void mock.module("../src/app/prompt-navigator/sdk.ts", () => ({
   useConversationOutline: (
@@ -33,7 +45,11 @@ void mock.module("../src/app/prompt-navigator/sdk.ts", () => ({
     options?: { enabled?: boolean },
   ) => {
     if (role === "assistant") hooks.assistantEnabled.push(options?.enabled ?? true);
-    return { status: "ready", items: role === "user" ? hooks.users : REPLIES };
+    if (role === "user") return { status: "ready", items: hooks.users };
+    const status = useSyncExternalStore(subscribe, () => hooks.repliesStatus);
+    return status === "ready"
+      ? { status: "ready", items: REPLIES }
+      : { status: "loading", items: [] };
   },
   useTimelineViewport: () => {
     hooks.viewportCalls += 1;
@@ -47,7 +63,8 @@ const { PromptNavigator } = await import("../src/app/prompt-navigator/prompt-nav
 
 /** Each row's or spacer's [top, height] below the scroll viewport's top; tests move them to scroll. */
 const boxes = new Map<string, [number, number]>();
-const scroll = { top: 5000 };
+/** The scroll position, and the content height (the limit is `height - 1000`). */
+const scroll = { top: 5000, height: 1_000_000 };
 
 /** Move every row by `-by` px, as scrolling down by `by` does, and fire bb's scroll event. */
 function scrollBy(by: number) {
@@ -72,6 +89,8 @@ function Pane(props: ThreadRailProps & { ids: string[] }) {
           element.dataset.patched = "";
           element.getBoundingClientRect = () => ({ top: 0, bottom: 1000 }) as DOMRect;
           Object.defineProperty(element, "scrollTop", { get: () => scroll.top });
+          Object.defineProperty(element, "scrollHeight", { get: () => scroll.height });
+          Object.defineProperty(element, "clientHeight", { value: 1000 });
         }}
       >
         {ids.map((id) =>
@@ -126,6 +145,8 @@ const reveals = (slot: { navigateCalls: unknown[] }) =>
 beforeEach(() => {
   boxes.clear();
   scroll.top = 5000;
+  scroll.height = 1_000_000;
+  hooks.repliesStatus = "ready";
   hooks.users = USERS;
   hooks.viewport = { visibleMessageIds: [], atLatest: false };
   hooks.viewportCalls = 0;
@@ -174,7 +195,23 @@ describe("PromptNavigator", () => {
     expect(reveals(slot)).toEqual([40]);
   });
 
-  test("a window with only tool rows never jumps by the opening guess", async () => {
+  test("round 3 #1: a tool-only window jumps by the known rows around it in document order", async () => {
+    const slot = render([
+      ["u2", -15000],
+      ["spacer-1", -14900, 14600],
+      ["tool-a", -300, 1300],
+      ["spacer-2", 1000, 13000],
+      ["a5", 15000],
+    ]);
+    await settle();
+    await settle(); // the window holds no prompt: read the replies, then measure again
+    fireEvent.click(button("Previous prompt"));
+    expect(reveals(slot)).toEqual([20]);
+    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
+  });
+
+  // Known limit: no known row before the tools, so nothing tells which prompts are above them.
+  test("known limit: a tool-only window with nothing known before it has no Previous", async () => {
     const slot = render([
       ["tool-a", -300, 1300],
       ["spacer-1", 1000, 13000],
@@ -182,6 +219,7 @@ describe("PromptNavigator", () => {
     ]);
     await settle();
     await settle();
+    expect(button("Previous prompt").getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(button("Previous prompt"));
     expect(slot.navigateCalls).toEqual([]);
   });
@@ -199,8 +237,9 @@ describe("PromptNavigator", () => {
     expect(reveals(slot)).toEqual([10]);
   });
 
-  // Round 2 #3: two presses before bb reveals the first step on, and nothing reveals back later.
-  test("round 2 #3: two presses within one frame", async () => {
+  // Round 3 #2: every press measures fresh geometry, so two presses before bb's reveal moves the
+  // view both go to the same prompt, and nothing reveals back afterwards.
+  test("round 3 #2: two presses within one frame, then bb's reveal, then a press", async () => {
     const slot = render([
       ["u1", -3000],
       ["a1", -2900, 2000],
@@ -212,11 +251,55 @@ describe("PromptNavigator", () => {
     fireEvent.click(button("Previous prompt"));
     fireEvent.click(button("Previous prompt"));
     await settle();
-    expect(reveals(slot)).toEqual([20, 10]);
+    expect(reveals(slot)).toEqual([20, 20]);
+    scrollBy(-916); // bb's reveal lands u2 16px below the top
+    await settle();
+    expect(reveals(slot)).toEqual([20, 20]);
+    fireEvent.click(button("Previous prompt"));
+    expect(reveals(slot)).toEqual([20, 20, 10]);
   });
 
-  // Round 2 #4: at the scroll limit bb's reveal cannot move the view; Next still steps on.
-  test("round 2 #4: Next at the scroll limit with two short trailing prompts", async () => {
+  // Round 3 #2: a wheel scroll after a press is measured as it is; no earlier jump counts.
+  test("round 3 #2: a wheel scroll after a press places the top by geometry alone", async () => {
+    const slot = render([
+      ["u1", -3000],
+      ["a1", -2900, 2000],
+      ["u2", -900],
+      ["a2", -800, 816],
+      ["u4", 16],
+      ["a4", 116, 2000],
+    ]);
+    await settle();
+    fireEvent.click(button("Previous prompt"));
+    scrollBy(600); // the person wheels down past u4 before bb's reveal lands
+    fireEvent.click(button("Previous prompt"));
+    expect(reveals(slot)).toEqual([20, 40]);
+  });
+
+  test("round 3 #1: a press while the replies load does nothing, then jumps once they are ready", async () => {
+    hooks.repliesStatus = "loading";
+    const slot = render([
+      ["u1", -16000],
+      ["spacer-1", -15900, 14600],
+      ["a2", -1200, 300],
+      ["tool-a", -900, 1800],
+      ["spacer-2", 900, 13000],
+      ["u5", 14000],
+    ]);
+    await settle();
+    await settle();
+    fireEvent.click(button("Next prompt"));
+    expect(slot.navigateCalls).toEqual([]);
+    act(() => setRepliesStatus("ready"));
+    await settle();
+    fireEvent.click(button("Next prompt"));
+    expect(reveals(slot)).toEqual([40]);
+  });
+
+  // Round 2 #4 under round 3 #2: with nothing remembered, the scroll limit is an end for Next,
+  // measured on each press: nothing below the top can move up to it.
+  test("scroll limit: Next is at its end and Previous still steps back", async () => {
+    scroll.height = scroll.top + 1000;
     const slot = render([
       ["a2", -600, 950],
       ["u4", 350],
@@ -225,15 +308,15 @@ describe("PromptNavigator", () => {
       ["a5", 650],
     ]);
     await settle();
-    fireEvent.click(button("Next prompt"));
-    fireEvent.click(button("Next prompt"));
-    expect(reveals(slot)).toEqual([40, 50]);
     expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(button("Next prompt"));
-    expect(reveals(slot)).toEqual([40, 50]);
+    expect(slot.navigateCalls).toEqual([]);
+    fireEvent.click(button("Previous prompt"));
+    expect(reveals(slot)).toEqual([20]);
   });
 
-  test("round 2 #4: bb's reveal scrolls partway to the limit; Next still steps on", async () => {
+  test("scroll limit: bb's reveal stops at the limit partway, and Next is then at its end", async () => {
+    scroll.height = scroll.top + 1300;
     const slot = render([
       ["a2", -600, 950],
       ["u4", 700],
@@ -245,7 +328,9 @@ describe("PromptNavigator", () => {
     fireEvent.click(button("Next prompt"));
     scrollBy(300); // bb's reveal of u4 stops at the scroll limit, u4 still 400px down
     fireEvent.click(button("Next prompt"));
-    expect(reveals(slot)).toEqual([40, 50]);
+    expect(reveals(slot)).toEqual([40]);
+    await settle();
+    expect(button("Next prompt").getAttribute("aria-disabled")).toBe("true");
   });
 
   test("ends are aria-disabled but stay focusable", async () => {
@@ -266,7 +351,7 @@ describe("PromptNavigator", () => {
     hooks.users = USERS.slice(0, 2);
     render([["u1", 16]]);
     await settle();
-    expect(document.querySelector("nav")).toBeNull();
+    expect(document.querySelector(`nav[aria-label="Your prompts"]`)).toBeNull();
     expect(hooks.viewportCalls).toBe(0);
     expect(hooks.assistantEnabled).toEqual([]);
   });

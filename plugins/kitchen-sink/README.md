@@ -27,8 +27,8 @@ Kitchen Sink fades thread switches. A "Jump to latest event" palette command
 
 ## Prompt navigator
 
-On BB 0.51 or later, up and down arrows sit under BB's thread outline at the
-right of the conversation. "Previous prompt" and "Next prompt" jump to your own
+On BB 0.51 or later, an up arrow sits above BB's thread outline at the right of
+the conversation and a down arrow below it. "Previous prompt" and "Next prompt" jump to your own
 prompt just above or below the top of the view, loading older history as
 needed; messages other threads sent are skipped. They show with the outline
 (three or more user messages, wide panes only) and have no keyboard shortcut.

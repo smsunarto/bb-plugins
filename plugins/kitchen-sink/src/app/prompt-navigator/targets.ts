@@ -17,6 +17,8 @@ export interface RowBox {
   id: string;
   top: number;
   bottom: number;
+  /** Document order among the mounted rows. */
+  index: number;
 }
 
 /** A window spacer's box, relative to the top of the scroll viewport, in px. */
@@ -130,6 +132,61 @@ export function promptTargets(users: readonly OutlineItem[], top: number | null)
     else if (item.messageSeq > top && next === null) next = item;
   }
   return { previous, next };
+}
+
+/**
+ * Targets when the window holds no row with a known sequence (only tool rows):
+ * the tools sit between the nearest known rows before and after the window in
+ * document order. `lower` is above the top and `upper` below it; prompts with
+ * a sequence between them could be on either side, so neither arrow goes to
+ * one. With no known row before the window, Previous has no target.
+ */
+export function boundedTargets(
+  users: readonly OutlineItem[],
+  lower: number | null,
+  upper: number | null,
+): PromptTargets {
+  let previous: OutlineItem | null = null;
+  let next: OutlineItem | null = null;
+  for (const item of users) {
+    if (!isOwnPrompt(item)) continue;
+    if (lower !== null && item.messageSeq <= lower) previous = item;
+    else if (upper !== null && item.messageSeq >= upper && next === null) next = item;
+  }
+  return { previous, next };
+}
+
+/**
+ * The person's own prompts either side of the top of the view, from the
+ * mounted rows and window spacers in document order, and the sequences known
+ * for rows (`seqOf`: prompts, and replies once read). Null while the window
+ * holds no known row and replies are not loaded (`repliesKnown`): the window
+ * may be replies, so rows around it cannot stand in yet.
+ */
+export function targetsFromTimeline(
+  users: readonly OutlineItem[],
+  rows: readonly RowBox[],
+  spacers: readonly SpacerBox[],
+  seqOf: (id: string) => number | undefined,
+  isPrompt: (id: string) => boolean,
+  repliesKnown: boolean,
+): PromptTargets | null {
+  const window = windowAtTop(rows, spacers);
+  if (window.length === 0) return NO_TARGETS;
+  const top = topSequence(window, seqOf, isPrompt);
+  if (top !== null) return promptTargets(users, top);
+  if (!repliesKnown) return null;
+  const first = Math.min(...window.map((row) => row.index));
+  const last = Math.max(...window.map((row) => row.index));
+  let lower: number | null = null;
+  let upper: number | null = null;
+  for (const row of rows) {
+    const seq = seqOf(row.id);
+    if (seq === undefined) continue;
+    if (row.index < first) lower = seq;
+    else if (row.index > last && upper === null) upper = seq;
+  }
+  return boundedTargets(users, lower, upper);
 }
 
 export function sameTargets(left: PromptTargets, right: PromptTargets): boolean {

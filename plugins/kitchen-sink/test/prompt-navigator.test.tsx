@@ -5,15 +5,14 @@ import { threadRailSlot } from "../src/app/prompt-navigator/sdk.ts";
 import {
   openingTargets,
   promptTargets,
+  targetsFromTimeline,
   topSequence,
   windowAtTop,
   type RowBox,
   type SpacerBox,
 } from "../src/app/prompt-navigator/targets.ts";
 import {
-  REVEAL_FOLLOW_MS,
-  followReveal,
-  locateTop,
+  locateTargets,
   readTimeline,
   scrollerBeside,
 } from "../src/app/prompt-navigator/timeline-dom.ts";
@@ -36,14 +35,13 @@ const REPLIES: OutlineItem[] = [1, 2, 3, 4, 5].map((n) => ({
 const SEQ = new Map([...USERS, ...REPLIES].map((item) => [item.id, item.messageSeq]));
 const isPrompt = (id: string) => id.startsWith("u");
 
-/** Rows as [id, top, height]; heights default to 100. */
+/** Rows as [id, top, height] in document order; heights default to 100. */
 const boxes = (...rows: Array<[string, number, number?]>): RowBox[] =>
-  rows.map(([id, top, height = 100]) => ({ id, top, bottom: top + height }));
+  rows.map(([id, top, height = 100], index) => ({ id, top, bottom: top + height, index }));
 
 /** The ids of the person's prompts either side of the top, from rows, spacers, and known sequences. */
 function targets(rows: RowBox[], spacers: SpacerBox[] = [], known = SEQ) {
-  const top = topSequence(windowAtTop(rows, spacers), (id) => known.get(id), isPrompt);
-  const result = promptTargets(USERS, top);
+  const result = targetsFromTimeline(USERS, rows, spacers, (id) => known.get(id), isPrompt, true)!;
   return { previous: result.previous?.id ?? null, next: result.next?.id ?? null };
 }
 
@@ -111,7 +109,7 @@ describe("topSequence and promptTargets", () => {
     ).toEqual({ previous: "u2", next: "u4" });
   });
 
-  test("a window with only tool rows has no place", () => {
+  test("a window with only tool rows has no place of its own", () => {
     const spacer = { top: 900, bottom: 14000 };
     const top = topSequence(
       windowAtTop(boxes(["tool-a", -300, 1200], ["a5", 15000]), [spacer]),
@@ -120,6 +118,55 @@ describe("topSequence and promptTargets", () => {
     );
     expect(top).toBeNull();
     expect(promptTargets(USERS, top)).toEqual({ previous: null, next: null });
+  });
+
+  // Round 3 #1: the tools sit between the nearest known rows before and after them in the DOM.
+  test("round 3 #1: a tool-only window is placed by the known rows around it in document order", () => {
+    const above = { top: -14000, bottom: -400 };
+    const below = { top: 1000, bottom: 14000 };
+    // u2 pinned far above, tools of u4's turn at the top, a5 pinned far below.
+    expect(
+      targets(boxes(["u2", -15000], ["tool-a", -300, 1300], ["a5", 15000]), [above, below]),
+    ).toEqual({ previous: "u2", next: null });
+    // Replies known: a2 above, u5 below; u4 lies between them and could be on either side.
+    expect(
+      targets(boxes(["a2", -15000], ["tool-a", -300, 1300], ["u5", 15000]), [above, below]),
+    ).toEqual({ previous: "u2", next: "u5" });
+  });
+
+  test("round 3 #1: Previous never moves forward from a tool-only window", () => {
+    const above = { top: -14000, bottom: -400 };
+    for (const lower of ["u1", "a1", "u2", "a2", "u4", "a4"]) {
+      const result = targetsFromTimeline(
+        USERS,
+        boxes([lower, -15000], ["tool-a", -300, 1300]),
+        [above],
+        (id) => SEQ.get(id),
+        isPrompt,
+        true,
+      );
+      const bound = SEQ.get(lower)!;
+      if (result?.previous) expect(result.previous.messageSeq).toBeLessThanOrEqual(bound);
+    }
+  });
+
+  test("round 3 #1: a window of unknown rows waits for the replies before using the rows around it", () => {
+    const below = { top: 1000, bottom: 14000 };
+    const rows = boxes(["a2", -300, 1300], ["u5", 15000]);
+    const userSeq = (id: string) => USERS.find((item) => item.id === id)?.messageSeq;
+    // Without replies a2 looks like a tool row; u5 after it would make Next skip u4.
+    expect(targetsFromTimeline(USERS, rows, [below], userSeq, isPrompt, false)).toBeNull();
+    expect(targets(rows, [below])).toEqual({ previous: "u2", next: "u4" });
+  });
+
+  // Known limit: tool rows carry no sequence and bb's viewport leaves them out, so with no known
+  // row mounted before the window nothing places the tools, and Previous has no target.
+  test("known limit: a tool-only window with no known row before it has no Previous", () => {
+    const below = { top: 1000, bottom: 14000 };
+    expect(targets(boxes(["tool-a", -300, 1300], ["a5", 15000]), [below])).toEqual({
+      previous: null,
+      next: null,
+    });
   });
 
   test("ends have no target", () => {
@@ -136,12 +183,21 @@ describe("topSequence and promptTargets", () => {
   });
 });
 
-describe("readTimeline and locateTop", () => {
+describe("readTimeline and locateTargets", () => {
+  const ids = (located: ReturnType<typeof locateTargets>) => ({
+    previous: located.targets?.previous?.id ?? null,
+    next: located.targets?.next?.id ?? null,
+    needsReplies: located.needsReplies,
+  });
+
   /** A pane: rows and spacers in the scroll viewport, and the rail in the overlay beside it. */
   function pane(items: Array<[string, number, number?]>) {
     document.body.innerHTML = `<div><div data-page-scroll-viewport></div><div data-scroll-overlay><nav></nav></div></div>`;
     const scroller = document.querySelector<HTMLElement>("[data-page-scroll-viewport]")!;
     scroller.getBoundingClientRect = () => ({ top: 100, bottom: 1100 }) as DOMRect;
+    Object.defineProperty(scroller, "clientHeight", { value: 1000 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 50000, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", { value: 20000 });
     for (const [id, top, height = 100] of items) {
       const element = document.createElement("div");
       if (id === "spacer") element.setAttribute("data-timeline-window-spacer", "");
@@ -153,7 +209,7 @@ describe("readTimeline and locateTop", () => {
     return { scroller, rail: document.querySelector("nav")! };
   }
 
-  test("measures rows and spacers against the scroll viewport beside the rail", () => {
+  test("measures rows in document order and spacers against the scroll viewport beside the rail", () => {
     const { scroller, rail } = pane([
       ["u2", -900],
       ["spacer", -800, 600],
@@ -172,27 +228,31 @@ describe("readTimeline and locateTop", () => {
       ["spacer", 700, 9000],
       ["u5", 9700],
     ]);
-    expect(locateTop(scroller, USERS, null, null)).toEqual({ top: null, needsReplies: true });
-    expect(locateTop(scroller, USERS, REPLIES, null)).toEqual({ top: 25, needsReplies: true });
+    expect(locateTargets(scroller, USERS, null)).toEqual({ targets: null, needsReplies: true });
+    expect(ids(locateTargets(scroller, USERS, REPLIES))).toEqual({
+      previous: "u2",
+      next: "u4",
+      needsReplies: true,
+    });
   });
 
-  test("bb's reveal moving the view soon after a press keeps the pending reveal", () => {
-    const { scroller } = pane([["u4", 16]]);
-    const pending = { seq: 20, scrollTop: 300, at: 1000 };
-    followReveal(pending, scroller, 1200);
-    expect(locateTop(scroller, USERS, null, pending).top).toBe(20);
-    const late = { seq: 20, scrollTop: 300, at: 1000 };
-    followReveal(late, scroller, 1000 + REVEAL_FOLLOW_MS);
-    expect(locateTop(scroller, USERS, null, late).top).toBe(40);
-  });
-
-  test("a pending reveal is the top until the scroll moves", () => {
-    const { scroller } = pane([["u4", 16]]);
-    expect(locateTop(scroller, USERS, null, { seq: 20, scrollTop: 0, at: 0 })).toEqual({
-      top: 20,
+  test("at the scroll limit Next has no target", () => {
+    const { scroller } = pane([
+      ["a2", -600, 950],
+      ["u4", 350],
+      ["u5", 550],
+    ]);
+    expect(ids(locateTargets(scroller, USERS, null))).toEqual({
+      previous: "u2",
+      next: "u4",
       needsReplies: false,
     });
-    expect(locateTop(scroller, USERS, null, { seq: 20, scrollTop: 300, at: 0 }).top).toBe(40);
+    Object.defineProperty(scroller, "scrollHeight", { value: 21000 });
+    expect(ids(locateTargets(scroller, USERS, null))).toEqual({
+      previous: "u2",
+      next: null,
+      needsReplies: false,
+    });
   });
 });
 
