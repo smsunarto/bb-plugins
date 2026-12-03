@@ -345,6 +345,35 @@ describe("HeaderStatusBar unified host", () => {
     expect(clicks).toEqual(["captain", "task"]);
   });
 
+  test("runs each divider the full height of the bar, down to its bottom border", () => {
+    setHeaderBarSegments("thr_div", "captain:test", "captain", [
+      { owner: "captain", slot: "lineage", priority: 10, label: "Captain" },
+      {
+        owner: "captain",
+        slot: "threads",
+        priority: 10,
+        menu: { triggerLabel: "2 crew", ariaLabel: "2 crew", items: [] },
+      },
+    ]);
+    const rendered = renderSlot(
+      statusBarSlot,
+      { threadId: "thr_div", projectId: "proj_1", environment: null },
+      { sidebarThreads: { threads: [makeThread({ id: "thr_div", displayTitle: "Div" })] } },
+    );
+    const dividers = [
+      ...rendered.container.querySelectorAll<HTMLElement>(
+        '[data-testid="thread-header-status-bar"] > [data-slot="separator"]',
+      ),
+    ];
+    expect(dividers).toHaveLength(1);
+    // The kit's vertical rule stretches across the row (align-self: stretch). A
+    // height or self-* class stops it short: an `h-3.5` rule sat at the top.
+    for (const divider of dividers) {
+      expect(divider.getAttribute("data-orientation")).toBe("vertical");
+      expect(divider.className).not.toMatch(/(^|\s)(h-|max-h-|self-)/);
+    }
+  });
+
   test("reactively updates when a contributor mounts or unmounts and keeps split panes isolated", () => {
     const threads = [
       makeThread({ id: "thr_left", displayTitle: "Left" }),

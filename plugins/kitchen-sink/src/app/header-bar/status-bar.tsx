@@ -123,7 +123,7 @@ function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) 
     >
       {segments.map((segment, index) => (
         <Fragment key={`${segment.slot}:${segment.owner}`}>
-          {index > 0 ? <Separator orientation="vertical" className="h-3.5 shrink-0" /> : null}
+          {index > 0 ? <Separator orientation="vertical" className="shrink-0" /> : null}
           <SegmentView segment={segment} />
         </Fragment>
       ))}
