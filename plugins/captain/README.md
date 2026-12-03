@@ -117,6 +117,8 @@ Captains started before this were titled "<name> Captain". On plugin start each 
 
 The output stays within bb's 32,768-character limit. Only Drive text is ever cut, and the cut ends with a marker.
 
+In a project with several repos, crew list them with `bb environment repos "$BB_ENVIRONMENT_ID" --json` and isolate work in any repo besides the main one as their global agent instructions say (a GitButler workspace or a linked worktree). Implement reports the branch, PR and head of each repo it changed, and Review checks every one. Dispatch and shipping are unchanged: Captain gives crew a worktree of the main repo and ships one GitHub repo per Tasks project.
+
 ## Requirements
 
 - The Tasks plugin (`scott-tasks`) enabled. `new` and `repo add` refuse while it does not answer.

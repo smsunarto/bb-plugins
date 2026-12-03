@@ -8,4 +8,4 @@
 - Commit everything your report claims. Review and the Captain read your branch, not your working tree.
 - Run every check the brief names, and run the repo's own checks for what you changed.
 - Fix review findings the Captain sends you on the same branch, then report again with the new head.
-- Report `Final:` with the branch, the PR if any, the head commit from `git rev-parse HEAD`, and each check you ran with its result.
+- Report `Final:` with the branch, the PR if any, the head commit from `git rev-parse HEAD`, and each check you ran with its result. If you changed more than one repo, give the branch, PR and head for each.
