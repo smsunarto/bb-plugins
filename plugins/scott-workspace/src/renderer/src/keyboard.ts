@@ -26,6 +26,7 @@ import {
   boardStep,
   openFilters,
   undo,
+  redo,
   pickSubtaskDate,
   pickSubtaskStatus,
   pickSubtaskOwner,
@@ -33,6 +34,7 @@ import {
 import { closeTop, getUI, layerOpen, pushLayer, setUI, topLayer } from "./store";
 import { goBack } from "./Tabs";
 import { inTextField } from "./textField";
+import { pcKeys } from "./platform";
 import { PAGE_ROOT } from "./splitBridge";
 
 /** A key or click meant for the Workspace page: on the page or its layers, or with nothing in particular focused. */
@@ -100,12 +102,18 @@ function onKeyDown(e: KeyboardEvent) {
   }
   const top = topLayer();
   const undoKey = mod && !e.shiftKey && k.toLowerCase() === "z";
+  // ⇧⌘Z, and off a Mac Ctrl+Shift+Z or Ctrl+Y.
+  const redoKey =
+    mod &&
+    ((e.shiftKey && k.toLowerCase() === "z") ||
+      (pcKeys && e.ctrlKey && !e.shiftKey && k.toLowerCase() === "y"));
   // Workspace: the Tags sheet is yoji's Settings page as a modal, and its delete dialog offers ⌘Z, so undo works there.
-  if (top && top.kind === "modal" && !(top.type === "tags" && undoKey)) return;
+  if (top && top.kind === "modal" && !(top.type === "tags" && (undoKey || redoKey))) return;
   if (inField) return;
-  if (undoKey) {
+  if (undoKey || redoKey) {
     e.preventDefault();
-    undo();
+    if (undoKey) undo();
+    else redo();
     return;
   }
   if (getUI().page === "settings") return;

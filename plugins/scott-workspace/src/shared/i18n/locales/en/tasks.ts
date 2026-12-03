@@ -286,6 +286,8 @@ export default {
   "tasks.trash.search": "Restore from the trash…",
   "tasks.trash.empty": "Nothing in the trash",
   "tasks.trash.restore": "Restore",
+  "tasks.trash.loading": "Loading…",
+  "tasks.trash.more": "Show more",
 
   // Workspace (bb): the same, from the context menu.
   "tasks.session.offCalendar": "Clear date",

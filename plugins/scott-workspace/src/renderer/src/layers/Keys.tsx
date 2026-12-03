@@ -45,6 +45,7 @@ export function Keys(): ReactElement {
             [t("shell.keys.listBoard"), K("⌘", "B")],
             [t("shell.keys.filter"), K("⇧", "F")],
             [t("shell.undo"), K("⌘", "Z")],
+            [t("shell.redo"), K("⇧", "⌘", "Z")],
             [t("shell.keys.close"), K("esc")],
             [t("shell.keys.sheet"), K("?")],
           ]}

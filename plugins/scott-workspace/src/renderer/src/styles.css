@@ -920,6 +920,11 @@
   background: var(--sec);
   color: var(--text);
 }
+@media (pointer: coarse) {
+  [data-bb-plugin="scott-workspace"] .ck.touch .opt {
+    height: 44px;
+  }
+}
 [data-bb-plugin="scott-workspace"] .opt .lab {
   flex: 1;
   min-width: 0;

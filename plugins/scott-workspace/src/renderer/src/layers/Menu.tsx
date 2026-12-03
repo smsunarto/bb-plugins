@@ -2,7 +2,14 @@
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
 // Changed for bb; PORTING.md says how.
 // The mockup's openMenu(): command menu, pickers and the Display menu share it.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactElement,
+} from "react";
 import { useModel } from "../data";
 import { I } from "../icons";
 import { closeTop, type MenuItem, type MenuSpec } from "../store";
@@ -10,8 +17,12 @@ import { keyCap } from "../platform";
 import { subArrow, useSubmenu } from "./Submenu";
 import { useT } from "../../../shared/i18n/react";
 
+const still = () => () => undefined;
+const zero = () => 0;
+
 export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
   useModel(); // re-run items() whenever the data changes
+  useSyncExternalStore(spec.watch?.subscribe ?? still, spec.watch?.version ?? zero);
   const t = useT();
   const [q, setQ] = useState(spec.text?.initial ?? "");
   const [idx, setIdx] = useState(0);
@@ -38,12 +49,13 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
   useLayoutEffect(() => {
     list.current?.querySelector(".opt.on")?.scrollIntoView({ block: "nearest" });
   }, [at, q]);
+  useEffect(() => spec.onQuery?.(q.trim()), [q]);
 
   const choose = (i: number) => {
     const o = cur[i];
     if (!o) return;
     if (o.submenu) return sub.open(i);
-    if (spec.multi) {
+    if (spec.multi || o.stay) {
       o.run();
       return;
     }
@@ -66,6 +78,7 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
     rows.push(
       <div
         className={`opt ${i === at ? "on" : ""}`}
+        title={o.title}
         key={i}
         {...sub.item(i)}
         onClick={() => choose(i)}
@@ -90,7 +103,7 @@ export function Menu({ spec }: { spec: MenuSpec }): ReactElement {
       <div
         ref={box}
         {...sub.menu}
-        className={`pop ck ${spec.anchor ? "drop" : "modal"} ${spec.search ? "search" : ""}`}
+        className={`pop ck ${spec.anchor ? "drop" : "modal"} ${spec.search ? "search" : ""} ${spec.touch ? "touch" : ""}`}
         style={
           spec.anchor
             ? { left: spec.anchor.left, top: spec.anchor.top }

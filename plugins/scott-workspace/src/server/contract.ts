@@ -90,6 +90,8 @@ export const workspaceRpcContract = defineRpcContract({
       revision: z.number(),
       revs: z.array(z.number()),
       trashed: trashed.optional(),
+      /** What it wrote over, for Redo. Optional: a reply kept before Redo (round 16) has none, and replays as kept. */
+      undo: z.array(undoEntry).optional(),
       versions,
     }),
   },
@@ -98,9 +100,14 @@ export const workspaceRpcContract = defineRpcContract({
     input: z.object({ items: trashed.max(RESTORE_LIMIT), wid: writeId.optional() }),
     output: z.object(written),
   },
-  /** The latest trashed copies, newest first, for "Recently trashed". Reads only. */
+  /**
+   * Trashed copies, newest first, for "Recently trashed": a page at a time (`before`, the last `seq` shown), those whose
+   * label holds every word of `q`. Reads only. Null asks for the newest page, as pages from before search sent.
+   */
   trash: {
-    input: z.null(),
+    input: z
+      .object({ q: z.string().max(100).optional(), before: z.number().int().optional() })
+      .nullable(),
     output: z.object({
       items: z.array(
         z.object({
@@ -112,6 +119,8 @@ export const workspaceRpcContract = defineRpcContract({
           trashedAt: z.number(),
         }),
       ),
+      /** Whether an older page is left. */
+      more: z.boolean().optional(),
     }),
   },
   project: {
