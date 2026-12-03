@@ -244,16 +244,17 @@ function buildCaptainThreadSegments(args: {
   if (members.length === 0 && !showOverview) return EMPTY_SEGMENTS;
 
   // The Captain thread names itself in its title, so the strip opens on the
-  // crew control rather than a "Captain" label.
+  // crew control rather than a "Captain" label. With no crew, a plain note
+  // keeps the lineage slot so the shared `threads` slot stays free for Tasks.
   const segments: HeaderBarSegment[] = [
     members.length === 0
       ? {
           owner: "captain",
-          slot: "threads",
+          slot: "lineage",
           priority: CAPTAIN_SEGMENT_PRIORITY,
           label: "No active crew",
           tone: "muted",
-          testId: "captain-hb-threads",
+          testId: "captain-hb-lineage",
         }
       : buildCrewThreadsSegment({
           title: `Crew (${members.length})`,
