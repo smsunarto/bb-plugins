@@ -15,7 +15,7 @@
 
 - Double-clicking a row no longer opens its inline rename, so clicking the
   open thread's row again, or clicking twice, only opens it. Rename stays in
-  the row's right-click and … menus.
+  the row's right-click menu (Shift+F10 from the keyboard).
 
 - On a phone, New thread and Settle move from icon buttons in the open
   thread's header into the header's "…" menu, as its rows after bb's "Open

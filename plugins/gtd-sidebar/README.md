@@ -222,8 +222,8 @@ agent's renames.
   thread menu: split, copy link, pin, read/unread, section moves, rename, delete, and
   the actions other plugins add, such as per-thread notifications. Settle replaces
   Archive. Settling a thread with subthreads waits for bb's confirmation before moving on.
-- Rename a thread in place: choose Rename from its right-click or … menu. Clicking a row,
-  even twice, only opens it. Enter saves,
+- Rename a thread in place: choose Rename from its right-click menu (or Shift+F10).
+  Clicking a row, even twice, only opens it. Enter saves,
   Escape cancels, and a failed save keeps your text for another try.
   Moving to a section also unpins the thread, as in bb's normal sidebar.
 - On a phone, swipe a thread row **rightward** to reveal **Archive**, **Pin / Unpin**, and
