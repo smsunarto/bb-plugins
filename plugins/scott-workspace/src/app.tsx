@@ -14,7 +14,7 @@ import { connect, refresh, useConn, type Client } from "./renderer/src/data";
 import { setRenameHooks, startSaver } from "./renderer/src/saver";
 import { renameHooks } from "./renderer/src/actions";
 import { Detail } from "./renderer/src/Detail";
-import { installKeyboard } from "./renderer/src/keyboard";
+import { installInputMode, installKeyboard } from "./renderer/src/keyboard";
 import { Layers } from "./renderer/src/layers/Layers";
 import { Peek } from "./renderer/src/Peek";
 import { subscribeUI, useUI } from "./renderer/src/store";
@@ -89,6 +89,8 @@ function WorkspacePage({ subPath }: PluginNavPanelProps): ReactElement {
   }, []);
   useLiveSnapshot();
   useEffect(() => installKeyboard(), []);
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => installInputMode(page.current!), []);
   useEffect(
     () =>
       bindNavigation(
@@ -100,7 +102,7 @@ function WorkspacePage({ subPath }: PluginNavPanelProps): ReactElement {
   useRouteSync(subPath);
 
   return (
-    <div data-bb-plugin="scott-workspace" data-density={ui.density} className="ws-page">
+    <div ref={page} data-bb-plugin="scott-workspace" data-density={ui.density} className="ws-page">
       <div className="views">
         {ui.page === "task" ? (
           <Detail loading={!conn.ready} />

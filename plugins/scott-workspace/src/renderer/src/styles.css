@@ -17,37 +17,39 @@
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --bg: var(--background);
   --panel: var(--background);
-  --card-hover: var(--accent);
+  --card: var(--surface-recessed-solid);
+  --card-hover: var(--surface-raised-solid);
+  --popover: var(--surface-raised-solid);
   --text: var(--foreground);
   --text-2: var(--muted-foreground);
   --text-3: var(--subtle-foreground);
   --icon: var(--subtle-foreground);
-  --b1: var(--border);
-  --b2: var(--border);
+  --b1: var(--bb-monokai-edge-soft, var(--border));
+  --b2: var(--bb-monokai-edge, var(--border));
   --b3: var(--input);
   --sec: var(--state-hover);
-  --sec-h: var(--state-active);
-  --section: var(--surface-raised);
-  --tab-h: var(--state-hover);
-  --hl: var(--state-hover);
-  --hover: var(--state-hover);
-  --row-hover: var(--state-hover);
+  --sec-h: var(--surface-selected);
+  --section: var(--surface-recessed);
+  --tab-h: var(--surface-raised);
+  --hl: var(--border-seam);
+  --hover: var(--surface-recessed);
+  --row-hover: var(--surface-recessed);
   --faint: var(--surface-recessed);
   --well: var(--surface-recessed);
-  --hair: var(--border);
-  --shine: var(--border);
-  --flash: var(--state-active);
-  --thumb: var(--state-active);
-  --dash: var(--input);
+  --hair: var(--surface-raised);
+  --shine: var(--state-hover);
+  --flash: var(--state-hover);
+  --thumb: var(--state-hover);
+  --dash: var(--state-active);
   --sunken: var(--surface-recessed);
-  --scrim: var(--surface-scrim);
+  --scrim: var(--bb-monokai-scrim-soft, var(--surface-scrim));
   --focus: var(--ring);
-  --sel: var(--state-active);
+  --sel: var(--surface-raised);
   --focus-ring: inset 0 0 0 1px var(--focus);
   --focus-ring-round: 0 0 0 2px var(--focus);
   --focus-ring-gap: 0 0 0 2px var(--popover), 0 0 0 3.5px var(--text-2);
   --sh-overlay: var(--shadow-md);
-  --sh-pop: var(--shadow-lg);
+  --sh-pop: var(--shadow-xl);
   --sh-card: var(--shadow-xs);
   --sh-lift: var(--shadow-lift);
   --sh-xlift: var(--shadow-lift);
@@ -59,7 +61,7 @@
   --on-acc: var(--primary-foreground);
   --red: var(--destructive-text);
   --orange: var(--warning);
-  --yellow: var(--attention);
+  --yellow: var(--ansi-11);
   --green: var(--success);
   --purple: var(--ansi-5);
   --blue: var(--ansi-4);
@@ -228,12 +230,12 @@
 [data-bb-plugin="scott-workspace"] [contenteditable]:focus-visible {
   outline: none;
 }
-[data-bb-plugin="scott-workspace"] button:focus-visible,
-[data-bb-plugin="scott-workspace"] select:focus-visible,
-[data-bb-plugin="scott-workspace"] a:focus-visible,
-[data-bb-plugin="scott-workspace"] [role="option"]:focus-visible,
-[data-bb-plugin="scott-workspace"] [role="checkbox"]:focus-visible,
-[data-bb-plugin="scott-workspace"] [role="switch"]:focus-visible {
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) button:focus-visible,
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) select:focus-visible,
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) a:focus-visible,
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) [role="option"]:focus-visible,
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) [role="checkbox"]:focus-visible,
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) [role="switch"]:focus-visible {
   box-shadow: var(--focus-ring);
 }
 
@@ -599,7 +601,7 @@
   gap: 5px;
   padding: 0 8px;
   border: 1px solid var(--b1);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   font-size: 12px;
   color: var(--text-2);
   white-space: nowrap;
@@ -662,7 +664,7 @@
   border-bottom: 1.5px solid var(--on-acc);
   transform: translateY(-1px) rotate(-45deg);
 }
-[data-bb-plugin="scott-workspace"] .cb:focus-visible {
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) .cb:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 [data-bb-plugin="scott-workspace"] .rs {
@@ -688,7 +690,7 @@
   gap: 6px;
   height: 22px;
   padding: 0 8px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--section);
   border: 1px solid var(--b1);
   font-size: 12px;
@@ -1115,7 +1117,7 @@
 [data-bb-plugin="scott-workspace"] .tog i {
   width: 26px;
   height: 16px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--muted);
   position: relative;
   display: block;
@@ -1953,7 +1955,7 @@
   right: 16px;
   top: -1px;
   height: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-2xl);
   background: var(--acc);
   z-index: 3;
 }
@@ -1988,7 +1990,7 @@
   right: 16px;
   bottom: -1px;
   height: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-2xl);
   background: var(--acc);
   z-index: 3;
 }
@@ -1999,7 +2001,7 @@
   right: 4px;
   bottom: -4px;
   height: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-2xl);
   background: var(--acc);
   z-index: 3;
 }
@@ -2037,7 +2039,7 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--acc-fill);
   color: var(--on-acc);
   font-size: 10px;
@@ -2221,7 +2223,7 @@
 [data-bb-plugin="scott-workspace"] .skel i {
   display: block;
   height: 10px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2xl);
   background: linear-gradient(90deg, var(--section) 0%, var(--shine) 50%, var(--section) 100%);
   background-size: 200% 100%;
   animation: ws-shimmer 1.4s linear infinite;
@@ -2643,6 +2645,9 @@
 }
 [data-bb-plugin="scott-workspace"] .dp {
   transform-origin: top left;
+}
+[data-bb-plugin="scott-workspace"].ws-page[data-input="key"] .pop {
+  animation: none;
 }
 @keyframes ws-fade {
   from {

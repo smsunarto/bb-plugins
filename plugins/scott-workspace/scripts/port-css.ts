@@ -71,26 +71,33 @@ const SOURCES: { file: string; to?: string; keep?: [number, number][] }[] = [
 ];
 
 /**
- * yoji's palette as bb tokens. yoji's names stay so its rules read as they did; `--card`, `--popover`, `--muted` and
- * `--ink` mean the same in both apps, so bb's own values apply. Hover fills step up through bb's state tokens, so a
- * hovered control is always lighter than at rest.
+ * yoji's palette as bb tokens (BBP-266, look C): yoji's neutral ladder, scrim, shadows and edges, each read from the
+ * nearest bb or Monokai token, with bb's accent, hues and UI font. yoji's names stay so its rules read as they did.
+ *
+ * - Surfaces lift as yoji's do: page < card (recessed solid) < popover and hovered card (raised solid).
+ * - Edges are translucent ink (Monokai's soft edge and edge tokens), fills step 4% → 6% → 8% → 14% through bb's layers,
+ *   and a modal picker dims the page with Monokai's soft scrim. Under another palette the Monokai-only tokens fall back
+ *   to bb's own.
+ * - Text keeps bb's ladder: yoji's 34% tertiary text would fail the 4.5:1 floor Monokai's contract sets for text.
+ * - Tomorrow and In Progress take the bright yellow (--ansi-11), so they read apart from Today's orange: Monokai's
+ *   --attention is the same colour as --warning.
  */
 const TOKENS = `
   --ws-sat:env(safe-area-inset-top,0px);--ws-sab:env(safe-area-inset-bottom,0px);
   --dur-instant:100ms;--dur-fast:150ms;--dur-base:200ms;--dur-slow:250ms;--dur-long:600ms;--dur-highlight:1200ms;
   --ease-standard:cubic-bezier(.35,.67,.04,.98);--ease-enter:cubic-bezier(.23,1,.32,1);--ease-exit:cubic-bezier(.4,0,1,1);
-  --bg:var(--background);--panel:var(--background);--card-hover:var(--accent);
+  --bg:var(--background);--panel:var(--background);--card:var(--surface-recessed-solid);--card-hover:var(--surface-raised-solid);--popover:var(--surface-raised-solid);
   --text:var(--foreground);--text-2:var(--muted-foreground);--text-3:var(--subtle-foreground);--icon:var(--subtle-foreground);
-  --b1:var(--border);--b2:var(--border);--b3:var(--input);
-  --sec:var(--state-hover);--sec-h:var(--state-active);--section:var(--surface-raised);--tab-h:var(--state-hover);
-  --hl:var(--state-hover);--hover:var(--state-hover);--row-hover:var(--state-hover);--faint:var(--surface-recessed);--well:var(--surface-recessed);
-  --hair:var(--border);--shine:var(--border);--flash:var(--state-active);--thumb:var(--state-active);--dash:var(--input);
-  --sunken:var(--surface-recessed);--scrim:var(--surface-scrim);
-  --focus:var(--ring);--sel:var(--state-active);
+  --b1:var(--bb-monokai-edge-soft,var(--border));--b2:var(--bb-monokai-edge,var(--border));--b3:var(--input);
+  --sec:var(--state-hover);--sec-h:var(--surface-selected);--section:var(--surface-recessed);--tab-h:var(--surface-raised);
+  --hl:var(--border-seam);--hover:var(--surface-recessed);--row-hover:var(--surface-recessed);--faint:var(--surface-recessed);--well:var(--surface-recessed);
+  --hair:var(--surface-raised);--shine:var(--state-hover);--flash:var(--state-hover);--thumb:var(--state-hover);--dash:var(--state-active);
+  --sunken:var(--surface-recessed);--scrim:var(--bb-monokai-scrim-soft,var(--surface-scrim));
+  --focus:var(--ring);--sel:var(--surface-raised);
   --focus-ring:inset 0 0 0 1px var(--focus);--focus-ring-round:0 0 0 2px var(--focus);--focus-ring-gap:0 0 0 2px var(--popover),0 0 0 3.5px var(--text-2);
-  --sh-overlay:var(--shadow-md);--sh-pop:var(--shadow-lg);--sh-card:var(--shadow-xs);--sh-lift:var(--shadow-lift);--sh-xlift:var(--shadow-lift);--sh-toast:var(--shadow-lg);
+  --sh-overlay:var(--shadow-md);--sh-pop:var(--shadow-xl);--sh-card:var(--shadow-xs);--sh-lift:var(--shadow-lift);--sh-xlift:var(--shadow-lift);--sh-toast:var(--shadow-lg);
   --acc:var(--primary);--acc-soft:var(--surface-selected);--acc-ink:var(--primary);--acc-fill:var(--primary);--on-acc:var(--primary-foreground);
-  --red:var(--destructive-text);--orange:var(--warning);--yellow:var(--attention);--green:var(--success);--purple:var(--ansi-5);--blue:var(--ansi-4);
+  --red:var(--destructive-text);--orange:var(--warning);--yellow:var(--ansi-11);--green:var(--success);--purple:var(--ansi-5);--blue:var(--ansi-4);
   --on-warn:var(--attention-foreground);--knob:var(--muted-foreground);--knob-sh:none;
   --md-bg:var(--popover);--md-line:var(--border);--md-sh:var(--shadow-lg);--md-text:var(--popover-foreground);--md-dim:var(--muted-foreground);
   --md-task:var(--foreground);--md-done:var(--subtle-foreground);--md-item:var(--foreground);--md-hover:var(--state-hover);
@@ -422,8 +429,8 @@ function expand(selector: string): string[] {
   const inner = selector.slice(m.index + m[0].length, end - 1);
   const before = selector.slice(0, m.index);
   const after = selector.slice(end);
-  // `:where(:root:not(.pointer)) x` was yoji's "keyboard in use" guard; :focus-visible already covers it.
-  if (inner.startsWith(":root")) return expand(after.trimStart());
+  // `:where(:root:not(.pointer)) x` is yoji's "the keyboard moved focus" gate on focus rings (keyboard.ts input mode).
+  if (inner.startsWith(":root")) return expand(after.trimStart()).map((s) => `${KEY_FOCUS} ${s}`);
   return splitTop(inner).flatMap((alt) => expand(`${before}${alt}${after}`));
 }
 
@@ -434,12 +441,24 @@ function anchored(selector: string): boolean {
   return /^[a-z]|[.#[]/i.test(bare);
 }
 
+/**
+ * yoji gates focus rings and keyboard-opened popover motion on its input mode, marked on <html>. Workspace marks the
+ * page root instead (keyboard.ts installInputMode): `data-pointer` from a click until a key moves focus, and
+ * `data-input` naming the last input. `.ws-page` names the page root alone; nested roots carry the plugin attribute too.
+ */
+const KEY_FOCUS = "\u0000key-focus";
+const PAGE_ROOT = `${ROOT}.ws-page`;
+
 function scopeSelector(selector: string): string[] {
   const renamed = selector.replace(/\.([\w-]+)/g, (m, name: string) =>
     RENAMES[name] ? `.${RENAMES[name]}` : m,
   );
   return expand(renamed).flatMap((s) => {
     if (AS_ROOT.has(s)) return [ROOT];
+    if (s.startsWith(`${KEY_FOCUS} `))
+      return [`${PAGE_ROOT}:not([data-pointer]) ${s.slice(KEY_FOCUS.length + 1)}`];
+    if (s.startsWith(":root[data-input=key] "))
+      return [`${PAGE_ROOT}[data-input=key] ${s.slice(":root[data-input=key] ".length)}`];
     // yoji's density switch sat on <body>; the page root carries it here.
     if (s.startsWith("body[data-density")) return [ROOT + s.slice(4)];
     if (CUT.test(s)) return [];
@@ -473,11 +492,16 @@ function transform(container: Container, source: string): void {
     for (const s of selectors)
       if (!anchored(s)) problems.push(`${source}: universal-bucket selector ${s}`);
     rule.selector = selectors.join(",");
+    // A radius at least half the rule's height is a pill (yoji's 11px on a 22px chip): bb's largest step keeps it one.
+    const height = rule.nodes.find(
+      (n): n is Declaration =>
+        n.type === "decl" && n.prop === "height" && /^\d+(?:\.\d+)?px$/.test(n.value),
+    );
+    const pill = (n: number) => height !== undefined && n * 2 >= parseFloat(height.value);
     rule.walkDecls((d: Declaration) => {
       const r = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/.test(d.prop)
-        ? d.value.replace(
-            /(?<![\w.-])(\d+(?:\.\d+)?)px\b/g,
-            (px, n: string) => radius(Number(n)) ?? px,
+        ? d.value.replace(/(?<![\w.-])(\d+(?:\.\d+)?)px\b/g, (px, n: string) =>
+            pill(Number(n)) ? "var(--radius-2xl)" : (radius(Number(n)) ?? px),
           )
         : d.value;
       d.value = r;

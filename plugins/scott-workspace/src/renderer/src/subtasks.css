@@ -110,7 +110,7 @@
   gap: 5px;
   padding: 0 8px 0 5px;
   border: 1px solid var(--b1);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   font-size: 12px;
   letter-spacing: 0;
   color: var(--text-2);
@@ -132,7 +132,7 @@
     background: var(--sec);
   }
 }
-[data-bb-plugin="scott-workspace"] .subc.fold:focus-visible {
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) .subc.fold:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 [data-bb-plugin="scott-workspace"] .subc.fold .chev {
@@ -209,7 +209,7 @@
     background: var(--sec);
   }
 }
-[data-bb-plugin="scott-workspace"] .subck:focus-visible {
+[data-bb-plugin="scott-workspace"].ws-page:not([data-pointer]) .subck:focus-visible {
   box-shadow: var(--focus-ring-round);
 }
 
