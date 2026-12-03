@@ -21,6 +21,8 @@ import {
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
+import { normalizeAnswer } from "../contract/ask-answer.ts";
+import { ANSWER_CASES } from "../../test/answer-cases.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 
@@ -1546,14 +1548,39 @@ test("a long typed answer over several lines goes whole, with a count and no cut
     .slice(0, 3_000);
   fireEvent.change(box, { target: { value: answer } });
   expect(box.value).toBe(answer);
-  expect(slot.getByText(`${answer.trim().length.toLocaleString("en-US")} / 4,000`)).toBeDefined();
+  expect(slot.getByText(`${answer.length.toLocaleString("en-US")} / 4,000`)).toBeDefined();
   // Shift+Enter is a new line; Enter sends.
   fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
   expect(of("resolveAsk")).toHaveLength(0);
   fireEvent.keyDown(box, { key: "Enter" });
-  await waitFor(() =>
-    expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer: answer.trim() }),
-  );
+  await waitFor(() => expect(of("resolveAsk").at(-1)?.input).toEqual({ askId: "a1", answer }));
+});
+
+describe("Other… applies the answer rule", () => {
+  test.each(ANSWER_CASES)("$name", async (each) => {
+    const { slot, of } = render(CAPTAIN, [decision]);
+    fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
+    const box = slot.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: each.raw } });
+    const send = slot.getByRole("button", { name: "Send" });
+    if ("stored" in each) {
+      expect(box.hasAttribute("aria-invalid")).toBe(false);
+      fireEvent.click(send);
+      // Sent as typed; the server's normalizing makes it what is stored.
+      await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
+      const sent = of("resolveAsk")[0]?.input as { answer: string } | undefined;
+      expect(normalizeAnswer(sent?.answer ?? "")).toBe(each.stored);
+      return;
+    }
+    expect(send.hasAttribute("disabled")).toBe(true);
+    if (each.cut !== null) {
+      expect(slot.getByText(new RegExp(`Too long to send: ${each.cut}$`, "u"))).toBeDefined();
+    }
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.submit(box.form!);
+    expect(of("resolveAsk")).toHaveLength(0);
+    expect(box.value).toBe(each.raw.replace(/\r\n?/gu, "\n"));
+  });
 });
 
 test("an answer past the limit keeps every character and refuses to send, saying why", async () => {

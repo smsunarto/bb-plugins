@@ -130,9 +130,10 @@ export function askResolveCommand(deps: CommandDeps) {
     options: {
       answer: {
         type: "string",
-        required: true,
+        required: false,
         placeholder: "words",
-        description: "The answer, usually one of the ask's options",
+        description:
+          "The answer, usually one of the ask's options; omit it to send the recorded answer again",
       },
       json: JSON_OPTION,
     },
@@ -142,7 +143,7 @@ export function askResolveCommand(deps: CommandDeps) {
         const { ask, state, notes } = await resolveAsk(
           deps,
           input.positionals.id,
-          input.options.answer,
+          input.options.answer ?? null,
           ctx.threadId ?? null,
         );
         return render([askItem(ask, state)], json, notes);

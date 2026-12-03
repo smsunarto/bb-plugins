@@ -1,10 +1,18 @@
 import { describe, expect, test, vi } from "vitest";
 import { makeThreadResponse, PluginContextStaleError } from "@get-bb/plugin-sdk/testing";
-import { asksTag, CAPTAINS_TAG, crewTag, sinceTag, type RoutineRow } from "../contract/rpc.ts";
+import {
+  asksTag,
+  captainContract,
+  CAPTAINS_TAG,
+  crewTag,
+  sinceTag,
+  type RoutineRow,
+} from "../contract/rpc.ts";
 import { routinesTag } from "../contract/routines.ts";
 import { ROUTINE_ENV } from "./automations-client.ts";
 import { ASK_ANSWER_MAX } from "../contract/ask-answer.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
+import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import { NOTICE } from "./store.ts";
 import {
   captainHost,
@@ -183,7 +191,7 @@ describe("answering from the banner", () => {
       expect.objectContaining({
         kind: "health",
         key: NOTICE.answerHealth("a1"),
-        action: { kind: "retry-answer", askId: "a1", answer: "SQLite" },
+        action: { kind: "retry-answer", askId: "a1" },
       }),
     ]);
     // Retry is the same resolve; once the send lands the row leaves the queue.
@@ -195,7 +203,7 @@ describe("answering from the banner", () => {
   test("a 3,000-character answer over several lines reaches the Captain, the task and ask show whole", async () => {
     const { host, captainId, rpc } = await bannerHost();
     const answer = longAnswer(3_000);
-    expect(await rpc("resolveAsk", { askId: "a1", answer: `\n${answer}  ` })).toEqual({
+    expect(await rpc("resolveAsk", { askId: "a1", answer })).toEqual({
       state: "answered",
       warnings: [],
     });
@@ -218,26 +226,94 @@ describe("answering from the banner", () => {
     expect(JSON.parse(json.stdout).results[0].answer).toBe(answer);
   });
 
-  test("an answer past the limit is refused whole by the RPC and ask resolve; the limit itself goes", async () => {
-    const { host, rpc, asks } = await bannerHost();
-    const most = longAnswer(ASK_ANSWER_MAX);
-    const answer = `${most}x`;
-    await expect(rpc("resolveAsk", { askId: "a1", answer })).rejects.toThrow();
-    const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1", "--answer", answer]);
-    expect(cli.exitCode).toBe(1);
-    expect(cli.stderr).toContain(
-      `the answer is ${ASK_ANSWER_MAX + 1} characters; the most is ${ASK_ANSWER_MAX}`,
-    );
-    expect(await asks()).toEqual([expect.objectContaining({ key: "ask:a1", answer: null })]);
-    expect(host.tasks.comments.map((comment) => comment.body)).not.toContainEqual(
-      expect.stringContaining("Answered"),
-    );
-    // Exactly the limit goes whole.
-    expect(await rpc("resolveAsk", { askId: "a1", answer: most })).toEqual({
+  describe.each([
+    {
+      path: "the resolveAsk RPC",
+      // bb answers a schema refusal with one generic message; the schema's own is below.
+      refused: (_refusal: string) => "rpc input validation failed",
+      send: (
+        rpc: (method: string, input: unknown) => Promise<unknown>,
+        _host: CaptainHost,
+        raw: string,
+      ) => rpc("resolveAsk", { askId: "a1", answer: raw }),
+    },
+    {
+      path: "bb captain ask resolve",
+      refused: (refusal: string) => refusal,
+      send: async (
+        _rpc: (method: string, input: unknown) => Promise<unknown>,
+        host: CaptainHost,
+        raw: string,
+      ) => {
+        const result = await host.harness.behavior.runCli([
+          "ask",
+          "resolve",
+          "a1",
+          "--answer",
+          raw,
+        ]);
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+      },
+    },
+  ])("$path applies the answer rule", ({ send, refused }) => {
+    test.each(ANSWER_CASES)("$name", async (each) => {
+      const { host, rpc, asks } = await bannerHost();
+      const sending = send(rpc, host, each.raw);
+      if ("stored" in each) {
+        await sending;
+        const shown = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+        expect(JSON.parse(shown.stdout).results[0].answer).toBe(each.stored);
+        return;
+      }
+      await expect(sending).rejects.toThrow(refused(each.refusal));
+      expect(await asks()).toEqual([expect.objectContaining({ key: "ask:a1", answer: null })]);
+      expect(host.tasks.comments.map((comment) => comment.body)).not.toContainEqual(
+        expect.stringContaining("Answered"),
+      );
+    });
+  });
+
+  test.each(ANSWER_CASES)(
+    "the resolveAsk schema gives the rule's own reason: $name",
+    async (each) => {
+      const result = await captainContract.resolveAsk.input["~standard"].validate({
+        askId: "a1",
+        answer: each.raw,
+      });
+      const issues = "issues" in result ? (result.issues ?? []) : [];
+      expect(issues.map((issue) => issue.message)).toEqual("stored" in each ? [] : [each.refusal]);
+    },
+  );
+
+  test("an answer recorded past today's limit is still sent again by its ask id", async () => {
+    const { host, captainId, rpc, asks } = await bannerHost();
+    // Before the 4,000 limit, ask resolve took a one-line answer of any length.
+    const legacy = "a".repeat(ASK_ANSWER_MAX + 1);
+    host.server.store.answerAsk("a1", legacy, "user", Date.now());
+    host.sendFails.add(captainId);
+    await expect(rpc("resolveAsk", { askId: "a1" })).resolves.toMatchObject({
+      state: "undelivered",
+    });
+    const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1"]);
+    expect(cli.stderr).toContain("answer not delivered");
+    host.sendFails.delete(captainId);
+    await expect(rpc("resolveAsk", { askId: "a1" })).resolves.toEqual({
       state: "answered",
       warnings: [],
     });
-    expect(host.tasks.comments.at(-1)?.body).toBe(`Answered (a1):\n\n${most}`);
+    expect(host.sent.at(-1)?.text).toBe(
+      `[captain] a1 answered "${"a".repeat(120)}…" (full answer: bb captain ask show a1) · BBPLUGINS-1 Pick the cache backend`,
+    );
+    expect(await asks()).toEqual([]);
+    const shown = await host.harness.behavior.runCli(["ask", "show", "a1", "--json"]);
+    expect(JSON.parse(shown.stdout).results[0].answer).toBe(legacy);
+  });
+
+  test("ask resolve with no answer is refused while the ask has none", async () => {
+    const { host } = await bannerHost();
+    const cli = await host.harness.behavior.runCli(["ask", "resolve", "a1"]);
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stderr).toContain("a1 has no answer to send again");
   });
 
   test("option answers keep their one-line wake and comment", async () => {
@@ -249,7 +325,7 @@ describe("answering from the banner", () => {
     expect(host.tasks.comments.at(-1)?.body).toBe("Answered: Redis (a1)");
   });
 
-  test("a long answer's undelivered health row previews it and points Retry at the banner", async () => {
+  test("a long answer's undelivered health row previews it, and Retry sends it whole by id", async () => {
     const { host, captainId, rpc, as, asks } = await bannerHost();
     host.sendFails.add(captainId);
     const answer = longAnswer(1_000);
@@ -257,17 +333,14 @@ describe("answering from the banner", () => {
       await rpc("resolveAsk", { askId: "a1", answer });
     }
     const status = await as(["status", "--all"]);
-    expect(status.stdout).toContain("retry: Retry on the banner's row");
+    expect(status.stdout).toContain("retry: bb captain ask resolve a1");
     expect(status.stdout).not.toContain(answer.slice(0, 200));
-    // The banner's health row carries the whole answer, so its Retry sends it whole.
+    // The banner's Retry names the ask; the server sends its recorded answer.
     expect(await asks()).toEqual([
-      expect.objectContaining({
-        kind: "health",
-        action: { kind: "retry-answer", askId: "a1", answer },
-      }),
+      expect.objectContaining({ kind: "health", action: { kind: "retry-answer", askId: "a1" } }),
     ]);
     host.sendFails.delete(captainId);
-    await rpc("resolveAsk", { askId: "a1", answer });
+    await rpc("resolveAsk", { askId: "a1" });
     expect(await asks()).toEqual([]);
     expect(host.sent.at(-1)?.text).toContain("(full answer: bb captain ask show a1)");
   });

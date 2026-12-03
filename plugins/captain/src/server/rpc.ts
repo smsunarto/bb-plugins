@@ -187,7 +187,7 @@ export function registerRpc(
             { reason: "only the user answers an ask", fix: "answer it in the banner" },
           ]);
         }
-        const { state, notes } = await resolveAsk(deps, askId, answer, null);
+        const { state, notes } = await resolveAsk(deps, askId, answer ?? null, null);
         return { state, warnings: notes };
       } catch (error) {
         if (error instanceof Refusal) throw new Error(error.message, { cause: error });

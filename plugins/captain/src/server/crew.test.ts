@@ -991,7 +991,7 @@ describe("bb captain verdict", () => {
       `a2  undelivered  BBPLUGINS-1  answer "Ship" not delivered · Ship BBPLUGINS-1: Render PR images @${head}`,
     );
     expect(healthStatus.stdout).toContain(
-      `a2  health  answer "Ship" not delivered after 6 sends @${head}; retry: bb captain ask resolve a2 --answer "Ship"`,
+      `a2  health  answer "Ship" not delivered after 6 sends @${head}; retry: bb captain ask resolve a2`,
     );
     const askStatusRow = (
       JSON.parse(statusJson.stdout) as { rows: { id: string; head: string | null }[] }

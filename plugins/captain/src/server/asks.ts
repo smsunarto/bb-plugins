@@ -1,4 +1,9 @@
-import { ASK_ANSWER_MAX, answerLine, normalizeAnswer } from "../contract/ask-answer.ts";
+import {
+  answerLine,
+  answerProblem,
+  describeAnswerProblem,
+  normalizeAnswer,
+} from "../contract/ask-answer.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
@@ -644,23 +649,36 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
   };
 }
 
-function resolveBlockers(ask: Ask, captain: Captain | null, answer: string): Blocker[] {
+/**
+ * Why `answer` cannot be recorded on `ask`, or sent again: null asks for the
+ * recorded answer. The recorded answer itself, by id or retyped the same, is
+ * only sent again, so an answer recorded under an older rule still delivers.
+ */
+function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | null): Blocker[] {
   const blockers: Blocker[] = [];
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
   }
-  if (answer === "") {
-    blockers.push({ reason: "an answer needs words", fix: '--answer "Ship"' });
+  if (answer === null) {
+    if (ask.answer === null) {
+      blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
+    }
+    return blockers;
   }
-  if (answer.length > ASK_ANSWER_MAX) {
+  if (answer === ask.answer) return blockers;
+  const problem = answerProblem(answer);
+  if (problem !== null) {
     blockers.push({
-      reason: `the answer is ${answer.length} characters; the most is ${ASK_ANSWER_MAX}`,
-      fix: "shorten it; put the long part in a Drive file and name its path",
+      reason: describeAnswerProblem(problem),
+      fix:
+        problem.kind === "blank"
+          ? '--answer "Ship"'
+          : "shorten it; put the long part in a Drive file and name its path",
     });
   }
   const sameShipApproval =
     ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
-  if (ask.answer !== null && ask.answer !== answer && !sameShipApproval) {
+  if (ask.answer !== null && !sameShipApproval) {
     blockers.push(alreadyAnsweredBlocker({ ...ask, answer: ask.answer }));
   }
   return blockers;
@@ -684,7 +702,8 @@ async function postAnsweredComment(
 /**
  * Answer an ask: record the answer and who gave it once, post it on the task,
  * and send it to the Captain. `bb captain ask resolve` and the banner both run
- * this; a rerun with the same answer only retries an undelivered send.
+ * this; a rerun with the same answer, or with none (`rawAnswer` null), only
+ * retries an undelivered send of the recorded one.
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
  * never a ship ask's first answer: Ship is the user's alone. Throws a `Refusal`.
@@ -692,19 +711,23 @@ async function postAnsweredComment(
 export async function resolveAsk(
   deps: CommandDeps,
   address: string,
-  rawAnswer: string,
+  rawAnswer: string | null,
   fromThread: string | null,
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
-  const answer = normalizeAnswer(rawAnswer);
+  const answer = rawAnswer === null ? null : normalizeAnswer(rawAnswer);
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
   const blockers = resolveBlockers(ask, captain, answer);
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
   const notes: string[] = [];
-  if (ask.answer === null && deps.store.answerAsk(ask.id, answer, by, deps.now())) {
+  if (
+    answer !== null &&
+    ask.answer === null &&
+    deps.store.answerAsk(ask.id, answer, by, deps.now())
+  ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
     const warning = await postAnsweredComment(deps, captain, ask, answer);

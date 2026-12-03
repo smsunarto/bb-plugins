@@ -181,7 +181,7 @@ function answerHealth(deps: Pick<QueueDeps, "store">, ask: Ask, answer: string):
     detail: `${ask.text} · ${answerLine(answer).text} · ${ask.deliveryAttempts} sends failed`,
     task: ask.taskKey,
     since: ask.answeredAt,
-    action: { kind: "retry-answer", askId: ask.id, answer },
+    action: { kind: "retry-answer", askId: ask.id },
     ...deps.store.noticeDefer(key),
   };
 }

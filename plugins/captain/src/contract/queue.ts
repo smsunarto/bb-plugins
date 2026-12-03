@@ -98,7 +98,8 @@ export type BlockedItem = {
 
 export type HealthAction =
   | { kind: "retry-thread"; threadId: string }
-  | { kind: "retry-answer"; askId: string; answer: string }
+  /** Send the ask's recorded answer again, by its id. */
+  | { kind: "retry-answer"; askId: string }
   | { kind: "open-thread"; threadId: string };
 
 /** Something wrong with the threads that watch everyone else. */

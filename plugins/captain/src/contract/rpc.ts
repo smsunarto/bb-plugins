@@ -8,7 +8,7 @@
  */
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { ASK_ANSWER_MAX } from "./ask-answer.ts";
+import { answerProblem, describeAnswerProblem } from "./ask-answer.ts";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
 import { BROWSER_SESSION_ID, checkLinkLabel, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
@@ -110,7 +110,7 @@ const healthItem = z
     action: z
       .discriminatedUnion("kind", [
         z.object({ kind: z.literal("retry-thread"), threadId }).strict(),
-        z.object({ kind: z.literal("retry-answer"), askId, answer: z.string() }).strict(),
+        z.object({ kind: z.literal("retry-answer"), askId }).strict(),
         z.object({ kind: z.literal("open-thread"), threadId }).strict(),
       ])
       .nullable(),
@@ -596,8 +596,15 @@ export const captainContract = defineRpcContract({
     input: z
       .object({
         askId,
-        // Typed answers run to several lines; one-line surfaces preview them.
-        answer: z.string().trim().min(1).max(ASK_ANSWER_MAX),
+        // The rule in ask-answer.ts; omitted, the recorded answer is sent again.
+        answer: z
+          .string()
+          .superRefine((raw, ctx) => {
+            const problem = answerProblem(raw);
+            if (problem !== null)
+              ctx.addIssue({ code: "custom", message: describeAnswerProblem(problem) });
+          })
+          .optional(),
       })
       .strict(),
     output: z

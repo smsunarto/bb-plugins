@@ -44,7 +44,14 @@ import {
   type QueueItem,
   type TaskSession,
 } from "../contract/queue.ts";
-import { ASK_ANSWER_MAX, answerLine } from "../contract/ask-answer.ts";
+import {
+  ASK_ANSWER_MAX,
+  answerLength,
+  answerLine,
+  answerProblem,
+  characters,
+  normalizeAnswer,
+} from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 import { surface } from "@bb-plugins/ui/surface";
@@ -1762,9 +1769,9 @@ export function useItemCommands(
   };
   const fail = (failure: unknown) => setError((failure as Error).message);
   /** True once the server holds the answer, even if sending it on failed. */
-  const deliver = async (askId: string, text: string): Promise<boolean> => {
+  const deliver = async (askId: string, text: string | undefined): Promise<boolean> => {
     try {
-      const result = await resolve.mutate({ askId, answer: text });
+      const result = await resolve.mutate(text === undefined ? { askId } : { askId, answer: text });
       if (result.state === "undelivered") setError(result.warnings.join("; "));
       return true;
     } catch (failure) {
@@ -1772,7 +1779,8 @@ export function useItemCommands(
       return false;
     }
   };
-  const answer = (askId: string, text: string): Promise<boolean> => {
+  /** Answer an ask; without `text`, send its recorded answer again. */
+  const answer = (askId: string, text?: string): Promise<boolean> => {
     if (!editInPlace) keepFocus();
     setError(null);
     return deliver(askId, text);
@@ -1804,7 +1812,8 @@ function useResolveMutation(captainId: string, editInPlace: boolean) {
     optimistic({ askId, answer }, cache) {
       // Keep a typed answer in its row until the server accepts it, so a
       // rejected send leaves both the input and the draft in place.
-      if (editInPlace) return;
+      // A retry sends the recorded answer by id; there is nothing new to show.
+      if (editInPlace || answer === undefined) return;
       cache.update("asks", { captainId }, (current) => ({
         items: current.items.map((item) =>
           item.kind === "ask" && item.id === askId ? { ...item, answer } : item,
@@ -2582,7 +2591,8 @@ function title(item: QueueItem): string {
 export function itemActions(
   item: QueueItem,
   ctx: {
-    answer: (askId: string, text: string) => void;
+    /** Answer an ask; without `text`, send its recorded answer again. */
+    answer: (askId: string, text?: string) => void;
     navigate: ReturnType<typeof useBbNavigate>;
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
@@ -2689,7 +2699,7 @@ function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1])
         {
           label: "Retry",
           primary: true,
-          run: () => ctx.answer(action.askId, action.answer),
+          run: () => ctx.answer(action.askId),
         },
       ];
     case "open-thread":
@@ -2725,11 +2735,12 @@ export function OtherAnswer({
   const countId = useId();
   // A touch keyboard has no Shift+Enter, so there Return starts a new line and Send sends.
   const touch = useMediaQuery("(pointer: coarse)");
-  // Counted as the server counts: trimmed, in UTF-16 units. Nothing is cut;
-  // an answer over the limit stays as typed and Send refuses it.
-  const length = value.trim().length;
-  const over = length > ASK_ANSWER_MAX;
-  const blocked = length === 0 || over || pending;
+  // The server's rule and count (ask-answer.ts). Nothing is cut: an answer
+  // over the limit stays as typed and Send refuses it.
+  const length = answerLength(normalizeAnswer(value));
+  const problem = answerProblem(value);
+  const over = problem?.kind === "too-long" ? problem.over : 0;
+  const blocked = problem !== null || pending;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -2765,7 +2776,8 @@ export function OtherAnswer({
         ) {
           event.currentTarget.querySelector("textarea")?.focus({ preventScroll: true });
         }
-        onSubmit(value.trim());
+        // Sent as typed: the server keeps leading spaces and a final newline.
+        onSubmit(value);
       }}
     >
       <div className={cn("flex min-w-0 items-end", showCancel ? "gap-1.5" : "gap-2")}>
@@ -2774,7 +2786,7 @@ export function OtherAnswer({
           rows={1}
           aria-label="Your answer"
           placeholder="Your answer"
-          aria-invalid={over || undefined}
+          aria-invalid={over > 0 || undefined}
           aria-describedby={length > COUNT_FROM ? countId : undefined}
           value={value}
           readOnly={showCancel && pending}
@@ -2815,13 +2827,11 @@ export function OtherAnswer({
           aria-live="polite"
           className={cn(
             "text-xs tabular-nums",
-            over ? "text-destructive-text" : "text-muted-foreground",
+            over > 0 ? "text-destructive-text" : "text-muted-foreground",
           )}
         >
           {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
-          {over
-            ? ` · Too long to send: cut ${COUNT.format(length - ASK_ANSWER_MAX)} characters`
-            : null}
+          {over > 0 ? ` · Too long to send: cut ${characters(over)}` : null}
         </p>
       ) : null}
     </form>
