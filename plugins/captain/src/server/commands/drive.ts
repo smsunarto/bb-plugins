@@ -44,6 +44,48 @@ async function drivePath(
   }
 }
 
+/** The Drive reference prefix `--steps-file` takes, such as `drive:crew/BBP-1-steps.json`. */
+export const DRIVE_REF = "drive:";
+
+/**
+ * A file's text from a Captain's Drive, by its Drive-relative path, with the
+ * containment rules `bb captain drive read` applies: no absolute path, `..`
+ * or symlink out of the Drive. Refuses a missing or oversized file.
+ */
+export async function readDriveText(
+  deps: CommandDeps,
+  captainId: string,
+  path: string,
+): Promise<string> {
+  const root = await ensureStorageRoot(deps);
+  if (root === null) {
+    throw new Refusal([
+      { reason: "the bb server's machine has no thread storage yet", fix: "bb host list" },
+    ]);
+  }
+  let file: string;
+  try {
+    file = resolveDrivePath(join(root, captainId), path);
+  } catch (error) {
+    if (!(error instanceof DrivePathError)) throw error;
+    throw new Refusal([
+      { reason: error.message, fix: "pass a path inside the Drive, such as crew/KEY-steps.json" },
+    ]);
+  }
+  const size = deps.drive.size(file);
+  if (size === null) {
+    throw new Refusal([
+      { reason: `${path} is not in the Drive`, fix: "bb captain drive read crew" },
+    ]);
+  }
+  if (size > DRIVE_FILE_MAX_BYTES) {
+    throw new Refusal([
+      { reason: `${path} is over ${DRIVE_FILE_MAX_BYTES} bytes`, fix: "trim it" },
+    ]);
+  }
+  return deps.drive.read(file) ?? "";
+}
+
 export function driveReadCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Print a file from the Captain's Drive, from any machine",

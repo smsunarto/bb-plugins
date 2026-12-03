@@ -317,7 +317,12 @@ describe("M5: issue table reads use their indexes", () => {
       return scan[2] === undefined || !partial.has(scan[2]);
     };
     expect(partial).toEqual(
-      new Set(["issue_verdicts_unmirrored", "crew_reports_unread", "issue_verdicts_uncarried"]),
+      new Set([
+        "issue_verdicts_unmirrored",
+        "crew_reports_unread",
+        "issue_verdicts_uncarried",
+        "asks_open_steps",
+      ]),
     );
     for (const { sql, plan } of plans) {
       expect(plan.filter(scans), sql).toEqual([]);

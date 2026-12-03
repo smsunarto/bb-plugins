@@ -394,7 +394,8 @@ describe("an asks table from before plan asks", () => {
     ensureUnnumberedTables(db as never);
     ensureUnnumberedTables(db as never);
 
-    expect(columnsOf()).toEqual([...before, "feedback"]);
+    // BBP-269's steps columns are added after it.
+    expect(columnsOf()).toEqual([...before, "feedback", "steps", "step_progress"]);
     expect(db.prepare("SELECT id, kind, link_url, option_details FROM asks").all()).toEqual([
       { id: "a1", kind: "decision", link_url: "https://x.dev", option_details: '[null,"why"]' },
     ]);

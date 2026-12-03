@@ -52,13 +52,14 @@ export type DirectAction = {
  * Open a link in the default browser, in a new tab with no opener; with
  * `bbBrowser`, bb opens it per the user's link preference instead (its Browser
  * only when bb opens links there). Checked again here, so nothing but an
- * allowed `https:` or loopback `http:` URL ever opens.
+ * allowed `https:` or loopback `http:` URL ever opens. Returns whether it opened.
  */
-export function openLink(link: ItemLink, navigate: Pick<Navigate, "openUrl">): void {
+export function openLink(link: ItemLink, navigate: Pick<Navigate, "openUrl">): boolean {
   const check = checkLinkUrl(link.url);
-  if (!check.ok) return;
-  if (link.bbBrowser && navigate.openUrl(check.url)) return;
+  if (!check.ok) return false;
+  if (link.bbBrowser && navigate.openUrl(check.url)) return true;
   window.open(check.url, "_blank", "noopener,noreferrer");
+  return true;
 }
 
 /** The plugin renderers whose forms take secret values or a sudo password, matched exactly. */
@@ -515,7 +516,7 @@ function linkAction(link: ItemLink, ctx: DirectContext): DirectAction | null {
     host: check.host,
     icon: link.bbBrowser ? "Globe" : "ExternalLink",
     tooltip: `Opens ${check.host}${where} (O)`,
-    run: () => openLink(link, ctx.navigate),
+    run: () => void openLink(link, ctx.navigate),
   };
 }
 

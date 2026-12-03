@@ -8,6 +8,12 @@
  */
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import {
+  SECRET_STEP_STATUSES,
+  stepOutcomeSchema,
+  stepProgressSchema,
+  stepsSchema,
+} from "./steps.ts";
 import { answerProblem, describeAnswerProblem } from "./ask-answer.ts";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
@@ -64,6 +70,21 @@ const secretRequest = z
   .object({
     names: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)).min(1),
     purpose: z.string().nullable(),
+    path: z.string().max(4_000).optional(),
+    count: z.number().int().positive().optional(),
+  })
+  .strict();
+
+/** The open steps ask and step a pending secret request is bound to. */
+const stepClaim = z.object({ askId, step: z.number().int().nonnegative() }).strict();
+/** A bound secret step's request, as the crew read last saw it by id. */
+const secretStepState = z
+  .object({
+    askId,
+    step: z.number().int().nonnegative(),
+    threadId: z.string(),
+    interaction: z.string(),
+    status: z.enum(SECRET_STEP_STATUSES),
   })
   .strict();
 
@@ -98,6 +119,8 @@ const askItem = z
     captainProjectId: z.string().min(1).nullable().optional(),
     link: itemLink.nullable().optional(),
     browser: browserSession.nullable().optional(),
+    steps: stepsSchema.optional(),
+    stepProgress: stepProgressSchema.optional(),
     ...defer,
   })
   .strict();
@@ -151,6 +174,7 @@ const blockedItem = z
     title: z.string(),
     interactionKind: z.string(),
     secret: secretRequest.nullable().optional(),
+    claim: stepClaim.nullable().optional(),
     sudo: sudoRequest.nullable().optional(),
     plan: z.string().nullable().optional(),
     browser: browserSession.nullable().optional(),
@@ -535,6 +559,8 @@ export const captainContract = defineRpcContract({
               .strict(),
           )
           .optional(),
+        /** Each bound secret step's request status, read by its id; absent when none is bound. */
+        secretSteps: z.array(secretStepState).optional(),
       })
       .strict(),
     tags: ({ captainId }) => [crewTag(captainId)],
@@ -620,6 +646,38 @@ export const captainContract = defineRpcContract({
         feedback: z.string().trim().min(1).max(PLAN_FEEDBACK_MAX).optional(),
       })
       .strict(),
+    output: z
+      .object({ state: z.enum(["answered", "undelivered"]), warnings: z.array(z.string()) })
+      .strict(),
+  },
+  /**
+   * Save the user's move through a steps ask: the step shown and, optionally,
+   * one step's outcome. A secret step's `sent` is never the user's to mark:
+   * the crew read records it once bb shows the bound request submitted.
+   */
+  moveSteps: {
+    experimental_description:
+      "Save a Captain steps ask's progress: the step shown and one step's outcome (opened, done or chose). A secret step's sent is recorded by the crew read once its bound request is submitted. Carries no secret value.",
+    input: z
+      .object({
+        askId,
+        at: z.number().int().nonnegative(),
+        mark: z
+          .object({ index: z.number().int().nonnegative(), outcome: stepOutcomeSchema })
+          .strict()
+          .optional(),
+      })
+      .strict(),
+    output: z.object({ progress: stepProgressSchema }).strict(),
+  },
+  /**
+   * Finish a steps ask: answer it with one line built from its saved outcomes.
+   * On a finished ask whose answer did not reach the Captain, send it again.
+   */
+  finishSteps: {
+    experimental_description:
+      "Finish a Captain steps ask once every step is done: answers it with a line summarising each step's outcome. An undelivered answer is retried by ask id through resolveAsk.",
+    input: z.object({ askId }).strict(),
     output: z
       .object({ state: z.enum(["answered", "undelivered"]), warnings: z.array(z.string()) })
       .strict(),

@@ -608,6 +608,13 @@ function createFakeHostState(options: FakeOptions, root: string) {
   } = { gate: null, afterCapture: null };
   /** Each `interactions.list` call's thread, in order. */
   const interactionReads: string[] = [];
+  /** While `gate` is set, `interactions.get` waits for it, as a slow bb would. */
+  const interactionGetHold: { gate: Promise<void> | null; waiting: number } = {
+    gate: null,
+    waiting: 0,
+  };
+  /** `interactions.list` for a thread here waits for its promise, as a hung bb would. */
+  const interactionListHolds = new Map<string, Promise<void>>();
   /** browser-automation's sessions by owning thread, as its `list` RPC returns them. */
   const browserSessions = new Map<string, Record<string, unknown>[]>();
   /** Thread metadata by `<threadId> <pluginId>`, as other plugins read it. */
@@ -679,6 +686,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
     threadLists,
     crewSnapshotHold,
     interactionReads,
+    interactionGetHold,
+    interactionListHolds,
     browserSessions,
     metadata,
     queued,
@@ -1290,7 +1299,26 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
     interactions: {
       list: async ({ threadId }: { threadId: string }) => {
         state.interactionReads.push(threadId);
-        return (state.interactions.get(threadId) ?? []) as never;
+        await state.interactionListHolds.get(threadId);
+        // As bb does: the list holds pending interactions only; `get` reads any by id.
+        return (state.interactions.get(threadId) ?? []).filter(
+          (each) => (each as { status?: unknown }).status === "pending",
+        ) as never;
+      },
+      /** One interaction by id, pending or resolved, from the thread's list. */
+      get: async ({ threadId, interactionId }: { threadId: string; interactionId: string }) => {
+        if (state.interactionGetHold.gate !== null) {
+          state.interactionGetHold.waiting += 1;
+          await state.interactionGetHold.gate;
+          state.interactionGetHold.waiting -= 1;
+        }
+        const found = (state.interactions.get(threadId) ?? []).find(
+          (each) => (each as { id?: unknown }).id === interactionId,
+        );
+        if (found === undefined) {
+          throw Object.assign(new Error(`no interaction ${interactionId}`), { status: 404 });
+        }
+        return found as never;
       },
     },
     defaultExecutionOptions: async ({ threadId }: { threadId: string }) =>
@@ -1465,7 +1493,10 @@ function createFakeSdk(state: FakeHostState) {
       ...createFakeThreadsLifecycleSdk(state),
       ...createFakeThreadsInspectSdk(state),
     },
-    environments: { get: async () => ({ id: "env_mac", hostId: MAC_HOST }) as never },
+    // Every fake thread's environment is one checkout, `/repo`, on the Mac.
+    environments: {
+      get: async () => ({ id: "env_mac", hostId: MAC_HOST, path: "/repo" }) as never,
+    },
     files: {
       read: async ({ path }: { path: string }) =>
         ({ content: readFileSync(path, "utf8"), contentEncoding: "utf8" }) as never,
@@ -1634,6 +1665,8 @@ export async function captainHost(options: FakeOptions = {}) {
     sdkReads: state.sdkReads,
     crewSnapshotHold: state.crewSnapshotHold,
     interactionReads: state.interactionReads,
+    interactionGetHold: state.interactionGetHold,
+    interactionListHolds: state.interactionListHolds,
     browserSessions: state.browserSessions,
     metadata: state.metadata,
     queued: state.queued,

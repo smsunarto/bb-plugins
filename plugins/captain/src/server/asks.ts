@@ -22,6 +22,8 @@ import {
 } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
+import { moveProgress, stepsAnswer, stepsReport, type StepMove } from "./steps.ts";
+import { startProgress, stepsComplete, type Step, type StepProgress } from "../contract/steps.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
 import { sendPush } from "./push.ts";
 import type { Captain } from "./registry.ts";
@@ -111,6 +113,8 @@ export type AskDraft = {
   browser?: BrowserSessionRef | null;
   /** Aligned with `options`; absent or all null when no option has a detail. */
   optionDetails?: (string | null)[];
+  /** A steps ask's steps, parsed from `--steps-file`; it takes no options or link of its own. */
+  steps?: Step[] | null;
 };
 
 /** Draft blockers other than the new ask's column limit and task lookup. */
@@ -143,6 +147,10 @@ export function askBlockers(
     blockers.push({ reason: `a ${draft.kind} ask needs its task`, fix: "pass --task <key>" });
   }
   const options = draft.options.map((option) => option.trim());
+  if (draft.steps != null) {
+    blockers.push(...stepsDraftBlockers(draft));
+    return blockers;
+  }
   blockers.push(...optionListBlockers(draft.kind, options, storedOptions));
   return blockers;
 }
@@ -178,6 +186,30 @@ const FIXED_ANSWERS_REASON: Partial<Record<AskKind, string>> = {
   ship: "a ship ask's options are always Ship and Hold",
   plan: `a plan ask's answers are always ${PLAN_ANSWERS.join(", ")}`,
 };
+
+/** A steps ask is an access ask whose steps carry every button: no options, link or session. */
+function stepsDraftBlockers(draft: Omit<AskDraft, "task">): Blocker[] {
+  const blockers: Blocker[] = [];
+  if (draft.kind !== "access") {
+    blockers.push({
+      reason: "a steps ask is an access ask: a manual task the user walks through",
+      fix: "pass --kind access with --steps-file",
+    });
+  }
+  if (draft.options.length > 0) {
+    blockers.push({
+      reason: "a steps ask takes no --option; its steps carry the buttons",
+      fix: "drop --option, or give the choice as a choice step",
+    });
+  }
+  if (draft.link != null || draft.browser != null) {
+    blockers.push({
+      reason: "a steps ask takes no --url or --browser-session; each step carries its own link",
+      fix: "put the URL in a link step",
+    });
+  }
+  return blockers;
+}
 
 /** The list and answer field rules for a draft's trimmed options. */
 function optionListBlockers(
@@ -457,6 +489,7 @@ function insertAsk(
     askedAt: deps.now(),
     link: draft.link ?? null,
     browser: draft.browser ?? null,
+    steps: draft.steps ?? null,
     ...fields,
   });
 }
@@ -478,22 +511,7 @@ export async function openAsk(
   const { text, taskKey } = ask;
   const notes: string[] = [];
   if (existing === null && task !== null) {
-    const body = [
-      `Asked: ${text} (${ask.id})`,
-      options.length === 0
-        ? null
-        : options
-            .map((option, i) => {
-              const detail = ask.optionDetails[i];
-              // A plan ask's answers are the user's call; none is recommended.
-              const marker = i === 0 && ask.kind !== "plan" ? " (recommended)" : "";
-              return `${i + 1}. ${option}${marker}${detail ? ` — ${detail}` : ""}`;
-            })
-            .join("\n"),
-      ask.detail,
-    ]
-      .filter((part) => part !== null)
-      .join("\n\n");
+    const body = askedComment(ask, options);
     const warning = await captainComment(deps, captain, task.id, body);
     if (warning !== null) notes.push(`warning: ${warning}`);
   }
@@ -508,7 +526,7 @@ export async function openAsk(
     if (warning === null) deps.store.markNoticeSent(pushKey, deps.now());
     else notes.push(`warning: ${warning}`);
   }
-  notes.push(...ignoredOptions(existing, options));
+  notes.push(...ignoredOptions(existing, options), ...stepsNotes(ask, existing, draft));
   if (existing !== null && existing.kind === "plan" && typeof draft.detail === "string") {
     if (draft.detail !== existing.detail) {
       notes.push(
@@ -517,6 +535,59 @@ export async function openAsk(
     }
   }
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
+}
+
+/** A new ask's `Asked:` comment: its line, its options or steps, and its detail. */
+function askedComment(ask: Ask, options: readonly string[]): string {
+  return [
+    `Asked: ${ask.text} (${ask.id})`,
+    options.length === 0
+      ? null
+      : options
+          .map((option, i) => {
+            const detail = ask.optionDetails[i];
+            // A plan ask's answers are the user's call; none is recommended.
+            const marker = i === 0 && ask.kind !== "plan" ? " (recommended)" : "";
+            return `${i + 1}. ${option}${marker}${detail ? ` — ${detail}` : ""}`;
+          })
+          .join("\n"),
+    ask.steps === null ? null : stepsComment(ask.steps),
+    ask.detail,
+  ]
+    .filter((part) => part !== null)
+    .join("\n\n");
+}
+
+/**
+ * Notes for a steps ask: a rerun keeps its first steps, and a new one's
+ * secret steps each need a pending `bb secret request` to fill.
+ */
+function stepsNotes(ask: Ask, existing: Ask | null, draft: AskDraft): string[] {
+  if (existing === null) return secretStepNotes(ask);
+  if (draft.steps == null || JSON.stringify(existing.steps) === JSON.stringify(draft.steps)) {
+    return [];
+  }
+  return [
+    `note: ${existing.id} is already open, so it keeps its steps; open a new ask to change them`,
+  ];
+}
+
+/** A steps ask's steps on its `Asked:` comment: each title and what it asks for, never a value. */
+function stepsComment(steps: readonly Step[]): string {
+  return steps
+    .map((step, index) => {
+      const { action } = step;
+      const what =
+        action.kind === "link"
+          ? action.url
+          : action.kind === "secret"
+            ? `secret ${action.name} into ${action.env}`
+            : action.kind === "choice"
+              ? `choose ${action.options.join(" / ")}`
+              : "done";
+      return `${index + 1}. ${step.title} — ${what}`;
+    })
+    .join("\n");
 }
 
 /** The reads a new ask refreshes. */
@@ -554,6 +625,27 @@ function sameOptions(stored: readonly string[], supplied: readonly string[]): bo
   return stored.length === supplied.length && stored.every((option, i) => option === supplied[i]);
 }
 
+/** `text` as one POSIX shell word: bare when it holds only safe characters, else single-quoted. */
+export function shellWord(text: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/u.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * What a new steps ask still needs: each secret step fills a pending
+ * `bb secret request` for its one variable, run from the checkout root of
+ * the Captain's thread or the task's crew thread, so the file the request
+ * names is the step's `env` resolved against that checkout.
+ */
+function secretStepNotes(ask: Ask): string[] {
+  return (ask.steps ?? []).flatMap((step, index) =>
+    step.action.kind === "secret"
+      ? [
+          `next: step ${index + 1} fills a secret request. From the checkout root of this thread or the task's crew thread, run \`bb secret request ${step.action.name} --write-env ${shellWord(step.action.env)} --purpose "<why>"\` in the background (one variable per request), then from that same thread run \`bb captain ask bind ${ask.id} --step ${index + 1}\`; the step stays waiting until it is bound. Check the request's exit status and summary before using ${step.action.name}`,
+        ]
+      : [],
+  );
+}
+
 export function askItem(ask: Ask, state: string): Item {
   return {
     id: ask.id,
@@ -581,6 +673,12 @@ export function askItem(ask: Ask, state: string): Item {
       answeredBy: ask.answeredBy,
       delivered: ask.answerDeliveredAt !== null,
       ...actionFields(ask),
+      ...(ask.steps === null
+        ? {}
+        : {
+            steps: ask.steps.length,
+            stepsDone: (ask.stepProgress?.outcomes ?? []).filter((each) => each != null).length,
+          }),
     },
   };
 }
@@ -862,6 +960,8 @@ export async function resolveAsk(
   rawAnswer: string | null,
   fromThread: string | null,
   rawFeedback: string | null = null,
+  /** `finish`: the answer is a steps ask's Finish line, the one way an open steps ask is answered. */
+  options: { finish?: boolean } = {},
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
@@ -870,6 +970,7 @@ export async function resolveAsk(
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
   const blockers = [
+    ...stepsGate(ask, options.finish === true),
     ...resolveBlockers(ask, captain, answer),
     ...feedbackBlockers(ask, answer, rawFeedback),
   ];
@@ -901,4 +1002,85 @@ export async function resolveAsk(
     }
   }
   return { ask: deps.store.ask(ask.id) ?? answered, state, notes };
+}
+
+/**
+ * Why an open steps ask takes no typed answer: the user walks its steps and
+ * Finish answers it. Lists the steps still to do.
+ */
+function stepsOpenBlockers(ask: Ask): Blocker[] {
+  const steps = ask.steps ?? [];
+  const progress = ask.stepProgress ?? startProgress(steps);
+  const open = stepsReport(steps, progress).filter((_, index) => progress.outcomes[index] == null);
+  return [
+    {
+      reason: stepsComplete(steps, progress)
+        ? `${ask.id} is a steps ask; the user's Finish answers it`
+        : `${ask.id} is a steps ask with ${open.length} step${open.length === 1 ? "" : "s"} not done:\n${open.map((line) => `  ${line}`).join("\n")}`,
+      fix: "the user walks the steps in the banner and presses Finish",
+    },
+  ];
+}
+
+/**
+ * Why an open steps ask cannot take this answer: only its Finish line answers
+ * it. A resend of a recorded answer passes, since only a first answer is gated.
+ */
+function stepsGate(ask: Ask, finish: boolean): Blocker[] {
+  return ask.steps !== null && ask.answer === null && !finish ? stepsOpenBlockers(ask) : [];
+}
+
+/** A steps ask the banner may move or finish: open, and holding steps. */
+function openStepsAsk(deps: Pick<CommandDeps, "store">, address: string): Ask & { steps: Step[] } {
+  const ask = askOrRefuse(deps.store, address);
+  if (ask.steps === null) {
+    throw new Refusal([{ reason: `${ask.id} has no steps`, fix: "answer it with its options" }]);
+  }
+  if (ask.answer !== null) {
+    throw new Refusal([{ reason: `${ask.id} is already answered`, fix: "nothing to do" }]);
+  }
+  return { ...ask, steps: ask.steps };
+}
+
+/**
+ * Save the user's move through a steps ask: the step shown, and one step's
+ * outcome. A secret step's `sent` is not the user's to mark; the crew read
+ * records it once bb shows the bound request submitted. The move is applied
+ * to the progress as stored, so a move from another device is never undone.
+ * Returns the saved progress.
+ */
+export function moveSteps(
+  deps: Pick<CommandDeps, "store" | "bb">,
+  address: string,
+  move: StepMove,
+): StepProgress {
+  const ask = openStepsAsk(deps, address);
+  const saved = deps.store.updateStepProgress(ask.id, (current) => {
+    const steps = current.steps ?? ask.steps;
+    const next = moveProgress(steps, current.stepProgress ?? startProgress(steps), move);
+    if (typeof next === "string") throw new Refusal([{ reason: next, fix: "reload the banner" }]);
+    return next;
+  });
+  if (saved === null || saved.progress === null) {
+    throw new Refusal([{ reason: `${ask.id} is already answered`, fix: "nothing to do" }]);
+  }
+  deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
+  return saved.progress;
+}
+
+/**
+ * Finish a steps ask once every step has an outcome: answer it with the line
+ * `stepsAnswer` builds from the stored outcomes, through `resolveAsk`, so the
+ * task comment and the Captain's line are an ordinary answer's.
+ */
+export async function finishSteps(deps: CommandDeps, address: string): Promise<Resolved> {
+  const ask = openStepsAsk(deps, address);
+  const progress = ask.stepProgress ?? startProgress(ask.steps);
+  const open = ask.steps.findIndex((_, index) => progress.outcomes[index] == null);
+  if (open !== -1) {
+    throw new Refusal([{ reason: `step ${open + 1} is not done yet`, fix: "finish it first" }]);
+  }
+  return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, {
+    finish: true,
+  });
 }

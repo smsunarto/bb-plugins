@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { checkLinkLabel, checkLinkUrl } from "../contract/link.ts";
 import type { QueueItem } from "../contract/queue.ts";
@@ -440,11 +441,33 @@ describe("secret requests on the banner", () => {
         key: "blocked:pint_crew",
         threadId: crewId,
         role: "Implement",
-        secret: { names: ["LINEAR_API_KEY"], purpose: "Linear API access for the issue sync" },
+        secret: {
+          names: ["LINEAR_API_KEY"],
+          purpose: "Linear API access for the issue sync",
+          path: "/repo/.env",
+          // Every field counts, the one with a bad name too: a secret step binds only one.
+          count: 2,
+        },
       }),
     ]);
     expect(JSON.stringify(items)).not.toContain(VALUE);
     expect(captainId).not.toBe(crewId);
+  });
+
+  test("a crew thread that reported Blocked: and went idle still shows its background request", async () => {
+    const { host, as, crew } = await setup();
+    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const crewId = String(json(thread).results[0]?.["thread"]);
+    host.updateThread(crewId, { status: "idle", hasPendingInteraction: true });
+    host.interactions.set(crewId, [secretForm(crewId, "pint_idle_crew")]);
+    expect(await crew()).toEqual([
+      expect.objectContaining({
+        key: "blocked:pint_idle_crew",
+        threadId: crewId,
+        task: "BBPLUGINS-1",
+        secret: expect.objectContaining({ names: ["LINEAR_API_KEY"], path: "/repo/.env" }),
+      }),
+    ]);
   });
 
   test("the Captain's own pending form shows while its turn runs, and leaves once answered", async () => {
@@ -458,7 +481,13 @@ describe("secret requests on the banner", () => {
         key: "blocked:pint_own",
         threadId: captainId,
         role: "Captain",
-        secret: { names: ["LINEAR_API_KEY"], purpose: "Linear API access for the issue sync" },
+        secret: {
+          names: ["LINEAR_API_KEY"],
+          purpose: "Linear API access for the issue sync",
+          path: "/repo/.env",
+          // Every field counts, the one with a bad name too: a secret step binds only one.
+          count: 2,
+        },
       }),
     ]);
     host.interactions.set(captainId, [
@@ -483,6 +512,37 @@ describe("secret requests on the banner", () => {
     host.updateThread(captainId, { status: "idle" });
     host.interactions.set(captainId, [secretForm(captainId, "pint_idle")]);
     expect(await crew()).toEqual([]);
+  });
+
+  test("an idle Captain's background secret request shows while a steps ask has a secret step", async () => {
+    const { host, captainId, crew, as } = await setup();
+    host.updateThread(captainId, { status: "idle" });
+    host.interactions.set(captainId, [secretForm(captainId, "pint_bg")]);
+    expect(await crew()).toEqual([]);
+    const path = join(host.storageRoot, "steps.json");
+    writeFileSync(
+      path,
+      JSON.stringify([
+        {
+          title: "Paste the key",
+          action: { kind: "secret", name: "LINEAR_API_KEY", env: ".env" },
+        },
+      ]),
+    );
+    const opened = await as([
+      "ask",
+      "Store the Linear key",
+      "--kind",
+      "access",
+      "--detail",
+      "The sync needs it.",
+      "--steps-file",
+      path,
+    ]);
+    expect(opened.exitCode, opened.stdout + opened.stderr).toBe(0);
+    expect(await crew()).toEqual([
+      expect.objectContaining({ key: "blocked:pint_bg", role: "Captain" }),
+    ]);
   });
 
   test("no secret value reaches Captain's storage or any RPC payload", async () => {
@@ -625,6 +685,35 @@ describe("browser sessions found on their own", () => {
     host.browserSessions.set(crewId, [{ ...session(crewId), state: "closed" }]);
     expect((await read()).sessions).toBeUndefined();
   });
+
+  test("a steps ask on the task asks its crew for no session: it shows steps, not a browser", async () => {
+    const { host, captainId, as } = await setup();
+    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const crewId = String(json(thread).results[0]?.["thread"]);
+    host.updateThread(crewId, { status: "idle" });
+    host.browserSessions.set(crewId, [session(crewId)]);
+    const file = join(host.storageRoot, "confirm-steps.json");
+    writeFileSync(
+      file,
+      JSON.stringify([{ title: "Approve the app", action: { kind: "confirm" } }]),
+    );
+    const opened = await as([
+      "ask",
+      "Approve the Linear app",
+      "--kind",
+      "access",
+      "--task",
+      "BBPLUGINS-1",
+      "--detail",
+      "d",
+      "--steps-file",
+      file,
+      "--json",
+    ]);
+    expect(opened.exitCode, opened.stdout + opened.stderr).toBe(0);
+    const read = (await host.callRpc("crew", { captainId })) as { sessions?: unknown[] };
+    expect(read.sessions).toBeUndefined();
+  });
 });
 
 describe("tables from before BBP-210", () => {
@@ -675,6 +764,8 @@ describe("tables from before BBP-210", () => {
       "browser_session",
       "option_details",
       "feedback",
+      "steps",
+      "step_progress",
     ]);
   });
 });

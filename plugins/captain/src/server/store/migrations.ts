@@ -437,6 +437,7 @@ export function ensureUnnumberedTables(db: Database): void {
   if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "feedback")) {
     db.exec("ALTER TABLE asks ADD COLUMN feedback TEXT");
   }
+  addStepsColumns(db, askColumns);
   // A fallback opened from an idle agy quota turn holds its thread as failed:
   // `held_seq` is that turn's `turn/completed` seq. `hold_released` is set once
   // the thread runs again (a later `turn/started`, or `thread.active`); a
@@ -483,4 +484,21 @@ export function ensureUnnumberedTables(db: Database): void {
       "UPDATE crew_roles SET attached_at = COALESCE(report_due_since, 1) WHERE attached_at IS NULL",
     );
   }
+}
+
+/**
+ * `bb captain ask --steps-file` (BBP-269): the steps as JSON and the user's
+ * progress through them, which holds outcomes and bindings only, never a
+ * secret value; and the index the crew read finds open steps asks by.
+ */
+function addStepsColumns(db: Database, askColumns: readonly { name: string }[]): void {
+  if (askColumns.length === 0) return;
+  const names = new Set(askColumns.map(({ name }) => name));
+  for (const column of ["steps", "step_progress"]) {
+    if (!names.has(column)) db.exec(`ALTER TABLE asks ADD COLUMN ${column} TEXT`);
+  }
+  if (!names.has("captain_id") || !names.has("answer")) return;
+  // Found without scanning answered history: queries name both terms of the WHERE.
+  db.exec(`CREATE INDEX IF NOT EXISTS asks_open_steps ON asks (captain_id, asked_at)
+    WHERE answer IS NULL AND steps IS NOT NULL`);
 }

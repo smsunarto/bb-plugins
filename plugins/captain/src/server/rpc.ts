@@ -20,7 +20,7 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./routine-presets.ts";
-import { resolveAsk } from "./asks.ts";
+import { finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { createIdleLinker } from "./idle-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -76,6 +76,21 @@ function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T 
       ]);
     }
     return run();
+  } catch (error) {
+    if (error instanceof Refusal) throw new Error(error.message, { cause: error });
+    throw error;
+  }
+}
+
+/** Run a steps ask's move or finish for the user only; refusals become plain errors. */
+async function asUser<T>(caller: { kind: string }, run: () => T | Promise<T>): Promise<T> {
+  try {
+    if (caller.kind !== "client") {
+      throw new Refusal([
+        { reason: "only the user walks a steps ask", fix: "use the Captain's banner" },
+      ]);
+    }
+    return await run();
   } catch (error) {
     if (error instanceof Refusal) throw new Error(error.message, { cause: error });
     throw error;
@@ -164,8 +179,12 @@ export function registerRpc(
     ...noteHandlers(deps),
     crew: async ({ captainId }) => {
       live(captainId);
-      const { items, sessions } = await crewRead(deps, captainId, readCrew);
-      return sessions.length === 0 ? { items } : { items, sessions };
+      const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
+      return {
+        items,
+        ...(sessions.length === 0 ? {} : { sessions }),
+        ...(secretSteps.length === 0 ? {} : { secretSteps }),
+      };
     },
     crewRoster: async ({ captainId }) => {
       live(captainId);
@@ -200,6 +219,13 @@ export function registerRpc(
         throw error;
       }
     },
+    moveSteps: ({ askId, at, mark }, { experimental_caller: caller }) =>
+      asUser(caller, async () => ({ progress: moveSteps(deps, askId, { at, mark }) })),
+    finishSteps: ({ askId }, { experimental_caller: caller }) =>
+      asUser(caller, async () => {
+        const { state, notes } = await finishSteps(deps, askId);
+        return { state, warnings: notes };
+      }),
     defer: ({ captainId, key, action, until }) => {
       live(captainId);
       return deferItem(deps, captainId, key, action, until);

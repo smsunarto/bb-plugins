@@ -1,3 +1,5 @@
+import { foldClaimedSecrets, type SecretStepState } from "../contract/steps.ts";
+import { secretStepStates } from "./secret-steps.ts";
 import {
   orderQueue,
   type AskItem,
@@ -167,6 +169,8 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     ...(messageSeq === null ? {} : { messageSeq }),
     ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
     ...actionFields(ask),
+    ...(ask.steps === null ? {} : { steps: ask.steps }),
+    ...(ask.stepProgress === null ? {} : { stepProgress: ask.stepProgress }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };
@@ -213,7 +217,11 @@ export async function crewRead(
   captainId: string,
   readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
   options: { sessions: boolean } = { sessions: true },
-): Promise<{ items: (BlockedItem | HealthItem)[]; sessions: TaskSession[] }> {
+): Promise<{
+  items: (BlockedItem | HealthItem)[];
+  sessions: TaskSession[];
+  secretSteps: SecretStepState[];
+}> {
   const signal = AbortSignal.timeout(READ_DEADLINE_MS);
   const crew = readCrew(captainId);
   const [threads, own] = await Promise.all([
@@ -227,7 +235,7 @@ export async function crewRead(
   // costs no read.
   const [rows, interactions] = await Promise.all([
     crew.rows,
-    readInteractions(deps, waitingThreads(captainId, own, threads)),
+    readInteractions(deps, waitingThreads(deps, captainId, own, threads), signal),
   ]);
   const now = deps.now();
   const members = joinCrew(deps, threads, rows);
@@ -262,7 +270,8 @@ export async function crewRead(
       items.push(reportHealth(deps, member.thread.id, task, comment));
     }
   }
-  return { items, sessions: taskSessions };
+  const secretSteps = await secretStepStates(deps, captainId, items, signal);
+  return { items, sessions: taskSessions, secretSteps };
 }
 
 const NO_SESSIONS = {
@@ -363,7 +372,10 @@ function needingSession(
     tasks.set(task, need);
   };
   for (const ask of deps.store.pendingAsksOf(captainId)) {
-    if (ask.answer === null && ask.kind === "access") add(ask.taskKey, ask.browser);
+    // A steps ask shows its steps, never a session: its task needs none for it.
+    if (ask.answer === null && ask.kind === "access" && ask.steps === null) {
+      add(ask.taskKey, ask.browser);
+    }
   }
   for (const note of deps.notes.onBannerOf(captainId, now)) {
     if (note.kind === "blocker") add(note.taskKey, note.browser);
@@ -371,14 +383,22 @@ function needingSession(
   return tasks;
 }
 
-/** The threads whose interactions to read: crew flagged as waiting, and the Captain mid-turn. */
+/**
+ * The threads whose interactions to read: crew flagged as waiting, and the
+ * Captain mid-turn, or idle while an open steps ask has a secret step, which
+ * a background `bb secret request` fills (bb's thread read has no pending
+ * flag). The store is asked only for an idle Captain, and only whether one
+ * such ask exists.
+ */
 function waitingThreads(
+  deps: Pick<QueueDeps, "store">,
   captainId: string,
   own: { status: string } | null,
   threads: readonly ListedThread[],
 ): string[] {
   const ids = threads.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id);
-  return own !== null && isActive(own.status) ? [...ids, captainId] : ids;
+  const waits = own !== null && (isActive(own.status) || deps.store.hasOpenSecretStep(captainId));
+  return waits ? [...ids, captainId] : ids;
 }
 
 /**
@@ -499,7 +519,10 @@ export async function needsYouCount(deps: QueueDeps, captainId: string): Promise
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${(error as Error).message}`);
     return [];
   });
-  return orderQueue([...asks, ...crew], deps.now()).length + deps.notes.openBlockerCount(captainId);
+  // A secret request a steps ask fills shows once, inside the ask.
+  const now = deps.now();
+  const items = foldClaimedSecrets([...asks, ...crew], now);
+  return orderQueue(items, now).length + deps.notes.openBlockerCount(captainId);
 }
 
 export type SinceYouLeft = {

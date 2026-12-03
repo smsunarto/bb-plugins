@@ -11,8 +11,12 @@ import {
 import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
+import { DRIVE_REF, readDriveText } from "./drive.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { guard, Refusal, render } from "../output.ts";
+import { parseSteps, stepsReport } from "../steps.ts";
+import { bindSecretStep } from "../secret-steps.ts";
+import { destination } from "../../contract/steps.ts";
 import { answerLine } from "../../contract/ask-answer.ts";
 import { PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/plan.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
@@ -65,6 +69,11 @@ export function askCommand(deps: CommandDeps) {
         placeholder: "path",
         description: `A plan ask's plan: a Markdown file of at most ${PLAN_MAX_BYTES / 1024} KB on the invoking machine; only with --kind plan, in place of --detail`,
       },
+      "steps-file": {
+        type: "string",
+        placeholder: "path",
+        description: STEPS_FILE_HELP,
+      },
       ...ACTION_OPTIONS,
       captain: CAPTAIN_OPTION,
       json: JSON_OPTION,
@@ -101,6 +110,15 @@ export function askCommand(deps: CommandDeps) {
           if (error instanceof Refusal) return error;
           throw error;
         });
+        const stepsFile = input.options["steps-file"];
+        const steps =
+          stepsFile === undefined
+            ? null
+            : parseSteps(
+                stepsFile.startsWith(DRIVE_REF)
+                  ? await readDriveText(deps, captain.threadId, stepsFile.slice(DRIVE_REF.length))
+                  : await textOption(deps, ctx, undefined, stepsFile, "--steps-file"),
+              );
         const taskKey = input.options.task?.trim().toUpperCase() || null;
         const resolved =
           taskKey === null
@@ -118,11 +136,12 @@ export function askCommand(deps: CommandDeps) {
           options,
           optionDetails,
           ...action,
+          steps,
         });
         // Advice for a new ask only; a rerun keeps the ask as first written.
         const tip =
           item.state === "open" && typeof detail === "string" && kind !== "plan"
-            ? askAdvice(input.positionals.text, detail, options)
+            ? askAdvice(input.positionals.text, detail, options, { steps: steps !== null })
             : null;
         return render([item], json, tip === null ? notes : [...notes, `tip: ${tip}`]);
       });
@@ -152,6 +171,74 @@ function refusePlanFlags(
       { reason: "--plan-file opens a plan ask", fix: "add --kind plan, or pass --detail-file" },
     ]);
   }
+}
+
+const STEPS_FILE_HELP = [
+  "A manual task as steps the banner walks one at a time, for an access ask: a path read on the invoking machine, or drive:<path> read from the Captain's Drive, such as drive:crew/KEY-steps.json.",
+  'JSON: {"steps": [{"title": "…", "body": "Markdown, optional", "action": {…}}]}, 1 to 12 steps, each with one action:',
+  '{"kind": "link", "url": "https://…", "label": "Open dashboard", "bbBrowser": false} opens a page (https only, no spaces);',
+  '{"kind": "secret", "name": "CONVEX_DEPLOY_KEY", "env": ".env.local"} hands the value from a masked box to the one `bb secret request` bound to the step: run that request for the one variable in the background from the checkout root of the Captain or the task\'s crew thread, then `bb captain ask bind aN --step N` from that thread; the agent that ran the request checks its result for the write;',
+  '{"kind": "confirm", "label": "Done"} is a Done button; {"kind": "choice", "options": ["EU", "US"]} picks one of 2 to 4 options.',
+  'Finish answers the ask with one line, such as "Finished 3 steps: 1 done · 2 chose EU · 3 CONVEX_DEPLOY_KEY sent"; nothing else answers it.',
+].join(" ");
+
+export function askBindCommand(deps: CommandDeps) {
+  return cliCommand({
+    summary:
+      "Bind a steps ask's secret step to the bb secret request it fills, and print where the value goes; the banner hands the value to that request only",
+    positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
+    options: {
+      step: {
+        type: "string",
+        required: true,
+        placeholder: "n",
+        description: "The secret step's number, from 1",
+      },
+      interaction: {
+        type: "string",
+        required: false,
+        placeholder: "id",
+        description:
+          "The request's interaction id, pending or already submitted in bb's own form (the step then reads sent); omit it to bind the one pending request in the thread that fits the step",
+      },
+      thread: {
+        type: "string",
+        required: false,
+        placeholder: "thread-id",
+        description:
+          "The thread holding the request, the Captain's or the task's crew thread; defaults to the calling thread",
+      },
+      json: JSON_OPTION,
+    },
+    run(input, ctx) {
+      const json = input.options.json;
+      return guard("captain ask bind", json, async () => {
+        const step = Number(input.options.step);
+        if (!Number.isInteger(step) || step < 1) {
+          throw new Refusal([{ reason: "--step is not a step number", fix: "pass --step 2" }]);
+        }
+        const bound = await bindSecretStep(deps, {
+          address: input.positionals.id,
+          step,
+          caller: ctx.threadId ?? null,
+          thread: input.options.thread,
+          interaction: input.options.interaction,
+        });
+        return render(
+          [
+            {
+              id: bound.ask.id,
+              ok: true,
+              state: bound.submitted ? "sent" : "bound",
+              detail: `step ${bound.step} → ${bound.binding.interaction} in ${bound.binding.threadId}; goes to ${destination(bound.binding)}${bound.submitted ? "; already submitted through bb's form, so the step reads sent" : ""}`,
+              data: { step: bound.step, submitted: bound.submitted, ...bound.binding },
+            },
+          ],
+          json,
+        );
+      });
+    },
+  });
 }
 
 export function askResolveCommand(deps: CommandDeps) {
@@ -201,12 +288,20 @@ export function askShowCommand(deps: CommandDeps) {
         const ask = askOrRefuse(deps.store, input.positionals.id);
         const item = askItem(ask, ask.answer === null ? "open" : "answered");
         const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
+        const steps = ask.steps === null ? null : stepsReport(ask.steps, ask.stepProgress);
         const result = render(
           [
             {
               ...item,
-              detail: [item.detail, by].filter((part) => part !== null).join("  "),
-              data: { ...item.data, detail: ask.detail, answeredAt: ask.answeredAt },
+              detail: [item.detail, by, steps === null ? null : `\n${steps.join("\n")}`]
+                .filter((part) => part !== null)
+                .join("  "),
+              data: {
+                ...item.data,
+                detail: ask.detail,
+                answeredAt: ask.answeredAt,
+                ...(steps === null ? {} : { stepOutcomes: steps }),
+              },
             },
           ],
           json,
