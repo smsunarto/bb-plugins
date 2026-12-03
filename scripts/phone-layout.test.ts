@@ -118,6 +118,110 @@ describe("phoneLayoutIssues", () => {
   });
 });
 
+describe("wrap", () => {
+  const long = "Phone: keep titles and labels on one line across every plugin surface";
+
+  test("reports a title or control whose text wraps to a second line", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 200px">
+        <h2>${long}</h2>
+        <button class="control ghost" style="width: 200px">${long}</button>
+      </div>`);
+    expect(issues.map(({ kind, element }) => `${kind} ${element.split(" ")[0]}`)).toEqual([
+      "wrap h2",
+      "wrap button",
+    ]);
+  });
+
+  test("counts a name split by <wbr> or inline spans as one run of text", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 160px">
+        <h3 style="overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere">
+          <span>scott/<wbr>refactor-the-onboarding-verification-flow</span>
+        </h3>
+      </div>`);
+    expect(issues.map(({ kind, detail }) => `${kind} ${detail.split(";")[0]}`)).toEqual([
+      'wrap "scott/refactor-the-onboarding-verificati" wraps to 2 lines',
+    ]);
+  });
+
+  test("accepts truncated, clamped, and fitting labels", async () => {
+    expect(
+      await issuesIn(`
+        <div style="width: 200px">
+          <h2 style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${long}</h2>
+          <h3 style="overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1">${long}</h3>
+          <span data-slot="badge">Draft</span>
+        </div>`),
+    ).toEqual([]);
+  });
+
+  test("lets a link inside prose wrap with it", async () => {
+    expect(
+      await issuesIn(`<p style="width: 200px">See <a href="#">${long}</a> for details.</p>`),
+    ).toEqual([]);
+  });
+
+  test("lets a row of badges flow onto a second row", async () => {
+    const badge = (name: string) =>
+      `<span data-slot="badge" style="display: inline-flex; white-space: nowrap">${name}</span> `;
+    expect(
+      await issuesIn(
+        `<div style="width: 160px">${["onboarding", "reliability", "phone", "labels"].map(badge).join("")}</div>`,
+      ),
+    ).toEqual([]);
+  });
+
+  test("lets a description inside a control wrap", async () => {
+    expect(
+      await issuesIn(`
+        <button class="control ghost" style="width: 200px; height: auto">
+          <span style="display: block; white-space: nowrap; overflow: hidden">Reload</span>
+          <p>${long}</p>
+        </button>`),
+    ).toEqual([]);
+  });
+
+  test("lists other wrapped text as wrap? only when asked", async () => {
+    const body = `<div style="width: 200px"><div>${long}</div></div>`;
+    expect(await issuesIn(body)).toEqual([]);
+    await page.setContent(`<div data-bb-plugin="fixture">${body}</div>`);
+    const json = await page.evaluate<string>(phoneLayoutScript('[data-bb-plugin="fixture"]', true));
+    const issues = JSON.parse(json) as PhoneLayoutIssue[];
+    expect(issues.map(({ kind }) => kind)).toEqual(["wrap?"]);
+  });
+});
+
+describe("clip", () => {
+  const long = "verify-Customer Onboarding Platform Reliability Workstream";
+
+  test("reports text cut off with no ellipsis or fade", async () => {
+    const issues = await issuesIn(
+      `<button class="control ghost" style="width: 160px; overflow: hidden; white-space: nowrap">${long}</button>`,
+    );
+    expect(issues.map(({ kind, detail }) => `${kind} ${detail}`)).toEqual([
+      'clip "verify-Customer Onboarding Platform Reli" is cut off with no ellipsis or fade; truncate it',
+    ]);
+  });
+
+  test("reports text that runs out of the card it is drawn in", async () => {
+    const issues = await issuesIn(`
+      <div style="width: 160px; overflow-x: auto">
+        <div class="filled" style="width: 140px"><span style="white-space: nowrap">${long}</span></div>
+      </div>`);
+    expect(issues.map(({ kind }) => kind)).toEqual(["clip"]);
+  });
+
+  test("accepts an ellipsis, a fade, and a scroll region", async () => {
+    expect(
+      await issuesIn(`
+        <div style="width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${long}</div>
+        <div style="width: 160px; overflow: hidden; white-space: nowrap; mask-image: linear-gradient(90deg, #000 80%, transparent)">${long}</div>
+        <div style="width: 160px; overflow-x: auto; white-space: nowrap">${long}</div>`),
+    ).toEqual([]);
+  });
+});
+
 describe("uniqueIssues", () => {
   test("keeps one copy of an issue that nested plugin roots both report", () => {
     const issue: PhoneLayoutIssue = { kind: "target", element: "button", detail: "small" };
@@ -131,6 +235,7 @@ describe("parsePhoneLayoutArgs", () => {
       session: "s",
       plugin: "scott-tasks",
       json: false,
+      allWraps: false,
     });
     expect(() => parsePhoneLayoutArgs(["--session", "s"])).toThrow("Usage");
   });
