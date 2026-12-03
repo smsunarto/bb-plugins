@@ -58,6 +58,13 @@ export const rules: readonly Rule[] = [
     fix: "Use a theme color variable. Add a missing color to plugins/monokai first (CLAUDE.md, Dev Preferences).",
   },
   {
+    id: "wrapping-heading",
+    pattern:
+      /<h[1-6]\b[^>]*?(?<![\w-])(?:text-balance|text-pretty|line-clamp-[2-9]|whitespace-normal|break-words|break-all|wrap-anywhere|\[overflow-wrap:anywhere\])(?![\w-])/g,
+    extensions: [".tsx"],
+    fix: "Keep a heading on one line: use truncate (with min-w-0 in a flex row) and a title attribute for the full text; only paragraph text wraps.",
+  },
+  {
     id: "universal-bucket",
     pattern: /(?<![\w-])(?:space-[xy]-|divide-[xy](?![\w-]))/g,
     extensions: [".tsx", ".ts"],
