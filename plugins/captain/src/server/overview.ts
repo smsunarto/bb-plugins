@@ -192,7 +192,7 @@ function withSourceControl(
     return {
       ...task,
       ...(sourceControl === null ? {} : { sourceControl }),
-      ...(pr === null ? {} : { pullRequest: { number: pr.number, url: pr.url } }),
+      ...(pr === null ? {} : { pullRequests: [{ number: pr.number, url: pr.url }] }),
     };
   });
 }

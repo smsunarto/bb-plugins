@@ -974,7 +974,7 @@ describe("activeTasks banner read", () => {
     host.updateThread(await dispatch(as, "BBPLUGINS-10"), { status: "active" });
 
     const listing = (await rpc("activeTasks", { captainId })) as {
-      tasks: (Listing["tasks"][number] & { sourceControl?: unknown; pullRequest?: unknown })[];
+      tasks: (Listing["tasks"][number] & { sourceControl?: unknown; pullRequests?: unknown })[];
     };
     const byKey = new Map(listing.tasks.map((task) => [task.key, task]));
     expect(byKey.get("BBPLUGINS-1")?.sourceControl).toEqual({
@@ -991,27 +991,25 @@ describe("activeTasks banner read", () => {
     expect(byKey.get("BBPLUGINS-9")?.sourceControl).toMatchObject({ label: "PR #47" });
     // The GitHub PR comes from that same snapshot: the PR at the reviewed head, never an older
     // round's or another Captain's.
-    expect(byKey.get("BBPLUGINS-1")?.pullRequest).toEqual({
-      number: 41,
-      url: "https://github.com/smsunarto/bb-plugins/pull/41",
-    });
-    expect(byKey.get("BBPLUGINS-9")?.pullRequest).toEqual({
-      number: 47,
-      url: "https://github.com/smsunarto/bb-plugins/pull/47",
-    });
+    expect(byKey.get("BBPLUGINS-1")?.pullRequests).toEqual([
+      { number: 41, url: "https://github.com/smsunarto/bb-plugins/pull/41" },
+    ]);
+    expect(byKey.get("BBPLUGINS-9")?.pullRequests).toEqual([
+      { number: 47, url: "https://github.com/smsunarto/bb-plugins/pull/47" },
+    ]);
     // A direct ship has no PR.
-    expect(byKey.get("BBPLUGINS-2")).not.toHaveProperty("pullRequest");
+    expect(byKey.get("BBPLUGINS-2")).not.toHaveProperty("pullRequests");
     expect(byKey.get("BBPLUGINS-10")?.crew?.state).toBe("working");
     for (const key of [3, 4, 5, 6, 7, 8, 10].map((n) => `BBPLUGINS-${n}`)) {
       expect(byKey.get(key)).toBeDefined();
       expect(byKey.get(key)).not.toHaveProperty("sourceControl");
-      expect(byKey.get(key)).not.toHaveProperty("pullRequest");
+      expect(byKey.get(key)).not.toHaveProperty("pullRequests");
     }
 
     // The Overview's tasks read keeps its rows as they were.
     for (const task of (await tasks()).tasks) {
       expect(task).not.toHaveProperty("sourceControl");
-      expect(task).not.toHaveProperty("pullRequest");
+      expect(task).not.toHaveProperty("pullRequests");
     }
   });
 

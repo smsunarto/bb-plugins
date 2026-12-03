@@ -23,6 +23,20 @@ import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 
+// Wrap the SDK's UrlLink, keeping its behavior, so a test can tell it from a plain anchor.
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const { createElement } = await import("react");
+  const SdkUrlLink: typeof sdk.UrlLink = (props) =>
+    createElement(sdk.UrlLink, { ...props, "data-sdk-url-link": "" } as typeof props);
+  return { ...sdk, UrlLink: SdkUrlLink };
+});
+
+/** Whether `element` is rendered by the SDK's UrlLink, not a plain anchor. */
+function isSdkUrlLink(element: HTMLElement): boolean {
+  return element.tagName === "A" && element.hasAttribute("data-sdk-url-link");
+}
+
 const app = await loadPluginApp(() => import("./app.tsx"));
 
 /** Open a Remind me later menu from the keyboard and pick one of its presets. */
@@ -419,6 +433,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(prLink.getAttribute("href")).toBe("https://github.com/smsunarto/bb-plugins/pull/285");
   // The same GitHub PR link the in-progress rows use: browser-owned, so bb opens github.com outside bb.
   expect(prLink.getAttribute("data-testid")).toBe("ship-pr-link");
+  expect(isSdkUrlLink(prLink)).toBe(true);
   expect(prLink.getAttribute("target")).toBe("_blank");
   expect(prLink.getAttribute("rel")).toContain("noopener");
   expect(prLink.textContent).toBe("PR #285");
@@ -1993,11 +2008,11 @@ const PR_42 = { number: 42, url: "https://github.com/smsunarto/bb-plugins/pull/4
 test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, beside the row link", async () => {
   const { slot } = render(CAPTAIN, [], {
     tasks: [
-      waitingOnShip("BBP-331", { sourceControl: PR_LINK, pullRequest: PR_42 }),
+      waitingOnShip("BBP-331", { sourceControl: PR_LINK, pullRequests: [PR_42] }),
       waitingOnShip("BBP-332", {
         crew: { threadId: "thr_impl_332", role: "Implement", state: "idle" },
         sourceControl: PR_LINK,
-        pullRequest: { number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" },
+        pullRequests: [{ number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" }],
       }),
     ],
   });
@@ -2006,6 +2021,9 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
   const row = slot.getByRole("link", { name: /BBP-331/u });
   const pr = slot.getByRole("link", { name: "Open PR #42 on GitHub" });
   expect(pr.getAttribute("data-testid")).toBe("captain-task-pr-link");
+  expect(isSdkUrlLink(pr)).toBe(true);
+  // One PR: no overflow.
+  expect(slot.queryByTestId("captain-task-pr-overflow")).toBeNull();
   expect(pr.getAttribute("href")).toBe(PR_42.url);
   // An explicit target keeps the anchor browser-owned: github.com opens in the browser, not in bb.
   expect(pr.getAttribute("target")).toBe("_blank");
@@ -2042,9 +2060,53 @@ test("a waiting-on-ship row with a PR links that PR on GitHub, in the browser, b
   expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: PR_CHANGE_HREF }]);
 });
 
+const PR_43 = { number: 43, url: "https://github.com/smsunarto/bb-plugins/pull/43" } as const;
+
+test("a row with several candidate PRs links the first and lists every one behind +N", async () => {
+  const { slot } = render(CAPTAIN, [], {
+    tasks: [waitingOnShip("BBP-335", { sourceControl: PR_LINK, pullRequests: [PR_42, PR_43] })],
+  });
+  await slot.findByTestId("captain-in-progress-list");
+
+  const row = slot.getByRole("link", { name: /BBP-335/u });
+  const first = slot.getByRole("link", { name: "Open PR #42 on GitHub" });
+  expect(isSdkUrlLink(first)).toBe(true);
+  expect(first.textContent).toBe("PR #42");
+  expect(slot.queryByRole("link", { name: "Open PR #43 on GitHub" })).toBeNull();
+
+  const more = slot.getByRole("button", { name: "Show 1 more PR: #43" });
+  expect(more.textContent).toBe("+1");
+  expect(more.getAttribute("aria-haspopup")).toBe("menu");
+  for (const token of `${TEXT_ACTION_PRESS} ${TAP}`.split(" ")) {
+    expect(more.classList.contains(token)).toBe(true);
+  }
+  // Both are siblings after the row link, in reading order, each its own focus stop.
+  expect(row.contains(first) || row.contains(more)).toBe(false);
+  expect(first.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(more.parentElement?.lastElementChild).toBe(more);
+
+  act(() => more.focus());
+  fireEvent.keyDown(more, { key: "Enter" });
+  const items = within(document.body).getAllByRole("menuitem");
+  expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
+    "Open PR #42 on GitHub",
+    "Open PR #43 on GitHub",
+  ]);
+  for (const [item, pr] of items.map((item, index) => [item, [PR_42, PR_43][index]!] as const)) {
+    expect(isSdkUrlLink(item)).toBe(true);
+    expect(item.getAttribute("href")).toBe(pr.url);
+    expect(item.getAttribute("target")).toBe("_blank");
+    expect(item.getAttribute("rel")).toContain("noopener");
+  }
+  // Each opens in the browser: bb records no navigation, and the row does not open.
+  fireEvent.click(items[1]!);
+  fireEvent.click(first);
+  expect(slot.inspection.navigateCalls).toEqual([]);
+});
+
 test("the row's PR link takes the banner's text-action press and hover, and the title truncates before it", async () => {
   const { slot } = render(CAPTAIN, [], {
-    tasks: [waitingOnShip("BBP-333", { sourceControl: PR_LINK, pullRequest: PR_42 })],
+    tasks: [waitingOnShip("BBP-333", { sourceControl: PR_LINK, pullRequests: [PR_42] })],
   });
   const pr = await slot.findByRole("link", { name: "Open PR #42 on GitHub" });
   for (const token of `${TEXT_ACTION_PRESS} ${TAP}`.split(" ")) {
@@ -2067,13 +2129,13 @@ test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link
       waitingOnShip("BBP-343", {
         crew: { threadId: "thr_impl_343", role: "Implement", state: "working" },
         sourceControl: PR_LINK,
-        pullRequest: PR_42,
+        pullRequests: [PR_42],
       }),
       waitingOnShip("BBP-344", {
         ready: false,
         status: "in_progress",
         sourceControl: PR_LINK,
-        pullRequest: PR_42,
+        pullRequests: [PR_42],
       }),
     ],
   });

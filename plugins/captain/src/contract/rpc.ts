@@ -255,11 +255,12 @@ const captainTask = z
      */
     sourceControl: shipSourceControlLinkSchema.optional(),
     /**
-     * The GitHub PR a ready task ships, pinned by the same ship-ask snapshot
-     * at its reviewed head as `sourceControl`. Only the banner's active read
-     * sets it; absent for a direct ship or when no snapshot is at that head.
+     * The GitHub PRs a ready task may ship, the one to link first. One PR
+     * when the ship-ask snapshot at its reviewed head pins it; several when
+     * no single PR is known to match that head, each an open candidate. Only
+     * the banner's active read sets it; absent for a direct ship or no PR.
      */
-    pullRequest: shipPullRequestLinkSchema.optional(),
+    pullRequests: z.array(shipPullRequestLinkSchema).min(1).optional(),
   })
   .strict();
 
