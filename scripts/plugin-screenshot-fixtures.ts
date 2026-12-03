@@ -1093,6 +1093,8 @@ async function captureGtdSidebar(browser: Browser, writeCapture: WriteCapture): 
     await page
       .getByRole("menuitem")
       .filter({ hasText: SIDEBAR_PROVIDER_TITLE })
+      // Automatic's description also names the provider it chooses.
+      .filter({ hasNotText: "Automatic" })
       .waitFor({ state: "visible" });
     await settle(page);
     await writeCapture(page, specById.get("gtd-sidebar/enable")!);

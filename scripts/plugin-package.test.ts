@@ -68,9 +68,9 @@ describe("the workspace", () => {
     test(`${plugin.directory} names itself in Title Case`, () => {
       const names = [
         plugin.manifest.bb?.name,
-        ...(plugin.manifest.bb?.themes ?? []).map((t) => t.name),
+        ...(plugin.manifest.bb?.themes ?? []).map((theme) => theme.name),
       ];
-      expect(names.filter((name) => name !== undefined && !isTitleCase(name))).toEqual([]);
+      expect(names.filter((name) => !isTitleCase(name))).toEqual([]);
     });
   }
 });
@@ -94,12 +94,26 @@ const LOWERCASE_WORDS = new Set([
   "with",
 ]);
 
-function isTitleCase(name: string): boolean {
-  return name.split(/\s+/).every((word, index) => {
-    const bare = word.replace(/^[^\p{L}\p{N}]+/u, "");
-    if (bare === "" || bare === "bb" || /^[\p{Lu}\p{N}]/u.test(bare)) return true;
-    return index > 0 && LOWERCASE_WORDS.has(bare);
-  });
+// Brands keep their own casing wherever they appear: "bb" stays lowercase,
+// "GTD" and "UI" stay capitals. A word that matches one case-insensitively
+// must match it exactly, so "Slopcop" or "BB Monokai" fails.
+const BRANDS = new Map(
+  ["bb", "GTD", "SlopCop", "T3", "UI"].map((brand) => [brand.toLowerCase(), brand]),
+);
+
+/** A nonblank name whose words are capitalized, minor words and brands aside. */
+function isTitleCase(name: string | undefined): boolean {
+  if (name === undefined || name.trim() === "") return false;
+  return name
+    .trim()
+    .split(/\s+/)
+    .every((word, index) => {
+      const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+      const brand = BRANDS.get(bare.toLowerCase());
+      if (brand !== undefined) return bare === brand;
+      if (bare === "" || /^[\p{Lu}\p{N}]/u.test(bare)) return true;
+      return index > 0 && LOWERCASE_WORDS.has(bare);
+    });
 }
 
 describe("isTitleCase", () => {
@@ -111,13 +125,26 @@ describe("isTitleCase", () => {
       "Account Pooler+",
       "T3 Composer",
       "Plan for the Day",
+      "Generative UI",
+      "SlopCop",
     ]) {
       expect(isTitleCase(name)).toBe(true);
     }
   });
 
-  test("rejects sentence case", () => {
-    for (const name of ["Agent instructions", "GTD Sidebar (inbox)", "the Plan"]) {
+  test("rejects sentence case, misspelled brands and blank names", () => {
+    for (const name of [
+      "Agent instructions",
+      "GTD Sidebar (inbox)",
+      "the Plan",
+      "Slopcop",
+      "Gtd Sidebar",
+      "Generative Ui",
+      "BB Monokai",
+      "",
+      "  ",
+      undefined,
+    ]) {
       expect(isTitleCase(name)).toBe(false);
     }
   });

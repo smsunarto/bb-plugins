@@ -94,7 +94,7 @@ describe("thread navigation overlay", () => {
       expect(page.getByRole("heading", { name: section.title })).toBeDefined();
     }
     // Bound commands show the user's keys; the rest say so.
-    const row = await page.findByText("Open the Vimium cheatsheet");
+    const row = await page.findByText("Open the Vimium Cheatsheet");
     expect(row.previousElementSibling?.textContent).toBe("?");
     const branch = page.getByText("Open the branch picker");
     expect(branch.previousElementSibling?.textContent).toBe("Unbound");
