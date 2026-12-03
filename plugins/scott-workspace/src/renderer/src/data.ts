@@ -68,12 +68,19 @@ export interface Client {
   restore(
     entries: UndoEntry[],
     wid: string,
-  ): Promise<{ revision: number; revs: number[]; trashed?: Trashed[]; versions?: TextRevisions }>;
+  ): Promise<{
+    revision: number;
+    revs: number[];
+    trashed?: Trashed[];
+    /** What the restore wrote over, as entries that restore it: Redo. A reply kept before Redo has none. */
+    undo?: UndoEntry[];
+    versions?: TextRevisions;
+  }>;
   untrash(
     items: Trashed[],
     wid: string,
   ): Promise<{ undo: UndoEntry[]; revision: number; versions?: TextRevisions }>;
-  trash(): Promise<{ items: TrashEntry[] }>;
+  trash(input: { q?: string; before?: number }): Promise<{ items: TrashEntry[]; more?: boolean }>;
   project(call: ProjectCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
   tag(call: TagCall): Promise<{ id?: string; undo: UndoEntry[]; revision: number }>;
 }
@@ -481,6 +488,11 @@ interface UndoItem {
 }
 /** The undo stack, oldest first. */
 const UNDO: UndoItem[] = [];
+/**
+ * The redo stack, oldest first: for each step Undo took back, what that undo wrote over, which restored is Redo. Any
+ * new action the person takes clears it (`remember`), as in any editor. Kept to UNDO_MAX steps.
+ */
+const REDO: UndoItem[] = [];
 /** How many steps the page keeps. */
 const UNDO_MAX = 80;
 let actions = 0;
@@ -491,9 +503,11 @@ let actions = 0;
  * A write the server refused wrote nothing, so its step goes; any other failure may have landed, so its step stays as a
  * barrier, for Undo to say so.
  */
-function remember(p: Promise<{ undo: UndoEntry[] }>, saved = false): UndoItem {
+function remember(p: Promise<{ undo: UndoEntry[] }>, saved = false, redoing = false): UndoItem {
   const item: UndoItem = { entries: null, seq: ++actions, tag: submittedFor.get(p) };
   UNDO.push(item);
+  // A new action: what Undo took back can't come back over it.
+  if (!redoing) REDO.length = 0;
   track(
     p.then(
       (r) => {
@@ -744,10 +758,72 @@ export function undo(): Promise<boolean> {
   return restore(item);
 }
 
+/**
+ * The Undone toast's Redo: only while `back` is still the latest step undone, as a toast's Undo is only for the latest
+ * action. Made out here so the toast keeps nothing of the undo that made it (its entries, the documents they hold).
+ */
+const redoAction = (back: UndoItem) => ({
+  label: t("shell.redo"),
+  run: () => void (REDO.at(-1) === back ? redo() : undefined),
+});
+
+/**
+ * ⇧⌘Z: puts back what the latest Undo took back. A write like Undo, by Undo's rules: only while no write of this page's
+ * is out, refused ("changed since") when anything it would write over changed after that Undo, and itself a step on
+ * the undo stack.
+ */
+export async function redo(): Promise<boolean> {
+  if (outstanding.size) {
+    const note = holdToast(t("shell.redoBusy"));
+    if (busyNote !== undefined && busyNote !== note) closeToast(busyNote);
+    busyNote = note;
+    return false;
+  }
+  invalidateToastUndo();
+  const item = REDO.pop();
+  if (!item || !client) {
+    toast(t("shell.nothingToRedo"));
+    return false;
+  }
+  const entries = item.entries!;
+  const guarded = undoGuard?.(entries);
+  if (guarded) {
+    REDO.push(item);
+    toast(guarded, false, "error");
+    return false;
+  }
+  const wid = newWid();
+  if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
+  const p = write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
+  const step = remember(
+    p.then((r) => ({ undo: r.undo ?? [] })),
+    false,
+    true,
+  );
+  try {
+    const r = await p;
+    rebaseUndo(
+      [...UNDO, ...REDO].filter((x) => x !== step).map((x) => x.entries),
+      entries,
+      r.revs,
+    );
+    if (!r.undo?.length) forget(step);
+    toast(t("shell.redone"), offer(step), "success");
+    return true;
+  } catch (e) {
+    if (replayRefused(e)) {
+      REDO.push(item);
+      await refresh();
+    }
+    toast(errorText(e), false, "error");
+    return false;
+  }
+}
+
 /** Every write is answered: steps take the versions saves that changed nothing moved their tasks to. */
 function drained(): void {
   if (noops.size)
-    for (const x of UNDO)
+    for (const x of [...UNDO, ...REDO])
       for (const e of x.entries ?? [])
         for (let to; (to = noops.get(`${e.table}:${e.id}@${e.afterRev}`)) !== undefined;)
           e.afterRev = to;
@@ -774,15 +850,23 @@ async function restore(item: UndoItem): Promise<boolean> {
   if (entries.some((e) => e.table === "tasks" && e.before === null)) ownDeletes.add(wid);
   try {
     const r = await write(restoreLocal(entries), (c) => c.restore(entries, wid), wid);
-    // What this undo put back is what older steps left, at a new version: let them accept it.
+    // What this undo put back is what older steps left, at a new version: let them accept it, on both stacks.
     rebaseUndo(
-      UNDO.map((x) => x.entries),
+      [...UNDO, ...REDO].map((x) => x.entries),
       entries,
       r.revs,
     );
+    // What it wrote over goes on the redo stack, so a wrong Undo is never the last word.
+    const back: UndoItem | undefined = r.undo?.length
+      ? { entries: r.undo, seq: ++actions }
+      : undefined;
+    if (back) {
+      REDO.push(back);
+      if (REDO.length > UNDO_MAX) REDO.splice(0, REDO.length - UNDO_MAX);
+    }
     // Undoing a create moved it to the trash: say so, with Restore, so an undo of the wrong step loses nothing.
     if (r.trashed?.length) noteTrashed(r.trashed);
-    else toast(t("shell.undone"), false, "success");
+    else toast(t("shell.undone"), false, "success", back && redoAction(back));
     return true;
   } catch (e) {
     // Refused for its write id alone (the server says so: `too-old`), judging nothing about the step: the step stays
@@ -825,19 +909,28 @@ function noteTrashed(items: Trashed[]): void {
   trashNote = { id, items: all };
 }
 
-/** The latest trashed copies, newest first, for "Recently trashed"; none while there's no connection. */
-export async function recentTrash(): Promise<TrashEntry[]> {
-  if (!client) return [];
-  return (await client.trash()).items;
+/**
+ * A page of trashed copies, newest first, for "Recently trashed": those older than `before` (a `seq`) whose label holds
+ * every word of `q`, searched on the server across the whole trash.
+ */
+export async function trashPage(
+  q: string,
+  before?: number,
+): Promise<{ items: TrashEntry[]; more: boolean }> {
+  if (!client) throw new Error(t("shell.notConnected"));
+  const r = await client.trash({
+    ...(q ? { q: q.slice(0, 100) } : {}),
+    ...(before !== undefined ? { before } : {}),
+  });
+  return { items: r.items, more: r.more ?? false };
 }
 
 /**
  * Puts back what an undo moved to the trash, as one undoable action (its undo moves them to the trash again). A copy
  * already put back is skipped. When it fails, the error toast keeps Restore, and "Recently trashed" still lists them.
  */
-export async function untrash(items: Trashed[]): Promise<boolean> {
+export async function untrash(items: Trashed[], wid = newWid()): Promise<boolean> {
   invalidateToastUndo();
-  const wid = newWid();
   try {
     const p = write(
       (s) => s,
@@ -845,13 +938,22 @@ export async function untrash(items: Trashed[]): Promise<boolean> {
       wid,
     );
     const item = remember(p);
-    await p;
+    const r = await p;
+    // Nothing came back (each copy was back already): no step, and no Undo that would do nothing.
+    if (!r.undo.length) {
+      forget(item);
+      toast(t("shell.alreadyRestored"));
+      return true;
+    }
     toast(t("shell.restoredTrashed"), offer(item), "success");
     return true;
   } catch (e) {
+    // A retry of a Restore whose outcome isn't known goes under the same write id: had it landed, the server answers
+    // with what it did then, so its Undo undoes that. A refused one wrote nothing and goes as a new write.
+    const again = refusalOf(e) ? newWid() : wid;
     toast(errorText(e), false, "error", {
       label: t("shell.restoreTrashed"),
-      run: () => void untrash(items),
+      run: () => void untrash(items, again),
     });
     return false;
   }

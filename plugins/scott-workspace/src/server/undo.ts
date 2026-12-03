@@ -51,12 +51,14 @@ export function finishUndo(docs: Docs, entries: UndoBefore[]): UndoEntry[] {
 /**
  * Undoes one action, or refuses it with a WorkspaceError and writes nothing. Answers each entry's new row version: the
  * document now holds what it held at `beforeRev`, so the page lets an earlier action's undo accept it in that one's
- * place (rebaseUndo in shared/sync.ts), and undoing twice walks back two actions. Call it inside Docs.transaction.
+ * place (rebaseUndo in shared/sync.ts), and undoing twice walks back two actions. Also answers what it wrote over
+ * (`undo`, each document as the action left it), which restored in turn is Redo. A document an earlier undo moved to
+ * the trash comes back from there, its copy with it, as Restore brings it. Call it inside Docs.transaction.
  */
 export function restoreEntries(
   docs: Docs,
   entries: UndoEntry[],
-): { revs: number[]; trashed: Trashed[] } {
+): { revs: number[]; trashed: Trashed[]; undo: UndoBefore[] } {
   for (const e of entries)
     if (docs.rowRev(e.table, e.id) !== e.afterRev) throw new WorkspaceError(CHANGED_SINCE);
   // Each document as the action left it, which the version check just proved it still is.
@@ -72,6 +74,7 @@ export function restoreEntries(
     return named.flatMap((n) => byName!.get(n) ?? []);
   });
   const trashed: Trashed[] = [];
+  const tagsNow = tagReader(docs);
   entries.forEach((e, i) => {
     const exists = docs.get(e.table, e.id) !== null;
     // Undoing a create never deletes: the document goes to the trash, whole, for `untrash`.
@@ -79,10 +82,75 @@ export function restoreEntries(
       const seq = exists ? docs.trash(e.table, e.id, tagIds[i]) : null;
       if (seq !== null) trashed.push({ table: e.table, id: e.id, seq });
     } else if (exists) docs.replace(e.table, e.id, e.before);
-    else docs.insert(e.table, e.before, e.id);
+    else {
+      // Redoing a create an undo trashed: its copy there is what comes back, so none is left behind.
+      const copy = docs.trashed<Fields>(e.id);
+      if (copy && copy.table === e.table && sameFields(copy.fields, e.before))
+        putBack(docs, { ...copy, id: e.id }, tagsNow);
+      else docs.insert(e.table, e.before, e.id);
+    }
   });
   checkRestored(docs, entries, after);
-  return { revs: entries.map((e) => docs.rowRev(e.table, e.id)), trashed };
+  return {
+    revs: entries.map((e) => docs.rowRev(e.table, e.id)),
+    trashed,
+    undo: entries.map((e, i) => ({ table: e.table, id: e.id, before: after[i] }) as UndoBefore),
+  };
+}
+
+/** Whether two documents' fields are the same, whatever order their keys are in. */
+function sameFields(a: Fields, b: Fields): boolean {
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canon)
+      : v && typeof v === "object"
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, canon((v as Fields)[k])]),
+          )
+        : v;
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+/** The tags as they're named now, by id: read once, and only when something asks. */
+function tagReader(docs: Docs): () => Map<string, string> {
+  let tags: Map<string, string> | undefined;
+  return () => (tags ??= new Map(docs.all<TagFields>("tags").map((g) => [g._id, g.name])));
+}
+
+type Copy = { seq: number; table: Table; id: string; fields: Fields; tagIds: string[] | null };
+
+/**
+ * Puts one trashed copy back under its id: a tag unless its name is taken, a task with its tags linked by id as each
+ * is named now and without a project that's gone. Refuses (WorkspaceError) when a document holds the id now.
+ */
+function putBack(docs: Docs, t: Copy, tagsNow: () => Map<string, string>): void {
+  if (docs.get(t.table, t.id))
+    throw new WorkspaceError(
+      "Can't restore: something else has this item's id now, so it stays in the trash",
+    );
+  let fields = t.fields;
+  if (t.table === "tags") {
+    const name = String(fields.name);
+    if ([...tagsNow().values()].includes(name))
+      throw new WorkspaceError(`Can't restore: a tag named "${name}" exists now`);
+    tagsNow().set(t.id, name);
+  }
+  if (t.table === "tasks") {
+    const task = fields as unknown as TaskFields;
+    const project =
+      task.project !== undefined && docs.get("projects", task.project) ? task.project : undefined;
+    const named = !task.tags.length
+      ? []
+      : t.tagIds
+        ? t.tagIds.flatMap((g) => tagsNow().get(g) ?? [])
+        : task.tags.filter((n) => [...tagsNow().values()].includes(n));
+    fields = { ...fields, tags: named };
+    if (project === undefined) delete fields.project;
+  }
+  docs.untrashed(t.seq);
+  docs.insert(t.table, fields, t.id);
 }
 
 /** A document an undo moved to the trash: `seq` names its copy (Docs.trash); without it, the latest copy of `id`. */
@@ -112,36 +180,11 @@ export function untrash(docs: Docs, items: Trashed[]): { undo: UndoBefore[] } {
       return [{ ...t, id }];
     })
     .sort((a, b) => PARENTS_FIRST[a.table] - PARENTS_FIRST[b.table]);
-  // The tags as they're named now, by id: read once, and only when a tag or a tagged task comes back.
-  let tags: Map<string, string> | undefined;
-  const tagsNow = () => (tags ??= new Map(docs.all<TagFields>("tags").map((g) => [g._id, g.name])));
+  // The tags table is read once, and only when a tag or a tagged task comes back.
+  const tagsNow = tagReader(docs);
   const undo: UndoBefore[] = [];
   for (const t of copies) {
-    if (docs.get(t.table, t.id))
-      throw new WorkspaceError(
-        "Can't restore: something else has this item's id now, so it stays in the trash",
-      );
-    let fields = t.fields;
-    if (t.table === "tags") {
-      const name = String(fields.name);
-      if ([...tagsNow().values()].includes(name))
-        throw new WorkspaceError(`Can't restore: a tag named "${name}" exists now`);
-      tagsNow().set(t.id, name);
-    }
-    if (t.table === "tasks") {
-      const task = fields as unknown as TaskFields;
-      const project =
-        task.project !== undefined && docs.get("projects", task.project) ? task.project : undefined;
-      const named = !task.tags.length
-        ? []
-        : t.tagIds
-          ? t.tagIds.flatMap((g) => tagsNow().get(g) ?? [])
-          : task.tags.filter((n) => [...tagsNow().values()].includes(n));
-      fields = { ...fields, tags: named };
-      if (project === undefined) delete fields.project;
-    }
-    docs.untrashed(t.seq);
-    docs.insert(t.table, fields, t.id);
+    putBack(docs, t, tagsNow);
     undo.push({ table: t.table, id: t.id, before: null } as UndoBefore);
   }
   return { undo };

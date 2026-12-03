@@ -124,7 +124,9 @@ it("round 16, fix 3: an undo whose reply is lost leaves no toast, and Recently t
   expect(ws.docs.trashed(id)).toBeTruthy();
   w.data.connect(c);
   const ui = await import("./store");
-  await w.actions.openTrash();
+  w.actions.openTrash();
+  // Round 17: the list opens at once and fills in when the trash is read.
+  await settle();
   const top = ui.getUI().layers.at(-1) as { type: string; spec: MenuSpec };
   expect(top.type).toBe("menu");
   const rows = top.spec.items("");

@@ -60,6 +60,10 @@ export interface MenuItem {
   /** Nesting depth, as in a folder tree. */
   indent?: number;
   run: () => void;
+  /** The full text, shown on hover when the label is cut short. */
+  title?: string;
+  /** Picking it runs it and leaves the menu open (More, a row still loading). */
+  stay?: true;
   /** A value picker that opens beside the menu on hover instead of running `run`. */
   submenu?: () => Picker | undefined;
 }
@@ -85,6 +89,12 @@ export interface MenuSpec {
   bare?: boolean;
   /** A search field: a magnifier before the input, and no list until you type unless there are items to show. */
   search?: boolean;
+  /** Hears each query typed, as `items` gets it: for items the menu asks a server for. */
+  onQuery?: (q: string) => void;
+  /** Items that change without the workspace changing: the menu draws again whenever `subscribe` calls back. */
+  watch?: { subscribe: (fn: () => void) => () => void; version: () => number };
+  /** Rows a finger can hit: at least 44px tall under a coarse pointer. */
+  touch?: boolean;
 }
 
 /** A prefilled task for quick add to confirm or edit, e.g. from an inbox message; `onCreated` hears the new task's id. */

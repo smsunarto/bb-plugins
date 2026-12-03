@@ -49,9 +49,10 @@ import {
   getModel,
   errorText,
   projectAct,
-  recentTrash,
   run,
   tagAct,
+  trashPage,
+  redo as redoData,
   undo as undoData,
   undoable,
   untrash,
@@ -1352,6 +1353,12 @@ export const undo = (): void => {
   void undoData();
 };
 
+/** ⇧⌘Z: puts back what the latest Undo took back. */
+export const redo = (): void => {
+  closeBlockPop();
+  void redoData();
+};
+
 /* ---------- command menu, display, keys ---------- */
 
 function cmdActions(): MenuItem[] {
@@ -1499,33 +1506,80 @@ export function manageTags(): void {
 const trashLabel = (x: TrashEntry): string =>
   x.table === "tasks" && x.num !== null ? `${idOf({ num: x.num })} ${x.name}` : x.name;
 
+/** One query's pages of the trash, as far as they've been read. */
+interface TrashPages {
+  items: TrashEntry[];
+  more: boolean;
+  loading: boolean;
+  failed?: string;
+}
+
 /**
- * "Recently trashed" (Display): what undo moved to the trash lately, newest first; picking one restores it. The way
- * back that doesn't rest on a toast.
+ * "Recently trashed" (Display): the trash, newest first, a page at a time; typing searches the whole trash on the
+ * server, and picking a row restores it. The way back that doesn't rest on a toast. It opens at once and fills in as
+ * pages come, so an answer that comes late never opens it over something else or takes a key meant for it. Each
+ * query's answers fill only that query's rows, so a late one never replaces a newer search.
  */
-export async function openTrash(): Promise<void> {
+export function openTrash(): void {
   if (getUI().layers.at(-1)?.type === "display") closeTop();
-  let list: TrashEntry[];
-  try {
-    list = await recentTrash();
-  } catch (e) {
-    toast(errorText(e), false, "error");
-    return;
-  }
+  const pages = new Map<string, TrashPages>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  const changed = () => {
+    version++;
+    for (const fn of listeners) fn();
+  };
+  const load = (q: string, more = false) => {
+    const cur = pages.get(q);
+    if (cur?.loading || (cur && !more)) return;
+    pages.set(q, { items: cur?.items ?? [], more: cur?.more ?? false, loading: true });
+    changed();
+    trashPage(q, more ? cur?.items.at(-1)?.seq : undefined).then(
+      (r) => {
+        const items = more ? [...(pages.get(q)?.items ?? []), ...r.items] : r.items;
+        pages.set(q, { items, more: r.more, loading: false });
+        changed();
+      },
+      (e: unknown) => {
+        pages.set(q, {
+          items: cur?.items ?? [],
+          more: false,
+          loading: false,
+          failed: errorText(e),
+        });
+        changed();
+      },
+    );
+  };
+  const note = (label: string): MenuItem => ({ label, stay: true, run: () => undefined });
+  load("");
   openMenu({
     placeholder: tr("tasks.trash.search"),
+    touch: true,
+    onQuery: (q) => load(q),
+    watch: {
+      subscribe: (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
+      version: () => version,
+    },
     items: (q) => {
-      const rows: MenuItem[] = list
-        .filter((x) => match(trashLabel(x), q))
-        .map((x) => ({
-          label: trashLabel(x),
-          icon: I.undo,
-          sub: tr("tasks.trash.restore"),
-          run: () => void untrash([{ table: x.table, id: x.id, seq: x.seq }]),
-        }));
-      return rows.length || q.trim()
-        ? rows
-        : [{ label: tr("tasks.trash.empty"), run: () => undefined }];
+      const page = pages.get(q);
+      if (!page || (page.loading && !page.items.length)) return [note(tr("tasks.trash.loading"))];
+      if (page.failed && !page.items.length) return [note(page.failed)];
+      const rows: MenuItem[] = page.items.map((x) => ({
+        label: trashLabel(x),
+        title: trashLabel(x),
+        icon: I.undo,
+        sub: tr("tasks.trash.restore"),
+        run: () => void untrash([{ table: x.table, id: x.id, seq: x.seq }]),
+      }));
+      if (!rows.length) return [note(q ? tr("shell.cmd.noMatches") : tr("tasks.trash.empty"))];
+      if (page.more)
+        rows.push({
+          label: tr("tasks.trash.more"),
+          stay: true,
+          run: () => load(q, true),
+        });
+      return rows;
     },
   });
 }

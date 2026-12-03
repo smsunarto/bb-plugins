@@ -19,7 +19,7 @@
 import { WRITES_KEPT } from "../shared/limits";
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { FieldVersions } from "../shared/types";
+import { PREFIX as TASK_PREFIX, type FieldVersions } from "../shared/types";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 export type Table = "tasks" | "projects" | "tags";
@@ -35,6 +35,16 @@ const ID_SHAPE: Record<Table, RegExp> = {
  * Append-only: bb.storage.migrate runs each statement once, by index. yoji's Convex tables become one `documents`
  * table, keyed by table and id; `num` mirrors a task's number for the by_num order.
  */
+/** A trashed copy as "Recently trashed" lists it. */
+export interface TrashRow {
+  seq: number;
+  id: string;
+  table: Table;
+  name: string;
+  num: number | null;
+  trashedAt: number;
+}
+
 export const MIGRATIONS = [
   `CREATE TABLE documents (
      id TEXT PRIMARY KEY,
@@ -116,7 +126,41 @@ export const MIGRATIONS = [
        trash.trashed_at
      FROM trash ORDER BY trash.trashed_at, trash.id;
    DROP TABLE trash;`,
+  // Migration 10 can't change (bb checks each applied statement), so this mends what it got wrong for copies trashed
+  // before it: every row here now is one of those (`legacy`), and a Restore naming only an id, as one from before
+  // migration 10 does, takes that copy (Docs.trashed). Their tags are named again by id, in their order, from the tags
+  // in the store or in the trash (a tag trashed beside its task included), without reading the tags once per row.
+  `ALTER TABLE trash_items ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0;
+   UPDATE trash_items SET legacy = 1;
+   CREATE INDEX IF NOT EXISTS documents_tag_names ON documents (json_extract(doc, '$.name')) WHERE tbl = 'tags';
+   CREATE TABLE m11_tags (name TEXT PRIMARY KEY, id TEXT NOT NULL);
+   INSERT OR IGNORE INTO m11_tags (name, id)
+     SELECT json_extract(doc, '$.name'), id FROM documents WHERE tbl = 'tags';
+   INSERT OR IGNORE INTO m11_tags (name, id)
+     SELECT json_extract(doc, '$.name'), id FROM trash_items WHERE tbl = 'tags' ORDER BY seq DESC;
+   UPDATE trash_items SET tag_ids = (
+     SELECT json_group_array(m11_tags.id ORDER BY named.key)
+     FROM json_each(trash_items.doc, '$.tags') AS named JOIN m11_tags ON m11_tags.name = named.value
+   ) WHERE tbl = 'tasks' AND json_array_length(doc, '$.tags') > 0;
+   DROP TABLE m11_tags;`,
 ];
+
+/**
+ * Runs before bb.storage.migrate. Migration 10 can't change (bb checks applied statements), and it looks a trashed
+ * task's tags up by name once per row; on a store it hasn't run on yet, an index on tag names (which migration 11 keeps)
+ * and fresh table statistics let it look each one up instead. Does nothing on a new store or one past migration 10.
+ */
+export function beforeMigrations(db: Database): void {
+  const has = (name: string) =>
+    !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  if (!has("documents") || !has("trash")) return;
+  const done =
+    has("_bb_migrations") && !!db.prepare("SELECT 1 FROM _bb_migrations WHERE id = 10").get();
+  if (done || !db.prepare("SELECT 1 FROM trash LIMIT 1").get()) return;
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS documents_tag_names ON documents (json_extract(doc, '$.name')) WHERE tbl = 'tags'; ANALYZE documents;",
+  );
+}
 
 /**
  * How many revisions a used client write id, and its result, is remembered for (shared/limits.ts). Every write that
@@ -512,7 +556,7 @@ export class Docs {
     return seq;
   }
 
-  /** A trashed copy of `id`: the row `seq` names, or without one the latest; null when there's none. */
+  /** A trashed copy of `id`: the row `seq` names, or without one the copy from before migration 10, else the latest; null when there's none. */
   trashed<T>(
     id: string,
     seq?: number,
@@ -522,7 +566,8 @@ export class Docs {
       { seq: number; tbl: Table; doc: string; tag_ids: string | null }
     >(
       seq === undefined
-        ? "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? ORDER BY seq DESC LIMIT 1"
+        ? // A Restore from before migration 10 names only the id: it means the copy trashed then (`legacy`).
+          "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? ORDER BY legacy DESC, seq DESC LIMIT 1"
         : "SELECT seq, tbl, doc, tag_ids FROM trash_items WHERE id = ? AND seq = ?",
     ).get(...(seq === undefined ? [id] : [id, seq]));
     return row
@@ -548,16 +593,44 @@ export class Docs {
   }
 
   /** The latest `limit` trashed copies, newest first, with what names each (a task's number and title, or a name). */
-  recentTrash(limit: number): {
-    seq: number;
-    id: string;
-    table: Table;
-    name: string;
-    num: number | null;
-    trashedAt: number;
-  }[] {
-    return this.sql<
-      [number],
+  recentTrash(limit: number): TrashRow[] {
+    return this.searchTrash({ limit }).items;
+  }
+
+  /**
+   * Trashed copies, newest first, a page at a time: those older than `before` (a `seq`) whose label holds every word of
+   * `q`. A task's label is its number and title (WS-12 Title); a word that is a number, with or without the prefix,
+   * also finds the task with that number. `more` says whether an older page is left.
+   */
+  searchTrash(opts: { q?: string; before?: number; limit: number }): {
+    items: TrashRow[];
+    more: boolean;
+  } {
+    const words = (opts.q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+    const label =
+      "lower(CASE WHEN tbl = 'tasks' THEN ? || '-' || json_extract(doc, '$.num') || ' ' ELSE '' END || COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name'), ''))";
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (opts.before !== undefined) {
+      where.push("seq < ?");
+      args.push(opts.before);
+    }
+    const prefix = TASK_PREFIX.toLowerCase();
+    for (const w of words) {
+      const num = new RegExp(`^(?:${prefix}-)?(\\d{1,9})$`).exec(w);
+      if (num && w.startsWith(`${prefix}-`)) {
+        where.push("tbl = 'tasks' AND json_extract(doc, '$.num') = ?");
+        args.push(Number(num[1]));
+      } else if (num) {
+        where.push(`(json_extract(doc, '$.num') = ? OR instr(${label}, ?) > 0)`);
+        args.push(Number(num[1]), TASK_PREFIX, w);
+      } else {
+        where.push(`instr(${label}, ?) > 0`);
+        args.push(TASK_PREFIX, w);
+      }
+    }
+    const rows = this.sql<
+      unknown[],
       {
         seq: number;
         id: string;
@@ -567,17 +640,19 @@ export class Docs {
         trashed_at: number;
       }
     >(
-      "SELECT seq, id, tbl, COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name')) AS name, json_extract(doc, '$.num') AS num, trashed_at FROM trash_items ORDER BY seq DESC LIMIT ?",
-    )
-      .all(limit)
-      .map((r) => ({
+      `SELECT seq, id, tbl, COALESCE(json_extract(doc, '$.title'), json_extract(doc, '$.name')) AS name, json_extract(doc, '$.num') AS num, trashed_at FROM trash_items${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY seq DESC LIMIT ?`,
+    ).all(...args, opts.limit + 1);
+    return {
+      items: rows.slice(0, opts.limit).map((r) => ({
         seq: r.seq,
         id: r.id,
         table: r.tbl,
         name: String(r.name ?? ""),
         num: typeof r.num === "number" ? r.num : null,
         trashedAt: r.trashed_at,
-      }));
+      })),
+      more: rows.length > opts.limit,
+    };
   }
 
   delete(table: Table, id: string): void {

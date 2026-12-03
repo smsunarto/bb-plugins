@@ -249,7 +249,7 @@ export class Win {
       batch: (ops: unknown, wid?: string) => this.write("batch", { ops, wid }),
       restore: (entries: unknown, wid?: string) => this.write("restore", { entries, wid }),
       untrash: (items: unknown, wid?: string) => this.write("untrash", { items, wid }),
-      trash: () => read(() => ws.trash())(),
+      trash: (input: { q?: string; before?: number }) => read(() => ws.trash(input))(),
       project: (call: unknown) => this.write("project", { call }),
       tag: (call: unknown) => this.write("tag", { call }),
     } as unknown as import("../data").Client;
