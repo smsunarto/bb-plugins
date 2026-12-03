@@ -345,7 +345,9 @@ function CodeTool(props: { plugin: Plugin; tool: Tool }) {
       <header className="pe-editor-head">
         <div>
           <p className="pe-label">Tool description · {props.plugin.name}</p>
-          <h2 className="pe-mono">{props.tool.name}</h2>
+          <h2 className="pe-mono" title={props.tool.name}>
+            {props.tool.name}
+          </h2>
         </div>
       </header>
       <Alert role="none">
@@ -554,7 +556,9 @@ function FileEditor(props: {
           <p className="pe-label">
             {KIND_LABEL[file.kind]} · {plugin.name}
           </p>
-          <h2 className="pe-mono">{file.path}</h2>
+          <h2 className="pe-mono" title={file.path}>
+            {file.path}
+          </h2>
         </div>
         {readOnly === null && (
           <div className="pe-actions">

@@ -273,7 +273,9 @@ function EditorHeader(props: {
           <RenameForm open={open} doc={subject.doc} onDone={() => setRenaming(false)} />
         ) : (
           <div className="pe-status-row">
-            <h2 className={subject.kind === "skill" ? "pe-mono" : undefined}>{f.title}</h2>
+            <h2 className={subject.kind === "skill" ? "pe-mono" : undefined} title={f.title}>
+              {f.title}
+            </h2>
             {subject.kind === "doc" && (
               <Button
                 type="button"
