@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
@@ -8,17 +8,23 @@ import {
   type OutlineItem,
   type RevealMessage,
   type ThreadRailProps,
-  type TimelineViewport,
 } from "./sdk.ts";
 import {
   MIN_PROMPTS,
-  NO_TARGETS,
-  firstPromptInView,
+  openingTargets,
   promptTargets,
-  type Landing,
-  type PromptOffset,
+  sameTargets,
   type PromptTargets,
 } from "./targets.ts";
+import {
+  measureTimeline,
+  scrollRowToTop,
+  scrollWasUndone,
+  scrollerBeside,
+} from "./timeline-dom.ts";
+
+/** Re-check the ends this long after scrolling stops, as bb's viewport does. */
+const SETTLE_MS = 120;
 
 /*
  * bb's outline's own controls: muted ink, a `state-hover` fill and foreground
@@ -29,31 +35,18 @@ import {
 const BUTTON_CLASS =
   "relative flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground pointer-coarse:before:absolute pointer-coarse:before:-inset-2 pointer-coarse:before:content-['']";
 
-/**
- * How far a timeline row sits below the top of the conversation's scroll
- * viewport, read from bb's DOM: the rail's `[data-scroll-overlay]` host shares
- * a parent with `[data-page-scroll-viewport]`, whose rows carry
- * `data-timeline-row-id`. Null when any of them is missing.
- */
-export function rowOffsetFromTop(rail: Element, rowId: string): number | null {
-  const scroller = rail
-    .closest("[data-scroll-overlay]")
-    ?.parentElement?.querySelector("[data-page-scroll-viewport]");
-  const row = scroller?.querySelector(`[data-timeline-row-id="${CSS.escape(rowId)}"]`);
-  if (!scroller || !row) return null;
-  return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-}
+type Direction = keyof PromptTargets;
 
 function NavButton({
   label,
   icon,
-  target,
-  onGo,
+  enabled,
+  onPress,
 }: {
   label: string;
   icon: string;
-  target: OutlineItem | null;
-  onGo: (target: OutlineItem) => void;
+  enabled: boolean;
+  onPress: () => void;
 }) {
   const isCoarse = usePointerCoarse();
   return (
@@ -63,9 +56,9 @@ function NavButton({
         <button
           type="button"
           aria-label={label}
-          aria-disabled={target === null}
+          aria-disabled={!enabled}
           onClick={() => {
-            if (target !== null) onGo(target);
+            if (enabled) onPress();
           }}
           className={BUTTON_CLASS}
         >
@@ -78,62 +71,73 @@ function NavButton({
 }
 
 /**
- * Up and down arrows under bb's thread outline that reveal the person's own
- * prompt just above or below the top of the view, loading history as needed.
+ * The arrows, mounted only while the rail shows and the thread has enough
+ * prompts, so a hidden navigator subscribes to nothing and reads no replies.
+ *
+ * Every click measures the mounted prompt rows at that moment and scrolls a
+ * mounted target into place itself, without bb's reveal highlight. bb's reveal
+ * (which loads history and highlights the row) is used only for a prompt bb
+ * has not mounted, and when bb undoes the scroll because the timeline is
+ * following its latest message.
  */
-export function PromptNavigator({ threadId, visible }: ThreadRailProps) {
-  const users = useConversationOutline(threadId, "user", { enabled: visible }).items;
+function ShownNavigator({ threadId, users }: { threadId: string; users: readonly OutlineItem[] }) {
+  // bb's viewport changes when rows mount or the settled view moves; re-measure then.
   const viewport = useTimelineViewport();
-  // Replies place the top only when no user message is in view; read them from then on.
+  // Replies place the top only when no user-message row is mounted; read them from then on.
   const [readReplies, setReadReplies] = useState(false);
-  const replies = useConversationOutline(threadId, "assistant", {
-    enabled: visible && readReplies,
-  }).items;
-  const [landing, setLanding] = useState<Landing | null>(null);
-  const navRef = useRef<HTMLElement>(null);
-  // Measure the first user message in view once per settled viewport, in a frame.
-  const [measured, setMeasured] = useState<(PromptOffset & { viewport: TimelineViewport }) | null>(
-    null,
-  );
-  const candidate = firstPromptInView(users, viewport);
-  useEffect(() => {
-    if (candidate === null || viewport === null) return;
-    const frame = requestAnimationFrame(() => {
-      const rail = navRef.current;
-      const offset = rail === null ? null : rowOffsetFromTop(rail, candidate);
-      if (offset !== null) setMeasured({ viewport, id: candidate, offset });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [candidate, viewport]);
+  const replies = useConversationOutline(threadId, "assistant", { enabled: readReplies }).items;
   const navigate = useBbNavigate() as unknown as { toThread: RevealMessage };
+  const navRef = useRef<HTMLElement>(null);
+  const [targets, setTargets] = useState<PromptTargets>(() => openingTargets(users));
 
-  const result = promptTargets({
-    users,
-    replies: readReplies ? replies : null,
-    viewport,
-    landing,
-    measured: measured?.viewport === viewport ? measured : null,
-  });
-  if (result.kind === "needs-replies" && !readReplies) setReadReplies(true);
-  // While the replies load, keep the last answer so the arrows do not flicker.
-  const [lastTargets, setLastTargets] = useState<PromptTargets>(NO_TARGETS);
-  if (
-    result.kind === "ready" &&
-    (result.targets.previous !== lastTargets.previous || result.targets.next !== lastTargets.next)
-  ) {
-    setLastTargets(result.targets);
-  }
-  const targets = result.kind === "ready" ? result.targets : lastTargets;
+  useEffect(() => {
+    const rail = navRef.current;
+    const scroller = rail === null || viewport === null ? null : scrollerBeside(rail);
+    if (scroller === null) return;
+    const update = () => {
+      const measured = measureTimeline(scroller, users, readReplies ? replies : null);
+      if (measured.needsReplies && !readReplies) setReadReplies(true);
+      if (measured.placement === null) return;
+      const next = promptTargets(users, measured.placement);
+      setTargets((current) => (sameTargets(current, next) ? current : next));
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = () => {
+      clearTimeout(timer);
+      timer = setTimeout(update, SETTLE_MS);
+    };
+    const frame = requestAnimationFrame(update);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      scroller.removeEventListener("scroll", onScroll);
+    };
+  }, [users, replies, readReplies, viewport]);
 
-  const go = useCallback(
-    (target: OutlineItem) => {
-      setLanding({ id: target.id, viewport });
-      navigate.toThread(threadId, { messageSeq: target.messageSeq });
-    },
-    [navigate, threadId, viewport],
-  );
+  const go = (direction: Direction) => {
+    const rail = navRef.current;
+    const scroller = rail === null ? null : scrollerBeside(rail);
+    if (scroller === null) return;
+    const measured = measureTimeline(scroller, users, readReplies ? replies : null);
+    const target =
+      measured.placement === null
+        ? targets[direction]
+        : promptTargets(users, measured.placement)[direction];
+    if (target === null) return;
+    const reveal = () => navigate.toThread(threadId, { messageSeq: target.messageSeq });
+    const row = measured.rows.get(target.id);
+    if (row === undefined) {
+      reveal();
+      return;
+    }
+    const expectedTop = scrollRowToTop(scroller, row);
+    // Following the latest message, bb undoes our scroll; only its reveal moves it then.
+    requestAnimationFrame(() => {
+      if (scrollWasUndone(scroller, row, expectedTop)) reveal();
+    });
+  };
 
-  if (viewport === null || users.length < MIN_PROMPTS) return null;
   return (
     <TooltipProvider delayDuration={200}>
       <nav
@@ -141,9 +145,29 @@ export function PromptNavigator({ threadId, visible }: ThreadRailProps) {
         aria-label="Your prompts"
         className="flex w-8 flex-col items-center gap-1 pointer-coarse:gap-4"
       >
-        <NavButton label="Previous prompt" icon="ChevronUp" target={targets.previous} onGo={go} />
-        <NavButton label="Next prompt" icon="ChevronDown" target={targets.next} onGo={go} />
+        <NavButton
+          label="Previous prompt"
+          icon="ChevronUp"
+          enabled={targets.previous !== null}
+          onPress={() => go("previous")}
+        />
+        <NavButton
+          label="Next prompt"
+          icon="ChevronDown"
+          enabled={targets.next !== null}
+          onPress={() => go("next")}
+        />
       </nav>
     </TooltipProvider>
   );
+}
+
+/**
+ * Up and down arrows under bb's thread outline that move to the person's own
+ * prompt just above or below the top of the view.
+ */
+export function PromptNavigator({ threadId, visible }: ThreadRailProps) {
+  const users = useConversationOutline(threadId, "user", { enabled: visible }).items;
+  if (!visible || users.length < MIN_PROMPTS) return null;
+  return <ShownNavigator threadId={threadId} users={users} />;
 }

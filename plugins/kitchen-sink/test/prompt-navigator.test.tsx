@@ -1,173 +1,162 @@
 import { describe, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import type { OutlineItem, TimelineViewport } from "../src/app/prompt-navigator/sdk.ts";
+import type { OutlineItem } from "../src/app/prompt-navigator/sdk.ts";
 import { threadRailSlot } from "../src/app/prompt-navigator/sdk.ts";
 import {
-  firstPromptInView,
+  openingTargets,
   promptTargets,
-  type TargetsInput,
+  type MountedPrompt,
+  type Placement,
 } from "../src/app/prompt-navigator/targets.ts";
+import { measureTimeline, scrollerBeside } from "../src/app/prompt-navigator/timeline-dom.ts";
 
 installDom();
 
 const { loadPluginApp } = await import("@get-bb/plugin-sdk/testing/app");
 
-const own = (n: number, seq = n * 10): OutlineItem => ({
-  id: `u${n}`,
-  messageSeq: seq,
-  senderThreadId: null,
-});
-const reply = (n: number, seq = n * 10 + 5): OutlineItem => ({
-  id: `a${n}`,
-  messageSeq: seq,
-  senderThreadId: null,
-});
 // u1..u5 at seq 10..50, each followed by its reply a1..a5 at 15..55; u3 came from another thread.
-const sent: OutlineItem = { id: "u3", messageSeq: 30, senderThreadId: "thr_sender" };
-const USERS = [own(1), own(2), sent, own(4), own(5)];
-const REPLIES = [reply(1), reply(2), reply(3), reply(4), reply(5)];
+const USERS: OutlineItem[] = [1, 2, 3, 4, 5].map((n) => ({
+  id: `u${n}`,
+  messageSeq: n * 10,
+  senderThreadId: n === 3 ? "thr_sender" : null,
+}));
+const REPLIES: OutlineItem[] = [1, 2, 3, 4, 5].map((n) => ({
+  id: `a${n}`,
+  messageSeq: n * 10 + 5,
+  senderThreadId: null,
+}));
 
-const view = (ids: string[], atLatest = false): TimelineViewport => ({
-  visibleMessageIds: ids,
-  atLatest,
+const rows = (...mounted: Array<[string, number]>): Placement => ({
+  kind: "rows",
+  mounted: mounted.map(([id, top]): MountedPrompt => ({ id, top })),
 });
 
-function targets(input: Partial<TargetsInput>) {
-  const result = promptTargets({
-    users: USERS,
-    replies: null,
-    viewport: null,
-    landing: null,
-    ...input,
-  });
-  if (result.kind !== "ready") return result.kind;
-  return { previous: result.targets.previous?.id ?? null, next: result.targets.next?.id ?? null };
+function targets(placement: Placement | null) {
+  const result = promptTargets(USERS, placement);
+  return { previous: result.previous?.id ?? null, next: result.next?.id ?? null };
 }
 
-describe("promptTargets", () => {
-  test("a prompt at the top steps to its neighbours", () => {
-    expect(targets({ viewport: view(["u2", "a2"]) })).toEqual({ previous: "u1", next: "u4" });
+describe("promptTargets from measured rows", () => {
+  test("a prompt at the top (bb's 16px landing) steps to its neighbours", () => {
+    expect(targets(rows(["u1", -900], ["u2", 16], ["u4", 800]))).toEqual({
+      previous: "u1",
+      next: "u4",
+    });
   });
 
   test("skips messages other threads sent", () => {
-    expect(targets({ viewport: view(["u4", "a4"]) })).toEqual({ previous: "u2", next: "u5" });
-    expect(targets({ viewport: view(["u3", "a3"]) })).toEqual({ previous: "u2", next: "u4" });
+    expect(targets(rows(["u3", -400], ["u4", 16], ["u5", 700]))).toEqual({
+      previous: "u2",
+      next: "u5",
+    });
   });
 
-  test("inside a reply, Previous is that turn's prompt and Next the prompt below", () => {
-    expect(targets({ viewport: view(["a1", "u2"]) })).toEqual({ previous: "u1", next: "u2" });
+  // Review 1: tool output between prompts 2 and 3 fills the view, so bb's
+  // viewport reports no message ids; the mounted rows still place the top.
+  test("review 1: tool output filling the view between u2 and u3", () => {
+    expect(targets(rows(["u1", -2400], ["u2", -900], ["u4", 1900]))).toEqual({
+      previous: "u2",
+      next: "u4",
+    });
+  });
+
+  // Review 2: after revealing u4, scrolling 60px down puts its start 44px above
+  // the top; Previous reveals u4's start, not u2.
+  test("review 2: a revealed prompt scrolled 44px above the top is Previous", () => {
+    expect(targets(rows(["u2", -1200], ["u4", -44], ["u5", 900]))).toEqual({
+      previous: "u4",
+      next: "u5",
+    });
+  });
+
+  // Review 3: the first prompt in view is 350px down; it is Next, not the one after it.
+  test("review 3: a prompt 350px below the top is Next", () => {
+    expect(targets(rows(["u2", -900], ["u4", 350], ["u5", 1400]))).toEqual({
+      previous: "u2",
+      next: "u4",
+    });
+  });
+
+  // Review 4: 100px inside a long prompt, its start (-84px) is above the top.
+  test("review 4: inside a long prompt, Previous is that prompt's start", () => {
+    expect(targets(rows(["u2", -2000], ["u4", -84]))).toEqual({ previous: "u4", next: "u5" });
+  });
+
+  // Review 5: at maximum scroll with a short final reply, the last prompt sits
+  // below the top; Next keeps it.
+  test("review 5: the last prompt below the top at maximum scroll is still Next", () => {
+    expect(targets(rows(["u4", -600], ["u5", 350]))).toEqual({ previous: "u4", next: "u5" });
+  });
+
+  test("prompts not mounted take their side from outline order", () => {
+    // Only u4 mounted, 300px down: u1, u2 are above; u5 (unmounted) is after u4.
+    expect(targets(rows(["u4", 300]))).toEqual({ previous: "u2", next: "u4" });
+    expect(targets(rows(["u2", -3000]))).toEqual({ previous: "u2", next: "u4" });
   });
 
   test("ends have no target", () => {
-    expect(targets({ viewport: view(["u1", "a1"]) })).toEqual({ previous: null, next: "u2" });
-    expect(targets({ viewport: view(["u5", "a5"]) })).toEqual({ previous: "u4", next: null });
+    expect(targets(rows(["u1", 16], ["u2", 900]))).toEqual({ previous: null, next: "u2" });
+    expect(targets(rows(["u4", -900], ["u5", 16]))).toEqual({ previous: "u4", next: null });
   });
 
-  test("at the latest message Next has no target", () => {
-    expect(targets({ viewport: view(["a4", "u5", "a5"], true) })).toEqual({
-      previous: "u4",
-      next: null,
-    });
+  test("a turn with no mounted prompt is placed by a reply's sequence", () => {
+    expect(targets({ kind: "sequence", seq: 25 })).toEqual({ previous: "u2", next: "u4" });
+    expect(targets({ kind: "sequence", seq: 55 })).toEqual({ previous: "u5", next: null });
   });
 
-  test("with no user message in view it asks for the replies, then places the top by them", () => {
-    expect(targets({ viewport: view(["a2"]) })).toBe("needs-replies");
-    expect(targets({ viewport: view(["a2"]), replies: REPLIES })).toEqual({
-      previous: "u2",
-      next: "u4",
-    });
-    expect(targets({ viewport: view(["a5"], true), replies: REPLIES })).toEqual({
-      previous: "u5",
-      next: null,
-    });
+  test("no placement has no targets", () => {
+    expect(targets(null)).toEqual({ previous: null, next: null });
+    expect(targets(rows(["x9", 0]))).toEqual({ previous: null, next: null });
   });
 
-  test("no viewport has no targets", () => {
-    expect(targets({})).toEqual({ previous: null, next: null });
-  });
-
-  test("before bb reports the view, the thread is taken to be at its latest message", () => {
-    expect(targets({ viewport: view([]) })).toEqual({ previous: "u5", next: null });
-  });
-
-  test("a landing holds the position until the reveal settles and while its prompt is in view", () => {
-    const before = view(["a5"], true);
-    const landing = { id: "u4", viewport: before };
-    // Not settled yet: the old viewport still says atLatest, which must not disable Next.
-    expect(targets({ viewport: before, landing, replies: REPLIES })).toEqual({
-      previous: "u2",
-      next: "u5",
-    });
-    // Settled with the previous reply's tail above the prompt: still u4.
-    expect(targets({ viewport: view(["a3", "u4", "a4"]), landing })).toEqual({
-      previous: "u2",
-      next: "u5",
-    });
-    // Scrolled away from u4: the viewport decides again.
-    expect(targets({ viewport: view(["a1", "u2"]), landing })).toEqual({
-      previous: "u1",
-      next: "u2",
-    });
+  test("a thread opens at its latest message", () => {
+    const opening = openingTargets(USERS);
+    expect([opening.previous?.id, opening.next]).toEqual(["u5", null]);
   });
 });
 
-describe("prompt measured at the top", () => {
-  test("firstPromptInView names the first user message in view", () => {
-    expect(firstPromptInView(USERS, view(["a3", "u4", "a4"]))).toBe("u4");
-    expect(firstPromptInView(USERS, view(["u4", "a4"]))).toBe("u4");
-    expect(firstPromptInView(USERS, view(["a4"]))).toBeNull();
-    expect(firstPromptInView(USERS, null)).toBeNull();
+describe("measureTimeline", () => {
+  /** A pane: rows in the scroll viewport, and the rail in the overlay beside it. */
+  function pane(rowTops: Array<[string, number]>) {
+    document.body.innerHTML = `<div><div data-page-scroll-viewport></div><div data-scroll-overlay><nav></nav></div></div>`;
+    const scroller = document.querySelector<HTMLElement>("[data-page-scroll-viewport]")!;
+    scroller.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+    for (const [id, top] of rowTops) {
+      const row = document.createElement("div");
+      row.dataset.timelineRowId = id;
+      row.getBoundingClientRect = () => ({ top: 100 + top }) as DOMRect;
+      scroller.append(row);
+    }
+    return { scroller, rail: document.querySelector("nav")! };
+  }
+
+  test("finds the scroll viewport beside the rail and measures user rows only", () => {
+    const { scroller, rail } = pane([
+      ["a1", -1500],
+      ["u2", -900],
+      ["tool-x", -300],
+      ["u4", 350],
+    ]);
+    expect(scrollerBeside(rail)).toBe(scroller);
+    const measured = measureTimeline(scroller, USERS, null);
+    expect(measured.placement).toEqual(rows(["u2", -900], ["u4", 350]));
+    expect([...measured.rows.keys()]).toEqual(["u2", "u4"]);
+    expect(measured.needsReplies).toBe(false);
   });
 
-  test("a prompt bb revealed (16px down, under the previous reply's tail) is the top", () => {
-    // Without the measurement, Next would re-target u4 itself.
-    const tail = view(["a3", "u4", "a4"]);
-    expect(targets({ viewport: tail })).toEqual({ previous: "u2", next: "u4" });
-    expect(targets({ viewport: tail, measured: { id: "u4", offset: 16 } })).toEqual({
-      previous: "u2",
-      next: "u5",
+  test("with no user row mounted it asks for replies, then places the top by one", () => {
+    const { scroller } = pane([
+      ["tool-x", -300],
+      ["a2", -200],
+    ]);
+    expect(measureTimeline(scroller, USERS, null)).toMatchObject({
+      placement: null,
+      needsReplies: true,
     });
-    expect(
-      targets({ viewport: view(["a4", "u5", "a5"]), measured: { id: "u5", offset: 16 } }),
-    ).toEqual({ previous: "u4", next: null });
-  });
-
-  test("a prompt further down leaves the top in the reply above it", () => {
-    expect(
-      targets({ viewport: view(["a3", "u4", "a4"]), measured: { id: "u4", offset: 400 } }),
-    ).toEqual({ previous: "u2", next: "u4" });
-  });
-
-  test("a prompt cut off at the top is above it, so Previous reveals its start", () => {
-    expect(targets({ viewport: view(["u4", "a4"]), measured: { id: "u4", offset: -71 } })).toEqual({
-      previous: "u4",
-      next: "u5",
+    expect(measureTimeline(scroller, USERS, REPLIES).placement).toEqual({
+      kind: "sequence",
+      seq: 25,
     });
-    expect(targets({ viewport: view(["u4", "a4"]), measured: { id: "u4", offset: -5 } })).toEqual({
-      previous: "u2",
-      next: "u5",
-    });
-  });
-
-  test("a measurement of another prompt is ignored", () => {
-    expect(targets({ viewport: view(["u4", "a4"]), measured: { id: "u2", offset: -71 } })).toEqual({
-      previous: "u2",
-      next: "u5",
-    });
-  });
-});
-
-describe("landing and loading edges", () => {
-  test("a landing lapses once an earlier prompt is the first user message in view", () => {
-    const landing = { id: "u4", viewport: view(["a5"]) };
-    expect(targets({ viewport: view(["u2", "a2", "u4"]), landing })).toEqual({
-      previous: "u1",
-      next: "u4",
-    });
-  });
-
-  test("a reply the replies list does not have yet keeps the last answer", () => {
-    expect(targets({ viewport: view(["a9"]), replies: REPLIES })).toBe("needs-replies");
   });
 });
 
