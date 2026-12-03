@@ -15,6 +15,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useKeepPageOnEscape } from "./escape.ts";
 import { ChangesList } from "./page/changes-nav.tsx";
+import { usePagePhoneList } from "./page/phone-list.ts";
 import { ReviewPage } from "./page/review-page.tsx";
 
 type PanelProps = { subPath: string };
@@ -28,14 +29,20 @@ export function ReviewPanel({ subPath }: PanelProps) {
 /**
  * The nav panel's sidebar: the Changes nav. In a phone drawer it fills the column and scrolls its
  * own list, so its footer sits at the screen's edge rather than above the home indicator's strip.
+ * While the sidebar is a phone drawer and the page draws the list itself, the drawer leaves it out
+ * and keeps only bb's "Back to app" row, so the list shows once. bb draws its usual sidebar only
+ * for panels that register none, which a plugin cannot choose per viewport. An inline sidebar
+ * beside a narrow page keeps its list: emptied, it would leave a bare column.
  */
 export function ReviewSidebar({ subPath }: PanelProps) {
   const compact = useIsCompactViewport();
+  const pageList = usePagePhoneList(subPath) && compact;
   const root = useRef<HTMLDivElement>(null);
-  useSidebarColumnFill(root, compact);
+  // Only a drawer with the list in it has anything to fill the column with.
+  useSidebarColumnFill(root, compact && !pageList);
   return (
     <div ref={root} className="flex min-h-0 min-w-0 flex-col">
-      <ChangesList subPath={subPath} variant="nav" drawer={compact} />
+      {pageList ? null : <ChangesList subPath={subPath} variant="nav" drawer={compact} />}
     </div>
   );
 }

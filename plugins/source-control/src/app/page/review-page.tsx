@@ -50,6 +50,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending, TEXT_LINK } from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
+import { usePhoneViewport, usePublishPhoneList } from "./phone-list.ts";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
@@ -964,6 +965,12 @@ function Review({ location, width }: { location: Here; width: number }) {
   );
 }
 
+/** The phone page's Changes list. While it is drawn, the sidebar drawer leaves the list to it. */
+function PhoneList({ subPath }: { subPath: string }) {
+  usePublishPhoneList();
+  return <ChangesList subPath={subPath} variant="phone" />;
+}
+
 function NoSelection() {
   return (
     <div className="flex flex-1 items-center justify-center p-8" data-testid="sc-review-empty">
@@ -1017,6 +1024,8 @@ function ReviewFrame({
   subPath: string;
 }) {
   const { key } = location;
+  // A narrow viewport means a phone-wide page now, a render before its measured width says so.
+  const phoneList = usePhoneViewport() || (width !== null && width < PHONE);
   return (
     <div
       ref={root}
@@ -1030,8 +1039,8 @@ function ReviewFrame({
         <AskHost changeKey={key} phone={width < PHONE}>
           {key ? (
             <Review key={key} location={{ ...location, key }} width={width} />
-          ) : width < PHONE ? (
-            <ChangesList subPath={subPath} variant="phone" />
+          ) : phoneList ? (
+            <PhoneList subPath={subPath} />
           ) : (
             <NoSelection />
           )}
