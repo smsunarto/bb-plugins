@@ -1729,6 +1729,22 @@
   }
 }
 
+/* workaround:monokai/hide-prompt-stack-activity begin */
+/* The user hides two of bb's prompt-stack cards: the background activity card
+ * (bb labels it Background agents, Background commands, or Background
+ * activity) and the Active child threads card. The rule lives in the theme so
+ * it applies from the first frame; a content script's <style> arrives after
+ * bb has painted the cards. Each selector names one card by the static
+ * aria-label bb's PromptStackCard renders, as a direct child of the stack
+ * grid, so every other card stays and a hidden card leaves no grid gap. */
+[data-promptbox-shell] > div:first-child > section[aria-label="Background agents"],
+[data-promptbox-shell] > div:first-child > section[aria-label="Background commands"],
+[data-promptbox-shell] > div:first-child > section[aria-label="Background activity"],
+[data-promptbox-shell] > div:first-child > section[aria-label="Child threads"] {
+  display: none;
+}
+/* workaround:monokai/hide-prompt-stack-activity end */
+
 /* Capy's halftone backdrop, held still: a 6px lattice of 2px squares in
  * Capy's shader ink. Two half-lattices take separate masks, so density rises
  * in steps toward the top corners. A thresholded fractal noise in each mask

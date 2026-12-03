@@ -1,0 +1,263 @@
+<div class="grid gap-2 grid-cols-[minmax(0,1fr)]">
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="captain"
+    data-bb-plugin-scope-captain=""
+    class="contents"
+  >
+    <section
+      aria-label="captain"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="kitchen-sink"
+    data-bb-plugin-scope-kitchen-sink=""
+    class="contents"
+  >
+    <section
+      aria-label="kitchen-sink"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="kitchen-sink"
+    data-bb-plugin-scope-kitchen-sink=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="provider-codex"
+    data-bb-plugin-scope-provider-codex=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="scheduled-send"
+    data-bb-plugin-scope-scheduled-send=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="source-control"
+    data-bb-plugin-scope-source-control=""
+    class="contents"
+  >
+    <section
+      aria-label="source-control"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <section
+    aria-label="Child threads"
+    class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden"
+    style="min-height: 32px"
+  >
+    <button
+      type="button"
+      id="thread-prompt-banner-child-threads-toggle"
+      aria-expanded="false"
+      aria-controls="thread-prompt-banner-child-threads-body"
+      aria-label="1 active child thread"
+      class="bg-background/70 shadow-xs ring-1 ring-border/60 flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-background/80 group/disclosure"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        color="currentColor"
+        class="animate-shine-icon text-foreground size-3.5 shrink-0"
+        aria-hidden="true"
+        data-icon="ChildThread"
+        data-icon-root=""
+      >
+        <path d=""></path>
+        <path d=""></path>
+        <path d=""></path>
+        <path d=""></path></svg
+      ><span class="animate-shine text-foreground min-w-0 flex-1 truncate text-left font-normal"
+        >Active child threads</span
+      ><span class="ml-auto mr-px flex w-6 shrink-0 items-center justify-center"
+        ><span
+          class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-surface-recessed px-1 text-2xs leading-none tabular-nums text-subtle-foreground"
+          >1</span
+        ></span
+      >
+    </button>
+    <section
+      id="thread-prompt-banner-child-threads-body"
+      role="region"
+      aria-labelledby="thread-prompt-banner-child-threads-toggle"
+      aria-hidden="true"
+      inert=""
+      class="grid overflow-hidden transition-[grid-template-rows,opacity,border-color] duration-200 ease-out pointer-events-none grid-rows-[0fr] opacity-0 border-t border-transparent"
+    >
+      <div class="overflow-hidden bg-popover"></div>
+    </section>
+  </section>
+  <section
+    aria-label="Question"
+    data-testid="user-question-banner"
+    data-expanded=""
+    class="@container mb-2 flex min-h-0 min-w-0 max-w-full flex-col overflow-hidden rounded-lg border border-border bg-surface-recessed text-xs text-muted-foreground"
+    data-sticky-footer-flex=""
+    style="max-height: 992px"
+  >
+    <div
+      class="flex min-h-9 shrink-0 items-center gap-2 pl-3 pr-1.5 border-b border-border-hairline py-1.5"
+    >
+      <button
+        type="button"
+        aria-controls="_r_44_"
+        aria-expanded="true"
+        aria-label="Question"
+        class="flex min-h-7 min-w-0 flex-1 items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <span class="flex min-w-0 flex-1 items-start gap-2"
+          ><span class="flex h-[1lh] shrink-0 items-center text-xs"
+            ><span
+              aria-hidden="true"
+              class="size-2 shrink-0 rounded-full ring-[3px] bg-attention ring-surface-attention"
+            ></span></span
+          ><span
+            title="Fixture text"
+            class="min-w-0 text-xs font-medium text-foreground whitespace-normal"
+            >Fixture text</span
+          ></span
+        ></button
+      ><button
+        type="button"
+        aria-controls="_r_44_"
+        aria-expanded="true"
+        aria-label="Hide details"
+        class="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          color="currentColor"
+          class="size-3.5 transition-transform duration-200 rotate-180"
+          data-icon="ChevronDown"
+          data-icon-root=""
+        >
+          <path d=""></path>
+        </svg>
+      </button>
+    </div>
+    <div
+      id="_r_44_"
+      class="min-h-0 max-h-[min(32rem,50dvh)] touch-pan-y overflow-y-auto overscroll-contain px-3 pb-3 pt-2.5"
+    >
+      <div>
+        <div>
+          <div
+            tabindex="-1"
+            data-question-form="true"
+            class="-m-1 flex min-h-0 flex-col rounded-md p-1 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <div>
+              <fieldset class="min-w-0">
+                <legend class="sr-only">Fixture text</legend>
+                <div
+                  data-markdown-preview=""
+                  class="max-w-none break-words [&amp;_[id]]:scroll-mt-12 text-xs font-medium text-foreground"
+                >
+                  <p class="mb-2 text-foreground last:mb-0">Fixture text</p>
+                </div>
+                <div class="space-y-0.5 mt-1">
+                  <div>
+                    <button
+                      type="button"
+                      aria-pressed="false"
+                      aria-keyshortcuts="1"
+                      class="flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-state-hover"
+                    >
+                      <span
+                        class="flex size-4 shrink-0 items-center justify-center border rounded-full border-input"
+                      ></span
+                      ><span class="min-w-0 flex-1"
+                        ><span class="block text-xs text-foreground">Fixture text</span
+                        ><span class="mt-0.5 block text-xs leading-snug text-muted-foreground"
+                          >Fixture text</span
+                        ></span
+                      ><kbd
+                        aria-hidden="true"
+                        class="shrink-0 text-xs font-normal text-subtle-foreground"
+                        >1</kbd
+                      >
+                    </button>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      aria-pressed="false"
+                      aria-keyshortcuts="2"
+                      class="flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-state-hover"
+                    >
+                      <span
+                        class="flex size-4 shrink-0 items-center justify-center border rounded-full border-input"
+                      ></span
+                      ><span class="min-w-0 flex-1"
+                        ><span class="block text-xs text-foreground">Fixture text</span
+                        ><span class="mt-0.5 block text-xs leading-snug text-muted-foreground"
+                          >Fixture text</span
+                        ></span
+                      ><kbd
+                        aria-hidden="true"
+                        class="shrink-0 text-xs font-normal text-subtle-foreground"
+                        >2</kbd
+                      >
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed="false"
+                    aria-keyshortcuts="3"
+                    class="flex w-full items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-state-hover"
+                  >
+                    <span
+                      class="flex size-4 shrink-0 items-center justify-center border rounded-full border-input"
+                    ></span
+                    ><span class="min-w-0 flex-1"
+                      ><span class="block text-xs text-foreground">Fixture text</span></span
+                    ><kbd
+                      aria-hidden="true"
+                      class="shrink-0 text-xs font-normal text-subtle-foreground"
+                      >3</kbd
+                    >
+                  </button>
+                </div>
+              </fieldset>
+            </div>
+            <div class="flex shrink-0 items-center justify-between gap-2 mt-3">
+              <button
+                class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active h-8 rounded-md px-3 text-xs"
+                type="button"
+                aria-keyshortcuts="Control+."
+              >
+                Fixture text
+              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 bg-foreground text-background hover:bg-foreground/90 h-8 rounded-md px-3 text-xs"
+                  type="button"
+                  aria-keyshortcuts="Control+Enter"
+                  disabled=""
+                >
+                  Fixture text
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>

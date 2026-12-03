@@ -1,0 +1,433 @@
+<div class="grid gap-2 grid-cols-[minmax(0,1fr)]">
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="captain"
+    data-bb-plugin-scope-captain=""
+    class="contents"
+  >
+    <section
+      aria-label="captain"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="kitchen-sink"
+    data-bb-plugin-scope-kitchen-sink=""
+    class="contents"
+  >
+    <section
+      aria-label="kitchen-sink"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="kitchen-sink"
+    data-bb-plugin-scope-kitchen-sink=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="provider-codex"
+    data-bb-plugin-scope-provider-codex=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="scheduled-send"
+    data-bb-plugin-scope-scheduled-send=""
+    class="contents"
+  ></div>
+  <div
+    data-bb-plugin-root=""
+    data-bb-plugin="source-control"
+    data-bb-plugin-scope-source-control=""
+    class="contents"
+  >
+    <section
+      aria-label="source-control"
+      class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"
+    ></section>
+  </div>
+  <section
+    aria-label="Background commands"
+    class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden"
+    style="min-height: 32px"
+  >
+    <div
+      class="bg-background/70 shadow-xs ring-1 ring-border/60 flex items-center rounded-none p-0"
+    >
+      <div
+        class="flex min-h-8 w-full min-w-0 cursor-default items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground"
+        aria-label="Background command: fixture"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          color="currentColor"
+          class="animate-shine-icon text-foreground size-3.5 shrink-0"
+          aria-hidden="true"
+          data-icon="Terminal"
+          data-icon-root=""
+        >
+          <path d=""></path>
+          <path d=""></path>
+          <path d=""></path></svg
+        ><span class="flex min-w-0 flex-1 items-center gap-1 text-left"
+          ><span class="shrink-0 whitespace-nowrap text-muted-foreground"
+            >Running background command:</span
+          ><span
+            class="min-w-0 truncate animate-shine font-medium text-foreground"
+            title="Fixture text"
+            >Fixture text</span
+          ></span
+        ><span class="flex shrink-0 items-center gap-1 whitespace-nowrap text-subtle-foreground"
+          ><span class="tabular-nums">3m 48s</span><span aria-hidden="true">·</span
+          ><button
+            type="button"
+            class="relative cursor-pointer rounded-sm text-muted-foreground underline decoration-transparent underline-offset-2 transition-colors after:absolute after:-inset-x-1.5 after:-inset-y-2 after:content-[''] hover:text-destructive-text hover:decoration-current focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-label="Stop fixture"
+          >
+            Stop
+          </button></span
+        >
+      </div>
+    </div>
+  </section>
+  <section
+    aria-label="Child threads"
+    class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden"
+    style="min-height: 32px"
+  >
+    <button
+      type="button"
+      id="thread-prompt-banner-child-threads-toggle"
+      aria-expanded="false"
+      aria-controls="thread-prompt-banner-child-threads-body"
+      aria-label="1 active child thread"
+      class="bg-background/70 shadow-xs ring-1 ring-border/60 flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-background/80 group/disclosure"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        color="currentColor"
+        class="animate-shine-icon text-foreground size-3.5 shrink-0"
+        aria-hidden="true"
+        data-icon="ChildThread"
+        data-icon-root=""
+      >
+        <path d=""></path>
+        <path d=""></path>
+        <path d=""></path>
+        <path d=""></path></svg
+      ><span class="animate-shine text-foreground min-w-0 flex-1 truncate text-left font-normal"
+        >Active child threads</span
+      ><span class="ml-auto mr-px flex w-6 shrink-0 items-center justify-center"
+        ><span
+          class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-surface-recessed px-1 text-2xs leading-none tabular-nums text-subtle-foreground"
+          >1</span
+        ></span
+      >
+    </button>
+    <section
+      id="thread-prompt-banner-child-threads-body"
+      role="region"
+      aria-labelledby="thread-prompt-banner-child-threads-toggle"
+      aria-hidden="true"
+      inert=""
+      class="grid overflow-hidden transition-[grid-template-rows,opacity,border-color] duration-200 ease-out pointer-events-none grid-rows-[0fr] opacity-0 border-t border-transparent"
+    >
+      <div class="overflow-hidden bg-popover"></div>
+    </section>
+  </section>
+  <section
+    aria-label="Thread context before sending"
+    class="rounded-lg border border-border bg-surface-raised-solid overflow-hidden"
+    style="min-height: 35px"
+  >
+    <div class="flex items-center gap-0.5 text-xs text-muted-foreground p-1">
+      <div
+        data-bb-plugin-root=""
+        data-bb-plugin="source-control"
+        data-bb-plugin-scope-source-control=""
+        class="contents"
+      >
+        <span role="group" aria-label="Source Control" class="contents"
+          ><span
+            data-bb-plugin="source-control"
+            data-testid="sc-strip"
+            class="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap @max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1"
+            title="Fixture text"
+            data-bb-plugin-scope-source-control=""
+            ><span
+              class="flex max-w-full min-w-0 shrink-0 items-center gap-1.5 font-medium text-foreground max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]"
+              ><svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                color="currentColor"
+                class="size-3.5 shrink-0 text-foreground"
+                aria-hidden="true"
+                data-icon="GitBranch"
+                data-icon-root=""
+              >
+                <path d=""></path>
+                <path d=""></path>
+                <circle cx="5" cy="5" r="2" stroke="currentColor" stroke-width="1.5"></circle>
+                <circle cx="19" cy="5" r="2" stroke="currentColor" stroke-width="1.5"></circle>
+                <circle cx="5" cy="19" r="2" stroke="currentColor" stroke-width="1.5"></circle></svg
+              ><span class="min-w-0 truncate">Unpushed</span></span
+            ><span
+              class="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch"
+              ><span class="text-muted-foreground min-w-0 truncate">Fixture text</span
+              ><span class="text-(--tertiary-foreground) shrink-0">Fixture text</span></span
+            ></span
+          ></span
+        >
+      </div>
+      <div
+        data-bb-plugin-root=""
+        data-bb-plugin="source-control"
+        data-bb-plugin-scope-source-control=""
+        class="contents"
+      ></div>
+    </div>
+  </section>
+  <section
+    aria-label="Queued messages"
+    class="border border-border relative z-10 flex min-h-0 flex-col overflow-hidden bg-surface-raised-solid shadow-lift -mb-5 rounded-xl rounded-b-none border-b-0 pb-3 transition-[height,margin,border-radius,padding] duration-[260ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+    style="height: 102px"
+  >
+    <header data-queued-messages-mode="drawer" class="shrink-0">
+      <button
+        type="button"
+        aria-label="Toggle queued messages"
+        aria-expanded="true"
+        aria-controls="_r_30_"
+        class="flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-state-hover focus-visible:bg-state-hover active:bg-state-hover border-b border-border/35"
+      >
+        <span class="font-normal">Fixture text</span
+        ><span class="ml-auto mr-px flex w-6 shrink-0 items-center justify-center"
+          ><span
+            data-queued-messages-count=""
+            class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-surface-recessed px-1 text-2xs leading-none tabular-nums text-subtle-foreground relative overflow-hidden"
+            ><span class="">1</span></span
+          ></span
+        >
+      </button>
+    </header>
+    <div
+      class="relative min-h-0 flex-1"
+      id="_r_30_"
+      data-queued-messages-scroll-frame=""
+      aria-hidden="false"
+    >
+      <div
+        data-queued-messages-scroll=""
+        class="h-full min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain"
+        tabindex="0"
+      >
+        <div aria-hidden="true" class="h-px w-full"></div>
+        <ul class="group/queue pt-1">
+          <li
+            data-queued-message-row=""
+            data-queued-message-id="qmsg_tk4ifmseuh"
+            data-queued-message-group-boundary-row=""
+            class="group/dispatch-row relative border-b border-border/35 px-2.5 py-0.5"
+          >
+            <div class="flex items-center gap-1.5">
+              <button
+                class="cursor-pointer gap-2 whitespace-nowrap text-sm font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active py-2 -ml-2 flex h-7 w-5 shrink-0 touch-none items-center justify-center rounded-md px-0.5 text-muted-foreground"
+                type="button"
+                disabled=""
+                aria-label="Reorder queued message 1"
+                role="button"
+                tabindex="0"
+                aria-disabled="true"
+                aria-roledescription="sortable"
+                aria-describedby="DndDescribedBy-0"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  color="currentColor"
+                  class="size-3.5 shrink-0 opacity-0 transition-opacity"
+                  aria-hidden="true"
+                  data-icon="DragDropVertical"
+                  data-icon-root=""
+                >
+                  <path d=""></path>
+                  <path d=""></path>
+                  <path d=""></path>
+                  <path d=""></path>
+                  <path d=""></path>
+                  <path d=""></path>
+                </svg>
+              </button>
+              <div class="min-w-0 flex-1 py-1">
+                <div class="flex min-w-0 items-center gap-1">
+                  <div class="min-w-0 flex-1 overflow-hidden text-foreground" title="Fixture text">
+                    <span class="block min-w-0 truncate !text-xs !leading-4"
+                      ><span>Fixture text </span></span
+                    >
+                  </div>
+                </div>
+              </div>
+              <div
+                data-queued-message-actions=""
+                class="bg-surface-raised-solid before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-4 before:bg-gradient-to-r before:from-transparent before:to-surface-raised-solid before:content-[''] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 items-center gap-0.5 rounded-md opacity-0 transition-opacity duration-[120ms] ease-out md:flex max-md:hidden group-hover/dispatch-row:pointer-events-auto group-hover/dispatch-row:opacity-100 group-focus-within/dispatch-row:pointer-events-auto group-focus-within/dispatch-row:opacity-100"
+              >
+                <button
+                  class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active shrink-0 text-muted-foreground size-7"
+                  type="button"
+                  aria-label="Send queued message 1 now"
+                  data-state="closed"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="24"
+                    height="24"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    color="currentColor"
+                    class="size-4"
+                    aria-hidden="true"
+                    data-icon="Sent"
+                    data-icon-root=""
+                  >
+                    <path d=""></path>
+                    <path d=""></path>
+                  </svg></button
+                ><button
+                  class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active shrink-0 text-muted-foreground size-7"
+                  type="button"
+                  aria-label="Edit queued message 1"
+                  data-state="closed"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="24"
+                    height="24"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    color="currentColor"
+                    class="size-4"
+                    aria-hidden="true"
+                    data-icon="Edit"
+                    data-icon-root=""
+                  >
+                    <path d=""></path>
+                    <path d=""></path>
+                    <path d=""></path>
+                  </svg></button
+                ><button
+                  class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active shrink-0 text-muted-foreground hover:text-destructive max-md:text-destructive size-7"
+                  type="button"
+                  aria-label="Delete queued message 1"
+                  data-state="closed"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="24"
+                    height="24"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    color="currentColor"
+                    class="size-4"
+                    aria-hidden="true"
+                    data-icon="Trash2"
+                    data-icon-root=""
+                  >
+                    <path d=""></path>
+                    <path d=""></path>
+                    <path d=""></path>
+                    <path d=""></path>
+                  </svg>
+                </button>
+              </div>
+              <button
+                class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&amp;_[data-icon-root]]:pointer-events-none [&amp;_[data-icon-root]]:size-4 [&amp;_[data-icon-root]]:shrink-0 hover:bg-state-hover hover:text-foreground aria-pressed:bg-state-active aria-pressed:text-foreground aria-pressed:hover:bg-state-active data-[state=open]:bg-state-active data-[state=open]:text-foreground data-[state=open]:hover:bg-state-active bg-surface-raised-solid before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-4 before:bg-gradient-to-r before:from-transparent before:to-surface-raised-solid before:content-[''] pointer-events-none absolute right-2.5 top-1/2 shrink-0 -translate-y-1/2 text-muted-foreground opacity-0 transition-opacity duration-[120ms] ease-out md:hidden group-hover/dispatch-row:pointer-events-auto group-hover/dispatch-row:opacity-100 group-focus-within/dispatch-row:pointer-events-auto group-focus-within/dispatch-row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 size-7"
+                type="button"
+                aria-label="Queued message 1 actions"
+                aria-expanded="false"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  color="currentColor"
+                  class="size-4"
+                  aria-hidden="true"
+                  data-icon="MoreHorizontal"
+                  data-icon-root=""
+                >
+                  <path d=""></path>
+                </svg>
+              </button>
+            </div>
+          </li>
+        </ul>
+        <div id="DndDescribedBy-0" style="display: none">Fixture text</div>
+        <div
+          id="DndLiveRegion-0"
+          role="status"
+          aria-live="assertive"
+          aria-atomic="true"
+          style="
+            position: fixed;
+            top: 0px;
+            left: 0px;
+            width: 1px;
+            height: 1px;
+            margin: -1px;
+            border: 0px;
+            padding: 0px;
+            overflow: hidden;
+            clip: rect(0px, 0px, 0px, 0px);
+            clip-path: inset(100%);
+            white-space: nowrap;
+          "
+        ></div>
+        <div aria-hidden="true" class="h-px w-full"></div>
+      </div>
+    </div>
+    <div class="shrink-0">
+      <button
+        type="button"
+        aria-expanded="true"
+        aria-controls="_r_30_"
+        aria-label="Collapse queued messages"
+        class="flex w-full cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground rounded-none -mb-3 min-h-7.5 pb-3"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          color="currentColor"
+          class="size-3.5"
+          aria-hidden="true"
+          data-icon="ChevronUp"
+          data-icon-root=""
+        >
+          <path d=""></path>
+        </svg>
+      </button>
+    </div>
+  </section>
+</div>
