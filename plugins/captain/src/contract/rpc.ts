@@ -179,6 +179,7 @@ const blockedItem = z
     plan: z.string().nullable().optional(),
     browser: browserSession.nullable().optional(),
     formIndex: z.number().int().nonnegative().optional(),
+    rev: z.string().max(64).optional(),
     task: z.string().nullable(),
     role: z.string().nullable(),
     since: z.number(),
@@ -215,6 +216,8 @@ export const crewOfTag = (threadId: string) => `crew-of:${threadId}`;
 
 /** Later and Skip may write only these `notices` keys; the check's own keys stay its own. */
 export const DEFERRABLE_KEY = /^(ask|blocked|health):[A-Za-z0-9_:.-]{1,200}$/u;
+/** A row Dismiss can take back: every deferrable row, and a note. */
+export const DISMISSIBLE_KEY = /^(ask|blocked|health|note):[A-Za-z0-9_:.-]{1,200}$/u;
 
 /** A Captain's name: one line of at most this many characters. */
 export const CAPTAIN_NAME_MAX = 80;
@@ -696,6 +699,35 @@ export const captainContract = defineRpcContract({
       })
       .strict(),
     output: z.object(defer).strict(),
+  },
+  /**
+   * Dismiss an ask, a crew row or a health row from the banner. An ask closes
+   * as dismissed ("not now", never an answer or Ship approval) and its
+   * Captain hears of it once the undo window has passed; a crew or health row
+   * is only hidden while it shows `rev`, and its interaction is never
+   * answered, denied or cancelled. Notes take `dismissNote`.
+   */
+  dismiss: {
+    experimental_description:
+      "Dismiss a Captain banner ask, crew row or health row, as its Dismiss button does. A dismissed ask is not now, never an answer.",
+    input: z
+      .object({
+        captainId: threadId,
+        key: z.string().regex(DEFERRABLE_KEY),
+        rev: z.string().max(64).optional(),
+      })
+      .strict(),
+    output: z.object({ dismissedAt: z.number() }).strict(),
+  },
+  /**
+   * Undo a Dismiss inside its window: the ask, row or note shows again
+   * exactly as it was, and the Captain hears nothing of it. Refused once the
+   * Captain was told.
+   */
+  undismiss: {
+    experimental_description: "Undo a Captain banner Dismiss within its undo window.",
+    input: z.object({ captainId: threadId, key: z.string().regex(DISMISSIBLE_KEY) }).strict(),
+    output: z.object({ restored: z.literal(true) }).strict(),
   },
   /** Take a note off the banner for good: Dismiss. */
   dismissNote: {

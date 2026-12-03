@@ -13,6 +13,14 @@ export type { BrowserSessionRef, ItemLink };
 export const ASK_KINDS = ["decision", "ship", "access", "improve", "plan"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 
+/**
+ * How long the banner offers Undo after a Dismiss. The Captain hears of a
+ * dismissed ask only once `DISMISS_WAKE_DELAY_MS` has passed, a little later,
+ * so an Undo sent at the window's last moment still lands before the wake.
+ */
+export const DISMISS_UNDO_MS = 5_000;
+export const DISMISS_WAKE_DELAY_MS = DISMISS_UNDO_MS + 3_000;
+
 /** An open ask, or one answered and still `Sending…` to the Captain. */
 export type AskItem = {
   kind: "ask";
@@ -113,6 +121,11 @@ export type BlockedItem = {
   browser?: BrowserSessionRef | null;
   /** Its place among the thread's pending interactions, the order bb shows their forms in. */
   formIndex?: number;
+  /**
+   * What the interaction asks, as a short digest: a Dismiss hides the row only
+   * while this stays the same, so a changed interaction shows again.
+   */
+  rev?: string;
   task: string | null;
   role: string | null;
   since: number;

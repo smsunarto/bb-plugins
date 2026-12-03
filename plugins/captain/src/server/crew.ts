@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
 import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
@@ -391,6 +392,11 @@ export type Pending = {
   kind: string;
   note: string;
   createdAt: number;
+  /**
+   * A digest of everything the interaction asks (its whole payload), so a
+   * banner Dismiss holds only while the interaction stays the same.
+   */
+  rev: string;
   /** Set for a `bb secret request` form: its variable names and purpose, never a value. */
   secret?: SecretRequestRef;
   /** Set for a `bb secret sudo` approval: its command, machine and purpose, never the password. */
@@ -538,6 +544,7 @@ export async function readInteractions(
                 kind: (interaction.payload as { kind: string }).kind,
                 note: describeInteraction(interaction),
                 createdAt: interaction.createdAt,
+                rev: digest(interaction.payload),
               };
               const secret = secretRequestOf(interaction);
               if (secret !== null) pending.secret = secret;
@@ -557,6 +564,7 @@ export async function readInteractions(
               kind: "unknown",
               note: `interactions unreadable: ${(error as Error).message}`,
               createdAt: deps.now(),
+              rev: digest((error as Error).message),
             },
           ],
         ];
@@ -564,6 +572,14 @@ export async function readInteractions(
     }),
   );
   return new Map(entries);
+}
+
+/** A short digest of a JSON value. */
+function digest(value: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(value) ?? "")
+    .digest("hex")
+    .slice(0, 16);
 }
 
 /** One short line for a pending interaction, such as `approval: command` or a form's title. */

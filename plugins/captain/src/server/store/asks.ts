@@ -2,7 +2,7 @@ import type { z } from "zod";
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
-import { SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
+import { DISMISSED_ANSWER, SUPERSEDED_ANSWER, type ShipPath } from "../../contract/ship.ts";
 import {
   stepProgressSchema,
   stepsSchema,
@@ -105,6 +105,11 @@ export type Ask = {
   answeredAt: number | null;
   /** Who recorded the answer; null when unanswered or answered before this was kept. */
   answeredBy: Answerer | null;
+  /**
+   * When the user dismissed it from the banner: closed with `DISMISSED_ANSWER`,
+   * which means "not now", not an answer. Null for every other ask.
+   */
+  dismissedAt: number | null;
   answerDeliveredAt: number | null;
   /** Sends of the answer tried so far; the background check stops at `ANSWER_MAX_ATTEMPTS`. */
   deliveryAttempts: number;
@@ -135,6 +140,7 @@ type AskRecord = ActionRecord & {
   feedback: string | null;
   answered_at: number | null;
   answered_by: Answerer | null;
+  dismissed_at?: number | null;
   answer_delivered_at: number | null;
   delivery_attempts: number;
   next_delivery_at: number | null;
@@ -166,6 +172,7 @@ function toAsk(row: AskRecord): Ask {
     feedback: row.feedback ?? null,
     answeredAt: row.answered_at,
     answeredBy: row.answered_by,
+    dismissedAt: row.dismissed_at ?? null,
     answerDeliveredAt: row.answer_delivered_at,
     deliveryAttempts: row.delivery_attempts,
     nextDeliveryAt: row.next_delivery_at,
@@ -194,6 +201,10 @@ export const OPEN_SECRET_STEP_ASKS_SQL = `SELECT * FROM asks
   WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
     AND steps LIKE '%"kind":"secret"%'
   ORDER BY asked_at, rowid`;
+/** A dismissal no send has started on yet: Undo can still reopen it. */
+const UNDOABLE = `dismissed_at IS NOT NULL AND answer_delivered_at IS NULL AND delivery_attempts = 0`;
+const OPEN_OR_UNDOABLE = `answer IS NULL OR (${UNDOABLE})`;
+
 export const HAS_OPEN_SECRET_STEP_SQL = `SELECT 1 AS one FROM asks
   WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
     AND steps LIKE '%"kind":"secret"%' LIMIT 1`;
@@ -327,6 +338,7 @@ export function asksTables(db: Database) {
         | "feedback"
         | "answeredAt"
         | "answeredBy"
+        | "dismissedAt"
         | "answerDeliveredAt"
         | "deliveryAttempts"
         | "nextDeliveryAt"
@@ -530,6 +542,99 @@ export function asksTables(db: Database) {
   };
 }
 
+/**
+ * The writes that close an ask other than by its answer: the user's Dismiss
+ * and its Undo, and the Captain's supersede, which also beats an undoable
+ * Dismiss. See `UNDOABLE` for when Undo still holds.
+ */
+export function askClosingTables(db: Database) {
+  return {
+    /**
+     * The task's ship asks a review verdict or a close may supersede: every
+     * open one, and every one dismissed whose undo window is still open, so an
+     * Undo never brings back a ship ask that a newer verdict replaced.
+     */
+    supersedableShipAsks(taskKey: string): Ask[] {
+      return db
+        .prepare<[string], AskRecord>(
+          `SELECT * FROM asks WHERE task_key = ? AND kind = 'ship' AND (${OPEN_OR_UNDOABLE})
+           ORDER BY asked_at, rowid`,
+        )
+        .all(taskKey)
+        .map(toAsk);
+    },
+    /**
+     * The newest ask the user dismissed with this kind, task and text (for a
+     * ship ask, this head), so a new ask can say the user said "not now".
+     */
+    findDismissedAsk(
+      captainId: string,
+      kind: AskKind,
+      taskKey: string | null,
+      match: { text: string } | { head: string },
+    ): Ask | null {
+      const [column, value] = "head" in match ? ["head", match.head] : ["text", match.text];
+      const row = db
+        .prepare<[string, AskKind, string | null, string], AskRecord>(
+          `SELECT * FROM asks WHERE captain_id = ? AND kind = ? AND task_key IS ? AND ${column} = ?
+             AND dismissed_at IS NOT NULL ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`,
+        )
+        .get(captainId, kind, taskKey, value);
+      return row === undefined ? null : toAsk(row);
+    },
+    /**
+     * Close an open ask as the user's Dismiss: `DISMISSED_ANSWER` by the user,
+     * its wake due at `wakeAt`, after the undo window. True only when this
+     * call closed it.
+     */
+    dismissAsk(id: string, at: number, wakeAt: number): boolean {
+      return (
+        db
+          .prepare(
+            `UPDATE asks SET answer = ?, answered_by = 'user', answered_at = ?, dismissed_at = ?,
+               next_delivery_at = ?
+             WHERE id = ? AND answer IS NULL`,
+          )
+          .run(DISMISSED_ANSWER, at, at, wakeAt, id).changes === 1
+      );
+    },
+    /**
+     * Undo a Dismiss: the ask opens again exactly as it was, its Later, Skip
+     * and step progress untouched. Only while no send of the wake has started,
+     * so the Captain never hears of a dismissal that was undone. True only
+     * when this call reopened it.
+     */
+    undismissAsk(id: string): boolean {
+      return (
+        db
+          .prepare(
+            `UPDATE asks SET answer = NULL, answered_by = NULL, answered_at = NULL,
+               dismissed_at = NULL, next_delivery_at = NULL
+             WHERE id = ? AND ${UNDOABLE}`,
+          )
+          .run(id).changes === 1
+      );
+    },
+    /**
+     * Close an open ask, or one dismissed and still undoable, as `Superseded`
+     * by the Captain. A dismissal it replaces sends no wake: the supersede
+     * is what the Captain hears, as `delivered` says. True only when this
+     * call wrote it.
+     */
+    supersedeAsk(id: string, at: number, delivered: boolean): boolean {
+      return (
+        db
+          .prepare(
+            `UPDATE asks SET answer = ?, feedback = NULL, answered_by = 'captain', answered_at = ?,
+               dismissed_at = NULL, next_delivery_at = NULL, answer_delivered_at = ?
+             WHERE id = ? AND (${OPEN_OR_UNDOABLE})`,
+          )
+          .run(SUPERSEDED_ANSWER, at, delivered ? at : null, id).changes === 1
+      );
+    },
+  };
+}
+
 export function noticesTables(db: Database) {
   function noticeSentAt(key: string): number | null {
     const row = db
@@ -606,6 +711,37 @@ export function noticesTables(db: Database) {
              ELSE COALESCE(excluded.snoozed_until, notices.snoozed_until) END,
            skip_order = COALESCE(excluded.skip_order, notices.skip_order)`,
       ).run(key, at, defer.snoozedUntil ?? null, defer.skipOrder ?? null, clear);
+    },
+    /**
+     * Dismiss on a banner row with no ask: hide the row while it still shows
+     * `rev` (what its interaction asks; "" for a row whose key already names
+     * its condition). Nothing else about the row changes.
+     */
+    dismissNotice(key: string, rev: string, at: number): void {
+      db.prepare(
+        `INSERT INTO notices (key, first_seen, dismissed_at, dismissed_rev) VALUES (?, ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET dismissed_at = excluded.dismissed_at,
+           dismissed_rev = excluded.dismissed_rev`,
+      ).run(key, at, at, rev);
+    },
+    /** Undo a row's Dismiss; true only when it was dismissed. */
+    undismissNotice(key: string): boolean {
+      return (
+        db
+          .prepare(
+            "UPDATE notices SET dismissed_at = NULL, dismissed_rev = NULL WHERE key = ? AND dismissed_at IS NOT NULL",
+          )
+          .run(key).changes === 1
+      );
+    },
+    /** Whether a row was dismissed while it showed `rev`, so it stays hidden. */
+    noticeDismissed(key: string, rev: string): boolean {
+      const row = db
+        .prepare<[string], { dismissed_rev: string | null }>(
+          "SELECT dismissed_rev FROM notices WHERE key = ? AND dismissed_at IS NOT NULL",
+        )
+        .get(key);
+      return row !== undefined && row.dismissed_rev === rev;
     },
     noticeDefer(key: string): Defer {
       const row = db

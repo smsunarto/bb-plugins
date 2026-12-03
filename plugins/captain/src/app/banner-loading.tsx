@@ -201,6 +201,7 @@ export function useRecordBannerLayout({
   tasksReady,
   layout,
   save,
+  paused = false,
 }: {
   root: HTMLElement | null;
   hasItem: boolean;
@@ -215,9 +216,11 @@ export function useRecordBannerLayout({
   tasksReady: boolean;
   layout: CachedBannerLayout | null;
   save: (next: CachedBannerLayout) => void;
+  /** A passing row shows, such as Undo after a Dismiss: keep the layout recorded before it. */
+  paused?: boolean;
 }): void {
   const noErrors = asksError === undefined && crewError === undefined && notesError === undefined;
-  const settled = noErrors && (hasItem || (crewReady && notesReady && tasksReady));
+  const settled = !paused && noErrors && (hasItem || (crewReady && notesReady && tasksReady));
   const askCount = hasItem ? waitingCount : 0;
   const hasHeader = hasItem ? showHeader : false;
   useEffect(() => {

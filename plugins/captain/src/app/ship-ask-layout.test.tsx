@@ -348,7 +348,7 @@ describe("ship ask layout", () => {
     expect(within(group).getByTestId("ship-jump-to-review")).toBeTruthy();
   });
 
-  test("Remind me later is the ship row's quiet Later, after Ship and Don't ship", async () => {
+  test("Remind me later is the ship row's quiet Later, after Ship and Don't ship, then Dismiss", async () => {
     const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
     const later = await slot.findByRole("button", { name: "Remind me later" });
     expect(later.textContent).toBe("Later");
@@ -357,7 +357,7 @@ describe("ship ask layout", () => {
     const names = [...row.querySelectorAll("button")].map(
       (each) => each.getAttribute("aria-label") ?? each.textContent,
     );
-    expect(names).toEqual(["ShipRecommended", "Don’t ship", "Remind me later"]);
+    expect(names).toEqual(["ShipRecommended", "Don’t ship", "Remind me later", "Dismiss"]);
   });
 
   test("a clipped ship title shows the task's whole title when the task read has it", async () => {

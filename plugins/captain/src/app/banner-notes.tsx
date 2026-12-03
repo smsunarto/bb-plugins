@@ -5,15 +5,12 @@
  * (`contract/queue.ts`).
  */
 import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
-import { CompactButton } from "@bb-plugins/ui/button";
-import { Icon } from "@bb-plugins/ui/icon";
-import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { buildReviewLink } from "../contract/ship.ts";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { DismissButton } from "./banner-dismiss.tsx";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 
 /**
@@ -120,22 +117,7 @@ export function NoteFooter({
       )}
     >
       {leading !== undefined && leading.length > 0 ? leading : null}
-      <CompactButton
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(
-          TAP,
-          surface.bannerHover,
-          TEXT_ACTION_PRESS,
-          "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
-        )}
-        title="Dismiss — take this off the banner"
-        onClick={() => onDismiss(item.id)}
-      >
-        <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-        <span>Dismiss</span>
-      </CompactButton>
+      <DismissButton onDismiss={() => onDismiss(item.id)} />
       {link === null ? (
         // The link's height on a phone, where it gets its own cell.
         <span aria-hidden data-note-link-slot="" className="max-sm:h-8" />

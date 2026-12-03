@@ -438,6 +438,7 @@ export function ensureUnnumberedTables(db: Database): void {
     db.exec("ALTER TABLE asks ADD COLUMN feedback TEXT");
   }
   addStepsColumns(db, askColumns);
+  addDismissColumns(db, askColumns);
   // A fallback opened from an idle agy quota turn holds its thread as failed:
   // `held_seq` is that turn's `turn/completed` seq. `hold_released` is set once
   // the thread runs again (a later `turn/started`, or `thread.active`); a
@@ -501,4 +502,20 @@ function addStepsColumns(db: Database, askColumns: readonly { name: string }[]):
   // Found without scanning answered history: queries name both terms of the WHERE.
   db.exec(`CREATE INDEX IF NOT EXISTS asks_open_steps ON asks (captain_id, asked_at)
     WHERE answer IS NULL AND steps IS NOT NULL`);
+}
+
+/**
+ * The banner's Dismiss (BBP-281): when the user dismissed an ask, and on a
+ * row with no ask (a crew interaction, a health row) when it was dismissed
+ * and what the row showed then.
+ */
+function addDismissColumns(db: Database, askColumns: readonly { name: string }[]): void {
+  if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "dismissed_at")) {
+    db.exec("ALTER TABLE asks ADD COLUMN dismissed_at INTEGER");
+  }
+  const noticeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(notices)").all();
+  if (noticeColumns.length === 0) return;
+  const names = new Set(noticeColumns.map(({ name }) => name));
+  if (!names.has("dismissed_at")) db.exec("ALTER TABLE notices ADD COLUMN dismissed_at INTEGER");
+  if (!names.has("dismissed_rev")) db.exec("ALTER TABLE notices ADD COLUMN dismissed_rev TEXT");
 }

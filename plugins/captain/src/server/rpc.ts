@@ -20,9 +20,17 @@ import {
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./routine-presets.ts";
-import { finishSteps, moveSteps, resolveAsk } from "./asks.ts";
+import {
+  dismissAsk,
+  finishSteps,
+  moveSteps,
+  resolveAsk,
+  sendDismissWake,
+  undismissAsk,
+} from "./asks.ts";
+import { DISMISS_WAKE_DELAY_MS } from "../contract/queue.ts";
 import { createIdleLinker } from "./idle-links.ts";
-import { dismissNote, noteItems, seeNote } from "./notes.ts";
+import { dismissNote, noteItems, seeNote, undismissNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
@@ -50,11 +58,13 @@ import {
   crewRead,
   crewRoster,
   deferItem,
+  dismissRow,
   markSeen,
   needsYouCount,
   sinceYouLeft,
   type CrewReads,
   type CrewSnapshot,
+  undismissRow,
 } from "./queue.ts";
 
 /** How often a watched banner rechecks the crew for a new or answered interaction. */
@@ -71,9 +81,7 @@ const ROUTINE_RUNS_SHOWN = 5;
 function asUserOnly<T>(caller: { kind: string }, verb: string, run: () => T): T {
   try {
     if (caller.kind !== "client") {
-      throw new Refusal([
-        { reason: `only the user can ${verb} a note`, fix: "use the Captain's banner" },
-      ]);
+      throw new Refusal([{ reason: `only the user can ${verb}`, fix: "use the Captain's banner" }]);
     }
     return run();
   } catch (error) {
@@ -97,6 +105,72 @@ async function asUser<T>(caller: { kind: string }, run: () => T | Promise<T>): P
   }
 }
 
+/**
+ * Dismiss and its Undo for every banner row, the user's only. A dismissed
+ * ask's wake goes out from a timer once the undo window has passed; the
+ * timers stop with the plugin, and the background check sends any wake a
+ * stopped timer left, as it does every undelivered answer.
+ */
+function dismissHandlers(deps: CommandDeps) {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  deps.bb.onDispose(() => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  });
+  const wakeLater = (askId: string) => {
+    const send = async () => {
+      try {
+        const warning = await sendDismissWake(deps, askId);
+        if (warning !== null) deps.bb.log.warn(`${askId} dismissal: ${warning}`);
+      } catch (error) {
+        deps.bb.log.warn(`${askId} dismissal: ${(error as Error).message}`);
+      }
+    };
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      void send();
+    }, DISMISS_WAKE_DELAY_MS);
+    timers.add(timer);
+  };
+  type Caller = { experimental_caller: { kind: string } };
+  return {
+    dismiss: (
+      { captainId, key, rev }: { captainId: string; key: string; rev?: string | undefined },
+      { experimental_caller: caller }: Caller,
+    ) =>
+      asUserOnly(caller, "dismiss a banner item", () => {
+        if (!key.startsWith("ask:")) {
+          dismissRow(deps, captainId, key, rev);
+          return { dismissedAt: deps.now() };
+        }
+        const ask = deps.store.ask(key.slice("ask:".length));
+        if (ask === null || ask.captainId !== captainId) {
+          throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
+        }
+        const dismissed = dismissAsk(deps, ask.id);
+        wakeLater(ask.id);
+        return { dismissedAt: dismissed.dismissedAt ?? deps.now() };
+      }),
+    undismiss: (
+      { captainId, key }: { captainId: string; key: string },
+      { experimental_caller: caller }: Caller,
+    ) =>
+      asUserOnly(caller, "undo a dismissal", () => {
+        const [kind, id = ""] = key.split(/:(.*)/su);
+        if (kind === "note") undismissNote(deps, captainId, id);
+        else if (kind !== "ask") undismissRow(deps, captainId, key);
+        else {
+          const ask = deps.store.ask(id);
+          if (ask === null || ask.captainId !== captainId) {
+            throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
+          }
+          undismissAsk(deps, ask.id);
+        }
+        return { restored: true as const };
+      }),
+  };
+}
+
 /** The banner's note reads and writes. */
 function noteHandlers(deps: CommandDeps) {
   return {
@@ -107,7 +181,7 @@ function noteHandlers(deps: CommandDeps) {
       { captainId, noteId }: { captainId: string; noteId: string },
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
     ) =>
-      asUserOnly(caller, "dismiss", () => ({
+      asUserOnly(caller, "dismiss a note", () => ({
         dismissedAt: dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
       })),
     reopenBrowser: async (
@@ -127,7 +201,8 @@ function noteHandlers(deps: CommandDeps) {
     seeNote: (
       { captainId, noteId }: { captainId: string; noteId: string },
       { experimental_caller: caller }: { experimental_caller: { kind: string } },
-    ) => asUserOnly(caller, "see", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
+    ) =>
+      asUserOnly(caller, "see a note", () => ({ seenAt: seeNote(deps, captainId, noteId).seenAt })),
   };
 }
 
@@ -177,6 +252,7 @@ export function registerRpc(
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
     ...noteHandlers(deps),
+    ...dismissHandlers(deps),
     crew: async ({ captainId }) => {
       live(captainId);
       const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);

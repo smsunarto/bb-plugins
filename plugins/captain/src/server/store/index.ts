@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { asksTables, noticesTables } from "./asks.ts";
+import { askClosingTables, asksTables, noticesTables } from "./asks.ts";
 import { captainsTables, taskOwnersTables } from "./captains.ts";
 import { crewRulesTables, crewTables, fallbacksAndServedTables } from "./crew.ts";
 import { issuesTables } from "./issues.ts";
@@ -61,6 +61,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     ...crewRulesTables(db),
     ...fallbacksAndServedTables(db),
     ...asksTables(db),
+    ...askClosingTables(db),
     ...notices,
     ...issues,
     ...routinesTables(db),

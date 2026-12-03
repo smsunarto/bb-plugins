@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  DISMISS_WAKE_DELAY_MS,
   NOTE_KINDS,
   NOTE_SEEN_TTL_MS,
   NOTE_TTL_MS,
@@ -159,6 +160,11 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     dismiss: db.prepare(
       "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
     ),
+    // Only the user's own Dismiss, and only inside its undo window.
+    undismiss: db.prepare(
+      `UPDATE notes SET dismissed_at = NULL, dismissed_by = NULL
+       WHERE id = ? AND dismissed_by = 'user' AND dismissed_at >= ?`,
+    ),
     see: db.prepare("UPDATE notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL"),
     setSeq: db.prepare("UPDATE notes SET message_seq = ? WHERE id = ? AND message_seq IS NULL"),
   };
@@ -218,6 +224,10 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
     /** True only when this call dismissed it. */
     dismiss(id: string, by: NoteDismisser, at: number): boolean {
       return q.dismiss.run(at, by, id).changes === 1;
+    },
+    /** Undo the user's Dismiss made at `since` or later; true only when this call reopened it. */
+    undismiss(id: string, since: number): boolean {
+      return q.undismiss.run(id, since).changes === 1;
     },
     /** True only when this call recorded the first sight. */
     see(id: string, at: number): boolean {
@@ -345,6 +355,28 @@ export function dismissNote(
   const changed = deps.notes.dismiss(note.id, by, deps.now());
   if (changed) deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
   return { note: deps.notes.note(note.id) ?? note, changed };
+}
+
+/**
+ * Undo the user's Dismiss of a note: it shows again exactly as it was. Only
+ * within the banner's undo window (with a little room for the round trip);
+ * a note the Captain cleared, or one dismissed long ago, stays closed.
+ */
+export function undismissNote(deps: NoteDeps, captainId: string, address: string): Note {
+  const note = noteOrRefuse(deps.notes, captainId, address);
+  if (!deps.notes.undismiss(note.id, deps.now() - DISMISS_WAKE_DELAY_MS)) {
+    throw new Refusal([
+      {
+        reason:
+          note.dismissedAt === null
+            ? `${note.id} is not dismissed`
+            : `${note.id} can no longer be undone`,
+        fix: "nothing to do",
+      },
+    ]);
+  }
+  deps.bb.rpc.experimental_invalidate(noteTags(captainId, note.kind));
+  return deps.notes.note(note.id) ?? note;
 }
 
 /**

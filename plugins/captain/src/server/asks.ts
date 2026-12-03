@@ -12,6 +12,7 @@ import {
   PLAN_MAX_BYTES,
   planFeedbackProblem,
 } from "../contract/plan.ts";
+import { DISMISS_WAKE_DELAY_MS } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
@@ -322,7 +323,9 @@ export const SUPERSEDED = SUPERSEDED_ANSWER;
  * ask would cover commits or a review state no longer current. The review field
  * is the task's, so this covers every Captain's asks on it, not only the
  * recording Captain's. Each is atomically answered `Superseded` only while
- * still unanswered, and the task gets a comment only if the row changed.
+ * still unanswered, or dismissed with its undo window open (so Undo cannot
+ * bring back a stale ship ask), and the task gets a comment only if the row
+ * changed.
  * Another Captain's ask is sent its answer as a resolved ask is, so that
  * Captain stops waiting on a Ship; the background check retries a failed send.
  * The recording Captain gets no send.
@@ -343,7 +346,7 @@ async function supersedeOneShipAsk(
   recorded: string,
 ): Promise<{ superseded: boolean; notes: string[] }> {
   const own = ask.captainId === captain.threadId;
-  if (!deps.store.answerAsk(ask.id, SUPERSEDED, "captain", deps.now(), { delivered: own })) {
+  if (!deps.store.supersedeAsk(ask.id, deps.now(), own)) {
     return { superseded: false, notes: [] };
   }
   deps.ship.evict(ask.id);
@@ -382,8 +385,8 @@ export async function supersedeShipAsks(
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
   const recorded = `review ${verdict.value}${head === null ? "" : ` at ${head}`}`;
   const stale = deps.store
-    .openAsksOnTask(task.key)
-    .filter((ask) => ask.kind === "ship" && !shouldKeepShipAsk(ask, keepVerdict, head));
+    .supersedableShipAsks(task.key)
+    .filter((ask) => !shouldKeepShipAsk(ask, keepVerdict, head));
   const owners = new Set<string>();
   for (const ask of stale) {
     const result = await supersedeOneShipAsk(deps, captain, task.id, ask, recorded);
@@ -406,7 +409,7 @@ export async function supersedeShipAsksOnClose(
 ): Promise<string[]> {
   const notes: string[] = [];
   const owners = new Set<string>();
-  for (const ask of deps.store.openAsksOnTask(task.key).filter((a) => a.kind === "ship")) {
+  for (const ask of deps.store.supersedableShipAsks(task.key)) {
     const result = await supersedeOneShipAsk(deps, captain, task.id, ask, `status ${status}`);
     if (!result.superseded) continue;
     owners.add(ask.captainId);
@@ -527,6 +530,7 @@ export async function openAsk(
     else notes.push(`warning: ${warning}`);
   }
   notes.push(...ignoredOptions(existing, options), ...stepsNotes(ask, existing, draft));
+  if (existing === null) notes.push(...dismissedBefore(deps, ask));
   if (existing !== null && existing.kind === "plan" && typeof draft.detail === "string") {
     if (draft.detail !== existing.detail) {
       notes.push(
@@ -535,6 +539,16 @@ export async function openAsk(
     }
   }
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
+}
+
+/** A new ask that repeats one the user dismissed: say so, once, on the ask's output. */
+function dismissedBefore(deps: Pick<CommandDeps, "store">, ask: Ask): string[] {
+  const match = ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
+  const dismissed = deps.store.findDismissedAsk(ask.captainId, ask.kind, ask.taskKey, match);
+  if (dismissed === null || dismissed.id === ask.id) return [];
+  return [
+    `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
+  ];
 }
 
 /** A new ask's `Asked:` comment: its line, its options or steps, and its detail. */
@@ -646,6 +660,12 @@ function secretStepNotes(ask: Ask): string[] {
   );
 }
 
+/** An ask's state as the CLI prints it: `open`, `dismissed` or `answered`. */
+export function askState(ask: Ask): "open" | "dismissed" | "answered" {
+  if (ask.answer === null) return "open";
+  return ask.dismissedAt === null ? "answered" : "dismissed";
+}
+
 export function askItem(ask: Ask, state: string): Item {
   return {
     id: ask.id,
@@ -671,6 +691,8 @@ export function askItem(ask: Ask, state: string): Item {
       answer: ask.answer,
       feedback: ask.feedback,
       answeredBy: ask.answeredBy,
+      dismissed: ask.dismissedAt !== null,
+      dismissedAt: ask.dismissedAt,
       delivered: ask.answerDeliveredAt !== null,
       ...actionFields(ask),
       ...(ask.steps === null
@@ -756,17 +778,19 @@ export async function deliverAnswer(
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
   const subject = ask.head === null ? base : `${base} @${ask.head}`;
   try {
-    const wake = answerWake(deps.files, ask.id, ask.answer, subject);
-    // A plan ask's Request changes carries its feedback below the answer line.
+    // A dismissal is "not now", never an answer; a plan ask's Request changes
+    // carries its feedback below the answer line.
     const message =
-      ask.feedback === null
-        ? wake
-        : deps.files.read("answer-feedback", {
-            id: ask.id,
-            answer: ask.answer,
-            subject,
-            feedback: ask.feedback,
-          });
+      ask.dismissedAt !== null
+        ? deps.files.read("dismissed", { id: ask.id, subject })
+        : ask.feedback === null
+          ? answerWake(deps.files, ask.id, ask.answer, subject)
+          : deps.files.read("answer-feedback", {
+              id: ask.id,
+              answer: ask.answer,
+              subject,
+              feedback: ask.feedback,
+            });
     await steer(deps.bb, ask.captainId, message, null);
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
@@ -837,6 +861,15 @@ export type Resolved = { ask: Ask; state: "answered" | "undelivered"; notes: str
 
 /** The refusal blocker when an ask already holds a different answer. */
 function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
+  if (ask.dismissedAt !== null) {
+    return {
+      reason: `${ask.id} was dismissed by the user: not now`,
+      fix:
+        ask.kind === "ship"
+          ? "ask again only when something changed: a new head, or the user asks to ship"
+          : "ask again only when something changed, with bb captain ask",
+    };
+  }
   return {
     reason: `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
     fix:
@@ -890,7 +923,12 @@ function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | nu
  * recorded answer. The recorded answer itself, by id or retyped the same, is
  * only sent again, so an answer recorded under an older rule still delivers.
  */
-function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | null): Blocker[] {
+function resolveBlockers(
+  ask: Ask,
+  captain: Captain | null,
+  answer: string | null,
+  now: number,
+): Blocker[] {
   const blockers: Blocker[] = [];
   if (captain === null) {
     blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
@@ -898,6 +936,12 @@ function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | nul
   if (answer === null) {
     if (ask.answer === null) {
       blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
+    } else if (ask.dismissedAt !== null && (ask.nextDeliveryAt ?? 0) > now) {
+      // The wake waits out the undo window; sending it now would beat an Undo.
+      blockers.push({
+        reason: `${ask.id} was just dismissed; the Captain hears of it once Undo has expired`,
+        fix: "nothing to do",
+      });
     }
     return blockers;
   }
@@ -971,7 +1015,7 @@ export async function resolveAsk(
   const captain = deps.registry.get(ask.captainId);
   const blockers = [
     ...stepsGate(ask, options.finish === true),
-    ...resolveBlockers(ask, captain, answer),
+    ...resolveBlockers(ask, captain, answer, deps.now()),
     ...feedbackBlockers(ask, answer, rawFeedback),
   ];
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
@@ -1083,4 +1127,66 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
   return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, {
     finish: true,
   });
+}
+
+/**
+ * The user's Dismiss on an ask: close it as "not now", which is never an
+ * answer and never Ship approval. Posts nothing and wakes no one yet: the
+ * Captain's wake is due once the banner's undo window has passed, through
+ * `sendDismissWake` or the background check, so an Undo leaves no trace.
+ */
+export function dismissAsk(
+  deps: Pick<CommandDeps, "store" | "bb" | "ship" | "now">,
+  address: string,
+): Ask {
+  const ask = askOrRefuse(deps.store, address);
+  const at = deps.now();
+  if (ask.answer !== null || !deps.store.dismissAsk(ask.id, at, at + DISMISS_WAKE_DELAY_MS)) {
+    const after = deps.store.ask(ask.id) ?? ask;
+    throw new Refusal([
+      after.dismissedAt === null
+        ? alreadyAnsweredBlocker({ ...after, answer: after.answer ?? "" })
+        : { reason: `${ask.id} is already dismissed`, fix: "nothing to do" },
+    ]);
+  }
+  deps.ship.evict(ask.id);
+  deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
+  return deps.store.ask(ask.id) ?? ask;
+}
+
+/**
+ * Undo a Dismiss: the ask opens again exactly as it was. Refused once a
+ * send of its wake has started, so the Captain never hears of a dismissal
+ * the user took back, nor misses one it was told of.
+ */
+export function undismissAsk(
+  deps: Pick<CommandDeps, "store" | "bb" | "now">,
+  address: string,
+): Ask {
+  const ask = askOrRefuse(deps.store, address);
+  if (!deps.store.undismissAsk(ask.id)) {
+    const after = deps.store.ask(ask.id) ?? ask;
+    throw new Refusal([
+      after.dismissedAt === null
+        ? { reason: `${ask.id} is not dismissed`, fix: "nothing to undo" }
+        : { reason: `the Captain already heard ${ask.id} was dismissed`, fix: "ask it again" },
+    ]);
+  }
+  deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
+  return deps.store.ask(ask.id) ?? ask;
+}
+
+/**
+ * Send a dismissed ask's wake once its undo window has passed, unless it was
+ * undone or a send already started. The background check sends it too,
+ * should this process stop first; the attempt claim keeps them to one send.
+ */
+export async function sendDismissWake(
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
+  askId: string,
+): Promise<string | null> {
+  const ask = deps.store.ask(askId);
+  if (ask === null || ask.answer === null || ask.dismissedAt === null) return null;
+  if (ask.answerDeliveredAt !== null || ask.deliveryAttempts > 0) return null;
+  return deliverAnswer(deps, { ...ask, answer: ask.answer });
 }

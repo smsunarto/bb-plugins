@@ -25,6 +25,12 @@ export const SHIP_ANSWER = "Ship" as const;
 export const HOLD_ANSWER = "Hold" as const;
 /** The answer that closes a ship ask a newer head replaced; it is never delivered. */
 export const SUPERSEDED_ANSWER = "Superseded" as const;
+/**
+ * The answer that closes an ask the user dismissed from the banner. It is a
+ * "not now", never an answer to the question: the ask's `dismissedAt` is the
+ * record, so a typed answer of the same word stays an ordinary answer.
+ */
+export const DISMISSED_ANSWER = "Dismissed" as const;
 /** Pre-rename approval answer kept so already-answered asks still ship. */
 const LEGACY_SHIP_ANSWER = "Merge" as const;
 

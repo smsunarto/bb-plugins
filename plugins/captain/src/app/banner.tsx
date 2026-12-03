@@ -72,7 +72,8 @@ import {
   type DirectContext,
   type SessionState,
 } from "./banner-actions.tsx";
-import { NoteFooter, useDismissNote, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
+import { NoteFooter, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
+import { DismissButton, UndoBar, useDismiss } from "./banner-dismiss.tsx";
 import {
   GuidedSteps,
   isStepsAsk,
@@ -815,6 +816,7 @@ function useAskCardModel({
   onClearSelected,
   onSee,
   onDismissed,
+  onRestored,
 }: {
   captainId: string;
   id: string;
@@ -828,8 +830,10 @@ function useAskCardModel({
   onClearSelected: () => void;
   /** The user acted on this item; a note counts as seen. */
   onSee: (item: QueueItem | undefined) => void;
-  /** A note was dismissed: pick what shows next. */
-  onDismissed: (noteId: string) => void;
+  /** An item was dismissed: pick what shows next. */
+  onDismissed: (item: QueueItem) => void;
+  /** Undo put dismissed items back: show the first. */
+  onRestored: (items: readonly QueueItem[]) => void;
 }) {
   const navigate = useBbNavigate();
   const panel = useAppPanel();
@@ -861,12 +865,18 @@ function useAskCardModel({
     }
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
-  const dismiss = useDismissNote(
-    captainId,
-    root,
-    (value) => patchUi({ error: value }),
-    onDismissed,
-  );
+  const dismissal = useDismiss(captainId, {
+    setError: (value) => patchUi({ error: value }),
+    labelOf: title,
+    onRestored,
+  });
+  /** Dismiss `items` (the shown item when omitted), keeping focus in the banner. */
+  const dismiss = (items: readonly QueueItem[] | undefined = item && [item]) => {
+    if (items === undefined || items.length === 0) return;
+    for (const each of items) onDismissed(each);
+    if (root?.contains(document.activeElement)) root.focus();
+    dismissal.dismiss(items);
+  };
   const disabled = sending || pending;
   const direct = useDirectContext(captainId, item, root, patchUi);
   const actions =
@@ -925,6 +935,9 @@ function useAskCardModel({
     answer,
     later,
     dismiss,
+    /** The items the last Dismiss took off, while Undo is offered; null otherwise. */
+    dismissed: dismissal.dismissed,
+    undo: dismissal.undo,
     see: onSee,
     pending,
     focusOther,
@@ -1073,12 +1086,18 @@ function Queue({
     consumeShortcutEvent,
     onClearSelected: () => setSelected(null),
     onSee: see,
-    onDismissed: (noteId) => {
-      const next = noteAfterDismiss(waiting, noteId);
+    onDismissed: (gone) => {
+      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
       setSelected(next);
       // With no note left, the queue's first item shows; bring its tab into view too.
-      const shown = next ?? tabs.find((entry) => entry.key !== `note:${noteId}`)?.key;
+      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
       if (shown !== undefined) scrollTo(shown);
+    },
+    onRestored: (back) => {
+      const first = back[0];
+      if (first === undefined) return;
+      setSelected(first.key);
+      scrollTo(first.key);
     },
   });
   const focusReturnRef = useQueueFocusReturn(root, !model.sending);
@@ -1086,14 +1105,14 @@ function Queue({
   const informing = queue.waiting.filter(
     (entry): entry is NoteItem => entry.kind === "note" && entry.noteKind !== "blocker",
   );
-  const dismissNote = useDismissNote(captainId, root, model.setError);
   const dismissAll =
     informing.length >= 2
       ? () => {
+          model.dismiss(informing);
           setSelected(null);
-          for (const note of informing) dismissNote(note.id);
         }
       : null;
+  const undoBar = <UndoBar dismissed={model.dismissed} onUndo={model.undo} />;
   const hasItem = item !== undefined && model.kind !== undefined;
   const emptyReady =
     asksError !== undefined ||
@@ -1113,6 +1132,8 @@ function Queue({
     tasksReady: tasksRead.ready,
     layout: bannerLayout,
     save: onSaveBannerLayout,
+    // The Undo bar lasts seconds; a loading placeholder never reserves its row.
+    paused: model.dismissed !== null,
   });
   useBannerRevealAnimation(root, captainId, hasItem || emptyReady, placeholderHeightRef);
   if (item === undefined || model.kind === undefined) {
@@ -1148,6 +1169,7 @@ function Queue({
           focusReturnRef={focusReturnRef}
           later={<LaterChip captainId={captainId} count={laterCount} />}
         />
+        {undoBar}
       </div>
     );
   }
@@ -1193,6 +1215,7 @@ function Queue({
         }}
         recordAnswer={recordAnswer}
       />
+      {undoBar}
     </div>
   );
 }
@@ -1573,7 +1596,7 @@ function QueueAskFooter({
         <NoteFooter
           captainId={captainId}
           item={item}
-          onDismiss={model.dismiss}
+          onDismiss={() => model.dismiss()}
           onJump={() => model.see(item)}
           leading={model.actions.map((action, index) => (
             <ActionButton
@@ -1586,7 +1609,13 @@ function QueueAskFooter({
           ))}
         />
       ) : isStepsAsk(item) && item.answer === null && !model.pending && !editing ? (
-        <GuidedSteps key={item.key} item={item} later={model.later} onError={model.setError} />
+        <GuidedSteps
+          key={item.key}
+          item={item}
+          later={model.later}
+          onDismiss={() => model.dismiss()}
+          onError={model.setError}
+        />
       ) : (
         <ShipFooterFrame captainId={captainId} item={item} model={model}>
           {editing ? (
@@ -1611,6 +1640,7 @@ function QueueAskFooter({
               actions={model.actions}
               pending={model.pending}
               later={model.later}
+              onDismiss={() => model.dismiss()}
               openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
               hasDraft={model.draft !== null}
               focusOther={model.focusOther}
@@ -1851,41 +1881,40 @@ function LaterButton({ later, quiet }: { later: (until?: number) => void; quiet:
 function SecondaryActions({
   showOther,
   hasDraft,
-  singleInlineRow,
   compactShipRow,
   later,
+  onDismiss,
   openOther,
   focusOther,
 }: {
   showOther: boolean;
   /** Other… holds a typed answer, from here or the Overview. */
   hasDraft: boolean;
-  singleInlineRow: boolean;
   compactShipRow: boolean;
   later: (until?: number) => void;
+  onDismiss: () => void;
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
   const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
-  // The ship row's quiet actions sit at its end, with room for one more.
+  const dismissButton = <DismissButton onDismiss={onDismiss} className="max-sm:px-2" />;
+  // The ship row's quiet actions sit at its end.
   if (compactShipRow) {
     return (
       <div data-captain-secondary-actions="" className="ml-auto flex shrink-0 items-center gap-1">
         {laterButton}
+        {dismissButton}
       </div>
     );
   }
-  const mobileLayout = singleInlineRow
-    ? "max-sm:contents"
-    : showOther
-      ? "max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
-      : "max-sm:grid max-sm:w-full max-sm:grid-cols-1";
+  // On a phone Later and Dismiss share a row; Other… takes the row below.
   return (
     <div
       data-captain-secondary-actions=""
-      className={cn("flex min-w-0 flex-wrap items-center gap-1.5", mobileLayout)}
+      className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
     >
       {laterButton}
+      {dismissButton}
       {showOther ? (
         <CompactButton
           ref={focusOther}
@@ -1899,7 +1928,7 @@ function SecondaryActions({
           className={cn(
             TAP,
             surface.bannerHover,
-            "px-2 max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
+            "px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
           )}
           onClick={openOther}
         >
@@ -1932,6 +1961,7 @@ function AnswerRow({
   actions,
   pending,
   later,
+  onDismiss,
   openOther,
   hasDraft,
   focusOther,
@@ -1942,6 +1972,7 @@ function AnswerRow({
   actions: Action[];
   pending: boolean;
   later: (until?: number) => void;
+  onDismiss: () => void;
   /** Open Other…, on `prefill` when an option was Alt- or Shift-clicked. */
   openOther: (prefill?: string) => void;
   hasDraft: boolean;
@@ -1986,9 +2017,9 @@ function AnswerRow({
       <SecondaryActions
         showOther={showOther}
         hasDraft={hasDraft}
-        singleInlineRow={singleInlineRow}
         compactShipRow={compactShipRow}
         later={later}
+        onDismiss={onDismiss}
         openOther={() => openOther()}
         focusOther={focusOther}
       />

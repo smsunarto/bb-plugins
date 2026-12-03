@@ -1529,11 +1529,13 @@ test("a single line clipped horizontally offers More", async () => {
   }
 });
 
-test("Remind me later comes before the accessible pen button and Other replaces the action row", async () => {
+test("Remind me later and Dismiss come before the accessible pen button and Other replaces the action row", async () => {
   const { slot } = render(CAPTAIN, [decision]);
   const trigger = await slot.findByRole("button", { name: "Other…" });
   const later = slot.getByRole("button", { name: "Remind me later" });
-  expect(later.nextElementSibling).toBe(trigger);
+  const dismiss = slot.getByRole("button", { name: "Dismiss" });
+  expect(later.nextElementSibling).toBe(dismiss);
+  expect(dismiss.nextElementSibling).toBe(trigger);
   expect(trigger.querySelector("svg[aria-hidden=true]")).not.toBeNull();
   fireEvent.click(trigger);
   const input = slot.getByRole("textbox", { name: "Your answer" });
