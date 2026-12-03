@@ -776,9 +776,9 @@ async function send(k: string): Promise<void> {
     const landed = on && hooks.get(k)?.landed;
     const resave =
       landed !== undefined && landed.text === attempt.text && landed.rev === attempt.base;
-    if (!resave) on?.sent?.(p);
+    if (resave) carryUndo(p);
+    else on?.sent?.(p);
     const r = await p;
-    if (resave) carryUndo(r);
     const rev = r.versions?.[id]?.[field];
     const h = hooks.get(k);
     if (h && h.gen === d.gen && rev !== undefined) h.landed = { text: attempt.text, rev };

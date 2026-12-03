@@ -86,9 +86,19 @@ describe("round 8, finding 2: a failed or unanswered step keeps nothing from lat
         expect(await w.data.undo()).toBe(true);
       }
       const kept = w.data.undoRetained();
-      expect(kept.steps[0]!.known).toBe(false);
-      expect(kept.steps[0]!.bytes).toBeLessThan(100);
-      expect(kept.versions).toBeLessThanOrEqual(1000);
+      const first = kept.steps[0];
+      if (mode === "offline") {
+        // Definitively failed: it may be gone; kept, it holds nothing from the undos since.
+        if (first) expect(first).toMatchObject({ known: false, logged: 0 });
+        expect(first?.bytes ?? 0).toBeLessThan(100);
+        expect(kept.logs).toBe(0);
+      } else {
+        // Unanswered: still there, holding only the 90 transitions' ids and versions for its answer.
+        expect(first).toMatchObject({ known: false });
+        expect(first!.bytes).toBeLessThan(100);
+        expect(first!.logged).toBeLessThanOrEqual(90);
+        expect(kept.logs).toBe(1);
+      }
       await w.release();
       await pending;
     });
