@@ -926,3 +926,36 @@ test("a ready task whose crew reported waits on ship, not on the Captain", async
   expect(tasksSection.textContent).not.toContain("waiting on Captain");
   expect(tasksSection.textContent).not.toContain("ago");
 });
+
+test("a plan ask shows its plan with Approve, Request changes and Hold, and sends feedback", async () => {
+  const plan: QueueItem = {
+    ...decision,
+    key: "ask:a9",
+    id: "a9",
+    askKind: "plan",
+    text: "Approve the plan for plan asks",
+    detail: "1. Add the kind.\n2. Render the banner.",
+    options: ["Approve", "Request changes", "Hold"],
+  };
+  const sent: unknown[] = [];
+  const slot = answering({
+    asks: () => [plan],
+    resolveAsk: (input) => {
+      sent.push(input);
+      return { state: "answered", warnings: [] };
+    },
+  });
+  fireEvent.click(await slot.findByRole("button", { name: /Approve the plan for plan asks/u }));
+  const answer = await slot.findByTestId("captain-overview-answer");
+  expect(answer.textContent).toContain("Render the banner.");
+  expect(within(answer).queryByRole("button", { name: "Other…" })).toBeNull();
+  expect(within(answer).queryByText("Recommended")).toBeNull();
+  fireEvent.click(within(answer).getByRole("button", { name: "Request changes" }));
+  const box = within(answer).getByRole("textbox", { name: "What should change in the plan" });
+  fireEvent.change(box, { target: { value: "Render first." } });
+  fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+  await waitFor(() =>
+    expect(sent).toEqual([{ askId: "a9", answer: "Request changes", feedback: "Render first." }]),
+  );
+  await closeOpenAsk();
+});

@@ -6,6 +6,12 @@ import {
   trimAnswer,
 } from "../contract/ask-answer.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
+import {
+  isPlanAnswer,
+  PLAN_ANSWERS,
+  PLAN_MAX_BYTES,
+  planFeedbackProblem,
+} from "../contract/plan.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,
@@ -122,13 +128,18 @@ export function askBlockers(
   }
   if (draft.detail instanceof Refusal) {
     blockers.push(...draft.detail.blockers);
+  } else if (draft.kind === "plan") {
+    blockers.push(...planBlockers(draft.detail));
   } else if (draft.detail.trim() === "") {
     blockers.push({
       reason: "an ask needs detail: what is blocked and why you recommend the first option",
       fix: "pass --detail <text> or --detail-file <path>",
     });
   }
-  if ((draft.kind === "decision" || draft.kind === "ship") && !draft.hasTask) {
+  if (
+    (draft.kind === "decision" || draft.kind === "ship" || draft.kind === "plan") &&
+    !draft.hasTask
+  ) {
     blockers.push({ reason: `a ${draft.kind} ask needs its task`, fix: "pass --task <key>" });
   }
   const options = draft.options.map((option) => option.trim());
@@ -136,16 +147,47 @@ export function askBlockers(
   return blockers;
 }
 
+/**
+ * A plan ask's plan: Markdown, not blank, at most `PLAN_MAX_BYTES` as given.
+ * The plan is stored as written, since its leading spaces can be Markdown
+ * (an indented code block); trimming only tests that it is not blank.
+ */
+function planBlockers(plan: string): Blocker[] {
+  if (plan.trim() === "") {
+    return [
+      {
+        reason: "a plan ask needs its plan",
+        fix: "pass --plan-file <path> to a Markdown file that is not empty",
+      },
+    ];
+  }
+  const bytes = Buffer.byteLength(plan);
+  if (bytes > PLAN_MAX_BYTES) {
+    return [
+      {
+        reason: `the plan is ${bytes} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
+        fix: "shorten the plan; link longer notes from a Drive file",
+      },
+    ];
+  }
+  return [];
+}
+
+/** Why a kind whose answers are fixed takes no `--option`. */
+const FIXED_ANSWERS_REASON: Partial<Record<AskKind, string>> = {
+  ship: "a ship ask's options are always Ship and Hold",
+  plan: `a plan ask's answers are always ${PLAN_ANSWERS.join(", ")}`,
+};
+
 /** The list and answer field rules for a draft's trimmed options. */
 function optionListBlockers(
   kind: AskKind,
   options: readonly string[],
   storedOptions: readonly string[] | undefined,
 ): Blocker[] {
-  if (kind === "ship") {
-    return options.length === 0
-      ? []
-      : [{ reason: "a ship ask's options are always Ship and Hold", fix: "drop --option" }];
+  const fixed = FIXED_ANSWERS_REASON[kind];
+  if (fixed !== undefined) {
+    return options.length === 0 ? [] : [{ reason: fixed, fix: "drop --option" }];
   }
   const blockers: Blocker[] = [];
   if (kind === "decision" && options.length < 2) {
@@ -355,6 +397,13 @@ function findMatchingExistingAsk(
   return deps.store.findOpenAsk(captainId, draft.kind, taskKey, text);
 }
 
+/** The answers a kind always has, or null for a kind whose Captain lists them. */
+function fixedOptions(kind: AskKind): string[] | null {
+  if (kind === "ship") return [...SHIP_OPTIONS];
+  if (kind === "plan") return [...PLAN_ANSWERS];
+  return null;
+}
+
 /** Validate against the open/approved match and record a new ask in the same synchronous step. */
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
@@ -362,35 +411,54 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const resolved = target === null || "key" in target;
   const task = resolved ? target : null;
   const taskKey = task?.key ?? null;
-  const options = draft.kind === "ship" ? [...SHIP_OPTIONS] : draft.options.map((o) => o.trim());
-  const optionDetails = draft.kind === "ship" ? [] : (draft.optionDetails ?? []);
+  const fixed = fixedOptions(draft.kind);
+  const options = fixed ?? draft.options.map((o) => o.trim());
+  const optionDetails = fixed === null ? (draft.optionDetails ?? []) : [];
   const existing = resolved
     ? findMatchingExistingAsk(deps, captain.threadId, draft, taskKey, text)
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
   if (existing === null) blockers.push(...optionDetailBlockers(optionDetails));
   if (!resolved) blockers.push(target);
-  if (existing === null) blockers.push(...optionLabelBlockers(options));
+  if (existing === null && fixed === null) blockers.push(...optionLabelBlockers(options));
   if (blockers.length > 0 || draft.detail instanceof Refusal) throw new Refusal(blockers);
   const ask =
     existing ??
-    deps.store.openAsk({
-      captainId: captain.threadId,
-      taskKey,
-      kind: draft.kind,
-      head: draft.head ?? null,
-      verdict: draft.verdict ?? null,
-      shipPath: draft.shipPath ?? null,
-      shipData: draft.shipData ?? null,
-      text,
-      detail: draft.detail.trim(),
-      options,
-      optionDetails,
-      askedAt: deps.now(),
-      link: draft.link ?? null,
-      browser: draft.browser ?? null,
-    });
+    insertAsk(
+      deps,
+      captain,
+      { ...draft, detail: draft.detail },
+      { taskKey, text, options, optionDetails },
+    );
   return { ask, existing, task, options };
+}
+
+/** Store a new ask from a draft that passed every check. */
+function insertAsk(
+  deps: CommandDeps,
+  captain: Captain,
+  draft: AskDraft & { detail: string },
+  fields: {
+    taskKey: string | null;
+    text: string;
+    options: string[];
+    optionDetails: (string | null)[];
+  },
+): Ask {
+  return deps.store.openAsk({
+    captainId: captain.threadId,
+    kind: draft.kind,
+    head: draft.head ?? null,
+    verdict: draft.verdict ?? null,
+    shipPath: draft.shipPath ?? null,
+    shipData: draft.shipData ?? null,
+    // A plan keeps its Markdown exactly; other details drop outer blank space.
+    detail: draft.kind === "plan" ? draft.detail : draft.detail.trim(),
+    askedAt: deps.now(),
+    link: draft.link ?? null,
+    browser: draft.browser ?? null,
+    ...fields,
+  });
 }
 
 /**
@@ -417,7 +485,9 @@ export async function openAsk(
         : options
             .map((option, i) => {
               const detail = ask.optionDetails[i];
-              return `${i + 1}. ${option}${i === 0 ? " (recommended)" : ""}${detail ? ` — ${detail}` : ""}`;
+              // A plan ask's answers are the user's call; none is recommended.
+              const marker = i === 0 && ask.kind !== "plan" ? " (recommended)" : "";
+              return `${i + 1}. ${option}${marker}${detail ? ` — ${detail}` : ""}`;
             })
             .join("\n"),
       ask.detail,
@@ -439,6 +509,13 @@ export async function openAsk(
     else notes.push(`warning: ${warning}`);
   }
   notes.push(...ignoredOptions(existing, options));
+  if (existing !== null && existing.kind === "plan" && typeof draft.detail === "string") {
+    if (draft.detail !== existing.detail) {
+      notes.push(
+        `note: ${existing.id} is already open, so it keeps its plan; the new plan file was ignored`,
+      );
+    }
+  }
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
 }
 
@@ -465,7 +542,7 @@ function refreshAction(deps: CommandDeps, ask: Ask, existing: Ask | null, draft:
 
 /** A rerun of an open ask keeps its stored options; say so when it gave different ones. */
 function ignoredOptions(existing: Ask | null, options: readonly string[]): string[] {
-  if (existing === null || options.length === 0) return [];
+  if (existing === null || options.length === 0 || existing.kind === "plan") return [];
   return sameOptions(existing.options, options)
     ? []
     : [
@@ -500,6 +577,7 @@ export function askItem(ask: Ask, state: string): Item {
       text: ask.text,
       options: ask.options,
       answer: ask.answer,
+      feedback: ask.feedback,
       answeredBy: ask.answeredBy,
       delivered: ask.answerDeliveredAt !== null,
       ...actionFields(ask),
@@ -580,7 +658,18 @@ export async function deliverAnswer(
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
   const subject = ask.head === null ? base : `${base} @${ask.head}`;
   try {
-    await steer(deps.bb, ask.captainId, answerWake(deps.files, ask.id, ask.answer, subject), null);
+    const wake = answerWake(deps.files, ask.id, ask.answer, subject);
+    // A plan ask's Request changes carries its feedback below the answer line.
+    const message =
+      ask.feedback === null
+        ? wake
+        : deps.files.read("answer-feedback", {
+            id: ask.id,
+            answer: ask.answer,
+            subject,
+            feedback: ask.feedback,
+          });
+    await steer(deps.bb, ask.captainId, message, null);
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
     return null;
@@ -614,7 +703,8 @@ export function askOrRefuse(store: Pick<CommandDeps["store"], "ask">, address: s
 
 /**
  * Who answers `ask` from `fromThread`, or a refusal: the user from no thread;
- * the ask's own Captain thread, except for a ship ask's first answer; no one else.
+ * the ask's own Captain thread, except for a ship or plan ask's first answer,
+ * which is the user's alone; no one else.
  */
 function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (fromThread === null) return "user";
@@ -634,6 +724,14 @@ function answerer(ask: Ask, fromThread: string | null): Answerer {
       },
     ]);
   }
+  if (ask.kind === "plan" && ask.answer === null) {
+    throw new Refusal([
+      {
+        reason: `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
+        fix: "leave it in the user's banner",
+      },
+    ]);
+  }
   return "captain";
 }
 
@@ -648,6 +746,45 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
         ? `once Review has passed: bb captain verdict ${ask.taskKey ?? "<task>"} review passed --head <sha> --ship`
         : "open a new ask with bb captain ask",
   };
+}
+
+/**
+ * Feedback rules for a first answer: only a plan ask takes it, its answer is
+ * one of the fixed three, and Request changes needs it. A rerun keeps the
+ * stored feedback, so these hold only while the ask is open.
+ */
+function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | null): Blocker[] {
+  // No answer, or a recorded one, only sends the recorded answer again.
+  if (answer === null || ask.answer !== null) return [];
+  if (ask.kind !== "plan") {
+    return feedback === null
+      ? []
+      : [
+          {
+            reason: `${ask.id} is a ${ask.kind} ask; only a plan ask takes feedback`,
+            fix: "drop --feedback",
+          },
+        ];
+  }
+  if (!isPlanAnswer(answer)) {
+    return [
+      {
+        reason: `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
+        fix: '--answer "Approve"',
+      },
+    ];
+  }
+  const problem = planFeedbackProblem(answer, feedback);
+  if (problem === null) return [];
+  return [
+    {
+      reason: problem,
+      fix:
+        feedback === null || feedback.trim() === ""
+          ? '--answer "Request changes" --feedback "<what to change>"'
+          : "drop --feedback, or shorten it",
+    },
+  ];
 }
 
 /**
@@ -691,14 +828,20 @@ async function postAnsweredComment(
   captain: Captain,
   ask: Ask,
   answer: string,
+  feedback: string | null,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
   const task = await deps.tracker.getTaskByKey(ask.taskKey).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
-  const body = answerLine(answer).full
+  const answered = answerLine(answer).full
     ? `Answered: ${answer} (${ask.id})`
     : `Answered (${ask.id}):\n\n${answer}`;
-  return captainComment(deps, captain, task.id, body);
+  return captainComment(
+    deps,
+    captain,
+    task.id,
+    feedback === null ? answered : `${answered}\n\n${feedback}`,
+  );
 }
 
 /**
@@ -708,32 +851,44 @@ async function postAnsweredComment(
  * retries an undelivered send of the recorded one.
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
- * never a ship ask's first answer: Ship is the user's alone. Throws a `Refusal`.
+ * never a ship or plan ask's first answer: Ship and plan approval are the
+ * user's alone. A plan ask's Request changes takes `feedback`, stored with the
+ * answer and sent with it; a rerun sends the stored feedback and ignores a new
+ * one. Throws a `Refusal`.
  */
 export async function resolveAsk(
   deps: CommandDeps,
   address: string,
   rawAnswer: string | null,
   fromThread: string | null,
+  rawFeedback: string | null = null,
 ): Promise<Resolved> {
   // The user's shell has no thread, so the ask itself names its Captain.
   const ask = askOrRefuse(deps.store, address);
   const answer = rawAnswer === null ? null : normalizeAnswer(rawAnswer);
+  const feedback = rawFeedback?.trim() || null;
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
-  const blockers = resolveBlockers(ask, captain, answer);
+  const blockers = [
+    ...resolveBlockers(ask, captain, answer),
+    ...feedbackBlockers(ask, answer, rawFeedback),
+  ];
   if (blockers.length > 0 || captain === null) throw new Refusal(blockers);
 
   const notes: string[] = [];
   if (
     answer !== null &&
     ask.answer === null &&
-    deps.store.answerAsk(ask.id, answer, by, deps.now())
+    deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback })
   ) {
     deps.ship.evict(ask.id);
     deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-    const warning = await postAnsweredComment(deps, captain, ask, answer);
+    const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
     if (warning !== null) notes.push(`warning: ${warning}`);
+  } else if (feedback !== null && feedback !== ask.feedback) {
+    notes.push(
+      `note: ${ask.id} was already answered, so it keeps its feedback; the new one was ignored`,
+    );
   }
   const answered = deps.store.ask(ask.id);
   if (answered === null || answered.answer === null) throw new Error(`${ask.id} lost its answer`);

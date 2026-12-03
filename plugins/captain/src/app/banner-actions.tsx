@@ -87,9 +87,13 @@ const FORM_ROOTS = [
 ].join(", ");
 
 /** The selector for the form a blocked row's interaction shows. */
-export function formSelector(item: Pick<BlockedItem, "secret" | "sudo" | "interactionKind">) {
+export function formSelector(
+  item: Pick<BlockedItem, "secret" | "sudo" | "plan" | "interactionKind">,
+) {
   if (item.secret) return FORM_SELECTORS.secret;
   if (item.sudo) return FORM_SELECTORS.sudo;
+  // A plan-mode request is an `approval` interaction that bb shows as its plan review.
+  if (item.plan) return FORM_SELECTORS.plan;
   const kind = item.interactionKind.toLowerCase();
   if (kind.includes("approval")) return FORM_SELECTORS.approval;
   if (kind.includes("question")) return FORM_SELECTORS.question;

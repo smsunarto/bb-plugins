@@ -89,6 +89,8 @@ export type Ask = {
   optionDetails: (string | null)[];
   askedAt: number;
   answer: string | null;
+  /** A plan ask's Request changes text, written with its answer; null otherwise. */
+  feedback: string | null;
   answeredAt: number | null;
   /** Who recorded the answer; null when unanswered or answered before this was kept. */
   answeredBy: Answerer | null;
@@ -115,6 +117,7 @@ type AskRecord = ActionRecord & {
   option_details: string | null;
   asked_at: number;
   answer: string | null;
+  feedback: string | null;
   answered_at: number | null;
   answered_by: Answerer | null;
   answer_delivered_at: number | null;
@@ -143,6 +146,7 @@ function toAsk(row: AskRecord): Ask {
       row.option_details === null ? [] : (JSON.parse(row.option_details) as (string | null)[]),
     askedAt: row.asked_at,
     answer: row.answer,
+    feedback: row.feedback ?? null,
     answeredAt: row.answered_at,
     answeredBy: row.answered_by,
     answerDeliveredAt: row.answer_delivered_at,
@@ -266,6 +270,7 @@ export function asksTables(db: Database) {
         | "shipData"
         | "messageSeq"
         | "answer"
+        | "feedback"
         | "answeredAt"
         | "answeredBy"
         | "answerDeliveredAt"
@@ -343,25 +348,27 @@ export function asksTables(db: Database) {
     /**
      * Record an answer and who gave it once; returns true only when this call
      * wrote the answer. With `delivered: true`, marks delivery in the same
-     * statement so a concurrent user answer is never stamped delivered.
+     * statement so a concurrent user answer is never stamped delivered. A
+     * plan ask's `feedback` is written in the same statement, so a send never
+     * finds the answer without it.
      */
     answerAsk(
       id: string,
       answer: string,
       by: Answerer,
       at: number,
-      options?: { delivered?: boolean },
+      options?: { delivered?: boolean; feedback?: string | null },
     ): boolean {
       const deliveredAt = options?.delivered === true ? at : null;
       return (
         db
           .prepare(
             `UPDATE asks
-             SET answer = ?, answered_by = ?, answered_at = ?,
+             SET answer = ?, feedback = ?, answered_by = ?, answered_at = ?,
                  answer_delivered_at = COALESCE(answer_delivered_at, ?)
              WHERE id = ? AND answer IS NULL`,
           )
-          .run(answer, by, at, deliveredAt, id).changes === 1
+          .run(answer, options?.feedback ?? null, by, at, deliveredAt, id).changes === 1
       );
     },
     markAnswerDelivered(id: string, at: number): void {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import {
   noteExpiresAt,
@@ -10,7 +10,13 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import { clearSessionNotes, directActions, openLink, stopFormPoll } from "./banner-actions.tsx";
+import {
+  clearSessionNotes,
+  directActions,
+  formSelector,
+  openLink,
+  stopFormPoll,
+} from "./banner-actions.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
@@ -972,4 +978,12 @@ test("BrowserPreview toggle and Retry text actions expose press states and reduc
     expect(control.className).not.toContain("animate-pulse");
   }
   vi.useRealTimers();
+});
+
+describe("the form a plan-mode row opens", () => {
+  test("a plan approval targets bb's plan review, not its command approval", () => {
+    const base = { secret: null, sudo: null, interactionKind: "approval" } as const;
+    expect(formSelector({ ...base, plan: "1. Do it." })).toBe('[data-testid="plan-review-banner"]');
+    expect(formSelector({ ...base, plan: null })).toBe('[data-testid="approval-banner"]');
+  });
 });

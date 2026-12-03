@@ -34,6 +34,7 @@ import {
   needsUser,
   orderQueue,
   snoozedItems,
+  type AskItem,
   type QueueItem,
 } from "../contract/queue.ts";
 import { answerLine } from "../contract/ask-answer.ts";
@@ -46,6 +47,7 @@ import {
   TAP,
   bannerIcon,
   bannerKind,
+  isPlanAsk,
   itemActions,
   typedAnswerProblem,
   useItemCommands,
@@ -61,6 +63,8 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
+import { PlanFeedback } from "./plan-feedback.tsx";
+import { PLAN_CHANGES } from "../contract/plan.ts";
 import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 import { ClockLive } from "./elapsed.tsx";
@@ -557,26 +561,95 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
  * panel when the button pressed goes away; Other… sends once and clears its
  * draft. Options carry no number shortcuts here: no key handler answers them.
  */
-function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
-  const navigate = useBbNavigate();
-  const sdk = useSdk();
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  // The draft is shared with the banner and kept across reloads; a draft
-  // reopens Other… here, so a remount keeps a half-typed answer in view.
-  const [draft, setDraft] = useOtherDraft(captainId, item.key);
+/** Whether an item takes a typed answer: asks, but not a ship or plan ask's fixed ones. */
+function offersOther(item: QueueItem): boolean {
+  return item.kind === "ask" && item.askKind !== "ship" && !isPlanAsk(item);
+}
+
+/** The open answer box: a plan ask's Request changes feedback, else Other…. */
+function AnswerEditor({
+  item,
+  value,
+  pending,
+  onChange,
+  onCancel,
+  onRefused,
+  onSend,
+}: {
+  item: AskItem;
+  value: string;
+  pending: boolean;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+  onRefused: (reason: string) => void;
+  /** Send `text` as the answer, with a plan ask's feedback. */
+  onSend: (text: string, feedback?: string) => void;
+}) {
+  if (isPlanAsk(item)) {
+    return (
+      <PlanFeedback
+        className={OVERVIEW_OTHER}
+        compact={false}
+        value={value}
+        pending={pending}
+        onChange={onChange}
+        onCancel={onCancel}
+        onSubmit={(feedback) => onSend(PLAN_CHANGES, feedback)}
+      />
+    );
+  }
+  return (
+    <OtherAnswer
+      className={OVERVIEW_OTHER}
+      value={value}
+      pending={pending}
+      onChange={onChange}
+      onCancel={onCancel}
+      onSubmit={(text) => {
+        const refused = typedAnswerProblem(item, text);
+        if (refused === null) onSend(text);
+        else onRefused(refused);
+      }}
+    />
+  );
+}
+
+/**
+ * The open answer box's text. The draft is shared with the banner and kept
+ * across reloads; a draft reopens the box here, so a remount keeps a
+ * half-typed answer in view. `other` is null while the box is closed.
+ */
+function useAnswerDraft(captainId: string, key: string) {
+  const [draft, setDraft] = useOtherDraft(captainId, key);
   const [editing, setEditing] = useState(() => draft !== null);
   const other = editing ? (draft ?? "") : null;
-  /** Open Other… on `value`, or cancel it with null, which drops its draft. */
+  /** Open the box on `value`, or cancel it with null, which drops its draft. */
   const setOther = (value: string | null) => {
     setDraft(value);
     setEditing(value !== null);
   };
+  return { draft, setDraft, other, setOther, setEditing };
+}
+
+function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
+  const navigate = useBbNavigate();
+  const sdk = useSdk();
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const { draft, setDraft, other, setOther, setEditing } = useAnswerDraft(captainId, item.key);
   const [error, setError] = useState<string | null>(null);
   const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
   const dismiss = useDismissNote(captainId, root, setError);
   const sending = isSending(item);
-  const actions = sending ? [] : itemActions(item, { answer, navigate, sdk, fail });
-  const detail = item.kind === "blocked" ? null : item.detail;
+  const actions = sending
+    ? []
+    : itemActions(item, {
+        answer,
+        navigate,
+        sdk,
+        fail,
+        requestChanges: () => setOther(draft ?? ""),
+      });
+  const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   return (
     <div
       id={id}
@@ -592,8 +665,8 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
         />
       ) : null}
       {other !== null && item.kind === "ask" && !sending ? (
-        <OtherAnswer
-          className={OVERVIEW_OTHER}
+        <AnswerEditor
+          item={item}
           value={other}
           pending={pending}
           onChange={setOther}
@@ -601,17 +674,13 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
             setOther(null);
             root?.focus();
           }}
-          onSubmit={(text) => {
-            const refused = typedAnswerProblem(item, text);
-            if (refused !== null) {
-              setError(refused);
-              return;
-            }
+          onRefused={setError}
+          onSend={(text, feedback) => {
             root?.focus();
             // The form closes; its draft stays until the server takes the
             // answer, so a refused one reopens with what was typed.
             setEditing(false);
-            void answer(item.id, text).then((accepted) => {
+            void answer(item.id, text, feedback).then((accepted) => {
               if (accepted) setDraft(null);
               return accepted;
             });
@@ -622,13 +691,7 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
         <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
       ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
-        {sending && item.kind === "ask" ? (
-          <output className="max-w-full min-w-0 wrap-anywhere text-muted-foreground">
-            {item.answer === null
-              ? "Sending…"
-              : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
-          </output>
-        ) : null}
+        {sending ? <SendingNote item={item} /> : null}
         {actions.map((action, index) => (
           <ActionButton
             key={action.label}
@@ -639,36 +702,17 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
             onPrefill={(text) => setOther(text)}
           />
         ))}
-        {item.kind === "ask" && item.askKind !== "ship" && !sending && other === null ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={cn(TAP, "text-muted-foreground")}
-            aria-description={draft === null ? undefined : "Your draft answer is kept"}
-            onClick={() => setOther(draft ?? "")}
-          >
-            Other…
-            {draft === null ? null : (
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
-            )}
-          </Button>
+        {offersOther(item) && !sending && other === null ? (
+          <OtherButton hasDraft={draft !== null} onOpen={() => setOther(draft ?? "")} />
         ) : null}
         {item.kind !== "note" && !sending ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={cn(TAP, "gap-1.5 text-muted-foreground")}
-            onClick={() => {
+          <RemindLaterButton
+            onLater={() => {
               // The ask leaves the list; it comes back closed.
               setOpenAsk(captainId, null);
               later();
             }}
-          >
-            <Icon name="Clock" aria-hidden className="size-3.5" />
-            Remind me later
-          </Button>
+          />
         ) : null}
       </div>
       {error ? (
@@ -677,6 +721,52 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
         </Alert>
       ) : null}
     </div>
+  );
+}
+
+/** The answer an ask sends, while it sends; nothing for other items. */
+function SendingNote({ item }: { item: QueueItem }) {
+  if (item.kind !== "ask") return null;
+  return (
+    <output className="max-w-full min-w-0 wrap-anywhere text-muted-foreground">
+      {item.answer === null
+        ? "Sending…"
+        : `Answered ${JSON.stringify(answerLine(item.answer).text)} · Sending…`}
+    </output>
+  );
+}
+
+function RemindLaterButton({ onLater }: { onLater: () => void }) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={cn(TAP, "gap-1.5 text-muted-foreground")}
+      onClick={onLater}
+    >
+      <Icon name="Clock" aria-hidden className="size-3.5" />
+      Remind me later
+    </Button>
+  );
+}
+
+/** Opens Other…; a dot marks a kept draft. */
+function OtherButton({ hasDraft, onOpen }: { hasDraft: boolean; onOpen: () => void }) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={cn(TAP, "text-muted-foreground")}
+      aria-description={hasDraft ? "Your draft answer is kept" : undefined}
+      onClick={onOpen}
+    >
+      Other…
+      {hasDraft ? (
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+      ) : null}
+    </Button>
   );
 }
 

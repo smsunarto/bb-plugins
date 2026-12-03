@@ -54,6 +54,8 @@ import {
 } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
+import { PLAN_APPROVE, PLAN_CHANGES, PLAN_HOLD } from "../contract/plan.ts";
+import { PlanFeedback } from "./plan-feedback.tsx";
 import { surface } from "@bb-plugins/ui/surface";
 import {
   BrowserPreview,
@@ -217,6 +219,8 @@ export type Action = {
   prefill?: string;
   /** One line on what the answer means, from `--option "Label | detail"`. */
   detail?: string;
+  /** Focus comes back to this button when the box it opened is cancelled, as Request changes'. */
+  restoresFocus?: boolean;
 };
 
 type ActiveTasksRead = {
@@ -426,6 +430,49 @@ function useShipAskReview(captainId: string, item: QueueItem | undefined) {
 
 /** The collapsed plan's clamp, on its Markdown text. */
 const PLAN_CLAMP = "line-clamp-5";
+/** Lines the collapsed plan shows from the `sm` width, and the open plan's box before it scrolls. */
+const PLAN_CLAMP_LINES_SM = 6;
+const PLAN_OPEN_LINES = 12;
+/** The most of a plan the loading reserve reads: more than its box can show at any width. */
+const PLAN_RESERVE_CHARS = 4000;
+
+/** One line of a plan's loading reserve: where it starts in the plan, its text, and whether it is a heading. */
+type PlanReserveLine = { at: number; text: string; heading: boolean };
+
+/**
+ * The lines that hold the plan's height while bb's Markdown loads (it renders
+ * an empty `aria-busy` box first), so the banner does not shrink and grow back
+ * as the plan arrives: the plan's first `lines` non-empty source lines. The
+ * box sets them as bb's collapsed Markdown sets its blocks, one block per line
+ * with headings keeping their margins, under the same clamp, so the browser
+ * wraps them at the box's real width. It reads only that prefix, at most
+ * `PLAN_RESERVE_CHARS`, however long the plan is.
+ */
+export function planReserve(content: string, lines: number): PlanReserveLine[] {
+  const shown: PlanReserveLine[] = [];
+  let start = 0;
+  let budget = PLAN_RESERVE_CHARS;
+  while (shown.length < lines && start < content.length && budget > 0) {
+    const newline = content.indexOf("\n", start);
+    const end =
+      newline === -1 || newline - start > budget
+        ? Math.min(content.length, start + budget)
+        : newline;
+    const at = start;
+    const line = content.slice(start, end);
+    start = end + 1;
+    budget -= line.length + 1;
+    const text = line.trim();
+    if (text === "") continue;
+    const marker = /^#{1,6}\s+/u.exec(text);
+    shown.push(
+      marker
+        ? { at, text: text.slice(marker[0].length), heading: true }
+        : { at, text, heading: false },
+    );
+  }
+  return shown;
+}
 
 function PlanPreview({
   id,
@@ -440,6 +487,10 @@ function PlanPreview({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const revealing = useRef(false);
+  const reserve = useMemo(
+    () => planReserve(content, open ? PLAN_OPEN_LINES : PLAN_CLAMP_LINES_SM),
+    [content, open],
+  );
   // Opening moves the scroll from the clamped text to this box, which starts
   // at its top: bring the link Tab revealed back into view once it lays out.
   useLayoutEffect(() => {
@@ -480,6 +531,27 @@ function PlanPreview({
         content={content}
         className={cn(DETAIL_TEXT, !open && `${PLAN_CLAMP} sm:line-clamp-6`)}
       />
+      {/* Holds the plan's height only while bb's Markdown before it is still loading.
+          The clamp sets its own display, so the show/hide sits on this wrapper. */}
+      <div aria-hidden data-plan-reserve="" className="invisible hidden [[aria-busy=true]+&]:block">
+        <div
+          className={cn(
+            DETAIL_TEXT,
+            "break-words whitespace-pre-wrap",
+            open ? "line-clamp-12" : `${PLAN_CLAMP} sm:line-clamp-6`,
+          )}
+        >
+          {reserve.map((line) => (
+            // bb's Markdown gives a heading these margins; other blocks have none collapsed.
+            <div
+              key={line.at}
+              className={line.heading ? "mt-4 mb-2 font-semibold first:mt-0" : undefined}
+            >
+              {line.text}
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -537,6 +609,11 @@ function QueueBody({
           onExpand={() => model.see(item)}
         />
       )}
+      {item.kind === "blocked" && item.plan ? (
+        <p className="m-0 text-2xs leading-4 text-muted-foreground">
+          Approve or revise it in the thread’s own plan form; Captain never answers it.
+        </p>
+      ) : null}
       {preview}
     </div>
   );
@@ -764,11 +841,19 @@ function useAskCardModel({
   const actions =
     item === undefined || disabled
       ? []
-      : itemActions(item, { answer, navigate, sdk, fail, shipCaution, ...direct });
+      : itemActions(item, {
+          answer,
+          navigate,
+          sdk,
+          fail,
+          shipCaution,
+          requestChanges: () => setOther(draft ?? ""),
+          ...direct,
+        });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
   const showHeader = showTabStrip || kind !== "plan" || laterCount > 0 || hasTasksToggle;
-  const detail = item?.kind === "blocked" ? null : item?.detail;
+  const detail = itemDetail(item);
   const plan = kind === "plan" && detail;
   const onKeyDown =
     kind === undefined
@@ -776,7 +861,7 @@ function useAskCardModel({
       : createAskKeyDown({
           other,
           disabled,
-          kind,
+          enterAnswers: answersOnEnter(item, kind),
           actions,
           later,
           skip,
@@ -938,8 +1023,13 @@ function Queue({
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
+  // Only a plan's header depends on this. While Tasks loads, keep the header
+  // the settled banner last had, and none on a first visit, so the header
+  // does not show and then drop when an empty read lands.
   const hasTasksToggle =
-    tasksRead.loading || tasksRead.tasks.length > 0 || tasksRead.degradedCue !== null;
+    (tasksRead.loading && (bannerLayout?.hasHeader ?? false)) ||
+    tasksRead.tasks.length > 0 ||
+    tasksRead.degradedCue !== null;
   const model = useAskCardModel({
     captainId,
     id,
@@ -1178,7 +1268,23 @@ function queueLabel(needs: number, updates: number): string {
 /** The banner's key shortcuts for the item on show; a note takes none. */
 function queueShortcuts(item: QueueItem, kind: BannerKind): string | undefined {
   if (item.kind === "note") return undefined;
+  if (isPlanAsk(item)) return "1 2 3 L";
   return kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
+}
+
+/** The Markdown an item shows: an ask's or note's detail, a crew plan-mode request's plan. */
+function itemDetail(item: QueueItem | undefined): string | null | undefined {
+  return item?.kind === "blocked" ? (item.plan ?? null) : item?.detail;
+}
+
+/** Whether Enter on the banner gives the first answer: never Ship, and never a plan's Approve. */
+function answersOnEnter(item: QueueItem | undefined, kind: BannerKind): boolean {
+  return kind !== "ship" && !isPlanAsk(item);
+}
+
+/** A first-class plan ask, with fixed answers; a decision named like a plan keeps its own. */
+export function isPlanAsk(item: QueueItem | undefined): item is AskItem & { askKind: "plan" } {
+  return item?.kind === "ask" && item.askKind === "plan";
 }
 
 function QueueAskSections({
@@ -1307,6 +1413,63 @@ function QueueAskSections({
   );
 }
 
+/**
+ * The banner's open answer box: a plan ask's Request changes feedback, else
+ * Other…. Cancel gives focus back to the button that opened it; a sent answer
+ * shows as Sending… once the server takes it.
+ */
+function BannerAnswerEditor({
+  item,
+  model,
+  recordAnswer,
+  plan,
+}: {
+  item: AskItem;
+  model: AskCardModel;
+  recordAnswer: (askId: string, answer: string) => void;
+  plan: { id: string; open: boolean; toggle: () => void } | null;
+}) {
+  const cancel = () => {
+    model.markRestoreOtherFocus();
+    model.setOther(null);
+  };
+  const send = (text: string, feedback?: string) => {
+    void model.answer(item.id, text, feedback).then((accepted) => {
+      if (accepted) {
+        recordAnswer(item.id, text);
+        model.sent();
+      }
+      return accepted;
+    });
+  };
+  if (isPlanAsk(item)) {
+    return (
+      <PlanFeedback
+        value={model.other ?? ""}
+        pending={model.pending}
+        onChange={model.setOther}
+        onCancel={cancel}
+        onSubmit={(feedback) => send(PLAN_CHANGES, feedback)}
+        plan={plan}
+      />
+    );
+  }
+  return (
+    <OtherAnswer
+      value={model.other ?? ""}
+      pending={model.pending}
+      showCancel
+      onChange={model.setOther}
+      onCancel={cancel}
+      onSubmit={(text) => {
+        const refused = typedAnswerProblem(item, text);
+        if (refused === null) send(text);
+        else model.setError(refused);
+      }}
+    />
+  );
+}
+
 function QueueAskFooter({
   captainId,
   id,
@@ -1346,29 +1509,11 @@ function QueueAskFooter({
         />
       ) : editing ? (
         <div key={item.key} ref={focusReturnRef} data-captain-answer-row="" className={ANSWER_ROW}>
-          <OtherAnswer
-            value={model.other ?? ""}
-            pending={model.pending}
-            showCancel
-            onChange={model.setOther}
-            onCancel={() => {
-              model.markRestoreOtherFocus();
-              model.setOther(null);
-            }}
-            onSubmit={(text) => {
-              const refused = typedAnswerProblem(item, text);
-              if (refused !== null) {
-                model.setError(refused);
-                return;
-              }
-              void model.answer(item.id, text).then((accepted) => {
-                if (accepted) {
-                  recordAnswer(item.id, text);
-                  model.sent();
-                }
-                return accepted;
-              });
-            }}
+          <BannerAnswerEditor
+            item={item}
+            model={model}
+            recordAnswer={recordAnswer}
+            plan={planControl}
           />
         </div>
       ) : (
@@ -1400,7 +1545,7 @@ function QueueAskFooter({
 function createAskKeyDown({
   other,
   disabled,
-  kind,
+  enterAnswers,
   actions,
   later,
   skip,
@@ -1410,7 +1555,8 @@ function createAskKeyDown({
 }: {
   other: string | null;
   disabled: boolean;
-  kind: BannerKind;
+  /** Enter on the banner gives the first answer; never Ship, and never a plan's Approve. */
+  enterAnswers: boolean;
   actions: Action[];
   later: (until?: number) => void;
   skip: () => void;
@@ -1437,7 +1583,7 @@ function createAskKeyDown({
               skip();
             },
           };
-    const run = shortcut(event, actions, defer, kind !== "ship");
+    const run = shortcut(event, actions, defer, enterAnswers);
     if (run === undefined) return;
     event.preventDefault();
     run();
@@ -1487,6 +1633,7 @@ function AnswerChoices({
   singleInlineRow,
   compactShipRow,
   onPrefill,
+  focusOther,
 }: {
   kind: BannerKind;
   actions: Action[];
@@ -1494,6 +1641,8 @@ function AnswerChoices({
   singleInlineRow: boolean;
   compactShipRow: boolean;
   onPrefill: (text: string) => void;
+  /** Takes focus back from a closed answer box: Other…, or a plan's Request changes. */
+  focusOther: (node: HTMLButtonElement | null) => void;
 }) {
   if (actions.length === 0 && !plan) return null;
   const directCount = actions.filter((each) => each.direct).length;
@@ -1521,6 +1670,7 @@ function AnswerChoices({
           index={action.direct ? index : index - directCount}
           bannerKind={kind}
           onPrefill={onPrefill}
+          controlRef={action.restoresFocus ? focusOther : undefined}
           className={
             action.direct
               ? DIRECT_OWN_ROW
@@ -1681,7 +1831,7 @@ function AnswerRow({
       </output>
     );
   }
-  const showOther = item.kind === "ask" && kind !== "ship";
+  const showOther = item.kind === "ask" && kind !== "ship" && !isPlanAsk(item);
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
   const rowLayout = compactShipRow
@@ -1706,6 +1856,7 @@ function AnswerRow({
         singleInlineRow={singleInlineRow}
         compactShipRow={compactShipRow}
         onPrefill={openOther}
+        focusOther={focusOther}
       />
       <SecondaryActions
         showOther={showOther}
@@ -1769,9 +1920,19 @@ export function useItemCommands(
   };
   const fail = (failure: unknown) => setError((failure as Error).message);
   /** True once the server holds the answer, even if sending it on failed. */
-  const deliver = async (askId: string, text: string | undefined): Promise<boolean> => {
+  const deliver = async (
+    askId: string,
+    text: string | undefined,
+    feedback?: string,
+  ): Promise<boolean> => {
     try {
-      const result = await resolve.mutate(text === undefined ? { askId } : { askId, answer: text });
+      const input =
+        text === undefined
+          ? { askId }
+          : feedback === undefined
+            ? { askId, answer: text }
+            : { askId, answer: text, feedback };
+      const result = await resolve.mutate(input);
       if (result.state === "undelivered") setError(result.warnings.join("; "));
       return true;
     } catch (failure) {
@@ -1779,11 +1940,14 @@ export function useItemCommands(
       return false;
     }
   };
-  /** Answer an ask; without `text`, send its recorded answer again. */
-  const answer = (askId: string, text?: string): Promise<boolean> => {
+  /**
+   * Answer an ask; without `text`, send its recorded answer again. A plan
+   * ask's Request changes carries `feedback`.
+   */
+  const answer = (askId: string, text?: string, feedback?: string): Promise<boolean> => {
     if (!editInPlace) keepFocus();
     setError(null);
-    return deliver(askId, text);
+    return deliver(askId, text, feedback);
   };
   return {
     answer,
@@ -1895,9 +2059,14 @@ export function bannerIcon(item: QueueItem): {
   };
 }
 
-/** Plan requests use the ordinary decision payload. Keep generic decisions on their own template. */
+/**
+ * The banner template an item uses. A plan ask, a crew thread's plan-mode
+ * request, and an older decision whose text asks to approve a plan all show
+ * as a plan; only the plan ask has the fixed answers (see `isPlanAsk`).
+ */
 export function bannerKind(item: QueueItem): BannerKind {
   if (item.kind === "note") return item.noteKind;
+  if (item.kind === "blocked" && item.plan) return "plan";
   if (item.kind !== "ask") return item.kind;
   if (
     item.askKind === "decision" &&
@@ -2336,6 +2505,7 @@ export function ActionButton({
   bannerKind,
   className,
   onPrefill,
+  controlRef,
 }: {
   action: Action;
   index: number;
@@ -2346,6 +2516,8 @@ export function ActionButton({
   className?: string;
   /** Alt- or Shift-click on an action with a `prefill` opens Other… on it instead. */
   onPrefill?: (text: string) => void;
+  /** The button's node, for an action that `restoresFocus`. */
+  controlRef?: (node: HTMLButtonElement | null) => void;
 }) {
   const Control = bannerKind ? CompactButton : Button;
   const prefill = onPrefill === undefined ? undefined : action.prefill;
@@ -2355,6 +2527,7 @@ export function ActionButton({
       : `${action.tooltip} · Alt- or Shift-click to add a note first`;
   return (
     <Control
+      ref={controlRef}
       type="button"
       size="sm"
       variant={action.primary ? "default" : "outline"}
@@ -2583,6 +2756,7 @@ function title(item: QueueItem): string {
   if (item.kind === "blocked") {
     if (item.secret) return secretTitle(item.role ?? "Crew", item.secret);
     if (item.sudo) return `${item.role ?? "Crew"} needs sudo: ${item.sudo.command}`;
+    if (item.plan) return `${item.role ?? "Crew"} plan waits for your review`;
     return `${item.role ?? "Crew"} needs you: ${item.title}`;
   }
   return item.kind === "ask" || item.kind === "note" ? item.text : item.title;
@@ -2597,6 +2771,8 @@ export function itemActions(
     sdk: ReturnType<typeof useSdk>;
     fail: (error: unknown) => void;
     shipCaution?: boolean;
+    /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
+    requestChanges?: () => void;
   } & Omit<DirectContext, "navigate" | "sdk">,
 ): Action[] {
   // A link, browser session or secret form comes first and is the primary
@@ -2626,9 +2802,11 @@ function openThreadAction(
   leads: boolean,
 ): Action {
   return {
-    label: "Open thread",
+    label: item.plan ? "Review in thread" : "Open thread",
     primary: !leads,
-    tooltip: "Open the thread beside this one, at its waiting form (1)",
+    tooltip: item.plan
+      ? "Open the thread beside this one, at its plan form; approve or revise it there (1)"
+      : "Open the thread beside this one, at its waiting form (1)",
     run: () =>
       openThreadForm(item.threadId, formTarget(item), ctx.navigate, ctx.layout ?? (() => null)),
   };
@@ -2640,6 +2818,7 @@ function askActions(
   /** A direct action leads, so no option is the primary button. */
   leads: boolean,
 ): Action[] {
+  if (item.askKind === "plan") return planActions(item, ctx, leads);
   return item.options.map((option, index) => {
     const keyHint = index < 9 ? ` (${index + 1})` : "";
     if (item.askKind === "ship" && isShipApproval(option)) {
@@ -2680,6 +2859,41 @@ function askActions(
       ...(detail === null ? {} : { detail }),
     };
   });
+}
+
+/**
+ * A plan ask's fixed answers: Approve sends at once, Request changes opens the
+ * feedback box, Hold keeps the plan waiting. None is marked recommended: the
+ * Captain wrote the plan, so approving it is the user's call alone.
+ */
+function planActions(
+  item: AskItem,
+  ctx: Parameters<typeof itemActions>[1],
+  leads: boolean,
+): Action[] {
+  const approve: Action = {
+    label: PLAN_APPROVE,
+    run: () => ctx.answer(item.id, PLAN_APPROVE),
+    primary: !leads,
+    tooltip: "Approve — the Captain goes ahead with this plan (1)",
+  };
+  const hold: Action = {
+    label: PLAN_HOLD,
+    run: () => ctx.answer(item.id, PLAN_HOLD),
+    tooltip: `Hold — the plan waits; nothing starts (${ctx.requestChanges ? 3 : 2})`,
+  };
+  if (ctx.requestChanges === undefined) return [approve, hold];
+  const requestChanges = ctx.requestChanges;
+  return [
+    approve,
+    {
+      label: PLAN_CHANGES,
+      run: requestChanges,
+      tooltip: "Request changes — say what should change (2)",
+      restoresFocus: true,
+    },
+    hold,
+  ];
 }
 
 function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1]): Action[] {

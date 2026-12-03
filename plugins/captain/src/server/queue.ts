@@ -159,6 +159,7 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     task: ask.taskKey,
     since: ask.askedAt,
     answer: ask.answer,
+    ...(ask.feedback === null ? {} : { feedback: ask.feedback }),
     ...(ask.head === null ? {} : { head: ask.head }),
     ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
     ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
@@ -408,6 +409,7 @@ function blockedItems(
     };
     if (entry.secret !== undefined) item.secret = entry.secret;
     if (entry.sudo !== undefined) item.sudo = entry.sudo;
+    if (entry.plan !== undefined) item.plan = entry.plan;
     if (about.browser != null) item.browser = about.browser;
     return item;
   });

@@ -20,7 +20,7 @@ import {
 } from "../contract/ship.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
-import { useNow } from "./banner.tsx";
+import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
@@ -2930,4 +2930,248 @@ test("in the banner a working crew shows its elapsed time and a reported crew wa
   expect(list.querySelector("[data-captain-elapsed]")?.textContent).toMatch(/^2m 0\ds$/u);
   const reported = within(list).getByRole("button", { name: /BBP-302's Review thread/u });
   expect(reported.textContent).toContain("Review waiting on Captain");
+});
+
+describe("a plan ask", () => {
+  const planAsk: QueueItem = {
+    ...decision,
+    key: "ask:a9",
+    id: "a9",
+    askKind: "plan",
+    text: "Approve the plan for plan asks",
+    detail: "## Plan\n\n1. Add the kind.\n2. Render the banner.\n3. Write the docs.",
+    options: ["Approve", "Request changes", "Hold"],
+    task: "BBP-268",
+  };
+
+  test("shows its title, task key and plan, with Approve, Request changes and Hold and no Other…", async () => {
+    const { slot } = render(CAPTAIN, [planAsk]);
+    const card = await slot.findByTestId("captain-needs-you");
+    expect(card.textContent).toContain("Approve the plan for plan asks");
+    expect(card.textContent).toContain("BBP-268");
+    const preview = card.querySelector<HTMLElement>("[data-plan-preview]");
+    expect(preview?.textContent).toContain("Add the kind.");
+    // While bb's Markdown loads, a hidden copy of the shown lines holds the box's
+    // height; the browser wraps it at the box's width under the same clamp.
+    const reserve = preview?.querySelector("[data-plan-reserve]");
+    expect(reserve?.getAttribute("aria-hidden")).toBe("true");
+    expect(
+      [...(reserve?.firstElementChild?.children ?? [])].map((line) => line.textContent),
+    ).toEqual(["Plan", "1. Add the kind.", "2. Render the banner.", "3. Write the docs."]);
+    for (const name of ["Approve", "Request changes", "Hold", "Read plan"]) {
+      expect(slot.getByRole("button", { name })).toBeDefined();
+    }
+    expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
+    expect(slot.queryByText("Recommended")).toBeNull();
+    expect(card.getAttribute("aria-keyshortcuts")).toBe("1 2 3 L");
+  });
+
+  test("Approve and Hold answer at once", async () => {
+    const { slot, of } = render(CAPTAIN, [planAsk]);
+    const hold = await slot.findByRole("button", { name: "Hold" });
+    act(() => hold.click());
+    await waitFor(() =>
+      expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a9", answer: "Hold" }]),
+    );
+    cleanup();
+    const again = render(CAPTAIN, [planAsk]);
+    const approve = await again.slot.findByRole("button", { name: "Approve" });
+    act(() => approve.click());
+    await waitFor(() =>
+      expect(again.of("resolveAsk").map(({ input }) => input)).toEqual([
+        { askId: "a9", answer: "Approve" },
+      ]),
+    );
+  });
+
+  test("Request changes opens a focused box; Ctrl-Enter sends the feedback with the answer", async () => {
+    const { slot, of } = render(CAPTAIN, [planAsk]);
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    expect(document.activeElement).toBe(box);
+    expect(of("resolveAsk")).toEqual([]);
+    fireEvent.change(box, {
+      target: { value: "  Split the store change\ninto its own commit.  " },
+    });
+    // Plain Enter adds a line; it never sends.
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(of("resolveAsk")).toEqual([]);
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    await waitFor(() =>
+      expect(of("resolveAsk").map(({ input }) => input)).toEqual([
+        {
+          askId: "a9",
+          answer: "Request changes",
+          feedback: "Split the store change\ninto its own commit.",
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(slot.getByTestId("captain-needs-you").textContent).toContain(
+        'Answered "Request changes" · Sending…',
+      ),
+    );
+  });
+
+  test("⌘-Enter sends too, from the Send button's row as well as the box", async () => {
+    const { slot, of } = render(CAPTAIN, [planAsk]);
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    fireEvent.change(box, { target: { value: "Drop step 3." } });
+    fireEvent.keyDown(slot.getByRole("button", { name: "Send changes" }), {
+      key: "Enter",
+      metaKey: true,
+    });
+    await waitFor(() =>
+      expect(of("resolveAsk").map(({ input }) => input)).toEqual([
+        { askId: "a9", answer: "Request changes", feedback: "Drop step 3." },
+      ]),
+    );
+  });
+
+  test("empty feedback is refused: Send stays disabled and Ctrl-Enter says why", async () => {
+    const { slot, of } = render(CAPTAIN, [planAsk]);
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    fireEvent.change(box, { target: { value: "   \n " } });
+    expect(slot.getByRole("button", { name: "Send changes" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    expect(slot.getByRole("alert").textContent).toBe("Say what should change before sending.");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "x" } });
+    expect(slot.queryByRole("alert")).toBeNull();
+    expect(of("resolveAsk")).toEqual([]);
+  });
+
+  test("Escape cancels without answering and gives focus back to Request changes", async () => {
+    const { slot, of } = render(CAPTAIN, [planAsk]);
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(slot.queryByRole("textbox")).toBeNull();
+    expect(document.activeElement).toBe(slot.getByRole("button", { name: "Request changes" }));
+    expect(of("resolveAsk")).toEqual([]);
+    expect(of("defer")).toEqual([]);
+  });
+
+  test("the plan opens and closes while the box is open, keeping the draft", async () => {
+    const { slot } = render(CAPTAIN, [planAsk]);
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    fireEvent.change(box, { target: { value: "Step 3 first." } });
+    const read = slot.getByRole("button", { name: "Read plan" });
+    act(() => read.click());
+    expect(read.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(read.getAttribute("aria-controls")!)).not.toBeNull();
+    expect(
+      (slot.getByRole("textbox", { name: "What should change in the plan" }) as HTMLTextAreaElement)
+        .value,
+    ).toBe("Step 3 first.");
+  });
+
+  test("keys: 2 opens the box, 1 approves, 3 holds; Enter on the banner never approves", async () => {
+    const { slot, of } = render(CAPTAIN, [planAsk]);
+    const card = await slot.findByTestId("captain-needs-you");
+    act(() => card.focus());
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(of("resolveAsk")).toEqual([]);
+    fireEvent.keyDown(card, { key: "2" });
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    expect(document.activeElement).toBe(box);
+    // Typing in the box is never a shortcut.
+    fireEvent.keyDown(box, { key: "1" });
+    expect(of("resolveAsk")).toEqual([]);
+    fireEvent.keyDown(box, { key: "Escape" });
+    act(() => card.focus());
+    fireEvent.keyDown(card, { key: "3" });
+    await waitFor(() =>
+      expect(of("resolveAsk").map(({ input }) => input)).toEqual([{ askId: "a9", answer: "Hold" }]),
+    );
+  });
+
+  test("a refused send keeps the box and its text", async () => {
+    const { slot } = render(CAPTAIN, [planAsk], {
+      resolve: () => Promise.reject(new Error('a9 was already answered "Approve"')),
+    });
+    const changes = await slot.findByRole("button", { name: "Request changes" });
+    act(() => changes.click());
+    const box = slot.getByRole("textbox", { name: "What should change in the plan" });
+    fireEvent.change(box, { target: { value: "Keep it" } });
+    act(() => slot.getByRole("button", { name: "Send changes" }).click());
+    await waitFor(() =>
+      expect(slot.getByTestId("captain-needs-you").textContent).toContain("already answered"),
+    );
+    expect(
+      (slot.getByRole("textbox", { name: "What should change in the plan" }) as HTMLTextAreaElement)
+        .value,
+    ).toBe("Keep it");
+  });
+});
+
+describe("a crew thread's plan-mode request", () => {
+  const planReview: QueueItem = {
+    kind: "blocked",
+    key: "blocked:pint_plan",
+    threadId: "thr_crew",
+    title: "approval: plan",
+    interactionKind: "approval",
+    plan: "## Plan\n\n1. Read the brief.\n2. Write the code.",
+    task: "BBP-268",
+    role: "Implement",
+    since: NOW - 5 * 60_000,
+    formIndex: 0,
+    snoozedUntil: null,
+    skipOrder: null,
+  };
+
+  test("shows the plan inline with a button to the thread's own form, and no answers", async () => {
+    const { slot, of } = render(CAPTAIN, [], { crew: [planReview] });
+    const card = await slot.findByTestId("captain-needs-you");
+    expect(card.textContent).toContain("Implement plan waits for your review");
+    expect(card.textContent).toContain("BBP-268");
+    expect(card.querySelector("[data-plan-preview]")?.textContent).toContain("Write the code.");
+    expect(card.textContent).toContain("Captain never answers it");
+    expect(slot.getByRole("button", { name: "Review in thread" })).toBeDefined();
+    expect(slot.getByRole("button", { name: "Read plan" })).toBeDefined();
+    expect(slot.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(of("resolveAsk")).toEqual([]);
+  });
+});
+
+describe("a plan's loading reserve", () => {
+  test("holds the shown lines, headings marked so they keep bb's heading margins", () => {
+    const plan = "\n## Goal\n\nShip it.\n\n## Steps\n\n1. One\n2. Two\n3. Three\n4. Four\n";
+    expect(planReserve(plan, 5).map(({ text, heading }) => ({ text, heading }))).toEqual([
+      { text: "Goal", heading: true },
+      { text: "Ship it.", heading: false },
+      { text: "Steps", heading: true },
+      { text: "1. One", heading: false },
+      { text: "2. Two", heading: false },
+    ]);
+    // A long paragraph stays one line here; the browser wraps it at the box's width.
+    const long = "word ".repeat(200);
+    expect(planReserve(long, 5)).toEqual([{ at: 0, text: long.trim(), heading: false }]);
+  });
+
+  test("reads only the shown prefix, so a huge detail costs what a short one does", () => {
+    const head = "## Plan\n\n1. Add the kind.\n2. Render the banner.\n3. Write the docs.\n";
+    const huge = head + "- item\n".repeat(600_000); // about 4 MiB, the detail limit
+    expect(planReserve(huge, 6)).toEqual([
+      ...planReserve(head, 6),
+      { at: head.length, text: "- item", heading: false },
+      { at: head.length + 7, text: "- item", heading: false },
+    ]);
+    // One huge line is cut at the read budget instead of being copied whole.
+    expect(planReserve("x".repeat(4 * 1024 * 1024), 6)[0]?.text.length).toBeLessThanOrEqual(4000);
+    const started = performance.now();
+    for (let run = 0; run < 100; run += 1) planReserve(huge, 12);
+    expect((performance.now() - started) / 100).toBeLessThan(1);
+  });
 });
