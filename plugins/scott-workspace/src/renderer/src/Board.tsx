@@ -170,7 +170,9 @@ function Column({ g, drop, setDrop }: { g: Group; drop: Drop; setDrop: SetDrop }
     >
       <div className="bcol-h">
         <GroupIconView icon={g.icon} />
-        <span className="nm">{g.name}</span>
+        <span className="nm" title={g.name}>
+          {g.name}
+        </span>
         <span className="n">{g.items.length}</span>
         <span className="sp" />
         <HideButton g={g} />

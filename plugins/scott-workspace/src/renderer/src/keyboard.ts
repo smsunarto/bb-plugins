@@ -35,14 +35,7 @@ import { closeTop, getUI, layerOpen, pushLayer, setUI, topLayer } from "./store"
 import { goBack } from "./Tabs";
 import { inTextField } from "./textField";
 import { pcKeys } from "./platform";
-import { PAGE_ROOT } from "./splitBridge";
-
-/** A key or click meant for the Workspace page: on the page or its layers, or with nothing in particular focused. */
-const forPage = (target: EventTarget | null): boolean =>
-  target === document.body ||
-  target === document.documentElement ||
-  (typeof (target as Element | null)?.closest === "function" &&
-    !!(target as Element).closest(PAGE_ROOT));
+import { forPage } from "./inputMode";
 
 let gPending = 0;
 
@@ -81,9 +74,11 @@ function targetHovered() {
 const CONTROL =
   'button, a[href], summary, [role="button"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"]';
 
+const isControl = (target: EventTarget | null): boolean =>
+  typeof (target as Element | null)?.matches === "function" && (target as Element).matches(CONTROL);
+
 function keyFocusedControl(target: EventTarget | null): boolean {
-  const el = target as Element | null;
-  return typeof el?.matches === "function" && el.matches(CONTROL) && !el.closest("[data-pointer]");
+  return isControl(target) && !(target as Element).closest("[data-pointer]");
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -268,9 +263,14 @@ function onKeyDown(e: KeyboardEvent) {
   const f = map[k];
   if (f) {
     e.preventDefault();
+    // Workspace: moving the selection takes focus off the control it started on, so Enter and Space then act on the
+    // selected task instead of pressing that control.
+    if (MOVE_KEYS.has(k) && isControl(e.target)) (e.target as HTMLElement).blur();
     f();
   }
 }
+
+const MOVE_KEYS = new Set(["j", "k", "ArrowDown", "ArrowUp"]);
 
 function onPointerDown(e: PointerEvent) {
   const top = topLayer();

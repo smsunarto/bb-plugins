@@ -1266,6 +1266,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     ui.sel?.kind === "task" ? ui.sel.id : "",
     ui.editing,
     ui.peek,
+    ui.reveal,
     adding,
     adding && `+${adding}`,
     dragId,

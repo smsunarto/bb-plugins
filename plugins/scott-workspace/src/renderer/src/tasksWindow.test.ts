@@ -237,6 +237,18 @@ describe("the Tasks list with hundreds of tasks", () => {
     expect(top).toBe(lines * ROW);
   });
 
+  // Workspace: quick add scrolls to the task it made, so that row is drawn wherever it sorts (no fill, a688).
+  it("draws a just-created row far off screen, so quick add can scroll to it", () => {
+    draw(m);
+    const target = order(m)[590]!;
+    expect(ids()).not.toContain(target);
+    setUI({ reveal: target });
+    draw(m);
+    const row = host.querySelector<HTMLElement>(`.row[data-task="${target}"]`)!;
+    expect(row).not.toBeNull();
+    expect(row.className).not.toContain("flash");
+  });
+
   it("redraws no row when only the clock ticks or something outside the list changes", () => {
     draw(m);
     drawn.status = 0;

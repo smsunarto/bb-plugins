@@ -1237,7 +1237,7 @@ export function revealTask(t: Task | undefined): void {
   openTask(t._id);
 }
 
-/** After quick add: show where the new task went without selecting it. Workspace: no reveal flash on the row (a688). */
+/** After quick add: show where the new task went without selecting it. Workspace: scrolled to, with no reveal fill (a688). */
 export function showCreated(id: string): void {
   const ui = getUI(),
     m = getModel(),
@@ -1251,6 +1251,7 @@ export function showCreated(id: string): void {
       collapsed: g
         ? { ...ui.collapsed, [g.key]: false, ...(g.section ? { [g.section.key]: false } : {}) }
         : ui.collapsed,
+      reveal: id,
     });
     scrollToTask(id);
   }

@@ -120,6 +120,14 @@ describe("activation keys", () => {
     expect(commands.openSel).not.toHaveBeenCalled();
   });
 
+  it("takes focus off the control when J moves the selection, so Enter then opens the task", () => {
+    ui.page = "tasks";
+    const target = { ...control(false), blur: vi.fn() };
+    press("j", { target });
+    expect(target.blur).toHaveBeenCalled();
+    expect(commands.moveSel).toHaveBeenCalledWith(1);
+  });
+
   it("keeps Enter as the open key after a click", () => {
     ui.page = "tasks";
     press("Enter", { target: control(true) });

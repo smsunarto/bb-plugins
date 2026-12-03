@@ -26,6 +26,7 @@ const html = `<!doctype html><html><head><style>
 :root { --ring: rgb(255, 0, 0); --dur-fast: 150ms; }
 ${css}
 </style></head><body>
+<button id="outside">bb</button>
 <div id="root" data-bb-plugin="scott-workspace" class="ws-page">
   <button id="reset" class="qpicker-reset">Reset</button>
   <button id="plain">Plain</button>
@@ -71,7 +72,26 @@ describe("focus rings", () => {
     expect(await shadow("plain")).toContain("rgb(255, 0, 0)");
   });
 
+  it("rings the first control a Tab from bb's chrome reaches", async () => {
+    await page.click("#plain");
+    await page.click("#outside");
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("reset");
+    await page.keyboard.press("Tab");
+    expect(await shadow("plain")).toContain("rgb(255, 0, 0)");
+  });
+
+  it("treats a click right after a modifier as a click", async () => {
+    await page.focus("#reset");
+    await page.keyboard.down("Shift");
+    await page.click("#plain");
+    await page.keyboard.up("Shift");
+    await page.keyboard.press("Shift");
+    expect(await shadow("plain")).toBe("none");
+  });
+
   it("leaves a control's own focus rule in charge", async () => {
+    await page.focus("#outside");
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => document.activeElement?.id)).toBe("reset");
     expect(await shadow("reset")).toBe("none");
@@ -86,6 +106,14 @@ describe("popover entrance", () => {
     expect(await running()).toBe(false);
     await frames();
     await page.click("#search");
+    expect(await running()).toBe(false);
+  });
+
+  it("skips the entrance for a shortcut typed with nothing focused", async () => {
+    await page.click("#plain");
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await page.keyboard.press("Shift+F");
+    await openPicker();
     expect(await running()).toBe(false);
   });
 
