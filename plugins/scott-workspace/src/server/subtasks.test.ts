@@ -9,8 +9,8 @@ import { MIGRATIONS } from "./docs";
 import { createWorkspace } from "./server";
 
 const legacy = [
-  { text: "Review", done: false },
-  { text: "Draft", done: true },
+  { id: "s_review", text: "Review", done: false },
+  { id: "s_draft", text: "Draft", done: true },
 ];
 
 function setup(checklist: ChecklistItem[] = legacy) {
@@ -63,7 +63,7 @@ describe("persisted subtask dates", () => {
   });
 
   it("retains the date when completing a subtask and undoing completion", () => {
-    const dated = [{ text: "Review", done: false, date: "2026-10-14" }];
+    const dated = [{ id: "s_review", text: "Review", done: false, date: "2026-10-14" }];
     const { ws, id } = setup(dated);
     const completed = [{ ...dated[0]!, done: true }];
     const result = ws.run({ kind: "updateTask", id, patch: { checklist: completed } });
@@ -74,11 +74,11 @@ describe("persisted subtask dates", () => {
 
   it("clears a completed subtask date and restores it on undo", () => {
     const dated = [
-      { text: "Review", done: true, date: "2026-10-14" },
-      { text: "Draft", done: false, date: "2026-10-15" },
+      { id: "s_review", text: "Review", done: true, date: "2026-10-14" },
+      { id: "s_draft", text: "Draft", done: false, date: "2026-10-15" },
     ];
     const { ws, id } = setup(dated);
-    const cleared = [{ text: "Review", done: true }, dated[1]!];
+    const cleared = [{ id: "s_review", text: "Review", done: true }, dated[1]!];
     const result = ws.run({ kind: "updateTask", id, patch: { checklist: cleared } });
     const saved = ws.snapshot().tasks[0]!.checklist;
     expect(saved).toEqual(cleared);
@@ -88,7 +88,10 @@ describe("persisted subtask dates", () => {
   });
 
   it("restores dated items after deleting their parent task", () => {
-    const checklist = [{ text: "Review", done: true, date: "2026-10-14" }, ...legacy];
+    const checklist = [
+      { id: "s_dated", text: "Review", done: true, date: "2026-10-14" },
+      ...legacy,
+    ];
     const { ws, id } = setup(checklist);
     const result = ws.run({ kind: "deleteTask", id });
     expect(ws.snapshot().tasks).toEqual([]);
@@ -105,7 +108,9 @@ describe("persisted subtask dates", () => {
         ws.run({
           kind: "updateTask",
           id,
-          patch: { checklist: [{ text: "Review", done: false, date: date as string }] },
+          patch: {
+            checklist: [{ id: "s_review", text: "Review", done: false, date: date as string }],
+          },
         }),
       ).toThrow();
       expect(ws.snapshot().tasks[0]!.checklist).toEqual(legacy);

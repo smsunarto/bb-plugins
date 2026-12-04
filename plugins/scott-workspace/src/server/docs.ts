@@ -19,7 +19,8 @@
 import { WRITES_KEPT } from "../shared/limits";
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { PREFIX as TASK_PREFIX, type FieldVersions } from "../shared/types";
+import { PREFIX as TASK_PREFIX, type ChecklistItem, type FieldVersions } from "../shared/types";
+import { withSubtaskIds } from "../shared/ops";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 export type Table = "tasks" | "projects" | "tags";
@@ -71,6 +72,18 @@ type KeptRow = {
   rev: number | null;
   from_rev: number | null;
 };
+/**
+ * A task as stored: every subtask with an id of its own (ops.ts withSubtaskIds), so every subtask write can name one.
+ * Whatever writes a task goes through here, an older page's whole list and an undo of a copy kept before ids included;
+ * a subtask without one takes the id `prev` (the task as stored now) gave the same text.
+ */
+function subtaskIdsIn<T extends object>(fields: T, prev?: readonly ChecklistItem[]): T {
+  const list = (fields as { checklist?: unknown }).checklist;
+  if (!Array.isArray(list)) return fields;
+  const ids = withSubtaskIds(list as ChecklistItem[], prev);
+  return ids === list ? fields : { ...fields, checklist: ids };
+}
+
 const kept = (r: KeptRow): KeptCopy => ({
   seq: r.seq,
   id: r.id,
@@ -595,7 +608,8 @@ export class Docs {
    * Inserts a document under `id` (a new id when omitted). The id must be unused. A document deleted earlier comes back
    * with its old creation time, so undoing a delete puts it back where it was.
    */
-  insert<T extends object>(table: Table, fields: T, id = Docs.newId(table)): string {
+  insert<T extends object>(table: Table, given: T, id = Docs.newId(table)): string {
+    const fields = table === "tasks" ? subtaskIdsIn(given) : given;
     const was = this.sql<[string], { created_at: number | null }>(
       "SELECT created_at FROM tombstones WHERE id = ?",
     ).get(id)?.created_at;
@@ -624,12 +638,13 @@ export class Docs {
     return id;
   }
 
-  replace<T extends object>(table: Table, id: string, fields: T): void {
+  replace<T extends object>(table: Table, id: string, given: T): void {
     this.touch(table, id);
     const rev = this.bump();
     if (table === "tasks") {
       // A text field's revision moves when its text does, and when this write saves it explicitly (`saving`).
       const was = this.get<Record<string, unknown>>(table, id);
+      const fields = subtaskIdsIn(given, was?.checklist as ChecklistItem[] | undefined);
       const next = fields as Record<string, unknown>;
       const saved = this.saves.get(id);
       const [title, notes] = TEXT_FIELDS.map((f) => was?.[f] !== next[f] || !!saved?.has(f));
@@ -648,8 +663,8 @@ export class Docs {
       return;
     }
     this.sql("UPDATE documents SET doc = ?, num = ?, rev = ? WHERE tbl = ? AND id = ?").run(
-      JSON.stringify(fields),
-      numOf(fields),
+      JSON.stringify(given),
+      numOf(given),
       rev,
       table,
       id,
@@ -712,6 +727,60 @@ export class Docs {
       this.rowRev(table, id),
       from,
     )!.seq;
+  }
+
+  /**
+   * Gives every subtask stored before subtask ids one (BBP-291), once per store: in each task, and in each copy of a
+   * task kept for Recently removed, Restore and Redo (trash_items). A task's copies take the ids its stored version
+   * gave the same text (in order, for repeated texts), so a copy put back keeps the ids pages and drafts know. Each
+   * task it changes is written as any write is, so pages read the ids (`since`); the copies that expected its row
+   * version take the new one (movedCopies). Call it inside Docs.transaction.
+   */
+  giveSubtaskIds(): number {
+    if (this.counter("subtaskIds") !== null) return 0;
+    // A store not yet migrated past migration 12 (a test of an older one) waits until it is.
+    if (
+      !this.sql("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trash_items'").get()
+    )
+      return 0;
+    const lacks = (list: unknown): list is ChecklistItem[] =>
+      Array.isArray(list) && list.some((x: ChecklistItem) => !x?.id);
+    const given = new Map<string, ChecklistItem[]>();
+    let n = 0;
+    for (const t of this.all<{ checklist?: unknown }>("tasks")) {
+      const { _id: id, _creationTime, ...fields } = t;
+      void _creationTime;
+      if (!lacks(fields.checklist)) {
+        if (Array.isArray(fields.checklist)) given.set(id, fields.checklist as ChecklistItem[]);
+        continue;
+      }
+      const from = this.rowRev("tasks", id);
+      this.replace("tasks", id, fields);
+      this.movedCopies("tasks", id, from, this.rowRev("tasks", id));
+      given.set(id, this.get<{ checklist: ChecklistItem[] }>("tasks", id)?.checklist ?? []);
+      n++;
+    }
+    // Newest copies first, so each older one takes the ids of the version after it where the text is the same.
+    const copies = this.sql<[], { seq: number; id: string; doc: string }>(
+      "SELECT seq, id, doc FROM trash_items WHERE tbl = 'tasks' ORDER BY seq DESC",
+    ).all();
+    const write = this.sql<[string, number], unknown>(
+      "UPDATE trash_items SET doc = ? WHERE seq = ?",
+    );
+    for (const c of copies) {
+      const doc = JSON.parse(c.doc) as { checklist?: unknown };
+      if (!lacks(doc.checklist)) {
+        if (Array.isArray(doc.checklist) && !given.has(c.id))
+          given.set(c.id, doc.checklist as ChecklistItem[]);
+        continue;
+      }
+      const list = withSubtaskIds(doc.checklist, given.get(c.id));
+      write.run(JSON.stringify({ ...doc, checklist: list }), c.seq);
+      if (!given.has(c.id)) given.set(c.id, list);
+      n++;
+    }
+    this.setCounter("subtaskIds", 1);
+    return n;
   }
 
   /** The copies write `wid` kept (an undo's: what Redo puts back), oldest first. */

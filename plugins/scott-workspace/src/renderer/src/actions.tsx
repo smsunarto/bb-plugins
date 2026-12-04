@@ -30,7 +30,7 @@ import {
   tshort,
 } from "../../shared/time";
 import { DUR, EASE, easeCss } from "../../shared/motion";
-import { subtaskEdit, type Op, type SubtaskSeen } from "../../shared/ops";
+import { subtaskEdit, type Op } from "../../shared/ops";
 import {
   idOf,
   NEUTRAL,
@@ -112,16 +112,23 @@ export { TAG_COLORS, tagSlug };
 import { openTab, openTask } from "./Tabs";
 
 /**
- * Writes subtask `it` of task `id`, seen at `at`, as `next` (null removes it). It lands on that subtask wherever it is
- * now, or the server refuses it: never on another subtask that took its place (ops.ts whichSubtask).
+ * Writes subtask `it` of task `id` as `next` (null removes it), by its id: it lands on that subtask wherever it is now,
+ * or the server refuses it (ops.ts editedSubtasks), never on another subtask.
  */
 export const writeSubtask = (
   id: string,
-  at: number,
-  it: SubtaskSeen["was"],
-  next: SubtaskSeen["was"] | null,
+  it: ChecklistItem,
+  next: ChecklistItem | null,
   msg?: ReactNode,
-) => act({ kind: "updateTask", id, patch: { subtasks: [subtaskEdit(at, it, next)] } }, msg);
+) => act({ kind: "updateTask", id, patch: { subtasks: [subtaskEdit(it, next)] } }, msg);
+
+/** Subtask `sub` (its id) of task `id` as the page has it now, wherever it is in the list. */
+export const subtaskOf = (id: string, sub: string | undefined): ChecklistItem | undefined =>
+  sub
+    ? getModel()
+        .task(id)
+        ?.checklist.find((x) => x.id === sub)
+    : undefined;
 
 export const HOUR = 52;
 
@@ -213,19 +220,19 @@ export const ownerOf = (p: Person | null): TaskOwner | undefined =>
   p ? { id: p.id, name: p.name, ...(p.avatar ? { avatar: p.avatar } : {}) } : undefined;
 
 /** O on a hovered subtask: who owns it. */
-export function pickSubtaskOwner(id: string, index: number): void {
-  const p = subtaskOwnerMenu(id, index);
+export function pickSubtaskOwner(id: string, sub: string | undefined): void {
+  const p = subtaskOwnerMenu(id, sub);
   if (!p) return;
   if ("items" in p) return openMenu(p);
   if (p.ready)
     void p.ready.then(
-      () => pickSubtaskOwner(id, index),
+      () => pickSubtaskOwner(id, sub),
       (e: unknown) => toast(integrationError(e), false, "error"),
     );
 }
 
-export function subtaskOwnerMenu(id: string, index: number): Picker | undefined {
-  const it = getModel().task(id)?.checklist[index];
+export function subtaskOwnerMenu(id: string, sub: string | undefined): Picker | undefined {
+  const it = subtaskOf(id, sub);
   if (!it) return;
   if (!ownersNow) return { note: tr("tasks.owner.loading"), ready: loadOwners() };
   const people = ownersNow;
@@ -234,18 +241,18 @@ export function subtaskOwnerMenu(id: string, index: number): Picker | undefined 
     placeholder: tr("tasks.owner.set"),
     numbers: true,
     items: (q) => {
-      const now = getModel().task(id)?.checklist[index];
+      const now = subtaskOf(id, sub);
       return ownerItems(
         q,
         people,
         !!now?.owner,
         (p) => now?.owner?.id === p.id,
         (p) => {
-          const { owner: _, ...rest } = it;
+          const base = subtaskOf(id, sub) ?? it;
+          const { owner: _, ...rest } = base;
           void writeSubtask(
             id,
-            index,
-            it,
+            base,
             p ? { ...rest, owner: ownerOf(p) } : rest,
             <>
               {trunc(it.text, 28)} → <b>{p?.name ?? tr("tasks.owner.none")}</b>
@@ -717,15 +724,18 @@ function pickerFor(kind: PickKind): Picker | undefined {
 export function pickedRows(
   ui: UI = getUI(),
   m = getModel(),
-): { tasks: Task[]; subs: { t: Task; i: number }[] } {
+): { tasks: Task[]; subs: { t: Task; it: ChecklistItem }[] } {
   const tasks: Task[] = [],
-    subs: { t: Task; i: number }[] = [];
+    subs: { t: Task; it: ChecklistItem }[] = [];
   for (const k of ui.picked) {
     const { task, sub } = parseKey(k),
       t = m.task(task);
     if (!t) continue;
     if (sub === undefined) tasks.push(t);
-    else if (t.checklist[sub]) subs.push({ t, i: sub });
+    else {
+      const it = t.checklist.find((x) => x.id === sub);
+      if (it) subs.push({ t, it });
+    }
   }
   return { tasks, subs };
 }
@@ -743,19 +753,22 @@ export const pickedLabel = (tasks: number, subs: number): string =>
         ? tr("tasks.subtasks.count", { count: subs })
         : "";
 
-/** One checklist edit per task with picked subtasks: `edit` maps each picked item, and null removes it. */
+/**
+ * One write per task with picked subtasks: `edit` maps each picked subtask, and null removes it. Each edit names its
+ * subtask by id, so it lands on the picked subtask wherever it is now, or the whole batch is refused.
+ */
 function subtaskOps(
-  subs: { t: Task; i: number }[],
+  subs: { t: Task; it: ChecklistItem }[],
   edit: (it: ChecklistItem) => ChecklistItem | null,
 ): BatchOp[] {
-  const by = new Map<string, Set<number>>();
-  for (const { t, i } of subs) by.set(t._id, (by.get(t._id) ?? new Set<number>()).add(i));
-  return [...by].flatMap(([id, idx]): BatchOp[] => {
+  const by = new Map<string, ChecklistItem[]>();
+  for (const { t, it } of subs) by.set(t._id, [...(by.get(t._id) ?? []), it]);
+  return [...by].flatMap(([id, items]): BatchOp[] => {
     const t = getModel().task(id);
-    if (!t) return [];
-    const subtasks = [...idx].flatMap((i) => {
-      const it = t.checklist[i];
-      return it ? [subtaskEdit(i, it, edit(it))] : [];
+    const subtasks = items.flatMap((picked) => {
+      // The subtask as it is now, so a field is set from what it holds; picked by id, wherever it moved.
+      const it = t?.checklist.find((x) => x.id === picked.id) ?? picked;
+      return [subtaskEdit(it, edit(it))];
     });
     return subtasks.length ? [{ kind: "updateTask", id, patch: { subtasks } }] : [];
   });
@@ -815,7 +828,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
             .filter((o) => match(o.label, q));
         const now = [
           ...cur.tasks.map((x) => x.status),
-          ...cur.subs.map((x) => subtaskStatus(x.t.checklist[x.i])),
+          ...cur.subs.map((x) => subtaskStatus(x.it)),
         ];
         return STATUSES.map(([s], i) => ({
           label: tr(STATUS_KEY[s]),
@@ -916,10 +929,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
       numbers: true,
       items: (q) => {
         const cur = pickedRows(),
-          owners = [
-            ...cur.tasks.map((x) => x.owner),
-            ...cur.subs.map((x) => x.t.checklist[x.i].owner),
-          ];
+          owners = [...cur.tasks.map((x) => x.owner), ...cur.subs.map((x) => x.it.owner)];
         return ownerItems(
           q,
           people,
@@ -983,8 +993,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
         );
       const cur = pickedRows();
       if (
-        (cur.tasks.some((t) => t.sessionId || t.day || t.due) ||
-          cur.subs.some((x) => x.t.checklist[x.i].date)) &&
+        (cur.tasks.some((t) => t.sessionId || t.day || t.due) || cur.subs.some((x) => x.it.date)) &&
         match(`${tr("tasks.when.clear")} clear remove unschedule`, q)
       )
         out.push({ label: tr("tasks.when.clear"), icon: I.x, run: () => apply(null) });
@@ -1038,16 +1047,15 @@ function quickDays(): { label: string; sub: string; day: string }[] {
 }
 
 /** ⇧D on a subtask: Today, Tomorrow, a typed date, or Clear. */
-export function pickSubtaskDate(id: string, index: number): void {
-  const t = getModel().task(id),
-    it = t?.checklist[index];
-  if (!t || !it) return;
+export function pickSubtaskDate(id: string, sub: string | undefined): void {
+  const it = subtaskOf(id, sub);
+  if (!it) return;
   const apply = (date: string | null) => {
-    const { date: _, ...rest } = it;
+    const base = subtaskOf(id, sub) ?? it;
+    const { date: _, ...rest } = base;
     void writeSubtask(
       id,
-      index,
-      it,
+      base,
       date ? { ...rest, date } : rest,
       date ? (
         <>
@@ -1076,10 +1084,7 @@ export function pickSubtaskDate(id: string, index: number): void {
             run: () => apply(o.day),
           }),
         );
-      if (
-        getModel().task(id)?.checklist[index]?.date &&
-        match(`${tr("tasks.when.clear")} clear remove`, q)
-      )
+      if (subtaskOf(id, sub)?.date && match(`${tr("tasks.when.clear")} clear remove`, q))
         out.push({ label: tr("tasks.when.clear"), icon: I.x, run: () => apply(null) });
       return out;
     },
@@ -1087,13 +1092,13 @@ export function pickSubtaskDate(id: string, index: number): void {
 }
 
 /** S on a hovered subtask: the status menu for that subtask, with the same letters as a task's. */
-export function pickSubtaskStatus(id: string, index: number): void {
-  const p = subtaskStatusMenu(id, index);
+export function pickSubtaskStatus(id: string, sub: string | undefined): void {
+  const p = subtaskStatusMenu(id, sub);
   if (p) openMenu(p);
 }
 
-export function subtaskStatusMenu(id: string, index: number): MenuSpec | undefined {
-  const it = getModel().task(id)?.checklist[index];
+export function subtaskStatusMenu(id: string, sub: string | undefined): MenuSpec | undefined {
+  const it = subtaskOf(id, sub);
   if (!it) return;
   return spec({
     ctx: tr("tasks.subtask.ctx", { title: it.text }),
@@ -1109,13 +1114,13 @@ export function subtaskStatusMenu(id: string, index: number): MenuSpec | undefin
           num: i + 1,
           letter: STATUS_LETTERS[s],
           keys: q ? [] : [STATUS_LETTERS[s]],
-          current: subtaskStatus(getModel().task(id)?.checklist[index] ?? it) === s,
+          current: subtaskStatus(subtaskOf(id, sub) ?? it) === s,
           run: () => {
+            const base = subtaskOf(id, sub) ?? it;
             void writeSubtask(
               id,
-              index,
-              it,
-              withSubtaskStatus(it, s),
+              base,
+              withSubtaskStatus(base, s),
               <>
                 {trunc(it.text, 28)} → <b>{label}</b>
               </>,
@@ -1133,7 +1138,7 @@ export function toggleTaskDone(id: string): void {
 export function toggleDone(): void {
   if (getUI().picked.length) {
     const { tasks, subs } = pickedRows(),
-      all = tasks.every((t) => t.status === "done") && subs.every((x) => x.t.checklist[x.i].done);
+      all = tasks.every((t) => t.status === "done") && subs.every((x) => x.it.done);
     const status: Status = all ? "todo" : "done";
     flashTasks([...tasks, ...subs.map((x) => x.t)].map((t) => t._id));
     void actBatch(
@@ -1350,12 +1355,13 @@ export function renameSel(): void {
 }
 
 /** R over a subtask: edit it in place on its task's page, or open the task and edit it there. */
-export function renameSubtask(id: string, index: number): void {
+export function renameSubtask(id: string, sub: string | undefined): void {
+  if (!sub) return;
   const here = liveQuery<HTMLElement>(
-    `.tp-sub[data-task-id="${id}"][data-index="${index}"] .subtask-text`,
+    `.tp-sub[data-task-id="${id}"][data-sub-id="${sub}"] .subtask-text`,
   );
   if (here) return here.click();
-  void import("./Detail").then((d) => d.openSubtask(id, index, true));
+  void import("./Detail").then((d) => d.openSubtask(id, sub, true));
 }
 
 export function addToBlock(): void {

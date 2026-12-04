@@ -264,9 +264,12 @@ describe("attach and detach", () => {
       { text: "Book shoot", on: false },
       { text: "  ", on: true },
     ]);
-    expect(kept).toEqual([{ text: "Write brief", done: false }]);
+    // Each kept subtask has an id of its own from the start, which the new task keeps.
+    expect(kept).toEqual([
+      { id: expect.stringMatching(/^s_[0-9a-f]{16}$/), text: "Write brief", done: false },
+    ]);
     const r = applyOp(d, { kind: "createTask", task: { ...base, checklist: kept } }, env);
-    expect(d.task(r.taskId)!.checklist).toEqual([{ text: "Write brief", done: false }]);
+    expect(d.task(r.taskId)!.checklist).toEqual(kept);
   });
 });
 

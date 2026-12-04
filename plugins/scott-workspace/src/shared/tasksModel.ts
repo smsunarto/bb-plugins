@@ -4,6 +4,7 @@
 // The Tasks view's grouping, ordering and filters, shared by the list and the board on desktop and mobile.
 import { byCreation } from "./order";
 export { movedSubtask } from "./ops";
+import { subKey } from "./selection";
 import type { Model } from "./model";
 import { addDays, fromKey, todayKey } from "./time";
 import { t } from "./i18n";
@@ -449,7 +450,7 @@ export function listRows(
       g.items.flatMap((t) => [
         t._id,
         ...(ui.layout === "list" && ui.showSubtasks && !ui.folded[t._id]
-          ? t.checklist.map((_, i) => `${t._id}:${i}`)
+          ? t.checklist.map((x, i) => subKey(t._id, x.id, i))
           : []),
       ]),
     );

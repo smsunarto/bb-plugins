@@ -3,7 +3,7 @@
 // Unchanged apart from this header and formatting.
 // Quick add: resolves typed text plus picked overrides into the task to create, shared by desktop and phone.
 import type { Model } from "./model";
-import type { Op } from "./ops";
+import { newSubtaskId, type Op } from "./ops";
 import { parseQuick, type Parsed } from "./parse";
 import type { ChecklistItem, Status, TaskOwner } from "./types";
 
@@ -59,7 +59,9 @@ export interface SuggestedSubtask {
 
 /** The kept, non-empty suggestions as the new task's subtasks. */
 export const keptSubtasks = (list: readonly SuggestedSubtask[]): ChecklistItem[] =>
-  list.filter((x) => x.on && x.text.trim()).map((x) => ({ text: x.text.trim(), done: false }));
+  list
+    .filter((x) => x.on && x.text.trim())
+    .map((x) => ({ id: newSubtaskId(), text: x.text.trim(), done: false }));
 
 export function quickAddOperation(
   value: QuickAddValues,

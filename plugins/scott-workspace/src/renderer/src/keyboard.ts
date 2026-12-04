@@ -137,7 +137,7 @@ function onKeyDown(e: KeyboardEvent) {
     if (sub) {
       e.preventDefault();
       const at = sub.lastIndexOf(":");
-      return renameSubtask(sub.slice(0, at), Number(sub.slice(at + 1)));
+      return renameSubtask(sub.slice(0, at), sub.slice(at + 1));
     }
   }
   if (k === "Enter" && e.shiftKey && !mod) {
@@ -225,7 +225,7 @@ function onKeyDown(e: KeyboardEvent) {
         .subtask;
       if (!sub || getUI().picked.length) return pick("status");
       const at = sub.lastIndexOf(":");
-      pickSubtaskStatus(sub.slice(0, at), Number(sub.slice(at + 1)));
+      pickSubtaskStatus(sub.slice(0, at), sub.slice(at + 1));
     },
     p: () => pick("prio"),
     l: () => pick("tags"),
@@ -234,8 +234,8 @@ function onKeyDown(e: KeyboardEvent) {
       const sub = [...document.querySelectorAll<HTMLElement>("[data-subtask]:hover")].pop()?.dataset
         .subtask;
       if (!sub || getUI().picked.length) return pick("when");
-      const [id, i] = sub.split(":");
-      pickSubtaskDate(id, Number(i));
+      const at = sub.lastIndexOf(":");
+      pickSubtaskDate(sub.slice(0, at), sub.slice(at + 1));
     },
     P: () => pick("project"),
     o: () => {
@@ -244,7 +244,7 @@ function onKeyDown(e: KeyboardEvent) {
       if (getUI().picked.length) return pick("owner");
       if (!sub) return getUI().sel?.kind === "task" ? pick("owner") : undefined;
       const at = sub.lastIndexOf(":");
-      pickSubtaskOwner(sub.slice(0, at), Number(sub.slice(at + 1)));
+      pickSubtaskOwner(sub.slice(0, at), sub.slice(at + 1));
     },
     E: () => pick("len"),
     r: renameSel,

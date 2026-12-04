@@ -1,10 +1,13 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/selection.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 // Multi-select on the Tasks list: which rows are picked, the anchor a ⇧-click or ⇧↑/↓ extends from,
 // and row keys for subtasks. Pure, so desktop tests can drive it without a DOM.
 
-/** A picked row: a task id, or "<task id>:<index>" for a subtask row. Convex ids never contain ":". */
+/**
+ * A picked row: a task id, or "<task id>:<subtask id>" for a subtask row, so a pick stays on its subtask when another
+ * window adds, removes or moves subtasks. Neither id ever contains ":".
+ */
 export type RowKey = string;
 
 export interface Picks {
@@ -15,13 +18,15 @@ export interface Picks {
 
 export const NO_PICKS: Picks = { picked: [], anchor: null };
 
-export const subKey = (taskId: string, index: number): RowKey => `${taskId}:${index}`;
+/** A subtask row's key: by its id, or by its place for one without an id yet (it can't be picked for a write). */
+export const subKey = (taskId: string, subId: string | undefined, index?: number): RowKey =>
+  `${taskId}:${subId ?? `#${index ?? ""}`}`;
 
-/** The task a row key belongs to, and the subtask index when it is a subtask row. */
-export function parseKey(key: RowKey): { task: string; sub?: number } {
+/** The task a row key belongs to, and the subtask's id when it is a subtask row. */
+export function parseKey(key: RowKey): { task: string; sub?: string } {
   const at = key.lastIndexOf(":");
   if (at < 0) return { task: key };
-  return { task: key.slice(0, at), sub: Number(key.slice(at + 1)) };
+  return { task: key.slice(0, at), sub: key.slice(at + 1) };
 }
 
 export const isTaskKey = (key: RowKey): boolean => !key.includes(":");

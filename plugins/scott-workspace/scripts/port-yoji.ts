@@ -225,10 +225,14 @@ export const FILES: Ported[] = [
   s(
     "ops.ts",
     "adapted",
-    "createTask may name the new task's id, so the page and server agree on it (no temporary ids); updateTask may name the values a typed field replaces.",
+    "createTask may name the new task's id, so the page and server agree on it (no temporary ids); updateTask may name the values a typed field replaces. Subtasks carry ids, and single-subtask writes name them.",
   ),
   s("ops.test.ts"),
-  s("tasksModel.ts", "adapted", "Ties end on creation time, then id (order.ts)."),
+  s(
+    "tasksModel.ts",
+    "adapted",
+    "Ties end on creation time, then id (order.ts). Subtask row keys name the subtask's id.",
+  ),
   s("tasksModel.test.ts", "adapted", "Fixtures follow the WS prefix."),
   s("tasksOverview.test.ts"),
   s("subtasks.test.ts"),
@@ -244,7 +248,11 @@ export const FILES: Ported[] = [
   s("time.test.ts"),
   s("rowMeta.ts"),
   s("rowMeta.test.ts"),
-  s("selection.ts"),
+  s(
+    "selection.ts",
+    "adapted",
+    "Subtask rows are keyed by the subtask's id, not its place, so a pick stays on its subtask when another window adds, removes or moves subtasks.",
+  ),
   s("selection.test.ts"),
   s(
     "edits.ts",

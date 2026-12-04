@@ -39,14 +39,18 @@ export class ReplayRefused extends EditConflict {
 export class TaskGone extends WorkspaceError {}
 
 /**
- * Refuses subtask writes that can't find the subtask they were made for (ops.ts whichSubtask): it went, or another
- * one took its place and nothing tells them apart. Nothing is written, never to another subtask.
+ * Refuses subtask writes that can't land as made (ops.ts editedSubtasks): a subtask they name by id is gone, or a new
+ * subtask's id is taken. Nothing is written, never to another subtask. A change carrying both a whole list and single
+ * subtask writes is refused whichever call sent it.
  */
 function checkSubtasks(d: Draft, op: Extract<Op, { kind: "updateTask" }>): void {
-  if (!op.patch.subtasks) return;
+  const { checklist, subtasks } = op.patch;
+  if (!subtasks) return;
+  if (checklist)
+    throw new WorkspaceError("A change writes the whole subtask list or single subtasks, not both");
   const t = d.tasks.get(op.id);
   if (!t) throw new TaskGone("This task was deleted in another window");
-  if (!editedSubtasks(t.checklist, op.patch.subtasks))
+  if (!editedSubtasks(t.checklist, subtasks))
     throw new EditConflict("This subtask changed in another window");
 }
 

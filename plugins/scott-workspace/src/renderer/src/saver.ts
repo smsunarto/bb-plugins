@@ -35,7 +35,6 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { t as tr } from "../../shared/i18n";
 import { documentText } from "../../shared/documentContent";
 import type { UndoEntry } from "../../shared/sync";
-import type { ChecklistItem } from "../../shared/types";
 import {
   answerOf,
   confirmedTask,
@@ -288,8 +287,8 @@ export interface LocalText {
   text: string;
   opened?: string;
   at?: number;
-  /** A subtask rename's: the subtask as the rename opened on it, which tells it from another of the same text. */
-  item?: ChecklistItem;
+  /** A subtask rename's: the id of the subtask it renames. A rename kept before subtask ids has none (`bindLocal`). */
+  sub?: string;
   /** Sent only by the person's own choice (see above). */
   held?: true;
   /**
@@ -434,6 +433,17 @@ export function moveLocal(id: string, from: string, into: string): void {
   if (!also) localAlso.set(ki, (also = new Set()));
   also.add(localKey(kf));
   localChanged(ki);
+}
+/**
+ * Records which subtask (`sub`, its id) a rename kept before subtask ids belongs to, found once by its text, so it stays
+ * on that subtask. Not an edit: it doesn't clear Redo.
+ */
+export function bindLocal(id: string, slot: string, sub: string): void {
+  const k = `${id}:${slot}`;
+  const v = locals.get(k);
+  if (!v || v.sub === sub) return;
+  locals.set(k, { ...v, sub });
+  localChanged(k);
 }
 export const localOf = (id: string, slot: string): LocalText | undefined =>
   locals.get(`${id}:${slot}`);

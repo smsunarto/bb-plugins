@@ -1,128 +1,159 @@
-// BBP-291 review 2, #2: subtasks have no ids, so a page's subtask write names the subtask it saw (its place and what it
-// read) and lands on that one wherever it is now, or is refused: never on another subtask that took its place. Through
-// bb's RPC semantics, as the page calls it, so the schema can't drop what names the subtask.
+// BBP-291: every subtask has an id of its own, and every subtask write names the subtask by it. A write lands on that
+// subtask wherever another window moved it, or is refused as a conflict: never on another subtask, whatever its text.
+// Through bb's RPC semantics, as the page calls it, so the schema can't drop what names the subtask.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceSnapshot } from "./contract";
 import type { ChecklistItem } from "../shared/types";
+import { TASK_LIMIT } from "../shared/limits";
 import plugin from "./server";
 
-const alpha = { text: "Alpha", done: false },
-  bravo = { text: "Bravo", done: false },
-  charlie = { text: "Charlie", done: false };
+const alpha = { id: "s_alpha", text: "Alpha", done: false },
+  bravo = { id: "s_bravo", text: "Bravo", done: false },
+  charlie = { id: "s_charlie", text: "Charlie", done: false },
+  delta = { id: "s_delta", text: "Delta", done: false };
+
+const newTask = {
+  title: "Card",
+  status: "todo",
+  priority: 0,
+  tags: [],
+  length: 60,
+  notes: "",
+  link: "",
+};
 
 async function withList(list: ChecklistItem[]) {
   const { bb, harness } = createFakePluginHost({ pluginId: "scott-workspace-test" });
   plugin(bb);
   const { taskId: id } = (await harness.callRpc("run", {
-    op: {
-      kind: "createTask",
-      task: {
-        title: "Card",
-        status: "todo",
-        priority: 0,
-        tags: [],
-        length: 60,
-        notes: "",
-        link: "",
-        checklist: list,
-      },
-    },
+    op: { kind: "createTask", task: { ...newTask, checklist: list } },
   })) as { taskId: string };
+  const run = (patch: object) =>
+    harness.callRpc("run", { op: { kind: "updateTask", id, patch } }) as Promise<{
+      undo: unknown[];
+    }>;
   const batch = (patch: object) =>
     harness.callRpc("batch", { ops: [{ kind: "updateTask", id, patch }] });
-  const run = (patch: object) => harness.callRpc("run", { op: { kind: "updateTask", id, patch } });
   const items = async () =>
     ((await harness.callRpc("snapshot", null)) as WorkspaceSnapshot).tasks.find(
       (t) => t._id === id,
     )!.checklist;
-  return { run, batch, items };
+  return { harness, id, run, batch, items };
 }
 
-const rename = (at: number, was: object, text: string) => ({
-  subtasks: [{ at, was, set: { text } }],
-});
+const texts = (list: ChecklistItem[]) => list.map((x) => `${x.text}${x.done ? "✓" : ""}`);
 
-describe("a subtask write lands on the subtask it saw, or nowhere", () => {
-  it.each([
-    ["moved to the front", [bravo, alpha, charlie], ["Renamed", "Alpha", "Charlie"]],
-    ["the one before it deleted", [bravo, charlie], ["Renamed", "Charlie"]],
-    [
-      "one inserted before it",
-      [{ text: "Delta", done: false }, alpha, bravo, charlie],
-      ["Delta", "Alpha", "Renamed", "Charlie"],
-    ],
-  ])("a rename of Bravo after a peer's change (%s)", async (_, peer, after) => {
-    const { run, items } = await withList([alpha, bravo, charlie]);
-    await run({ checklist: peer });
-    await run(rename(1, bravo, "Renamed"));
-    expect((await items()).map((x) => x.text)).toEqual(after);
-  });
+/** Each peer change the reviewers drove: the list another window leaves before the write lands. */
+const PEERS: [string, ChecklistItem[]][] = [
+  ["moved to the front", [bravo, alpha, charlie]],
+  ["the one before it deleted", [bravo, charlie]],
+  ["one inserted before it", [delta, alpha, bravo, charlie]],
+  ["moved to the end", [alpha, charlie, bravo]],
+];
 
-  it("is refused as a conflict when its subtask was deleted, writing nothing", async () => {
-    const { run, items } = await withList([alpha, bravo, charlie]);
-    await run({ checklist: [alpha, charlie] });
-    await expect(run(rename(1, bravo, "Renamed"))).rejects.toMatchObject({ code: "conflict" });
-    expect(await items()).toEqual([alpha, charlie]);
-  });
+/** Every single-subtask write the page makes, aimed at Bravo, and what Bravo should become. */
+const WRITERS: [string, object, (b: ChecklistItem) => Partial<ChecklistItem> | null][] = [
+  ["rename", { set: { text: "Renamed" } }, () => ({ text: "Renamed" })],
+  ["toggle", { set: { done: true } }, () => ({ done: true })],
+  ["status", { set: { status: "blocked" } }, () => ({ status: "blocked" })],
+  [
+    "owner",
+    { set: { owner: { id: "u1", name: "Ann" } } },
+    () => ({ owner: { id: "u1", name: "Ann" } }),
+  ],
+  ["date", { set: { date: "2026-12-04" } }, () => ({ date: "2026-12-04" })],
+  ["delete", { remove: true }, () => null],
+];
 
-  it("tells same-text subtasks apart by the rest of what it saw", async () => {
-    const open = { text: "Repeat", done: false },
-      done = { text: "Repeat", done: true };
-    const { run, items } = await withList([open, done, charlie]);
-    await run({ checklist: [done, open, charlie] });
-    await run(rename(1, done, "Renamed"));
-    expect(await items()).toEqual([{ text: "Renamed", done: true }, open, charlie]);
-  });
+describe("a subtask write lands on the subtask it names, or nowhere", () => {
+  for (const [peer, after] of PEERS)
+    for (const [writer, edit, expectBravo] of WRITERS)
+      it(`${writer} of Bravo after a peer's change (${peer})`, async () => {
+        const { run, items } = await withList([alpha, bravo, charlie]);
+        await run({ checklist: after });
+        await run({ subtasks: [{ id: bravo.id, ...edit }] });
+        const want = after.flatMap((x) => {
+          if (x.id !== bravo.id) return [x];
+          const b = expectBravo(x);
+          return b ? [{ ...x, ...b }] : [];
+        });
+        expect(await items()).toEqual(want);
+      });
 
-  it("refuses an older page's write that saw only a text several subtasks share", async () => {
-    const open = { text: "Repeat", done: false },
-      done = { text: "Repeat", done: true };
+  for (const [writer, edit] of WRITERS)
+    it(`${writer} of a subtask a peer deleted is refused as a conflict, writing nothing`, async () => {
+      const { run, items } = await withList([alpha, bravo, charlie]);
+      await run({ checklist: [alpha, charlie] });
+      await expect(run({ subtasks: [{ id: bravo.id, ...edit }] })).rejects.toMatchObject({
+        code: "conflict",
+      });
+      expect(await items()).toEqual([alpha, charlie]);
+    });
+
+  it("never reaches a same-title sibling: round 3, #1", async () => {
+    const open = { id: "s_open", text: "Same", done: false },
+      done = { id: "s_done", text: "Same", done: true };
     const { run, items } = await withList([open, done]);
-    await expect(run(rename(1, { text: "Repeat" }, "Renamed"))).rejects.toMatchObject({
-      code: "conflict",
-    });
-    expect(await items()).toEqual([open, done]);
+    // A peer deletes the completed one; a rename made for it arrives after.
+    await run({ checklist: [open] });
+    await expect(
+      run({ subtasks: [{ id: done.id, set: { text: "Renamed" } }] }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(await items()).toEqual([open]);
+    // And the open one is renamed only by a write naming it.
+    await run({ subtasks: [{ id: open.id, set: { text: "Renamed" } }] });
+    expect(texts(await items())).toEqual(["Renamed"]);
   });
 
-  it("places every edit of a bulk write before any applies, and adds after the rest", async () => {
-    const { run, items } = await withList([alpha, bravo, charlie]);
-    await run({
-      subtasks: [
-        { at: 0, was: alpha, remove: true },
-        { at: 2, was: charlie, set: { done: true, date: "2026-12-04" } },
-        { add: { text: "Echo", done: false } },
-      ],
-    });
-    expect(await items()).toEqual([
-      bravo,
-      { ...charlie, done: true, date: "2026-12-04" },
-      { text: "Echo", done: false },
-    ]);
+  it("adds a subtask under the id the page made, and later writes find it by that id", async () => {
+    const { run, items } = await withList([alpha]);
+    await run({ subtasks: [{ add: { id: "s_new", text: "New", done: false } }] });
+    await run({ checklist: [{ id: "s_new", text: "New", done: false }, alpha] });
+    await run({ subtasks: [{ id: "s_new", set: { done: true } }] });
+    expect(await items()).toEqual([{ id: "s_new", text: "New", done: true }, alpha]);
+    // An add naming an id the task already has is refused.
+    await expect(
+      run({ subtasks: [{ add: { id: "s_new", text: "Again", done: false } }] }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("toggles, duplicates and moves the subtask it saw, after a peer's reorder", async () => {
+  it("duplicates and moves the subtask it names, after a peer's reorder", async () => {
     const { run, items } = await withList([alpha, bravo, charlie]);
     await run({ checklist: [charlie, alpha, bravo] });
-    await run({ subtasks: [{ at: 1, was: bravo, set: { done: true } }] });
-    await run({ subtasks: [{ at: 0, was: alpha, copy: true }] });
-    expect((await items()).map((x) => `${x.text}${x.done ? "✓" : ""}`)).toEqual([
-      "Charlie",
-      "Alpha",
-      "Alpha",
-      "Bravo✓",
-    ]);
-    await run({ subtasks: [{ at: 2, was: { ...bravo, done: true }, move: 0 }] });
-    expect((await items())[0]).toEqual({ ...bravo, done: true });
+    await run({ subtasks: [{ id: alpha.id, copy: "s_copy" }] });
+    expect((await items()).map((x) => x.id)).toEqual(["s_charlie", "s_alpha", "s_copy", "s_bravo"]);
+    // The dragged subtask goes before the one shown below the drop line, by their ids.
+    await run({ subtasks: [{ id: bravo.id, move: true, before: charlie.id }] });
+    expect(texts(await items())).toEqual(["Bravo", "Charlie", "Alpha", "Alpha"]);
+    await run({ subtasks: [{ id: charlie.id, move: true, before: null }] });
+    expect(texts(await items())).toEqual(["Bravo", "Alpha", "Alpha", "Charlie"]);
+    // A drop line under a subtask a peer deleted since is refused rather than guessed.
+    await run({ checklist: (await items()).filter((x) => x.id !== "s_copy") });
+    await expect(
+      run({ subtasks: [{ id: bravo.id, move: true, before: "s_copy" }] }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("lands a bulk action's subtask writes through the batch call, or refuses them all", async () => {
+  it("a bulk delete removes exactly the picked subtasks after a peer's insert: round 3, #2", async () => {
+    const { run, batch, items } = await withList([alpha, bravo, charlie]);
+    await run({ checklist: [delta, alpha, bravo, charlie] });
+    await batch({
+      subtasks: [
+        { id: bravo.id, remove: true },
+        { id: charlie.id, remove: true },
+      ],
+    });
+    expect(await items()).toEqual([delta, alpha]);
+  });
+
+  it("lands a bulk action's writes through the batch call, or refuses them all", async () => {
     const { run, batch, items } = await withList([alpha, bravo, charlie]);
     await run({ checklist: [charlie, alpha, bravo] });
     await batch({
       subtasks: [
-        { at: 0, was: alpha, set: { done: true } },
-        { at: 2, was: charlie, set: { status: "progress" } },
+        { id: alpha.id, set: { done: true } },
+        { id: charlie.id, set: { status: "progress" } },
       ],
     });
     expect(await items()).toEqual([
@@ -133,18 +164,84 @@ describe("a subtask write lands on the subtask it saw, or nowhere", () => {
     await expect(
       batch({
         subtasks: [
-          { at: 1, was: bravo, remove: true },
-          { at: 1, was: { text: "Gone", done: false }, remove: true },
+          { id: bravo.id, remove: true },
+          { id: "s_gone", remove: true },
         ],
       }),
     ).rejects.toMatchObject({ code: "conflict" });
-    expect((await items()).map((x) => x.text)).toEqual(["Charlie", "Alpha", "Bravo"]);
+    expect(texts(await items())).toEqual(["Charlie", "Alpha✓", "Bravo"]);
   });
 
-  it("refuses a change that writes both the whole list and single subtasks", async () => {
-    const { run } = await withList([alpha]);
+  it("bulk Done on 401 subtasks of one task lands: the limit counts tasks (round 3, #5)", async () => {
+    const many = Array.from({ length: TASK_LIMIT + 1 }, (_, i) => ({
+      id: `s_${i}`,
+      text: `Item ${i}`,
+      done: false,
+    }));
+    const { batch, items } = await withList(many);
+    await batch({ subtasks: many.map((x) => ({ id: x.id, set: { done: true } })) });
+    expect((await items()).every((x) => x.done)).toBe(true);
+  });
+
+  it("still refuses one change over more than TASK_LIMIT tasks", async () => {
+    const { harness } = await withList([]);
+    const ids = Array.from(
+      { length: TASK_LIMIT + 1 },
+      (_, i) => `t_${String(i).padStart(20, "0")}`,
+    );
     await expect(
-      run({ checklist: [alpha], subtasks: [{ add: { text: "Echo", done: false } }] }),
+      harness.callRpc("batch", { ops: [{ kind: "setStatus", ids, status: "done" }] }),
     ).rejects.toThrow();
+  });
+
+  it("refuses a change carrying the whole list and single subtask writes, by either call (round 3, #7)", async () => {
+    const { run, batch, items } = await withList([alpha]);
+    const both = {
+      checklist: [bravo],
+      subtasks: [{ add: { id: "s_c", text: "Charlie", done: false } }],
+    };
+    await expect(run(both)).rejects.toThrow();
+    await expect(batch(both)).rejects.toThrow();
+    expect(await items()).toEqual([alpha]);
+  });
+
+  it("refuses a write in the form pages used before ids (place and text)", async () => {
+    const { run, items } = await withList([alpha, bravo]);
+    await expect(
+      run({ subtasks: [{ at: 1, was: { text: "Bravo" }, set: { text: "X" } }] }),
+    ).rejects.toThrow();
+    expect(await items()).toEqual([alpha, bravo]);
+  });
+});
+
+describe("whole lists from pages loaded before ids", () => {
+  it("keep each subtask's id by id, or by its text, and give new subtasks new ids", async () => {
+    const { run, items } = await withList([alpha, bravo]);
+    // An older page sends the list it shows, without ids, Bravo ticked and a subtask added.
+    await run({
+      checklist: [
+        { text: "Alpha", done: false },
+        { text: "Bravo", done: true },
+        { text: "Echo", done: false },
+      ],
+    });
+    const after = await items();
+    expect(after.slice(0, 2)).toEqual([alpha, { ...bravo, done: true }]);
+    expect(after[2]).toMatchObject({ text: "Echo", id: expect.stringMatching(/^s_[0-9a-f]{16}$/) });
+  });
+
+  it("give a duplicated subtask (the same id twice) an id of its own", async () => {
+    const { run, items } = await withList([alpha]);
+    await run({ checklist: [alpha, { ...alpha, done: false }] });
+    const [a, b] = await items();
+    expect(a!.id).toBe(alpha.id);
+    expect(b!.id).not.toBe(alpha.id);
+  });
+
+  it("an undo of a subtask delete brings the subtask back under its id", async () => {
+    const { harness, run, items } = await withList([alpha, bravo]);
+    const r = await run({ subtasks: [{ id: bravo.id, remove: true }] });
+    await harness.callRpc("restore", { entries: r.undo });
+    expect(await items()).toEqual([alpha, bravo]);
   });
 });

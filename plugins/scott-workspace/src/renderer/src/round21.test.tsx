@@ -823,62 +823,67 @@ for (const mutation of [
   "duplicate-swap",
 ] as const)
   for (const state of ["active", "held", "keyed-held"] as const)
-    it(`review 2, #2: a ${state} rename after a peer's ${mutation} writes no other subtask`, async () => {
-      const ws = resetServer(),
-        id = ws.run({ kind: "createTask", task: card() }).taskId!;
-      const duplicate = mutation === "duplicate-swap";
-      const first = { text: duplicate ? "Repeat" : "Alpha", done: false },
-        second = { text: duplicate ? "Repeat" : "Bravo", done: duplicate },
-        third = { text: "Charlie", done: false };
-      let items = [first, second, third];
-      const update = () => ws.run({ kind: "updateTask", id, patch: { checklist: items } });
-      update();
-      const w = await window("A");
-      await w.sync();
-      if (state !== "active") {
-        let h = 0x811c9dc5;
-        for (const ch of second.text) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
-        // Kept by a page before review 2: by its place and text only, in the shared slot or the round-1 key.
-        w.saver.keepLocal(
-          id,
-          state === "held" ? "subtask-edit" : `subtask-edit-1-${(h >>> 0).toString(36)}`,
-          { text: MARK, at: 1, opened: second.text, held: true },
-        );
-      }
-      const A = await page(w, id);
-      const field = () => A.host.querySelector<HTMLTextAreaElement>("[data-subtask] textarea");
-      if (state === "active") {
-        act(() => A.host.querySelectorAll<HTMLElement>(".subtask-text")[1]!.click());
-        setValue(field()!, MARK);
-      }
-      if (mutation === "append") items.push({ text: "Delta", done: false });
-      if (mutation === "reorder" || duplicate) items = [second, first, third];
-      if (mutation === "delete-edited") items = [first, third];
-      if (mutation === "delete-before") items = [second, third];
-      if (mutation === "insert-before") items = [{ text: "Delta", done: false }, ...items];
-      update();
-      await act(async () => {
+    for (const peer of ["current", "pre-id"] as const)
+      it(`review 2, #2: a ${state} rename after a ${peer} peer's ${mutation} writes no other subtask`, async () => {
+        const ws = resetServer(),
+          id = ws.run({ kind: "createTask", task: card() }).taskId!;
+        const duplicate = mutation === "duplicate-swap";
+        // A current page writes subtasks with their ids; a page loaded before ids writes whole lists without them.
+        const ided = (x: { text: string; done: boolean }, n: string) =>
+          peer === "current" ? { id: `s_${n}`, ...x } : x;
+        const first = ided({ text: duplicate ? "Repeat" : "Alpha", done: false }, "first"),
+          second = ided({ text: duplicate ? "Repeat" : "Bravo", done: duplicate }, "second"),
+          third = ided({ text: "Charlie", done: false }, "third");
+        let items = [first, second, third];
+        const update = () => ws.run({ kind: "updateTask", id, patch: { checklist: items } });
+        update();
+        const w = await window("A");
         await w.sync();
-        await settle();
+        if (state !== "active") {
+          let h = 0x811c9dc5;
+          for (const ch of second.text) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
+          // Kept by a page before review 2: by its place and text only, in the shared slot or the round-1 key.
+          w.saver.keepLocal(
+            id,
+            state === "held" ? "subtask-edit" : `subtask-edit-1-${(h >>> 0).toString(36)}`,
+            { text: MARK, at: 1, opened: second.text, held: true },
+          );
+        }
+        const A = await page(w, id);
+        const field = () => A.host.querySelector<HTMLTextAreaElement>("[data-subtask] textarea");
+        if (state === "active") {
+          act(() => A.host.querySelectorAll<HTMLElement>(".subtask-text")[1]!.click());
+          setValue(field()!, MARK);
+        }
+        if (mutation === "append") items.push(ided({ text: "Delta", done: false }, "delta"));
+        if (mutation === "reorder" || duplicate) items = [second, first, third];
+        if (mutation === "delete-edited") items = [first, third];
+        if (mutation === "delete-before") items = [second, third];
+        if (mutation === "insert-before")
+          items = [ided({ text: "Delta", done: false }, "delta"), ...items];
+        update();
+        await act(async () => {
+          await w.sync();
+          await settle();
+        });
+        if (duplicate && state !== "active" && field()) press(field()!, "Enter");
+        await act(async () => {
+          A.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+          await settle();
+          await w.sync();
+        });
+        const after = ws.snapshot().tasks[0]!.checklist;
+        // Every subtask but the one renamed is as the peer left it, and the renamed one is the subtask typed over.
+        const changed = after.findIndex((v, i) => v.text !== items[i]!.text);
+        if (changed !== -1) expect(items[changed]).toBe(second);
+        expect(after.length).toBe(items.length);
+        // The text is never lost: written to its subtask, or still kept and shown.
+        if (changed === -1) {
+          expect(storedTexts()).toContain(MARK);
+          expect(values(A.host).join(" ")).toContain(MARK);
+        }
+        A.done();
       });
-      if (duplicate && state !== "active" && field()) press(field()!, "Enter");
-      await act(async () => {
-        A.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
-        await settle();
-        await w.sync();
-      });
-      const after = ws.snapshot().tasks[0]!.checklist;
-      // Every subtask but the one renamed is as the peer left it, and the renamed one is the subtask typed over.
-      const changed = after.findIndex((v, i) => v.text !== items[i]!.text);
-      if (changed !== -1) expect(items[changed]).toBe(second);
-      expect(after.length).toBe(items.length);
-      // The text is never lost: written to its subtask, or still kept and shown.
-      if (changed === -1) {
-        expect(storedTexts()).toContain(MARK);
-        expect(values(A.host).join(" ")).toContain(MARK);
-      }
-      A.done();
-    });
 
 // #3: a rename's key is made when its editor opens, so a later rename of a subtask that came back can't take the key
 // that holds an orphaned rename's only stored copy.
@@ -1011,4 +1016,209 @@ it("review 2, #5: without a clipboard the notice shows the kept text itself", as
   act(() => about.click());
   expect(about.closest(".toast-stack")!.classList.contains("open")).toBe(true);
   shown.done();
+});
+
+// BBP-291 review round 3: every subtask write names its subtask by id, captured where the person picked it (a row, a
+// menu, a picker, a selection, a drag), so another window's insert, delete or reorder can't send it to a sibling.
+
+/** A task with subtasks `texts`, written whole by the server as a page from before ids would. */
+function withList(texts: string[], done: boolean[] = []) {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: { checklist: texts.map((text, i) => ({ text, done: !!done[i] })) },
+  });
+  const items = () => ws.snapshot().tasks[0]!.checklist;
+  /** Another window's change: the subtasks it leaves, by the text each has now. */
+  const peer = (texts: string[]) =>
+    ws.run({
+      kind: "updateTask",
+      id,
+      patch: { checklist: texts.map((t) => items().find((x) => x.text === t)!) },
+    });
+  return { ws, id, items, peer };
+}
+
+it("review 3, #1: a rename open on a subtask a peer deletes never reaches its same-title sibling", async () => {
+  const { ws, id, items } = withList(["Same", "Same", "Charlie"], [false, true]);
+  const w = await window("W");
+  const shown = await page(w, id);
+  act(() => shown.host.querySelectorAll<HTMLElement>(".subtask-text")[1]!.click());
+  const field = shown.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  setValue(field, "Edited completed one");
+  // The peer deletes the completed one.
+  const [open, , charlie] = items();
+  ws.run({ kind: "updateTask", id, patch: { checklist: [open!, charlie!] } });
+  await act(async () => {
+    await w.sync();
+    await settle();
+  });
+  // No editor opens on the open sibling; the text waits in the add field.
+  expect(shown.host.querySelector("[data-subtask] .subtask-field")).toBeNull();
+  expect(shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value).toBe(
+    "Edited completed one",
+  );
+  await act(async () => {
+    shown.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+    await settle();
+    await w.sync();
+  });
+  expect(items().map((x) => x.text)).toEqual(["Same", "Charlie"]);
+  shown.done();
+});
+
+it("review 3, #1: a rename already sent for a subtask a peer deleted is refused, and its text kept", async () => {
+  const { ws, id, items } = withList(["Same", "Same"], [false, true]);
+  const w = await window("W");
+  const shown = await page(w, id);
+  act(() => shown.host.querySelectorAll<HTMLElement>(".subtask-text")[0]!.click());
+  const field = shown.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
+  setValue(field, "Renamed open one");
+  w.mode = "holdRequest";
+  press(field, "Enter");
+  ws.run({ kind: "updateTask", id, patch: { checklist: [items()[1]!] } });
+  await act(async () => {
+    w.mode = "online";
+    await w.release();
+    await settle();
+    await w.sync();
+    await settle();
+  });
+  expect(items()).toEqual([expect.objectContaining({ text: "Same", done: true })]);
+  expect(storedTexts()).toContain("Renamed open one");
+  expect(values(shown.host).join(" ")).toContain("Renamed open one");
+  shown.done();
+});
+
+it("review 3, #2: a confirmed bulk delete removes the picked subtasks after a peer's insert", async () => {
+  const { id, items, ws } = withList(["Alpha", "Bravo", "Charlie"]);
+  const w = await window("W");
+  await w.sync();
+  const store = await import("./store");
+  const { subKey } = await import("../../shared/selection");
+  const [, bravo, charlie] = items();
+  store.setUI({ picked: [subKey(id, bravo!.id), subKey(id, charlie!.id)], pickAnchor: null });
+  w.actions.delSel();
+  const confirm = store.getUI().layers.at(-1) as {
+    spec: { items: (q: string) => { run(): void }[] };
+  };
+  // A peer inserts Delta first while the confirmation is open.
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: { checklist: [{ text: "Delta", done: false }, ...items()] },
+  });
+  await w.sync();
+  confirm.spec.items("")[0]!.run();
+  await settle();
+  await w.sync();
+  expect(items().map((x) => x.text)).toEqual(["Delta", "Alpha"]);
+});
+
+it("review 3, #2: bulk Done after a peer's delete ticks exactly the picked subtasks", async () => {
+  const { id, items, peer } = withList(["Alpha", "Bravo", "Charlie"]);
+  const w = await window("W");
+  await w.sync();
+  const store = await import("./store");
+  const { subKey } = await import("../../shared/selection");
+  const [, bravo, charlie] = items();
+  store.setUI({ picked: [subKey(id, bravo!.id), subKey(id, charlie!.id)], pickAnchor: null });
+  peer(["Bravo", "Charlie"]);
+  await w.sync();
+  w.actions.toggleDone();
+  await settle();
+  await w.sync();
+  expect(items().map((x) => `${x.text}${x.done ? "✓" : ""}`)).toEqual(["Bravo✓", "Charlie✓"]);
+});
+
+it("review 3, #3: an open date picker sets the date of its own subtask after a peer's delete", async () => {
+  const { id, items, peer } = withList(["A", "B", "C"]);
+  const w = await window("W");
+  const p = await page(w, id);
+  act(() => p.host.querySelectorAll<HTMLButtonElement>(".subtask-date")[1]!.click());
+  await act(async () => {
+    peer(["B", "C"]);
+    await w.sync();
+    await settle();
+  });
+  act(() => document.querySelector<HTMLButtonElement>(".dp-quick button")!.click());
+  await act(async () => {
+    await settle();
+    await w.sync();
+  });
+  expect(
+    items()
+      .filter((x) => x.date)
+      .map((x) => x.text),
+  ).toEqual(["B"]);
+  p.done();
+});
+
+it("review 3, #3: a Status submenu opened after a peer's delete sets its own subtask", async () => {
+  const { id, items, peer } = withList(["A", "B", "C"]);
+  const w = await window("W");
+  await w.sync();
+  const { subtaskMenu } = await import("./Detail");
+  const t = w.data.getModel().task(id)!;
+  const outer = subtaskMenu(t, t.checklist[1]!, () => undefined);
+  peer(["B", "C"]);
+  await w.sync();
+  const status = outer.items("").find((x) => x.label === "Status")!.submenu!();
+  if (!status || !("items" in status)) throw new Error("no Status submenu");
+  status
+    .items("")
+    .find((x) => x.label === "Blocked")!
+    .run();
+  await settle();
+  await w.sync();
+  expect(
+    items()
+      .filter((x) => x.status === "blocked")
+      .map((x) => x.text),
+  ).toEqual(["B"]);
+});
+
+it("review 3, #4: a drag moves the subtask it started on after a peer's delete", async () => {
+  const { id, items, peer } = withList(["Alpha", "Bravo", "Charlie"]);
+  const w = await window("W");
+  const p = await page(w, id);
+  const row = (text: string) =>
+    [...p.host.querySelectorAll<HTMLElement>("[data-subtask]")].find((r) =>
+      r.textContent?.includes(text),
+    )!;
+  const drag = (type: string, el: HTMLElement, y: number) =>
+    act(() => {
+      const e = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+      Object.assign(e, {
+        clientY: y,
+        dataTransfer: { setData() {}, effectAllowed: "", dropEffect: "" },
+      });
+      el.dispatchEvent(e);
+    });
+  drag("dragstart", row("Bravo"), 0);
+  await act(async () => {
+    peer(["Bravo", "Charlie"]);
+    await w.sync();
+    await settle();
+  });
+  // Dropped onto its own upper half: above itself, which moves nothing.
+  drag("dragover", row("Bravo"), -1);
+  drag("drop", row("Bravo"), -1);
+  await act(async () => {
+    await settle();
+    await w.sync();
+  });
+  expect(items().map((x) => x.text)).toEqual(["Bravo", "Charlie"]);
+  // Dropped below Charlie, it goes to the end.
+  drag("dragstart", row("Bravo"), 0);
+  drag("dragover", row("Charlie"), 1);
+  drag("drop", row("Charlie"), 1);
+  await act(async () => {
+    await settle();
+    await w.sync();
+  });
+  expect(items().map((x) => x.text)).toEqual(["Charlie", "Bravo"]);
+  p.done();
 });
