@@ -1239,3 +1239,109 @@ it("review 3: a tab takes over every kept text a closed tab left, however many",
   for (const slot of slots) expect(b.saver.localOf(id, slot)?.text).toBe(`kept ${slot}`);
   b.close();
 });
+
+it("review 3: an untouched rename editor sends nothing when a peer renamed its subtask meanwhile", async () => {
+  const { id, items, ws } = withList(["Alpha", "Bravo"]);
+  const w = await window("W");
+  const shown = await page(w, id);
+  act(() => shown.host.querySelectorAll<HTMLElement>(".subtask-text")[1]!.click());
+  const [alpha, bravo] = items();
+  ws.run({
+    kind: "updateTask",
+    id,
+    patch: { subtasks: [{ id: bravo!.id!, set: { text: "Peer's Bravo" } }] },
+  });
+  await act(async () => {
+    await w.sync();
+    await settle();
+  });
+  await act(async () => {
+    shown.host.querySelector<HTMLTextAreaElement>(".tp-title")!.focus();
+    await settle();
+    await w.sync();
+  });
+  expect(items().map((x) => x.text)).toEqual([alpha!.text, "Peer's Bravo"]);
+  shown.done();
+});
+
+it("review 3: a subtask owner picked after a peer's delete goes to the picked subtask", async () => {
+  const { id, items, peer } = withList(["A", "B", "C"]);
+  const w = await window("W");
+  await w.sync();
+  const integ = await import("./integrationsData");
+  const person = { id: "owner-verify", name: "Fixture owner" };
+  vi.spyOn(integ, "getIntegrationsSource").mockReturnValue({
+    owners: async () => [person],
+  } as never);
+  await w.actions.loadOwners();
+  const spec = w.actions.subtaskOwnerMenu(id, items()[1]!.id)!;
+  if (!("items" in spec)) throw new Error("no picker");
+  peer(["B", "C"]);
+  await w.sync();
+  spec.items(person.name)[0]!.run();
+  await settle();
+  await w.sync();
+  expect(
+    items()
+      .filter((x) => x.owner)
+      .map((x) => x.text),
+  ).toEqual(["B"]);
+  expect(await w.data.undo()).toBe(true);
+  await w.sync();
+  expect(items().some((x) => x.owner)).toBe(false);
+});
+
+it("review 3, #4: a list-view drag moves the subtask it started on after a peer's delete", async () => {
+  const { id, items, peer } = withList(["Alpha", "Bravo", "Charlie"]);
+  const w = await window("W");
+  await w.sync();
+  stubBrowser();
+  const { SubRow } = await import("./TasksView");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  function Live() {
+    const task = w.data.useModel().task(id)!;
+    return createElement(
+      "div",
+      null,
+      task.checklist.map((it, i) =>
+        createElement(SubRow, {
+          key: it.id,
+          t: task,
+          i,
+          last: i === task.checklist.length - 1,
+          picked: false,
+          D: { prio: false, id: false } as never,
+          today: "2026-12-03",
+        }),
+      ),
+    );
+  }
+  await act(async () => {
+    root.render(createElement(Live));
+    await settle();
+  });
+  const row = (text: string) =>
+    [...host.querySelectorAll<HTMLElement>(".subrow")].find((r) => r.textContent?.includes(text))!;
+  const drag = (type: string, el: HTMLElement, y: number) =>
+    act(() => {
+      const e = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+      Object.assign(e, { clientY: y, dataTransfer: { setData() {}, effectAllowed: "" } });
+      el.dispatchEvent(e);
+    });
+  drag("dragstart", row("Bravo"), 0);
+  await act(async () => {
+    peer(["Bravo", "Charlie"]);
+    await w.sync();
+    await settle();
+  });
+  drag("dragover", row("Charlie"), 1);
+  drag("drop", row("Charlie"), 1);
+  await act(async () => {
+    await settle();
+    await w.sync();
+  });
+  expect(items().map((x) => x.text)).toEqual(["Charlie", "Bravo"]);
+  act(() => root.unmount());
+  host.remove();
+});

@@ -557,7 +557,7 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
 let subDrag: { id: string; sub: string } | null = null;
 
 /** A subtask nested under its task, joined to it by a tree line; drag it up or down among its siblings. */
-const SubRow = memo(function SubRow({
+export const SubRow = memo(function SubRow({
   t: task,
   i,
   last,

@@ -515,7 +515,9 @@ export function TaskBody({ t: task }: { t: Task }) {
                         const text = value.trim();
                         // While the row is busy the rename stays in the store, and opens again when it's done.
                         if (isLocked(id)) return close();
-                        if (text && text !== it.text)
+                        // Only text typed here: an editor left as it opened sends nothing, even when another
+                        // window renamed the subtask since (its new text stays).
+                        if (text && text !== r.opened && text !== it.text)
                           sendLocal(id, r.slot, writeSubtask(id, it, { ...it, text }));
                         else dropLocal(id, r.slot);
                         close();
