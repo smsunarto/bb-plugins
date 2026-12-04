@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/quickAdd.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 // Quick add: resolves typed text plus picked overrides into the task to create, shared by desktop and phone.
 import type { Model } from "./model";
 import { newSubtaskId, type Op } from "./ops";

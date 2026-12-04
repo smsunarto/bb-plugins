@@ -38,19 +38,27 @@ export class ReplayRefused extends EditConflict {
 /** A typed field's task is gone: deleted (or its creation undone) in another window. Nothing is written. */
 export class TaskGone extends WorkspaceError {}
 
+/** The refusal a page from before subtask ids gets for a write it can only make by guessing which subtask is which. */
+export const STALE_PAGE = "This page is out of date — reload to keep editing";
+
 /**
  * Refuses subtask writes that can't land as made (ops.ts editedSubtasks): a subtask they name by id is gone, or a new
- * subtask's id is taken. Nothing is written, never to another subtask. A change carrying both a whole list and single
- * subtask writes is refused whichever call sent it.
+ * subtask's id is taken. Nothing is written, never to another subtask. A whole list (what pages before subtask ids
+ * send) is taken only by a task with no subtasks, so no subtask's id is ever guessed from its text or place. A change
+ * carrying both a whole list and single subtask writes is refused whichever call sent it.
  */
 function checkSubtasks(d: Draft, op: Extract<Op, { kind: "updateTask" }>): void {
   const { checklist, subtasks } = op.patch;
-  if (!subtasks) return;
-  if (checklist)
+  if (!subtasks && !checklist) return;
+  if (checklist && subtasks)
     throw new WorkspaceError("A change writes the whole subtask list or single subtasks, not both");
   const t = d.tasks.get(op.id);
   if (!t) throw new TaskGone("This task was deleted in another window");
-  if (!editedSubtasks(t.checklist, subtasks))
+  if (checklist) {
+    if (t.checklist.length) throw new EditConflict(STALE_PAGE);
+    return;
+  }
+  if (!editedSubtasks(t.checklist, subtasks!))
     throw new EditConflict("This subtask changed in another window");
 }
 

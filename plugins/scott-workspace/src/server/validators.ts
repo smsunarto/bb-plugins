@@ -36,7 +36,7 @@ export const taskOwner = z.object({
 /** A subtask's id (ops.ts newSubtaskId): no ":", which row keys and kept-text slots split on. */
 const subtaskId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 export const checklistItem = z.object({
-  /** Optional only for pages from before subtask ids, whose whole-list writes the server gives ids (withSubtaskIds). */
+  /** Optional only for pages from before subtask ids: their whole list, taken only by a task with no subtasks. */
   id: subtaskId.optional(),
   text: z.string(),
   done: z.boolean(),

@@ -6,6 +6,9 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { newSubtaskId, subtaskEdit } from "../../shared/ops";
+import type { ChecklistItem } from "../../shared/types";
+import { STALE_PAGE } from "../../server/lib";
 import { quota, resetServer, settle, storedTexts, window } from "./testing/windows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -91,6 +94,37 @@ function withItem(): { ws: ReturnType<typeof resetServer>; id: string } {
     patch: { checklist: [{ text: "Original item", done: false }] },
   });
   return { ws, id };
+}
+
+/**
+ * Another window turns task `id`'s subtasks into `after` as a current page does, by id: removes, adds (a subtask
+ * without an id is a new one), field writes, then moves.
+ */
+function peerTo(
+  ws: ReturnType<typeof resetServer>,
+  id: string,
+  given: { id?: string; text: string; done: boolean }[],
+): void {
+  const now = ws.snapshot().tasks.find((t) => t._id === id)!.checklist;
+  const after = given.map((y) => (y.id ? y : { ...y, id: newSubtaskId() })) as ChecklistItem[];
+  const edits = [
+    ...now.filter((x) => !after.some((y) => y.id === x.id)).map((x) => subtaskEdit(x, null)),
+    ...after
+      .filter((y) => !now.some((x) => x.id === y.id))
+      .map((y) => ({ add: y as ChecklistItem & { id: string } })),
+    ...now.flatMap((x) => {
+      const y = after.find((z) => z.id === x.id);
+      const e = y && subtaskEdit(x, y);
+      return e && "set" in e && Object.keys(e.set).length ? [e] : [];
+    }),
+  ];
+  if (edits.length) ws.run({ kind: "updateTask", id, patch: { subtasks: edits } });
+  for (let i = after.length - 1; i >= 0; i--)
+    ws.run({
+      kind: "updateTask",
+      id,
+      patch: { subtasks: [{ id: after[i]!.id!, move: true, before: after[i + 1]?.id ?? null }] },
+    });
 }
 
 /** Every text field's value in `host`. */
@@ -188,7 +222,8 @@ it("round 21, #2: adding a copied subtask text keeps the owner's newer text", as
 it("round 21, #3: an adopted subtask rename isn't saved on blur, only on Enter", async () => {
   const { ws, id } = withItem();
   const a = await window("A", false);
-  a.saver.keepLocal(id, "subtask-edit", { text: MARK, opened: "Original item", at: 0 });
+  const sub = ws.snapshot().tasks[0]!.checklist[0]!.id!;
+  a.saver.keepLocal(id, `subtask-edit-${sub}-a`, { text: MARK, opened: "Original item", sub });
   const b = await window("B", false);
   const B = await page(b, id);
   const field = B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!;
@@ -247,7 +282,8 @@ it("round 21, #4: a rename moved into the add field keeps its stored copy when s
   setValue(A.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, rText);
   expect(storedTexts()).toEqual(expect.arrayContaining([aText, rText]));
   A.done();
-  ws.run({ kind: "updateTask", id, patch: { checklist: [{ text: "peer rename", done: false }] } });
+  // The peer replaces the subtask with a new one: the rename's subtask is gone.
+  peerTo(ws, id, [{ text: "peer rename", done: false }]);
   await w.sync();
   // Room for each text alone, not for both together.
   quota.max = 250;
@@ -441,7 +477,8 @@ it("round 21, #3: opening another subtask's rename keeps a held rename", async (
     },
   });
   const a = await window("A", false);
-  a.saver.keepLocal(id, "subtask-edit", { text: MARK, opened: "Original item", at: 0 });
+  const sub = ws.snapshot().tasks[0]!.checklist[0]!.id!;
+  a.saver.keepLocal(id, `subtask-edit-${sub}-a`, { text: MARK, opened: "Original item", sub });
   const b = await window("B", false);
   const B = await page(b, id);
   expect(B.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!.value).toBe(
@@ -662,7 +699,8 @@ it("review 1, #2: a new rename doesn't overwrite an orphan's only stored copy", 
   act(() => A.host.querySelector<HTMLElement>(".subtask-text")!.click());
   setValue(A.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, rText);
   A.done();
-  ws.run({ kind: "updateTask", id, patch: { checklist: [{ text: "peer rename", done: false }] } });
+  // The peer replaces the subtask with a new one: the rename's subtask is gone.
+  peerTo(ws, id, [{ text: "peer rename", done: false }]);
   await w.sync();
   quota.max = 250;
   const B = await page(w, id);
@@ -822,33 +860,43 @@ for (const mutation of [
   "insert-before",
   "duplicate-swap",
 ] as const)
-  for (const state of ["active", "held", "keyed-held"] as const)
+  for (const state of ["active", "held", "keyed-held", "held-by-id"] as const)
     for (const peer of ["current", "pre-id"] as const)
       it(`review 2, #2: a ${state} rename after a ${peer} peer's ${mutation} writes no other subtask`, async () => {
         const ws = resetServer(),
           id = ws.run({ kind: "createTask", task: card() }).taskId!;
         const duplicate = mutation === "duplicate-swap";
-        // A current page writes subtasks with their ids; a page loaded before ids writes whole lists without them.
+        // A current page writes subtasks by id; a page loaded before ids writes whole lists without them, refused on a
+        // task with subtasks (round 4, #1).
         const ided = (x: { text: string; done: boolean }, n: string) =>
           peer === "current" ? { id: `s_${n}`, ...x } : x;
         const first = ided({ text: duplicate ? "Repeat" : "Alpha", done: false }, "first"),
           second = ided({ text: duplicate ? "Repeat" : "Bravo", done: duplicate }, "second"),
           third = ided({ text: "Charlie", done: false }, "third");
-        let items = [first, second, third];
-        const update = () => ws.run({ kind: "updateTask", id, patch: { checklist: items } });
-        update();
+        let items: { id?: string; text: string; done: boolean }[] = [first, second, third];
+        ws.run({ kind: "updateTask", id, patch: { checklist: items } });
+        const before = ws.snapshot().tasks[0]!.checklist,
+          secondId = before[1]!.id!;
         const w = await window("A");
         await w.sync();
-        if (state !== "active") {
+        if (state === "held" || state === "keyed-held") {
           let h = 0x811c9dc5;
           for (const ch of second.text) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
-          // Kept by a page before review 2: by its place and text only, in the shared slot or the round-1 key.
+          // Kept by a page before ids: by its place and text only, in the shared slot or the round-1 key. It names no
+          // subtask, so it goes to the add field (round 4, #2).
           w.saver.keepLocal(
             id,
             state === "held" ? "subtask-edit" : `subtask-edit-1-${(h >>> 0).toString(36)}`,
             { text: MARK, at: 1, opened: second.text, held: true },
           );
         }
+        if (state === "held-by-id")
+          w.saver.keepLocal(id, `subtask-edit-${secondId}-kept`, {
+            text: MARK,
+            sub: secondId,
+            opened: second.text,
+            held: true,
+          });
         const A = await page(w, id);
         const field = () => A.host.querySelector<HTMLTextAreaElement>("[data-subtask] textarea");
         if (state === "active") {
@@ -861,7 +909,14 @@ for (const mutation of [
         if (mutation === "delete-before") items = [second, third];
         if (mutation === "insert-before")
           items = [ided({ text: "Delta", done: false }, "delta"), ...items];
-        update();
+        if (peer === "current") peerTo(ws, id, items);
+        else {
+          expect(() => ws.run({ kind: "updateTask", id, patch: { checklist: items } })).toThrow(
+            STALE_PAGE,
+          );
+          items = before;
+        }
+        const secondAt = items.findIndex((x) => (x.id ?? "") === secondId);
         await act(async () => {
           await w.sync();
           await settle();
@@ -875,12 +930,19 @@ for (const mutation of [
         const after = ws.snapshot().tasks[0]!.checklist;
         // Every subtask but the one renamed is as the peer left it, and the renamed one is the subtask typed over.
         const changed = after.findIndex((v, i) => v.text !== items[i]!.text);
-        if (changed !== -1) expect(items[changed]).toBe(second);
+        if (changed !== -1) expect(changed).toBe(secondAt);
         expect(after.length).toBe(items.length);
         // The text is never lost: written to its subtask, or still kept and shown.
         if (changed === -1) {
           expect(storedTexts()).toContain(MARK);
           expect(values(A.host).join(" ")).toContain(MARK);
+        }
+        // A rename kept before ids is never put on a subtask: it waits in the add field.
+        if (state === "held" || state === "keyed-held") {
+          expect(changed).toBe(-1);
+          expect(
+            A.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!.value,
+          ).toContain(MARK);
         }
         A.done();
       });
@@ -898,16 +960,12 @@ it("review 2, #3: a new rename of a subtask that came back keeps the orphan's st
   setValue(A.host.querySelector<HTMLTextAreaElement>("[data-subtask] .subtask-field")!, rText);
   A.done();
   // A peer removes the subtask; the page opens again where the joined add can't be stored.
-  ws.run({ kind: "updateTask", id, patch: { checklist: [] } });
+  peerTo(ws, id, []);
   await w.sync();
   quota.max = 250;
   const B = await page(w, id);
   // The peer puts the subtask back as it was, and a short rename of it is typed.
-  ws.run({
-    kind: "updateTask",
-    id,
-    patch: { checklist: [{ text: "Original item", done: false }] },
-  });
+  peerTo(ws, id, [{ text: "Original item", done: false }]);
   await act(async () => {
     await w.sync();
     await settle();
@@ -1033,11 +1091,11 @@ function withList(texts: string[], done: boolean[] = []) {
   const items = () => ws.snapshot().tasks[0]!.checklist;
   /** Another window's change: the subtasks it leaves, by the text each has now. */
   const peer = (texts: string[]) =>
-    ws.run({
-      kind: "updateTask",
+    peerTo(
+      ws,
       id,
-      patch: { checklist: texts.map((t) => items().find((x) => x.text === t)!) },
-    });
+      texts.map((t) => items().find((x) => x.text === t)!),
+    );
   return { ws, id, items, peer };
 }
 
@@ -1050,7 +1108,7 @@ it("review 3, #1: a rename open on a subtask a peer deletes never reaches its sa
   setValue(field, "Edited completed one");
   // The peer deletes the completed one.
   const [open, , charlie] = items();
-  ws.run({ kind: "updateTask", id, patch: { checklist: [open!, charlie!] } });
+  peerTo(ws, id, [open!, charlie!]);
   await act(async () => {
     await w.sync();
     await settle();
@@ -1078,7 +1136,7 @@ it("review 3, #1: a rename already sent for a subtask a peer deleted is refused,
   setValue(field, "Renamed open one");
   w.mode = "holdRequest";
   press(field, "Enter");
-  ws.run({ kind: "updateTask", id, patch: { checklist: [items()[1]!] } });
+  peerTo(ws, id, [items()[1]!]);
   await act(async () => {
     w.mode = "online";
     await w.release();
@@ -1105,11 +1163,7 @@ it("review 3, #2: a confirmed bulk delete removes the picked subtasks after a pe
     spec: { items: (q: string) => { run(): void }[] };
   };
   // A peer inserts Delta first while the confirmation is open.
-  ws.run({
-    kind: "updateTask",
-    id,
-    patch: { checklist: [{ text: "Delta", done: false }, ...items()] },
-  });
+  peerTo(ws, id, [{ text: "Delta", done: false }, ...items()]);
   await w.sync();
   confirm.spec.items("")[0]!.run();
   await settle();
@@ -1344,4 +1398,69 @@ it("review 3, #4: a list-view drag moves the subtask it started on after a peer'
   expect(items().map((x) => x.text)).toEqual(["Charlie", "Bravo"]);
   act(() => root.unmount());
   host.remove();
+});
+
+it("round 4, #2: a rename kept before ids, for a completed twin a peer deleted, waits in Add and renames nothing", async () => {
+  const { id, items, peer } = withList(["Repeat", "Repeat", "Charlie"], [false, true]);
+  // A tab from before ids kept a rename of the completed second "Repeat": its place, text and fields, no id.
+  const old = await window("Old", false);
+  old.saver.keepLocal(id, "subtask-edit", {
+    text: "Unfinished rename",
+    at: 1,
+    opened: "Repeat",
+    item: { text: "Repeat", done: true },
+    held: true,
+  } as never);
+  // Another window deletes the completed one; then this page opens and takes over the kept text.
+  peer(["Repeat", "Charlie"]);
+  const [open] = items();
+  const w = await window("W", false);
+  const shown = await page(w, id);
+  expect(shown.host.querySelector("[data-subtask] .subtask-field")).toBeNull();
+  const add = shown.host.querySelector<HTMLTextAreaElement>(".subtask-add textarea")!;
+  expect(add.value).toBe("Unfinished rename");
+  // Enter there adds it as a new subtask: the open sibling keeps its text.
+  press(add, "Enter");
+  await act(async () => {
+    await settle();
+    await w.sync();
+  });
+  expect(items().map((x) => x.text)).toEqual(["Repeat", "Charlie", "Unfinished rename"]);
+  expect(items()[0]!.id).toBe(open!.id);
+  shown.done();
+});
+
+it("round 4, #5: bulk Status names every subtask picked when it opened; one a peer deleted refuses the change", async () => {
+  const { id, items, peer, ws } = withList(["Alpha", "Bravo", "Charlie"]);
+  const w = await window("W");
+  await w.sync();
+  const store = await import("./store");
+  const { subKey } = await import("../../shared/selection");
+  const [alpha, bravo] = items();
+  store.setUI({ picked: [subKey(id, alpha!.id), subKey(id, bravo!.id)], pickAnchor: null });
+  w.actions.pick("status");
+  const menu = store.getUI().layers.at(-1) as {
+    spec: { ctx: string; items: (q: string) => { label: string; run(): void }[] };
+  };
+  expect(menu.spec.ctx).toBe("2 subtasks");
+  // Another window deletes Alpha while the menu is open.
+  peer(["Bravo", "Charlie"]);
+  await w.sync();
+  const sent: unknown[] = [];
+  const batch = ws.batch;
+  ws.batch = (ops, wid) => (sent.push(...ops), batch(ops, wid));
+  menu.spec
+    .items("")
+    .find((o) => o.label === "Blocked")!
+    .run();
+  await act(async () => {
+    await settle();
+    await w.sync();
+  });
+  // Both picked subtasks were named; the server refused the whole change, so Bravo isn't set alone.
+  expect(JSON.stringify(sent)).toContain(alpha!.id!);
+  expect(JSON.stringify(sent)).toContain(bravo!.id!);
+  expect(items().map((x) => x.status ?? null)).toEqual([null, null]);
+  expect(w.said().some((x) => x.includes("changed in another window"))).toBe(true);
+  ws.batch = batch;
 });

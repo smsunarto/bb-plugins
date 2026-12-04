@@ -37,8 +37,8 @@ export const PRIO_KEY = [
 export interface ChecklistItem {
   /**
    * The subtask's own id, made where it's created and never changed or reused within its task (ops.ts newSubtaskId):
-   * every subtask write names it. Every stored subtask has one; only a write from a page loaded before ids (BBP-291)
-   * can send a subtask without one, and the server gives it one (withSubtaskIds).
+   * every subtask write names it. Every stored subtask has one. A page loaded before ids (BBP-291) sends whole lists
+   * without them, which the server takes only for a task with no subtasks, giving each a new id (withSubtaskIds).
    */
   id?: string;
   text: string;

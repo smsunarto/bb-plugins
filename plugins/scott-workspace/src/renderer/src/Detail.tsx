@@ -48,7 +48,6 @@ import {
   useDraft,
   dropLocal,
   keepLocal,
-  bindLocal,
   moveLocal,
   sendLocal,
   useLocalsOf,
@@ -277,17 +276,13 @@ export function TaskBody({ t: task }: { t: Task }) {
   const item = adding.kept?.text ?? "";
   const setItem = (text: string) => adding.keep({ text });
   // Each subtask's rename keeps its text in a slot of its own, made when its editor opens (newRenameSlot), so one
-  // rename never drops or overwrites another's. A rename shows on the subtask it was typed over wherever that is now
-  // (whichSubtask), and its write lands there or nowhere: a peer's reorder, insert or delete never sends it to another.
-  // A kept one (a reload, a Restore, a failed write) opens again there, without taking the keyboard: only the person
-  // opening an editor focuses it.
+  // rename never drops or overwrites another's. A rename shows on the subtask it names by id wherever that is now, and
+  // its write lands there or nowhere. A kept one (a reload, a Restore, a failed write) opens again there, without taking
+  // the keyboard: only the person opening an editor focuses it.
   const kept = useLocalsOf(id, RENAME);
   const [editing, setEditing] = useState<Rename | null>(null);
-  // Each rename shows on its subtask, found by id wherever it is now. A kept rename from before ids names only the text
-  // it opened on: it binds, once, to the one subtask with that text; with none or several it can't tell which.
   const shown = new Map<string, Rename>(),
-    unplaced: string[] = [],
-    binds: [string, string][] = [];
+    unplaced: string[] = [];
   const place = (r: Rename) => {
     if (task.checklist.some((x) => x.id === r.sub) && !shown.has(r.sub)) shown.set(r.sub, r);
     else unplaced.push(r.slot);
@@ -295,21 +290,14 @@ export function TaskBody({ t: task }: { t: Task }) {
   if (editing) place(editing);
   for (const [slot, v] of kept) {
     if (slot === editing?.slot) continue;
-    if (v.sub) {
-      place({ slot, sub: v.sub, opened: v.opened ?? "" });
-      continue;
-    }
-    const same = task.checklist.filter((x) => x.text === v.opened);
-    if (same.length === 1 && same[0]!.id && !shown.has(same[0]!.id)) {
-      binds.push([slot, same[0]!.id]);
-      shown.set(same[0]!.id, { slot, sub: same[0]!.id, opened: v.opened ?? "" });
-    } else unplaced.push(slot);
+    // A rename kept before subtask ids names no subtask: it can't say which one it was typed over, so it's an orphan.
+    if (v.sub) place({ slot, sub: v.sub, opened: v.opened ?? "" });
+    else unplaced.push(slot);
   }
   const keptAt = new Map(kept);
-  // A kept rename whose subtask went (or that can't tell which it was) moves to the add field, where it can be added
-  // or cleared, rather than stay kept where nothing shows it. One from before ids that found its subtask remembers it.
+  // A kept rename whose subtask went, or that names none, moves to the add field, where it can be added or cleared,
+  // rather than stay kept where nothing shows it.
   useEffect(() => {
-    for (const [slot, sub] of binds) bindLocal(id, slot, sub);
     for (const slot of unplaced) {
       moveLocal(id, slot, "subtask");
       if (slot === editing?.slot) setEditing(null);

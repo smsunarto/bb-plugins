@@ -3,7 +3,9 @@
 // about any subtask changes, pages read the ids as a change, and Redo still finds what its undo left.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, it } from "vitest";
+import { rebaseUndo } from "../shared/sync";
 import { MIGRATIONS } from "./docs";
+import { CHANGED_SINCE, STALE_UNDO } from "./undo";
 import { createWorkspace } from "./server";
 import type { ChecklistItem } from "../shared/types";
 
@@ -142,4 +144,127 @@ it("runs once: a second start, and a new store, change nothing", () => {
     task: { ...task("New", [{ text: "Fresh", done: false }]), status: "todo" },
   } as never);
   expect(ws.snapshot().tasks.find((t) => t._id === taskId)!.checklist[0]!.id).toMatch(ID);
+});
+
+/** The store as a server before ids left it: every subtask's id dropped, in tasks and kept copies, and not migrated. */
+/** `list` as a server before ids wrote it. */
+const idless = (list: ChecklistItem[]) =>
+  list.map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== "id")));
+
+function dropIds(db: ReturnType<typeof oldStore>): void {
+  const strip = (doc: string) => {
+    const d = JSON.parse(doc) as { checklist?: ChecklistItem[] };
+    if (d.checklist) d.checklist = idless(d.checklist) as ChecklistItem[];
+    return JSON.stringify(d);
+  };
+  for (const [table, key] of [
+    ["documents", "id"],
+    ["trash_items", "seq"],
+  ] as const)
+    for (const r of db.prepare(`SELECT ${key} AS k, doc FROM ${table}`).all() as {
+      k: string;
+      doc: string;
+    }[])
+      db.prepare(`UPDATE ${table} SET doc = ? WHERE ${key} = ?`).run(strip(r.doc), r.k);
+  db.prepare("DELETE FROM counters WHERE name = 'subtaskIds'").run();
+}
+
+const fresh = () => {
+  const { bb } = createFakePluginHost({ pluginId: "scott-workspace-test" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  return { db, ws: createWorkspace(db) };
+};
+const wid = (ws: ReturnType<typeof createWorkspace>, n: number) =>
+  `wr_${ws.snapshot().revision}_${String(n).padStart(20, "0")}`;
+
+it("round 4, #3: Redo across the upgrade keeps an untouched subtask's id, from every newer copy of its task", () => {
+  const { db, ws } = fresh();
+  const id = ws.run({
+    kind: "createTask",
+    task: { ...task("Card", [{ id: "s_a", text: "A", done: false }]), status: "todo" },
+  } as never).taskId!;
+  const added = ws.run({
+    kind: "updateTask",
+    id,
+    patch: { subtasks: [{ add: { id: "s_b", text: "B", done: false } }] },
+  });
+  const titled = ws.run({ kind: "updateTask", id, patch: { title: "Renamed" } });
+  const undoTitle = wid(ws, 1);
+  rebaseUndo([added.undo], titled.undo, ws.restore(titled.undo, undoTitle).revs);
+  const undoAdd = wid(ws, 2);
+  ws.restore(added.undo, undoAdd);
+  // The server before ids wrote all of that; then the upgrade.
+  dropIds(db);
+  const up = createWorkspace(db);
+  up.redo(undoAdd, wid(up, 3));
+  const b = up.snapshot().tasks[0]!.checklist.find((x) => x.text === "B")!.id!;
+  up.redo(undoTitle, wid(up, 4));
+  const after = up.snapshot().tasks[0]!;
+  expect(after.title).toBe("Renamed");
+  expect(after.checklist.find((x) => x.text === "B")!.id).toBe(b);
+  // A write naming B's id, taken between the two Redos, lands on B.
+  up.run({ kind: "updateTask", id, patch: { subtasks: [{ id: b, set: { done: true } }] } });
+  expect(up.snapshot().tasks[0]!.checklist.map((x) => `${x.text}${x.done ? "✓" : ""}`)).toEqual([
+    "A",
+    "B✓",
+  ]);
+});
+
+it("round 4, #4: an Undo held across the upgrade is refused with a reload message, its text kept in Recently removed", () => {
+  const { db, ws } = fresh();
+  const id = ws.run({
+    kind: "createTask",
+    task: {
+      ...task("Card", [
+        { id: "s_x", text: "Keep", done: false },
+        { id: "s_y", text: "Removed text", done: true },
+      ]),
+      status: "todo",
+    },
+  } as never).taskId!;
+  const del = ws.run({
+    kind: "updateTask",
+    id,
+    patch: { subtasks: [{ id: "s_y", remove: true }] },
+  });
+  // The page's Undo, as a page before ids held it.
+  const held = structuredClone(del.undo) as unknown as { before: { checklist: object[] } }[];
+  for (const e of held) e.before.checklist = idless(e.before.checklist as ChecklistItem[]);
+  dropIds(db);
+  const up = createWorkspace(db);
+  const live = up.snapshot().tasks[0]!.checklist[0]!;
+  const stale = held as unknown as typeof del.undo;
+  expect(() => up.restore(stale)).toThrow(STALE_UNDO);
+  expect(() => up.restore(stale)).toThrow(STALE_UNDO);
+  // Kept once, however often Undo is pressed; Restore brings the removed text back, the untouched subtask's id kept.
+  const kept = up.trash({}).items.filter((x) => x.id === id);
+  expect(kept).toHaveLength(1);
+  expect(kept[0]!.kind).toBe("replaced");
+  up.untrash([{ id, table: "tasks", seq: kept[0]!.seq }]);
+  const back = up.snapshot().tasks[0]!.checklist;
+  expect(back.map((x) => x.text)).toEqual(["Keep", "Removed text"]);
+  expect(back[0]!.id).toBe(live.id);
+  expect(back[1]!.id).toMatch(ID);
+  // An Undo made after the upgrade gets the plain refusal when something changed since.
+  const del2 = up.run({ kind: "updateTask", id, patch: { title: "Other" } });
+  up.run({ kind: "updateTask", id, patch: { title: "Later" } });
+  expect(() => up.restore(del2.undo)).toThrow(CHANGED_SINCE);
+});
+
+it("reads kept copies a page at a time, every copy with subtasks given ids", () => {
+  const db = oldStore();
+  const keep = db.prepare(
+    "INSERT INTO trash_items (id, tbl, doc, tag_ids, trashed_at, kind, wid, rev, from_rev) VALUES (?, 'tasks', ?, '[]', 1, 'trashed', NULL, NULL, 5)",
+  );
+  for (let i = 0; i < 450; i++)
+    keep.run(
+      `t_${String(100 + i).padStart(20, "0")}`,
+      JSON.stringify(task(`Old ${i}`, i % 3 ? [{ text: `Item ${i}`, done: false }] : [])),
+    );
+  createWorkspace(db);
+  const all = copies(db);
+  expect(all.length).toBe(452);
+  for (const c of all) for (const x of c.checklist) expect(x.id).toMatch(ID);
+  expect(all.filter((c) => c.checklist.length).length).toBe(2 + 300);
 });

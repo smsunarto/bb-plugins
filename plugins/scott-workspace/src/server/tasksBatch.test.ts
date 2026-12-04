@@ -109,13 +109,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       {
         kind: "updateTask",
         id: d,
-        patch: {
-          checklist: [
-            { id: "s_one", text: "One", done: false },
-            { id: "s_two", text: "Two", done: false },
-            { id: "s_three", text: "Three", done: false },
-          ],
-        },
+        patch: { subtasks: [{ id: "s_two", set: { date: null } }] },
       },
     ]);
     const after = state(ws);
@@ -142,13 +136,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       {
         kind: "updateTask",
         id: d,
-        patch: {
-          checklist: [
-            { id: "s_one", text: "One", done: false, status: "progress" as const, owner },
-            { id: "s_two", text: "Two", done: false, date: "2026-11-18" },
-            { id: "s_three", text: "Three", done: false },
-          ],
-        },
+        patch: { subtasks: [{ id: "s_one", set: { status: "progress" as const, owner } }] },
       },
     ]);
     const after = state(ws);
@@ -182,7 +170,12 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       {
         kind: "updateTask",
         id: d,
-        patch: { checklist: [{ id: "s_two", text: "Two", done: false, date: "2026-11-18" }] },
+        patch: {
+          subtasks: [
+            { id: "s_one", remove: true },
+            { id: "s_three", remove: true },
+          ],
+        },
       },
     ]);
     const after = state(ws);
@@ -235,7 +228,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
         {
           kind: "updateTask",
           id: d,
-          patch: { checklist: [{ id: "s_one", text: "One", done: false, date: "2026-02-30" }] },
+          patch: { subtasks: [{ id: "s_one", set: { date: "2026-02-30" } }] },
         },
       ]),
     ).toThrow();

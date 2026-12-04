@@ -227,7 +227,7 @@ export const FILES: Ported[] = [
     "adapted",
     "createTask may name the new task's id, so the page and server agree on it (no temporary ids); updateTask may name the values a typed field replaces. Subtasks carry ids, and single-subtask writes name them.",
   ),
-  s("ops.test.ts"),
+  s("ops.test.ts", "adapted", "Fixture subtasks carry ids."),
   s(
     "tasksModel.ts",
     "adapted",
@@ -235,7 +235,7 @@ export const FILES: Ported[] = [
   ),
   s("tasksModel.test.ts", "adapted", "Fixtures follow the WS prefix."),
   s("tasksOverview.test.ts"),
-  s("subtasks.test.ts"),
+  s("subtasks.test.ts", "adapted", "Fixture subtasks carry ids."),
   s("parse.ts", "adapted", "Session, length and time tokens stay; the prefix follows types.ts."),
   s("parse.test.ts", "adapted", "Fixtures follow the WS prefix."),
   s("time.ts"),
@@ -253,13 +253,17 @@ export const FILES: Ported[] = [
     "adapted",
     "Subtask rows are keyed by the subtask's id, not its place, so a pick stays on its subtask when another window adds, removes or moves subtasks.",
   ),
-  s("selection.test.ts"),
+  s(
+    "selection.test.ts",
+    "adapted",
+    "Subtask keys name the subtask's id; a pick stays on its subtask when the list changes.",
+  ),
   s(
     "edits.ts",
     "adapted",
     "TAG_COLORS are the theme's terminal hues (bb tokens) instead of fixed OKLCH values.",
   ),
-  s("quickAdd.ts"),
+  s("quickAdd.ts", "adapted", "Each subtask it makes gets a new id."),
   s(
     "sync.ts",
     "adapted",
@@ -425,24 +429,31 @@ function changedVerbatim(root: string, yoji: string): string[] {
   }
 }
 
+/** The ported copies whose header doesn't match the kind the table gives them; a note may follow its last line. */
+export function staleHeaders(root: string): string[] {
+  return FILES.filter((f) => !f.to.endsWith(".css") && existsSync(join(root, f.to)))
+    .filter(
+      (f) =>
+        !readFileSync(join(root, f.to), "utf8").startsWith(header(f.to, f.from, f.kind).trimEnd()),
+    )
+    .map((f) => f.to);
+}
+
+/** Every ported file that disagrees with the table: a header off its kind, or a verbatim copy that isn't yoji's. */
+export function disagreeing(root: string, yoji: string): string[] {
+  return [...staleHeaders(root), ...changedVerbatim(root, yoji)];
+}
+
 function main(yoji: string): void {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const stale: string[] = [];
   for (const f of FILES) {
     const target = join(root, f.to);
     // A copy, once made, is edited in place; the stylesheets are scripts/port-css.ts's to write.
-    if (f.to.endsWith(".css")) continue;
-    if (existsSync(target)) {
-      // An edited copy must say so: its header has to match the kind the table gives it.
-      // A note may follow on the header's last line.
-      if (!readFileSync(target, "utf8").startsWith(header(f.to, f.from, f.kind).trimEnd()))
-        stale.push(f.to);
-      continue;
-    }
+    if (f.to.endsWith(".css") || existsSync(target)) continue;
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, header(f.to, f.from, f.kind) + readFileSync(join(yoji, f.from), "utf8"));
   }
-  stale.push(...changedVerbatim(root, yoji));
+  const stale = disagreeing(root, yoji);
   const rows = FILES.map((f) => `| \`${f.to}\` | \`${f.from}\` | ${f.kind} | ${f.note ?? ""} |`);
   writeFileSync(
     join(root, "PORTING.md"),

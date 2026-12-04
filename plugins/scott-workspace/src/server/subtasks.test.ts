@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, convex/subtasks.test.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Changed for bb; PORTING.md says how. Runs against the SQLite store instead of convex-test.
+// Changed for bb; PORTING.md says how. Runs against the SQLite store instead of convex-test; edits name subtasks by id.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import type { ChecklistItem, TaskFields } from "../shared/types";
@@ -50,11 +50,19 @@ describe("persisted subtask dates", () => {
   it("adds and edits one date while preserving sibling items, with undo for both edits", () => {
     const { ws, id } = setup();
     const dated = [{ ...legacy[0]!, date: "2026-10-14" }, legacy[1]!];
-    const added = ws.run({ kind: "updateTask", id, patch: { checklist: dated } });
+    const added = ws.run({
+      kind: "updateTask",
+      id,
+      patch: { subtasks: [{ id: "s_review", set: { date: "2026-10-14" } }] },
+    });
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(dated);
 
     const changed = [{ ...dated[0]!, date: "2026-10-16" }, dated[1]!];
-    const edited = ws.run({ kind: "updateTask", id, patch: { checklist: changed } });
+    const edited = ws.run({
+      kind: "updateTask",
+      id,
+      patch: { subtasks: [{ id: "s_review", set: { date: "2026-10-16" } }] },
+    });
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(changed);
     rebaseUndo([added.undo], edited.undo, ws.restore(edited.undo).revs);
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(dated);
@@ -66,7 +74,11 @@ describe("persisted subtask dates", () => {
     const dated = [{ id: "s_review", text: "Review", done: false, date: "2026-10-14" }];
     const { ws, id } = setup(dated);
     const completed = [{ ...dated[0]!, done: true }];
-    const result = ws.run({ kind: "updateTask", id, patch: { checklist: completed } });
+    const result = ws.run({
+      kind: "updateTask",
+      id,
+      patch: { subtasks: [{ id: "s_review", set: { done: true } }] },
+    });
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(completed);
     ws.restore(result.undo);
     expect(ws.snapshot().tasks[0]!.checklist).toEqual(dated);
@@ -79,7 +91,11 @@ describe("persisted subtask dates", () => {
     ];
     const { ws, id } = setup(dated);
     const cleared = [{ id: "s_review", text: "Review", done: true }, dated[1]!];
-    const result = ws.run({ kind: "updateTask", id, patch: { checklist: cleared } });
+    const result = ws.run({
+      kind: "updateTask",
+      id,
+      patch: { subtasks: [{ id: "s_review", set: { date: null } }] },
+    });
     const saved = ws.snapshot().tasks[0]!.checklist;
     expect(saved).toEqual(cleared);
     expect(saved[0]).not.toHaveProperty("date");
@@ -109,7 +125,7 @@ describe("persisted subtask dates", () => {
           kind: "updateTask",
           id,
           patch: {
-            checklist: [{ id: "s_review", text: "Review", done: false, date: date as string }],
+            subtasks: [{ add: { id: "s_new", text: "Review", done: false, date: date as string } }],
           },
         }),
       ).toThrow();

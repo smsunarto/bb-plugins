@@ -755,7 +755,8 @@ export const pickedLabel = (tasks: number, subs: number): string =>
 
 /**
  * One write per task with picked subtasks: `edit` maps each picked subtask, and null removes it. Each edit names its
- * subtask by id, so it lands on the picked subtask wherever it is now, or the whole batch is refused.
+ * subtask by id, so it lands on the picked subtask wherever it is now, or the whole batch is refused: a subtask (or its
+ * task) another window deleted is still named, from its picked copy, so the server refuses rather than skips it.
  */
 function subtaskOps(
   subs: { t: Task; it: ChecklistItem }[],
@@ -774,7 +775,11 @@ function subtaskOps(
   });
 }
 
-/** S, P, L, ⇧P, O and ⇧D with rows picked: the single-task menus, applied to every picked row in one tasks:batch call. */
+/**
+ * S, P, L, ⇧P, O and ⇧D with rows picked: the single-task menus, applied to every picked row in one tasks:batch call.
+ * The subtasks are the ones picked when the menu opened, by id, so the count it shows is what's sent: one another window
+ * deleted meanwhile makes the server refuse the whole change (subtaskOps), never apply it to the rest.
+ */
 function pickBulk(kind: PickKind): Picker | undefined {
   const { tasks, subs } = pickedRows();
   if (!tasks.length && !subs.length) return;
@@ -842,7 +847,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
                 ...(cur.tasks.length
                   ? [{ kind: "setStatus" as const, ids: cur.tasks.map((x) => x._id), status: s }]
                   : []),
-                ...subtaskOps(cur.subs, (it) => withSubtaskStatus(it, s)),
+                ...subtaskOps(subs, (it) => withSubtaskStatus(it, s)),
               ],
               to(tr(STATUS_KEY[s])),
             ),
@@ -946,7 +951,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
                     id: x._id,
                     patch: { owner: owner ?? null },
                   })),
-                ...subtaskOps(cur.subs, (it) => {
+                ...subtaskOps(subs, (it) => {
                   const { owner: _, ...rest } = it;
                   return owner ? { ...rest, owner } : rest;
                 }),
@@ -971,7 +976,7 @@ function pickBulk(kind: PickKind): Picker | undefined {
       }
     }
     ops.push(
-      ...subtaskOps(cur.subs, (it) => {
+      ...subtaskOps(subs, (it) => {
         const { date: _, ...rest } = it;
         return day ? { ...rest, date: day } : rest;
       }),

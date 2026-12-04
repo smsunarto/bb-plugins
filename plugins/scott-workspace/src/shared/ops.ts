@@ -298,17 +298,11 @@ export function newSubtaskId(): string {
 }
 
 /**
- * `list` with an id on every subtask, and no id twice. A subtask without one (a page from before ids wrote the whole
- * list, an undo put back a copy kept before them) takes the id of a subtask of `prev` that no other subtask names: one
- * alike in every field, else one with the same text, else a new id. A second subtask naming an id already taken (an
- * older page's duplicate) gets a new one. Answers `list` itself when every subtask already has its own id.
+ * `list` with an id on every subtask, and no id twice: a subtask keeps the id it names unless an earlier one took it, and
+ * any other gets a new one. Nothing is matched by text or place. Answers `list` itself when nothing changed.
  */
-export function withSubtaskIds(
-  list: readonly ChecklistItem[],
-  prev: readonly ChecklistItem[] = [],
-): ChecklistItem[] {
-  const named = new Set(list.flatMap((x) => (x.id ? [x.id] : []))),
-    used = new Set<string>();
+export function withSubtaskIds(list: readonly ChecklistItem[]): ChecklistItem[] {
+  const used = new Set<string>();
   let changed = false;
   const out = list.map((x) => {
     if (x.id && !used.has(x.id)) {
@@ -316,17 +310,8 @@ export function withSubtaskIds(
       return x;
     }
     changed = true;
-    const free = (p: ChecklistItem) => !!p.id && !used.has(p.id) && !named.has(p.id);
-    // The same subtask as it was, every field alike; else one with the same text.
-    const same = (
-      prev.find(
-        (p) =>
-          free(p) &&
-          JSON.stringify({ ...p, id: undefined }) === JSON.stringify({ ...x, id: undefined }),
-      ) ?? prev.find((p) => free(p) && p.text === x.text)
-    )?.id;
-    let id = same ?? newSubtaskId();
-    while (used.has(id) || (!same && named.has(id))) id = newSubtaskId();
+    let id = newSubtaskId();
+    while (used.has(id)) id = newSubtaskId();
     used.add(id);
     return { ...x, id };
   });
@@ -424,7 +409,7 @@ export type TaskPatch = Partial<{
   tags: string[];
   due: string | null;
   link: string;
-  /** The whole list, as pages before BBP-291 and new tasks write it; a page's subtask writes go as `subtasks`. */
+  /** The whole list, as pages before BBP-291 wrote it: taken only for a task with no subtasks; pages write `subtasks`. */
   checklist: ChecklistItem[];
   subtasks: SubtaskEdit[];
   rank: number;
@@ -624,8 +609,8 @@ export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
       if (p.tags !== undefined) t.tags = p.tags;
       if (p.due !== undefined) t.due = p.due ?? undefined;
       if (p.link !== undefined) t.link = p.link;
-      // A whole list (a new task's, or an older page's): its subtasks keep their ids, or take those of the same text.
-      if (p.checklist !== undefined) t.checklist = withSubtaskIds(p.checklist, t.checklist);
+      // A whole list, which the server takes only for a task with no subtasks yet (lib.ts checkSubtasks).
+      if (p.checklist !== undefined) t.checklist = withSubtaskIds(p.checklist);
       if (edited) t.checklist = edited;
       if (p.rank !== undefined) t.rank = p.rank;
       if (p.project !== undefined) t.project = p.project ?? undefined;
