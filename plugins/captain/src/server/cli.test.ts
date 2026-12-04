@@ -43,7 +43,7 @@ describe("bb captain new", () => {
     expect([state, name]).toEqual(["started", "Plugins"]);
     expect(calls(host, "threads.spawn")).toHaveLength(1);
     expect(calls(host, "threads.spawn")[0]?.[0]).toMatchObject({
-      projectId: "proj_captains",
+      projectId: "proj_cap_plugins",
       providerId: "claude-code",
       environment: {
         type: "host",
@@ -56,11 +56,16 @@ describe("bb captain new", () => {
       prompt:
         "Start as the Plugins Captain: read CAPTAIN.md and NOTES.md, then ask me what to start.",
     });
+    // Its own project: main folder under ~/Captains, the Drive and the repo's checkout as folders.
     expect(calls(host, "projects.create")[0]?.[0]).toMatchObject({
-      name: "Captains",
-      source: { type: "local_path", hostId: SERVER_HOST, path: host.captainsDir },
+      name: "Plugins Captain",
+      source: { type: "local_path", hostId: SERVER_HOST, path: join(host.captainsDir, "plugins") },
     });
-    expect(existsSync(host.captainsDir)).toBe(true);
+    expect(existsSync(join(host.captainsDir, "plugins"))).toBe(true);
+    expect(host.projectFolders.get("proj_cap_plugins")?.map((folder) => folder.path)).toEqual([
+      join(host.storageRoot, threadId ?? ""),
+      join(host.root, "git", "bb-plugins"),
+    ]);
     for (const file of ["CAPTAIN.md", "CREW.md", "NOTES.md"]) {
       expect(readFileSync(join(host.storageRoot, threadId ?? "", file), "utf8")).toBe("");
     }

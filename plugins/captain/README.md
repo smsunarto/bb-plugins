@@ -136,7 +136,7 @@ These checks stop cooperative clients' mistakes, not a hostile caller. bb gives 
 
 ## Routines
 
-A routine is a message a Captain gets on a schedule, like a Grok Bot routine: the Captain does its instruction under its usual rules and reports in its own thread. Each one is a script automation in bb's built-in Automations plugin, in the Captains project, named `Captain <name> · <routine>`; Captain keeps no timer of its own.
+A routine is a message a Captain gets on a schedule, like a Grok Bot routine: the Captain does its instruction under its usual rules and reports in its own thread. Each one is a script automation in bb's built-in Automations plugin, in the Captain's own project (a Captain started before BBP-292 keeps them in the shared Captains project, its home project), named `Captain <name> · <routine>`; Captain keeps no timer of its own.
 
 ```sh
 bb captain routine add --name "Stalled crew sweep" --cron "0 9 * * 1-5" [--timezone <iana>] --prompt-file sweep.md [--paused]
@@ -157,14 +157,21 @@ bb captain routine run <id-or-name>      # a test run, now
 
 ## What `new` sets up
 
-- A Claude Code thread on the bb server's machine, pinned, in the shared **Captains** project (`~/Captains`), carrying `pluginMetadata { captain: { name } }`.
+- A Claude Code thread on the bb server's machine, pinned, carrying `pluginMetadata { captain: { name } }`, in the Captain's own bb project, **`<name> Captain`**. Its main folder, the thread's working folder, is `~/Captains/<slug>`: the name in lowercase with other characters as `-`, then `-2`, `-3`… when any bb project already uses that folder or the folder holds files. One `new` at a time picks a folder, so two Captains named alike never share a project.
+- That project's extra folders (bb 0.51+ project folders): the Drive, and each repo's checkout on the bb server's machine. bb gives every turn read and write access to them and lists them in the thread's instructions; there is no read-only folder. Folders go on the project's source on that machine, whichever source is the default. A repo with no checkout on that machine is linked with a warning and no folder. `repo add` adds a repo's folder, also for a repo already linked, and records its path and source. When the checkout moves, the next sync removes the old folder, and adds the new one only once bb confirms that. `repo remove` removes the recorded folder first and refuses, keeping the repo, until bb confirms it; a folder whose source bb deleted counts as removed. Repo writes for one Captain (`repo add`, `repo remove`, and `new` on a live Captain) run one at a time. A source at bb's folder limit (64) gets a warning and no folder. On bb without project folders, `new` warns and starts the Captain anyway.
 - Empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its thread storage, the Drive. They are created only when missing, so a rerun never overwrites them.
 - A linked Tasks project for each repo, linking the one already linked to that bb project or creating one.
 - Its push level set to `input-only` through Push notifications.
 - `audience: "person"` in Generative UI's metadata (`genui`), so the Captain gets GenUI's instructions and `check_ui`. It is written before the first message is sent: the thread spawns with that message held, then it is sent. Plugin start re-marks every live Captain. Crew threads are never marked.
 - The Implement and Review presets in Tasks, when missing.
 
-Rerunning `new` with a live Captain's name converges that Captain instead of starting a second one.
+Rerunning `new` with a live Captain's name converges that Captain instead of starting a second one, folders included. It keeps the Captain's project: a bb thread cannot move between projects.
+
+Crew still start in each repo's own bb project, with its worktrees, scripts and agent instructions; the Captain's project holds no crew. Claude Code keys its memory by working folder, so each Captain has its own `~/.claude/projects/-…-Captains-<slug>/`. Archiving a Captain leaves its project; delete it in bb when no longer wanted.
+
+## Captains in the shared project
+
+Captains started before BBP-292 stay in one shared **Captains** project (`~/Captains`) until bb can move a thread between projects. They keep working as before: Overview, dispatch, asks and routines are unchanged, and their routines stay in the shared project. They get no folders, since every Captain there would see them: `repo add` records the repo and prints a note that no folder was added. To give one its own project now, start a new Captain with `bb captain new` and archive the old one.
 
 ## Sidebar icon
 

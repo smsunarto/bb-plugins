@@ -82,13 +82,16 @@ describe("the banner's reads", () => {
     expect(await rpc("captains", {})).toEqual({ ids: [] });
   });
 
-  test("homeProjects lists the live Captains' project once, and archive empties it", async () => {
+  test("homeProjects lists each live Captain's project, and archive empties it", async () => {
     const { host, captainId, rpc } = await bannerHost();
     const homeProjectId = host.threads.get(captainId)?.projectId;
     expect(homeProjectId).toBeTruthy();
     expect(await rpc("homeProjects", {})).toEqual({ projectIds: [homeProjectId] });
-    await newCaptain(host, ["--name", "Second", "--repo", "bb-plugins"]);
-    expect(await rpc("homeProjects", {})).toEqual({ projectIds: [homeProjectId] });
+    // Each Captain lives in its own project, so a second one adds its own.
+    const second = await newCaptain(host, ["--name", "Second", "--repo", "bb-plugins"]);
+    const secondProjectId = host.threads.get(second)?.projectId;
+    expect(secondProjectId).not.toBe(homeProjectId);
+    expect(await rpc("homeProjects", {})).toEqual({ projectIds: [homeProjectId, secondProjectId] });
     for (const id of await rpc("captains", {}).then((r) => (r as { ids: string[] }).ids)) {
       await host.harness.behavior.runCli(["archive", "--captain", id]);
     }

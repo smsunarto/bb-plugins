@@ -1,10 +1,10 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
 import { DRIVE_FILES } from "../drive.ts";
+import { withCaptainLock } from "../captain-lock.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import { NOTICE, type Repo } from "../store.ts";
 import {
@@ -21,8 +21,12 @@ import type { TasksPreset } from "../tasks-client.ts";
 import { TrackerError, type TrackerProject } from "../tracker.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
-
-export const CAPTAINS_PROJECT_NAME = "Captains";
+import {
+  ensureCaptainProject,
+  syncCaptainFolders,
+  type ProjectWithSources,
+} from "../captain-project.ts";
+import type { Captain } from "../registry.ts";
 
 /** What starting a Captain asks for; without `promptFile` the first message is `first-turn`. */
 export type CaptainRequest = {
@@ -65,6 +69,8 @@ type Plan = {
   prompt: string;
   links: { project: BbProject; plan: LinkPlan }[];
   presets: TasksPreset[];
+  /** `projects.list` as the plan read it, reused for the folder sync. */
+  projects: readonly ProjectWithSources[];
 };
 
 export function newCommand(deps: CommandDeps) {
@@ -155,7 +161,8 @@ async function plan(
   const tasksProjects = await tasksRead(() => deps.tracker.listProjects(), blockers);
   const presets =
     tasksProjects === null ? null : await tasksRead(() => deps.tasks.listPresets(), blockers);
-  const links = await planLinks(deps, args.repos, tasksProjects, blockers);
+  const bbProjects = await listProjects(deps, args.repos);
+  const links = planLinks(bbProjects, args.repos, tasksProjects, blockers);
   let prompt = "";
   try {
     prompt =
@@ -175,7 +182,15 @@ async function plan(
   if (blockers.length > 0 || primaryHostId === null || storageRoot === null || presets === null) {
     return { blockers };
   }
-  return { name, hostId: primaryHostId, storageRoot, prompt, links, presets };
+  return {
+    name,
+    hostId: primaryHostId,
+    storageRoot,
+    prompt,
+    links,
+    presets,
+    projects: bbProjects as ProjectWithSources[],
+  };
 }
 
 async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promise<T | null> {
@@ -191,14 +206,17 @@ async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promis
   }
 }
 
-async function planLinks(
-  deps: CommandDeps,
+/** bb's projects, read only when there are repos to resolve. */
+async function listProjects(deps: CommandDeps, repos: readonly string[]) {
+  return repos.length === 0 ? [] : deps.bb.sdk.projects.list();
+}
+
+function planLinks(
+  bbProjects: readonly BbProject[],
   addresses: readonly string[],
   tasksProjects: readonly TrackerProject[] | null,
   blockers: Blocker[],
-): Promise<{ project: BbProject; plan: LinkPlan }[]> {
-  if (addresses.length === 0) return [];
-  const bbProjects = await deps.bb.sdk.projects.list();
+): { project: BbProject; plan: LinkPlan }[] {
   const used = new Set(tasksProjects?.map((project) => project.prefix));
   const links = new Map<string, { project: BbProject; plan: LinkPlan }>();
   for (const address of addresses) {
@@ -226,16 +244,23 @@ async function planLinks(
  * earlier would run without GenUI and without the Captain's own tools.
  */
 async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
+  const found = deps.registry.byName(plan.name);
+  if (found === null) return applyTo(deps, plan, null);
+  // Converging a live Captain writes its repos: one write at a time, as `repo add` and `remove`.
+  return withCaptainLock(found.threadId, async () =>
+    applyTo(deps, plan, deps.registry.get(found.threadId)),
+  );
+}
+
+async function applyTo(
+  deps: CommandDeps,
+  plan: Plan,
+  existing: Captain | null,
+): Promise<StartedCaptain> {
   const { bb, registry } = deps;
   const notes: string[] = [];
   const warnings: string[] = [];
-  mkdirSync(deps.captainsDir, { recursive: true });
-  // bb returns the existing project for a path it already has, so this is find-or-create.
-  const home = await bb.sdk.projects.create({
-    name: CAPTAINS_PROJECT_NAME,
-    source: { type: "local_path", hostId: plan.hostId, path: deps.captainsDir },
-  });
-  const existing = registry.byName(plan.name);
+  const { home, ownProject, source } = await homeOf(deps, plan, existing);
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
   for (const { project, plan: link } of plan.links) {
     const { repo, note } = await applyLink(deps.tracker, project, link);
@@ -244,14 +269,26 @@ async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
   }
 
   const threadId = existing?.threadId ?? (await spawnCaptain(deps, plan, home.id));
-  warnings.push(...createDriveFiles(deps, join(plan.storageRoot, threadId)));
-  registry.put({
+  const captain = {
     threadId,
     name: existing?.name ?? plan.name,
     homeProjectId: home.id,
     createdAt: existing?.createdAt ?? deps.now(),
     repos: [...repos.values()],
-  });
+    ownProject,
+  };
+  registry.put(captain);
+  const driveDir = join(plan.storageRoot, threadId);
+  warnings.push(...createDriveFiles(deps, driveDir));
+  // Before the first turn is released: bb applies a project's folders when a turn starts.
+  warnings.push(
+    ...(await syncCaptainFolders(deps, captain, {
+      hostId: plan.hostId,
+      driveDir,
+      source,
+      projects: plan.projects,
+    })),
+  );
   // Started with its name as its title: nothing for the suffix rename to do.
   if (existing === null) deps.store.markNoticeSent(NOTICE.titleSuffix(threadId), deps.now());
   bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
@@ -286,6 +323,23 @@ async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
     warnings,
     notes,
   };
+}
+
+/**
+ * The Captain's project. A rerun keeps the Captain's home: a thread cannot
+ * change project, and one started in the shared "Captains" project stays there
+ * until bb can move a thread between projects. A new Captain gets its own.
+ */
+async function homeOf(deps: CommandDeps, plan: Plan, existing: Captain | null) {
+  if (existing !== null) {
+    return {
+      home: { id: existing.homeProjectId },
+      ownProject: existing.ownProject === true,
+      source: null,
+    };
+  }
+  const made = await ensureCaptainProject(deps, { name: plan.name, hostId: plan.hostId });
+  return { home: { id: made.projectId }, ownProject: true, source: made.source };
 }
 
 async function spawnCaptain(deps: CommandDeps, plan: Plan, projectId: string): Promise<string> {

@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import type { Role } from "./roles.ts";
-import type { CaptainRow, Repo, Store } from "./store.ts";
+import type { CaptainInput, CaptainRow, Repo, Store } from "./store.ts";
 
-export type Captain = Omit<CaptainRow, "archivedAt">;
+export type Captain = CaptainInput;
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/;
 
@@ -21,6 +21,7 @@ export function createRegistry(store: Store) {
   const captains = new Map<string, Captain>(
     store.liveCaptains().map((row) => [row.threadId, withoutArchived(row)]),
   );
+
   /** Captain id → task key → role, and the Captain's children before that dispatch. */
   const pending = new Map<string, Map<string, { role: Role; known: ReadonlySet<string> }>>();
   let storageRoot: string | null = null;

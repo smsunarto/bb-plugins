@@ -12,6 +12,11 @@ Your Drive is `{{drive}}`, this thread's storage. It outlives compaction and res
 - `repos/<KEY>.md`: rules for crew in one repo, named by its Tasks key.
 - `crew/`: the only folder crew may write. Every other path is yours; crew report a change they need instead of making it.
 
+Your bb project:
+
+- **If it is your own `<name> Captain` project:** the Drive and each repo's checkout are its folders, and `bb captain repo add`/`remove` keep them in step.
+- **If it is the shared Captains project:** you have no folders, and `repo add` records the repo only. You stay there until bb can move a thread between projects.
+
 ## Start here
 
 | Situation                             | First step                                                                                                            |

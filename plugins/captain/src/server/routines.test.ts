@@ -43,14 +43,16 @@ const routineSends = (host: CaptainHost, captainId: string) =>
   );
 
 describe("create", () => {
-  test("makes one script automation in the Captains project that calls fire", async () => {
+  test("makes one script automation in the Captain's own project that calls fire", async () => {
     const { host, owner, routines } = await routineHost();
+    // A Captain started since BBP-292 has its own project, not the shared "Captains" one.
+    expect(owner.homeProjectId).toBe("proj_cap_plugins");
     const view = await routines.create(owner, SWEEP);
 
     const rows = [...host.automations.rows.values()];
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      projectId: "proj_captains",
+      projectId: owner.homeProjectId,
       name: "Captain Plugins · Stalled crew sweep",
       enabled: true,
       trigger: { triggerType: "schedule", cron: "0 9 * * 1-5", timezone: "UTC" },
@@ -347,7 +349,7 @@ describe("reconcile", () => {
     host.automations.rows.delete(past.automationId as string);
     host.automations.rows.set("auto_orphan", {
       id: "auto_orphan",
-      projectId: "proj_captains",
+      projectId: owner.homeProjectId,
       name: "Captain Plugins · gone",
       enabled: true,
       trigger: { triggerType: "schedule", cron: "0 9 * * *", timezone: "UTC" },
@@ -357,7 +359,7 @@ describe("reconcile", () => {
     // Copied config with the same env key but its own script: not Captain's to delete.
     host.automations.rows.set("auto_foreign", {
       id: "auto_foreign",
-      projectId: "proj_captains",
+      projectId: owner.homeProjectId,
       name: "Someone else",
       enabled: true,
       trigger: { triggerType: "schedule", cron: "0 9 * * *", timezone: "UTC" },

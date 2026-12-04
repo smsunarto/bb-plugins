@@ -329,6 +329,15 @@ export const MIGRATIONS: readonly string[] = [
   // again. This marker asks `ensureUnnumberedTables`, which owns the
   // `held_*` columns, to clear those stamps once and drop it.
   FALLBACK_RECHECK_MIGRATION,
+  // BBP-292: a Captain started in its own bb project (`own_project` 1) gets its
+  // Drive and repos as that project's folders; a Captain in the shared
+  // "Captains" project keeps 0, and nothing adds folders there.
+  "ALTER TABLE captains ADD COLUMN own_project INTEGER NOT NULL DEFAULT 0",
+  // The folder `repo add` put on the Captain's project for this repo, and the
+  // project source it was added to, so `repo remove` removes that path even
+  // after the checkout moved or the project gained a source on another machine.
+  "ALTER TABLE captain_repos ADD COLUMN folder_path TEXT",
+  "ALTER TABLE captain_repos ADD COLUMN folder_source_id TEXT",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

@@ -29,7 +29,7 @@ export type CommandDeps = {
   fields: Fields;
   files: InstructionFiles;
   now: () => number;
-  /** The shared Captains project's folder on the server's machine. */
+  /** The folder that holds each Captain project's main folder, on the server's machine; the shared "Captains" project of Captains started before BBP-292 lives here too. */
   captainsDir: string;
   /** Run the background check soon, such as after a failed answer send; never waits for it. */
   wakeCheck: () => void;

@@ -19,6 +19,8 @@ export {
 } from "./asks.ts";
 export {
   TASK_OWNER_SOURCES,
+  type CaptainInput,
+  type RepoFolder,
   type CaptainRow,
   type Repo,
   type TaskOwnerSource,
