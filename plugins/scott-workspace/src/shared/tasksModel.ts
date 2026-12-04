@@ -3,6 +3,8 @@
 // Changed for bb; PORTING.md says how.
 // The Tasks view's grouping, ordering and filters, shared by the list and the board on desktop and mobile.
 import { byCreation } from "./order";
+export { movedSubtask } from "./ops";
+import { subKey } from "./selection";
 import type { Model } from "./model";
 import { addDays, fromKey, todayKey } from "./time";
 import { t } from "./i18n";
@@ -411,14 +413,6 @@ export function withSubtaskStatus(it: ChecklistItem, s: Status): ChecklistItem {
   return next;
 }
 
-/** The subtasks with the one at `from` moved to slot `to` (0 is first, `length` is last), counted before the move. */
-export function movedSubtask<T>(list: readonly T[], from: number, to: number): T[] {
-  const next = [...list],
-    [item] = next.splice(from, 1);
-  next.splice(to > from ? to - 1 : to, 0, item!);
-  return next;
-}
-
 /** Ticks a subtask off, or reopens it as Todo. */
 export const toggledSubtask = (it: ChecklistItem): ChecklistItem =>
   withSubtaskStatus(it, it.done ? "todo" : "done");
@@ -456,7 +450,7 @@ export function listRows(
       g.items.flatMap((t) => [
         t._id,
         ...(ui.layout === "list" && ui.showSubtasks && !ui.folded[t._id]
-          ? t.checklist.map((_, i) => `${t._id}:${i}`)
+          ? t.checklist.map((x, i) => subKey(t._id, x.id, i))
           : []),
       ]),
     );

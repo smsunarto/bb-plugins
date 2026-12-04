@@ -4,7 +4,15 @@
 // What yoji's Convex mutations share, on the plugin's SQLite documents: the task counter, and runOps, which loads what
 // ops touch, applies the shared rules (src/shared/ops.ts) and writes the result with an undo entry per document.
 // Convex ran each mutation as a transaction; here the caller wraps runOps in Docs.transaction.
-import { applyOp, Draft, opDeps, type DTask, type Op, type OpResult } from "../shared/ops";
+import {
+  applyOp,
+  Draft,
+  editedSubtasks,
+  opDeps,
+  type DTask,
+  type Op,
+  type OpResult,
+} from "../shared/ops";
 import type { TaskFields } from "../shared/types";
 import { distinctOps } from "../shared/limits";
 import type { Docs } from "./docs";
@@ -29,6 +37,30 @@ export class ReplayRefused extends EditConflict {
 
 /** A typed field's task is gone: deleted (or its creation undone) in another window. Nothing is written. */
 export class TaskGone extends WorkspaceError {}
+
+/** The refusal a page from before subtask ids gets for a write it can only make by guessing which subtask is which. */
+export const STALE_PAGE = "This page is out of date — reload to keep editing";
+
+/**
+ * Refuses subtask writes that can't land as made (ops.ts editedSubtasks): a subtask they name by id is gone, or a new
+ * subtask's id is taken. Nothing is written, never to another subtask. A whole list (what pages before subtask ids
+ * send) is taken only by a task with no subtasks, so no subtask's id is ever guessed from its text or place. A change
+ * carrying both a whole list and single subtask writes is refused whichever call sent it.
+ */
+function checkSubtasks(d: Draft, op: Extract<Op, { kind: "updateTask" }>): void {
+  const { checklist, subtasks } = op.patch;
+  if (!subtasks && !checklist) return;
+  if (checklist && subtasks)
+    throw new WorkspaceError("A change writes the whole subtask list or single subtasks, not both");
+  const t = d.tasks.get(op.id);
+  if (!t) throw new TaskGone("This task was deleted in another window");
+  if (checklist) {
+    if (t.checklist.length) throw new EditConflict(STALE_PAGE);
+    return;
+  }
+  if (!editedSubtasks(t.checklist, subtasks!))
+    throw new EditConflict("This subtask changed in another window");
+}
 
 /** The task number counter, created on first use from the highest existing number. */
 export function counter(docs: Docs): number {
@@ -123,6 +155,7 @@ export function runOps(docs: Docs, given: Op[]): OpReturn {
       docs.setCounter("tasks", num);
     }
     if (op.kind === "updateTask" && op.from) checkTypedOver(docs, op.id, op.from);
+    if (op.kind === "updateTask") checkSubtasks(d, op);
     res = applyOp(d, op, { now, num });
   }
   const ids = commit(docs, d, now, undo);

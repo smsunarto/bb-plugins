@@ -19,7 +19,8 @@
 import { WRITES_KEPT } from "../shared/limits";
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { PREFIX as TASK_PREFIX, type FieldVersions } from "../shared/types";
+import { PREFIX as TASK_PREFIX, type ChecklistItem, type FieldVersions } from "../shared/types";
+import { withSubtaskIds } from "../shared/ops";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 export type Table = "tasks" | "projects" | "tags";
@@ -71,6 +72,60 @@ type KeptRow = {
   rev: number | null;
   from_rev: number | null;
 };
+/**
+ * A task as stored: every subtask with an id of its own (ops.ts withSubtaskIds), so every subtask write can name one.
+ * Whatever writes a task goes through here; a subtask without one (a copy kept before ids) gets a new one.
+ */
+function subtaskIdsIn<T extends object>(fields: T): T {
+  const list = (fields as { checklist?: unknown }).checklist;
+  if (!Array.isArray(list)) return fields;
+  const ids = withSubtaskIds(list as ChecklistItem[]);
+  return ids === list ? fields : { ...fields, checklist: ids };
+}
+
+/** How many kept copies the subtask-id migration reads at once (Docs.giveSubtaskIds). */
+const COPY_PAGE = 200;
+
+/** A subtask's fields but its id, to tell two versions of one subtask apart from others. */
+const fieldsKey = (x: ChecklistItem): string => JSON.stringify({ ...x, id: undefined });
+
+/**
+ * `list`, a copy kept before subtask ids, with the ids `versions` (the task's newer versions, newest first) gave the
+ * same subtasks: first each subtask alike in every field, then by text for the rest, each id once. A subtask no newer
+ * version holds gets a new id. Only the one-time migration matches; no write does.
+ */
+export function idsFromVersions(
+  list: readonly ChecklistItem[],
+  versions: readonly ChecklistItem[],
+): ChecklistItem[] {
+  // Each version's ids by its fields and by its text, in order, so a subtask is matched by lookup, not by a scan.
+  const byFields = new Map<string, string[]>(),
+    byText = new Map<string, string[]>();
+  const add = (m: Map<string, string[]>, k: string, id: string) => {
+    const ids = m.get(k);
+    if (ids) ids.push(id);
+    else m.set(k, [id]);
+  };
+  for (const v of versions)
+    if (v.id) {
+      add(byFields, fieldsKey(v), v.id);
+      add(byText, v.text, v.id);
+    }
+  const used = new Set<string>();
+  // The first id of `ids` not taken yet, taken; the ones passed over are taken already, so they go too.
+  const take = (ids: string[] | undefined) => {
+    for (let id = ids?.shift(); id !== undefined; id = ids!.shift())
+      if (!used.has(id)) {
+        used.add(id);
+        return id;
+      }
+    return undefined;
+  };
+  const ids = list.map((x) => take(byFields.get(fieldsKey(x))));
+  list.forEach((x, i) => (ids[i] ??= take(byText.get(x.text))));
+  return withSubtaskIds(list.map((x, i) => ({ ...x, id: ids[i] })));
+}
+
 const kept = (r: KeptRow): KeptCopy => ({
   seq: r.seq,
   id: r.id,
@@ -595,7 +650,8 @@ export class Docs {
    * Inserts a document under `id` (a new id when omitted). The id must be unused. A document deleted earlier comes back
    * with its old creation time, so undoing a delete puts it back where it was.
    */
-  insert<T extends object>(table: Table, fields: T, id = Docs.newId(table)): string {
+  insert<T extends object>(table: Table, given: T, id = Docs.newId(table)): string {
+    const fields = table === "tasks" ? subtaskIdsIn(given) : given;
     const was = this.sql<[string], { created_at: number | null }>(
       "SELECT created_at FROM tombstones WHERE id = ?",
     ).get(id)?.created_at;
@@ -624,12 +680,13 @@ export class Docs {
     return id;
   }
 
-  replace<T extends object>(table: Table, id: string, fields: T): void {
+  replace<T extends object>(table: Table, id: string, given: T): void {
     this.touch(table, id);
     const rev = this.bump();
     if (table === "tasks") {
       // A text field's revision moves when its text does, and when this write saves it explicitly (`saving`).
       const was = this.get<Record<string, unknown>>(table, id);
+      const fields = subtaskIdsIn(given);
       const next = fields as Record<string, unknown>;
       const saved = this.saves.get(id);
       const [title, notes] = TEXT_FIELDS.map((f) => was?.[f] !== next[f] || !!saved?.has(f));
@@ -648,8 +705,8 @@ export class Docs {
       return;
     }
     this.sql("UPDATE documents SET doc = ?, num = ?, rev = ? WHERE tbl = ? AND id = ?").run(
-      JSON.stringify(fields),
-      numOf(fields),
+      JSON.stringify(given),
+      numOf(given),
       rev,
       table,
       id,
@@ -712,6 +769,90 @@ export class Docs {
       this.rowRev(table, id),
       from,
     )!.seq;
+  }
+
+  /**
+   * Gives every subtask stored before subtask ids one (BBP-291), once per store: in each task, and in each copy of a
+   * task kept for Recently removed, Restore and Redo (trash_items). A task's subtasks get new ids. Its copies, newest
+   * first, take the ids its newer versions (the task, then each newer copy) gave the same subtasks (idsFromVersions), so
+   * Undo and Redo across the upgrade keep each subtask's id. Each task it changes is written as any write is, so pages
+   * read the ids (`since`); the copies that expected its row version take the new one (movedCopies). Copies are read a
+   * page at a time, and only those with subtasks. Call it inside Docs.transaction.
+   */
+  giveSubtaskIds(): number {
+    if (this.counter("subtaskIds") !== null) return 0;
+    // A store not yet migrated past migration 12 (a test of an older one) waits until it is.
+    if (
+      !this.sql("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trash_items'").get()
+    )
+      return 0;
+    const lacks = (list: unknown): list is ChecklistItem[] =>
+      Array.isArray(list) && list.some((x: ChecklistItem) => !x?.id);
+    /** Each task's versions seen so far, newest first, their subtasks with ids. */
+    const versions = new Map<string, ChecklistItem[]>();
+    const seen = (id: string, list: ChecklistItem[]) =>
+      versions.set(id, [...(versions.get(id) ?? []), ...list]);
+    let n = 0;
+    for (const t of this.all<{ checklist?: unknown }>("tasks")) {
+      const { _id: id, _creationTime, ...fields } = t;
+      void _creationTime;
+      if (!lacks(fields.checklist)) {
+        if (Array.isArray(fields.checklist)) seen(id, fields.checklist as ChecklistItem[]);
+        continue;
+      }
+      const from = this.rowRev("tasks", id);
+      this.replace("tasks", id, fields);
+      this.movedCopies("tasks", id, from, this.rowRev("tasks", id));
+      seen(id, this.get<{ checklist: ChecklistItem[] }>("tasks", id)?.checklist ?? []);
+      n++;
+    }
+    n += this.giveCopiesIds(versions, seen);
+    this.setCounter("subtaskIds", 1);
+    return n;
+  }
+
+  /**
+   * The subtask-id migration's second part (giveSubtaskIds): each kept copy of a task with subtasks, newest first and a
+   * page at a time, takes the ids its task's newer versions (`versions`) gave the same subtasks. Answers how many it
+   * changed.
+   */
+  private giveCopiesIds(
+    versions: Map<string, ChecklistItem[]>,
+    seen: (id: string, list: ChecklistItem[]) => void,
+  ): number {
+    const page = this.sql<[number], { seq: number; id: string; doc: string }>(
+      `SELECT seq, id, doc FROM trash_items
+       WHERE tbl = 'tasks' AND seq < ? AND json_array_length(doc, '$.checklist') > 0
+       ORDER BY seq DESC LIMIT ${COPY_PAGE}`,
+    );
+    const write = this.sql<[string, number], unknown>(
+      "UPDATE trash_items SET doc = ? WHERE seq = ?",
+    );
+    let n = 0;
+    for (let copies = page.all(Number.MAX_SAFE_INTEGER); copies.length;) {
+      for (const c of copies) {
+        const doc = JSON.parse(c.doc) as { checklist: ChecklistItem[] };
+        if (doc.checklist.every((x) => x?.id)) {
+          seen(c.id, doc.checklist);
+          continue;
+        }
+        const list = idsFromVersions(doc.checklist, versions.get(c.id) ?? []);
+        write.run(JSON.stringify({ ...doc, checklist: list }), c.seq);
+        seen(c.id, list);
+        n++;
+      }
+      copies = page.all(copies.at(-1)!.seq);
+    }
+    return n;
+  }
+
+  /** The copies of `id` kept under no write, as stored JSON: what refused Undos would have put back (keepStaleUndo). */
+  unownedCopies(table: Table, id: string): string[] {
+    return this.sql<[Table, string], { doc: string }>(
+      "SELECT doc FROM trash_items WHERE tbl = ? AND id = ? AND kind = 'overwritten' AND wid IS NULL",
+    )
+      .all(table, id)
+      .map((r) => r.doc);
   }
 
   /** The copies write `wid` kept (an undo's: what Redo puts back), oldest first. */

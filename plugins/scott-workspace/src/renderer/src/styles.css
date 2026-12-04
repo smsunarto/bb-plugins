@@ -1259,6 +1259,43 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A notice about kept text: its message over the text, each one line until the text is opened (Toasts.tsx About). */
+[data-bb-plugin="scott-workspace"] .toast-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 44px;
+  padding: 4px 0;
+  user-select: text;
+  cursor: text;
+}
+[data-bb-plugin="scott-workspace"] .toast-line,
+[data-bb-plugin="scott-workspace"] .toast-about {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-bb-plugin="scott-workspace"] .toast-about {
+  color: var(--text-2);
+}
+/* Opened: every line of both, scrolling inside the notice past a third of the screen; no native bar over the text. */
+[data-bb-plugin="scott-workspace"] .toast-stack.open {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+[data-bb-plugin="scott-workspace"] .toast-stack.open::-webkit-scrollbar {
+  display: none;
+}
+[data-bb-plugin="scott-workspace"] .toast-stack.open > p {
+  overflow: visible;
+  text-overflow: clip;
+}
 [data-bb-plugin="scott-workspace"] .toast b {
   font-weight: 560;
 }

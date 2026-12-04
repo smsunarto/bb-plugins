@@ -6,7 +6,16 @@ import { beforeMigrations, Docs, MIGRATIONS, type WriteLimits } from "./docs";
 import { EditConflict, ReplayRefused, runOps, TaskGone, WorkspaceError } from "./lib";
 import * as projects from "./projects";
 import * as tags from "./tags";
-import { finishUndo, redoUndo, restoreEntries, untrash, type Trashed } from "./undo";
+import {
+  finishUndo,
+  keepStaleUndo,
+  redoUndo,
+  restoreEntries,
+  STALE_UNDO,
+  staleUndo,
+  untrash,
+  type Trashed,
+} from "./undo";
 import type { UndoBefore, UndoEntry } from "./validators";
 import { RESTORE_LIMIT } from "../shared/limits";
 import { plain } from "../shared/plain";
@@ -63,12 +72,20 @@ export function createWorkspace(db: Docs["db"], limits?: WriteLimits) {
       if (wid !== undefined) docs.advance();
       return { ...r, undo, revision: docs.revision(), versions: docs.textRevisions() };
     });
-  const restoreWrite = (entries: UndoEntry[], wid?: string) =>
-    once(wid, () => {
+  const restoreWrite = (entries: UndoEntry[], wid?: string) => {
+    // An Undo a page opened before subtask ids held: refused, its text kept in Recently removed (committed first).
+    const stale =
+      (wid === undefined || docs.replayOf(wid) === undefined) && staleUndo(docs, entries);
+    if (stale && stale.length) {
+      as(undefined, () => docs.transaction(() => keepStaleUndo(docs, stale)));
+      throw new EditConflict(STALE_UNDO);
+    }
+    return once(wid, () => {
       const { revs, trashed } = restoreEntries(docs, entries);
       if (wid !== undefined) docs.advance();
       return { revision: docs.revision(), revs, trashed, versions: docs.textRevisions() };
     });
+  };
   return {
     docs,
     snapshot: () => plain(snapshot(docs)),

@@ -70,4 +70,5 @@ export function init(docs: Docs): void {
   if (first && !docs.all<TagFields>("tags").length)
     for (const t of DEFAULT_TAGS) docs.insert("tags", t);
   counter(docs);
+  docs.giveSubtaskIds();
 }

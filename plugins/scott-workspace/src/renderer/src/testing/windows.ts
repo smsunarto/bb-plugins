@@ -74,16 +74,17 @@ export function serverText(id: string): Text {
 
 export const serverHas = (id: string): boolean => ws.snapshot().tasks.some((x) => x._id === id);
 
-/** Every draft text in localStorage, from any tab. */
-/** Every text the pages keep in storage: drafts, and what subtask editors hold (saver.ts keepLocal). */
+/**
+ * Every text the pages keep in storage, from any tab: drafts, and what subtask editors and dialogs hold (saver.ts
+ * keepLocal), with what they sent that isn't answered yet. A slot that holds only sent text has no text of its own.
+ */
 export const storedTexts = (): string[] =>
-  [...shared.entries()].flatMap(([k, v]) =>
-    k.startsWith("scott-workspace.draft:")
-      ? [(JSON.parse(v) as { notes: string }).notes]
-      : k.startsWith("scott-workspace.local:")
-        ? [(JSON.parse(v) as { text: string }).text]
-        : [],
-  );
+  [...shared.entries()].flatMap(([k, v]) => {
+    if (k.startsWith("scott-workspace.draft:")) return [(JSON.parse(v) as { notes: string }).notes];
+    if (!k.startsWith("scott-workspace.local:")) return [];
+    const rec = JSON.parse(v) as { text: string; sent?: { text: string }[] };
+    return [rec.text, ...(rec.sent ?? []).map((x) => x.text)].filter(Boolean);
+  });
 
 export async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);

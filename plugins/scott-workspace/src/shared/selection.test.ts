@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/selection.test.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 import { describe, expect, it } from "vitest";
 import {
   extend,
@@ -18,9 +18,11 @@ import {
 const rows = ["a", "b", "b:0", "b:1", "c", "d", "e"];
 
 describe("row keys", () => {
-  it("names subtask rows by task and index, and tells them from tasks", () => {
-    expect(subKey("b", 1)).toBe("b:1");
-    expect(parseKey("b:1")).toEqual({ task: "b", sub: 1 });
+  it("names subtask rows by task and subtask id, and tells them from tasks", () => {
+    expect(subKey("b", "s_1")).toBe("b:s_1");
+    expect(parseKey("b:s_1")).toEqual({ task: "b", sub: "s_1" });
+    // A subtask without an id yet is named by its place, which no write takes.
+    expect(subKey("b", undefined, 2)).toBe("b:#2");
     expect(parseKey("b")).toEqual({ task: "b" });
     expect(isTaskKey("b")).toBe(true);
     expect(isTaskKey("b:0")).toBe(false);

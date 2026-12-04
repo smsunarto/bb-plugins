@@ -23,20 +23,19 @@ import {
   pickSubtaskOwner,
   pickSubtaskStatus,
   subtaskOwnerMenu,
+  subtaskOf,
   subtaskStatusMenu,
+  writeSubtask,
   type PickKind,
 } from "./actions";
+import { newSubtaskId, type SubtaskEdit } from "../../shared/ops";
+import { subKey } from "../../shared/selection";
 import { act, isLocked, useLocked, useModel } from "./data";
 import { openExternal } from "./integrationsData";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { setUI, toast, useUI, type MenuSpec } from "./store";
 import { goBack, openTask } from "./Tabs";
-import {
-  movedSubtask,
-  subtaskProgress,
-  subtaskStatus,
-  toggledSubtask,
-} from "../../shared/tasksModel";
+import { subtaskProgress, subtaskStatus, toggledSubtask } from "../../shared/tasksModel";
 import { Offline, useLoadState } from "./Connection";
 import { DatePicker } from "./DatePicker";
 import { taskNotesModule } from "./editorModules";
@@ -47,6 +46,11 @@ import {
   reopen,
   shownOf,
   useDraft,
+  dropLocal,
+  keepLocal,
+  moveLocal,
+  sendLocal,
+  useLocalsOf,
   useRowText,
   type Shown,
 } from "./saver";
@@ -82,12 +86,35 @@ function useLiveText(
   return [text, setText, ref];
 }
 
-const setChecklist = (t: Task, checklist: ChecklistItem[], msg?: string) =>
-  act({ kind: "updateTask", id: t._id, patch: { checklist } }, msg);
+/** The slots subtask renames keep their text in (saver.ts keepLocal): `subtask-edit`, then a key of the rename's own. */
+const RENAME = "subtask-edit";
+/**
+ * A new rename's slot: the subtask's id and a nonce made when its editor opens, never made again, so a later rename
+ * can't land on a kept one's stored copy.
+ */
+const newRenameSlot = (sub: string): string => {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${RENAME}-${sub}-${nonce}`;
+};
+/** A rename open on, or kept for, a subtask: its id, and the text it read when the rename opened. */
+interface Rename {
+  slot: string;
+  sub: string;
+  opened: string;
+}
 
-/** Right-click on a subtask, on the task page or nested under its task in the list. */
-export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
-  const it = t.checklist[i];
+/** Adds a subtask, or duplicates or moves one, by its id: it lands on that one wherever it is now, or nowhere. */
+const writeSubtasks = (t: Task, edit: SubtaskEdit, msg?: string) =>
+  act({ kind: "updateTask", id: t._id, patch: { subtasks: [edit] } }, msg);
+
+/**
+ * Right-click on a subtask, on the task page or nested under its task in the list. Every action names subtask `it` by
+ * its id, taken when the menu opens, so it acts on that subtask wherever another window moves it.
+ */
+export function subtaskMenu(t: Task, it: ChecklistItem, rename: () => void): MenuSpec {
+  const now = () => subtaskOf(t._id, it.id) ?? it;
   return {
     placeholder: tr("tasks.subtask.actions"),
     rows: [t._id],
@@ -98,8 +125,8 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
           label: tr("tasks.statusLabel"),
           icon: <StatusIcon s={subtaskStatus(it)} />,
           keys: ["S"],
-          run: () => pickSubtaskStatus(t._id, i),
-          submenu: () => subtaskStatusMenu(t._id, i),
+          run: () => pickSubtaskStatus(t._id, it.id),
+          submenu: () => subtaskStatusMenu(t._id, it.id),
         },
         {
           label: it.owner
@@ -107,47 +134,39 @@ export function subtaskMenu(t: Task, i: number, rename: () => void): MenuSpec {
             : tr("tasks.owner"),
           icon: it.owner ? <OwnerFace o={it.owner} /> : I.user,
           keys: ["O"],
-          run: () => pickSubtaskOwner(t._id, i),
-          submenu: () => subtaskOwnerMenu(t._id, i),
+          run: () => pickSubtaskOwner(t._id, it.id),
+          submenu: () => subtaskOwnerMenu(t._id, it.id),
         },
         {
           label: it.done ? tr("tasks.subtask.reopenIt") : tr("tasks.subtask.completeIt"),
           icon: I.check,
-          run: () =>
-            void setChecklist(
-              t,
-              t.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)),
-            ),
+          run: () => void writeSubtask(t._id, now(), toggledSubtask(now())),
         },
         {
           label: tr("tasks.subtask.duplicate"),
           icon: I.plus,
           run: () =>
-            void setChecklist(
+            void writeSubtasks(
               t,
-              [...t.checklist.slice(0, i + 1), { ...it, done: false }, ...t.checklist.slice(i + 1)],
+              { id: it.id ?? "", copy: newSubtaskId() },
               tr("tasks.subtask.duplicated"),
             ),
         },
         {
           label: tr("tasks.subtask.delete"),
           icon: I.x,
-          run: () =>
-            void setChecklist(
-              t,
-              t.checklist.filter((_, j) => j !== i),
-              tr("tasks.subtask.deleted"),
-            ),
+          run: () => void writeSubtask(t._id, it, null, tr("tasks.subtask.deleted")),
         },
       ].filter((x) => x.label.toLowerCase().includes(q.toLowerCase())),
   };
 }
 
-let pending: { id: string; index: number; edit: boolean } | null = null;
+let pending: { id: string; sub: string; edit: boolean } | null = null;
 
-/** Opens a task's page with one of its subtasks in view, optionally renaming it. */
-export function openSubtask(id: string, index: number, edit = false): void {
-  pending = { id, index, edit };
+/** Opens a task's page with one of its subtasks (by id) in view, optionally renaming it. */
+export function openSubtask(id: string, sub: string | undefined, edit = false): void {
+  if (!sub) return openTask(id);
+  pending = { id, sub, edit };
   openTask(id);
 }
 
@@ -256,27 +275,45 @@ export function TaskBody({ t: task }: { t: Task }) {
   const busy = adding.busy;
   const item = adding.kept?.text ?? "";
   const setItem = (text: string) => adding.keep({ text });
-  const subRename = useRowText(id, "subtask-edit");
-  const renaming = subRename.kept;
-  const [editing, setEditingSubtask] = useState<number | null>(null);
-  // A rename kept from before (a reload, a Restore) opens again on the subtask it was typed over, if it's still there.
-  const editingSubtask =
-    editing ??
-    (renaming?.at !== undefined && task.checklist[renaming.at]?.text === renaming.opened
-      ? renaming.at
-      : null);
-  // A kept rename whose subtask changed or went since (a peer's edit, a reload on an older list) has no field to open
-  // in: its text moves to the add field, where it can be added or cleared, rather than stay kept where nothing shows it.
-  const orphan =
-    renaming !== undefined &&
-    editing === null &&
-    (renaming.at === undefined || task.checklist[renaming.at]?.text !== renaming.opened);
+  // Each subtask's rename keeps its text in a slot of its own, made when its editor opens (newRenameSlot), so one
+  // rename never drops or overwrites another's. A rename shows on the subtask it names by id wherever that is now, and
+  // its write lands there or nowhere. A kept one (a reload, a Restore, a failed write) opens again there, without taking
+  // the keyboard: only the person opening an editor focuses it.
+  const kept = useLocalsOf(id, RENAME);
+  const [editing, setEditing] = useState<Rename | null>(null);
+  const shown = new Map<string, Rename>(),
+    unplaced: string[] = [];
+  const place = (r: Rename) => {
+    if (task.checklist.some((x) => x.id === r.sub) && !shown.has(r.sub)) shown.set(r.sub, r);
+    else unplaced.push(r.slot);
+  };
+  if (editing) place(editing);
+  for (const [slot, v] of kept) {
+    if (slot === editing?.slot) continue;
+    // A rename kept before subtask ids names no subtask: it can't say which one it was typed over, so it's an orphan.
+    if (v.sub) place({ slot, sub: v.sub, opened: v.opened ?? "" });
+    else unplaced.push(slot);
+  }
+  const keptAt = new Map(kept);
+  // A kept rename whose subtask went, or that names none, moves to the add field, where it can be added or cleared,
+  // rather than stay kept where nothing shows it.
   useEffect(() => {
-    if (!orphan || !renaming) return;
-    adding.keep({ text: [adding.kept?.text, renaming.text].filter(Boolean).join(" ") });
-    subRename.drop();
+    for (const slot of unplaced) {
+      moveLocal(id, slot, "subtask");
+      if (slot === editing?.slot) setEditing(null);
+    }
   });
-  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
+  const startRename = (sub: string | undefined) => {
+    const it = task.checklist.find((x) => x.id === sub);
+    if (it?.id)
+      setEditing(shown.get(it.id) ?? { slot: newRenameSlot(it.id), sub: it.id, opened: it.text });
+  };
+  // The rename's Enter: the person chose to save, even text this page didn't type (`held`), which a blur leaves alone.
+  const chose = useRef(false);
+  // The subtask being dragged, by id (wherever another window moves it), and the slot it would drop into.
+  const [drag, setDrag] = useState<{ sub: string; to: number } | null>(null);
+  const dragFrom = drag ? task.checklist.findIndex((x) => x.id === drag.sub) : -1;
+  const dropsAt = drag && dragFrom >= 0 && drag.to !== dragFrom && drag.to !== dragFrom + 1;
   useEffect(() => void loadOwners().catch(() => undefined), []);
   const list = useRef<HTMLDivElement>(null),
     addInput = useRef<HTMLTextAreaElement>(null),
@@ -284,38 +321,32 @@ export function TaskBody({ t: task }: { t: Task }) {
   const Notes = taskNotesModule.use()?.Notes;
   useEffect(() => {
     if (pending?.id !== task._id) return;
-    const { index, edit } = pending;
+    const { sub, edit } = pending;
     pending = null;
-    const el = list.current?.querySelector<HTMLElement>(`[data-index="${index}"]`);
+    const el = list.current?.querySelector<HTMLElement>(`[data-sub-id="${sub}"]`);
     el?.scrollIntoView({ block: "center" });
     el?.animate([{ background: "var(--shine)" }, { background: "transparent" }], {
       duration: DUR.highlight,
       easing: easeCss(EASE.enter),
     });
-    if (edit) setEditingSubtask(index);
+    if (edit) startRename(sub);
   }, [task._id]);
   const pk = (kind: PickKind) => () => {
     if (isLocked(task._id)) return void toast(tr("tasks.lockedRow"), false, "error");
     setUI({ sel: { kind: "task", id: task._id } });
     pick(kind);
   };
-  const setSubtaskDate = (index: number, date: string) => {
-    void setChecklist(
-      task,
-      task.checklist.map((x, i) => {
-        if (i !== index) return x;
-        const next = { ...x };
-        if (date) next.date = date;
-        else delete next.date;
-        return next;
-      }),
-    );
+  const setSubtaskDate = (it: ChecklistItem, date: string) => {
+    const { date: _, ...rest } = it;
+    void writeSubtask(id, it, date ? { ...rest, date } : rest);
   };
   const addSubtask = () => {
     // While the row is busy the text stays in the field (and the store) for when it's done.
     if (!item.trim() || isLocked(id)) return false;
-    void setChecklist(task, [...task.checklist, { text: item.trim(), done: false }]);
-    adding.drop();
+    // The text stays stored until the write is confirmed; a failed one puts it back (saver.ts sendLocal).
+    adding.send(
+      writeSubtasks(task, { add: { id: newSubtaskId(), text: item.trim(), done: false } }),
+    );
     return true;
   };
   const progress = subtaskProgress(task.checklist),
@@ -386,16 +417,17 @@ export function TaskBody({ t: task }: { t: Task }) {
             </div>
             {task.checklist.map((it, i) => (
               <div
-                key={i}
-                data-index={i}
+                key={it.id ?? `#${i}`}
+                data-sub-id={it.id}
                 data-task-id={task._id}
-                data-subtask={`${task._id}:${i}`}
-                className={`chk tp-sub ${it.done ? "on" : ""} ${drag && drag.to !== drag.from && drag.to !== drag.from + 1 ? (drag.to === i ? "drop-above" : drag.to === i + 1 && i === task.checklist.length - 1 ? "drop-below" : "") : ""}`}
-                draggable={editingSubtask !== i}
+                data-subtask={subKey(task._id, it.id, i)}
+                className={`chk tp-sub ${it.done ? "on" : ""} ${dropsAt ? (drag.to === i ? "drop-above" : drag.to === i + 1 && i === task.checklist.length - 1 ? "drop-below" : "") : ""}`}
+                draggable={!!it.id && !shown.has(it.id)}
                 onDragStart={(e) => {
+                  if (!it.id) return;
                   e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("application/x-yoji-subtask", String(i));
-                  setDrag({ from: i, to: i });
+                  e.dataTransfer.setData("application/x-yoji-subtask", it.id);
+                  setDrag({ sub: it.id, to: i });
                 }}
                 onDragOver={(e) => {
                   if (!drag) return;
@@ -410,14 +442,19 @@ export function TaskBody({ t: task }: { t: Task }) {
                   e.preventDefault();
                   e.stopPropagation();
                   setDrag(null);
-                  if (drag.to === drag.from || drag.to === drag.from + 1) return;
-                  void setChecklist(task, movedSubtask(task.checklist, drag.from, drag.to));
+                  if (!dropsAt) return;
+                  // Before the subtask shown below the drop line now (none: the end); the dragged one goes by its id.
+                  void writeSubtasks(task, {
+                    id: drag.sub,
+                    move: true,
+                    before: task.checklist[drag.to]?.id ?? null,
+                  });
                 }}
                 onDragEnd={() => setDrag(null)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  openMenu(subtaskMenu(task, i, () => setEditingSubtask(i)));
+                  openMenu(subtaskMenu(task, it, () => startRename(it.id)));
                 }}
               >
                 <button
@@ -426,67 +463,70 @@ export function TaskBody({ t: task }: { t: Task }) {
                   aria-checked={it.done}
                   aria-label={t("tasks.subtask.nth", { n: i + 1, title: it.text })}
                   className="tp-check"
-                  onClick={() =>
-                    void setChecklist(
-                      task,
-                      task.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)),
-                    )
-                  }
+                  onClick={() => void writeSubtask(id, it, toggledSubtask(it))}
                 >
                   <StatusIcon s={subtaskStatus(it)} />
                 </button>
-                {editingSubtask === i ? (
-                  <textarea
-                    rows={1}
-                    className="subtask-field"
-                    autoFocus
-                    readOnly={busy}
-                    aria-label={t("tasks.subtask.title")}
-                    defaultValue={
-                      renaming?.at === i && renaming.opened === it.text ? renaming.text : it.text
-                    }
-                    onChange={(e) => {
-                      const text = e.currentTarget.value;
-                      if (text) return subRename.keep({ text, opened: it.text, at: i });
-                      subRename.drop();
-                      void setChecklist(
-                        task,
-                        task.checklist.filter((_, j) => j !== i),
-                      );
-                      setEditingSubtask(null);
-                      requestAnimationFrame(() => addInput.current?.focus());
-                    }}
-                    onBlur={(e) => {
-                      const text = e.currentTarget.value.trim();
-                      // While the row is busy the rename stays in the store, and opens again when it's done.
-                      if (isLocked(id)) return setEditingSubtask(null);
-                      if (text && text !== it.text)
-                        void setChecklist(
-                          task,
-                          task.checklist.map((x, j) => (j === i ? { ...x, text } : x)),
-                        );
-                      subRename.drop();
-                      setEditingSubtask(null);
-                    }}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        e.currentTarget.blur();
-                      }
-                      if (e.key === "Escape") {
-                        e.currentTarget.value = it.text;
-                        subRename.drop();
-                        e.currentTarget.blur();
-                      }
-                    }}
-                  />
-                ) : (
-                  <span
-                    className="subtask-text"
-                    title={it.text}
-                    onClick={() => setEditingSubtask(i)}
-                  >
+                {(() => {
+                  const r = it.id ? shown.get(it.id) : undefined;
+                  if (!r) return null;
+                  const renaming = keptAt.get(r.slot);
+                  const close = () => setEditing((e) => (e?.slot === r.slot ? null : e));
+                  return (
+                    <textarea
+                      key={r.slot}
+                      rows={1}
+                      className="subtask-field"
+                      autoFocus={editing?.slot === r.slot}
+                      readOnly={busy}
+                      aria-label={t("tasks.subtask.title")}
+                      defaultValue={renaming ? renaming.text : r.opened}
+                      onChange={(e) => {
+                        const text = e.currentTarget.value;
+                        if (text)
+                          return keepLocal(id, r.slot, {
+                            text,
+                            opened: r.opened,
+                            sub: r.sub,
+                          });
+                        dropLocal(id, r.slot);
+                        void writeSubtask(id, it, null);
+                        close();
+                        requestAnimationFrame(() => addInput.current?.focus());
+                      }}
+                      onBlur={(e) => {
+                        const value = e.currentTarget.value;
+                        // Text this page didn't type here (another tab's, or put back after a failed write) waits for
+                        // Enter: leaving the field submits nothing, and the field stays open with it.
+                        if (renaming?.held && !chose.current && value === renaming.text) return;
+                        chose.current = false;
+                        const text = value.trim();
+                        // While the row is busy the rename stays in the store, and opens again when it's done.
+                        if (isLocked(id)) return close();
+                        // Only text typed here: an editor left as it opened sends nothing, even when another
+                        // window renamed the subtask since (its new text stays).
+                        if (text && text !== r.opened && text !== it.text)
+                          sendLocal(id, r.slot, writeSubtask(id, it, { ...it, text }));
+                        else dropLocal(id, r.slot);
+                        close();
+                      }}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          chose.current = true;
+                          e.currentTarget.blur();
+                        }
+                        if (e.key === "Escape") {
+                          e.currentTarget.value = it.text;
+                          dropLocal(id, r.slot);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+                  );
+                })() ?? (
+                  <span className="subtask-text" title={it.text} onClick={() => startRename(it.id)}>
                     {it.text}
                   </span>
                 )}
@@ -496,7 +536,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                     className="tp-owner"
                     title={`${t("tasks.ownerName", { name: it.owner.name })}  O`}
                     aria-label={t("tasks.ownerName", { name: it.owner.name })}
-                    onClick={() => pickSubtaskOwner(task._id, i)}
+                    onClick={() => pickSubtaskOwner(task._id, it.id)}
                   >
                     <OwnerFace o={it.owner} size={18} />
                   </button>
@@ -507,7 +547,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                   placeholder=""
                   value={it.date ?? ""}
                   tone={it.date && !it.done ? dateTone(it.date, todayKey()) : ""}
-                  onChange={(k) => setSubtaskDate(i, k)}
+                  onChange={(k) => setSubtaskDate(it, k)}
                 />
                 <button
                   type="button"
@@ -516,7 +556,7 @@ export function TaskBody({ t: task }: { t: Task }) {
                   onClick={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
                     openMenu({
-                      ...subtaskMenu(task, i, () => setEditingSubtask(i)),
+                      ...subtaskMenu(task, it, () => startRename(it.id)),
                       anchor: { left: r.right - 240, top: r.bottom + 4 },
                       width: 240,
                     });

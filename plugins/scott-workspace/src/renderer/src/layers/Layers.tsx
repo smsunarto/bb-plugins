@@ -3,6 +3,7 @@
 // Changed for bb; PORTING.md says how.
 // The overlay stack (the mockup's #layer): modals get a scrim that closes them.
 import { Fragment, type ReactElement } from "react";
+import { dropLocal } from "../saver";
 import { closeTop, useUI } from "../store";
 import { ContextMenu } from "./ContextMenu";
 import { DisplayPop } from "./Display";
@@ -23,6 +24,8 @@ export function Layers(): ReactElement {
               className={`scrim ${l.type === "menu" && l.spec.anchor ? "clear" : ""}`}
               onPointerDown={(e) => {
                 e.preventDefault();
+                // A tap outside a dialog dismisses it, as Esc does: the text kept for it goes (saver.ts useDialogText).
+                if (l.type === "menu" && l.spec.keep) dropLocal(l.spec.keep.id, l.spec.keep.slot);
                 closeTop();
               }}
             />

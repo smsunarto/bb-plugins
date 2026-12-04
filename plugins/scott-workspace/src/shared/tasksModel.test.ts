@@ -206,19 +206,19 @@ describe("subtasks", () => {
       tasks: [
         T(1, {
           checklist: [
-            { text: "Draft", done: false },
-            { text: "Ship", done: true },
+            { id: "s_draft", text: "Draft", done: false },
+            { id: "s_ship", text: "Ship", done: true },
           ],
         }),
-        T(2, { checklist: [{ text: "Review", done: false }] }),
+        T(2, { checklist: [{ id: "s_review", text: "Review", done: false }] }),
       ],
       sessions: [],
       tags,
       nextNum: 3,
     });
     const v = { ...view, collapsed: {}, layout: "list" as const, showSubtasks: true, folded: {} };
-    expect(listRows(nested, v)).toEqual(["t1", "t1:0", "t1:1", "t2", "t2:0"]);
-    expect(listRows(nested, { ...v, folded: { t1: true } })).toEqual(["t1", "t2", "t2:0"]);
+    expect(listRows(nested, v)).toEqual(["t1", "t1:s_draft", "t1:s_ship", "t2", "t2:s_review"]);
+    expect(listRows(nested, { ...v, folded: { t1: true } })).toEqual(["t1", "t2", "t2:s_review"]);
     expect(listRows(nested, { ...v, showSubtasks: false })).toEqual(["t1", "t2"]);
     expect(listRows(nested, { ...v, layout: "board" })).toEqual(["t1", "t2"]);
   });

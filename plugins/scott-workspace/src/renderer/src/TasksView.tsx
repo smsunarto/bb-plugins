@@ -42,6 +42,7 @@ import {
   reorder,
   toggleDone,
   togglePick,
+  writeSubtask,
   type PickKind,
 } from "./actions";
 import { parseKey, prunePicks, subKey } from "../../shared/selection";
@@ -49,6 +50,7 @@ import { Board } from "./Board";
 import { Offline, useLoadState } from "./Connection";
 import { act, getModel, isLocked, useLocked, useModel } from "./data";
 import { openSubtask, subtaskMenu } from "./Detail";
+import { newSubtaskId } from "../../shared/ops";
 import { Dot, I, OwnerFace, PrioIcon, ProgressRing, ProjectIcon, StatusIcon } from "./icons";
 import { useFlip } from "./motion";
 import { NO_FILTERS, setUI, useUI, type Display, type UI } from "./store";
@@ -58,7 +60,6 @@ import {
   groupFolded,
   groups,
   hiddenStatuses,
-  movedSubtask,
   OPEN_STATUSES,
   overviewTab,
   projectTabs,
@@ -243,7 +244,7 @@ export function TitleEdit({ t: task }: { t: Task }) {
     if (done.current) return;
     done.current = true;
     const title = v.trim();
-    if (save && title && title !== opened.text) renameTitle(id, title, base.current);
+    if (save && title && title !== opened.text) void renameTitle(id, title, base.current);
     else cancel(id, "title", opened);
     setUI({ editing: null });
   };
@@ -504,12 +505,14 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
     if (!v) return setAddingSub(null);
     // Busy, it stays kept for when the row is free.
     if (isLocked(task._id)) return;
-    void act({
-      kind: "updateTask",
-      id: task._id,
-      patch: { checklist: [...task.checklist, { text: v, done: false }] },
-    });
-    row.drop();
+    // Stored until the write is confirmed; a failed one puts it back (saver.ts sendLocal).
+    row.send(
+      act({
+        kind: "updateTask",
+        id: task._id,
+        patch: { subtasks: [{ add: { id: newSubtaskId(), text: v, done: false } }] },
+      }),
+    );
   };
   return (
     <div
@@ -530,7 +533,8 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
           value={text}
           onChange={(e) => row.keep({ text: e.target.value })}
           onBlur={() => {
-            if (text.trim()) add();
+            // Text this page didn't type here (another tab's, or put back after a failed add) waits for Enter.
+            if (text.trim() && !row.kept?.held) add();
             setAddingSub(null);
           }}
           onKeyDown={(e) => {
@@ -549,10 +553,11 @@ export function SubAdd({ t: task, D }: { t: Task; D: Display }) {
 }
 
 /** The subtask being dragged to a new place under its task. */
-let subDrag: { id: string; from: number } | null = null;
+/** The subtask being dragged: its task, and its own id, so the drop moves that subtask wherever it is by then. */
+let subDrag: { id: string; sub: string } | null = null;
 
 /** A subtask nested under its task, joined to it by a tree line; drag it up or down among its siblings. */
-const SubRow = memo(function SubRow({
+export const SubRow = memo(function SubRow({
   t: task,
   i,
   last,
@@ -568,23 +573,19 @@ const SubRow = memo(function SubRow({
   today: string;
 }) {
   const t = useT();
-  const it = task.checklist[i],
-    key = subKey(task._id, i);
+  const it = task.checklist[i]!,
+    key = subKey(task._id, it.id, i);
   const [drop, setDrop] = useState<"above" | "below" | null>(null);
-  const toggle = () =>
-    void act({
-      kind: "updateTask",
-      id: task._id,
-      patch: { checklist: task.checklist.map((x, j) => (j === i ? toggledSubtask(x) : x)) },
-    });
+  const toggle = () => void writeSubtask(task._id, it, toggledSubtask(it));
   const slot = (e: DragEvent) => {
     const r = e.currentTarget.getBoundingClientRect(),
       above = e.clientY < r.top + r.height / 2,
-      to = above ? i : i + 1;
+      to = above ? i : i + 1,
+      from = subDrag ? task.checklist.findIndex((x) => x.id === subDrag!.sub) : -1;
     return {
       to,
       side:
-        !subDrag || to === subDrag.from || to === subDrag.from + 1
+        from < 0 || to === from || to === from + 1
           ? null
           : above
             ? ("above" as const)
@@ -594,13 +595,14 @@ const SubRow = memo(function SubRow({
   return (
     <div
       className={`row subrow ${picked ? "picked" : ""} ${it.done ? "done" : ""} ${i === 0 ? "first" : ""} ${last ? "last" : ""} ${drop ? `drop-${drop}` : ""}`}
-      data-flip={`${task._id}:${i}`}
-      data-subtask={`${task._id}:${i}`}
-      draggable
+      data-flip={key}
+      data-subtask={key}
+      draggable={!!it.id}
       onDragStart={(e) => {
         e.stopPropagation();
-        subDrag = { id: task._id, from: i };
-        e.dataTransfer.setData("text/yoji-subtask", `${task._id}:${i}`);
+        if (!it.id) return;
+        subDrag = { id: task._id, sub: it.id };
+        e.dataTransfer.setData("text/yoji-subtask", key);
         e.dataTransfer.effectAllowed = "move";
       }}
       onDragEnd={() => (subDrag = null)}
@@ -618,26 +620,29 @@ const SubRow = memo(function SubRow({
         e.stopPropagation();
         setDrop(null);
         const { to, side } = slot(e),
-          from = subDrag.from;
+          sub = subDrag.sub;
         subDrag = null;
+        // Before the subtask shown below the drop line now (none: the end); the dragged one goes by its id.
         if (side)
           void act({
             kind: "updateTask",
             id: task._id,
-            patch: { checklist: movedSubtask(task.checklist, from, to) },
+            patch: {
+              subtasks: [{ id: sub, move: true, before: task.checklist[to]?.id ?? null }],
+            },
           });
       }}
       aria-selected={picked}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey) return togglePick(key);
         if (e.shiftKey) return rangePick(key);
-        if (onContent(e)) openSubtask(task._id, i);
+        if (onContent(e)) openSubtask(task._id, it.id);
         else deselect();
       }}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        openMenu(subtaskMenu(task, i, () => openSubtask(task._id, i, true)));
+        openMenu(subtaskMenu(task, it, () => openSubtask(task._id, it.id, true)));
       }}
     >
       <PickBox k={key} on={picked} />
@@ -670,7 +675,7 @@ const SubRow = memo(function SubRow({
             title={keyText(`${t("tasks.date")}  ⇧D`)}
             onClick={(e) => {
               e.stopPropagation();
-              pickSubtaskDate(task._id, i);
+              pickSubtaskDate(task._id, it.id);
             }}
           >
             {!it.done && it.date < today ? I.calX : I.cal}
@@ -684,7 +689,7 @@ const SubRow = memo(function SubRow({
             title={`${t("tasks.ownerName", { name: it.owner.name })}  O`}
             onClick={(e) => {
               e.stopPropagation();
-              pickSubtaskOwner(task._id, i);
+              pickSubtaskOwner(task._id, it.id);
             }}
           >
             <OwnerFace o={it.owner} />
@@ -820,9 +825,9 @@ function linesOf(g: Group, ui: Pick<UI, "showSubtasks" | "folded">, adding: stri
   for (const t of g.items) {
     out.push({ key: t._id, t });
     if ((ui.showSubtasks && !ui.folded[t._id]) || adding === t._id)
-      t.checklist.forEach((_, i) =>
+      t.checklist.forEach((x, i) =>
         out.push({
-          key: subKey(t._id, i),
+          key: subKey(t._id, x.id, i),
           t,
           sub: i,
           last: adding !== t._id && i === t.checklist.length - 1,
@@ -1270,7 +1275,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     adding,
     adding && `+${adding}`,
     dragId,
-    subDrag && subKey(subDrag.id, subDrag.from),
+    subDrag && subKey(subDrag.id, subDrag.sub),
   ]);
   const from = view.top - view.h,
     to = view.top + 2 * view.h;
@@ -1371,7 +1376,7 @@ export function TasksView({ loading = false }: { loading?: boolean }): ReactElem
     const s = prunePicks({ picked: ui.picked, anchor: ui.pickAnchor }, (k) => {
       const { task, sub } = parseKey(k),
         t = m.task(task);
-      return !!t && (sub === undefined || sub < t.checklist.length);
+      return !!t && (sub === undefined || t.checklist.some((x) => x.id === sub));
     });
     if (s.picked !== ui.picked) setUI({ picked: s.picked, pickAnchor: s.anchor });
   });

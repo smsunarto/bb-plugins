@@ -291,6 +291,117 @@ export interface NewTask {
   checklist?: ChecklistItem[];
 }
 
+/** A new subtask id: random, with no ":" (row keys and kept-text slots split on it). */
+export function newSubtaskId(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
+  return "s_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * `list` with an id on every subtask, and no id twice: a subtask keeps the id it names unless an earlier one took it, and
+ * any other gets a new one. Nothing is matched by text or place. Answers `list` itself when nothing changed.
+ */
+export function withSubtaskIds(list: readonly ChecklistItem[]): ChecklistItem[] {
+  const used = new Set<string>();
+  let changed = false;
+  const out = list.map((x) => {
+    if (x.id && !used.has(x.id)) {
+      used.add(x.id);
+      return x;
+    }
+    changed = true;
+    let id = newSubtaskId();
+    while (used.has(id)) id = newSubtaskId();
+    used.add(id);
+    return { ...x, id };
+  });
+  return changed ? out : (list as ChecklistItem[]);
+}
+
+/** Fields a subtask write sets; null clears an optional one. */
+export type SubtaskSet = Partial<{
+  text: string;
+  done: boolean;
+  date: string | null;
+  status: Status | null;
+  owner: TaskOwner | null;
+}>;
+/**
+ * One subtask write (TaskPatch `subtasks`), naming its subtask by id: set fields of it, remove it, duplicate it (`copy`
+ * is the new subtask's id; it goes right after), or move it to just before subtask `before` (null: to the end); or add
+ * a subtask, with its own id, at the end. It lands on that subtask wherever it is now, or not at all (editedSubtasks).
+ */
+export type SubtaskEdit =
+  | { add: ChecklistItem & { id: string } }
+  | { id: string; set: SubtaskSet }
+  | { id: string; remove: true }
+  | { id: string; copy: string }
+  | { id: string; move: true; before: string | null };
+
+const withSet = (x: ChecklistItem, set: SubtaskSet): ChecklistItem => {
+  const next = { ...x } as Record<string, unknown>;
+  for (const [k, v] of Object.entries(set)) {
+    if (v === undefined) continue;
+    if (v === null) delete next[k];
+    else next[k] = v;
+  }
+  return next as unknown as ChecklistItem;
+};
+
+/**
+ * The subtasks after `edits`, or null when an edit can't land as made: it names a subtask that isn't there (deleted,
+ * or never stored), two edits name the same one, a new subtask's id is taken, or a move's `before` is gone. Then none
+ * of them applies. A move goes alone.
+ */
+export function editedSubtasks(
+  list: readonly ChecklistItem[],
+  edits: readonly SubtaskEdit[],
+): ChecklistItem[] | null {
+  const at = new Map<string, number>();
+  list.forEach((x, i) => x.id && !at.has(x.id) && at.set(x.id, i));
+  const named = edits.flatMap((e) => ("add" in e ? [] : [e.id]));
+  if (named.some((id) => !at.has(id)) || new Set(named).size !== named.length) return null;
+  const made = edits.flatMap((e) => ("add" in e ? [e.add.id] : "copy" in e ? [e.copy] : []));
+  if (made.some((id) => !id || at.has(id)) || new Set(made).size !== made.length) return null;
+  const move = edits.find((e): e is Extract<SubtaskEdit, { move: true }> => "move" in e);
+  if (move) {
+    if (edits.length !== 1 || move.before === move.id) return null;
+    if (move.before !== null && !at.has(move.before)) return null;
+    return movedSubtask(
+      list,
+      at.get(move.id)!,
+      move.before === null ? list.length : at.get(move.before)!,
+    );
+  }
+  const slots = list.map((x): ChecklistItem[] => [x]);
+  for (const e of edits) {
+    if ("add" in e) continue;
+    const i = at.get(e.id)!;
+    if ("set" in e) slots[i] = [withSet(list[i]!, e.set)];
+    else if ("remove" in e) slots[i] = [];
+    else if ("copy" in e) slots[i] = [list[i]!, { ...list[i]!, id: e.copy, done: false }];
+  }
+  return [...slots.flat(), ...edits.flatMap((e) => ("add" in e ? [e.add] : []))];
+}
+
+/** The write that turns subtask `it` into `next` (null removes it): only the fields that differ. */
+export function subtaskEdit(it: ChecklistItem, next: ChecklistItem | null): SubtaskEdit {
+  const id = it.id ?? "";
+  if (!next) return { id, remove: true };
+  const set: Record<string, unknown> = {};
+  for (const k of ["text", "done", "date", "status", "owner"] as const)
+    if (JSON.stringify(it[k]) !== JSON.stringify(next[k])) set[k] = next[k] ?? null;
+  return { id, set: set as SubtaskSet };
+}
+
+/** The subtasks with the one at `from` moved to slot `to` (0 is first, `length` is last), counted before the move. */
+export function movedSubtask<T>(list: readonly T[], from: number, to: number): T[] {
+  const next = [...list],
+    [item] = next.splice(from, 1);
+  next.splice(to > from ? to - 1 : to, 0, item!);
+  return next;
+}
+
 export type TaskPatch = Partial<{
   title: string;
   notes: string;
@@ -298,7 +409,9 @@ export type TaskPatch = Partial<{
   tags: string[];
   due: string | null;
   link: string;
+  /** The whole list, as pages before BBP-291 wrote it: taken only for a task with no subtasks; pages write `subtasks`. */
   checklist: ChecklistItem[];
+  subtasks: SubtaskEdit[];
   rank: number;
   project: string | null;
   owner: TaskOwner | null;
@@ -396,7 +509,7 @@ export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
         owner: op.task.owner,
         link: op.task.link,
         aiDraft: op.task.aiDraft,
-        checklist: op.task.checklist ?? [],
+        checklist: withSubtaskIds(op.task.checklist ?? []),
         createdAt: now,
         updatedAt: now,
         completedAt: op.task.status === "done" ? now : undefined,
@@ -470,7 +583,15 @@ export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
   switch (op.kind) {
     case "updateTask": {
       const p = op.patch;
-      for (const { date } of p.checklist ?? []) {
+      // A subtask write that finds its subtask gone does nothing here; the server refuses it (runOps).
+      const edited = p.subtasks && editedSubtasks(t.checklist, p.subtasks);
+      const dates: (string | undefined)[] = [
+        ...(p.checklist ?? []).map((x) => x.date),
+        ...(p.subtasks ?? []).map((e) =>
+          "add" in e ? e.add.date : "set" in e ? (e.set.date ?? undefined) : undefined,
+        ),
+      ];
+      for (const date of dates) {
         if (date === undefined) continue;
         const parsed = new Date(`${date}T00:00:00Z`);
         if (
@@ -488,7 +609,9 @@ export function applyOp(d: Draft, op: Op, env: OpEnv): OpResult {
       if (p.tags !== undefined) t.tags = p.tags;
       if (p.due !== undefined) t.due = p.due ?? undefined;
       if (p.link !== undefined) t.link = p.link;
-      if (p.checklist !== undefined) t.checklist = p.checklist;
+      // A whole list, which the server takes only for a task with no subtasks yet (lib.ts checkSubtasks).
+      if (p.checklist !== undefined) t.checklist = withSubtaskIds(p.checklist);
+      if (edited) t.checklist = edited;
       if (p.rank !== undefined) t.rank = p.rank;
       if (p.project !== undefined) t.project = p.project ?? undefined;
       if (p.owner !== undefined) t.owner = p.owner ?? undefined;

@@ -454,11 +454,17 @@ it("round 20, #1: a kept subtask rename whose subtask changed moves to the add f
       "my rename",
     );
     done();
-    // A peer renames the subtask before this page shows it again.
+    // A peer replaces the subtask with another before this page shows it again.
+    const gone = ws.snapshot().tasks.find((t) => t._id === id)!.checklist[0]!.id!;
     ws.run({
       kind: "updateTask",
       id,
-      patch: { checklist: [{ text: "Peer's item", done: false }] },
+      patch: {
+        subtasks: [
+          { id: gone, remove: true },
+          { add: { id: "s_peer", text: "Peer's item", done: false } },
+        ],
+      },
     });
     await w.sync();
     const again = await page(w, id);

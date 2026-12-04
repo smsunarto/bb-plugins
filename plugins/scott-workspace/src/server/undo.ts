@@ -9,10 +9,10 @@
 // restore that would leave the store in a state a normal write couldn't make (a duplicate tag name, a task naming a
 // project or tag that's gone). Task numbers are never given back: undoing a create doesn't free its number.
 import { REDO_CHANGED } from "../shared/sync";
-import type { TagFields, TaskFields } from "../shared/types";
-import type { CopyKind, Docs, KeptCopy, Table } from "./docs";
+import type { ChecklistItem, TagFields, TaskFields } from "../shared/types";
+import { idsFromVersions, type CopyKind, type Docs, type KeptCopy, type Table } from "./docs";
 import * as tags from "./tags";
-import { WorkspaceError } from "./lib";
+import { STALE_PAGE, WorkspaceError } from "./lib";
 import type { UndoBefore, UndoEntry } from "./validators";
 
 /** The refusal an undo gets when something it would put back changed after the action. */
@@ -94,6 +94,58 @@ export function restoreEntries(
   });
   checkRestored(docs, entries, after);
   return { revs: entries.map((e) => docs.rowRev(e.table, e.id)), trashed };
+}
+
+/** The refusal an Undo from a page opened before subtask ids gets (staleUndo), saying where its text went. */
+export const STALE_UNDO = `${STALE_PAGE}. What this Undo would have put back is in Recently removed.`;
+
+const lacksIds = (fields: Fields | null): boolean => {
+  const list = (fields as { checklist?: unknown } | null)?.checklist;
+  return Array.isArray(list) && list.some((x: ChecklistItem | null) => !x?.id);
+};
+
+/**
+ * The entries of an Undo a page made before subtask ids that can't run: a task the subtask-id migration (or anything
+ * since) wrote after the action. Such an entry's copy names subtasks without ids, so it can't be put back without
+ * guessing which subtask is which.
+ */
+export function staleUndo(docs: Docs, entries: UndoEntry[]): UndoEntry[] {
+  return entries.filter(
+    (e) => e.table === "tasks" && docs.rowRev(e.table, e.id) !== e.afterRev && lacksIds(e.before),
+  );
+}
+
+/**
+ * Keeps what stale Undo entries (staleUndo) would have put back, so the text a page opened before subtask ids held in
+ * its Undo isn't lost: each as a replaced copy in Recently removed, under no write (Redo never takes it), its subtasks
+ * with the ids the task gives the same ones now (idsFromVersions). Pressing Undo again keeps nothing more.
+ */
+export function keepStaleUndo(docs: Docs, entries: UndoEntry[]): void {
+  const plainList = (doc: Fields) =>
+    JSON.stringify({
+      ...doc,
+      checklist: ((doc as { checklist?: ChecklistItem[] }).checklist ?? []).map((x) => ({
+        ...x,
+        id: undefined,
+      })),
+    });
+  for (const e of entries) {
+    const before = e.before as Fields;
+    if (
+      docs.unownedCopies("tasks", e.id).some((d) => plainList(JSON.parse(d)) === plainList(before))
+    )
+      continue;
+    const now = docs.get<TaskFields>("tasks", e.id);
+    const list = idsFromVersions((before as unknown as TaskFields).checklist, now?.checklist ?? []);
+    docs.keep(
+      "overwritten",
+      "tasks",
+      e.id,
+      JSON.stringify({ ...before, checklist: list }),
+      docs.rowRev("tasks", e.id),
+      tagIdsOf(docs, [before])[0],
+    );
+  }
 }
 
 /**

@@ -17,14 +17,65 @@ import { useT } from "../../shared/i18n/react";
 /** Half the widest a toast gets (max-width 512 px in styles.css). */
 const TOAST_HALF_WIDTH = 256;
 
-function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElement {
+/**
+ * A notice about kept text: its message over the text, one line each, selectable, the whole of both on hover. A click
+ * or tap opens them in place (`open`), scrolling within the notice when the text is longer than it shows.
+ */
+function AboutMessage({
+  msg,
+  text,
+  open,
+  onToggle,
+}: {
+  msg: Toast["msg"];
+  text: string;
+  open: boolean;
+  onToggle: () => void;
+}): ReactElement {
+  return (
+    <div
+      className={`toast-message toast-stack ${open ? "open" : ""}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={open}
+      onClick={() => {
+        // A drag that selected some of the text isn't a click to open or close it.
+        if (!window.getSelection()?.toString()) onToggle();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        onToggle();
+      }}
+    >
+      <p className="toast-line" title={typeof msg === "string" ? msg : undefined}>
+        {msg}
+      </p>
+      <p className="toast-about" title={text}>
+        {text}
+      </p>
+    </div>
+  );
+}
+
+function ToastCard({
+  note,
+  depth,
+  open,
+  onToggle,
+}: {
+  note: Toast;
+  depth: number;
+  open: boolean;
+  onToggle: () => void;
+}): ReactElement {
   const start = useRef<{ x: number; y: number } | null>(null);
   const t = useT();
   // Undo waits for every write of the page's to be answered.
   const writesOut = useWritesOut();
   return (
     <div
-      className={`toast-slot ${note.leaving ? "leaving" : ""}`}
+      className={`toast-slot ${note.leaving ? "leaving" : ""} ${open ? "open" : ""}`}
       style={{ "--depth": depth } as CSSProperties}
     >
       <div
@@ -32,7 +83,8 @@ function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElemen
         role={note.tone === "error" ? "alert" : "status"}
         aria-atomic="true"
         onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
+          // A press on a button or on the kept text (to select or open it) isn't the start of a swipe.
+          if ((e.target as HTMLElement).closest("button, .toast-stack")) return;
           start.current = { x: e.clientX, y: e.clientY };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
@@ -53,9 +105,16 @@ function ToastCard({ note, depth }: { note: Toast; depth: number }): ReactElemen
             {note.tone === "success" ? I.check : I.x}
           </span>
         ) : null}
-        <span className="toast-message" title={typeof note.msg === "string" ? note.msg : undefined}>
-          {note.msg}
-        </span>
+        {note.about ? (
+          <AboutMessage msg={note.msg} text={note.about.text} open={open} onToggle={onToggle} />
+        ) : (
+          <span
+            className="toast-message"
+            title={typeof note.msg === "string" ? note.msg : undefined}
+          >
+            {note.msg}
+          </span>
+        )}
         {note.undoable && note.onUndo ? (
           <button
             className="toast-action"
@@ -143,6 +202,11 @@ export function Toasts(): ReactElement {
       window.removeEventListener("resize", measure);
     };
   }, [showing, center]);
+  // The notice opened to show its kept text, and how tall it is then: the toasts' box grows to hold it, rather than
+  // the notice standing out of a box sized for one line.
+  const [opened, setOpened] = useState<number | null>(null);
+  const [openHeight, setOpenHeight] = useState<number | null>(null);
+  const shownOpen = opened !== null && toasts.some((x) => x.id === opened) ? opened : null;
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const t = useT();
@@ -154,6 +218,15 @@ export function Toasts(): ReactElement {
     if (!el?.matches(":hover")) setHovered(false);
     if (!el?.contains(document.activeElement)) setFocused(false);
   }, [toasts]);
+  useLayoutEffect(() => {
+    const slot = shownOpen === null ? null : ref.current?.querySelector(".toast-slot.open");
+    if (!slot) return setOpenHeight(null);
+    const observer = new ResizeObserver(([e]) =>
+      setOpenHeight(Math.ceil(e!.borderBoxSize[0]?.blockSize ?? e!.contentRect.height)),
+    );
+    observer.observe(slot);
+    return () => observer.disconnect();
+  }, [shownOpen]);
   useEffect(() => {
     const away = () => setHovered(false);
     window.addEventListener("blur", away);
@@ -166,6 +239,7 @@ export function Toasts(): ReactElement {
       style={{
         ...(center === null ? {} : { left: center }),
         ...(bottom === null ? {} : { bottom }),
+        ...(openHeight === null ? {} : { height: openHeight }),
       }}
       className={paused ? "expanded" : ""}
       aria-label={t("settings.notifications")}
@@ -177,7 +251,13 @@ export function Toasts(): ReactElement {
       }}
     >
       {[...toasts].reverse().map((note, depth) => (
-        <ToastCard key={note.id} note={note} depth={depth} />
+        <ToastCard
+          key={note.id}
+          note={note}
+          depth={depth}
+          open={shownOpen === note.id}
+          onToggle={() => setOpened((o) => (o === note.id ? null : note.id))}
+        />
       ))}
     </div>
   );

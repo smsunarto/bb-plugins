@@ -51,9 +51,9 @@ function setup() {
       num: 4,
       title: "With subtasks",
       checklist: [
-        { text: "One", done: false },
-        { text: "Two", done: false, date: "2026-11-18" },
-        { text: "Three", done: false },
+        { id: "s_one", text: "One", done: false },
+        { id: "s_two", text: "Two", done: false, date: "2026-11-18" },
+        { id: "s_three", text: "Three", done: false },
       ],
     }),
   }));
@@ -109,19 +109,13 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       {
         kind: "updateTask",
         id: d,
-        patch: {
-          checklist: [
-            { text: "One", done: false },
-            { text: "Two", done: false },
-            { text: "Three", done: false },
-          ],
-        },
+        patch: { subtasks: [{ id: "s_two", set: { date: null } }] },
       },
     ]);
     const after = state(ws);
     expect(byNum(after.tasks, 2).day).toBeUndefined();
     expect([byNum(after.tasks, 3).day, byNum(after.tasks, 3).due]).toEqual([undefined, undefined]);
-    expect(byNum(after.tasks, 4).checklist[1]).toEqual({ text: "Two", done: false });
+    expect(byNum(after.tasks, 4).checklist[1]).toEqual({ id: "s_two", text: "Two", done: false });
     expect(r.undo.filter((e) => e.table === "tasks")).toHaveLength(3);
     ws.restore(r.undo);
     expect(state(ws)).toEqual(before);
@@ -142,13 +136,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       {
         kind: "updateTask",
         id: d,
-        patch: {
-          checklist: [
-            { text: "One", done: false, status: "progress" as const, owner },
-            { text: "Two", done: false, date: "2026-11-18" },
-            { text: "Three", done: false },
-          ],
-        },
+        patch: { subtasks: [{ id: "s_one", set: { status: "progress" as const, owner } }] },
       },
     ]);
     const after = state(ws);
@@ -162,6 +150,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       });
     expect(byNum(after.tasks, 3)).toMatchObject({ status: "todo", priority: 2, project: "p1" });
     expect(byNum(after.tasks, 4).checklist[0]).toEqual({
+      id: "s_one",
       text: "One",
       done: false,
       status: "progress",
@@ -181,13 +170,18 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
       {
         kind: "updateTask",
         id: d,
-        patch: { checklist: [{ text: "Two", done: false, date: "2026-11-18" }] },
+        patch: {
+          subtasks: [
+            { id: "s_one", remove: true },
+            { id: "s_three", remove: true },
+          ],
+        },
       },
     ]);
     const after = state(ws);
     expect(after.tasks.map((x) => x.num)).toEqual([2, 4]);
     expect(byNum(after.tasks, 4).checklist).toEqual([
-      { text: "Two", done: false, date: "2026-11-18" },
+      { id: "s_two", text: "Two", done: false, date: "2026-11-18" },
     ]);
     // Workspace: deleted tasks come back under their own ids, so nothing needs remapping.
     ws.restore(r.undo);
@@ -234,7 +228,7 @@ describe("tasks:batch, the bulk actions on picked rows", () => {
         {
           kind: "updateTask",
           id: d,
-          patch: { checklist: [{ text: "One", done: false, date: "2026-02-30" }] },
+          patch: { subtasks: [{ id: "s_one", set: { date: "2026-02-30" } }] },
         },
       ]),
     ).toThrow();

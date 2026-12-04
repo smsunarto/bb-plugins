@@ -33,7 +33,11 @@ export const taskOwner = z.object({
   name: z.string(),
   avatar: z.string().optional(),
 });
+/** A subtask's id (ops.ts newSubtaskId): no ":", which row keys and kept-text slots split on. */
+const subtaskId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 export const checklistItem = z.object({
+  /** Optional only for pages from before subtask ids: their whole list, taken only by a task with no subtasks. */
+  id: subtaskId.optional(),
   text: z.string(),
   done: z.boolean(),
   date: z.string().optional(),
@@ -150,6 +154,43 @@ const typedOver = z.object({ title: versions.optional(), notes: versions.optiona
  */
 export const writeId = z.string().regex(/^(?:w_[0-9a-z]{8,32}|wr_\d{1,10}_[0-9a-f]{20})$/);
 
+/** A subtask write (ops.ts SubtaskEdit), naming its subtask by id; or a subtask, with its own id, added at the end. */
+const subtaskEdit = z.union([
+  z.object({ add: checklistItem.required({ id: true }) }).strict(),
+  z
+    .object({
+      id: subtaskId,
+      set: z
+        .object({
+          text: z.string(),
+          done: z.boolean(),
+          date: z.string().nullable(),
+          status: status.nullable(),
+          owner: taskOwner.nullable(),
+        })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z.object({ id: subtaskId, remove: z.literal(true) }).strict(),
+  z.object({ id: subtaskId, copy: subtaskId }).strict(),
+  z.object({ id: subtaskId, move: z.literal(true), before: subtaskId.nullable() }).strict(),
+]);
+
+/** A change writes the whole subtask list or single subtasks, never both (runOps refuses it too). */
+const oneSubtaskForm = (
+  patch: { checklist?: unknown; subtasks?: unknown },
+  ctx: z.RefinementCtx,
+  path: (string | number)[],
+) => {
+  if (patch.checklist && patch.subtasks)
+    ctx.addIssue({
+      code: "custom",
+      path: [...path, "subtasks"],
+      message: "A change writes the whole subtask list or single subtasks, not both",
+    });
+};
+
 const taskPatch = z.object({
   title: z.string().optional(),
   notes: z.string().optional(),
@@ -158,6 +199,8 @@ const taskPatch = z.object({
   due: z.string().nullable().optional(),
   link: z.string().optional(),
   checklist: z.array(checklistItem).optional(),
+  // No cap of its own, as `checklist` has none: TASK_LIMIT counts tasks, and this is one task's.
+  subtasks: z.array(subtaskEdit).min(1).optional(),
   rank: z.number().optional(),
   project: z.string().nullable().optional(),
   owner: taskOwner.nullable().optional(),
@@ -180,6 +223,7 @@ export const op = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.literal("updateTask"), id: z.string(), patch: taskPatch, from: typedOver })
     .superRefine((v, ctx) => {
+      oneSubtaskForm(v.patch, ctx, ["patch"]);
       // Every title and description save replaces only text its window showed (saver.ts), so none goes without `from`.
       for (const field of ["title", "notes"] as const)
         if (v.patch[field] !== undefined && !v.from?.[field])
@@ -209,11 +253,13 @@ export type WorkspaceOp = z.infer<typeof op>;
 export const batchOp = z.discriminatedUnion("kind", [
   // No titles or descriptions in bulk: those go one at a time through saver.ts with `from`. Strict, so one sent anyway
   // is refused rather than dropped.
-  z.object({
-    kind: z.literal("updateTask"),
-    id: z.string(),
-    patch: taskPatch.omit({ title: true, notes: true }).strict(),
-  }),
+  z
+    .object({
+      kind: z.literal("updateTask"),
+      id: z.string(),
+      patch: taskPatch.omit({ title: true, notes: true }).strict(),
+    })
+    .superRefine((v, ctx) => oneSubtaskForm(v.patch, ctx, ["patch"])),
   z.object({ kind: z.literal("setStatus"), ids: taskIds, status }),
   z.object({ kind: z.literal("setPriority"), ids: taskIds, priority: z.number() }),
   z.object({

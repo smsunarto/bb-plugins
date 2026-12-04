@@ -1,6 +1,6 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/shared/subtasks.test.ts.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
-// Unchanged apart from this header and formatting.
+// Changed for bb; PORTING.md says how.
 import { describe, expect, it } from "vitest";
 import { applyOp, Draft, type DTask } from "./ops";
 import type { ChecklistItem } from "./types";
@@ -24,8 +24,8 @@ const env = { now: 2 };
 describe("subtask dates in shared operations", () => {
   it("keeps legacy items undated when editing the parent task", () => {
     const checklist = [
-      { text: "Review", done: false },
-      { text: "Draft", done: true },
+      { id: "s_review", text: "Review", done: false },
+      { id: "s_draft", text: "Draft", done: true },
     ];
     const d = new Draft([task(checklist)]);
     applyOp(d, { kind: "updateTask", id: "task", patch: { notes: "Ready" } }, env);
@@ -35,8 +35,8 @@ describe("subtask dates in shared operations", () => {
 
   it("records a date edit without changing another item or the undo snapshot", () => {
     const before = [
-      { text: "Review", done: false },
-      { text: "Draft", done: true, date: "2026-10-13" },
+      { id: "s_review", text: "Review", done: false },
+      { id: "s_draft", text: "Draft", done: true, date: "2026-10-13" },
     ];
     const after = [{ ...before[0], date: "2026-10-14" }, before[1]];
     const original = task(before);
@@ -55,7 +55,7 @@ describe("subtask dates in shared operations", () => {
   });
 
   it("keeps dates through subtask completion, reopening, and parent completion", () => {
-    const initial = [{ text: "Review", done: false, date: "2026-10-14" }];
+    const initial = [{ id: "s_review", text: "Review", done: false, date: "2026-10-14" }];
     const d = new Draft([task(initial)]);
     for (const done of [true, false]) {
       applyOp(
@@ -75,8 +75,8 @@ describe("subtask dates in shared operations", () => {
   });
 
   it("clears only the date and retains it in the undo snapshot", () => {
-    const before = [{ text: "Review", done: true, date: "2026-10-14" }];
-    const after = [{ text: "Review", done: true }];
+    const before = [{ id: "s_review", text: "Review", done: true, date: "2026-10-14" }];
+    const after = [{ id: "s_review", text: "Review", done: true }];
     const d = new Draft([task(before)]);
     applyOp(d, { kind: "updateTask", id: "task", patch: { checklist: after } }, env);
     expect(d.task("task")!.checklist).toEqual(after);
@@ -90,7 +90,7 @@ describe("subtask dates in shared operations", () => {
     "accepts the calendar date %s",
     (date) => {
       const d = new Draft([task([])]);
-      const checklist = [{ text: "Review", done: false, date }];
+      const checklist = [{ id: "s_review", text: "Review", done: false, date }];
       applyOp(d, { kind: "updateTask", id: "task", patch: { checklist } }, env);
       expect(d.task("task")!.checklist).toEqual(checklist);
     },
@@ -106,14 +106,17 @@ describe("subtask dates in shared operations", () => {
     "2026-13-01",
     "0000-01-01",
   ])("rejects %j before changing the draft", (date) => {
-    const d = new Draft([task([{ text: "Existing", done: true }])]);
+    const d = new Draft([task([{ id: "s_existing", text: "Existing", done: true }])]);
     expect(() =>
       applyOp(
         d,
         {
           kind: "updateTask",
           id: "task",
-          patch: { title: "Changed", checklist: [{ text: "Review", done: false, date }] },
+          patch: {
+            title: "Changed",
+            checklist: [{ id: "s_review", text: "Review", done: false, date }],
+          },
         },
         env,
       ),
