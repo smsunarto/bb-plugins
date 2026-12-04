@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { captainSlug, syncCaptainFolders, type ProjectDeps } from "./captain-project.ts";
@@ -8,6 +16,7 @@ import {
   captainHost,
   MAC_HOST,
   newCaptain,
+  queuedRow,
   SERVER_HOST,
   type CaptainHost,
   type FakeOptions,
@@ -531,23 +540,19 @@ describe("bb captain migrate", () => {
     expect(host.server.store.liveCaptains().map((captain) => captain.name)).toEqual(["Plugins"]);
   });
 
-  // Findings 7 and 10: a Drive write during the copy rolls back; the rerun copies fresh.
+  // Round 1 findings 7 and 10: a failure before the commit rolls back; the rerun copies fresh.
+  // Round 2 finding 2: a write during the copy is carried, not lost or refused.
   test("a failure before the commit rolls back, and a rerun starts clean with the Drive as it is then", async () => {
     const { host, oldId, crew } = await migrationHost();
     const oldDrive = join(host.storageRoot, oldId);
     writeFileSync(join(oldDrive, "scratch.md"), "delete me");
     const spawns = spawnsOfCaptains(host).length;
 
-    const release = holdRoutineCopies(host);
-    const first = run(host, ["migrate", "--captain", oldId]);
-    await expect.poll(() => host.automations.inFlight).toBe(1);
-    writeFileSync(join(oldDrive, "NOTES.md"), "written during the copy");
-    release();
-    const failed = await first;
+    host.automations.failNext.add("automations_create");
+    const failed = await run(host, ["migrate", "--captain", oldId]);
 
     expect(failed.exitCode).not.toBe(0);
     expect(failed.stdout).toContain("rolled-back");
-    expect(failed.stdout).toContain("the old Drive changed during the copy");
     expect(failed.stdout).toMatch(/undone {2}removed project proj_cap_plugins/u);
     // The old Captain is as it was: live, routines on as before, no claim, no successor.
     expect(host.server.store.migration(oldId)).toBeNull();
@@ -557,13 +562,18 @@ describe("bb captain migrate", () => {
     expect(host.deletedProjects).toEqual(["proj_cap_plugins"]);
     expect(spawnsOfCaptains(host)).toHaveLength(spawns);
     // The run's Drive copy goes with it.
-    const abandoned = failed.stdout.match(/its thread (thr_\w+)/u)?.[1] ?? "";
+    const abandoned = failed.stdout.match(/deleted thread (thr_\w+)/u)?.[1] ?? "";
     expect(abandoned).toMatch(/^thr_/u);
     expect(existsSync(join(host.storageRoot, abandoned))).toBe(false);
 
-    // A file deleted between runs stays deleted in the successor.
+    // A file deleted between runs stays deleted; one written during the copy is carried.
     rmSync(join(oldDrive, "scratch.md"));
-    const rerun = await run(host, ["migrate", "--captain", oldId, "--json"]);
+    const release = holdRoutineCopies(host);
+    const second = run(host, ["migrate", "--captain", oldId, "--json"]);
+    await expect.poll(() => host.automations.inFlight).toBe(1);
+    writeFileSync(join(oldDrive, "NOTES.md"), "written during the copy");
+    release();
+    const rerun = await second;
     expect(rerun.exitCode, rerun.stderr).toBe(0);
     const newId = String(json(rerun.stdout).results.at(-1)?.["id"]);
     expect(readFileSync(join(host.storageRoot, newId, "NOTES.md"), "utf8")).toBe(
@@ -648,10 +658,11 @@ describe("bb captain migrate", () => {
     const claim = host.server.store.migration(oldId);
     expect(claim).toMatchObject({ state: "committed", failedStep: "routines-on" });
     const newId = claim?.newId ?? "";
+    // Round 2 finding 15: routines go on only after the first message, so it was sent.
     expect(host.queued.get(newId)).toEqual([]);
-    expect(host.sent.filter((message) => message.threadId === newId)).toEqual([]);
+    expect(host.sent.filter((message) => message.threadId === newId)).toHaveLength(1);
     expect(host.threads.get(oldId)?.archivedAt).toBeNull();
-    expect(host.threads.get(crew)?.parentThreadId).toBe(oldId);
+    expect(host.threads.get(crew)?.parentThreadId).toBe(newId);
     const spawns = spawnsOfCaptains(host).length;
 
     host.automations.failing.delete("automations_resume");
@@ -757,6 +768,347 @@ describe("bb captain migrate", () => {
     const result = await run(host, ["migrate", "--captain", captainId]);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("already lives in its own project");
+  });
+});
+
+/** Patch `fs/promises.readdir` for the ESM bindings migrate imports; returns the restore. */
+async function patchReaddir(
+  wrap: (base: (...args: never[]) => Promise<unknown>, path: string) => Promise<unknown> | null,
+): Promise<() => void> {
+  const fs = await import("node:fs/promises");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const base = fs.default.readdir as unknown as (...args: never[]) => Promise<unknown>;
+  (fs.default as { readdir: unknown }).readdir = function (this: unknown, ...args: never[]) {
+    return wrap(base.bind(this), String(args[0])) ?? base.apply(this, args);
+  };
+  syncBuiltinESMExports();
+  return () => {
+    (fs.default as { readdir: unknown }).readdir = base;
+    syncBuiltinESMExports();
+  };
+}
+
+/** Pause a migrate run at its routine copy; returns the run, its claim, and the release. */
+async function migrationAtCopy(host: CaptainHost, oldId: string) {
+  const release = holdRoutineCopies(host);
+  const running = run(host, ["migrate", "--captain", oldId]);
+  await expect.poll(() => host.automations.inFlight).toBe(1);
+  const claim = host.server.store.migration(oldId);
+  if (claim?.newId == null || claim.projectId === null) throw new Error("no successor yet");
+  return { running, release, newId: claim.newId, projectId: claim.projectId };
+}
+
+// Review round 2 on 331d6afe: one test per finding, numbered as the review numbers them.
+describe("bb captain migrate: the write fence and owned-only rollback", () => {
+  test("1: rollback deletes only its own thread, and keeps a project another thread lives in", async () => {
+    const { host, oldId } = await migrationHost();
+    const at = await migrationAtCopy(host, oldId);
+    host.addThread({ id: "thr_user", projectId: at.projectId, title: "ordinary thread" });
+    host.automations.failNext.add("automations_create");
+    at.release();
+    const failed = await at.running;
+
+    expect(failed.exitCode).not.toBe(0);
+    expect(host.threads.has("thr_user")).toBe(true);
+    expect(host.threads.has(at.newId)).toBe(false);
+    expect(host.deletedProjects).toEqual([]);
+    expect(failed.stdout).toContain("other threads live in it (thr_user)");
+    expect(host.server.store.migration(oldId)).toBeNull();
+  });
+
+  test("2: while a run holds the claim, turns and Captain writes to the old Captain stop", async () => {
+    const { host, oldId, crew } = await migrationHost();
+    const at = await migrationAtCopy(host, oldId);
+
+    await expect(host.dispatch(oldId)).rejects.toThrow("moving to its own project");
+    expect(await host.dispatch(crew)).toMatchObject({ delivery: "queued" });
+    expect(await host.dispatch(at.newId)).toMatchObject({ delivery: "queued" });
+    const write = await run(host, ["drive", "write", "NOTES.md", "--content", "x"], oldId);
+    expect(write.exitCode).toBe(1);
+    expect(write.stderr).toContain("writing the Drive is paused");
+    const repo = await run(host, ["repo", "remove", "rampage"], oldId);
+    expect(repo.stderr).toContain("changing repos is paused");
+
+    at.release();
+    expect((await at.running).exitCode).toBe(0);
+    // Lifted once done: the old thread is archived, and crew and the new Captain take turns.
+    expect(await host.dispatch(crew)).toBeNull();
+    expect(await host.dispatch(at.newId)).toBeNull();
+  });
+
+  test("2: a write to the old Drive after the last pre-commit pass is carried by the hand-off", async () => {
+    const { host, oldId } = await migrationHost();
+    const old = join(host.storageRoot, oldId);
+    mkdirSync(join(old, "subdir"));
+    writeFileSync(join(old, "NOTES.md"), "before");
+    let visits = 0;
+    const restore = await patchReaddir((_base, path) => {
+      // The second visit is the pre-commit pass, after it has stamped NOTES.md.
+      if (path === join(old, "subdir") && ++visits === 2) {
+        writeFileSync(join(old, "NOTES.md"), "after verification");
+      }
+      return null;
+    });
+    try {
+      const result = await run(host, ["migrate", "--captain", oldId]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const newId = host.server.store.migration(oldId)?.newId ?? "";
+      expect(readFileSync(join(host.storageRoot, newId, "NOTES.md"), "utf8")).toBe(
+        "after verification",
+      );
+      expect(result.stderr).toContain("carried 1 Drive entries");
+      // Unchanged entries keep their stamps through the copy: nothing else is carried.
+    } finally {
+      restore();
+    }
+  });
+
+  test("3: a Drive whose root is a folder link is copied through the link; an unreadable one refuses", async () => {
+    const { host, oldId } = await migrationHost();
+    const path = join(host.storageRoot, oldId);
+    writeFileSync(join(path, "NOTES.md"), "keep this");
+    renameSync(path, `${path}-data`);
+    symlinkSync(`${path}-data`, path);
+
+    const result = await run(host, ["migrate", "--captain", oldId]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    const newId = host.server.store.migration(oldId)?.newId ?? "";
+    expect(readFileSync(join(host.storageRoot, newId, "NOTES.md"), "utf8")).toBe("keep this");
+
+    const other = await migrationHost();
+    const dangling = join(other.host.storageRoot, other.oldId);
+    rmSync(dangling, { recursive: true });
+    symlinkSync(join(other.host.root, "nowhere"), dangling);
+    const refused = await run(other.host, ["migrate", "--captain", other.oldId]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stdout).toContain("cannot be read");
+    expect(other.host.server.store.migration(other.oldId)).toBeNull();
+    expect(other.host.server.registry.get(other.oldId)).not.toBeNull();
+  });
+
+  test("4: a moved checkout whose old folder is not removed is not added; repo remove leaves neither", async () => {
+    const host = await captainHost();
+    const id = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
+    const moved = join(host.root, "elsewhere", "rampage");
+    host.projectSources.set("proj_rampage", [
+      { hostId: "host_server", isDefault: true, path: moved },
+    ]);
+    host.sdkFailing.add("folders.remove");
+    const resync = await run(host, ["new", "--name", "Plugins", "--repo", "rampage"]);
+    expect(resync.stderr).toContain(`${moved} is not added until it is`);
+    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(moved);
+    host.sdkFailing.clear();
+
+    expect((await run(host, ["repo", "remove", "rampage"], id)).exitCode).toBe(0);
+    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(moved);
+    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
+  });
+
+  test("5: an enabled automation changed outside Captain is neither paused nor fenced", async () => {
+    const { host, oldId } = await migrationHost();
+    const row = [...host.automations.rows.values()].find((each) => each.enabled);
+    if (row === undefined) throw new Error("no enabled automation");
+    row.execution = { ...row.execution, env: { ...row.execution?.env, EXTRA: "custom" } } as never;
+
+    const result = await run(host, ["migrate", "--captain", oldId]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(host.automations.rows.get(row.id)?.enabled).toBe(true);
+    expect(
+      host.server.store.migrationRoutines(oldId).map((each) => each.oldAutomationId),
+    ).not.toContain(row.id);
+  });
+
+  test("6: a routine edit during the run is refused, and one that goes around the fence rolls back", async () => {
+    const { host, oldId } = await migrationHost();
+    const [routine] = host.server.store.routinesOf(oldId);
+    if (routine === undefined) throw new Error("no routine");
+    const at = await migrationAtCopy(host, oldId);
+    const edit = await run(host, ["routine", "update", routine.id, "--cron", "5 16 * * *"], oldId);
+    expect(edit.exitCode).toBe(1);
+    expect(edit.stderr).toContain("changing routines is paused");
+    at.release();
+    expect((await at.running).exitCode).toBe(0);
+    const latest = host.server.store.routine(routine.id);
+    expect(host.automations.rows.get(latest?.automationId ?? "")?.trigger).toMatchObject(
+      routine.schedule,
+    );
+
+    const other = await migrationHost();
+    const [direct] = other.host.server.store.routinesOf(other.oldId);
+    const second = await migrationAtCopy(other.host, other.oldId);
+    other.host.server.store.updateRoutine(direct?.id ?? "", { name: "renamed" }, 9_999);
+    second.release();
+    const failed = await second.running;
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stdout).toContain("routines changed during the migration");
+    expect(other.host.server.store.migration(other.oldId)).toBeNull();
+  });
+
+  test("7: a folder setup failure stops the hand-off before the first message; a rerun adds them", async () => {
+    const { host, oldId } = await migrationHost();
+    host.sdkFailing.add("folders.add");
+    const first = await withFastRetry(() => run(host, ["migrate", "--captain", oldId]));
+    expect(first.exitCode).not.toBe(0);
+    expect(first.stdout).toContain("hand-off stopped at setup");
+    const claim = host.server.store.migration(oldId);
+    expect(claim?.state).toBe("committed");
+    expect(host.sent.filter((each) => each.threadId === claim?.newId)).toEqual([]);
+
+    host.sdkFailing.clear();
+    expect((await run(host, ["migrate", "--captain", oldId])).exitCode).toBe(0);
+    expect(folderPaths(host, claim?.projectId ?? "").length).toBeGreaterThan(0);
+    expect(host.server.store.migration(oldId)?.state).toBe("done");
+  });
+
+  test("8: two repo removes at once run one after the other; the last repo stays", async () => {
+    const host = await captainHost();
+    const id = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
+    const results = await Promise.all(
+      ["proj_plugins", "proj_rampage"].map((project) => run(host, ["repo", "remove", project], id)),
+    );
+    expect(results.map((each) => each.exitCode).sort()).toEqual([0, 1]);
+    expect(results.map((each) => each.stderr).join("")).toContain("this Captain's only repo");
+    expect(host.server.store.captain(id)?.repos).toHaveLength(1);
+    expect(host.server.registry.get(id)?.repos).toHaveLength(1);
+  });
+
+  test("9: a rollback that leaves the project keeps its journal; the rerun finishes the cleanup", async () => {
+    const { host, oldId } = await migrationHost();
+    const at = await migrationAtCopy(host, oldId);
+    host.sdkFailing.add("projects.delete");
+    host.automations.failNext.add("automations_create");
+    at.release();
+    const failed = await at.running;
+
+    expect(failed.exitCode).not.toBe(0);
+    expect(host.server.store.migration(oldId)).toMatchObject({
+      state: "rollback-failed",
+      newId: at.newId,
+      projectId: at.projectId,
+    });
+    host.sdkFailing.clear();
+    const rerun = await run(host, ["migrate", "--captain", oldId]);
+    expect(rerun.exitCode, rerun.stderr).toBe(0);
+    expect(rerun.stderr).toContain(`removed project ${at.projectId}`);
+    expect(host.deletedProjects).toContain(at.projectId);
+  });
+
+  test("10: a failed Drive read waits for every copy worker before rollback removes the copy", async () => {
+    const { host, oldId } = await migrationHost();
+    const old = join(host.storageRoot, oldId);
+    for (let index = 0; index < 40; index += 1) {
+      mkdirSync(join(old, `dir${String(index).padStart(2, "0")}`));
+    }
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let newId = "";
+    const restore = await patchReaddir((base, path) => {
+      if (!path.startsWith(`${old}/dir`)) return null;
+      newId = host.server.store.migration(oldId)?.newId ?? newId;
+      if (path.endsWith("dir00")) {
+        // The siblings stay in their reads a while after this fails.
+        setTimeout(open, 30);
+        return Promise.reject(new Error("transient I/O failure"));
+      }
+      return gate.then(() => base(path as never));
+    });
+    try {
+      const result = await run(host, ["migrate", "--captain", oldId]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout).toContain("transient I/O failure");
+      expect(existsSync(join(host.storageRoot, newId))).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(existsSync(join(host.storageRoot, newId))).toBe(false);
+    } finally {
+      open();
+      restore();
+    }
+  });
+
+  test("11: a hand-off rerun resumes at the failed step and leaves a routine paused since", async () => {
+    const { host, oldId } = await migrationHost();
+    host.archiveFails.add(oldId);
+    const first = await withFastRetry(() => run(host, ["migrate", "--captain", oldId]));
+    expect(first.stdout).toContain("hand-off stopped at archive-old");
+    const claim = host.server.store.migration(oldId);
+    const routine = host.server.store
+      .routinesOf(claim?.newId ?? "")
+      .find((each) => host.automations.rows.get(each.automationId ?? "")?.enabled === true);
+    if (routine === undefined) throw new Error("no routine on");
+    expect((await run(host, ["routine", "pause", routine.id], claim?.newId ?? "")).exitCode).toBe(
+      0,
+    );
+
+    host.archiveFails.clear();
+    expect((await run(host, ["migrate", "--captain", oldId])).exitCode).toBe(0);
+    expect(host.automations.rows.get(routine.automationId ?? "")?.enabled).toBe(false);
+  });
+
+  test("12: the hand-off sends its own prompt, never a user's scheduled message, and holds other turns until then", async () => {
+    const { host, oldId } = await migrationHost();
+    host.sdkFailing.add("folders.add");
+    await withFastRetry(() => run(host, ["migrate", "--captain", oldId]));
+    const newId = host.server.store.migration(oldId)?.newId ?? "";
+    const userRow = {
+      ...queuedRow("qm_user", "user scheduled", { kind: "time" }),
+      originPluginId: null,
+    };
+    host.queued.set(newId, [userRow]);
+    expect(await host.dispatch(newId, "a wake")).toMatchObject({ delivery: "queued" });
+    host.queued.set(newId, [userRow]);
+
+    host.sdkFailing.clear();
+    expect((await run(host, ["migrate", "--captain", oldId])).exitCode).toBe(0);
+    expect(host.queued.get(newId)).toEqual([userRow]);
+    expect(host.released.filter((each) => each.threadId === newId)).toEqual([]);
+    const sent = host.sent.filter((each) => each.threadId === newId);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain(`You replace ${oldId}`);
+    expect(await host.dispatch(newId, "a wake")).toBeNull();
+  });
+
+  test("13: a first message bb will not unschedule rolls the run back with its thread", async () => {
+    const { host, oldId } = await migrationHost();
+    const spawns = spawnsOfCaptains(host).length;
+    host.sdkFailing.add("queuedMessages.delete");
+    const failed = await run(host, ["migrate", "--captain", oldId]);
+
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stdout).toContain("stopped at build: queued message is claimed");
+    expect(spawnsOfCaptains(host)).toHaveLength(spawns);
+    expect(host.server.store.migration(oldId)).toBeNull();
+  });
+
+  test("14: a folder whose source bb deleted counts as removed", async () => {
+    const host = await captainHost();
+    const id = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
+    const folder = host.server.store.repoFolder(id, "proj_rampage");
+    if (folder?.sourceId == null) throw new Error("no folder record");
+    host.goneSources.add(folder.sourceId);
+
+    const removed = await run(host, ["repo", "remove", "rampage"], id);
+    expect(removed.exitCode, removed.stderr).toBe(0);
+    expect(host.server.store.repoFolder(id, "proj_rampage")).toBeNull();
+  });
+
+  test("15: routines stay off until the first message has left bb's queue", async () => {
+    const { host, oldId } = await migrationHost();
+    const at = await migrationAtCopy(host, oldId);
+    host.queueSends.add(at.newId);
+    at.release();
+    const first = await withFastRetry(() => at.running);
+    expect(first.stdout).toContain("hand-off stopped at routines-on: the first message");
+    expect(automationsIn(host, at.projectId).filter((row) => row.enabled)).toEqual([]);
+
+    // bb dispatches it: the row leaves the queue, and the rerun turns routines on.
+    host.queueSends.clear();
+    host.queued.set(at.newId, []);
+    expect((await run(host, ["migrate", "--captain", oldId])).exitCode).toBe(0);
+    expect(automationsIn(host, at.projectId).filter((row) => row.enabled)).toHaveLength(3);
+    // The queued row was the send: the rerun does not send the prompt again.
+    expect(host.sent.filter((each) => each.threadId === at.newId)).toEqual([]);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   resolveDrivePath,
 } from "../drive.ts";
 import { driveTag } from "../../contract/rpc.ts";
+import { refuseWhileMigrating } from "../fence.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { driveSignature } from "../overview.ts";
 import { CAPTAIN_OPTION, ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
@@ -152,6 +153,8 @@ export function driveWriteCommand(deps: CommandDeps) {
           crew,
           captainId,
         } = await drivePath(deps, ctx, path, input.options.captain);
+        // migrate copies this Drive: a write now could be lost from the copy or overwrite it.
+        refuseWhileMigrating(deps.store, captainId, "writing the Drive", "drive");
         // The Drive's rules steer the crew, so crew write only their own folder.
         if (crew && !inCrewDir(driveDir, target)) {
           throw new Refusal([

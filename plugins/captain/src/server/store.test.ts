@@ -144,6 +144,8 @@ describe("Captain storage migration histories", () => {
       "captain_migrations",
       "captain_migration_routines",
       "captain_migrations",
+      "captain_migrations",
+      "captain_migrations",
     ]);
     expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,

@@ -1,5 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
+import { refuseWhileMigrating, withCaptainLock } from "../fence.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
@@ -31,37 +32,40 @@ export function repoAddCommand(deps: CommandDeps) {
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain repo add", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
+        const { captain: acting } = await actingFor(deps, ctx, {
           captain: input.options.captain,
         });
-        const projects = await deps.bb.sdk.projects.list();
-        const resolved = resolveBbProject(input.positionals.project, projects);
-        if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
-        const { project } = resolved;
-        const key = input.options.tasks?.trim().toUpperCase();
-        const current = captain.repos.find((repo) => repo.bbProjectId === project.id);
-        if (current !== undefined && (key === undefined || key === current.tasksProjectKey)) {
-          // Linked already, but an earlier add may have left its folder off: add it now.
-          const notes = await folderNotes(deps, captain, [current], projects);
-          return render([repoItem(current, "exists", project.name)], json, notes);
-        }
-        const tasksProjects = await tasksCall(() => deps.tracker.listProjects());
-        const plan = planTasksLink(
-          project,
-          tasksProjects,
-          key,
-          new Set(tasksProjects.map((entry) => entry.prefix)),
-        );
-        if (isBlocker(plan)) throw new Refusal([plan]);
-        const { repo, note } = await tasksCall(() => applyLink(deps.tracker, project, plan));
-        deps.store.putRepo(captain.threadId, repo);
-        deps.registry.setRepos(captain.threadId, [
-          ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
-          repo,
-        ]);
-        const notes = note === null ? [] : [note];
-        notes.push(...(await folderNotes(deps, captain, [repo], projects)));
-        return render([repoItem(repo, "added", project.name)], json, notes);
+        return withCaptainLock(acting.threadId, async () => {
+          const captain = freshCaptain(deps, acting);
+          const projects = await deps.bb.sdk.projects.list();
+          const resolved = resolveBbProject(input.positionals.project, projects);
+          if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
+          const { project } = resolved;
+          const key = input.options.tasks?.trim().toUpperCase();
+          const current = captain.repos.find((repo) => repo.bbProjectId === project.id);
+          if (current !== undefined && (key === undefined || key === current.tasksProjectKey)) {
+            // Linked already, but an earlier add may have left its folder off: add it now.
+            const notes = await folderNotes(deps, captain, [current], projects);
+            return render([repoItem(current, "exists", project.name)], json, notes);
+          }
+          const tasksProjects = await tasksCall(() => deps.tracker.listProjects());
+          const plan = planTasksLink(
+            project,
+            tasksProjects,
+            key,
+            new Set(tasksProjects.map((entry) => entry.prefix)),
+          );
+          if (isBlocker(plan)) throw new Refusal([plan]);
+          const { repo, note } = await tasksCall(() => applyLink(deps.tracker, project, plan));
+          deps.store.putRepo(captain.threadId, repo);
+          deps.registry.setRepos(captain.threadId, [
+            ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
+            repo,
+          ]);
+          const notes = note === null ? [] : [note];
+          notes.push(...(await folderNotes(deps, captain, [repo], projects)));
+          return render([repoItem(repo, "added", project.name)], json, notes);
+        });
       });
     },
   });
@@ -75,45 +79,70 @@ export function repoRemoveCommand(deps: CommandDeps) {
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain repo remove", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
+        const { captain: acting } = await actingFor(deps, ctx, {
           captain: input.options.captain,
         });
-        const address = input.positionals.project.trim();
-        let repo = captain.repos.find(
-          (entry) =>
-            entry.bbProjectId === address || entry.tasksProjectKey === address.toUpperCase(),
-        );
-        if (repo === undefined) {
-          const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
-          if ("project" in resolved) {
-            repo = captain.repos.find((entry) => entry.bbProjectId === resolved.project.id);
-          }
-        }
-        if (repo === undefined) {
-          return render(
-            [{ id: address, ok: true, state: "absent", detail: "not one of this Captain's repos" }],
-            json,
+        return withCaptainLock(acting.threadId, async () => {
+          const captain = freshCaptain(deps, acting);
+          const address = input.positionals.project.trim();
+          let repo = captain.repos.find(
+            (entry) =>
+              entry.bbProjectId === address || entry.tasksProjectKey === address.toUpperCase(),
           );
-        }
-        if (captain.repos.length === 1) {
-          throw new Refusal([
-            {
-              reason: `${repo.tasksProjectKey} is this Captain's only repo`,
-              fix: "bb captain repo add <project> first, or bb captain archive",
-            },
-          ]);
-        }
-        const removed = repo;
-        const rest = captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId);
-        // The folder goes first, and the record only once bb confirms it: a
-        // record dropped first would leave the checkout writable with nothing to retry.
-        await removeRepoFolder(deps, captain, removed, rest);
-        deps.store.removeRepo(captain.threadId, removed.bbProjectId);
-        deps.registry.setRepos(captain.threadId, rest);
-        return render([repoItem(removed, "removed", null)], json);
+          if (repo === undefined) {
+            const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
+            if ("project" in resolved) {
+              repo = captain.repos.find((entry) => entry.bbProjectId === resolved.project.id);
+            }
+          }
+          if (repo === undefined) {
+            return render(
+              [
+                {
+                  id: address,
+                  ok: true,
+                  state: "absent",
+                  detail: "not one of this Captain's repos",
+                },
+              ],
+              json,
+            );
+          }
+          if (captain.repos.length === 1) {
+            throw new Refusal([
+              {
+                reason: `${repo.tasksProjectKey} is this Captain's only repo`,
+                fix: "bb captain repo add <project> first, or bb captain archive",
+              },
+            ]);
+          }
+          const removed = repo;
+          const rest = captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId);
+          // The folder goes first, and the record only once bb confirms it: a
+          // record dropped first would leave the checkout writable with nothing to retry.
+          await removeRepoFolder(deps, captain, removed, rest);
+          deps.store.removeRepo(captain.threadId, removed.bbProjectId);
+          deps.registry.setRepos(captain.threadId, rest);
+          return render([repoItem(removed, "removed", null)], json);
+        });
       });
     },
   });
+}
+
+/**
+ * The Captain as it is now, inside its repo lock: a write that waited for the
+ * lock acts on the repo list the one before it left, never on a stale copy.
+ */
+function freshCaptain(deps: CommandDeps, acting: Captain): Captain {
+  refuseWhileMigrating(deps.store, acting.threadId, "changing repos", "setup");
+  const captain = deps.registry.get(acting.threadId);
+  if (captain === null) {
+    throw new Refusal([
+      { reason: `${acting.name} is no longer a live Captain`, fix: "bb captain status --all" },
+    ]);
+  }
+  return captain;
 }
 
 /**

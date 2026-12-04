@@ -28,6 +28,7 @@ import {
   type SeedResult,
   type StaleDefault,
 } from "./default-routines.ts";
+import { arrivingClaim, movingClaim, refuseWhileMigrating } from "./fence.ts";
 import { Refusal } from "./output.ts";
 import type { Cleanup, Store } from "./store.ts";
 
@@ -874,6 +875,8 @@ async function rescheduleRoutine(
   }
   const owner = ctx.deps.store.captain(routine.captainId);
   if (owner === null || owner.archivedAt !== null) return;
+  // Migrate owns these automations until its hand-off turns them on.
+  if (routinesFenced(ctx, routine.captainId)) return;
   if (routine.automationId !== null && known?.has(routine.automationId) === true) return;
   const found = targetOf(ctx, routine);
   if (found !== null) {
@@ -1049,8 +1052,24 @@ function maintainedCaptains(ctx: RoutinesCtx) {
   return ctx.deps.store
     .liveCaptains()
     .filter(
-      (captain) => !ctx.removing.has(captain.threadId) && !ctx.archived.has(captain.threadId),
+      (captain) =>
+        !ctx.removing.has(captain.threadId) &&
+        !ctx.archived.has(captain.threadId) &&
+        !routinesFenced(ctx, captain.threadId),
     );
+}
+
+/** A Captain `bb captain migrate` is moving, or one whose routines it has not turned on yet. */
+function routinesFenced(ctx: RoutinesCtx, captainId: string): boolean {
+  return (
+    movingClaim(ctx.deps.store, captainId) !== null ||
+    arrivingClaim(ctx.deps.store, captainId, "routines-on") !== null
+  );
+}
+
+/** Refuse a routine write while migrate holds this Captain's routines (BBP-292). */
+function fenceRoutines(ctx: RoutinesCtx, captainId: string): void {
+  refuseWhileMigrating(ctx.deps.store, captainId, "changing routines", "routines-on");
 }
 
 /** One result for a batch of maintenance items: complete only if every item ran and completed. */
@@ -1339,13 +1358,22 @@ export function createRoutines(deps: RoutinesDeps) {
       captain: RoutineOwner,
       input: z.input<typeof routineFieldsSchema>,
       options?: { paused?: boolean },
-    ) => createRoutineOp(ctx, captain, input, options),
+    ) => {
+      fenceRoutines(ctx, captain.threadId);
+      return createRoutineOp(ctx, captain, input, options);
+    },
     update: (
       routine: Routine,
       patchFrom: RoutinePatch | ((committed: Routine) => RoutinePatch),
       expectedUpdatedAt?: number,
-    ) => updateRoutineOp(ctx, routine, patchFrom, expectedUpdatedAt),
-    act: (routine: Routine, action: RoutineAction) => actOnRoutine(ctx, routine, action),
+    ) => {
+      fenceRoutines(ctx, routine.captainId);
+      return updateRoutineOp(ctx, routine, patchFrom, expectedUpdatedAt);
+    },
+    act: (routine: Routine, action: RoutineAction) => {
+      fenceRoutines(ctx, routine.captainId);
+      return actOnRoutine(ctx, routine, action);
+    },
     fire: (routineId: string, call: { automationId: string; runId: string | null }) =>
       fireRoutine(ctx, routineId, call),
     pauseCaptain: (captainId: string, skip?: string) => pauseCaptainRoutines(ctx, captainId, skip),

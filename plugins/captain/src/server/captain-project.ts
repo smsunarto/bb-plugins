@@ -165,21 +165,27 @@ export async function repoCheckout(
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
 const isDuplicate = (error: unknown) =>
   (error as { status?: number; code?: string | null }).status === 409 &&
   (error as { code?: string | null }).code === DUPLICATE_FOLDER;
 
-/** Add folders to one source of a Captain's project; a path bb already lists counts as added. */
+/**
+ * Add folders to one source of a Captain's project; a path bb already lists
+ * counts as added. bb's folder limit is a lasting condition and is `limited`;
+ * any other refusal is `failed`.
+ */
 async function addFolders(
   folders: FoldersArea,
   projectId: string,
   source: ProjectSource,
   paths: readonly string[],
-): Promise<{ listed: Set<string>; warnings: string[] }> {
+): Promise<{ listed: Set<string>; limited: string[]; failed: string[] }> {
   const listed = new Set(
     (await folders.list({ projectId, sourceId: source.id })).map((folder) => folder.path),
   );
-  const warnings: string[] = [];
+  const limited: string[] = [];
+  const failed: string[] = [];
   for (const path of paths) {
     if (listed.has(path) || path === source.path) continue;
     try {
@@ -188,10 +194,11 @@ async function addFolders(
     } catch (error) {
       // Only bb's duplicate code means it is there; its folder limit is a 409 as well.
       if (isDuplicate(error)) listed.add(path);
-      else warnings.push(`folder ${path} not added: ${message(error)}`);
+      else if (statusOf(error) === 409) limited.push(`folder ${path} not added: ${message(error)}`);
+      else failed.push(`folder ${path} not added: ${message(error)}`);
     }
   }
-  return { listed, warnings };
+  return { listed, limited, failed };
 }
 
 /**
@@ -224,6 +231,8 @@ export async function removeFolder(
     if (found !== undefined) await folders.remove({ projectId, sourceId, folderId: found.id });
     return { removed: true, warning: null };
   } catch (error) {
+    // bb answers 404 for a source (or project) it deleted, and its folders went with it.
+    if (statusOf(error) === 404) return { removed: true, warning: null };
     return failed(message(error));
   }
 }
@@ -248,39 +257,76 @@ export async function syncCaptainFolders(
     source?: ProjectSource | null;
     /** `projects.list` when the caller already read it. */
     projects?: readonly ProjectWithSources[];
+    /**
+     * Throw when a bb call failed, so the caller can retry; lasting conditions
+     * (no folder API, the folder limit, a repo with no checkout here) stay warnings.
+     */
+    strict?: boolean;
   },
 ): Promise<string[]> {
-  if (captain.ownProject !== true) return [];
+  const report = await syncFolders(deps, captain, options);
+  if (options.strict === true && report.errors.length > 0) {
+    throw new Error(report.errors.join("; "));
+  }
+  return [...report.warnings, ...report.errors];
+}
+
+type FolderReport = { warnings: string[]; errors: string[] };
+
+async function syncFolders(
+  deps: ProjectDeps,
+  captain: Pick<Captain, "threadId" | "homeProjectId" | "ownProject" | "repos">,
+  options: Parameters<typeof syncCaptainFolders>[2],
+): Promise<FolderReport> {
+  const report: FolderReport = { warnings: [], errors: [] };
+  if (captain.ownProject !== true) return report;
   const folders = foldersArea(deps.bb);
-  if (folders === null) return [`folders not added: ${NO_FOLDERS}`];
-  const warnings: string[] = [];
+  if (folders === null) return { warnings: [`folders not added: ${NO_FOLDERS}`], errors: [] };
   try {
     const drive =
-      options.drive === false ? [] : drivePath(deps, captain.threadId, options, warnings);
+      options.drive === false ? [] : drivePath(deps, captain.threadId, options, report.warnings);
     const projects =
-      captain.repos.length > 0 ? await projectList(deps, options.projects, warnings) : null;
-    const repoPaths = await repoFolderPaths(deps, captain, options.hostId, projects, warnings);
+      captain.repos.length > 0 ? await projectList(deps, options.projects, report.errors) : null;
+    const repoPaths = await repoFolderPaths(
+      deps,
+      captain,
+      options.hostId,
+      projects,
+      report.warnings,
+    );
     const source = await captainSource(deps, captain.homeProjectId, options.hostId, {
       known: options.source,
       projects,
     });
-    if ("warning" in source) return [...warnings, `folders not added: ${source.warning}`];
-    const paths = [...drive, ...repoPaths.values()];
-    const added = await addFolders(folders, captain.homeProjectId, source, paths);
-    warnings.push(...added.warnings);
+    if ("warning" in source) {
+      report.warnings.push(`folders not added: ${source.warning}`);
+      return report;
+    }
+    const kept = new Set([...drive, ...repoPaths.values()]);
+    for (const [bbProjectId, path] of repoPaths) {
+      const error = await dropMovedFolder(deps, captain, options.hostId, {
+        bbProjectId,
+        path,
+        kept,
+      });
+      if (error === null) continue;
+      report.errors.push(error);
+      repoPaths.delete(bbProjectId);
+    }
+    const added = await addFolders(folders, captain.homeProjectId, source, [
+      ...drive,
+      ...repoPaths.values(),
+    ]);
+    report.warnings.push(...added.limited);
+    report.errors.push(...added.failed);
     for (const [bbProjectId, path] of repoPaths) {
       if (!added.listed.has(path)) continue;
-      const warning = await recordRepoFolder(deps, captain, options.hostId, {
-        bbProjectId,
-        folder: { path, sourceId: source.id },
-        kept: new Set(paths),
-      });
-      if (warning !== null) warnings.push(warning);
+      deps.store.setRepoFolder(captain.threadId, bbProjectId, { path, sourceId: source.id });
     }
-    return warnings;
   } catch (error) {
-    return [...warnings, `folders not synced: ${message(error)}`];
+    report.errors.push(`folders not synced: ${message(error)}`);
   }
+  return report;
 }
 
 function drivePath(
@@ -329,22 +375,25 @@ async function repoFolderPaths(
 }
 
 /**
- * Record a repo's folder. When its checkout moved, the old recorded folder
- * is removed first; one bb will not remove keeps its record, so a rerun
- * retries, and the warning says so. Returns a warning or null.
+ * A repo whose checkout moved: its recorded folder is removed, and its record
+ * cleared, before the new one is added, so an unconfirmed removal never leaves
+ * two writable folders with one record. Returns an error, keeping the record
+ * and adding nothing, when bb does not confirm the removal.
  */
-async function recordRepoFolder(
+async function dropMovedFolder(
   deps: ProjectDeps,
   captain: Pick<Captain, "threadId" | "homeProjectId">,
   hostId: string,
-  args: { bbProjectId: string; folder: RepoFolder; kept: ReadonlySet<string> },
+  repo: { bbProjectId: string; path: string; kept: ReadonlySet<string> },
 ): Promise<string | null> {
-  const before = deps.store.repoFolder(captain.threadId, args.bbProjectId);
-  const moved = before !== null && before.path !== args.folder.path;
-  if (moved && !args.kept.has(before.path)) {
+  const before = deps.store.repoFolder(captain.threadId, repo.bbProjectId);
+  if (before === null || before.path === repo.path) return null;
+  if (!repo.kept.has(before.path)) {
     const removal = await removeFolder(deps, captain.homeProjectId, hostId, before);
-    if (!removal.removed) return `${removal.warning ?? ""}; rerun to retry`;
+    if (!removal.removed) {
+      return `${removal.warning ?? `folder ${before.path} not removed`}; ${repo.path} is not added until it is; rerun to retry`;
+    }
   }
-  deps.store.setRepoFolder(captain.threadId, args.bbProjectId, args.folder);
+  deps.store.setRepoFolder(captain.threadId, repo.bbProjectId, null);
   return null;
 }

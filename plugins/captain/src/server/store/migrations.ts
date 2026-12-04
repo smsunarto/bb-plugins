@@ -372,6 +372,11 @@ export const MIGRATIONS: readonly string[] = [
   // tier) as its spawn queued them, kept when migrate deletes that row: bb
   // refuses a later send to a thread that never ran a turn without a model.
   "ALTER TABLE captain_migrations ADD COLUMN first_message TEXT",
+  // Round 2: the hand-off steps finished, as a JSON list, so a rerun resumes at
+  // the failed one; and the old Captain's routines (ids and revisions) as the
+  // fence saw them, which the commit compares.
+  "ALTER TABLE captain_migrations ADD COLUMN steps_done TEXT",
+  "ALTER TABLE captain_migrations ADD COLUMN routines_stamp TEXT",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

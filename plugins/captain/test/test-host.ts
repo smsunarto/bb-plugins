@@ -270,6 +270,8 @@ type QueuedRow = {
   model?: string;
   reasoningLevel?: string;
   permissionMode?: string;
+  /** The plugin that sent it, as bb records a plugin's send. */
+  originPluginId?: string | null;
 };
 export const queuedRow = (
   id: string,
@@ -607,7 +609,7 @@ function createFakeHostState(options: FakeOptions, root: string) {
     hold: Promise<void> | null;
   } = { value: defaultProviderStates(), byHost: {}, reads: [], hold: null };
   /** Each bb project's source machines, as `projects.get` serves them; every project lives on the server by default. */
-  const projectSources = new Map<string, { hostId: string; isDefault: boolean }[]>();
+  const projectSources = new Map<string, { hostId: string; isDefault: boolean; path?: string }[]>();
   /** Projects `projects.create` made, by main folder: the shared Captains folder is `proj_captains`. */
   const createdProjects = new Map<string, { id: string; name: string; hostId: string }>();
   /** Threads whose `threads.update` rejects. */
@@ -711,6 +713,10 @@ function createFakeHostState(options: FakeOptions, root: string) {
     projectFolders,
     deletedProjects,
     folderLimit: 64,
+    /** Project sources bb deleted: their folder calls answer 404. */
+    goneSources: new Set<string>(),
+    /** Threads whose next sends bb queues behind another plugin's cap. */
+    queueSends: new Set<string>(),
     updateFails,
     projectKinds,
     projectBranches,
@@ -732,6 +738,8 @@ function createFakeHostState(options: FakeOptions, root: string) {
     automations,
     released,
     serverRef: { current: null as Awaited<ReturnType<typeof start>> | null },
+    /** Captain's `message.dispatch` hook, which the fake's `threads.send` runs as bb does. */
+    dispatchHook: { current: null as (() => unknown) | null },
   };
 }
 
@@ -1190,7 +1198,10 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
         }
         // As bb does: a project's threads go with it.
         for (const [id, thread] of state.threads) {
-          if (thread.projectId === projectId) state.threads.delete(id);
+          if (thread.projectId === projectId) {
+            state.threads.delete(id);
+            state.queued.delete(id);
+          }
         }
         state.projectFolders.delete(projectId);
         state.deletedProjects.push(projectId);
@@ -1225,10 +1236,16 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
           ? {}
           : {
               experimental_folders: {
-                list: async ({ projectId, sourceId }: { projectId: string; sourceId: string }) =>
-                  (state.projectFolders.get(projectId) ?? [])
+                list: async ({ projectId, sourceId }: { projectId: string; sourceId: string }) => {
+                  if (state.goneSources.has(sourceId)) {
+                    throw Object.assign(new Error(`HTTP 404: source ${sourceId} not found`), {
+                      status: 404,
+                    });
+                  }
+                  return (state.projectFolders.get(projectId) ?? [])
                     .filter((folder) => folder.sourceId === sourceId)
-                    .map(({ id, path }) => ({ id, path })) as never,
+                    .map(({ id, path }) => ({ id, path })) as never;
+                },
                 add: async ({
                   projectId,
                   sourceId,
@@ -1489,6 +1506,20 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       }
       const [part] = args.input;
       const text = part !== undefined && part.type === "text" ? part.text : "";
+      const held = await dispatchThroughHook(state, target, text);
+      if (held !== null) return held as never;
+      if (state.queueSends.has(args.threadId)) {
+        const row: QueuedRow = {
+          ...queuedRow(`qm_${state.nextSerial()}`, text, {
+            kind: "plugin",
+            pluginId: "concurrency-limit",
+            reason: "at its cap",
+          }),
+          originPluginId: "captain",
+        };
+        state.queued.set(args.threadId, [...(state.queued.get(args.threadId) ?? []), row]);
+        return { ok: true, delivery: "queued", queuedMessage: row } as never;
+      }
       state.sent.push({
         threadId: args.threadId,
         text,
@@ -1511,6 +1542,43 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       return { ok: true } as never;
     },
   };
+}
+
+type Decision = { action: string; message?: string; reason?: string; sendAt?: number };
+
+/**
+ * Captain's dispatch hook over one send from this plugin, as bb runs it: a
+ * refusal throws, a wait queues the message behind the plugin and answers
+ * `queued`. Null when it proceeds.
+ */
+async function dispatchThroughHook(
+  state: FakeHostState,
+  target: Thread | undefined,
+  text: string,
+): Promise<unknown> {
+  const hook = state.dispatchHook.current?.() as ((context: unknown) => unknown) | null | undefined;
+  if (hook == null || target === undefined) return null;
+  const decision = (await hook({
+    thread: target,
+    parentThreadId: target.parentThreadId ?? null,
+    input: { text, blocks: [] },
+    originPluginId: "captain",
+    queuedMessages: [],
+  })) as Decision;
+  if (decision.action === "reject") {
+    throw Object.assign(new Error(decision.message ?? "rejected"), { status: 409 });
+  }
+  if (decision.action !== "wait") return null;
+  const row: QueuedRow = {
+    ...queuedRow(`qm_${state.nextSerial()}`, text, {
+      kind: "plugin",
+      pluginId: "captain",
+      reason: decision.reason ?? "",
+    }),
+    originPluginId: "captain",
+  };
+  state.queued.set(target.id, [...(state.queued.get(target.id) ?? []), row]);
+  return { ok: true, delivery: "queued", queuedMessage: row };
 }
 
 function createFakeThreadsInspectSdk(state: FakeHostState) {
@@ -1548,15 +1616,27 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         serviceTier: "default",
         source: "client/thread/start",
       }) as never,
-    list: async (args: { parentThreadId?: string; archived?: boolean } = {}) => {
+    list: async (
+      args: { parentThreadId?: string; archived?: boolean; projectId?: string } = {},
+    ) => {
       state.threadLists.push(args.parentThreadId ?? undefined);
       await state.threadHolds.list;
       if (state.threadFaults.list !== null) throw state.threadFaults.list;
       return [...state.threads.values()].filter(
         (thread) =>
           (args.parentThreadId === undefined || thread.parentThreadId === args.parentThreadId) &&
+          (args.projectId === undefined || thread.projectId === args.projectId) &&
           (args.archived === undefined || (thread.archivedAt !== null) === args.archived),
       ) as never;
+    },
+    /** As bb deletes one thread by id; a thread it no longer has is a 404. */
+    delete: async ({ threadId }: { threadId: string; childThreadsConfirmed: boolean }) => {
+      if (state.sdkFailing.has("threads.delete")) throw new Error("threads.delete timed out");
+      if (!state.threads.delete(threadId)) {
+        throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
+      }
+      state.queued.delete(threadId);
+      return { ok: true } as never;
     },
     update: async ({ threadId, ...patch }: { threadId: string } & Partial<Thread>) => {
       if (state.updateFails.has(threadId)) throw new Error(`update of ${threadId} failed`);
@@ -1815,6 +1895,10 @@ export async function captainHost(options: FakeOptions = {}) {
   });
   /** The host a reload made current, whose `bb.log` the reloaded plugin writes to. */
   let current = host;
+  state.dispatchHook.current = () =>
+    (current.harness.registrations as unknown as { hooks: Record<string, unknown> }).hooks[
+      "message.dispatch"
+    ] ?? null;
   // Bound before startup, so a start that throws still has its fake host disposed.
   entry.dispose = () => current.harness.lifecycle.dispose();
   const startOptions = buildStartOptions(state, options);
@@ -1871,6 +1955,11 @@ export async function captainHost(options: FakeOptions = {}) {
     timelineCalls: state.timelineCalls,
     timelineHold: state.timelineHold,
     archiveFails: state.archiveFails,
+    goneSources: state.goneSources,
+    queueSends: state.queueSends,
+    /** Ask Captain's `message.dispatch` hook about one send from this plugin, as bb does. */
+    dispatch: (threadId: string, text = "hello") =>
+      dispatchThroughHook(state, state.threads.get(threadId), text),
     threads: state.threads,
     threadLists: state.threadLists,
     providerModels: state.providerModels,

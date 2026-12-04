@@ -22,8 +22,12 @@ export type MigrationRow = {
   firstMessageSentAt: number | null;
   failedStep: string | null;
   lastError: string | null;
-  /** JSON of the new thread's first message settings, once migrate took them off its queue. */
+  /** JSON of the new thread's first message: its settings, text, and send attempt. */
   firstMessage: string | null;
+  /** Hand-off steps finished, in order; a rerun skips them. */
+  stepsDone: string[];
+  /** The old Captain's routines as the fence saw them: `id:updatedAt`, sorted. */
+  routinesStamp: string | null;
 };
 
 /** One old routine automation behind the fence, and its disabled copy once made. */
@@ -48,6 +52,8 @@ type MigrationRecord = {
   failed_step: string | null;
   last_error: string | null;
   first_message: string | null;
+  steps_done: string | null;
+  routines_stamp: string | null;
 };
 
 /**
@@ -85,6 +91,8 @@ const toMigration = (row: MigrationRecord): MigrationRow => ({
   failedStep: row.failed_step,
   lastError: row.last_error,
   firstMessage: row.first_message,
+  stepsDone: row.steps_done === null ? [] : (JSON.parse(row.steps_done) as string[]),
+  routinesStamp: row.routines_stamp,
 });
 
 const MARK_COLUMNS = {
@@ -97,6 +105,7 @@ const MARK_COLUMNS = {
   failedStep: "failed_step",
   lastError: "last_error",
   firstMessage: "first_message",
+  routinesStamp: "routines_stamp",
 } as const;
 
 export type MigrationMarks = Partial<Pick<MigrationRow, keyof typeof MARK_COLUMNS>>;
@@ -120,8 +129,32 @@ export function migrationTables(db: Database) {
     return row === undefined ? null : toMigration(row);
   };
 
+  const stampOf = (captainId: string): string =>
+    db
+      .prepare<[string], { id: string; updated_at: number }>(
+        "SELECT id, updated_at FROM routines WHERE captain_id = ? ORDER BY id",
+      )
+      .all(captainId)
+      .map((row) => `${row.id}:${row.updated_at}`)
+      .join(",");
+
   return {
     migration: (oldId: string): MigrationRow | null => read("old_id", oldId),
+    /** Whether any claim is still open; the dispatch hook returns at once when none is. */
+    anyOpenMigration: (): boolean =>
+      db.prepare("SELECT 1 FROM captain_migrations WHERE state != 'done' LIMIT 1").get() !==
+      undefined,
+    /** A Captain's routines and their revisions, as the commit compares them. */
+    routinesStamp: stampOf,
+    /** Record one finished hand-off step; repeating one is a no-op. */
+    markMigrationStep(oldId: string, step: string): void {
+      const claim = read("old_id", oldId);
+      if (claim === null || claim.stepsDone.includes(step)) return;
+      db.prepare("UPDATE captain_migrations SET steps_done = ? WHERE old_id = ?").run(
+        JSON.stringify([...claim.stepsDone, step]),
+        oldId,
+      );
+    },
     /** The claim that made this Captain, if migrate made it. */
     migrationTo: (newId: string): MigrationRow | null => read("new_id", newId),
     /** Take the claim for an old Captain; false when another run already holds one. */
@@ -228,6 +261,10 @@ export function migrationTables(db: Database) {
         if (claim?.token !== args.token || claim.state !== "running") {
           throw new Error(`the migration claim on ${oldId} is no longer this run's`);
         }
+        // The fence refuses routine edits; this catches any write that went around it.
+        if (claim.routinesStamp !== null && claim.routinesStamp !== stampOf(oldId)) {
+          throw new Error("the old Captain's routines changed during the migration");
+        }
         const old = db
           .prepare<[string], { name: string }>("SELECT name FROM captains WHERE thread_id = ?")
           .get(oldId);
@@ -273,7 +310,16 @@ export function migrationTables(db: Database) {
              first_seen, sent_at
            FROM notices WHERE key LIKE 'default-routine:' || ? || ':%'`,
         ).run(newId, oldId, oldId);
-        for (const routine of this.migrationRoutines(oldId)) {
+        const fenced = this.migrationRoutines(oldId);
+        // A routine whose automation was gone or not Captain's at the fence gets a new one from
+        // maintenance in the new project; the old one is never touched.
+        const placeholders = fenced.map(() => "?").join(", ");
+        db.prepare(
+          `UPDATE routines SET automation_id = NULL, updated_at = ?
+           WHERE captain_id = ? AND automation_id IS NOT NULL
+           ${fenced.length > 0 ? `AND id NOT IN (${placeholders})` : ""}`,
+        ).run(at, newId, ...fenced.map((routine) => routine.routineId));
+        for (const routine of fenced) {
           db.prepare("UPDATE routines SET automation_id = ?, updated_at = ? WHERE id = ?").run(
             routine.newAutomationId,
             at,
