@@ -680,6 +680,16 @@ export const latestUndo = (): false | (() => unknown) => {
   return !!top && undoOf(top);
 };
 
+/**
+ * A sent write's failure, after `said`, the toast that said it was done (raised as it was sent): a refusal wrote
+ * nothing, so that toast goes and the refusal shows instead.
+ */
+const toldUnlessRefused = <T>(p: Promise<T>, said: number | undefined): Promise<T | null> =>
+  p.catch((e: unknown) => {
+    if (said !== undefined && refusalOf(e)) closeToast(said);
+    return failed(e);
+  });
+
 const failed = (e: unknown): null => {
   invalidateToastUndo();
   toast(errorText(e), false, "error");
@@ -756,8 +766,7 @@ export function act(op: Op, msg?: ReactNode): Promise<OpReturn | null> {
   if (busy([op])) return Promise.resolve(null);
   const p = run(op);
   const item = remember(p);
-  if (msg) toast(msg, undoOf(item));
-  return p.catch(failed);
+  return toldUnlessRefused(p, msg ? toast(msg, undoOf(item)) : undefined);
 }
 
 const BATCHABLE = new Set<Op["kind"]>([
@@ -807,8 +816,7 @@ export function actBatch(ops: BatchOp[], msg?: ReactNode): Promise<OpReturn | nu
   deleting(ops, wid);
   const p = write(optimisticOps(ops, wid), (c) => ordered(ops, () => c.batch(sent, wid)), wid);
   const item = remember(p);
-  if (msg) toast(msg, undoOf(item));
-  return p.catch(failed);
+  return toldUnlessRefused(p, msg ? toast(msg, undoOf(item)) : undefined);
 }
 
 /** The "Saving…" note a press made while a write was out, closed once none is (`drained`). */

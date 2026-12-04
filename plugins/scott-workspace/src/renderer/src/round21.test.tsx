@@ -1446,6 +1446,7 @@ it("round 4, #5: bulk Status names every subtask picked when it opened; one a pe
   // Another window deletes Alpha while the menu is open.
   peer(["Bravo", "Charlie"]);
   await w.sync();
+  w.liveToasts = true;
   const sent: unknown[] = [];
   const batch = ws.batch;
   ws.batch = (ops, wid) => (sent.push(...ops), batch(ops, wid));
@@ -1462,5 +1463,9 @@ it("round 4, #5: bulk Status names every subtask picked when it opened; one a pe
   expect(JSON.stringify(sent)).toContain(bravo!.id!);
   expect(items().map((x) => x.status ?? null)).toEqual([null, null]);
   expect(w.said().some((x) => x.includes("changed in another window"))).toBe(true);
+  // The toast that said "2 subtasks → Blocked" as it was sent is closed: nothing was set.
+  const doneToast = store.getUI().toasts.find((t) => typeof t.msg !== "string");
+  expect(doneToast).toBeDefined();
+  expect(w.notesClosed).toContain(doneToast!.id);
   ws.batch = batch;
 });

@@ -98,20 +98,32 @@ export function idsFromVersions(
   list: readonly ChecklistItem[],
   versions: readonly ChecklistItem[],
 ): ChecklistItem[] {
-  const used = new Set<string>(),
-    out: (ChecklistItem | undefined)[] = list.map(() => undefined);
-  for (const same of [
-    (a: ChecklistItem, b: ChecklistItem) => fieldsKey(a) === fieldsKey(b),
-    (a: ChecklistItem, b: ChecklistItem) => a.text === b.text,
-  ])
-    list.forEach((x, i) => {
-      if (out[i]) return;
-      const hit = versions.find((v) => !!v.id && !used.has(v.id) && same(v, x));
-      if (!hit) return;
-      used.add(hit.id!);
-      out[i] = { ...x, id: hit.id };
-    });
-  return withSubtaskIds(list.map((x, i) => out[i] ?? { ...x, id: undefined }));
+  // Each version's ids by its fields and by its text, in order, so a subtask is matched by lookup, not by a scan.
+  const byFields = new Map<string, string[]>(),
+    byText = new Map<string, string[]>();
+  const add = (m: Map<string, string[]>, k: string, id: string) => {
+    const ids = m.get(k);
+    if (ids) ids.push(id);
+    else m.set(k, [id]);
+  };
+  for (const v of versions)
+    if (v.id) {
+      add(byFields, fieldsKey(v), v.id);
+      add(byText, v.text, v.id);
+    }
+  const used = new Set<string>();
+  // The first id of `ids` not taken yet, taken; the ones passed over are taken already, so they go too.
+  const take = (ids: string[] | undefined) => {
+    for (let id = ids?.shift(); id !== undefined; id = ids!.shift())
+      if (!used.has(id)) {
+        used.add(id);
+        return id;
+      }
+    return undefined;
+  };
+  const ids = list.map((x) => take(byFields.get(fieldsKey(x))));
+  list.forEach((x, i) => (ids[i] ??= take(byText.get(x.text))));
+  return withSubtaskIds(list.map((x, i) => ({ ...x, id: ids[i] })));
 }
 
 const kept = (r: KeptRow): KeptCopy => ({

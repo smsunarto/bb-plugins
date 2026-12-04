@@ -4,9 +4,9 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { expect, it } from "vitest";
 import { rebaseUndo } from "../shared/sync";
-import { MIGRATIONS } from "./docs";
+import { idsFromVersions, MIGRATIONS } from "./docs";
 import { CHANGED_SINCE, STALE_UNDO } from "./undo";
-import { createWorkspace } from "./server";
+import plugin, { createWorkspace } from "./server";
 import type { ChecklistItem } from "../shared/types";
 
 const ID = /^s_[0-9a-f]{16}$/;
@@ -267,4 +267,53 @@ it("reads kept copies a page at a time, every copy with subtasks given ids", () 
   expect(all.length).toBe(452);
   for (const c of all) for (const x of c.checklist) expect(x.id).toMatch(ID);
   expect(all.filter((c) => c.checklist.length).length).toBe(2 + 300);
+});
+
+it("matches a kept copy's subtasks by lookup: 4,000 long labels, none like the task's, in well under a second", () => {
+  const live = Array.from({ length: 4000 }, (_, i) => ({
+    id: `s_${i}`,
+    text: `${"live ".repeat(40)}${i}`,
+    done: false,
+  }));
+  const copy = Array.from({ length: 4000 }, (_, i) => ({
+    text: `${"label ".repeat(40)}${i}`,
+    done: false,
+  }));
+  const t0 = performance.now();
+  const ids = idsFromVersions([...copy, live[7]!], live);
+  expect(performance.now() - t0).toBeLessThan(1000);
+  expect(new Set(ids.map((x) => x.id)).size).toBe(4001);
+  expect(ids.at(-1)!.id).toBe("s_7");
+});
+
+it("round 4, #4: through the RPC, a stale Undo is a conflict with the reload message, and its copy is listed", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "scott-workspace-test" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  const ws = createWorkspace(db);
+  const id = ws.run({
+    kind: "createTask",
+    task: {
+      ...task("Card", [
+        { id: "s_x", text: "Keep", done: false },
+        { id: "s_y", text: "Removed text", done: true },
+      ]),
+      status: "todo",
+    },
+  } as never).taskId!;
+  const del = ws.run({
+    kind: "updateTask",
+    id,
+    patch: { subtasks: [{ id: "s_y", remove: true }] },
+  });
+  const held = structuredClone(del.undo) as unknown as { before: { checklist: object[] } }[];
+  for (const e of held) e.before.checklist = idless(e.before.checklist as ChecklistItem[]);
+  dropIds(db);
+  plugin(bb);
+  await expect(harness.callRpc("restore", { entries: held })).rejects.toMatchObject({
+    code: "conflict",
+    message: STALE_UNDO,
+  });
+  const listed = (await harness.callRpc("trash", {})) as { items: { id: string; kind: string }[] };
+  expect(listed.items.filter((x) => x.id === id).map((x) => x.kind)).toEqual(["replaced"]);
 });
