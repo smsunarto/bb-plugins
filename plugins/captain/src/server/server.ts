@@ -10,7 +10,6 @@ import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
 import { createDrive } from "./drive.ts";
 import { createFields } from "./fields.ts";
-import { registerMigrationFence } from "./fence.ts";
 import { createIssues } from "./issues.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
@@ -141,8 +140,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   registerRpc(deps, owners, options.crewPollMs, options.driveScanMs, options.tasksPollMs);
   check.register(bb);
   routines.register(bb);
-  // Holds turns to a Captain `bb captain migrate` is moving, and to its successor until its first turn.
-  registerMigrationFence(bb, store, now);
 
   // `configure` is synchronous, so the Drive root is read once here and cached.
   const ready = ensureStorageRoot(deps).then(

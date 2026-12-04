@@ -19,12 +19,10 @@ export type CaptainRow = {
   repos: Repo[];
   /** Whether the home project is this Captain's alone, so its Drive and repos are its folders. */
   ownProject: boolean;
-  /** The Captain `bb captain migrate` recreated this one as; null for any other row. */
-  migratedTo: string | null;
 };
 
 /** What `putCaptain` writes; `ownProject` defaults to false, the shared project. */
-export type CaptainInput = Omit<CaptainRow, "archivedAt" | "ownProject" | "migratedTo"> & {
+export type CaptainInput = Omit<CaptainRow, "archivedAt" | "ownProject"> & {
   ownProject?: boolean;
 };
 
@@ -35,7 +33,6 @@ type CaptainRecord = {
   created_at: number;
   archived_at: number | null;
   own_project: number;
-  migrated_to: string | null;
 };
 type RepoRecord = { captain_id: string; bb_project_id: string; tasks_project_key: string };
 
@@ -63,7 +60,6 @@ export function captainsTables(db: Database) {
     createdAt: row.created_at,
     archivedAt: row.archived_at,
     ownProject: row.own_project === 1,
-    migratedTo: row.migrated_to,
     repos: reposOf.all(row.thread_id).map((repo) => ({
       bbProjectId: repo.bb_project_id,
       tasksProjectKey: repo.tasks_project_key,

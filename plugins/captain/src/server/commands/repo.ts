@@ -1,6 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
-import { refuseWhileMigrating, withCaptainLock } from "../fence.ts";
+import { withCaptainLock } from "../captain-lock.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
@@ -135,7 +135,6 @@ export function repoRemoveCommand(deps: CommandDeps) {
  * lock acts on the repo list the one before it left, never on a stale copy.
  */
 function freshCaptain(deps: CommandDeps, acting: Captain): Captain {
-  refuseWhileMigrating(deps.store, acting.threadId, "changing repos", "setup");
   const captain = deps.registry.get(acting.threadId);
   if (captain === null) {
     throw new Refusal([
@@ -183,7 +182,7 @@ async function folderNotes(
 ): Promise<string[]> {
   if (captain.ownProject !== true) {
     return [
-      "no folder added: this Captain lives in the shared Captains project; bb captain migrate moves it to its own",
+      "no folder added: this Captain lives in the shared Captains project, which holds no Captain's folders; it stays there until bb can move a thread between projects",
     ];
   }
   const { primaryHostId } = await deps.bb.sdk.system.config();

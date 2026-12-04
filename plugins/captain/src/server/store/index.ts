@@ -3,7 +3,6 @@ import { askDismissTables, asksTables, noticesTables } from "./asks.ts";
 import { captainsTables, taskOwnersTables } from "./captains.ts";
 import { crewRulesTables, crewTables, fallbacksAndServedTables } from "./crew.ts";
 import { issuesTables } from "./issues.ts";
-import { migrationTables } from "./migrate.ts";
 import { ensureUnnumberedTables, migrationsFor, type Database } from "./migrations.ts";
 import { reportsTables } from "./reports.ts";
 import { routineMaintenanceTables, routinesTables } from "./routines.ts";
@@ -44,12 +43,6 @@ export {
   type ReportDelivery,
 } from "./issues.ts";
 export { MIGRATIONS } from "./migrations.ts";
-export {
-  CAPTAIN_KEYED_TABLES,
-  type MigrationRoutine,
-  type MigrationRow,
-  type MigrationState,
-} from "./migrate.ts";
 export { type OwnedReport, type PostedReportInput } from "./reports.ts";
 export { type Cleanup } from "./routines.ts";
 
@@ -75,6 +68,5 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     ...issues,
     ...routinesTables(db),
     ...routineMaintenanceTables(db),
-    ...migrationTables(db),
   };
 }

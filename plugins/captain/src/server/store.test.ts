@@ -135,17 +135,10 @@ describe("Captain storage migration histories", () => {
       "issue_verdicts",
       // Marker: re-read released blocked holds an earlier check stamped (BBP-231).
       "fallback_hold_recheck_owed",
-      // Each Captain in its own project (BBP-292): own_project, migrated_to, a repo's folder,
-      // and `bb captain migrate`'s claim and routine fence.
-      "captains",
+      // Each Captain in its own project (BBP-292): own_project and a repo's folder.
       "captains",
       "captain_repos",
       "captain_repos",
-      "captain_migrations",
-      "captain_migration_routines",
-      "captain_migrations",
-      "captain_migrations",
-      "captain_migrations",
     ]);
     expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,

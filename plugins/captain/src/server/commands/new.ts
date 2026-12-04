@@ -4,7 +4,7 @@ import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
 import { DRIVE_FILES } from "../drive.ts";
-import { refuseWhileMigrating, withCaptainLock } from "../fence.ts";
+import { withCaptainLock } from "../captain-lock.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import { NOTICE, type Repo } from "../store.ts";
 import {
@@ -246,11 +246,10 @@ function planLinks(
 async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
   const found = deps.registry.byName(plan.name);
   if (found === null) return applyTo(deps, plan, null);
-  // Converging a live Captain writes its repos: one at a time, and never while migrate moves it.
-  return withCaptainLock(found.threadId, async () => {
-    refuseWhileMigrating(deps.store, found.threadId, "changing repos", "setup");
-    return applyTo(deps, plan, deps.registry.get(found.threadId));
-  });
+  // Converging a live Captain writes its repos: one write at a time, as `repo add` and `remove`.
+  return withCaptainLock(found.threadId, async () =>
+    applyTo(deps, plan, deps.registry.get(found.threadId)),
+  );
 }
 
 async function applyTo(
@@ -329,7 +328,7 @@ async function applyTo(
 /**
  * The Captain's project. A rerun keeps the Captain's home: a thread cannot
  * change project, and one started in the shared "Captains" project stays there
- * until `migrate`. A new Captain gets its own.
+ * until bb can move a thread between projects. A new Captain gets its own.
  */
 async function homeOf(deps: CommandDeps, plan: Plan, existing: Captain | null) {
   if (existing !== null) {
@@ -343,12 +342,7 @@ async function homeOf(deps: CommandDeps, plan: Plan, existing: Captain | null) {
   return { home: { id: made.projectId }, ownProject: true, source: made.source };
 }
 
-export async function spawnCaptain(
-  deps: CommandDeps,
-  plan: Pick<Plan, "name" | "hostId" | "prompt">,
-  projectId: string,
-  holdMs: number = FIRST_TURN_HOLD_MS,
-): Promise<string> {
+async function spawnCaptain(deps: CommandDeps, plan: Plan, projectId: string): Promise<string> {
   const thread = await deps.bb.sdk.threads.spawn({
     projectId,
     // Fixed, not checked: the Drive and `configure` need the server's disk, and
@@ -368,7 +362,7 @@ export async function spawnCaptain(
     pinned: true,
     pluginMetadata: { captain: { name: plan.name } },
     // Held so no turn starts before `apply` marks the thread; `releaseFirstTurn` sends it.
-    sendAt: deps.now() + holdMs,
+    sendAt: deps.now() + FIRST_TURN_HOLD_MS,
   });
   return thread.id;
 }
@@ -381,10 +375,7 @@ const FIRST_TURN_HOLD_MS = 60_000;
  * `sendAt` holds is sent: a row another plugin or bb holds keeps its wait,
  * since send-now would override it. Returns a warning instead of failing.
  */
-export async function releaseFirstTurn(
-  deps: CommandDeps,
-  threadId: string,
-): Promise<string | null> {
+async function releaseFirstTurn(deps: CommandDeps, threadId: string): Promise<string | null> {
   try {
     const rows = await deps.bb.sdk.threads.queuedMessages.list({ threadId });
     for (const row of rows.filter((entry) => entry.waitingOn?.kind === "time")) {
@@ -401,7 +392,7 @@ export async function releaseFirstTurn(
 }
 
 /** Create-only, so a rerun never clobbers what the Captain's first turn wrote. */
-export function createDriveFiles(deps: CommandDeps, dir: string): string[] {
+function createDriveFiles(deps: CommandDeps, dir: string): string[] {
   const warnings: string[] = [];
   for (const file of DRIVE_FILES) {
     try {

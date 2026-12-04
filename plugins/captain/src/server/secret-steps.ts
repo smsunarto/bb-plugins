@@ -200,7 +200,7 @@ async function checkoutOf(
 
 /** Why `threadId` may not hold `ask`'s secret request, or null: it is the ask's Captain or its task's crew. */
 async function threadProblem(
-  deps: Pick<CommandDeps, "bb"> & { registry?: Pick<CommandDeps["registry"], "aliasesOf"> },
+  deps: Pick<CommandDeps, "bb">,
   ask: Ask,
   threadId: string,
 ): Promise<string | null> {
@@ -208,11 +208,7 @@ async function threadProblem(
   if (ask.taskKey === null) {
     return `${ask.id} has no task, so only its Captain (${ask.captainId}) holds its secret request`;
   }
-  const meta = (
-    await listCrewMetadata(deps.bb, deps.registry?.aliasesOf(ask.captainId) ?? ask.captainId, [
-      threadId,
-    ])
-  ).get(threadId);
+  const meta = (await listCrewMetadata(deps.bb, ask.captainId, [threadId])).get(threadId);
   if (meta?.taskKey?.toUpperCase() !== ask.taskKey.toUpperCase()) {
     return `${threadId} is neither ${ask.id}'s Captain nor crew on ${ask.taskKey}`;
   }

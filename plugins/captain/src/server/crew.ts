@@ -148,8 +148,7 @@ export async function listChildren(
 /** Batch-read Captain's `pluginMetadata.crew` for `threadIds`, ignoring threads stamped for another Captain. */
 export async function listCrewMetadata(
   bb: Pick<BbPluginApi, "sdk">,
-  /** The Captain, or it and the Captains `migrate` replaced with it, as `registry.aliasesOf` gives. */
-  captainId: string | ReadonlySet<string>,
+  captainId: string,
   threadIds: readonly string[],
   signal?: AbortSignal,
 ): Promise<Map<string, CrewMetadata>> {
@@ -168,11 +167,7 @@ export async function listCrewMetadata(
     );
     for (const row of threads) {
       const parsed = parseCrewMetadata(row.metadata);
-      const ours =
-        typeof captainId === "string"
-          ? parsed?.captainId === captainId
-          : parsed !== null && captainId.has(parsed.captainId);
-      if (parsed !== null && ours) byThread.set(row.threadId, parsed);
+      if (parsed !== null && parsed.captainId === captainId) byThread.set(row.threadId, parsed);
     }
   }
   return byThread;
@@ -221,9 +216,7 @@ export function joinCrew(
 
 /** The Captain's live crew: one `threads.list` walk, plus the crew rows and metadata in parallel. */
 export async function readCrew(
-  deps: Pick<CommandDeps, "bb" | "store" | "issues"> & {
-    registry?: Pick<CommandDeps["registry"], "aliasesOf">;
-  },
+  deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
   signal?: AbortSignal,
 ): Promise<CrewThread[]> {
@@ -231,7 +224,7 @@ export async function readCrew(
   const ids = threads.map((thread) => thread.id);
   const [rows, metaByThread] = await Promise.all([
     deps.issues.read(ids, undefined, signal),
-    listCrewMetadata(deps.bb, deps.registry?.aliasesOf(captainId) ?? captainId, ids, signal),
+    listCrewMetadata(deps.bb, captainId, ids, signal),
   ]);
   return joinCrew(deps, threads, rows, metaByThread);
 }

@@ -332,51 +332,12 @@ export const MIGRATIONS: readonly string[] = [
   // BBP-292: a Captain started in its own bb project (`own_project` 1) gets its
   // Drive and repos as that project's folders; a Captain in the shared
   // "Captains" project keeps 0, and nothing adds folders there.
-  // `migrated_to` is the Captain `bb captain migrate` recreated this one as,
-  // set on the archived row so crew still under it reach their new Captain.
   "ALTER TABLE captains ADD COLUMN own_project INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE captains ADD COLUMN migrated_to TEXT",
   // The folder `repo add` put on the Captain's project for this repo, and the
   // project source it was added to, so `repo remove` removes that path even
   // after the checkout moved or the project gained a source on another machine.
   "ALTER TABLE captain_repos ADD COLUMN folder_path TEXT",
   "ALTER TABLE captain_repos ADD COLUMN folder_source_id TEXT",
-  // One `bb captain migrate` run per old Captain, held from before it reads
-  // anything until the hand-off is done. `token` names the run holding it;
-  // `running` is rolled back on failure, `committed` repeats only the hand-off.
-  `CREATE TABLE captain_migrations (
-    old_id TEXT PRIMARY KEY CHECK (old_id GLOB 'thr_*'),
-    token TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('running', 'rollback-failed', 'committed', 'done')),
-    new_id TEXT,
-    project_id TEXT,
-    project_path TEXT,
-    started_at INTEGER NOT NULL,
-    committed_at INTEGER,
-    finished_at INTEGER,
-    first_message_sent_at INTEGER,
-    failed_step TEXT,
-    last_error TEXT
-  )`,
-  // The fence: each old routine automation migrate disabled, whether it was
-  // on, and the disabled copy made in the new project (null when none was).
-  `CREATE TABLE captain_migration_routines (
-    old_id TEXT NOT NULL,
-    routine_id TEXT NOT NULL,
-    old_automation_id TEXT NOT NULL,
-    was_enabled INTEGER NOT NULL CHECK (was_enabled IN (0, 1)),
-    new_automation_id TEXT,
-    PRIMARY KEY (old_id, routine_id)
-  )`,
-  // The new thread's first message settings (model, effort, permission mode,
-  // tier) as its spawn queued them, kept when migrate deletes that row: bb
-  // refuses a later send to a thread that never ran a turn without a model.
-  "ALTER TABLE captain_migrations ADD COLUMN first_message TEXT",
-  // Round 2: the hand-off steps finished, as a JSON list, so a rerun resumes at
-  // the failed one; and the old Captain's routines (ids and revisions) as the
-  // fence saw them, which the commit compares.
-  "ALTER TABLE captain_migrations ADD COLUMN steps_done TEXT",
-  "ALTER TABLE captain_migrations ADD COLUMN routines_stamp TEXT",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

@@ -42,8 +42,7 @@ async function threadRole(deps: CallerDeps, threadId: string): Promise<ThreadRol
     return { kind: "unreadable", message: (error as Error).message };
   }
   if (parentId === null) return { kind: "other" };
-  // Crew still under a Captain `migrate` replaced follow it to its successor.
-  const live = deps.registry.forParent(parentId);
+  const live = deps.registry.get(parentId);
   if (live !== null) return { kind: "crew", captain: live, live: true };
   const archived = deps.store.captain(parentId);
   return archived === null ? { kind: "other" } : { kind: "crew", captain: archived, live: false };

@@ -687,7 +687,7 @@ async function isCrewOf(deps: QueueDeps, captainId: string, threadId: string): P
   const thread = await deps.bb.sdk.threads
     .get({ threadId, signal: AbortSignal.timeout(READ_DEADLINE_MS) })
     .catch(() => null);
-  return deps.registry.forParent(thread?.parentThreadId ?? null)?.threadId === captainId;
+  return thread?.parentThreadId === captainId;
 }
 
 /** An answer's health row reads from the asks; every other row from the crew read. */

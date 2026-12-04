@@ -49,7 +49,7 @@ const DUPLICATE_FOLDER = "project_source_folder_conflict";
 export type CaptainProject = { projectId: string; path: string; source: ProjectSource | null };
 
 /** A Captain's project name, as the sidebar shows it. */
-export const captainProjectName = (name: string) => `${name} Captain`;
+const captainProjectName = (name: string) => `${name} Captain`;
 
 /** A folder name for a Captain: its name in lowercase, other characters as `-`. */
 export function captainSlug(name: string): string {
@@ -76,12 +76,11 @@ async function hasEntries(path: string): Promise<boolean> {
  * returns the existing project for a path it already has, so the folder is
  * chosen from what `projects.list` shows on this machine, skipping a folder
  * with files in it, as `<slug>`, `<slug>-2`, …; a create that still returns a
- * project this call did not make is skipped too. `onPath` records the folder
- * before the create, so a caller that stops part-way knows which it took.
+ * project this call did not make is skipped too.
  */
 export function ensureCaptainProject(
   deps: Pick<ProjectDeps, "bb" | "captainsDir" | "store">,
-  args: { name: string; hostId: string; onPath?: (path: string) => void },
+  args: { name: string; hostId: string },
 ): Promise<CaptainProject> {
   const run = allocating.then(() => allocate(deps, args));
   allocating = run.catch(() => undefined);
@@ -90,7 +89,7 @@ export function ensureCaptainProject(
 
 async function allocate(
   deps: Pick<ProjectDeps, "bb" | "captainsDir" | "store">,
-  args: { name: string; hostId: string; onPath?: (path: string) => void },
+  args: { name: string; hostId: string },
 ): Promise<CaptainProject> {
   const projects = (await deps.bb.sdk.projects.list()) as ProjectWithSources[];
   // Every project bb lists, and every Captain's home, archived ones included.
@@ -107,7 +106,6 @@ async function allocate(
     const path = join(deps.captainsDir, n === 1 ? slug : `${slug}-${n}`);
     if (used.has(path) || (await hasEntries(path))) continue;
     await mkdir(path, { recursive: true });
-    args.onPath?.(path);
     const project = (await deps.bb.sdk.projects.create({
       name,
       source: { type: "local_path", hostId: args.hostId, path },
@@ -147,7 +145,7 @@ async function captainSource(
 }
 
 /** A repo's checkout on the Captain's machine, or a warning naming why it has none. */
-export async function repoCheckout(
+async function repoCheckout(
   deps: Pick<ProjectDeps, "bb">,
   bbProjectId: string,
   hostId: string,
@@ -170,22 +168,17 @@ const isDuplicate = (error: unknown) =>
   (error as { status?: number; code?: string | null }).status === 409 &&
   (error as { code?: string | null }).code === DUPLICATE_FOLDER;
 
-/**
- * Add folders to one source of a Captain's project; a path bb already lists
- * counts as added. bb's folder limit is a lasting condition and is `limited`;
- * any other refusal is `failed`.
- */
+/** Add folders to one source of a Captain's project; a path bb already lists counts as added. */
 async function addFolders(
   folders: FoldersArea,
   projectId: string,
   source: ProjectSource,
   paths: readonly string[],
-): Promise<{ listed: Set<string>; limited: string[]; failed: string[] }> {
+): Promise<{ listed: Set<string>; warnings: string[] }> {
   const listed = new Set(
     (await folders.list({ projectId, sourceId: source.id })).map((folder) => folder.path),
   );
-  const limited: string[] = [];
-  const failed: string[] = [];
+  const warnings: string[] = [];
   for (const path of paths) {
     if (listed.has(path) || path === source.path) continue;
     try {
@@ -194,11 +187,10 @@ async function addFolders(
     } catch (error) {
       // Only bb's duplicate code means it is there; its folder limit is a 409 as well.
       if (isDuplicate(error)) listed.add(path);
-      else if (statusOf(error) === 409) limited.push(`folder ${path} not added: ${message(error)}`);
-      else failed.push(`folder ${path} not added: ${message(error)}`);
+      else warnings.push(`folder ${path} not added: ${message(error)}`);
     }
   }
-  return { listed, limited, failed };
+  return { listed, warnings };
 }
 
 /**
@@ -257,76 +249,47 @@ export async function syncCaptainFolders(
     source?: ProjectSource | null;
     /** `projects.list` when the caller already read it. */
     projects?: readonly ProjectWithSources[];
-    /**
-     * Throw when a bb call failed, so the caller can retry; lasting conditions
-     * (no folder API, the folder limit, a repo with no checkout here) stay warnings.
-     */
-    strict?: boolean;
   },
 ): Promise<string[]> {
-  const report = await syncFolders(deps, captain, options);
-  if (options.strict === true && report.errors.length > 0) {
-    throw new Error(report.errors.join("; "));
-  }
-  return [...report.warnings, ...report.errors];
-}
-
-type FolderReport = { warnings: string[]; errors: string[] };
-
-async function syncFolders(
-  deps: ProjectDeps,
-  captain: Pick<Captain, "threadId" | "homeProjectId" | "ownProject" | "repos">,
-  options: Parameters<typeof syncCaptainFolders>[2],
-): Promise<FolderReport> {
-  const report: FolderReport = { warnings: [], errors: [] };
-  if (captain.ownProject !== true) return report;
+  if (captain.ownProject !== true) return [];
   const folders = foldersArea(deps.bb);
-  if (folders === null) return { warnings: [`folders not added: ${NO_FOLDERS}`], errors: [] };
+  if (folders === null) return [`folders not added: ${NO_FOLDERS}`];
+  const warnings: string[] = [];
   try {
     const drive =
-      options.drive === false ? [] : drivePath(deps, captain.threadId, options, report.warnings);
+      options.drive === false ? [] : drivePath(deps, captain.threadId, options, warnings);
     const projects =
-      captain.repos.length > 0 ? await projectList(deps, options.projects, report.errors) : null;
-    const repoPaths = await repoFolderPaths(
-      deps,
-      captain,
-      options.hostId,
-      projects,
-      report.warnings,
-    );
+      captain.repos.length > 0 ? await projectList(deps, options.projects, warnings) : null;
+    const repoPaths = await repoFolderPaths(deps, captain, options.hostId, projects, warnings);
     const source = await captainSource(deps, captain.homeProjectId, options.hostId, {
       known: options.source,
       projects,
     });
-    if ("warning" in source) {
-      report.warnings.push(`folders not added: ${source.warning}`);
-      return report;
-    }
+    if ("warning" in source) return [...warnings, `folders not added: ${source.warning}`];
     const kept = new Set([...drive, ...repoPaths.values()]);
     for (const [bbProjectId, path] of repoPaths) {
-      const error = await dropMovedFolder(deps, captain, options.hostId, {
+      const warning = await dropMovedFolder(deps, captain, options.hostId, {
         bbProjectId,
         path,
         kept,
       });
-      if (error === null) continue;
-      report.errors.push(error);
+      if (warning === null) continue;
+      warnings.push(warning);
       repoPaths.delete(bbProjectId);
     }
     const added = await addFolders(folders, captain.homeProjectId, source, [
       ...drive,
       ...repoPaths.values(),
     ]);
-    report.warnings.push(...added.limited);
-    report.errors.push(...added.failed);
+    warnings.push(...added.warnings);
     for (const [bbProjectId, path] of repoPaths) {
       if (!added.listed.has(path)) continue;
       deps.store.setRepoFolder(captain.threadId, bbProjectId, { path, sourceId: source.id });
     }
   } catch (error) {
-    report.errors.push(`folders not synced: ${message(error)}`);
+    warnings.push(`folders not synced: ${message(error)}`);
   }
-  return report;
+  return warnings;
 }
 
 function drivePath(
@@ -377,7 +340,7 @@ async function repoFolderPaths(
 /**
  * A repo whose checkout moved: its recorded folder is removed, and its record
  * cleared, before the new one is added, so an unconfirmed removal never leaves
- * two writable folders with one record. Returns an error, keeping the record
+ * two writable folders with one record. Returns a warning, keeping the record
  * and adding nothing, when bb does not confirm the removal.
  */
 async function dropMovedFolder(
