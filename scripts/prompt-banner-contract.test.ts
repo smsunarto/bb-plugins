@@ -1061,9 +1061,8 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
         .locator('[data-card-kind="captain-ask"] button[aria-expanded]')
         .filter({ hasText: /More|Less/ })
         .first(),
-      bordered: true,
-      targetSpan: true,
-      expectTransparentWrapper: true,
+      // A plain text disclosure (BBP-295): the button itself lightens, with no border.
+      bordered: false,
     },
     {
       name: "captain-read-plan",

@@ -90,7 +90,7 @@ import {
 } from "./banner-loading.tsx";
 import {
   FOCUS_OUTLINE,
-  GROUP_TEXT_ACTION_PRESS,
+  DISCLOSURE_TOGGLE,
   HORIZONTAL_SCROLL,
   TAP,
   TEXT_ACTION_PRESS,
@@ -2459,15 +2459,17 @@ function Heading({
   item: QueueItem;
   asksError: string | undefined;
   crewError: string | undefined;
-  /** A ship ask's title reads whole and clamps to two lines (see `ShipTitle`). */
+  /** A ship ask's title is one line with More to read it whole (see `ShipTitle`). */
   ship?:
     | { captainId: string; activeTitle: string | undefined; onToggleGone: () => void }
     | undefined;
 }) {
   const text = title(item);
+  const taskKey = item.task && !text.includes(item.task) ? item.task : null;
+  const isShip = ship !== undefined && item.kind === "ask";
   return (
     <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
-      {ship !== undefined && item.kind === "ask" ? (
+      {isShip ? (
         <ShipTitle
           key={item.key}
           captainId={ship.captainId}
@@ -2477,7 +2479,7 @@ function Heading({
           activeTitle={ship.activeTitle}
           onToggleGone={ship.onToggleGone}
         />
-      ) : (
+      ) : taskKey === null ? (
         <p
           dir="auto"
           title={text}
@@ -2485,13 +2487,30 @@ function Heading({
         >
           {text}
         </p>
+      ) : (
+        // One line: the title truncates first, and the key after it keeps up to
+        // 40% of the row before it truncates too. Each holds its full text in `title`.
+        <div className="flex min-w-0 items-baseline gap-1.5" data-testid="captain-title-row">
+          <p
+            dir="auto"
+            title={text}
+            className="m-0 min-w-0 truncate text-xs leading-snug font-medium text-foreground"
+          >
+            {text}
+          </p>
+          <span
+            data-testid="captain-task-key"
+            className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
+            title={taskKey}
+          >
+            {taskKey}
+          </span>
+        </div>
       )}
-      {item.task && !text.includes(item.task) ? (
-        <span
-          className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
-          title={item.task}
-        >
-          {item.task}
+      {isShip && taskKey !== null ? (
+        // A ship ask's text leads with its key (`Ship KEY: …`); one without it keeps the key below.
+        <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={taskKey}>
+          {taskKey}
         </span>
       ) : null}
       {asksError !== undefined ? (
@@ -2739,7 +2758,7 @@ function Detail({
   const toggle = useToggleShown({ box, onToggleGone, open, content });
   const id = useId();
   return (
-    <div className="min-w-0">
+    <div className="flex min-w-0 flex-col">
       <div className="relative min-w-0 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:hidden after:h-6 after:max-h-full after:bg-linear-to-b after:from-transparent after:to-popover data-[preview-fade]:after:block">
         <div
           ref={box}
@@ -2758,16 +2777,20 @@ function Detail({
           />
         </div>
       </div>
-      <Button
+      <CompactButton
         ref={toggle}
         type="button"
         size="xs"
-        variant="ghost"
-        tone="muted"
+        // Plain: an open disclosure turns its ink to foreground, never a selected fill.
+        variant="plain"
         hidden
         className={cn(
           TAP,
-          "group flex w-full justify-center rounded-none px-1 hover:bg-transparent [&[hidden]]:hidden",
+          surface.bannerHover,
+          TEXT_ACTION_PRESS,
+          DISCLOSURE_TOGGLE,
+          // Medium weight sets it apart from the muted detail above it.
+          "font-medium",
         )}
         aria-controls={id}
         aria-expanded={open}
@@ -2780,18 +2803,9 @@ function Detail({
           setOpen(!open);
         }}
       >
-        <span
-          className={cn(
-            surface.edge,
-            surface.bannerHover,
-            GROUP_TEXT_ACTION_PRESS,
-            "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs group-hover:text-foreground",
-          )}
-        >
-          {open ? "Less" : "More"}
-          <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden />
-        </span>
-      </Button>
+        {open ? "Less" : "More"}
+        <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3!" />
+      </CompactButton>
     </div>
   );
 }

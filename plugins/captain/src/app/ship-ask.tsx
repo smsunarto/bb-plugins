@@ -36,7 +36,13 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import {
+  DISCLOSURE_TOGGLE,
+  FOCUS_OUTLINE,
+  HORIZONTAL_SCROLL,
+  TAP,
+  TEXT_ACTION_PRESS,
+} from "./banner-tokens.ts";
 import { GithubPrLink } from "./pr-link.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -184,7 +190,8 @@ export function ShipTitle({
           TAP,
           surface.bannerHover,
           TEXT_ACTION_PRESS,
-          "-ml-1.5 h-6 gap-1 px-1.5 text-xs font-normal [&[hidden]]:hidden",
+          DISCLOSURE_TOGGLE,
+          "font-normal",
         )}
         onClick={() => setOpen((value) => !value)}
       >

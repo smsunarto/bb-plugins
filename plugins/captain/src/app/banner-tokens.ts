@@ -25,6 +25,11 @@ export const FOCUS_OUTLINE =
 export const TEXT_ACTION_PRESS =
   "transition-[color,opacity,background-color] active:text-foreground active:opacity-75 active:duration-0 data-[monokai-pressed]:text-foreground data-[monokai-pressed]:opacity-75 data-[monokai-pressed]:duration-0 motion-reduce:transition-none";
 
-/** Group-scoped twin of TEXT_ACTION_PRESS for text pills inside a button. */
-export const GROUP_TEXT_ACTION_PRESS =
-  "transition-[color,opacity,background-color] group-active:text-foreground group-active:opacity-75 group-active:duration-0 group-data-[monokai-pressed]:text-foreground group-data-[monokai-pressed]:opacity-75 group-data-[monokai-pressed]:duration-0 motion-reduce:transition-none";
+/**
+ * A More/Less disclosure under text it opens: plain ink with its chevron,
+ * starting where the text starts. Pair it with TAP, `surface.bannerHover`
+ * (hover lightens) and TEXT_ACTION_PRESS (press dims, never fills), on a
+ * `CompactButton` of variant `plain`, whose ink turns foreground while open.
+ * Each call site sets its weight.
+ */
+export const DISCLOSURE_TOGGLE = "-ml-1.5 h-6 gap-1 self-start px-1.5 text-xs [&[hidden]]:hidden";
