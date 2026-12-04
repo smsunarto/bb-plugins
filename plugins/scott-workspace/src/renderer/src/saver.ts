@@ -1374,8 +1374,10 @@ async function adopt(): Promise<void> {
       }
     }
     const names: string[] = [];
-    for (let i = 0; i < s.length; i++) {
-      const name = s.key(i);
+    // The names first: adopting a kept text stores it under this tab and removes the old copy, which moves every later
+    // key's index, so reading keys by index while adopting would skip some.
+    const all = Array.from({ length: s.length }, (_, i) => s.key(i));
+    for (const name of all) {
       if (name?.startsWith(PREFIX)) names.push(name);
       else if (name?.startsWith(LOCAL_PREFIX)) adoptLocal(s, name, live);
     }

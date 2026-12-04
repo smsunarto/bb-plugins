@@ -1222,3 +1222,20 @@ it("review 3, #4: a drag moves the subtask it started on after a peer's delete",
   expect(items().map((x) => x.text)).toEqual(["Charlie", "Bravo"]);
   p.done();
 });
+
+// Found re-running round 21's repro 4 for review 3: adopting a closed tab's kept text moves storage keys, so reading
+// them by index skipped the next one, which then stayed hidden behind this tab's own text.
+it("review 3: a tab takes over every kept text a closed tab left, however many", async () => {
+  const ws = resetServer();
+  const id = ws.run({ kind: "createTask", task: card() }).taskId!;
+  const a = await window("A");
+  const slots = ["subtask", "subtask-edit", "link", "rename", "subtask-edit-a", "subtask-edit-b"];
+  for (const slot of slots) a.saver.keepLocal(id, slot, { text: `kept ${slot}`, dialog: true });
+  a.close();
+  // Each pass, as the page starts and at its first read, takes them all: a later one comes only after the page may
+  // have moved one into a slot of its own.
+  const b = await window("B");
+  await settle();
+  for (const slot of slots) expect(b.saver.localOf(id, slot)?.text).toBe(`kept ${slot}`);
+  b.close();
+});
