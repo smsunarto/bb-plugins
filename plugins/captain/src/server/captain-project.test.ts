@@ -972,6 +972,16 @@ describe("bb captain migrate: the write fence and owned-only rollback", () => {
     expect(host.server.registry.get(id)?.repos).toHaveLength(1);
   });
 
+  test("8: new on a Captain migrate is moving is refused", async () => {
+    const { host, oldId } = await migrationHost();
+    const at = await migrationAtCopy(host, oldId);
+    const resync = await run(host, ["new", "--name", "Plugins", "--repo", "rampage"]);
+    expect(resync.exitCode).toBe(1);
+    expect(resync.stderr).toContain("changing repos is paused");
+    at.release();
+    expect((await at.running).exitCode).toBe(0);
+  });
+
   test("9: a rollback that leaves the project keeps its journal; the rerun finishes the cleanup", async () => {
     const { host, oldId } = await migrationHost();
     const at = await migrationAtCopy(host, oldId);

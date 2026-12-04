@@ -4,6 +4,7 @@ import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
 import { DRIVE_FILES } from "../drive.ts";
+import { refuseWhileMigrating, withCaptainLock } from "../fence.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import { NOTICE, type Repo } from "../store.ts";
 import {
@@ -243,10 +244,23 @@ function planLinks(
  * earlier would run without GenUI and without the Captain's own tools.
  */
 async function apply(deps: CommandDeps, plan: Plan): Promise<StartedCaptain> {
+  const found = deps.registry.byName(plan.name);
+  if (found === null) return applyTo(deps, plan, null);
+  // Converging a live Captain writes its repos: one at a time, and never while migrate moves it.
+  return withCaptainLock(found.threadId, async () => {
+    refuseWhileMigrating(deps.store, found.threadId, "changing repos", "setup");
+    return applyTo(deps, plan, deps.registry.get(found.threadId));
+  });
+}
+
+async function applyTo(
+  deps: CommandDeps,
+  plan: Plan,
+  existing: Captain | null,
+): Promise<StartedCaptain> {
   const { bb, registry } = deps;
   const notes: string[] = [];
   const warnings: string[] = [];
-  const existing = registry.byName(plan.name);
   const { home, ownProject, source } = await homeOf(deps, plan, existing);
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
   for (const { project, plan: link } of plan.links) {
