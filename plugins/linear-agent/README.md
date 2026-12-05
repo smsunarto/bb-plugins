@@ -53,6 +53,8 @@ bb plugin config linear-agent set hookdeckApiKey <project api key>
 
 On its first run, the plugin creates the Source `linear-agent` and the connection `bb-linear-agent`, whose CLI destination (also `bb-linear-agent`) has the path `/linear/webhook`. It then starts `hookdeck listen <webhookPort> linear-agent bb-linear-agent`. The CLI gets the key only through its environment, and keeps its login in the plugin's own files directory, not in `~/.config/hookdeck`.
 
+The plugin records the running CLI's process group. If bb stopped without stopping it, the next start kills that group, after `pgrep -g <group> -f <config file>` shows it is the plugin's. Until that check succeeds, for example while `pgrep` is missing, `bb linear status` shows `SETUP FAILED` and no second CLI starts, since two CLIs on one connection would split the deliveries.
+
 To use a connection of your own, set `hookdeckConnection`. It must be new, or already send to a CLI destination at `/linear/webhook`, and a new one must not share its name with another kind of destination. Otherwise `bb linear status` shows `SETUP FAILED` with what Hookdeck has, and no CLI starts. The plugin reports the mismatch rather than retargeting a destination you may use elsewhere.
 
 When `bb linear status` shows `Hookdeck tunnel: connected`, it also prints the Source URL:
@@ -117,7 +119,6 @@ Open the printed URL as a workspace admin, pick the teams bb may access, and app
 | `hookdeckSource`       | no     | `linear-agent` | The Hookdeck Source Linear posts to; created if missing                           |
 | `hookdeckConnection`   | no     | empty          | The connection the plugin creates and listens on; empty uses `bb-linear-agent`    |
 | `hookdeckPath`         | no     | `hookdeck`     | The Hookdeck CLI executable                                                       |
-| `hookdeckApiUrl`       | no     | Hookdeck's API | The Hookdeck API base URL; change it only to test against a local fake            |
 | `webhookPort`          | no     | `38950`        | The loopback port the listener binds; changing it rebinds and restarts the tunnel |
 | `oauthRedirectBaseUrl` | no     | bb's app URL   | The base of the OAuth callback URL                                                |
 

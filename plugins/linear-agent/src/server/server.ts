@@ -68,7 +68,6 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       const next: TunnelConfig | null =
         latest.hookdeckApiKey && listener.state === "listening"
           ? {
-              apiUrl: latest.hookdeckApiUrl,
               apiKey: latest.hookdeckApiKey,
               source: latest.hookdeckSource,
               connection: latest.hookdeckConnection,

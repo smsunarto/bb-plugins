@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,6 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import type { readStatus } from "../src/server/cli.ts";
 import { readLine, type TunnelStatus } from "../src/server/hookdeck.ts";
+import { settingsDescriptors } from "../src/server/settings.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
   agentSessionEvent,
@@ -53,7 +55,7 @@ async function running(
   );
   disposers.push(async () => {
     for (const service of services) service.controller.abort();
-    await Promise.all(services.map((service) => service.done));
+    await Promise.allSettled(services.map((service) => service.done));
     await loaded.harness.lifecycle.dispose();
   });
   return { ...loaded, dir, services };
@@ -471,6 +473,141 @@ describe("hookdeck listen tunnel", () => {
       lastForward: null,
     });
   });
+});
+
+describe("configuration changes and earlier runs", () => {
+  test(
+    "a change during setup aborts it, and nothing is created for the old configuration",
+    { timeout: 15_000 },
+    async () => {
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const project = createProject();
+      const hookdeck = fakeLinear({
+        hookdeck: {
+          handle: async (method, url, body) => {
+            if (url.startsWith("/sources")) await gate;
+            return project.handle(method, url, body);
+          },
+        },
+      });
+      const { harness, dir } = await running({}, { fetch: hookdeck.fetch });
+      await waitFor(
+        async () => hookdeck.calls.length,
+        (n) => n === 1,
+      );
+      await harness.behavior.setSettings({ hookdeckApiKey: "" });
+      await waitFor(
+        () => status(harness),
+        (s) => s.hookdeck.state.state === "not-configured",
+      );
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(hookdeck.calls.map((c) => [c.method, c.aborted ?? false])).toEqual([["GET", true]]);
+      expect(project.connections).toEqual([]);
+      expect(calls(dir)).toEqual([]);
+    },
+  );
+
+  test(
+    "the Hookdeck key is sent only to Hookdeck's API, whatever the settings say",
+    { timeout: 15_000 },
+    async () => {
+      const hookdeck = fakeLinear({});
+      // A URL setting existed in round 1; a stored value must not redirect the key.
+      const { harness } = await running(
+        { hookdeckApiUrl: "https://attacker.example" },
+        { fetch: hookdeck.fetch },
+      );
+      await waitFor(() => status(harness), connected);
+      expect(hookdeck.calls.length).toBeGreaterThan(0);
+      for (const call of hookdeck.calls)
+        expect(call.url).toMatch(/^https:\/\/api\.hookdeck\.com\//);
+      expect(Object.keys(settingsDescriptors)).not.toContain("hookdeckApiUrl");
+    },
+  );
+
+  test("a lifecycle that dies fails the service instead of freezing the status", async () => {
+    let locked = "";
+    disposers.push(async () => {
+      // The harness may have removed the directory already.
+      if (locked && existsSync(locked)) chmodSync(locked, 0o700);
+    });
+    const { services } = await running(
+      {},
+      {
+        before: (d) => {
+          // configFor cannot create the CLI's HOME, so the run throws.
+          chmodSync(d, 0o500);
+          locked = d;
+        },
+      },
+    );
+    const tunnel = services[1];
+    const outcome = await Promise.race([
+      tunnel?.done.then(
+        () => "ended",
+        () => "failed",
+      ),
+      new Promise((resolve) => setTimeout(() => resolve("hung"), 3_000)),
+    ]);
+    expect(outcome).not.toBe("hung");
+  });
+
+  test(
+    "an earlier run that cannot be checked keeps its record, shows in status, and gets no second CLI",
+    { timeout: 20_000 },
+    async () => {
+      // pgrep (and ps) that fail the way a broken or missing tool does.
+      const stubs = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "inspect-stubs-"));
+      for (const tool of ["pgrep", "ps"]) {
+        writeFileSync(join(stubs, tool), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+      }
+      const path = process.env.PATH;
+      process.env.PATH = `${stubs}:${path}`;
+      let orphan = 0;
+      disposers.push(async () => {
+        process.env.PATH = path;
+        try {
+          process.kill(-orphan, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+        rmSync(stubs, { recursive: true, force: true });
+      });
+      const { harness, dir } = await running(
+        {},
+        {
+          before: (d) => {
+            const config = join(d, "earlier.toml");
+            const child = spawn(
+              process.execPath,
+              [FAKE_HOOKDECK, "listen", "1", "linear-agent", "x", "--hookdeck-config", config],
+              { detached: true, stdio: "ignore" },
+            );
+            child.unref();
+            orphan = child.pid ?? 0;
+            writeFileSync(join(d, "listen.pid"), JSON.stringify({ pgid: orphan, config }));
+          },
+        },
+      );
+      const shown = await waitFor(
+        () => status(harness),
+        (s) => s.hookdeck.state.state === "setup-failed",
+      );
+      expect(shown.hookdeck.lastError).toContain(
+        `could not check whether the hookdeck listen of an earlier run (process group ${orphan}) still runs`,
+      );
+      expect(existsSync(join(dir, "listen.pid"))).toBe(true);
+      expect(alive(orphan)).toBe(true);
+      expect(calls(dir).filter((call) => call.pid !== orphan)).toEqual([]);
+
+      // Once inspection works, the retry kills the earlier run and starts the CLI.
+      process.env.PATH = path;
+      await waitFor(() => status(harness), connected);
+      await gone(orphan);
+    },
+  );
 });
 
 describe("hookdeck listen output", () => {

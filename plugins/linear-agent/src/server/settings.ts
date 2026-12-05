@@ -37,20 +37,6 @@ const baseUrl = (protocols: readonly string[]) =>
     }),
   );
 
-/** An https URL, or http on a loopback host (a local fake API in tests). */
-const apiUrl = Schema.String.check(
-  Schema.makeFilter((value) => {
-    try {
-      const url = new URL(value);
-      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-      if (url.protocol === "https:" || (url.protocol === "http:" && loopback)) return true;
-      return "must be an https:// URL, or http:// on 127.0.0.1 or localhost";
-    } catch {
-      return "must be an absolute URL";
-    }
-  }),
-);
-
 /**
  * bb accepts a Standard Schema only as a plain object, and an Effect schema is
  * a function, so this hands bb a plain object over Effect's validator.
@@ -127,14 +113,6 @@ export const settingsDescriptors = {
     description: `The connection, and CLI destination, the plugin creates on the source and listens on. Empty uses ${DEFAULT_CONNECTION}. An existing connection must send to a CLI destination at ${WEBHOOK_PATH}.`,
     experimental_schema: standard(Schema.Union([Schema.Literal(""), name])),
     default: "",
-  },
-  hookdeckApiUrl: {
-    type: "string",
-    label: "Hookdeck API URL",
-    description:
-      "The Hookdeck API the plugin creates its connection with. Change it only for tests.",
-    experimental_schema: standard(apiUrl),
-    default: HOOKDECK_API_URL,
   },
   hookdeckPath: {
     type: "string",

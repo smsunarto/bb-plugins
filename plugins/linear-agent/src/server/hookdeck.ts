@@ -27,13 +27,12 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { experimental_hostToolchain as hostToolchain } from "@get-bb/plugin-sdk/process";
-import { Effect, Stream, SubscriptionRef } from "effect";
+import { Effect, Fiber, Option, Schema, Stream, SubscriptionRef } from "effect";
 import { ensureConnection } from "./hookdeck-api.ts";
 import { DEFAULT_CONNECTION } from "./settings.ts";
 
 /** What the tunnel needs; null while unconfigured or before the listener is up. */
 export interface TunnelConfig {
-  apiUrl: string;
   apiKey: string;
   source: string;
   connection: string;
@@ -150,36 +149,76 @@ function signalGroup(pgid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/**
- * Kills the `hookdeck listen` process group a crashed bb left running, if a
- * process in it still runs with this plugin's config file.
- */
-function killOrphan(directory: string): Effect.Effect<void> {
-  const pidFile = join(directory, "listen.pid");
-  return Effect.callback<void>((resume) => {
-    let recorded: { pgid: number; config: string };
-    try {
-      recorded = JSON.parse(readFileSync(pidFile, "utf8")) as typeof recorded;
-    } catch {
-      return resume(Effect.void);
-    }
-    if (!Number.isSafeInteger(recorded.pgid) || recorded.pgid <= 1) {
-      rmSync(pidFile, { force: true });
-      return resume(Effect.void);
-    }
-    execFile("ps", ["-eo", "pgid=,args="], (error, stdout) => {
-      const ours =
-        !error &&
-        stdout.split("\n").some((row) => {
-          const match = /^\s*(\d+)\s+(.*)$/u.exec(row);
-          return Number(match?.[1]) === recorded.pgid && match?.[2]?.includes(recorded.config);
-        });
-      if (ours) signalGroup(recorded.pgid, "SIGKILL");
-      rmSync(pidFile, { force: true });
-      resume(Effect.void);
-    });
-  });
+/** Whether any process is in group `pgid`; EPERM means one is, owned by someone else. */
+function groupExists(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
+
+/** The run `runOnce` records while a CLI runs, so a later start can find it. */
+const Recorded = Schema.Struct({ pgid: Schema.Int, config: Schema.String });
+const decodeRecorded = Schema.decodeUnknownOption(Schema.fromJsonString(Recorded));
+
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Whether a process in group `pgid` runs with `config` in its arguments.
+ * `pgrep -g` reads that one group, on Linux and macOS alike; exit 1 means no
+ * match, anything else is a failed inspection.
+ */
+const groupRunsConfig = (pgid: number, config: string) =>
+  Effect.callback<boolean, Error>((resume, signal) => {
+    execFile(
+      "pgrep",
+      ["-g", String(pgid), "-f", escapeRegex(config)],
+      { signal, timeout: 10_000 },
+      (error) => {
+        if (error === null) return resume(Effect.succeed(true));
+        if (error.code === 1) return resume(Effect.succeed(false));
+        resume(Effect.fail(new Error(`pgrep failed: ${error.message.slice(0, 200)}`)));
+      },
+    );
+  });
+
+/**
+ * Makes sure no `hookdeck listen` an earlier bb run recorded still runs: kills
+ * its process group if it is ours, and only then forgets the record. Returns
+ * why not when that cannot be proven; the record stays for the next attempt,
+ * since a second CLI on the same connection would split the deliveries.
+ */
+const clearOrphan = (directory: string): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const pidFile = join(directory, "listen.pid");
+    let raw: string;
+    try {
+      raw = readFileSync(pidFile, "utf8");
+    } catch (error) {
+      // Only a missing file proves there is no record.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      return `could not read the record of an earlier run (${pidFile}): ${(error as Error).message}`;
+    }
+    const recorded = decodeRecorded(raw);
+    // An unreadable record names no group, and a group id of 0 or 1 is not one we made.
+    if (Option.isSome(recorded) && recorded.value.pgid > 1 && groupExists(recorded.value.pgid)) {
+      const { pgid, config } = recorded.value;
+      const ours = yield* Effect.result(groupRunsConfig(pgid, config));
+      if (ours._tag === "Failure") {
+        return `could not check whether the hookdeck listen of an earlier run (process group ${pgid}) still runs: ${ours.failure.message}`;
+      }
+      if (ours.success) {
+        signalGroup(pgid, "SIGKILL");
+        for (let i = 0; i < 40 && groupExists(pgid); i += 1) yield* Effect.sleep(50);
+        if (groupExists(pgid))
+          return `the hookdeck listen of an earlier run (process group ${pgid}) did not stop`;
+      }
+    }
+    rmSync(pidFile, { force: true });
+    return null;
+  });
 
 /** Stops the CLI's whole process group: SIGTERM, then SIGKILL after a grace period. */
 function stop(child: ChildProcess): Effect.Effect<void> {
@@ -213,11 +252,11 @@ const childEnv = (directory: string, apiKey?: string) =>
 
 /** Null when `command --version` runs and reports at least MIN_CLI_VERSION; else why not. */
 function checkVersion(directory: string, command: string): Effect.Effect<string | null> {
-  return Effect.callback<string | null>((resume) => {
+  return Effect.callback<string | null>((resume, signal) => {
     execFile(
       command,
       ["--version"],
-      { env: childEnv(directory), timeout: 10_000 },
+      { env: childEnv(directory), timeout: 10_000, signal },
       (error, stdout, stderr) => {
         const found = /version v?(\d+)\.(\d+)\.(\d+)/u.exec(`${stdout}${stderr}`);
         if (found === null) {
@@ -265,28 +304,27 @@ interface Tracker {
   set(next: TunnelStatus): void;
 }
 
-type RunOutcome =
-  | { restart: "config" }
-  | { restart: "exit"; code: number | null; signal: string | null };
+interface Exit {
+  code: number | null;
+  signal: string | null;
+}
 
 /**
- * Runs one `hookdeck listen` until it exits or `changed` fires, then stops it.
- * The API key goes in the child's environment only, never its argv.
+ * Runs one `hookdeck listen` until it exits; interrupting it stops the CLI's
+ * process group first. The API key goes in the child's environment only,
+ * never its argv.
  */
 const runOnce = (
   deps: TunnelDeps,
   tracker: Tracker,
   config: TunnelConfig,
   command: string,
-  changed: Effect.Effect<unknown>,
-): Effect.Effect<RunOutcome> =>
+): Effect.Effect<Exit> =>
   Effect.scoped(
     Effect.gen(function* () {
       const redact = (line: string) => line.split(config.apiKey).join("[redacted]");
       const configFile = configFor(deps.directory, config.apiKey);
-      // Output and errors of a run that has been stopped are dropped: the next
-      // run, maybe for another Source, owns the status by then.
-      let live = true;
+      const pidFile = join(deps.directory, "listen.pid");
       // The exit and error listeners go on in the same tick as spawn(): Node
       // emits a spawn failure on the next tick, and unheard it would throw.
       const { child, exit } = yield* Effect.acquireRelease(
@@ -297,74 +335,62 @@ const runOnce = (
             detached: true,
             env: childEnv(deps.directory, config.apiKey),
           });
-          const exit = new Promise<RunOutcome>((resolve) => {
-            process.once("error", (error) => {
-              deps.log(redact(`hookdeck: ${error.message}`));
-              if (live) {
-                tracker.set({ ...tracker.get(), lastError: redact(error.message).slice(0, 500) });
-              }
-              resolve({ restart: "exit", code: null, signal: null });
-            });
-            process.once("exit", (code, signal) => resolve({ restart: "exit", code, signal }));
+          const exit = new Promise<Exit & { error?: string }>((resolve) => {
+            process.once("error", (error) =>
+              resolve({ code: null, signal: null, error: redact(error.message).slice(0, 500) }),
+            );
+            process.once("exit", (code, signal) => resolve({ code, signal }));
           });
           return { child: process, exit };
         }),
         ({ child: process }) =>
-          Effect.sync(() => {
-            live = false;
-          }).pipe(
-            Effect.andThen(stop(process)),
-            Effect.andThen(
-              Effect.sync(() => rmSync(join(deps.directory, "listen.pid"), { force: true })),
-            ),
-          ),
+          stop(process).pipe(Effect.andThen(Effect.sync(() => rmSync(pidFile, { force: true })))),
       );
-      const exited = Effect.promise(() => exit);
       if (child.pid !== undefined) {
-        writeFileSync(
-          join(deps.directory, "listen.pid"),
-          JSON.stringify({ pgid: child.pid, config: configFile }),
-          { mode: 0o600 },
-        );
+        writeFileSync(pidFile, JSON.stringify({ pgid: child.pid, config: configFile }), {
+          mode: 0o600,
+        });
         tracker.set({
           ...tracker.get(),
           state: { state: "starting", pid: child.pid, since: deps.now() },
           lastError: null,
         });
       }
-      for (const stream of [child.stdout, child.stderr]) {
-        createInterface({ input: stream }).on("line", (line) => {
-          if (!live) return;
-          const clean = redact(line);
-          if (clean.trim() !== "") deps.log(clean);
-          tracker.set(readLine(tracker.get(), clean, deps.now()));
-        });
-      }
-      return yield* Effect.raceFirst(
-        changed.pipe(Effect.as<RunOutcome>({ restart: "config" })),
-        exited,
+      // Released before the process is stopped, so nothing it prints while it
+      // exits reaches the status of whatever runs next.
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          [child.stdout, child.stderr].map((stream) =>
+            createInterface({ input: stream }).on("line", (line) => {
+              const clean = redact(line);
+              if (clean.trim() !== "") deps.log(clean);
+              tracker.set(readLine(tracker.get(), clean, deps.now()));
+            }),
+          ),
+        ),
+        (readers) => Effect.sync(() => readers.forEach((reader) => reader.close())),
       );
+      const outcome = yield* Effect.promise(() => exit);
+      if (outcome.error !== undefined) {
+        deps.log(`hookdeck: ${outcome.error}`);
+        tracker.set({ ...tracker.get(), lastError: outcome.error });
+      }
+      return outcome;
     }),
   );
-
-/** What a run is for: a change of any of these makes earlier detail wrong. */
-const identityOf = (config: TunnelConfig | null) =>
-  config === null
-    ? null
-    : JSON.stringify([
-        createHash("sha256").update(config.apiKey).digest("hex"),
-        config.apiUrl,
-        config.source,
-        config.connection,
-      ]);
 
 type Prepared =
   | { ok: true; command: string; sourceUrl: string }
   | { ok: false; state: "not-installed" | "setup-failed"; error: string };
 
-/** Finds a supported CLI and makes sure the plugin's connection exists. */
+/**
+ * Clears what an earlier run left, finds a supported CLI, and makes sure the
+ * plugin's connection exists. Interrupting it aborts the check in flight.
+ */
 const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared> =>
   Effect.gen(function* () {
+    const orphan = yield* clearOrphan(deps.directory);
+    if (orphan !== null) return { ok: false, state: "setup-failed", error: orphan } as const;
     const command = hostToolchain.resolve(config.command);
     if (command === null) {
       return {
@@ -375,13 +401,12 @@ const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared
     }
     const tooOld = yield* checkVersion(deps.directory, command);
     if (tooOld !== null) return { ok: false, state: "setup-failed", error: tooOld } as const;
-    const connection = yield* Effect.promise(() =>
-      ensureConnection(deps.fetch, {
-        apiUrl: config.apiUrl,
-        apiKey: config.apiKey,
-        source: config.source,
-        connection: config.connection,
-      }),
+    const connection = yield* Effect.promise((signal) =>
+      ensureConnection(
+        deps.fetch,
+        { apiKey: config.apiKey, source: config.source, connection: config.connection },
+        signal,
+      ),
     );
     if (!connection.ok) {
       const error = connection.error.split(config.apiKey).join("[redacted]");
@@ -407,11 +432,7 @@ function blocked(
   };
 }
 
-function exitLine(
-  exit: { code: number | null; signal: string | null },
-  lastError: string | null,
-  delayMs: number,
-): string {
+function exitLine(exit: Exit, lastError: string | null, delayMs: number): string {
   const why = lastError === null ? "" : `: ${lastError}`;
   const how = exit.signal ?? `code ${exit.code}`;
   return `hookdeck listen exited (${how})${why}; restarting in ${Math.round(delayMs / 1000)} s`;
@@ -426,9 +447,67 @@ const STOPPED: TunnelStatus = {
 };
 
 /**
- * The tunnel service: runs `hookdeck listen` for the config `config` holds,
- * restarting it when the config changes or the process exits, with backoff,
- * until interrupted.
+ * Everything one configuration does, until interrupted: prepare, run the CLI,
+ * and restart it with backoff when it exits or cannot start. It starts from a
+ * clean status, so nothing of an earlier configuration shows.
+ */
+const lifecycle = (
+  deps: TunnelDeps,
+  tracker: Tracker,
+  config: TunnelConfig | null,
+): Effect.Effect<never> =>
+  Effect.gen(function* () {
+    tracker.set({
+      ...tracker.get(),
+      sourceUrl: null,
+      lastError: null,
+      lastForward: null,
+      state: { state: "not-configured" },
+    });
+    if (config === null) return yield* Effect.never;
+    let failures = 0;
+    const backOff = () => {
+      failures += 1;
+      return restartDelayMs(failures);
+    };
+    while (true) {
+      tracker.set({ ...tracker.get(), state: { state: "setting-up", since: deps.now() } });
+      const prepared = yield* prepare(deps, config);
+      if (!prepared.ok) {
+        const delay = backOff();
+        tracker.set(blocked(tracker.get(), prepared, config.command, deps.now() + delay));
+        if (failures === 1) yield* Effect.logError(prepared.error);
+        yield* Effect.sleep(delay);
+        continue;
+      }
+      tracker.set({ ...tracker.get(), sourceUrl: prepared.sourceUrl });
+      const startedAt = deps.now();
+      const exit = yield* runOnce(deps, tracker, config, prepared.command);
+      // A CLI that ran a while before exiting starts the backoff over.
+      if (deps.now() - startedAt > 60_000) failures = 0;
+      const delay = backOff();
+      const status = tracker.get();
+      tracker.set({
+        ...status,
+        restarts: status.restarts + 1,
+        state: {
+          state: "exited",
+          code: exit.code,
+          signal: exit.signal,
+          retryAt: deps.now() + delay,
+        },
+      });
+      yield* Effect.logWarning(exitLine(exit, status.lastError, delay));
+      yield* Effect.sleep(delay);
+    }
+  });
+
+/**
+ * The tunnel service: runs the lifecycle of the configuration `config` holds,
+ * until interrupted. Each change interrupts the running lifecycle, which
+ * aborts its checks and stops its CLI before the next one starts, so the
+ * latest configuration always wins and no two CLIs overlap. A lifecycle that
+ * dies fails the service.
  */
 export const runTunnel = (
   deps: TunnelDeps,
@@ -436,7 +515,6 @@ export const runTunnel = (
 ) =>
   Effect.gen(function* () {
     mkdirSync(deps.directory, { recursive: true, mode: 0o700 });
-    yield* killOrphan(deps.directory);
     let status: TunnelStatus = { ...STOPPED, state: { state: "not-configured" } };
     const tracker: Tracker = {
       get: () => status,
@@ -445,60 +523,17 @@ export const runTunnel = (
         deps.update(next);
       },
     };
-    let failures = 0;
-    let identity: string | null = null;
-    const backOff = (changed: Effect.Effect<unknown>) => {
-      failures += 1;
-      const delay = restartDelayMs(failures);
-      return { retryAt: deps.now() + delay, wait: Effect.raceFirst(changed, Effect.sleep(delay)) };
-    };
-
     while (true) {
       const current = yield* SubscriptionRef.get(config);
       const changed = SubscriptionRef.changes(config).pipe(
         Stream.filter((next) => next !== current),
         Stream.runHead,
       );
-      // Another key, Source or connection: the last Source URL and errors are not this one's.
-      if (identityOf(current) !== identity) {
-        identity = identityOf(current);
-        failures = 0;
-        status = { ...status, sourceUrl: null, lastError: null, lastForward: null };
-      }
-      if (current === null) {
-        tracker.set({ ...status, state: { state: "not-configured" } });
-        yield* changed;
-        continue;
-      }
-      // Published before the checks, which can take seconds, so status never
-      // shows the previous run as connected meanwhile.
-      tracker.set({ ...status, state: { state: "setting-up", since: deps.now() } });
-      const prepared = yield* prepare(deps, current);
-      if (!prepared.ok) {
-        const { retryAt, wait } = backOff(changed);
-        tracker.set(blocked(status, prepared, current.command, retryAt));
-        if (failures === 1) yield* Effect.logError(prepared.error);
-        yield* wait;
-        continue;
-      }
-      tracker.set({ ...status, sourceUrl: prepared.sourceUrl });
-
-      const startedAt = deps.now();
-      const outcome = yield* runOnce(deps, tracker, current, prepared.command, changed);
-      if (outcome.restart === "config") {
-        failures = 0;
-        continue;
-      }
-      // A CLI that ran a while before exiting starts the backoff over.
-      if (deps.now() - startedAt > 60_000) failures = 0;
-      const { retryAt, wait } = backOff(changed);
-      const { code, signal } = outcome;
-      tracker.set({
-        ...status,
-        restarts: status.restarts + 1,
-        state: { state: "exited", code, signal, retryAt },
-      });
-      yield* Effect.logWarning(exitLine(outcome, status.lastError, retryAt - deps.now()));
-      yield* wait;
+      // A lifecycle that dies (a defect) fails the service, as bb should see.
+      yield* Effect.acquireUseRelease(
+        Effect.forkChild(lifecycle(deps, tracker, current)),
+        (fiber) => Effect.raceFirst(changed, Fiber.join(fiber)),
+        (fiber) => Fiber.interrupt(fiber),
+      );
     }
   }).pipe(Effect.ensuring(Effect.sync(() => deps.update(STOPPED))));

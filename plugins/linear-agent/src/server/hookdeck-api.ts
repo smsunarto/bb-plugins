@@ -15,7 +15,7 @@
  * GET /destinations, POST /connections).
  */
 import { Option, Schema } from "effect";
-import { DEFAULT_CONNECTION, WEBHOOK_PATH } from "./settings.ts";
+import { DEFAULT_CONNECTION, HOOKDECK_API_URL, WEBHOOK_PATH } from "./settings.ts";
 
 const TIMEOUT_MS = 15_000;
 
@@ -35,7 +35,6 @@ const decodeMessage = Schema.decodeUnknownOption(
 );
 
 export interface ConnectionRequest {
-  apiUrl: string;
   apiKey: string;
   source: string;
   connection: string;
@@ -55,14 +54,16 @@ function mismatch(connection: string, destination: typeof Destination.Type): str
 
 /**
  * Finds or creates the plugin's connection and returns the Source URL. Creates
- * the Source, the connection and its CLI destination only when missing.
+ * the Source, the connection and its CLI destination only when missing. The
+ * key goes to Hookdeck's API only; tests replace `fetch`. Aborting `signal`
+ * aborts the request in flight and every later one.
  */
 export async function ensureConnection(
   fetch: typeof globalThis.fetch,
   request: ConnectionRequest,
+  signal: AbortSignal,
 ): Promise<ConnectionResult> {
   const name = request.connection || DEFAULT_CONNECTION;
-  const base = request.apiUrl.replace(/\/+$/, "");
   const call = async <S extends Schema.Top & { readonly DecodingServices: never }>(
     method: "GET" | "POST",
     path: string,
@@ -72,14 +73,14 @@ export async function ensureConnection(
     let response: Response;
     let text: string;
     try {
-      response = await fetch(`${base}${path}`, {
+      response = await fetch(`${HOOKDECK_API_URL}${path}`, {
         method,
         headers: {
           authorization: `Bearer ${request.apiKey}`,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
       });
       text = await response.text();
     } catch (error) {

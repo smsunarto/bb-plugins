@@ -22,6 +22,8 @@ export const DAY_MS = 24 * 60 * 60_000;
 export interface FetchCall {
   url: string;
   method?: string;
+  /** Set when the caller aborted the request before it was answered. */
+  aborted?: boolean;
   headers: Record<string, string>;
   form: Record<string, string> | null;
   json: unknown;
@@ -67,9 +69,26 @@ export function fakeLinear(handlers: {
     } else if (url.startsWith(`${HOOKDECK_API}/`)) {
       const json: unknown = raw ? JSON.parse(raw) : null;
       const method = init?.method ?? "GET";
-      calls.push({ url, method, headers, form: null, json });
-      reply = await hookdeck.handle(method, url.slice(HOOKDECK_API.length), json);
+      const call: FetchCall = { url, method, headers, form: null, json };
+      calls.push(call);
+      // Like fetch, an aborted request rejects at once, whatever the server does.
+      const signal = init?.signal;
+      const aborted = new Promise<never>((_, reject) => {
+        const fail = () => {
+          call.aborted = true;
+          reject(signal?.reason ?? new Error("aborted"));
+        };
+        if (signal?.aborted) fail();
+        signal?.addEventListener("abort", fail, { once: true });
+      });
+      // An abort after the answer is nobody's error.
+      aborted.catch(() => undefined);
+      reply = await Promise.race([
+        Promise.resolve(hookdeck.handle(method, url.slice(HOOKDECK_API.length), json)),
+        aborted,
+      ]);
     } else {
+      calls.push({ url, method: init?.method ?? "GET", headers, form: null, json: null });
       throw new Error(`unexpected fetch ${url}`);
     }
     return new Response(JSON.stringify(reply.body), {

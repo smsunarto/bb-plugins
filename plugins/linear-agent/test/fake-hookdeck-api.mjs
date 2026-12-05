@@ -1,12 +1,7 @@
-#!/usr/bin/env node
 // A stand-in for the parts of Hookdeck's API the plugin calls: GET /sources,
 // GET /connections, GET /destinations and POST /connections, over one
-// in-memory project. The tests import `createProject`; the test instance runs
-// this file as a server and points `hookdeckApiUrl` at it:
-//   node test/fake-hookdeck-api.mjs <port>
-// Requests are logged without their Authorization header.
-import { createServer } from "node:http";
-import { fileURLToPath } from "node:url";
+// in-memory project. Tests answer the plugin's fetch with `createProject`
+// (see fixtures.ts); the plugin itself only ever calls Hookdeck's own API.
 
 /**
  * One Hookdeck project. `seed` adds resources that exist before the plugin
@@ -80,21 +75,4 @@ export function createProject(seed = {}) {
   }
 
   return { handle, sources, destinations, connections };
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const port = Number(process.argv[2] ?? 38952);
-  const project = createProject();
-  createServer((request, response) => {
-    let raw = "";
-    request.on("data", (chunk) => (raw += chunk));
-    request.on("end", () => {
-      const authorized = /^Bearer \S+$/.test(request.headers.authorization ?? "");
-      console.log(`${request.method} ${request.url} authorized=${authorized} ${raw}`);
-      const { status, body } = authorized
-        ? project.handle(request.method, request.url, raw ? JSON.parse(raw) : undefined)
-        : { status: 401, body: {} };
-      response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    });
-  }).listen(port, "127.0.0.1", () => console.log(`fake Hookdeck API on 127.0.0.1:${port}`));
 }
