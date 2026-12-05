@@ -3,14 +3,17 @@
  * rate inside Linear's budget. Pure: the mirror (mirror.ts) feeds events in
  * and posts what comes out.
  *
- * Content is a summary, never raw output: a command posts its command line
- * and exit code, a file change its paths, a tool call its name. Redaction of
+ * Content is a summary, never raw output: a command posts the names of the
+ * programs it runs (from an allowlist, never its arguments) and its exit
+ * code, a file change its paths, a tool call its name. Redaction of
  * secret-shaped text is a backstop on top of that, not the main defence.
  *
  * Limits: Linear accepts `body` and `result` up to 250,000 characters
  * (AgentActivityCreateInput.content in Linear's SDL). The caps here are far
  * below that so the session stays readable.
  */
+
+import type { OutboxInsert, OutboxRow, TurnState } from "./session-store.ts";
 
 /** A thread event row as `bb.sdk.threads.events.list` returns it; only these fields are read. */
 export interface EventRow {
@@ -27,11 +30,6 @@ export const LIMITS = {
   response: 50_000,
   error: 4_000,
 } as const;
-
-/** One activity the mirror may post. `ephemeral` ones are replaced by Linear's next activity. */
-export type Candidate =
-  | { kind: "action"; action: string; parameter: string; result?: string; ephemeral: boolean }
-  | { kind: "thought"; body: string; ephemeral: true };
 
 const SECRET_PATTERNS: RegExp[] = [
   // Authorization headers and bearer tokens.
@@ -72,9 +70,6 @@ export function clip(text: string, max: number): string {
   return `${text.slice(0, Math.max(0, max - 1))}…`;
 }
 
-/** One line, so a multi-line command reads as a parameter. */
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
-
 /** Drops query and fragment, which may carry tokens. */
 function bareUrl(url: string): string {
   try {
@@ -111,13 +106,83 @@ interface Summary {
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((part): part is string => typeof part === "string") : [];
 
+/**
+ * Commands post by name only, from this table: anything else is "a command".
+ * Arguments never post, since a credential can sit in any of them (`curl -u
+ * user:pass`, `mysql -pSECRET`, `TOKEN=x cmd`, a cookie header).
+ */
+const COMMANDS = new Set(
+  `git gh bun bunx npm npx pnpm yarn node deno tsc vitest jest pytest python python3 pip pip3 uv
+  cargo rustc go make just docker kubectl terraform ls cat head tail wc sed awk rg grep find fd
+  sort uniq diff jq mkdir rm mv cp touch chmod ln echo printf pwd cd test true false sleep env
+  which curl wget tar unzip oxlint oxfmt eslint prettier biome ruff black mypy swift xcodebuild
+  bb but`.split(/\s+/),
+);
+/** For these, the first argument says what runs, when it is in the list. */
+const SUBCOMMANDS: Record<string, ReadonlySet<string>> = {
+  git: new Set(
+    "status diff log show add commit checkout switch branch push pull fetch rebase merge stash restore reset worktree clone tag grep rev-parse blame cherry-pick".split(
+      " ",
+    ),
+  ),
+  gh: new Set(["pr", "issue", "run", "repo", "release", "workflow"]),
+  bun: new Set(["test", "run", "install", "add", "remove", "build", "x"]),
+  npm: new Set(["test", "run", "install", "ci", "exec", "publish"]),
+  pnpm: new Set(["test", "run", "install", "add", "exec", "build"]),
+  yarn: new Set(["test", "run", "install", "add", "build"]),
+  cargo: new Set(["build", "test", "run", "check", "fmt", "clippy"]),
+  go: new Set(["build", "test", "run", "vet", "mod", "fmt"]),
+  uv: new Set(["run", "sync", "pip", "add"]),
+  docker: new Set(["build", "run", "ps", "compose", "logs"]),
+  but: new Set(["status", "diff", "commit", "push", "pull", "branch"]),
+};
+const SHELLS = new Set(["bash", "sh", "zsh"]);
+
+/** `/bin/bash -lc 'script'` → `script`, one level deep; otherwise null. */
+function shellScript(words: readonly string[], raw: string): string | null {
+  const shell = words[0]?.split("/").pop() ?? "";
+  if (!SHELLS.has(shell)) return null;
+  const flag = words.findIndex((word, index) => index > 0 && /^-[a-z]*c$/.test(word));
+  if (flag < 0) return null;
+  const after = raw.slice(raw.indexOf(words[flag]!) + words[flag]!.length).trim();
+  const quoted = /^(['"])([\s\S]*)\1$/.exec(after);
+  return quoted ? quoted[2]! : after;
+}
+
+/** One simple command, by the table: `git checkout`, `curl`, or null when unknown. */
+function commandName(segment: string): string | null {
+  const words = segment.trim().split(/\s+/).filter(Boolean);
+  // Leading `NAME=value` assignments are skipped, never shown.
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]!)) index += 1;
+  if (words[index] === "sudo") index += 1;
+  const name = words[index]?.split("/").pop() ?? "";
+  if (!COMMANDS.has(name)) return null;
+  const sub = words[index + 1];
+  return sub !== undefined && SUBCOMMANDS[name]?.has(sub) ? `${name} ${sub}` : name;
+}
+
+/** The commands a command line runs, by name only, at most three. */
+export function commandLabel(command: string): string {
+  const words = command.trim().split(/\s+/);
+  const script = shellScript(words, command.trim()) ?? command;
+  const names: string[] = [];
+  for (const segment of script.split(/&&|\|\||;|\||\n/)) {
+    if (segment.trim() === "") continue;
+    const name = commandName(segment) ?? "a command";
+    if (names.at(-1) !== name) names.push(name);
+  }
+  if (names.length === 0) return "a command";
+  return names.length > 3 ? `${names.slice(0, 3).join(", ")} …` : names.join(", ");
+}
+
 function commandSummary(item: Record<string, unknown>): Summary | null {
-  const command = oneLine(str(item.command) ?? "");
-  if (command === "") return null;
+  const command = str(item.command) ?? "";
+  if (command.trim() === "") return null;
   const exit = typeof item.exitCode === "number" ? `exit ${item.exitCode}` : outcome(item);
   return {
     verb: ["Running", "Ran"],
-    parameter: command,
+    parameter: commandLabel(command),
     result: `${exit}${duration(item.durationMs)}`,
   };
 }
@@ -198,156 +263,276 @@ function reasoningText(item: Record<string, unknown>): string | null {
   return text === "" ? null : text;
 }
 
-/** Maps thread event rows to candidates, in order. `known` is redacted from every string. */
-export function candidatesFrom(rows: readonly EventRow[], known: readonly string[]): Candidate[] {
-  const out: Candidate[] = [];
-  for (const row of rows) {
-    if (row.type !== "item/started" && row.type !== "item/completed") continue;
-    const item = isRecord(row.data) ? row.data.item : undefined;
-    if (!isRecord(item)) continue;
-    const completed = row.type === "item/completed";
-    if (item.type === "reasoning") {
-      if (!completed) continue;
-      const text = reasoningText(item);
-      if (text !== null) {
-        out.push({
-          kind: "thought",
-          body: clip(redact(text, known), LIMITS.thought),
-          ephemeral: true,
-        });
-      }
-      continue;
-    }
-    const action = itemAction(item, completed);
-    if (action === null) continue;
-    out.push({
-      kind: "action",
-      action: clip(action.action, LIMITS.action),
-      parameter: clip(redact(action.parameter, known), LIMITS.parameter),
-      ...(action.result === undefined
-        ? {}
-        : { result: clip(redact(action.result, known), LIMITS.result) }),
-      // A started action is replaced by whatever comes next, normally its completion.
-      ephemeral: !completed,
-    });
-  }
-  return out;
+export type ActivityContent =
+  | { type: "thought"; body: string }
+  | { type: "action"; action: string; parameter: string; result?: string }
+  | { type: "response"; body: string }
+  | { type: "error"; body: string };
+
+/** The thread state a page of events starts from and leaves behind (session-store.ts). */
+export interface TurnRead {
+  turnState: TurnState;
+  /** The current turn's last agent message, redacted. */
+  turnMessage: string | null;
 }
 
-/**
- * Folds everything pending into at most one activity. Completed actions are
- * kept: one posts as itself, several as one action listing them. With none,
- * the newest ephemeral candidate (an action in progress or a thought) posts,
- * since Linear would replace the older ones anyway.
- */
-export function coalesce(pending: readonly Candidate[]): Candidate | null {
-  const done = pending.filter(
-    (candidate): candidate is Extract<Candidate, { kind: "action" }> =>
-      candidate.kind === "action" && !candidate.ephemeral,
+/** What a page of thread events adds to the outbox, and the turn state after it. */
+export interface PageRead extends TurnRead {
+  rows: OutboxInsert[];
+}
+
+const row = (sourceKey: string, content: ActivityContent, ephemeral: boolean): OutboxInsert => ({
+  sourceKey,
+  kind: content.type,
+  ephemeral,
+  content: JSON.stringify(content),
+});
+
+const responseBody = (text: string | null, known: readonly string[]) =>
+  clip(
+    redact(text?.trim() || "bb finished this turn without a final message.", known),
+    LIMITS.response,
   );
-  if (done.length === 1) return done[0]!;
-  if (done.length > 1) {
-    const lines = done.map(
-      (step) =>
-        `- ${step.action} \`${step.parameter.replace(/`/g, "'")}\`${step.result ? ` → ${step.result}` : ""}`,
-    );
+
+const errorBody = (text: string | null, known: readonly string[]) =>
+  clip(redact(`bb's thread stopped with an error${text ? `: ${text}` : "."}`, known), LIMITS.error);
+
+/** One item event as the outbox row it becomes, or null for items Linear does not see. */
+function itemRow(event: EventRow, item: Record<string, unknown>, known: readonly string[]) {
+  const completed = event.type === "item/completed";
+  const key = `ev:${event.seq}`;
+  if (item.type === "reasoning") {
+    const text = completed ? reasoningText(item) : null;
+    // A thought is replaced by the next activity, so it is ephemeral.
+    return text === null
+      ? null
+      : row(key, { type: "thought", body: clip(redact(text, known), LIMITS.thought) }, true);
+  }
+  const action = itemAction(item, completed);
+  if (action === null) return null;
+  const content: ActivityContent = {
+    type: "action",
+    action: clip(action.action, LIMITS.action),
+    parameter: clip(redact(action.parameter, known), LIMITS.parameter),
+    ...(action.result === undefined
+      ? {}
+      : { result: clip(redact(action.result, known), LIMITS.result) }),
+  };
+  // A started step is replaced by whatever comes next, normally its completion.
+  return row(key, content, !completed);
+}
+
+/** The text a `turn/completed` event's error carries. */
+function turnError(data: unknown): string | null {
+  if (!isRecord(data) || !isRecord(data.error)) return null;
+  return str(data.error.message);
+}
+
+interface ReadContext {
+  known: readonly string[];
+  fallbackOutput: string | null;
+}
+
+/** One event's effect: the turn after it, and the outbox row it adds, if any. */
+type EventReader = (
+  event: EventRow,
+  data: Record<string, unknown>,
+  turn: TurnRead,
+  context: ReadContext,
+) => { turn: TurnRead; row?: OutboxInsert | null };
+
+/** A turn's end: its response, or its error unless bb's "thread failed" already gave one. */
+const turnCompleted: EventReader = (event, data, turn, { known, fallbackOutput }) => {
+  const key = `turn:${event.seq}`;
+  if (str(data.status) === "completed") {
+    const body = responseBody(turn.turnMessage ?? fallbackOutput, known);
     return {
-      kind: "action",
-      action: `Ran ${done.length} steps`,
-      parameter: clip(done.map((step) => step.parameter).join("; "), LIMITS.parameter),
-      result: clip(lines.join("\n"), LIMITS.result),
-      ephemeral: false,
+      turn: { turnState: "done", turnMessage: null },
+      row: row(key, { type: "response", body }, false),
     };
   }
-  return pending.at(-1) ?? null;
-}
+  // `failed` with no turn start since: this turn was answered already.
+  if (turn.turnState === "failed") return { turn: { turnState: "failed", turnMessage: null } };
+  const text = str(data.status) === "interrupted" ? "the turn was interrupted" : turnError(data);
+  return {
+    turn: { turnState: "failed", turnMessage: null },
+    row: row(key, { type: "error", body: errorBody(text, known) }, false),
+  };
+};
+
+/** An item: an agent message is remembered for the turn's end; a step or thought is a row. */
+const itemEvent: EventReader = (event, data, turn, { known }) => {
+  const item = data.item;
+  if (!isRecord(item)) return { turn };
+  if (item.type !== "agentMessage") return { turn, row: itemRow(event, item, known) };
+  const text = event.type === "item/completed" ? str(item.text) : null;
+  return text
+    ? { turn: { ...turn, turnMessage: clip(redact(text, known), LIMITS.response) } }
+    : { turn };
+};
+
+const READERS: Record<string, EventReader> = {
+  "turn/started": () => ({ turn: { turnState: "open", turnMessage: null } }),
+  "turn/completed": turnCompleted,
+  "item/started": itemEvent,
+  "item/completed": itemEvent,
+};
 
 /**
- * What one streamed post sends now, and what stays pending for the next.
- *
- * - Finished steps post now. Thoughts and running steps that came after the
- *   last of them stay pending: they are newer than anything posted.
- * - bb finishes a reasoning item at the moment the next step starts, so that
- *   step's ephemeral action would replace the thought before Linear ever
- *   showed it. The thought posts first and the step waits one interval; if
- *   the step finishes meanwhile, its permanent action posts instead.
+ * Reads one page of thread events (oldest first) into outbox rows. A turn's
+ * end becomes its `response` (the turn's last agent message, else
+ * `fallbackOutput`) or its `error`, keyed by the `turn/completed` event, so
+ * it is written once with the cursor that passed it.
  */
-export function nextPost(pending: readonly Candidate[]): {
-  post: Candidate | null;
-  keep: Candidate[];
+export function readPage(
+  events: readonly EventRow[],
+  from: TurnRead,
+  known: readonly string[],
+  fallbackOutput: string | null = null,
+): PageRead {
+  const rows: OutboxInsert[] = [];
+  let turn: TurnRead = { turnState: from.turnState, turnMessage: from.turnMessage };
+  for (const event of events) {
+    const reader = READERS[event.type];
+    if (reader === undefined) continue;
+    const out = reader(event, isRecord(event.data) ? event.data : {}, turn, {
+      known,
+      fallbackOutput,
+    });
+    turn = out.turn;
+    if (out.row) rows.push(out.row);
+  }
+  return { rows, ...turn };
+}
+
+/** Whether `events` end a turn that has no agent message to answer with. */
+export function needsFallbackOutput(events: readonly EventRow[], from: TurnRead): boolean {
+  let message = from.turnMessage !== null;
+  for (const event of events) {
+    const data = isRecord(event.data) ? event.data : {};
+    if (event.type === "turn/started") message = false;
+    else if (
+      event.type === "item/completed" &&
+      isRecord(data.item) &&
+      data.item.type === "agentMessage"
+    ) {
+      message = message || !!str(data.item.text);
+    } else if (event.type === "turn/completed" && str(data.status) === "completed" && !message) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** An `error` the session itself posts: it could not start, or started too late. */
+export function sessionErrorRow(sourceKey: string, body: string, known: readonly string[]) {
+  return row(sourceKey, { type: "error", body: clip(redact(body, known), LIMITS.error) }, false);
+}
+
+/** The error row for a thread bb reports failed outside any turn the pump read. */
+export function failureRow(cursorSeq: number, text: string | null, known: readonly string[]) {
+  return row(`failed:${cursorSeq}`, { type: "error", body: errorBody(text, known) }, false);
+}
+
+const contentOf = (outbox: OutboxRow) => JSON.parse(outbox.content) as ActivityContent;
+const isFinished = (outbox: OutboxRow) => outbox.kind === "action" && !outbox.ephemeral;
+const isFinal = (outbox: OutboxRow) => outbox.kind === "response" || outbox.kind === "error";
+
+/**
+ * The activity a claimed group posts as: one row as itself; several finished
+ * steps as one action listing them.
+ */
+export function postContent(rows: readonly OutboxRow[]): {
+  content: ActivityContent;
+  ephemeral: boolean;
 } {
-  const lastDone = pending.findLastIndex(
-    (candidate) => candidate.kind === "action" && !candidate.ephemeral,
+  if (rows.length === 1) return { content: contentOf(rows[0]!), ephemeral: rows[0]!.ephemeral };
+  const steps = rows.map(contentOf).filter((content) => content.type === "action");
+  const lines = steps.map(
+    (step) =>
+      `- ${step.action} \`${step.parameter.replace(/`/g, "'")}\`${step.result ? ` → ${step.result}` : ""}`,
   );
-  if (lastDone >= 0) {
-    return { post: coalesce(pending.slice(0, lastDone + 1)), keep: pending.slice(lastDone + 1) };
-  }
-  const post = coalesce(pending);
-  if (post?.kind === "action" && post.ephemeral) {
-    const thought = pending.findLast((candidate) => candidate.kind === "thought");
-    if (thought !== undefined) return { post: thought, keep: [post] };
-  }
-  return { post, keep: [] };
+  return {
+    content: {
+      type: "action",
+      action: `Ran ${steps.length} steps`,
+      parameter: clip(steps.map((step) => step.parameter).join("; "), LIMITS.parameter),
+      result: clip(lines.join("\n"), LIMITS.result),
+    },
+    ephemeral: false,
+  };
 }
+
+/** What the poster does next with a session's outbox. */
+export type PostPlan =
+  | { kind: "idle" }
+  | { kind: "wait"; until: number }
+  /** Rows a crash or a failure left claimed: send them again under the same key. */
+  | { kind: "resend"; postKey: string; rows: OutboxRow[]; stream: boolean }
+  | { kind: "post"; postKey: string; claim: OutboxRow[]; drop: OutboxRow[]; stream: boolean };
+
+const plan = (claim: OutboxRow[], drop: OutboxRow[], stream: boolean): PostPlan => ({
+  kind: "post",
+  postKey: `o:${claim[0]!.id}`,
+  claim,
+  drop,
+  stream,
+});
 
 /**
- * The streaming budget for one Linear workspace. Linear allows an OAuth app
- * 5,000 requests an hour per app user, and every session in a workspace acts
- * as the same app user, so the bucket is per workspace.
+ * Picks the next post from a session's outbox, oldest rows first.
  *
- * - `ratePerHour` refills it: 3,000/h for streamed thoughts and actions,
- *   leaving 2,000/h for acknowledgements, responses, errors, links, issue
- *   updates and token refreshes.
- * - Acknowledgements, responses and errors never wait, but they spend tokens,
- *   so a burst of them slows streaming down rather than overrunning Linear.
- * - A 429 blocks the workspace until its `Retry-After`.
+ * - A turn's end flushes at once: the finished steps before it as one action,
+ *   then the response or error. Thoughts and running steps before it go.
+ * - Otherwise one post per SESSION_INTERVAL_MS: the finished steps so far as
+ *   one action, else the newest thought or running step (Linear would replace
+ *   the older ones anyway).
+ * - bb finishes a reasoning item at the moment the next step starts, so that
+ *   step would replace the thought before Linear ever showed it: the thought
+ *   posts first and the step waits one interval.
  */
-export class Budget {
-  private tokens: number;
-  private updatedAt: number;
-  private blockedUntil = 0;
-  private readonly ratePerHour: number;
-  private readonly burst: number;
-
-  constructor(ratePerHour: number, burst: number, now: number) {
-    this.ratePerHour = ratePerHour;
-    this.burst = burst;
-    this.tokens = burst;
-    this.updatedAt = now;
+export function planPost(outbox: readonly OutboxRow[], now: number, lastPostAt: number): PostPlan {
+  const claimed = outbox.filter((entry) => entry.postKey !== null);
+  if (claimed.length > 0) {
+    const postKey = claimed[0]!.postKey!;
+    const rows = claimed.filter((entry) => entry.postKey === postKey);
+    return {
+      kind: "resend",
+      postKey,
+      rows,
+      stream: !rows.some(isFinal) && rows.every((r) => r.ephemeral),
+    };
   }
-
-  private refill(now: number): void {
-    const elapsed = Math.max(0, now - this.updatedAt);
-    this.tokens = Math.min(this.burst, this.tokens + (elapsed * this.ratePerHour) / 3_600_000);
-    this.updatedAt = now;
+  if (outbox.length === 0) return { kind: "idle" };
+  const final = outbox.findIndex(isFinal);
+  if (final >= 0) {
+    const before = outbox.slice(0, final);
+    const steps = before.filter(isFinished);
+    const stale = before.filter((entry) => !isFinished(entry));
+    return steps.length > 0 ? plan(steps, stale, false) : plan([outbox[final]!], stale, false);
   }
-
-  /** Spends a token for a streamed post when one is free and Linear has not blocked us. */
-  tryTake(now: number): boolean {
-    if (now < this.blockedUntil) return false;
-    this.refill(now);
-    if (this.tokens < 1) return false;
-    this.tokens -= 1;
-    return true;
+  if (now < lastPostAt + SESSION_INTERVAL_MS)
+    return { kind: "wait", until: lastPostAt + SESSION_INTERVAL_MS };
+  const lastDone = outbox.findLastIndex(isFinished);
+  if (lastDone >= 0) {
+    const upTo = outbox.slice(0, lastDone + 1);
+    return plan(
+      upTo.filter(isFinished),
+      upTo.filter((entry) => !isFinished(entry)),
+      true,
+    );
   }
-
-  /** Spends a token for a post that does not wait; the balance may go negative. */
-  charge(now: number): void {
-    this.refill(now);
-    this.tokens -= 1;
+  const newest = outbox.at(-1)!;
+  const thought = outbox.findLast((entry) => entry.kind === "thought");
+  if (newest.kind === "action" && thought !== undefined) {
+    return plan(
+      [thought],
+      outbox.filter((entry) => entry !== thought && entry !== newest),
+      true,
+    );
   }
-
-  block(until: number): void {
-    this.blockedUntil = Math.max(this.blockedUntil, until);
-  }
-
-  blockedAt(now: number): number | null {
-    return now < this.blockedUntil ? this.blockedUntil : null;
-  }
+  return plan([newest], outbox.slice(0, -1), true);
 }
 
-/** Streamed posts per workspace and hour, and the burst a quiet workspace may spend at once. */
-export const STREAM_RATE_PER_HOUR = 3_000;
-export const STREAM_BURST = 20;
 /** The gap between two streamed posts of one session. */
 export const SESSION_INTERVAL_MS = 5_000;

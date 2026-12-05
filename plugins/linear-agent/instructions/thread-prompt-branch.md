@@ -1,0 +1,1 @@
+- **Commit on the branch `{{branchName}}`,** the name Linear gave this issue; Linear links branches and pull requests to the issue by it. Before your first commit, switch this worktree to that branch: create it from the current commit, or rename the worktree's branch.

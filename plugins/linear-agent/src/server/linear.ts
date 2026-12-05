@@ -11,6 +11,7 @@ import {
   IDENTITY_QUERY,
   Identity,
   LINEAR_AUTHORIZE_URL,
+  LinearRateLimited,
   type LinearRequestError,
   OAuthTokenError,
   requestToken,
@@ -18,6 +19,7 @@ import {
   VIEWER_QUERY,
   Viewer,
 } from "./linear-http.ts";
+import { type CallKind, DEFAULT_BLOCK_MS, RateGate } from "./rate-gate.ts";
 import { callbackUrl, type Settings } from "./settings.ts";
 import type { Installation, Store } from "./store.ts";
 
@@ -81,11 +83,16 @@ export class Linear extends Context.Service<
     accessToken(organizationId: string): Effect.Effect<string, TokenUnavailable>;
     /** Refreshes every token due soon. Failures are recorded on the installation. */
     refreshDue(): Effect.Effect<{ refreshed: number; failed: number }>;
-    /** Runs a GraphQL operation as the workspace's app user. */
+    /**
+     * Runs a GraphQL operation as the workspace's app user, through the
+     * workspace's rate gate (rate-gate.ts). A closed gate fails at once with
+     * `LinearRateLimited` naming when to try again; nothing waits here.
+     */
     request<S extends Schema.Top & { readonly DecodingServices: never }>(
       organizationId: string,
       operation: { query: string; variables?: Record<string, unknown> },
       schema: S,
+      kind?: CallKind,
     ): Effect.Effect<S["Type"], LinearCallError>;
     /** Smoke test: the app user the workspace's token acts as. */
     viewer(organizationId: string): Effect.Effect<{ id: string; name: string }, LinearCallError>;
@@ -354,7 +361,26 @@ export class Linear extends Context.Service<
           return { refreshed, failed };
         });
 
+        const gate = new RateGate();
         const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
+          organizationId: string,
+          operation: { query: string; variables?: Record<string, unknown> },
+          schema: S,
+          kind: CallKind = "normal",
+        ): Effect.Effect<S["Type"], LinearCallError> => {
+          const wait = gate.take(organizationId, now(), kind);
+          if (wait > 0) return Effect.fail(new LinearRateLimited({ retryAfterMs: wait }));
+          return authorized(organizationId, operation, schema).pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                if (error._tag !== "LinearRateLimited") return;
+                const at = now();
+                gate.block(organizationId, at + (error.retryAfterMs ?? DEFAULT_BLOCK_MS), at);
+              }),
+            ),
+          );
+        };
+        const authorized = <S extends Schema.Top & { readonly DecodingServices: never }>(
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,

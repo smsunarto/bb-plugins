@@ -6,14 +6,10 @@
  */
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
+import type { ActivityContent } from "./activities.ts";
 import { Linear } from "./linear.ts";
-
-/** The activity content types an agent may create. `prompt` is the user's. */
-export type ActivityContent =
-  | { type: "thought"; body: string }
-  | { type: "action"; action: string; parameter: string; result?: string }
-  | { type: "response"; body: string }
-  | { type: "error"; body: string };
+import { LinearGraphqlError } from "./linear-http.ts";
+import type { CallKind } from "./rate-gate.ts";
 
 export interface ActivityInput {
   sessionId: string;
@@ -46,6 +42,7 @@ const ISSUE_START = `query IssueStart($id: String!) {
   issue(id: $id) {
     id
     identifier
+    title
     branchName
     state { id type }
     team { id key states(filter: { type: { eq: "started" } }) { nodes { id name position } } }
@@ -59,10 +56,31 @@ const ISSUE_MOVE = `mutation IssueMove($id: String!, $stateId: String!) {
 const Success = (field: string) =>
   Schema.Struct({ [field]: Schema.Struct({ success: Schema.Boolean }) });
 
+/**
+ * Runs a mutation and requires `success: true`: Linear answers some refusals
+ * with a valid envelope and `success: false`, which must not count as done.
+ */
+const mutate = (
+  organizationId: string,
+  field: string,
+  operation: { query: string; variables: Record<string, unknown> },
+  kind: CallKind = "normal",
+) =>
+  Linear.use((linear) => linear.request(organizationId, operation, Success(field), kind)).pipe(
+    Effect.flatMap((data) =>
+      (data as Record<string, { success: boolean }>)[field]?.success === true
+        ? Effect.void
+        : Effect.fail(
+            new LinearGraphqlError({ status: 200, messages: [`${field} answered success: false`] }),
+          ),
+    ),
+  );
+
 export const IssueStart = Schema.Struct({
   issue: Schema.Struct({
     id: Schema.String,
     identifier: Schema.String,
+    title: Schema.String,
     branchName: Schema.String,
     state: Schema.Struct({ id: Schema.String, type: Schema.String }),
     team: Schema.Struct({
@@ -88,49 +106,37 @@ export function startStateFor(issue: IssueStart["issue"]): { id: string; name: s
   return first === undefined ? null : { id: first.id, name: first.name };
 }
 
-export const createActivity = (organizationId: string, input: ActivityInput) =>
-  Linear.use((linear) =>
-    linear.request(
-      organizationId,
-      {
-        query: ACTIVITY_CREATE,
-        variables: {
-          input: {
-            id: activityId(input.sessionId, input.key),
-            agentSessionId: input.sessionId,
-            content: input.content,
-            ...(input.ephemeral ? { ephemeral: true } : {}),
-          },
+export const createActivity = (organizationId: string, input: ActivityInput, kind?: CallKind) =>
+  mutate(
+    organizationId,
+    "agentActivityCreate",
+    {
+      query: ACTIVITY_CREATE,
+      variables: {
+        input: {
+          id: activityId(input.sessionId, input.key),
+          agentSessionId: input.sessionId,
+          content: input.content,
+          ...(input.ephemeral ? { ephemeral: true } : {}),
         },
       },
-      Success("agentActivityCreate"),
-    ),
+    },
+    kind,
   );
 
 /**
- * `set` replaces the session's links (the thread link when it spawns); `add`
- * appends to them (the PR link). Linear refuses both in one update.
+ * Adds links to the session. Always additive (`addedExternalUrls`): a retried
+ * or late thread link can never remove the PR link, nor the other way round.
  */
-export const updateSessionUrls = (
+export const addSessionUrls = (
   organizationId: string,
   sessionId: string,
-  urls:
-    | { set: Array<{ label: string; url: string }> }
-    | { add: Array<{ label: string; url: string }> },
+  urls: Array<{ label: string; url: string }>,
 ) =>
-  Linear.use((linear) =>
-    linear.request(
-      organizationId,
-      {
-        query: SESSION_UPDATE,
-        variables: {
-          id: sessionId,
-          input: "set" in urls ? { externalUrls: urls.set } : { addedExternalUrls: urls.add },
-        },
-      },
-      Success("agentSessionUpdate"),
-    ),
-  );
+  mutate(organizationId, "agentSessionUpdate", {
+    query: SESSION_UPDATE,
+    variables: { id: sessionId, input: { addedExternalUrls: urls } },
+  });
 
 export const issueStart = (organizationId: string, issueId: string) =>
   Linear.use((linear) =>
@@ -138,10 +144,7 @@ export const issueStart = (organizationId: string, issueId: string) =>
   ).pipe(Effect.map((data) => data.issue));
 
 export const moveIssue = (organizationId: string, issueId: string, stateId: string) =>
-  Linear.use((linear) =>
-    linear.request(
-      organizationId,
-      { query: ISSUE_MOVE, variables: { id: issueId, stateId } },
-      Success("issueUpdate"),
-    ),
-  );
+  mutate(organizationId, "issueUpdate", {
+    query: ISSUE_MOVE,
+    variables: { id: issueId, stateId },
+  });

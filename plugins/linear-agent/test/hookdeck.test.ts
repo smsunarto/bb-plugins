@@ -866,4 +866,61 @@ describe("replaying deliveries Hookdeck dropped while the CLI was away", () => {
     );
     expect(project.retries).toHaveLength(1);
   });
+
+  test("finding 8: a retry Hookdeck answers without an event for our connection is tried again", async () => {
+    const { project, sourceId, missed } = ourProject();
+    project.requests.push({
+      id: "req_missed",
+      source_id: sourceId,
+      ingested_at: minutesAgo(30),
+      ignored: missed,
+    });
+    // The first retry creates no event (the CLI dropped again as it was sent).
+    project.retryAnswers.push({ request: { id: "req_missed" }, events: null });
+    const api = fakeLinear({ hookdeck: project });
+    const { harness } = await running({}, { fetch: api.fetch });
+    await waitFor(
+      () => status(harness),
+      (s) => connected(s) && s.replay !== null,
+    );
+    expect(project.retries).toHaveLength(1);
+    // The next connect sweeps again: the unconfirmed request is retried, this time for good.
+    await harness.behavior.setSettings({ hookdeckApiKey: "SENTINEL-second-hookdeck-key" });
+    await waitFor(
+      async () => project.retries.length,
+      (n) => n === 2,
+    );
+    expect(project.retries.every((r) => r.requestId === "req_missed")).toBe(true);
+  });
+
+  test(
+    "finding 8: a request too new to be settled is looked at again while the tunnel stays connected",
+    { timeout: 20_000 },
+    async () => {
+      const { project, sourceId, missed } = ourProject();
+      // 55 s old: Hookdeck has not counted its ignored event yet.
+      const request = {
+        id: "req_fresh",
+        source_id: sourceId,
+        ingested_at: new Date(Date.now() - 55_000).toISOString(),
+        ignored: [] as typeof missed,
+      };
+      project.requests.push(request);
+      const api = fakeLinear({ hookdeck: project });
+      const { harness } = await running({}, { fetch: api.fetch });
+      await waitFor(
+        () => status(harness),
+        (s) => connected(s) && s.replay !== null,
+      );
+      expect(project.retries).toHaveLength(0);
+      request.ignored = missed;
+      const deadline = Date.now() + 12_000;
+      while (project.retries.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(project.retries).toEqual([
+        { requestId: "req_fresh", webhookIds: [project.connections[0]!.id] },
+      ]);
+    },
+  );
 });

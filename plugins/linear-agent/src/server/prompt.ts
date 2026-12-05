@@ -24,12 +24,12 @@ export interface PromptInput {
 const fence = (text: string) => text.replace(/<\/(linear-context|linear-guidance)>/gi, "<\\/$1>");
 
 /**
- * Guidance appears inside `promptContext` already; it is repeated as its own
- * block, team rules first, only when `promptContext` lacks it.
+ * The webhook's structured guidance as its own block, team rules first. It is
+ * always included: whether `promptContext` also carries it cannot be told
+ * from text the issue's author controls.
  */
 function guidanceBlock(input: PromptInput): string {
   if (input.guidance.length === 0) return "";
-  if (input.promptContext?.includes("<guidance")) return "";
   const ordered = [...input.guidance].sort(
     (a, b) => Number(b.origin.type === "Team") - Number(a.origin.type === "Team"),
   );
@@ -41,10 +41,9 @@ function guidanceBlock(input: PromptInput): string {
   return `\n<linear-guidance>\n${rules.join("\n")}\n</linear-guidance>`;
 }
 
-/** Linear's branch name, else the lower-cased identifier, which Linear also links by. */
-export function branchFor(input: Pick<PromptInput, "identifier" | "branchName">): string {
-  return input.branchName || input.identifier.toLowerCase();
-}
+/** The git rule for Linear's branch name (thread-prompt-branch.md); none when Linear gave none. */
+const branchRule = (branchName: string | null) =>
+  branchName ? `\n${files.read("thread-prompt-branch", { branchName }).trimEnd()}` : "";
 
 export function threadPrompt(input: PromptInput): string {
   const context =
@@ -52,7 +51,7 @@ export function threadPrompt(input: PromptInput): string {
     `<issue identifier="${input.identifier}"><title>${input.title ?? ""}</title></issue>`;
   return files.read("thread-prompt", {
     identifier: input.identifier,
-    branchName: branchFor(input),
+    branchRule: branchRule(input.branchName),
     promptContext: fence(context),
     guidance: guidanceBlock(input),
   });
