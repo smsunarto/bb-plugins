@@ -1,0 +1,520 @@
+/**
+ * Fakes for the session tests: Linear's agent API (scriptable failures,
+ * delays and issue state), bb's thread SDK (events, spawns, listing, status,
+ * pull requests), and a harness that loads the plugin with a workspace
+ * installed. They use only the plugin's public surface (webhooks, bb events,
+ * the CLI, the store's session rows), so review-findings.test.ts runs against
+ * earlier versions of the plugin too (scripts/review-proof.ts).
+ */
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { expect } from "vitest";
+import { fakeLinear, loadPlugin, sign } from "./fixtures.ts";
+
+export const realClock = {
+  get now() {
+    return Date.now();
+  },
+};
+
+export interface Activity {
+  id: string;
+  agentSessionId: string;
+  content: Record<string, unknown> & { type: string };
+  ephemeral?: boolean;
+}
+
+type Op = "AgentActivityCreate" | "AgentSessionUpdate" | "IssueStart" | "IssueMove";
+/** A canned answer that replaces one call's success. */
+export type Failure =
+  | { status: number; retryAfterS?: number }
+  | "success-false"
+  | { hold: Promise<void> };
+
+export interface IssueModel {
+  id: string;
+  identifier: string;
+  title: string;
+  branchName: string;
+  stateType: string;
+  teamKey: string;
+}
+
+export interface LinearScript {
+  issue?: Partial<IssueModel>;
+  /** Per operation, failures consumed in order before calls succeed. */
+  fail?: Partial<Record<Op, Failure[]>>;
+  /** Failures for one session's activities only, by session id. */
+  failSession?: Record<string, Failure[]>;
+}
+
+/**
+ * A fake Linear that answers the agent operations, records them in order with
+ * their time, and refuses an activity id it already holds, as an idempotent
+ * API would.
+ */
+export function agentLinear(script: LinearScript = {}) {
+  const ops: Array<{ op: string; at: number; variables: Record<string, unknown> }> = [];
+  const activities: Array<Activity & { at: number }> = [];
+  const issue: IssueModel = {
+    id: "issue-1",
+    identifier: "ENG-42",
+    title: "Fix login redirect",
+    branchName: "scott/eng-42-fix-login",
+    stateType: "backlog",
+    teamKey: "ENG",
+    ...script.issue,
+  };
+  const fail: Partial<Record<Op, Failure[]>> = { ...script.fail };
+  const failSession: Record<string, Failure[]> = { ...script.failSession };
+  const answer = async (failure: Failure, field: string) => {
+    if (failure === "success-false") return { body: { data: { [field]: { success: false } } } };
+    if ("hold" in failure) {
+      await failure.hold;
+      return null;
+    }
+    return {
+      status: failure.status,
+      headers: (failure.retryAfterS === undefined
+        ? {}
+        : { "retry-after": String(failure.retryAfterS) }) as Record<string, string>,
+      body:
+        failure.status === 429
+          ? { errors: [{ message: "rate limited", extensions: { code: "RATELIMITED" } }] }
+          : {},
+    };
+  };
+  const linear = fakeLinear({
+    graphql: async ({ query, variables }) => {
+      const op = (/(?:query|mutation) (\w+)/.exec(query)?.[1] ?? "unknown") as Op;
+      ops.push({ op, at: Date.now(), variables });
+      const field = {
+        AgentActivityCreate: "agentActivityCreate",
+        AgentSessionUpdate: "agentSessionUpdate",
+        IssueStart: "issue",
+        IssueMove: "issueUpdate",
+      }[op];
+      const input = variables.input as Activity | undefined;
+      const queued =
+        op === "AgentActivityCreate" && input && failSession[input.agentSessionId]?.length
+          ? failSession[input.agentSessionId]!.shift()
+          : fail[op]?.shift();
+      if (queued !== undefined) {
+        const reply = await answer(queued, field ?? "unknown");
+        if (reply !== null) return reply;
+      }
+      switch (op) {
+        case "AgentActivityCreate": {
+          const activity = variables.input as Activity;
+          if (activities.some((a) => a.id === activity.id)) {
+            return { status: 400, body: { errors: [{ message: "Entity already exists" }] } };
+          }
+          activities.push({ ...activity, at: Date.now() });
+          return { body: { data: { agentActivityCreate: { success: true } } } };
+        }
+        case "AgentSessionUpdate":
+          return { body: { data: { agentSessionUpdate: { success: true } } } };
+        case "IssueStart":
+          return {
+            body: {
+              data: {
+                issue: {
+                  id: issue.id,
+                  identifier: issue.identifier,
+                  title: issue.title,
+                  branchName: issue.branchName,
+                  state: { id: `state-${issue.stateType}`, type: issue.stateType },
+                  team: {
+                    id: "team-1",
+                    key: issue.teamKey,
+                    states: {
+                      nodes: [
+                        { id: "state-review", name: "In Review", position: 3 },
+                        { id: "state-progress", name: "In Progress", position: 1 },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          };
+        case "IssueMove":
+          issue.stateType = "started";
+          return { body: { data: { issueUpdate: { success: true } } } };
+        default:
+          return { status: 400, body: { errors: [{ message: `unexpected ${op}` }] } };
+      }
+    },
+  });
+  return {
+    ...linear,
+    ops,
+    activities,
+    issue,
+    fail,
+    failSession,
+    opsNamed: (name: Op) => ops.filter((o) => o.op === name),
+    of: (sessionId: string) => activities.filter((a) => a.agentSessionId === sessionId),
+  };
+}
+
+export type EventRow = { seq: number; type: string; data: unknown };
+
+export interface ThreadWorld {
+  /** Each thread's events; `default` answers threads with no entry. */
+  events: Map<string, EventRow[]>;
+  status: Map<string, "active" | "idle" | "error">;
+  /** Threads bb archived. */
+  archived: Set<string>;
+  spawns: Array<Record<string, unknown>>;
+  /** Pull requests by environment id. */
+  prs: Map<string, { number: number; url: string }>;
+  prCalls: string[][];
+  /** Threads bb already holds, newest first, as an interrupted spawn leaves them. */
+  existing: Array<{ id: string; projectId: string; sessionId: string; archived?: boolean }>;
+  spawnDelayMs: number;
+  /** Called as a spawn is provisioning, before it returns. */
+  onSpawn?: () => void;
+  /** Event reads to fail before they work, per thread. */
+  failEventReads: Map<string, number>;
+  /** A read of this thread's events waits for this promise. */
+  holdEvents: Map<string, Promise<void>>;
+  eventReads: string[];
+}
+
+export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
+  return {
+    events: new Map(),
+    status: new Map(),
+    archived: new Set(),
+    spawns: [],
+    prs: new Map(),
+    prCalls: [],
+    existing: [],
+    spawnDelayMs: 0,
+    failEventReads: new Map(),
+    holdEvents: new Map(),
+    eventReads: [],
+    ...partial,
+  };
+}
+
+const page = <T>(items: readonly T[], args: { limit?: number; offset?: number }) =>
+  items.slice(args.offset ?? 0, (args.offset ?? 0) + Math.min(args.limit ?? 200, 200));
+
+/** bb's thread SDK as the plugin uses it, over `world`. */
+export function threadSdk(world: ThreadWorld) {
+  return {
+    threads: {
+      spawn: async (args: Record<string, unknown>) => {
+        world.spawns.push(args);
+        const id = `thr_${world.spawns.length}`;
+        world.onSpawn?.();
+        if (world.spawnDelayMs > 0) await new Promise((r) => setTimeout(r, world.spawnDelayMs));
+        return makeThreadResponse({
+          id,
+          projectId: args.projectId as string,
+          environmentId: `env_${id}`,
+          status: "active",
+        });
+      },
+      events: {
+        list: async (args: { threadId: string; afterSeq?: string; limit?: string }) => {
+          world.eventReads.push(args.threadId);
+          // As bb 0.51 does.
+          if (Number(args.limit ?? 100) > 100) {
+            throw new Error("HTTP 400: Thread event limit cannot exceed 100");
+          }
+          const hold = world.holdEvents.get(args.threadId);
+          if (hold) await hold;
+          const failures = world.failEventReads.get(args.threadId) ?? 0;
+          if (failures > 0) {
+            world.failEventReads.set(args.threadId, failures - 1);
+            throw new Error("HTTP 503: bb is busy");
+          }
+          const rows = world.events.get(args.threadId) ?? world.events.get("default") ?? [];
+          return rows
+            .filter((row) => row.seq > Number(args.afterSeq ?? 0))
+            .slice(0, Number(args.limit ?? 100));
+        },
+      },
+      output: async () => ({ output: "fallback output" }),
+      get: async (args: { threadId: string }) => ({
+        ...makeThreadResponse({
+          id: args.threadId,
+          status: world.status.get(args.threadId) ?? "active",
+          environmentId: `env_${args.threadId}`,
+        }),
+        ...(world.archived.has(args.threadId) ? { archivedAt: Date.now() } : {}),
+      }),
+      // Newest first, `archived` selects the archive, paged by limit (at most 200) and offset.
+      list: async (args: {
+        projectId: string;
+        archived?: boolean;
+        limit?: number;
+        offset?: number;
+      }) =>
+        page(
+          world.existing.filter(
+            (thread) =>
+              thread.projectId === args.projectId && !!thread.archived === !!args.archived,
+          ),
+          args,
+        ).map((thread) =>
+          makeThreadResponse({
+            id: thread.id,
+            projectId: thread.projectId,
+            environmentId: `env_${thread.id}`,
+            status: "active",
+          }),
+        ),
+      experimental_listPluginMetadata: async (args: { threadIds: readonly string[] }) => ({
+        threads: world.existing
+          .filter((thread) => args.threadIds.includes(thread.id))
+          .map((thread) => ({
+            threadId: thread.id,
+            metadata: { linearAgentSessionId: thread.sessionId },
+          })),
+      }),
+    },
+    projects: {
+      get: async (args: { projectId: string }) => ({
+        id: args.projectId,
+        sources: [
+          { id: "src_other", hostId: "host_other", isDefault: false },
+          { id: "src_main", hostId: "host_main", isDefault: true },
+        ],
+      }),
+    },
+    plugins: {
+      callRpc: async (args: { input: { keys: string[] } }) => {
+        world.prCalls.push(args.input.keys);
+        return Object.fromEntries(
+          args.input.keys.map((key) => {
+            const pr = world.prs.get(key);
+            return [
+              key,
+              pr
+                ? { outcome: "available", pullRequest: { ...pr, title: "Fix login" } }
+                : { outcome: "absent" },
+            ];
+          }),
+        );
+      },
+    },
+  };
+}
+
+export function createdEvent(
+  timestamp: number,
+  overrides: {
+    sessionId?: string;
+    teamKey?: string | null;
+    organizationId?: string;
+    promptContext?: string;
+    guidance?: unknown;
+    issue?: false;
+  } = {},
+) {
+  return JSON.stringify({
+    type: "AgentSessionEvent",
+    action: "created",
+    organizationId: overrides.organizationId ?? "org-1",
+    oauthClientId: "client-123",
+    appUserId: "app-user-1",
+    createdAt: new Date(timestamp).toISOString(),
+    webhookTimestamp: timestamp,
+    webhookId: "webhook-1",
+    agentSession: {
+      id: overrides.sessionId ?? "session-1",
+      issueId: "issue-1",
+      status: "pending",
+      url: "https://linear.app/acme/session/abc",
+      ...(overrides.issue === false
+        ? {}
+        : {
+            issue: {
+              id: "issue-1",
+              identifier: "ENG-42",
+              title: "Fix login redirect",
+              url: "https://linear.app/acme/issue/ENG-42",
+              ...(overrides.teamKey === null
+                ? {}
+                : { team: { id: "team-1", key: overrides.teamKey ?? "ENG", name: "Engineering" } }),
+            },
+          }),
+    },
+    promptContext:
+      overrides.promptContext ??
+      '<issue identifier="ENG-42"><title>Fix login redirect</title><description>Users land on /404.</description></issue>',
+    guidance: overrides.guidance ?? [
+      {
+        body: "Open PRs as drafts.",
+        origin: { type: "Team", team: { key: "ENG", name: "Engineering" } },
+      },
+      { body: "Write tests.", origin: { type: "Organization" } },
+    ],
+  });
+}
+
+/** A command item's started and completed events. */
+export function commandEvents(seq: number, command: string, exitCode = 0): EventRow[] {
+  const item = { type: "commandExecution", id: `cmd-${seq}`, command };
+  return [
+    { seq, type: "item/started", data: { item: { ...item, status: "inProgress" } } },
+    {
+      seq: seq + 1,
+      type: "item/completed",
+      data: { item: { ...item, status: "completed", exitCode } },
+    },
+  ];
+}
+
+export function turnEvents(
+  start: number,
+  items: EventRow[],
+  reply: string | null,
+  status = "completed",
+): EventRow[] {
+  return [
+    { seq: start, type: "turn/started", data: {} },
+    ...items,
+    ...(reply === null
+      ? []
+      : [
+          {
+            seq: start + items.length + 1,
+            type: "item/completed",
+            data: { item: { type: "agentMessage", id: "msg", text: reply } },
+          },
+        ]),
+    { seq: start + items.length + 2, type: "turn/completed", data: { status } },
+  ];
+}
+
+export async function waitFor<T>(
+  read: () => T | Promise<T>,
+  done: (value: T) => boolean,
+  timeoutMs = 8_000,
+): Promise<T> {
+  const until = Date.now() + timeoutMs;
+  let value = await read();
+  while (!done(value) && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    value = await read();
+  }
+  if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)?.slice(0, 2000)}`);
+  return value;
+}
+
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export const SETTINGS = {
+  defaultProject: "proj_default",
+  projectMap: "ENG=proj_eng\nOPS=proj_ops",
+};
+
+type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
+
+/** Every service but the Hookdeck tunnel, whatever the plugin version names them. */
+export const sessionServices = (harness: Loaded["harness"]) =>
+  harness.registrations.services.map((s) => s.name).filter((name) => name !== "hookdeck-tunnel");
+
+export async function status(harness: Loaded["harness"]) {
+  return JSON.parse(
+    (await harness.behavior.runCli(["status", "--json", "--sessions", "50"])).stdout,
+  ) as {
+    listener: { state: string; port?: number };
+    sessions: {
+      list: Array<{ sessionId?: string; issue?: string; state: string; threadId: string | null }>;
+    };
+    replay: { retried: number; error: string | null } | null;
+  };
+}
+
+/** Installs org-N directly, as a finished OAuth callback would. */
+export function seedWorkspace(store: Loaded["store"], organizationId: string, now: number) {
+  store.putInstallation(
+    {
+      organizationId,
+      organizationName: organizationId,
+      organizationUrlKey: organizationId,
+      appUserId: "app-user-1",
+      appUserName: "bb",
+      accessToken: `access-${organizationId}`,
+      refreshToken: `refresh-${organizationId}`,
+      expiresAt: now + 24 * 60 * 60_000,
+      scope: "read,write,app:assignable,app:mentionable",
+    },
+    now,
+  );
+}
+
+export interface Started {
+  loaded: Loaded;
+  world: ThreadWorld;
+  linear: ReturnType<typeof agentLinear>;
+  deliver: (body: string, delivery?: string) => Promise<Response>;
+  run: (names?: string[]) => void;
+  stop: () => Promise<void>;
+}
+
+/** Loads the plugin with org-1 installed; `before` seeds the store before services run. */
+export async function startPlugin(
+  options: {
+    world?: ThreadWorld;
+    linear?: ReturnType<typeof agentLinear>;
+    settings?: Record<string, string | number>;
+    clock?: { now: number };
+    services?: boolean;
+    before?: (loaded: Loaded) => void;
+  } = {},
+): Promise<Started> {
+  const world = options.world ?? threadWorld();
+  const linear = options.linear ?? agentLinear();
+  const loaded = await loadPlugin({
+    fetch: linear.fetch,
+    clock: options.clock ?? realClock,
+    settings: { ...SETTINGS, ...options.settings },
+    sdk: threadSdk(world) as never,
+  });
+  const now = options.clock?.now ?? Date.now();
+  seedWorkspace(loaded.store, "org-1", now);
+  options.before?.(loaded);
+  const running: Array<ReturnType<Loaded["harness"]["behavior"]["runService"]>> = [];
+  const run = (names = sessionServices(loaded.harness)) => {
+    for (const name of names) running.push(loaded.harness.behavior.runService(name));
+  };
+  if (options.services !== false) run();
+  const stop = async () => {
+    for (const service of running) service.controller.abort();
+    await Promise.allSettled(running.map((service) => service.done));
+    await loaded.harness.lifecycle.dispose();
+  };
+  const port = async () =>
+    (
+      await waitFor(
+        () => status(loaded.harness),
+        (s) => s.listener.state === "listening",
+      )
+    ).listener.port;
+  const deliver = async (body: string, delivery: string = crypto.randomUUID()) =>
+    fetch(`http://127.0.0.1:${await port()}/linear/webhook`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "linear-signature": sign(body),
+        "linear-delivery": delivery,
+        "linear-event": "AgentSessionEvent",
+      },
+      body,
+    });
+  return { loaded, world, linear, deliver, run, stop };
+}
+
+/** Every activity text posted, for leak checks. */
+export const postedText = (linear: ReturnType<typeof agentLinear>) =>
+  linear.activities.map((a) => JSON.stringify(a.content)).join("\n");
+
+export function expectNoSecret(text: string, secrets: readonly string[]) {
+  for (const secret of secrets) expect(text).not.toContain(secret);
+}

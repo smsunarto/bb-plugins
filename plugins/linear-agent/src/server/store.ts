@@ -51,26 +51,31 @@ const MIGRATIONS = [
     processed_at INTEGER
   )`,
   `CREATE INDEX webhook_events_received_at ON webhook_events (received_at)`,
-  // Phase 2: the session worker processes the log. `process_outcome` says what
-  // processing did; retries wait until `next_attempt_at`.
+  // Phase 2. Ingest turns each logged event into a session row and records
+  // what it did in `process_outcome`; the session lanes take it from there.
   `ALTER TABLE webhook_events ADD COLUMN process_outcome TEXT`,
-  `ALTER TABLE webhook_events ADD COLUMN process_attempts INTEGER NOT NULL DEFAULT 0`,
-  `ALTER TABLE webhook_events ADD COLUMN next_attempt_at INTEGER`,
-  `ALTER TABLE webhook_events ADD COLUMN process_error TEXT`,
   `CREATE INDEX webhook_events_pending ON webhook_events (seq) WHERE processed_at IS NULL`,
+  // One row per Linear agent session (session-store.ts documents the columns).
+  // Each lane's `*_due_at` is when it next has work for the row; NULL is none.
   `CREATE TABLE agent_sessions (
     session_id TEXT PRIMARY KEY,
     organization_id TEXT NOT NULL,
     event_seq INTEGER NOT NULL,
     webhook_timestamp INTEGER NOT NULL,
+    session_url TEXT,
     issue_id TEXT,
     issue_identifier TEXT,
     issue_title TEXT,
     team_key TEXT,
-    session_url TEXT,
+    branch_name TEXT,
+    issue_read INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL,
     ack_at INTEGER,
     ack_lag_ms INTEGER,
+    ack_attempts INTEGER NOT NULL DEFAULT 0,
+    ack_due_at INTEGER,
+    start_attempts INTEGER NOT NULL DEFAULT 0,
+    start_due_at INTEGER,
     project_id TEXT,
     thread_id TEXT UNIQUE,
     environment_id TEXT,
@@ -78,8 +83,16 @@ const MIGRATIONS = [
     links_set INTEGER NOT NULL DEFAULT 0,
     issue_checked INTEGER NOT NULL DEFAULT 0,
     pr_url TEXT,
+    pr_checked_at INTEGER,
     cursor_seq INTEGER NOT NULL DEFAULT 0,
-    answered_seq INTEGER NOT NULL DEFAULT 0,
+    pump_gen INTEGER NOT NULL DEFAULT 1,
+    pump_done_gen INTEGER NOT NULL DEFAULT 0,
+    turn_state TEXT NOT NULL DEFAULT 'none',
+    turn_message TEXT,
+    failed_text TEXT,
+    mirror_due_at INTEGER,
+    mirror_failures INTEGER NOT NULL DEFAULT 0,
+    last_post_at INTEGER NOT NULL DEFAULT 0,
     last_activity_at INTEGER,
     last_activity_type TEXT,
     activity_count INTEGER NOT NULL DEFAULT 0,
@@ -87,10 +100,29 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX agent_sessions_state ON agent_sessions (state, updated_at)`,
+  `CREATE INDEX agent_sessions_state ON agent_sessions (state, created_at)`,
+  `CREATE INDEX agent_sessions_ack_due ON agent_sessions (ack_due_at) WHERE ack_due_at IS NOT NULL`,
+  `CREATE INDEX agent_sessions_start_due ON agent_sessions (start_due_at) WHERE start_due_at IS NOT NULL`,
+  `CREATE INDEX agent_sessions_mirror_due ON agent_sessions (mirror_due_at) WHERE mirror_due_at IS NOT NULL`,
+  // Activities a session's thread produced and Linear has not accepted yet, in
+  // order. A row is written with the cursor that read it and deleted once posted.
+  `CREATE TABLE session_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ephemeral INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    post_key TEXT,
+    UNIQUE (session_id, source_key)
+  )`,
+  // Hookdeck requests the replay looked at. `retried` and `nothing-to-retry`
+  // are final; `unconfirmed` (a retry Hookdeck answered without an event for
+  // our connection) is retried on a later sweep, up to `attempts`.
   `CREATE TABLE hookdeck_replays (
     request_id TEXT PRIMARY KEY,
     outcome TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
     checked_at INTEGER NOT NULL
   )`,
   `CREATE TABLE plugin_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,

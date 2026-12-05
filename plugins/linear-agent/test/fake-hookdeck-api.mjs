@@ -23,7 +23,7 @@ function listRequests(requests, query) {
 }
 
 /** GET /requests/{id}/ignored_events and POST /requests/{id}/retry; null for other paths. */
-function requestRoute(requests, retries, method, pathname, body) {
+function requestRoute(requests, retries, retryAnswers, method, pathname, body) {
   const match = /^\/requests\/([^/]+)\/(ignored_events|retry)$/.exec(pathname);
   const request = match && requests.find((r) => r.id === decodeURIComponent(match[1]));
   if (!request) return null;
@@ -35,7 +35,14 @@ function requestRoute(requests, retries, method, pathname, body) {
   }
   if (method === "POST" && match[2] === "retry") {
     retries.push({ requestId: request.id, webhookIds: body?.webhook_ids ?? [] });
-    return { status: 200, body: { request_id: request.id } };
+    // As Hookdeck's RetryRequest: the events the retry created, which may be none.
+    const answer = retryAnswers.shift();
+    if (answer !== undefined) return { status: 200, body: answer };
+    const events = (body?.webhook_ids ?? []).map((webhookId, index) => ({
+      id: `evt_retry_${retries.length}_${index}`,
+      webhook_id: webhookId,
+    }));
+    return { status: 200, body: { request: { id: request.id }, events } };
   }
   return null;
 }
@@ -76,6 +83,8 @@ export function createProject(seed = {}) {
   const requests = [];
   /** Every retry the plugin asked for: `{requestId, webhookIds}`. */
   const retries = [];
+  /** Bodies the next retries answer with instead of their created events, in order. */
+  const retryAnswers = [];
   /** Answers this many GET /requests calls with HTTP 503 before serving them. */
   const outage = { requests: 0 };
   const models = (items) => ({ status: 200, body: { count: items.length, models: items } });
@@ -121,12 +130,12 @@ export function createProject(seed = {}) {
     const route = routes[`${method} ${pathname}`];
     if (route) return route(searchParams, body);
     return (
-      requestRoute(requests, retries, method, pathname, body) ?? {
+      requestRoute(requests, retries, retryAnswers, method, pathname, body) ?? {
         status: 404,
         body: { message: "not found" },
       }
     );
   }
 
-  return { handle, sources, destinations, connections, requests, retries, outage };
+  return { handle, sources, destinations, connections, requests, retries, retryAnswers, outage };
 }

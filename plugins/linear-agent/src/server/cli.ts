@@ -32,7 +32,6 @@ export interface CliDeps {
 }
 
 /** Sessions still worth watching come first; finished ones fill the rest of the list. */
-const ACTIVE_STATES = new Set(["new", "starting", "running"]);
 
 /** What a session is doing, in one word, from its row. */
 function sessionStatus(session: SessionRow): string {
@@ -100,12 +99,8 @@ export async function readStatus(deps: CliDeps, eventLimit: number, sessionLimit
         const lags = deps.store.ackLags(20);
         return { last: lags[0] ?? null, median: median(lags), samples: lags.length };
       })(),
-      list: (() => {
-        const recent = deps.store.recentSessions(Math.max(sessionLimit, 1) * 2);
-        const active = recent.filter((session) => ACTIVE_STATES.has(session.state));
-        const rest = recent.filter((session) => !ACTIVE_STATES.has(session.state));
-        return [...active, ...rest].slice(0, sessionLimit).map(sessionSummary);
-      })(),
+      // Active sessions first, chosen in SQL before the limit.
+      list: deps.store.statusSessions(sessionLimit).map(sessionSummary),
     },
     replay: (() => {
       const replay = deps.replay();

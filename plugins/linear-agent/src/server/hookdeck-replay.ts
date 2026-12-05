@@ -39,6 +39,21 @@ const RequestPage = Schema.Struct({
 const IgnoredPage = Schema.Struct({
   models: Schema.Array(Schema.Struct({ webhook_id: Schema.String, cause: Schema.String })),
 });
+/** POST /requests/{id}/retry: the events it created, which may be none. */
+const RetryResult = Schema.Struct({
+  events: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.Struct({ webhook_id: Schema.optional(Schema.String) }))),
+  ),
+});
+/**
+ * Hookdeck may not have counted a just-ingested request's ignored events yet:
+ * a request younger than this is looked at again before it is settled.
+ */
+const SETTLE_MS = 60_000;
+/** A retry Hookdeck answered without an event for our connection is tried this often. */
+const MAX_UNCONFIRMED = 3;
+/** When an unconfirmed retry is tried again while the tunnel stays connected. */
+const UNCONFIRMED_REVISIT_MS = 60_000;
 
 export interface ReplayDeps {
   fetch: typeof globalThis.fetch;
@@ -60,30 +75,15 @@ export interface ReplayResult {
   error: string | null;
   /** The sweep stopped at its page cap with requests left; run another. */
   more: boolean;
+  /** Some requests were not settled; sweep again at this time while connected. */
+  revisitAt: number | null;
 }
 
 class ApiFailure extends Error {}
 
-/**
- * Moves the cursor to a handled request's ingest time. The newest minute stays
- * behind it: Hookdeck may not have counted a just-ingested request's ignored
- * events yet.
- */
-function advanceCursor(deps: ReplayDeps, at: string | null): void {
-  if (at !== null && Date.parse(at) < deps.now() - 60_000) deps.store.setMeta(CURSOR_KEY, at);
-}
-
-/**
- * One sweep. Requests are visited oldest first and the cursor advances past
- * each one handled, so a failed sweep resumes where it stopped and a request
- * is retried at most once (`hookdeck_replays`).
- */
-export async function replayMissed(
-  deps: ReplayDeps,
-  target: ReplayTarget,
-  signal: AbortSignal,
-): Promise<ReplayResult> {
-  const call = async <S extends Schema.Top & { readonly DecodingServices: never }>(
+/** A Hookdeck API call with the key; any failure is an ApiFailure. `schema` null skips the body. */
+function hookdeckClient(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSignal) {
+  return async <S extends Schema.Top & { readonly DecodingServices: never }>(
     method: "GET" | "POST",
     path: string,
     schema: S | null,
@@ -92,10 +92,10 @@ export async function replayMissed(
     let response: Response;
     let text: string;
     try {
-      response = await deps.fetch(`${HOOKDECK_API_URL}${path}`, {
+      response = await fetch(`${HOOKDECK_API_URL}${path}`, {
         method,
         headers: {
-          authorization: `Bearer ${target.apiKey}`,
+          authorization: `Bearer ${apiKey}`,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -105,40 +105,91 @@ export async function replayMissed(
     } catch (error) {
       throw new ApiFailure(`Hookdeck API unreachable: ${(error as Error).message}`);
     }
-    if (!response.ok) {
-      throw new ApiFailure(
-        `Hookdeck ${method} ${path.split("?")[0]} failed (HTTP ${response.status})`,
-      );
-    }
+    const what = `Hookdeck ${method} ${path.split("?")[0]}`;
+    if (!response.ok) throw new ApiFailure(`${what} failed (HTTP ${response.status})`);
     if (schema === null) return null;
     const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(schema))(text);
-    if (Option.isNone(decoded)) {
-      throw new ApiFailure(`Hookdeck ${method} ${path.split("?")[0]} answered unexpectedly`);
-    }
+    if (Option.isNone(decoded)) throw new ApiFailure(`${what} answered unexpectedly`);
     return decoded.value;
   };
+}
 
+/** When a request entered Hookdeck. */
+const ingestedAt = (request: typeof RequestModel.Type) =>
+  request.ingested_at ?? request.created_at ?? null;
+
+/**
+ * One sweep. Requests are visited oldest first and the cursor advances past
+ * each one settled, so a failed sweep resumes where it stopped.
+ *
+ * - A retry counts only when Hookdeck's answer holds an event for our
+ *   connection; otherwise it is `unconfirmed` and tried again, at most
+ *   MAX_UNCONFIRMED times (`hookdeck_replays`).
+ * - A request younger than SETTLE_MS is not settled: it is looked at again
+ *   at `revisitAt`, and the cursor stays before it.
+ */
+export async function replayMissed(
+  deps: ReplayDeps,
+  target: ReplayTarget,
+  signal: AbortSignal,
+): Promise<ReplayResult> {
+  const call = hookdeckClient(deps.fetch, target.apiKey, signal);
   const { store } = deps;
   const floor = deps.now() - deps.horizonMs;
   const saved = Date.parse(store.meta(CURSOR_KEY) ?? "");
   const since = new Date(Number.isFinite(saved) ? Math.max(saved, floor) : floor).toISOString();
   let checked = 0;
   let retried = 0;
+  let revisitAt: number | null = null;
+  // The cursor stops at the first request that must be looked at again, so the
+  // next sweep lists it; settled requests behind it are skipped by their record.
+  let frozen = false;
+  const revisit = (at: number) => {
+    revisitAt = revisitAt === null ? at : Math.min(revisitAt, at);
+    frozen = true;
+  };
 
   /** Retries one request if Hookdeck dropped it for the plugin's connection. */
   const visit = async (request: typeof RequestModel.Type) => {
-    if (store.replayChecked(request.id) || (request.ignored_count ?? 1) === 0) return;
+    const record = store.replayRecord(request.id);
+    if (record !== null && record.outcome !== "unconfirmed") return;
+    const ingested = Date.parse(ingestedAt(request) ?? "");
+    const settled = !(ingested > deps.now() - SETTLE_MS);
+    if ((request.ignored_count ?? 1) === 0) {
+      if (!settled) revisit(ingested + SETTLE_MS);
+      return;
+    }
     checked += 1;
     const id = encodeURIComponent(request.id);
     const ignored = await call("GET", `/requests/${id}/ignored_events?limit=250`, IgnoredPage);
     const missed = (ignored?.models ?? []).some(
       (event) => event.cause === "CLI_DISCONNECTED" && event.webhook_id === target.connectionId,
     );
-    if (missed) {
-      await call("POST", `/requests/${id}/retry`, null, { webhook_ids: [target.connectionId] });
-      retried += 1;
+    if (!missed) {
+      if (settled) store.recordReplay(request.id, "nothing-to-retry", deps.now());
+      else revisit(ingested + SETTLE_MS);
+      return;
     }
-    store.recordReplay(request.id, missed ? "retried" : "nothing-to-retry", deps.now());
+    const answer = await call("POST", `/requests/${id}/retry`, RetryResult, {
+      webhook_ids: [target.connectionId],
+    });
+    // Only an event for our connection means Hookdeck will deliver it again.
+    const confirmed = (answer?.events ?? []).some(
+      (event) => event.webhook_id === target.connectionId,
+    );
+    if (confirmed) {
+      retried += 1;
+      store.recordReplay(request.id, "retried", deps.now());
+    } else if ((record?.attempts ?? 0) + 1 >= MAX_UNCONFIRMED) {
+      store.recordReplay(request.id, "gave-up", deps.now());
+    } else {
+      store.recordReplay(request.id, "unconfirmed", deps.now());
+      revisit(deps.now() + UNCONFIRMED_REVISIT_MS);
+    }
+  };
+
+  const advanceCursor = (at: string | null) => {
+    if (!frozen && at !== null) store.setMeta(CURSOR_KEY, at);
   };
 
   try {
@@ -160,16 +211,16 @@ export async function replayMissed(
       );
       for (const request of listed?.models ?? []) {
         await visit(request);
-        advanceCursor(deps, request.ingested_at ?? request.created_at ?? null);
+        advanceCursor(ingestedAt(request));
       }
       next = listed?.pagination?.next ?? null;
       more = next !== null && (listed?.models.length ?? 0) >= PAGE;
       if (!more) break;
     }
-    return { checked, retried, error: null, more };
+    return { checked, retried, error: null, more, revisitAt };
   } catch (error) {
     if (error instanceof ApiFailure) {
-      return { checked, retried, error: error.message, more: false };
+      return { checked, retried, error: error.message, more: false, revisitAt };
     }
     throw error;
   }

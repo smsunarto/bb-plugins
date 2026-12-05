@@ -54,7 +54,11 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     }
 
     let latest: Settings = initial;
-    const baseFetch = options.fetch ?? globalThis.fetch;
+    // Every request the plugin makes carries a credential (Linear's client
+    // secret or tokens, the Hookdeck API key), so none follows a redirect: a
+    // redirect could carry it to another origin.
+    const injected = options.fetch ?? globalThis.fetch;
+    const baseFetch: Fetch = (input, init) => injected(input, { ...init, redirect: "error" });
     // `linearApiUrl` (loopback only, for tests) stands in for Linear's API origin.
     // The check repeats here so a stored value that bypassed the schema can never
     // send tokens or the client secret anywhere but the loopback interface.

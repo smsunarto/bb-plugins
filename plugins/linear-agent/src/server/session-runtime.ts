@@ -1,28 +1,41 @@
 /**
- * Wires the session worker (sessions.ts), the thread mirror (mirror.ts) and
- * the Hookdeck replay (hookdeck-replay.ts) into the plugin: bb's thread
- * events, the two background services, and the tunnel's connect hook.
+ * Runs the session lanes (sessions.ts, mirror.ts) and the Hookdeck replay
+ * (hookdeck-replay.ts): bb's thread events, the scheduler service, and the
+ * tunnel's connect hook.
+ *
+ * The scheduler reads each lane's due rows from the database and runs each
+ * row's step in its own fiber, with a separate permit pool per lane, so an
+ * acknowledgement never waits behind a spawn and one slow thread never holds
+ * another. It then sleeps until the earliest future deadline, or until a step
+ * finishes or new work is logged. A row in flight is never picked twice.
  */
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { Effect, FiberSet, Queue, Semaphore } from "effect";
+import { Effect, FiberSet, Queue } from "effect";
 import type { ReplayStatus } from "./cli.ts";
 import type { TunnelStatus } from "./hookdeck.ts";
 import { type ReplayTarget, replayMissed } from "./hookdeck-replay.ts";
 import type { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
-import { threadMirror } from "./mirror.ts";
+import { PR_POLL_MS, threadMirror } from "./mirror.ts";
+import type { Lane, SessionRow } from "./session-store.ts";
 import { sessionWorker } from "./sessions.ts";
 import type { Settings } from "./settings.ts";
+import { errorText } from "./steps.ts";
 import type { Store } from "./store.ts";
 import { MAX_AGE_MS } from "./webhook.ts";
 
-/** Session events processed at once; each spends most of its time waiting on Linear or bb. */
-const WORKER_CONCURRENCY = 4;
-/** The worker's fallback poll, for events logged while it was busy or deferred ones. */
-const WORKER_IDLE_MS = 5_000;
-/** The mirror's fallback poll while it tracks threads. */
-const MIRROR_IDLE_MS = 30_000;
+/**
+ * Steps run at once per lane. Acknowledgements are one quick Linear call;
+ * starts spend seconds provisioning a worktree; mirror steps are per session.
+ */
+const PERMITS: Record<Lane, number> = { ack: 8, start: 4, mirror: 8 };
+const DUE_COLUMN = { ack: "ackDueAt", start: "startDueAt", mirror: "mirrorDueAt" } as const;
+const LANES = Object.keys(PERMITS) as Lane[];
+/** The scheduler's longest sleep with nothing due. */
+const IDLE_MS = 60_000;
+/** A step that left its own deadline where it was (a bug) runs again after this, not at once. */
+const STUCK_MS = 5_000;
 /** Waits between failed replay sweeps while the tunnel stays connected; the last repeats. */
 const REPLAY_BACKOFF_MS = [2_000, 10_000, 60_000, 300_000];
 
@@ -31,53 +44,6 @@ const waitFor = (wake: Queue.Queue<void>, ms: number) =>
   Effect.raceFirst(Queue.take(wake), Effect.sleep(Math.max(10, ms))).pipe(
     Effect.andThen(Queue.clear(wake)),
     Effect.asVoid,
-  );
-
-/**
- * The worker loop: hands every due event in the log to `process`, at most
- * WORKER_CONCURRENCY at once and one per session, so two copies of a
- * session's `created` event never run side by side.
- */
-const runWorker = (
-  store: Store,
-  now: () => number,
-  wake: Queue.Queue<void>,
-  process: (
-    event: ReturnType<Store["pendingEvents"]>[number],
-  ) => Effect.Effect<void, never, Linear>,
-) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fibers = yield* FiberSet.make<void, never>();
-      const permits = yield* Semaphore.make(WORKER_CONCURRENCY);
-      const seqs = new Set<number>();
-      const sessions = new Set<string>();
-      while (true) {
-        for (const event of store.pendingEvents(now(), 50)) {
-          const key = event.agentSessionId;
-          if (seqs.has(event.seq) || (key !== null && sessions.has(key))) continue;
-          seqs.add(event.seq);
-          if (key !== null) sessions.add(key);
-          yield* FiberSet.run(
-            fibers,
-            Semaphore.withPermit(permits, process(event)).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  seqs.delete(event.seq);
-                  if (key !== null) sessions.delete(key);
-                  Queue.offerUnsafe(wake, undefined);
-                }),
-              ),
-            ),
-          );
-        }
-        const retryAt = store.nextEventRetryAt();
-        yield* waitFor(
-          wake,
-          retryAt === null ? WORKER_IDLE_MS : Math.min(WORKER_IDLE_MS, retryAt - now()),
-        );
-      }
-    }),
   );
 
 export interface SessionRuntimeDeps {
@@ -105,15 +71,18 @@ export function registerSessions(
       ...store.installations().flatMap((install) => [install.accessToken, install.refreshToken]),
     ].filter((value): value is string => typeof value === "string" && value.length > 0);
 
-  const workerWake = Effect.runSync(Queue.sliding<void>(1));
-  const mirrorWake = Effect.runSync(Queue.sliding<void>(1));
-  const mirror = threadMirror({
-    sdk: bb.sdk,
-    store,
-    now,
-    secrets,
-    wake: () => Queue.offerUnsafe(mirrorWake, undefined),
-  });
+  const wakeQueue = Effect.runSync(Queue.sliding<void>(1));
+  const wake = () => {
+    Queue.offerUnsafe(wakeQueue, undefined);
+  };
+  /** Threads of running sessions: bb's per-thread events cost one set lookup otherwise. */
+  const runningThreads = new Set<string>();
+  let prNextAt = 0;
+  const prSoon = (ms: number) => {
+    prNextAt = Math.min(prNextAt, now() + ms);
+  };
+
+  const mirror = threadMirror({ sdk: bb.sdk, store, now, secrets });
   const worker = sessionWorker({
     sdk: bb.sdk,
     store,
@@ -121,48 +90,151 @@ export function registerSessions(
     settings: deps.settings,
     appUrl,
     secrets,
-    track: mirror.track,
-    spend: mirror.charge,
+    track: (session) => {
+      if (session.threadId !== null) runningThreads.add(session.threadId);
+      store.notePump(session.sessionId, now());
+      // A new thread may reuse a branch that already has a pull request.
+      prSoon(2_000);
+      wake();
+    },
   });
+  const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {
+    ack: worker.ack,
+    start: worker.start,
+    mirror: mirror.step,
+  };
 
-  bb.events.on("experimental_thread.events", ({ thread }) => mirror.onThreadEvents(thread));
-  bb.events.on("thread.idle", ({ thread, lastAssistantText }) =>
-    mirror.onTurnEnded(thread.id, { kind: "response", text: lastAssistantText }),
+  const changed = (threadId: string, change: Parameters<typeof mirror.onThreadChange>[1]) => {
+    const session = store.sessionByThread(threadId);
+    if (session === null || session.state !== "running") return;
+    mirror.onThreadChange(session, change);
+    wake();
+  };
+  bb.events.on("experimental_thread.events", ({ thread }) => {
+    if (runningThreads.has(thread.id)) changed(thread.id, { environmentId: thread.environmentId });
+  });
+  bb.events.on("thread.idle", ({ thread }) => {
+    if (!runningThreads.has(thread.id)) return;
+    changed(thread.id, {});
+    // A PR is often opened at the end of a turn.
+    prSoon(5_000);
+  });
+  bb.events.on("thread.failed", ({ thread, error }) => {
+    if (runningThreads.has(thread.id)) changed(thread.id, { failed: error });
+  });
+  const gone = ({ thread }: { thread: { id: string } }) => {
+    if (!runningThreads.delete(thread.id)) return;
+    const session = store.sessionByThread(thread.id);
+    if (session !== null) mirror.onGone(session);
+    wake();
+  };
+  bb.events.on("thread.archived", gone);
+  bb.events.on("thread.deleted", gone);
+
+  /** Runs one row's step; afterwards the row must have moved its own deadline. */
+  const runStep = (lane: Lane, row: SessionRow) => {
+    const column = DUE_COLUMN[lane];
+    const dispatched = row[column];
+    return steps[lane](row).pipe(
+      Effect.catchDefect((defect) =>
+        Effect.logError(`Linear session ${row.sessionId} (${lane}) crashed: ${errorText(defect)}`),
+      ),
+      // Only a step that ran to its end; an interrupted one (bb stopping) left the row as it was on purpose.
+      Effect.tap(() =>
+        Effect.sync(() => {
+          const after = store.session(row.sessionId);
+          if (after !== null && after[column] !== null && after[column] === dispatched) {
+            store.patchSession(row.sessionId, { [column]: now() + STUCK_MS }, now());
+          }
+        }),
+      ),
+    );
+  };
+
+  type Fibers = FiberSet.FiberSet<void, never>;
+  const inFlight: Record<Lane, Set<string>> = {
+    ack: new Set(),
+    start: new Set(),
+    mirror: new Set(),
+  };
+  let prRunning = false;
+
+  /** Starts the lane's due rows that are not in flight, up to its free permits. */
+  const dispatch = (fibers: Fibers, lane: Lane) =>
+    Effect.gen(function* () {
+      const busy = inFlight[lane];
+      const free = PERMITS[lane] - busy.size;
+      if (free <= 0) return;
+      const rows = store
+        .dueSessions(lane, now(), busy.size + free)
+        .filter((row) => !busy.has(row.sessionId))
+        .slice(0, free);
+      for (const row of rows) {
+        busy.add(row.sessionId);
+        const done = Effect.sync(() => {
+          busy.delete(row.sessionId);
+          wake();
+        });
+        yield* FiberSet.run(fibers, runStep(lane, row).pipe(Effect.ensuring(done)));
+      }
+    });
+
+  /** Starts the pull request pass when it is due and none runs. */
+  const pullRequestPass = (fibers: Fibers) =>
+    Effect.gen(function* () {
+      if (prRunning || now() < prNextAt) return;
+      prRunning = true;
+      prNextAt = now() + PR_POLL_MS;
+      const done = Effect.sync(() => {
+        prRunning = false;
+      });
+      yield* FiberSet.run(
+        fibers,
+        mirror.pullRequests.pipe(
+          Effect.catch((error) => Effect.logWarning(error.message)),
+          Effect.ensuring(done),
+        ),
+      );
+    });
+
+  /** How long to sleep: until the earliest future deadline. Past ones are in flight; their end wakes the loop. */
+  const sleepMs = () => {
+    const at = now();
+    const deadlines = [...LANES.map((lane) => store.nextDueAt(lane, at)), prNextAt].filter(
+      (deadline): deadline is number => deadline !== null && deadline > at,
+    );
+    return deadlines.length === 0 ? IDLE_MS : Math.min(IDLE_MS, Math.min(...deadlines) - at);
+  };
+
+  const scheduler = Effect.scoped(
+    Effect.gen(function* () {
+      const fibers = yield* FiberSet.make<void, never>();
+      // Nothing is replayed to a plugin that was not running: every running
+      // session reads its thread again.
+      store.wakeAllRunning(now());
+      for (const id of store.runningThreadIds()) runningThreads.add(id);
+      while (true) {
+        while (worker.ingest() > 0) {}
+        for (const lane of LANES) yield* dispatch(fibers, lane);
+        yield* pullRequestPass(fibers);
+        yield* waitFor(wakeQueue, sleepMs());
+      }
+    }),
   );
-  bb.events.on("thread.failed", ({ thread, error }) =>
-    mirror.onTurnEnded(thread.id, { kind: "error", text: error }),
-  );
-  bb.events.on("thread.archived", ({ thread }) => mirror.onGone(thread.id));
-  bb.events.on("thread.deleted", ({ thread }) => mirror.onGone(thread.id));
 
-  bb.background.service("session-worker", {
-    start: runtime.service(runWorker(store, now, workerWake, worker.processEvent)),
-  });
-
-  bb.background.service("session-mirror", {
-    start: runtime.service(
-      Effect.gen(function* () {
-        yield* mirror.reconcile;
-        while (true) {
-          yield* mirror.tick;
-          const next = mirror.nextWakeAt();
-          yield* waitFor(
-            mirrorWake,
-            next === null ? MIRROR_IDLE_MS : Math.min(MIRROR_IDLE_MS, next - now()),
-          );
-        }
-      }),
-    ),
-  });
+  bb.background.service("session-scheduler", { start: runtime.service(scheduler) });
 
   // Each time the tunnel connects, ask Hookdeck for what it dropped while it was
   // not. Sweeps repeat while the tunnel stays connected until one ends clean: a
-  // failed sweep backs off, a capped one continues at once, and a reconnect
+  // failed sweep backs off, a capped one continues at once, one that left
+  // requests unsettled or unconfirmed comes back for them, and a reconnect
   // during a sweep queues one more.
   let replay: ReplayStatus | null = null;
   let connected: { pid: number; target: ReplayTarget } | null = null;
   let sweeping = false;
   let rerun = false;
+  /** Ends a back-off or revisit wait early when the tunnel connects again. */
+  const replayWake = Effect.runSync(Queue.sliding<void>(1));
   const sweepWhileConnected = Effect.gen(function* () {
     for (let failures = 0; ;) {
       const current = connected;
@@ -183,11 +255,15 @@ export function registerSessions(
         yield* Effect.logWarning(
           `Replaying missed Hookdeck deliveries failed: ${result.error}; retrying in ${Math.round(delay / 1000)} s`,
         );
-        yield* Effect.sleep(delay);
-      } else if (!result.more && !rerun) {
-        return;
-      } else {
+        yield* waitFor(replayWake, delay);
+      } else if (result.more || rerun) {
         failures = 0;
+      } else if (result.revisitAt !== null) {
+        // Requests not settled yet, or a retry Hookdeck did not confirm.
+        failures = 0;
+        yield* waitFor(replayWake, Math.max(1_000, result.revisitAt - now()));
+      } else {
+        return;
       }
     }
   }).pipe(
@@ -209,16 +285,15 @@ export function registerSessions(
     connected = { pid, target: { apiKey, ...next.connection } };
     if (sweeping) {
       rerun = true;
+      Queue.offerUnsafe(replayWake, undefined);
       return;
     }
     sweeping = true;
     runtime.fork(sweepWhileConnected);
   };
   return {
-    /** Wakes the worker after the listener logs an event. */
-    wake: () => {
-      Queue.offerUnsafe(workerWake, undefined);
-    },
+    /** Wakes the scheduler after the listener logs an event. */
+    wake,
     onTunnel,
     replay: () => replay,
   };
