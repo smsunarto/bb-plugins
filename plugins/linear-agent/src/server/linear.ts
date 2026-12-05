@@ -106,53 +106,83 @@ export class Linear extends Context.Service<
             ? { clientId: settings.clientId, clientSecret: settings.clientSecret }
             : null;
 
-        const refresh = (install: Installation): Effect.Effect<string, TokenUnavailable> =>
+        /**
+         * Records a refresh failure on the row it refreshed. When a reinstall
+         * replaced that row meanwhile, the failure is not recorded and the new
+         * row's token is used if it is current.
+         */
+        const failRefresh = (
+          install: Installation,
+          error: string,
+          terminal: boolean,
+          rejected: string | null,
+        ): Effect.Effect<string, TokenUnavailable> =>
+          Effect.suspend(() => {
+            const { organizationId } = install;
+            const recorded = store.recordRefreshFailure(organizationId, install.refreshToken, {
+              state: terminal ? "reinstall" : "retrying",
+              error,
+              nextRefreshAt: terminal
+                ? null
+                : now() + refreshBackoffMs(install.refreshFailures + 1),
+            });
+            const current = recorded ? install : store.installation(organizationId);
+            const usable =
+              current !== null &&
+              current.refreshState !== "reinstall" &&
+              (recorded ? !terminal : true) &&
+              current.expiresAt > now() &&
+              current.accessToken !== rejected;
+            return Effect.logWarning(
+              `Refreshing the Linear token for ${install.organizationName} failed (${error})${recorded ? "" : "; a reinstall replaced the tokens meanwhile"}`,
+            ).pipe(
+              Effect.andThen(
+                // A token that has not expired, and was not just rejected, still works.
+                usable && current !== null
+                  ? Effect.succeed(current.accessToken)
+                  : Effect.fail(
+                      new TokenUnavailable({
+                        organizationId,
+                        reason: terminal && recorded ? "reinstall" : "refresh-failing",
+                        detail: error,
+                      }),
+                    ),
+              ),
+            );
+          });
+
+        /** `rejected`: the access token Linear just refused, which must not be handed back. */
+        const refresh = (
+          install: Installation,
+          rejected: string | null,
+        ): Effect.Effect<string, TokenUnavailable> =>
           Effect.gen(function* () {
             const { organizationId } = install;
             const client = clientOf(yield* Effect.promise(deps.settings));
             if (client === null) {
-              return yield* new TokenUnavailable({
-                organizationId,
-                reason: "not-configured",
-                detail: null,
-              });
+              return yield* failRefresh(
+                install,
+                "the Linear OAuth client is not configured: set clientId and clientSecret",
+                false,
+                rejected,
+              );
             }
-            const started = now();
-            const grant = yield* requestToken(
-              deps.fetch,
-              client,
-              { grant_type: "refresh_token", refresh_token: install.refreshToken },
-              started,
-            ).pipe(
-              Effect.catch((error) => {
-                // Linear lets a refresh token be retried for 30 minutes, so any
-                // failure but invalid_grant keeps the current tokens for a retry.
-                const terminal = error instanceof OAuthTokenError && error.code === "invalid_grant";
-                const failures = install.refreshFailures + 1;
-                store.recordRefreshFailure(organizationId, {
-                  state: terminal ? "reinstall" : "retrying",
-                  error: describe(error),
-                  nextRefreshAt: terminal ? null : now() + refreshBackoffMs(failures),
-                });
-                return Effect.logWarning(
-                  `Refreshing the Linear token for ${install.organizationName} failed (${describe(error)})`,
-                ).pipe(
-                  Effect.andThen(
-                    // A token that has not expired yet still works.
-                    !terminal && install.expiresAt > now()
-                      ? Effect.succeed(null)
-                      : Effect.fail(
-                          new TokenUnavailable({
-                            organizationId,
-                            reason: terminal ? "reinstall" : "refresh-failing",
-                            detail: describe(error),
-                          }),
-                        ),
-                  ),
-                );
-              }),
+            const result = yield* Effect.result(
+              requestToken(
+                deps.fetch,
+                client,
+                { grant_type: "refresh_token", refresh_token: install.refreshToken },
+                now(),
+              ),
             );
-            if (grant === null) return install.accessToken;
+            if (result._tag === "Failure") {
+              const error = result.failure;
+              // Linear lets a refresh token be retried for 30 minutes, so any
+              // failure but invalid_grant keeps the current tokens for a retry.
+              const terminal = error instanceof OAuthTokenError && error.code === "invalid_grant";
+              return yield* failRefresh(install, describe(error), terminal, rejected);
+            }
+            const grant = result.success;
             if (store.rotateTokens(organizationId, install.refreshToken, grant, now())) {
               return grant.accessToken;
             }
@@ -167,16 +197,21 @@ export class Linear extends Context.Service<
               : current.accessToken;
           });
 
-        const sharedRefresh = (install: Installation) =>
+        const sharedRefresh = (install: Installation, rejected: string | null) =>
           Effect.suspend(() => {
             const running = FiberMap.getUnsafe(refreshing, install.organizationId);
             const fiber = Option.isSome(running)
               ? running.value
-              : startRefresh(install.organizationId, refresh(install));
+              : startRefresh(install.organizationId, refresh(install, rejected));
             return Fiber.join(fiber);
           });
 
-        const tokenFor = (organizationId: string, force: boolean) =>
+        /**
+         * A usable access token. `rejected` is the token Linear just answered
+         * 401 for: it forces a refresh, unless another caller already replaced
+         * it or a failed refresh is still backing off.
+         */
+        const tokenFor = (organizationId: string, rejected: string | null) =>
           Effect.gen(function* () {
             const install = store.installation(organizationId);
             if (install === null) {
@@ -193,18 +228,20 @@ export class Linear extends Context.Service<
                 detail: install.refreshError,
               });
             }
+            if (rejected !== null && install.accessToken !== rejected) return install.accessToken;
             const time = now();
             const fresh = install.expiresAt - time > CALL_MARGIN_MS;
             const backingOff = install.nextRefreshAt !== null && install.nextRefreshAt > time;
-            if (!force && (fresh || backingOff)) {
-              if (install.expiresAt > time) return install.accessToken;
+            const tokenWorks = install.expiresAt > time && rejected === null;
+            if (backingOff || (fresh && rejected === null)) {
+              if (tokenWorks) return install.accessToken;
               return yield* new TokenUnavailable({
                 organizationId,
                 reason: "refresh-failing",
                 detail: install.refreshError,
               });
             }
-            return yield* sharedRefresh(install);
+            return yield* sharedRefresh(install, rejected);
           });
 
         const startInstall = Effect.fn("Linear.startInstall")(function* () {
@@ -306,7 +343,7 @@ export class Linear extends Context.Service<
             if (install.expiresAt - time > REFRESH_AHEAD_MS) continue;
             if (install.nextRefreshAt !== null && install.nextRefreshAt > time) continue;
             const before = install.refreshToken;
-            const outcome = yield* Effect.result(sharedRefresh(install));
+            const outcome = yield* Effect.result(sharedRefresh(install, null));
             const after = store.installation(install.organizationId);
             if (outcome._tag === "Success" && after !== null && after.refreshToken !== before) {
               refreshed += 1;
@@ -322,12 +359,20 @@ export class Linear extends Context.Service<
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
         ): Effect.Effect<S["Type"], LinearCallError> =>
-          tokenFor(organizationId, false).pipe(
-            Effect.flatMap((token) => graphql(deps.fetch, token, operation, schema, now)),
-            // A revoked or rotated-away token: refresh once and retry once.
-            Effect.catchTag("LinearUnauthorized", () =>
-              tokenFor(organizationId, true).pipe(
-                Effect.flatMap((token) => graphql(deps.fetch, token, operation, schema, now)),
+          tokenFor(organizationId, null).pipe(
+            Effect.flatMap((token) =>
+              graphql(deps.fetch, token, operation, schema, now).pipe(
+                // A revoked or rotated-away token: retry once, and only with a
+                // different token, so a failed refresh never replays the call.
+                Effect.catchTag("LinearUnauthorized", (unauthorized) =>
+                  tokenFor(organizationId, token).pipe(
+                    Effect.flatMap((replacement) =>
+                      replacement === token
+                        ? Effect.fail(unauthorized)
+                        : graphql(deps.fetch, replacement, operation, schema, now),
+                    ),
+                  ),
+                ),
               ),
             ),
           );
@@ -335,7 +380,7 @@ export class Linear extends Context.Service<
         return Linear.of({
           startInstall,
           completeInstall,
-          accessToken: (organizationId) => tokenFor(organizationId, false),
+          accessToken: (organizationId) => tokenFor(organizationId, null),
           refreshDue,
           request,
           viewer: (organizationId) =>

@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createProject } from "./fake-hookdeck-api.mjs";
 import { linearAgentPlugin } from "../src/server/server.ts";
 import { openStore } from "../src/server/store.ts";
 
@@ -20,6 +21,7 @@ export const DAY_MS = 24 * 60 * 60_000;
 
 export interface FetchCall {
   url: string;
+  method?: string;
   headers: Record<string, string>;
   form: Record<string, string> | null;
   json: unknown;
@@ -27,14 +29,24 @@ export interface FetchCall {
 
 type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
 
+export const HOOKDECK_API = "https://api.hookdeck.com/2026-09-01";
+
+/** Answers Hookdeck API requests; `createProject()` from fake-hookdeck-api.mjs is one. */
+export interface HookdeckApi {
+  handle(method: string, url: string, body: unknown): Reply | Promise<Reply>;
+}
+
 /**
- * A stand-in for Linear: `token` answers the OAuth token endpoint and
- * `graphql` answers GraphQL. Each sees the parsed request.
+ * A stand-in for Linear and the Hookdeck API: `token` answers the OAuth token
+ * endpoint, `graphql` answers GraphQL, and `hookdeck` answers the Hookdeck API
+ * (by default, an empty project). Each sees the parsed request.
  */
 export function fakeLinear(handlers: {
   token?: (form: Record<string, string>) => Reply | Promise<Reply>;
   graphql?: (request: { query: string; token: string }) => Reply | Promise<Reply>;
+  hookdeck?: HookdeckApi;
 }) {
+  const hookdeck = handlers.hookdeck ?? createProject();
   const calls: FetchCall[] = [];
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -52,6 +64,11 @@ export function fakeLinear(handlers: {
       reply = handlers.graphql
         ? await handlers.graphql({ query: json.query, token })
         : { status: 500, body: {} };
+    } else if (url.startsWith(`${HOOKDECK_API}/`)) {
+      const json: unknown = raw ? JSON.parse(raw) : null;
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, headers, form: null, json });
+      reply = await hookdeck.handle(method, url.slice(HOOKDECK_API.length), json);
     } else {
       throw new Error(`unexpected fetch ${url}`);
     }
@@ -103,12 +120,30 @@ export async function loadPlugin(options: {
       ...options.settings,
     },
   });
+  // Counts the plugin's settings reads, so a test can tell what a request costs.
+  let settingsReads = 0;
+  const define = bb.settings.define.bind(bb.settings);
+  bb.settings.define = ((descriptors: Parameters<typeof define>[0]) => {
+    const handle = define(descriptors);
+    return new Proxy(handle, {
+      get(target, property) {
+        if (property === "get") {
+          return () => {
+            settingsReads += 1;
+            return target.get();
+          };
+        }
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }) as typeof define;
   await linearAgentPlugin({
     fetch: options.fetch ?? fakeLinear({}).fetch,
     now: () => clock.now,
   })(bb);
   const store = openStore(bb.storage);
-  return { bb, harness, store, clock };
+  return { bb, harness, store, clock, settingsReads: () => settingsReads };
 }
 
 export function sign(body: string, secret = SECRETS.webhookSecret): string {

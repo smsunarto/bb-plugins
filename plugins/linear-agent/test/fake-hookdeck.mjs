@@ -5,24 +5,56 @@
 // deliveries the way the real CLI does: Linear's headers and body unchanged,
 // plus X-Hookdeck-* headers. No network beyond the local listener.
 //
-// It keeps its state beside the --hookdeck-config file it is given, because
-// the plugin passes the child an allowlisted environment:
-//   calls.jsonl        one line per run: argv, and whether HOOKDECK_API_KEY was set
+// It keeps its state beside the --hookdeck-config file it is given (or beside
+// HOME, for `--version`), because the plugin passes the child an allowlisted
+// environment:
+//   calls.jsonl        one line per listen run: argv, whether HOOKDECK_API_KEY was set, pid
 //   deliver-*.json     {body, headers} to forward; renamed to *.sent once sent
+//   fake-version       what `--version` reports; 3.2.0 when absent
+//   fake-launcher      present: run as npm installs it, a Node launcher that
+//                      starts the "native" CLI as a child (bin/hookdeck.js in
+//                      hookdeck-cli v3.2.0) and records its own pid in launcher.pid
+//   fake-quiet         present: print no "Connected." line, as v2.5.0 does when piped
 // HOOKDECK_API_KEY "fake-rejected-key" exits 1 the way an invalid key does.
-import { appendFileSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
   const index = argv.indexOf(name);
   return index === -1 ? undefined : argv[index + 1];
 };
-const [command, port, source] = argv;
-const path = flag("--path") ?? "/";
+const [command, port, source, connection] = argv;
+// Without --path the CLI forwards to its connection's CLI path, which the plugin sets.
+const path = flag("--path") ?? "/linear/webhook";
 const config = flag("--hookdeck-config");
-const dir = config ? dirname(config) : process.cwd();
+const dir = config ? dirname(config) : dirname(process.env.HOME ?? process.cwd());
 const key = process.env.HOOKDECK_API_KEY ?? "";
+
+if (command === "--version") {
+  const file = join(dir, "fake-version");
+  const version = existsSync(file) ? readFileSync(file, "utf8").trim() : "3.2.0";
+  console.log(`hookdeck version ${version}`);
+  process.exit(0);
+}
+
+if (existsSync(join(dir, "fake-launcher")) && !process.env.FAKE_NATIVE) {
+  writeFileSync(join(dir, "launcher.pid"), String(process.pid));
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...argv], {
+    stdio: "inherit",
+    env: { ...process.env, FAKE_NATIVE: "1" },
+  });
+  process.exit(child.status ?? 1);
+}
 
 appendFileSync(
   join(dir, "calls.jsonl"),
@@ -43,9 +75,9 @@ console.log("Listening on 1 source • 1 connection");
 console.log("");
 console.log(source);
 console.log(`│  Requests to → https://hkdk.events/fake-${source}`);
-console.log(`└─ Forwards to → ${url} (cli-${source})`);
+console.log(`└─ Forwards to → ${url} (${connection ?? `cli-${source}`})`);
 console.log("");
-console.log("Connected. Waiting for events...");
+if (!existsSync(join(dir, "fake-quiet"))) console.log("Connected. Waiting for events...");
 console.log("");
 
 let event = 0;
@@ -100,5 +132,7 @@ const timer = setInterval(() => {
 }, 50);
 process.on("SIGTERM", () => {
   clearInterval(timer);
+  // A line that arrives after the plugin stopped this run must not reach its status.
+  console.log(`│  Requests to → https://hkdk.events/late-${source}`);
   process.exit(0);
 });

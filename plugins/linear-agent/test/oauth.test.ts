@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { DAY_MS, fakeLinear, identityReply, loadPlugin, seedInstall, T0 } from "./fixtures.ts";
+import {
+  DAY_MS,
+  fakeLinear,
+  identityReply,
+  loadPlugin,
+  SECRETS,
+  seedInstall,
+  T0,
+} from "./fixtures.ts";
 
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -181,7 +189,10 @@ describe("token refresh", () => {
     const { harness, store } = await load({ fetch: linear.fetch, clock });
     seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
 
-    await harness.behavior.runSchedule("refresh-tokens");
+    // A run with a failed refresh fails, so bb shows the schedule failing.
+    await expect(harness.behavior.runSchedule("refresh-tokens")).rejects.toThrow(
+      "1 Linear token refresh failed",
+    );
     expect(store.installation("org-1")).toMatchObject({
       refreshToken: "refresh-0",
       refreshState: "retrying",
@@ -217,7 +228,7 @@ describe("token refresh", () => {
     const { harness, store } = await load({ fetch: linear.fetch, clock });
     seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
 
-    await harness.behavior.runSchedule("refresh-tokens");
+    await expect(harness.behavior.runSchedule("refresh-tokens")).rejects.toThrow();
     clock.now += 60 * 60_000;
     await harness.behavior.runSchedule("refresh-tokens");
     expect(linear.tokenCalls()).toHaveLength(1);
@@ -227,6 +238,95 @@ describe("token refresh", () => {
     expect(whoami.exitCode).not.toBe(0);
     expect(whoami.stderr).toContain("bb linear install");
     expect((await harness.behavior.runCli(["status"])).stdout).toContain("Refresh: STOPPED");
+  });
+
+  test("a refresh that fails after a reinstall leaves the new installation working", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const linear = fakeLinear({
+      // The old refresh token was revoked by the reinstall.
+      token: async () => {
+        await gate;
+        return { status: 400, body: { error: "invalid_grant" } };
+      },
+      graphql: ({ token }) =>
+        token === "access-new"
+          ? { body: { data: { viewer: { id: "app-user-1", name: "bb" } } } }
+          : { status: 401, body: {} },
+    });
+    const { harness, store } = await load({ fetch: linear.fetch });
+    seedInstall(store, { expiresAt: T0 + 60_000 }, T0);
+
+    const whoami = harness.behavior.runCli(["whoami"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(linear.tokenCalls()).toHaveLength(1);
+    seedInstall(
+      store,
+      { accessToken: "access-new", refreshToken: "refresh-new", expiresAt: T0 + DAY_MS },
+      T0,
+    );
+    release();
+
+    const result = await whoami;
+    expect(result.stdout).toBe("bb (app-user-1) in Acme\n");
+    expect(store.installation("org-1")).toMatchObject({
+      refreshToken: "refresh-new",
+      refreshState: "ok",
+      refreshFailures: 0,
+    });
+  });
+
+  test("a 401 while the refresh fails is answered once, not replayed with the same token", async () => {
+    const linear = fakeLinear({
+      token: () => ({ status: 503, body: { error: "server_error" } }),
+      graphql: () => ({ status: 401, body: { errors: [{ message: "Authentication required" }] } }),
+    });
+    const { harness, store } = await load({ fetch: linear.fetch });
+    // Nominally valid for a day, but Linear rejects it.
+    seedInstall(store, { expiresAt: T0 + DAY_MS }, T0);
+
+    const results = await Promise.all([
+      harness.behavior.runCli(["whoami"]),
+      harness.behavior.runCli(["whoami"]),
+    ]);
+    expect(results.map((r) => r.exitCode === 0)).toEqual([false, false]);
+    expect(linear.tokenCalls()).toHaveLength(1);
+    expect(linear.calls.filter((c) => c.url.endsWith("/graphql"))).toHaveLength(2);
+
+    // Inside the backoff, a 401 sends no refresh.
+    expect((await harness.behavior.runCli(["whoami"])).exitCode).not.toBe(0);
+    expect(linear.tokenCalls()).toHaveLength(1);
+  });
+
+  test("a refresh blocked by a missing OAuth client shows as failing and recovers when it returns", async () => {
+    const linear = fakeLinear({ token: () => tokenGrant(6) });
+    const clock = { now: T0 + 120_000 };
+    const { harness, store } = await load({
+      fetch: linear.fetch,
+      clock,
+      settings: { clientSecret: "" },
+    });
+    seedInstall(store, { expiresAt: T0 + 60_000 }, T0);
+
+    await expect(harness.behavior.runSchedule("refresh-tokens")).rejects.toThrow(
+      "1 Linear token refresh failed",
+    );
+    expect(linear.tokenCalls()).toHaveLength(0);
+    expect(store.installation("org-1")).toMatchObject({
+      refreshState: "retrying",
+      refreshFailures: 1,
+      refreshError: expect.stringContaining("clientSecret"),
+    });
+    expect((await harness.behavior.runCli(["status"])).stdout).toContain("Refresh: FAILING");
+
+    // Setting the secret again lifts the backoff; the next run refreshes.
+    await harness.behavior.setSettings({ clientSecret: SECRETS.clientSecret });
+    await harness.behavior.runSchedule("refresh-tokens");
+    expect(store.installation("org-1")).toMatchObject({
+      refreshToken: "refresh-6",
+      refreshState: "ok",
+      refreshFailures: 0,
+    });
   });
 
   test("a rotation never overwrites a newer refresh token", async () => {

@@ -116,7 +116,8 @@ export type ListenerState =
 export interface ListenerDeps {
   store: Store;
   now: () => number;
-  webhookSecret: () => Promise<string | undefined>;
+  /** Read on every delivery, so it must be cheap and current. */
+  webhookSecret: () => string | undefined;
   log: (line: string) => void;
 }
 
@@ -192,7 +193,7 @@ function handler(deps: ListenerDeps) {
         deliveryId: header("linear-delivery"),
         hookdeckEventId: header("x-hookdeck-eventid"),
         hookdeckAttempt: header("x-hookdeck-attempt-count"),
-        secret: await deps.webhookSecret(),
+        secret: deps.webhookSecret(),
         now: deps.now(),
       });
       if (result.outcome === "rejected") {

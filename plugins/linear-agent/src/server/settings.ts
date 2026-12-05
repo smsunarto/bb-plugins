@@ -2,20 +2,24 @@
  * The plugin's settings and the OAuth callback URL derived from them. The
  * README and `bb linear status` print that URL, so the Linear app is
  * registered with exactly what the plugin serves. The webhook URL is the
- * Hookdeck Source URL, which `hookdeck listen` reports (see hookdeck.ts).
+ * Hookdeck Source URL, which the Hookdeck API reports (see hookdeck-api.ts).
  */
 import type { BbPluginApi, PluginSettingsHandle, StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import { Schema } from "effect";
 
 export const PLUGIN_ID = "linear-agent";
 
-/** The only path the webhook listener answers; `hookdeck listen --path` forwards here. */
+/** The only path the webhook listener answers; the plugin's Hookdeck CLI destination forwards here. */
 export const WEBHOOK_PATH = "/linear/webhook";
 
 /** The `bb.http` route that receives Linear's OAuth redirect. */
 export const CALLBACK_ROUTE = "/oauth/callback";
 
 export const DEFAULT_WEBHOOK_PORT = 38950;
+
+export const HOOKDECK_API_URL = "https://api.hookdeck.com/2026-09-01";
+/** The Hookdeck connection, and its CLI destination, when `hookdeckConnection` is empty. */
+export const DEFAULT_CONNECTION = "bb-linear-agent";
 
 /** Empty, or an absolute http(s) URL with no query or fragment. */
 const baseUrl = (protocols: readonly string[]) =>
@@ -32,6 +36,20 @@ const baseUrl = (protocols: readonly string[]) =>
       }
     }),
   );
+
+/** An https URL, or http on a loopback host (a local fake API in tests). */
+const apiUrl = Schema.String.check(
+  Schema.makeFilter((value) => {
+    try {
+      const url = new URL(value);
+      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+      if (url.protocol === "https:" || (url.protocol === "http:" && loopback)) return true;
+      return "must be an https:// URL, or http:// on 127.0.0.1 or localhost";
+    } catch {
+      return "must be an absolute URL";
+    }
+  }),
+);
 
 /**
  * bb accepts a Standard Schema only as a plain object, and an Effect schema is
@@ -99,18 +117,24 @@ export const settingsDescriptors = {
   hookdeckSource: {
     type: "string",
     label: "Hookdeck source name",
-    description:
-      "The Hookdeck Source Linear sends webhooks to. `hookdeck listen` creates it, and a CLI connection named cli-<source>, if missing.",
+    description: "The Hookdeck Source Linear sends webhooks to. The plugin creates it if missing.",
     experimental_schema: standard(name),
     default: "linear-agent",
   },
   hookdeckConnection: {
     type: "string",
     label: "Hookdeck connection name",
-    description:
-      "Optional. Listen only on this connection of the source; empty listens on all of them.",
+    description: `The connection, and CLI destination, the plugin creates on the source and listens on. Empty uses ${DEFAULT_CONNECTION}. An existing connection must send to a CLI destination at ${WEBHOOK_PATH}.`,
     experimental_schema: standard(Schema.Union([Schema.Literal(""), name])),
     default: "",
+  },
+  hookdeckApiUrl: {
+    type: "string",
+    label: "Hookdeck API URL",
+    description:
+      "The Hookdeck API the plugin creates its connection with. Change it only for tests.",
+    experimental_schema: standard(apiUrl),
+    default: HOOKDECK_API_URL,
   },
   hookdeckPath: {
     type: "string",

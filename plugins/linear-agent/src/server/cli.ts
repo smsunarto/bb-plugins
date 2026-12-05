@@ -7,7 +7,7 @@ import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
-import { callbackUrl, missingSettings, type Settings } from "./settings.ts";
+import { callbackUrl, DEFAULT_CONNECTION, missingSettings, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
 
@@ -80,7 +80,7 @@ function hookdeckStatus(settings: Settings, tunnel: TunnelStatus | null, listene
         : tunnel.state;
   return {
     source: settings.hookdeckSource,
-    connection: settings.hookdeckConnection || null,
+    connection: settings.hookdeckConnection || DEFAULT_CONNECTION,
     state: {
       ...state,
       ...("since" in state ? { since: iso(state.since) } : {}),
@@ -102,17 +102,19 @@ function tunnelLines(hookdeck: Status["hookdeck"]): string[] {
   const describe: Record<string, string> = {
     "not-configured": "not configured (set hookdeckApiKey)",
     "waiting-for-listener": "waiting for the listener",
+    "setting-up": "setting up (checking the CLI and the Hookdeck connection)",
     starting: "starting",
     connected: "connected",
     reconnecting: "RECONNECTING",
     "not-installed": "CLI NOT FOUND (install hookdeck or set hookdeckPath)",
     exited: "EXITED, restarting",
+    "setup-failed": "SETUP FAILED",
     stopped: "stopped",
   };
   const detail = "retryAt" in state && state.retryAt ? `; retry at ${state.retryAt}` : "";
   const lines = [
-    `Hookdeck tunnel: ${describe[state.state] ?? state.state}${detail} (source ${hookdeck.source}${hookdeck.connection ? `, connection ${hookdeck.connection}` : ""})`,
-    `Webhook URL (Hookdeck source): ${hookdeck.sourceUrl ?? "(shown once hookdeck listen connects)"}`,
+    `Hookdeck tunnel: ${describe[state.state] ?? state.state}${detail} (source ${hookdeck.source}, connection ${hookdeck.connection})`,
+    `Webhook URL (Hookdeck source): ${hookdeck.sourceUrl ?? "(shown once the plugin has set up its Hookdeck connection)"}`,
   ];
   if (hookdeck.lastError) lines.push(`  Last Hookdeck error: ${hookdeck.lastError}`);
   if (hookdeck.lastForward) {

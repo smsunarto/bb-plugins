@@ -176,6 +176,26 @@ describe("webhook ingress", () => {
     expect(store.eventCount()).toBe(0);
   });
 
+  test("a delivery reads no settings, and a rotated secret applies to the next one", async () => {
+    const clock = { now: T0 };
+    const { deliver, post, harness, settingsReads } = await listening({ clock });
+    const before = settingsReads();
+    for (let i = 0; i < 3; i += 1) {
+      expect((await deliver(agentSessionEvent(T0 - i))).status).toBe(200);
+    }
+    expect(settingsReads()).toBe(before);
+
+    const rotated = "SENTINEL-rotated-webhook-secret";
+    await harness.behavior.setSettings({ webhookSecret: rotated });
+    const body = agentSessionEvent(T0 - 10);
+    const headers = (secret: string) => ({
+      "linear-signature": sign(body, secret),
+      "linear-delivery": crypto.randomUUID(),
+    });
+    expect((await post(body, headers(SECRETS.webhookSecret))).status).toBe(401);
+    expect((await post(body, headers(rotated))).status).toBe(200);
+  });
+
   test("changing the port rebinds the listener", async () => {
     const { harness, port } = await listening();
     const next = await freePort();
@@ -257,7 +277,9 @@ describe("secrets", () => {
 
     seedInstall(store, { ...tokens, expiresAt: T0 + 60_000 }, T0);
     clock.now = T0 + 120_000;
-    await harness.behavior.runSchedule("refresh-tokens");
+    await harness.behavior.runSchedule("refresh-tokens").catch((error: Error) => {
+      outputs.push(error.message);
+    });
     await run(["whoami"]);
     await run(["status"]);
     await run(["status", "--json"]);
@@ -280,6 +302,34 @@ describe("secrets", () => {
       tokens.refreshToken,
     ]) {
       expect(everything).not.toContain(secret);
+    }
+  });
+});
+
+describe("storage", () => {
+  test("the token database, its WAL files and its directory are owner-only, new or reopened", async () => {
+    const { chmodSync, statSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const { openStore } = await import("../src/server/store.ts");
+    const umask = process.umask(0o022);
+    try {
+      const { bb, harness, store } = await loadPlugin({});
+      disposers.push(() => harness.lifecycle.dispose());
+      seedInstall(store, { expiresAt: T0 + 60_000 }, T0);
+      const file = bb.storage.database().name;
+      const mode = (path: string) => statSync(path).mode & 0o777;
+      const paths = [file, `${file}-wal`, `${file}-shm`];
+      expect(mode(dirname(file))).toBe(0o700);
+      for (const path of paths) expect([path, mode(path)]).toEqual([path, 0o600]);
+
+      // A store opened over files an earlier version left world-readable fixes them.
+      chmodSync(dirname(file), 0o755);
+      for (const path of paths) chmodSync(path, 0o644);
+      openStore(bb.storage);
+      expect(mode(dirname(file))).toBe(0o700);
+      for (const path of paths) expect([path, mode(path)]).toEqual([path, 0o600]);
+    } finally {
+      process.umask(umask);
     }
   });
 });

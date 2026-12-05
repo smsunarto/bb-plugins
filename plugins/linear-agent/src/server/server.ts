@@ -11,7 +11,7 @@ import { openStore } from "./store.ts";
 import { type ListenerState, runListener } from "./webhook.ts";
 
 export interface LinearAgentOptions {
-  /** Tests answer Linear's endpoints with a fake. */
+  /** Tests answer Linear's and Hookdeck's endpoints with a fake. */
   fetch?: Fetch;
   now?: () => number;
 }
@@ -68,6 +68,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       const next: TunnelConfig | null =
         latest.hookdeckApiKey && listener.state === "listening"
           ? {
+              apiUrl: latest.hookdeckApiUrl,
               apiKey: latest.hookdeckApiKey,
               source: latest.hookdeckSource,
               connection: latest.hookdeckConnection,
@@ -81,6 +82,10 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       runtime.fork(SubscriptionRef.set(tunnelConfig, next));
     };
     settings.onChange((next) => {
+      // A restored OAuth client unblocks refreshes that failed without one at once.
+      if (next.clientId !== latest.clientId || next.clientSecret !== latest.clientSecret) {
+        store.clearRefreshBackoff();
+      }
       latest = next;
       runtime.fork(SubscriptionRef.set(port, next.webhookPort));
       syncTunnel();
@@ -92,7 +97,8 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
           {
             store,
             now,
-            webhookSecret: async () => (await readSettings()).webhookSecret,
+            // onChange keeps `latest` current, so a delivery reads no settings file.
+            webhookSecret: () => latest.webhookSecret,
             log: (line) => bb.log.warn(line),
           },
           port,
@@ -108,6 +114,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       start: runtime.service(
         runTunnel(
           {
+            fetch: options.fetch ?? globalThis.fetch,
             directory: join(bb.storage.experimental_directory(), "hookdeck"),
             now,
             log: (line) => bb.log.debug(`hookdeck: ${line}`),
@@ -121,9 +128,15 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
     });
 
     // Tokens last 24 h; checking every 15 minutes renews them two hours ahead.
-    bb.background.schedule("refresh-tokens", "*/15 * * * *", () =>
-      runtime.run(Linear.use((linear) => linear.refreshDue())).then(() => undefined),
-    );
+    // A run with a failed refresh fails, so bb records the schedule as failing.
+    bb.background.schedule("refresh-tokens", "*/15 * * * *", async () => {
+      const { failed } = await runtime.run(Linear.use((linear) => linear.refreshDue()));
+      if (failed > 0) {
+        throw new Error(
+          `${failed} Linear token refresh${failed === 1 ? "" : "es"} failed; \`bb linear status\` shows why`,
+        );
+      }
+    });
 
     bb.http.route(
       "GET",

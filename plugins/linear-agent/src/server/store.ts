@@ -4,6 +4,8 @@
  * statement is synchronous on bb's better-sqlite3 handle, so each write is
  * durable when the call returns.
  */
+import { chmodSync, existsSync } from "node:fs";
+import { dirname } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
@@ -153,8 +155,26 @@ export type Store = ReturnType<typeof openStore>;
  * Migrates the plugin database and returns its operations. `database` is
  * called per operation because bb closes the handle on reload.
  */
+/**
+ * Limits the plugin's storage to its owner: the directory 0700, and the
+ * database and its WAL and shared-memory files 0600. bb creates them under the
+ * process umask, often world-readable, and they hold OAuth tokens. The
+ * directory comes first, so nobody else can open the database meanwhile; files
+ * SQLite creates later take the database's mode.
+ */
+function restrictToOwner(storage: BbPluginApi["storage"]): void {
+  chmodSync(dirname(storage.experimental_directory()), 0o700);
+  const file = storage.database().name;
+  chmodSync(dirname(file), 0o700);
+  for (const path of [file, `${file}-wal`, `${file}-shm`]) {
+    if (existsSync(path)) chmodSync(path, 0o600);
+  }
+}
+
 export function openStore(storage: BbPluginApi["storage"]) {
+  restrictToOwner(storage);
   storage.migrate(storage.database(), MIGRATIONS);
+  restrictToOwner(storage);
   const db = (): Database => storage.database();
 
   return {
@@ -275,19 +295,39 @@ export function openStore(storage: BbPluginApi["storage"]) {
       return result.changes === 1;
     },
 
-    /** Records a failed refresh; the tokens stay as they were. */
+    /**
+     * Records a failed refresh of `previousRefreshToken`; the tokens stay as
+     * they were. Like `rotateTokens`, it applies only while the row still holds
+     * that token, so a refresh that a reinstall superseded cannot mark the new
+     * tokens failed. Returns whether it recorded the failure.
+     */
     recordRefreshFailure(
       organizationId: string,
+      previousRefreshToken: string,
       failure: { state: Exclude<RefreshState, "ok">; error: string; nextRefreshAt: number | null },
-    ): void {
-      db()
+    ): boolean {
+      const result = db()
         .prepare(
           `UPDATE installations SET
             refresh_state = ?, refresh_error = ?, next_refresh_at = ?,
             refresh_failures = refresh_failures + 1
-          WHERE organization_id = ?`,
+          WHERE organization_id = ? AND refresh_token = ?`,
         )
-        .run(failure.state, failure.error, failure.nextRefreshAt, organizationId);
+        .run(
+          failure.state,
+          failure.error,
+          failure.nextRefreshAt,
+          organizationId,
+          previousRefreshToken,
+        );
+      return result.changes === 1;
+    },
+
+    /** Lets every retrying refresh run at once, e.g. after the OAuth client is set again. */
+    clearRefreshBackoff(): void {
+      db()
+        .prepare(`UPDATE installations SET next_refresh_at = NULL WHERE refresh_state = 'retrying'`)
+        .run();
     },
 
     /**

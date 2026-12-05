@@ -4,7 +4,7 @@ Installs bb into a Linear workspace as an agent app (OAuth `actor=app`), so the 
 
 - **Install:** `bb linear install` prints the authorize URL. bb's OAuth callback stores the workspace's tokens and the app user's id.
 - **Tokens:** access tokens last 24 h. A schedule refreshes them two hours ahead and persists each rotated refresh token. A failing refresh shows in `bb linear status`.
-- **Webhooks:** Linear sends webhooks to a [Hookdeck](https://hookdeck.com/docs) Source. The plugin runs `hookdeck listen`, which forwards each event from that Source to a listener the plugin owns on a loopback port. bb is never exposed to the internet. The listener checks Linear's HMAC signature and the 60 s timestamp window, drops redeliveries, and writes each event to a SQLite log before answering 200.
+- **Webhooks:** Linear sends webhooks to a [Hookdeck](https://hookdeck.com/docs) Source. The plugin creates its own CLI connection on that Source and runs `hookdeck listen` on it, which forwards each event to a listener the plugin owns on a loopback port. bb is never exposed to the internet. The listener checks Linear's HMAC signature and the 60 s timestamp window, drops redeliveries, and writes each event to a SQLite log before answering 200.
 
 It does not start bb threads or post agent activity yet.
 
@@ -28,6 +28,8 @@ Linear ──HTTPS──▶ Hookdeck Source (hkdk.events/…)        acknowledge
                plugin listener: signature → dedupe → 60 s check → SQLite → 200
 ```
 
+Before each start, the plugin makes sure the connection `bb-linear-agent` (or `hookdeckConnection`) runs from the Source to a CLI destination at `/linear/webhook`, through Hookdeck's API ([API reference](https://hookdeck.com/docs/api)). It reads first, and creates only what is missing (`POST /connections`, the request `hookdeck listen` itself sends when it creates a connection). It never changes an existing connection or destination. It then runs `hookdeck listen <webhookPort> <source> <connection>` without `--path`, so the CLI listens on that connection only and forwards to its destination's path. It never chooses among the Source's other CLI connections and never changes their paths.
+
 Hookdeck's CLI destination was chosen because it is the only Hookdeck delivery mode that needs no public endpoint on bb's side ([CLI: listen](https://hookdeck.com/docs/cli/listen), [Test and debug on localhost](https://hookdeck.com/docs/use-cases/test-debug-localhost)). Hookdeck forwards the original headers and body ([Destinations](https://hookdeck.com/docs/destinations)), so Linear's own signature still verifies.
 
 **Limits to know:**
@@ -39,7 +41,7 @@ Hookdeck's CLI destination was chosen because it is the only Hookdeck delivery m
 
 ### 1. Install the Hookdeck CLI on the bb server machine
 
-Use Hookdeck CLI **v2.5.0 or later**: from that release `hookdeck listen` logs in with `HOOKDECK_API_KEY` itself. The flags the plugin passes were checked against v3.2.0. Install it from [the CLI docs](https://hookdeck.com/docs/cli#installation), e.g. `npm install hookdeck-cli -g` or `brew install hookdeck`. The plugin finds `hookdeck` on bb's PATH. If it is elsewhere, set `hookdeckPath` to its absolute path.
+Use Hookdeck CLI **v2.6.0 or later**. From v2.5.0, `hookdeck listen` logs in with `HOOKDECK_API_KEY` itself. From v2.6.0, its compact output prints the `Connected.` line when piped to the plugin; v2.5.0 printed it only to a terminal. The plugin runs `hookdeck --version` before each start and refuses an older CLI with `SETUP FAILED` in `bb linear status`. The flags the plugin passes were checked against v3.2.0. Install it from [the CLI docs](https://hookdeck.com/docs/cli#installation), e.g. `npm install hookdeck-cli -g` or `brew install hookdeck`. The plugin finds `hookdeck` on bb's PATH. If it is elsewhere, set `hookdeckPath` to its absolute path.
 
 ### 2. Give the plugin a Hookdeck project API key
 
@@ -49,7 +51,9 @@ Create a project API key in the Hookdeck dashboard's [project API key settings](
 bb plugin config linear-agent set hookdeckApiKey <project api key>
 ```
 
-On its first run, the plugin starts `hookdeck listen <webhookPort> linear-agent --path /linear/webhook`. The CLI creates the Source `linear-agent` and a CLI connection `cli-linear-agent` if they do not exist. The CLI gets the key only through its environment, and keeps its login in the plugin's own files directory, not in `~/.config/hookdeck`.
+On its first run, the plugin creates the Source `linear-agent` and the connection `bb-linear-agent`, whose CLI destination (also `bb-linear-agent`) has the path `/linear/webhook`. It then starts `hookdeck listen <webhookPort> linear-agent bb-linear-agent`. The CLI gets the key only through its environment, and keeps its login in the plugin's own files directory, not in `~/.config/hookdeck`.
+
+To use a connection of your own, set `hookdeckConnection`. It must be new, or already send to a CLI destination at `/linear/webhook`, and a new one must not share its name with another kind of destination. Otherwise `bb linear status` shows `SETUP FAILED` with what Hookdeck has, and no CLI starts. The plugin reports the mismatch rather than retargeting a destination you may use elsewhere.
 
 When `bb linear status` shows `Hookdeck tunnel: connected`, it also prints the Source URL:
 
@@ -59,7 +63,7 @@ Webhook URL (Hookdeck source): https://hkdk.events/<id>
 
 That URL is the webhook URL to give Linear.
 
-**Recommended retry rule.** In the dashboard, open the connection `cli-linear-agent` → **Rules** → **Retry**, and retry only 5xx responses: for example linear, 10 s, 5 attempts. The listener answers 4xx only for deliveries that will never succeed, such as a bad signature or a stale timestamp ([Retries](https://hookdeck.com/docs/retries)).
+**Recommended retry rule.** In the dashboard, open the connection `bb-linear-agent` → **Rules** → **Retry**, and retry only 5xx responses: for example linear, 10 s, 5 attempts. The listener answers 4xx only for deliveries that will never succeed, such as a bad signature or a stale timestamp ([Retries](https://hookdeck.com/docs/retries)).
 
 **Optional edge verification.** Set the Source's type to **Linear** with the webhook signing secret ([Sources](https://hookdeck.com/docs/sources)). Hookdeck then drops forged requests before they reach bb. The plugin verifies every delivery either way.
 
@@ -111,8 +115,9 @@ Open the printed URL as a workspace admin, pick the teams bb may access, and app
 | `webhookSecret`        | yes    |                | The Linear webhook signing secret                                                 |
 | `hookdeckApiKey`       | yes    |                | The Hookdeck project API key `hookdeck listen` runs with                          |
 | `hookdeckSource`       | no     | `linear-agent` | The Hookdeck Source Linear posts to; created if missing                           |
-| `hookdeckConnection`   | no     | empty          | Listen only on this connection of the Source; empty listens on all                |
+| `hookdeckConnection`   | no     | empty          | The connection the plugin creates and listens on; empty uses `bb-linear-agent`    |
 | `hookdeckPath`         | no     | `hookdeck`     | The Hookdeck CLI executable                                                       |
+| `hookdeckApiUrl`       | no     | Hookdeck's API | The Hookdeck API base URL; change it only to test against a local fake            |
 | `webhookPort`          | no     | `38950`        | The loopback port the listener binds; changing it rebinds and restarts the tunnel |
 | `oauthRedirectBaseUrl` | no     | bb's app URL   | The base of the OAuth callback URL                                                |
 
@@ -128,6 +133,8 @@ For each request, in order:
 4. **Dedupe.** The delivery is a duplicate if the log already has its `Linear-Delivery` id or the same body bytes. A duplicate gets 200 and is not logged again, so Hookdeck stops retrying it.
 5. **Freshness.** The signed body's `webhookTimestamp` must be within 60 s of now. A stale one gets 401.
 6. **Log.** The event is written to the `webhook_events` table in the plugin's `data.db` before the 200 goes out, with Hookdeck's event id and attempt count for tracing. A failed write answers 500, so Hookdeck retries.
+
+The plugin keeps its storage directory at 0700 and `data.db` with its `-wal` and `-shm` files at 0600 whatever the umask, since they hold OAuth tokens. It fixes the modes on every start.
 
 The listener binds 127.0.0.1 only and times requests out after 4 s.
 
@@ -146,4 +153,4 @@ bun run test       # vitest: OAuth, refresh, GraphQL errors, webhook ingress, th
 bun run typecheck
 ```
 
-The tunnel tests run `test/fake-hookdeck.mjs` in place of the CLI. It prints what `hookdeck listen --output compact` prints at hookdeck-cli commit `a02b386` and forwards deliveries the way the CLI does, with no Hookdeck account and no network.
+The tunnel tests run `test/fake-hookdeck.mjs` in place of the CLI, and answer the Hookdeck API with a fake `fetch`. The fake CLI prints what `hookdeck listen --output compact` prints at hookdeck-cli commit `a02b386` and forwards deliveries the way the CLI does, with no Hookdeck account and no network. It can also run as npm installs the CLI, a Node launcher with the binary as its child, to test that stopping the tunnel stops both.

@@ -1,10 +1,28 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import type { readStatus } from "../src/server/cli.ts";
 import { readLine, type TunnelStatus } from "../src/server/hookdeck.ts";
-import { agentSessionEvent, loadPlugin, SECRETS, sign } from "./fixtures.ts";
+import { createProject } from "./fake-hookdeck-api.mjs";
+import {
+  agentSessionEvent,
+  FAKE_HOOKDECK,
+  fakeLinear,
+  HOOKDECK_API,
+  loadPlugin,
+  SECRETS,
+  sign,
+} from "./fixtures.ts";
 
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -13,14 +31,23 @@ afterEach(async () => {
 
 type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
 
-/** Loads the plugin on the real clock and runs both services, as bb does. */
-async function running(settings: Record<string, string | number> = {}) {
+/**
+ * Loads the plugin on the real clock and runs both services, as bb does.
+ * `before` runs first with the CLI's directory, to leave markers for the fake.
+ */
+async function running(
+  settings: Record<string, string | number> = {},
+  options: { fetch?: typeof globalThis.fetch; before?: (dir: string) => void } = {},
+) {
   const clock = {
     get now() {
       return Date.now();
     },
   };
-  const loaded = await loadPlugin({ settings, clock });
+  const loaded = await loadPlugin({ settings, clock, fetch: options.fetch });
+  const dir = join(loaded.bb.storage.experimental_directory(), "hookdeck");
+  mkdirSync(dir, { recursive: true });
+  options.before?.(dir);
   const services = ["webhook-listener", "hookdeck-tunnel"].map((name) =>
     loaded.harness.behavior.runService(name),
   );
@@ -29,7 +56,6 @@ async function running(settings: Record<string, string | number> = {}) {
     await Promise.all(services.map((service) => service.done));
     await loaded.harness.lifecycle.dispose();
   });
-  const dir = join(loaded.bb.storage.experimental_directory(), "hookdeck");
   return { ...loaded, dir, services };
 }
 
@@ -62,27 +88,84 @@ const calls = (dir: string) =>
 
 const connected = (s: Status) => s.hookdeck.state.state === "connected";
 
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Polls until `pid` has exited; a killed process can take a moment to be reaped. */
+const gone = (pid: number) =>
+  waitFor(
+    async () => alive(pid),
+    (running) => !running,
+  );
+
+/** Writes a delivery for the fake CLI to forward. */
+function queueDelivery(dir: string, name: string, delivery: string) {
+  const body = agentSessionEvent(Date.now());
+  writeFileSync(
+    join(dir, `deliver-${name}.json`),
+    JSON.stringify({
+      body,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "linear-delivery": delivery,
+        "linear-signature": sign(body),
+        "linear-event": "AgentSessionEvent",
+      },
+    }),
+  );
+}
+
 describe("hookdeck listen tunnel", () => {
-  test("runs hookdeck listen against the listener and reports the Source URL", async () => {
-    const { harness, dir } = await running();
+  test("creates its own CLI connection and listens on it alone", async () => {
+    const hookdeck = fakeLinear({});
+    const { harness, dir } = await running({}, { fetch: hookdeck.fetch });
     const shown = await waitFor(() => status(harness), connected);
     expect(shown.hookdeck).toMatchObject({
       source: "linear-agent",
+      connection: "bb-linear-agent",
       sourceUrl: "https://hkdk.events/fake-linear-agent",
       lastError: null,
     });
+    // It looks first, then creates the Source, connection and CLI destination it lacks.
+    const api = hookdeck.calls.filter((c) => c.url.startsWith(HOOKDECK_API));
+    expect(api.map((c) => `${c.method} ${c.url.slice(HOOKDECK_API.length)}`)).toEqual([
+      "GET /sources?name=linear-agent",
+      "GET /destinations?name=bb-linear-agent",
+      "POST /connections",
+    ]);
+    expect(api[2]?.json).toEqual({
+      name: "bb-linear-agent",
+      source: { name: "linear-agent" },
+      destination: { name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } },
+    });
+    expect(api.every((c) => c.headers.authorization === `Bearer ${SECRETS.hookdeckApiKey}`)).toBe(
+      true,
+    );
     const [call] = calls(dir);
     const port = shown.listener.state === "listening" ? shown.listener.port : 0;
-    expect(call?.argv.slice(0, 3)).toEqual(["listen", String(port), "linear-agent"]);
-    expect(call?.argv).toEqual(
-      expect.arrayContaining(["--path", "/linear/webhook", "--output", "compact"]),
-    );
+    expect(call?.argv.slice(0, 4)).toEqual([
+      "listen",
+      String(port),
+      "linear-agent",
+      "bb-linear-agent",
+    ]);
+    // No --path: with it, the CLI may pick among or rewrite other CLI destinations.
+    expect(call?.argv).not.toContain("--path");
+    expect(call?.argv).toEqual(expect.arrayContaining(["--output", "compact"]));
     // The key reaches the CLI only through its environment.
     expect(call?.hasKey).toBe(true);
     expect(call?.argv.join(" ")).not.toContain(SECRETS.hookdeckApiKey);
     expect(call?.envKeys).not.toContain("BB_SERVER_URL");
     const text = (await harness.behavior.runCli(["status"])).stdout;
-    expect(text).toContain("Hookdeck tunnel: connected (source linear-agent)");
+    expect(text).toContain(
+      "Hookdeck tunnel: connected (source linear-agent, connection bb-linear-agent)",
+    );
     expect(text).toContain("Webhook URL (Hookdeck source): https://hkdk.events/fake-linear-agent");
   });
 
@@ -141,7 +224,7 @@ describe("hookdeck listen tunnel", () => {
     expect((await harness.behavior.runCli(["status"])).stdout).toContain("CLI NOT FOUND");
   });
 
-  test("a CLI that cannot be spawned is reported as exited, and the service still stops", async () => {
+  test("a CLI that cannot run is reported, and the service still stops", async () => {
     const broken = join(
       mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "hookdeck-broken-")),
       "hookdeck",
@@ -150,9 +233,9 @@ describe("hookdeck listen tunnel", () => {
     const { harness, services } = await running({ hookdeckPath: broken });
     const shown = await waitFor(
       () => status(harness),
-      (s) => s.hookdeck.state.state === "exited",
+      (s) => s.hookdeck.state.state === "setup-failed",
     );
-    expect(shown.hookdeck.lastError).toContain("ENOENT");
+    expect(shown.hookdeck.lastError).toContain("could not read the Hookdeck CLI version");
     const started = Date.now();
     for (const service of services) service.controller.abort();
     await Promise.all(services.map((service) => service.done));
@@ -199,7 +282,194 @@ describe("hookdeck listen tunnel", () => {
     const pid = calls(dir)[0]?.pid ?? 0;
     for (const service of services) service.controller.abort();
     await Promise.all(services.map((service) => service.done));
-    expect(() => process.kill(pid, 0)).toThrow();
+    await gone(pid);
+  });
+
+  test("stopping an npm-installed CLI stops its launcher and the binary it started", async () => {
+    const { harness, dir, services } = await running(
+      {},
+      { before: (d) => writeFileSync(join(d, "fake-launcher"), "") },
+    );
+    await waitFor(() => status(harness), connected);
+    const launcher = Number(readFileSync(join(dir, "launcher.pid"), "utf8"));
+    const native = calls(dir)[0]?.pid ?? 0;
+    expect(native).not.toBe(launcher);
+    expect([alive(launcher), alive(native)]).toEqual([true, true]);
+    for (const service of services) service.controller.abort();
+    await Promise.all(services.map((service) => service.done));
+    await gone(launcher);
+    await gone(native);
+  });
+
+  test("a CLI process group a crashed bb left behind is killed at start", async () => {
+    let orphan: { launcher: number; native: number } = { launcher: 0, native: 0 };
+    const { harness } = await running(
+      {},
+      {
+        before: (dir) => {
+          writeFileSync(join(dir, "fake-launcher"), "");
+          const config = join(dir, "crashed.toml");
+          const child = spawn(
+            process.execPath,
+            [FAKE_HOOKDECK, "listen", "1", "linear-agent", "x", "--hookdeck-config", config],
+            { detached: true, stdio: "ignore" },
+          );
+          child.unref();
+          writeFileSync(join(dir, "listen.pid"), JSON.stringify({ pgid: child.pid, config }));
+          for (let i = 0; i < 400 && orphan.native === 0; i += 1) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+            orphan = { launcher: child.pid ?? 0, native: calls(dir)[0]?.pid ?? 0 };
+          }
+          expect(alive(orphan.native)).toBe(true);
+        },
+      },
+    );
+    await gone(orphan.launcher);
+    await gone(orphan.native);
+    await waitFor(() => status(harness), connected);
+  });
+
+  test("a CLI older than v2.6.0 is refused before it runs", async () => {
+    const { harness, dir } = await running(
+      {},
+      { before: (d) => writeFileSync(join(d, "fake-version"), "2.5.0") },
+    );
+    const shown = await waitFor(
+      () => status(harness),
+      (s) => s.hookdeck.state.state === "setup-failed",
+    );
+    expect(shown.hookdeck.lastError).toBe("Hookdeck CLI 2.5.0 is too old; install v2.6.0 or later");
+    expect(calls(dir)).toEqual([]);
+  });
+
+  test("a CLI that never prints its ready line shows connected once it forwards", async () => {
+    const { harness, dir } = await running(
+      {},
+      { before: (d) => writeFileSync(join(d, "fake-quiet"), "") },
+    );
+    await waitFor(
+      () => status(harness),
+      (s) => s.hookdeck.state.state === "starting" && calls(dir).length === 1,
+    );
+    queueDelivery(dir, "quiet", "delivery-quiet");
+    await waitFor(() => status(harness), connected);
+  });
+
+  test("an existing connection that is already right is used without a write", async () => {
+    const hookdeck = fakeLinear({
+      hookdeck: createProject({
+        sources: [{ name: "linear-agent" }],
+        destinations: [{ name: "mine", type: "CLI", config: { path: "/linear/webhook" } }],
+        connections: [{ name: "mine", source: "linear-agent", destination: "mine" }],
+      }),
+    });
+    const { harness, dir } = await running(
+      { hookdeckConnection: "mine" },
+      { fetch: hookdeck.fetch },
+    );
+    await waitFor(() => status(harness), connected);
+    expect(hookdeck.calls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(calls(dir)[0]?.argv.slice(2, 4)).toEqual(["linear-agent", "mine"]);
+  });
+
+  const refused = async (seed: Parameters<typeof createProject>[0], connection: string) => {
+    const hookdeck = fakeLinear({ hookdeck: createProject(seed) });
+    const loaded = await running({ hookdeckConnection: connection }, { fetch: hookdeck.fetch });
+    const shown = await waitFor(
+      () => status(loaded.harness),
+      (s) => s.hookdeck.state.state === "setup-failed",
+    );
+    // Nothing is written, so nothing of the user's is retargeted, and no CLI starts.
+    expect(hookdeck.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(calls(loaded.dir)).toEqual([]);
+    expect(shown.hookdeck.sourceUrl).toBeNull();
+    expect((await loaded.harness.behavior.runCli(["status"])).stdout).toContain("SETUP FAILED");
+    return shown.hookdeck.lastError;
+  };
+
+  test("an existing connection with another destination is reported, not changed", async () => {
+    const error = await refused(
+      {
+        sources: [{ name: "linear-agent" }],
+        destinations: [{ name: "my-api", type: "HTTP", config: { url: "https://example.com" } }],
+        connections: [{ name: "production", source: "linear-agent", destination: "my-api" }],
+      },
+      "production",
+    );
+    expect(error).toBe(
+      "Hookdeck connection production sends to HTTP destination my-api, not the CLI path /linear/webhook; set hookdeckConnection to a new name",
+    );
+  });
+
+  test("a destination of the same name that is not the CLI path is reported, not changed", async () => {
+    const error = await refused(
+      { destinations: [{ name: "bb-linear-agent", type: "HTTP", config: { url: "https://x" } }] },
+      "",
+    );
+    expect(error).toContain("destination name bb-linear-agent sends to HTTP destination");
+  });
+
+  test("a rejected Hookdeck API key is reported without the key", async () => {
+    const hookdeck = fakeLinear({ hookdeck: { handle: () => ({ status: 401, body: {} }) } });
+    const { harness, dir } = await running({}, { fetch: hookdeck.fetch });
+    const shown = await waitFor(
+      () => status(harness),
+      (s) => s.hookdeck.state.state === "setup-failed",
+    );
+    expect(shown.hookdeck.lastError).toBe("Hookdeck rejected the API key (HTTP 401)");
+    expect(calls(dir)).toEqual([]);
+  });
+
+  test("while a new Source is set up, status shows neither the old run nor its URL", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const project = createProject();
+    const hookdeck = fakeLinear({
+      hookdeck: {
+        handle: async (method, url, body) => {
+          if (url.includes("other-source")) await gate;
+          return project.handle(method, url, body);
+        },
+      },
+    });
+    const { harness } = await running({}, { fetch: hookdeck.fetch });
+    await waitFor(() => status(harness), connected);
+    await harness.behavior.setSettings({ hookdeckSource: "other-source" });
+    const pending = await waitFor(
+      () => status(harness),
+      (s) => s.hookdeck.state.state === "setting-up",
+    );
+    expect(pending.hookdeck).toMatchObject({ source: "other-source", sourceUrl: null });
+    release();
+    const shown = await waitFor(
+      () => status(harness),
+      (s) => connected(s) && s.hookdeck.sourceUrl !== null,
+    );
+    expect(shown.hookdeck.sourceUrl).toBe("https://hkdk.events/fake-other-source");
+  });
+
+  test("switching Source drops the old Source's URL and the old run's late output", async () => {
+    const { harness } = await running();
+    await waitFor(
+      () => status(harness),
+      (s) => connected(s) && s.hookdeck.sourceUrl === "https://hkdk.events/fake-linear-agent",
+    );
+    await harness.behavior.setSettings({
+      hookdeckSource: "other-source",
+      hookdeckPath: "/nonexistent/hookdeck",
+    });
+    await waitFor(
+      () => status(harness),
+      (s) => s.hookdeck.state.state === "not-installed",
+    );
+    // The stopped CLI prints a Source URL as it exits; give it time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const shown = await status(harness);
+    expect(shown.hookdeck).toMatchObject({
+      source: "other-source",
+      sourceUrl: null,
+      lastForward: null,
+    });
   });
 });
 
