@@ -3,8 +3,8 @@
  * delays and issue state), bb's thread SDK (events, spawns, listing, status,
  * pull requests), and a harness that loads the plugin with a workspace
  * installed. They use only the plugin's public surface (webhooks, bb events,
- * the CLI, the store's session rows), so review-findings.test.ts runs against
- * earlier versions of the plugin too (scripts/review-proof.ts).
+ * the CLI, the store's session rows), so the review tests also run against
+ * earlier versions of the plugin.
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { expect } from "vitest";
@@ -23,11 +23,20 @@ export interface Activity {
   ephemeral?: boolean;
 }
 
-type Op = "AgentActivityCreate" | "AgentSessionUpdate" | "IssueStart" | "IssueMove";
-/** A canned answer that replaces one call's success. */
+type Op =
+  | "AgentActivityCreate"
+  | "AgentActivity"
+  | "AgentSessionUpdate"
+  | "IssueStart"
+  | "IssueMove";
+/**
+ * A canned answer that replaces one call's success. `lost`: Linear does the
+ * call, then the connection drops before its answer arrives.
+ */
 export type Failure =
   | { status: number; retryAfterS?: number }
   | "success-false"
+  | "lost"
   | { hold: Promise<void> };
 
 export interface IssueModel {
@@ -66,8 +75,13 @@ export function agentLinear(script: LinearScript = {}) {
   };
   const fail: Partial<Record<Op, Failure[]>> = { ...script.fail };
   const failSession: Record<string, Failure[]> = { ...script.failSession };
+  let lose = false;
   const answer = async (failure: Failure, field: string) => {
     if (failure === "success-false") return { body: { data: { [field]: { success: false } } } };
+    if (failure === "lost") {
+      lose = true;
+      return null;
+    }
     if ("hold" in failure) {
       await failure.hold;
       return null;
@@ -89,6 +103,7 @@ export function agentLinear(script: LinearScript = {}) {
       ops.push({ op, at: Date.now(), variables });
       const field = {
         AgentActivityCreate: "agentActivityCreate",
+        AgentActivity: "agentActivity",
         AgentSessionUpdate: "agentSessionUpdate",
         IssueStart: "issue",
         IssueMove: "issueUpdate",
@@ -110,6 +125,13 @@ export function agentLinear(script: LinearScript = {}) {
           }
           activities.push({ ...activity, at: Date.now() });
           return { body: { data: { agentActivityCreate: { success: true } } } };
+        }
+        case "AgentActivity": {
+          // As Linear answers an id it does not hold: 200 with an error.
+          const found = activities.find((a) => a.id === variables.id);
+          return found
+            ? { body: { data: { agentActivity: { id: found.id } } } }
+            : { body: { errors: [{ message: "Entity not found: AgentActivity" }] } };
         }
         case "AgentSessionUpdate":
           return { body: { data: { agentSessionUpdate: { success: true } } } };
@@ -145,8 +167,17 @@ export function agentLinear(script: LinearScript = {}) {
       }
     },
   });
+  const fetch: typeof linear.fetch = async (...args) => {
+    const response = await linear.fetch(...args);
+    if (lose) {
+      lose = false;
+      throw new TypeError("fetch failed: the connection dropped");
+    }
+    return response;
+  };
   return {
     ...linear,
+    fetch,
     ops,
     activities,
     issue,
@@ -157,7 +188,13 @@ export function agentLinear(script: LinearScript = {}) {
   };
 }
 
-export type EventRow = { seq: number; type: string; data: unknown };
+/** A thread event; `scope` names its turn, as bb stores it. */
+export type EventRow = {
+  seq: number;
+  type: string;
+  data: unknown;
+  scope?: { kind: "turn"; turnId: string } | { kind: "thread" };
+};
 
 export interface ThreadWorld {
   /** Each thread's events; `default` answers threads with no entry. */

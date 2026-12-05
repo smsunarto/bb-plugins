@@ -14,15 +14,16 @@
  *   moves the issue to the team's first started state.
  *
  * Every step records its result on the row before the next runs, so a retry
- * or a restart resumes where processing stopped. Errors that end a session go
- * through the outbox (mirror.ts), which retries them.
+ * or a restart resumes where processing stopped. The error that ends a
+ * session is the session's final activity, which the mirror (mirror.ts) posts
+ * until Linear has it.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Option, Schema } from "effect";
-import { clip, sessionErrorRow } from "./activities.ts";
+import { clip, sessionEndFinal } from "./activities.ts";
 import {
   addSessionUrls,
-  createActivity,
+  postActivity,
   type IssueStart,
   issueStart,
   moveIssue,
@@ -133,16 +134,17 @@ const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the is
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
 
-  /** Ends the session: its error goes out through the outbox, which retries it. */
+  /** Ends the session; its error is the final activity the mirror posts. */
   const end = (session: SessionRow, state: "failed" | "expired", body: string) =>
-    Effect.sync(() => {
-      store.enqueue(session.sessionId, sessionErrorRow(state, body, deps.secrets()), now());
-      store.patchSession(
+    Effect.sync(() =>
+      store.endSession(
         session.sessionId,
-        { state, error: body, ackDueAt: null, startDueAt: null },
+        state,
+        sessionEndFinal(state, body, deps.secrets()),
+        body,
         now(),
-      );
-    }).pipe(
+      ),
+    ).pipe(
       Effect.andThen(Effect.logWarning(`Linear session ${session.sessionId} ${state}: ${body}`)),
     );
 
@@ -215,7 +217,7 @@ export function sessionWorker(deps: SessionDeps) {
       const age = now() - session.webhookTimestamp;
       if (age > STALE_HORIZON_MS) return yield* end(session, "expired", staleBody(age));
       const what = session.issueIdentifier ? ` on ${session.issueIdentifier}` : "";
-      yield* createActivity(session.organizationId, {
+      yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
         key: "ack",
         content: { type: "thought", body: `Starting a bb thread to work${what}.` },
@@ -430,7 +432,10 @@ export function sessionWorker(deps: SessionDeps) {
   /**
    * Moves the issue to the team's first started state. The issue is read again
    * right before the move, and moved only from backlog or unstarted, so work
-   * someone finished meanwhile never moves back.
+   * someone finished meanwhile never moves back. The read pays for the move
+   * too, so both go together. Linear's issue update takes no expected state,
+   * so a change someone makes between the read and the move (milliseconds) is
+   * not seen; README.md records this.
    */
   const startIssue = (session: SessionRow) =>
     Effect.gen(function* () {
@@ -438,6 +443,7 @@ export function sessionWorker(deps: SessionDeps) {
         const issue: IssueStart["issue"] = yield* issueStart(
           session.organizationId,
           session.issueId,
+          { tokens: 2 },
         ).pipe(Effect.mapError((error) => fromLinear(error, "reading the issue state")));
         const target = startStateFor(issue);
         if (target !== null) {
@@ -449,15 +455,20 @@ export function sessionWorker(deps: SessionDeps) {
       }
       store.patchSession(session.sessionId, { issueChecked: true }, now());
     }).pipe(
-      // A refusal (no permission, a workflow rule) is not worth failing the session.
+      // A refusal (no permission, a workflow rule, `success: false`) does not
+      // fail the session; it is recorded, so status shows it.
       Effect.catchTag("StepFailed", (error) =>
         error.retry
           ? Effect.fail(error)
-          : Effect.logWarning(`Could not move ${identifierOf(session)}: ${error.message}`).pipe(
+          : Effect.sync(() =>
+              store.patchSession(
+                session.sessionId,
+                { issueChecked: true, error: `Linear refused ${error.message}` },
+                now(),
+              ),
+            ).pipe(
               Effect.andThen(
-                Effect.sync(() =>
-                  store.patchSession(session.sessionId, { issueChecked: true }, now()),
-                ),
+                Effect.logWarning(`Could not move ${identifierOf(session)}: ${error.message}`),
               ),
             ),
       ),
@@ -491,5 +502,3 @@ export function sessionWorker(deps: SessionDeps) {
 
   return { ingest, ack, start };
 }
-
-export type SessionWorker = ReturnType<typeof sessionWorker>;

@@ -274,6 +274,19 @@ describe("activity streaming", () => {
       () => world.spawns.length,
       (n) => n === 1,
     );
+    // The turn runs: its newest step streams.
+    world.events.set(
+      "thr_1",
+      FIXTURE_ROWS.filter((row) => row.seq < 27),
+    );
+    await loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
+      thread: thread(),
+      sequence: 26,
+    } as never);
+    await waitFor(
+      () => linear.of("session-1").filter((a) => a.content.type === "action"),
+      (a) => a.length === 1,
+    );
     world.events.set("thr_1", FIXTURE_ROWS);
     await loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
       thread: thread(),
@@ -303,37 +316,7 @@ describe("activity streaming", () => {
     expect(new Set(linear.activities.map((a) => a.id)).size).toBe(linear.activities.length);
   });
 
-  test(
-    "a reasoning thought posts before the step that started as it ended",
-    { timeout: 15_000 },
-    async () => {
-      const world = threadWorld();
-      world.events.set("thr_1", [
-        { seq: 1, type: "turn/started", data: {} },
-        {
-          seq: 2,
-          type: "item/completed",
-          data: { item: { type: "reasoning", id: "r", summary: ["Planning the change."] } },
-        },
-        commandEvents(3, "bun test")[0]!,
-      ]);
-      const { deliver, linear } = await start({ world });
-      await deliver(createdEvent(Date.now()));
-      const posted = await waitFor(
-        () => linear.of("session-1").filter((a) => a.ephemeral),
-        (a) => a.length >= 2,
-        10_000,
-      );
-      expect(posted[0]?.content).toEqual({ type: "thought", body: "Planning the change." });
-      expect(posted[1]?.content).toMatchObject({
-        type: "action",
-        action: "Running",
-        parameter: "bun test",
-      });
-    },
-  );
-
-  test("several finished steps become one action; secrets never leave", async () => {
+  test("no secret in a command, a step or the reply ever reaches Linear", async () => {
     const world = threadWorld();
     const steps = [
       ...commandEvents(2, `curl -H "Authorization: Bearer ${SECRETS.clientSecret}" https://x`),
@@ -350,10 +333,7 @@ describe("activity streaming", () => {
       () => linear.of("session-1"),
       (a) => a.some((row) => row.content.type === "response"),
     );
-    expect(posted.find((a) => a.content.type === "action")?.content).toMatchObject({
-      action: "Ran 3 steps",
-      parameter: "curl; git status; bun test",
-    });
+    expect(posted.at(-1)?.content.type).toBe("response");
     expectNoSecret(postedText(linear), Object.values(SECRETS));
   });
 
@@ -386,24 +366,30 @@ describe("activity streaming", () => {
     expect(linear.of("session-1").filter((a) => a.content.type === "error")).toHaveLength(1);
   });
 
-  test("a thread that failed before its first turn posts an error", async () => {
-    const world = threadWorld();
-    const { deliver, linear, loaded } = await start({ world });
-    await deliver(createdEvent(Date.now()));
-    await waitFor(
-      () => world.spawns.length,
-      (n) => n === 1,
-    );
-    await loaded.harness.behavior.emitThreadEvent("thread.failed", {
-      thread: thread("error"),
-      error: "provider failed to launch",
-    } as never);
-    const [error] = await waitFor(
-      () => linear.of("session-1").filter((a) => a.content.type === "error"),
-      (a) => a.length === 1,
-    );
-    expect(error?.content.body).toMatch(/provider failed to launch/);
-  });
+  test(
+    "a thread that failed before its first turn posts an error",
+    { timeout: 15_000 },
+    async () => {
+      const world = threadWorld();
+      const { deliver, linear, loaded } = await start({ world });
+      await deliver(createdEvent(Date.now()));
+      // bb reports the failure once the plugin has the thread, and its status says so.
+      await waitFor(
+        () => loaded.store.session("session-1")?.state,
+        (state) => state === "running",
+      );
+      world.status.set("thr_1", "error");
+      await loaded.harness.behavior.emitThreadEvent("thread.failed", {
+        thread: thread("error"),
+        error: "provider failed to launch",
+      } as never);
+      const [error] = await waitFor(
+        () => linear.of("session-1").filter((a) => a.content.type === "error"),
+        (a) => a.length === 1,
+      );
+      expect(error?.content.body).toMatch(/provider failed to launch/);
+    },
+  );
 
   test("after a restart, a turn that ended while bb was down gets its response, once", async () => {
     const world = threadWorld();

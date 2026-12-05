@@ -16,7 +16,8 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
   retryAfterMs: Schema.optional(Schema.Number),
 }) {}
 
-const retryable = (error: LinearCallError): boolean => {
+/** Whether a later attempt of a call that failed this way may succeed. */
+export const isTransient = (error: LinearCallError): boolean => {
   switch (error._tag) {
     case "LinearNetworkError":
     case "LinearRateLimited":
@@ -33,7 +34,7 @@ const retryable = (error: LinearCallError): boolean => {
 export const fromLinear = (error: LinearCallError, what: string) =>
   new StepFailed({
     message: `${what}: ${error._tag}: ${error.message}`,
-    retry: retryable(error),
+    retry: isTransient(error),
     ...(error._tag === "LinearRateLimited" ? { retryAfterMs: error.retryAfterMs ?? 60_000 } : {}),
   });
 

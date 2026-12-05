@@ -87,12 +87,15 @@ const MIGRATIONS = [
     cursor_seq INTEGER NOT NULL DEFAULT 0,
     pump_gen INTEGER NOT NULL DEFAULT 1,
     pump_done_gen INTEGER NOT NULL DEFAULT 0,
+    turn_id TEXT,
     turn_state TEXT NOT NULL DEFAULT 'none',
     turn_message TEXT,
     failed_text TEXT,
+    thread_gone INTEGER NOT NULL DEFAULT 0,
+    final_key TEXT,
+    final_body TEXT,
+    final_due_at INTEGER,
     mirror_due_at INTEGER,
-    mirror_failures INTEGER NOT NULL DEFAULT 0,
-    last_post_at INTEGER NOT NULL DEFAULT 0,
     last_activity_at INTEGER,
     last_activity_type TEXT,
     activity_count INTEGER NOT NULL DEFAULT 0,
@@ -104,25 +107,13 @@ const MIGRATIONS = [
   `CREATE INDEX agent_sessions_ack_due ON agent_sessions (ack_due_at) WHERE ack_due_at IS NOT NULL`,
   `CREATE INDEX agent_sessions_start_due ON agent_sessions (start_due_at) WHERE start_due_at IS NOT NULL`,
   `CREATE INDEX agent_sessions_mirror_due ON agent_sessions (mirror_due_at) WHERE mirror_due_at IS NOT NULL`,
-  // Activities a session's thread produced and Linear has not accepted yet, in
-  // order. A row is written with the cursor that read it and deleted once posted.
-  `CREATE TABLE session_outbox (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    source_key TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    ephemeral INTEGER NOT NULL,
-    content TEXT NOT NULL,
-    post_key TEXT,
-    UNIQUE (session_id, source_key)
-  )`,
-  // Hookdeck requests the replay looked at. `retried` and `nothing-to-retry`
-  // are final; `unconfirmed` (a retry Hookdeck answered without an event for
-  // our connection) is retried on a later sweep, up to `attempts`.
+  // Hookdeck requests the replay looked at (hookdeck-replay.ts explains the
+  // outcomes). `next_at` is when an unsettled one is looked at again.
   `CREATE TABLE hookdeck_replays (
     request_id TEXT PRIMARY KEY,
     outcome TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 1,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER,
     checked_at INTEGER NOT NULL
   )`,
   `CREATE TABLE plugin_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,

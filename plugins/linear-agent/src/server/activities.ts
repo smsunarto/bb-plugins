@@ -1,7 +1,6 @@
 /**
- * Turning a bb thread's events into Linear agent activities, and keeping their
- * rate inside Linear's budget. Pure: the mirror (mirror.ts) feeds events in
- * and posts what comes out.
+ * Turning a bb thread's events into Linear agent activities. Pure: the mirror
+ * (mirror.ts) feeds events in and posts what comes out.
  *
  * Content is a summary, never raw output: a command posts the names of the
  * programs it runs (from an allowlist, never its arguments) and its exit
@@ -13,13 +12,15 @@
  * below that so the session stays readable.
  */
 
-import type { OutboxInsert, OutboxRow, TurnState } from "./session-store.ts";
+import type { FinalActivity, TurnState } from "./session-store.ts";
 
 /** A thread event row as `bb.sdk.threads.events.list` returns it; only these fields are read. */
 export interface EventRow {
   seq: number;
   type: string;
   data: unknown;
+  /** `{ kind: "turn", turnId }` for an event of a turn. */
+  scope?: unknown;
 }
 
 export const LIMITS = {
@@ -269,23 +270,34 @@ export type ActivityContent =
   | { type: "response"; body: string }
   | { type: "error"; body: string };
 
-/** The thread state a page of events starts from and leaves behind (session-store.ts). */
+/** A streamed thought or step: best effort, never stored. `key` names its event. */
+export interface Step {
+  key: string;
+  content: ActivityContent;
+  ephemeral: boolean;
+}
+
+/** The root turn as a read of thread events leaves it (session-store.ts). */
 export interface TurnRead {
+  turnId: string | null;
   turnState: TurnState;
-  /** The current turn's last agent message, redacted. */
+  /** The root turn's last agent message, redacted. */
   turnMessage: string | null;
 }
 
-/** What a page of thread events adds to the outbox, and the turn state after it. */
+/** What one read of thread events found. */
 export interface PageRead extends TurnRead {
-  rows: OutboxInsert[];
+  /** The last event read: the root turn's end when the read found one. */
+  cursorSeq: number;
+  /** The root turn's response or error; the read stops at it. */
+  final: FinalActivity | null;
+  /** The newest thought or step before that, to stream if the throttle allows. */
+  step: Step | null;
 }
 
-const row = (sourceKey: string, content: ActivityContent, ephemeral: boolean): OutboxInsert => ({
-  sourceKey,
-  kind: content.type,
-  ephemeral,
-  content: JSON.stringify(content),
+const final = (key: string, content: ActivityContent): FinalActivity => ({
+  key,
+  body: JSON.stringify(content),
 });
 
 const responseBody = (text: string | null, known: readonly string[]) =>
@@ -297,8 +309,8 @@ const responseBody = (text: string | null, known: readonly string[]) =>
 const errorBody = (text: string | null, known: readonly string[]) =>
   clip(redact(`bb's thread stopped with an error${text ? `: ${text}` : "."}`, known), LIMITS.error);
 
-/** One item event as the outbox row it becomes, or null for items Linear does not see. */
-function itemRow(event: EventRow, item: Record<string, unknown>, known: readonly string[]) {
+/** One item event as the step it streams as, or null for items Linear does not see. */
+function itemStep(event: EventRow, item: Record<string, unknown>, known: readonly string[]) {
   const completed = event.type === "item/completed";
   const key = `ev:${event.seq}`;
   if (item.type === "reasoning") {
@@ -306,7 +318,11 @@ function itemRow(event: EventRow, item: Record<string, unknown>, known: readonly
     // A thought is replaced by the next activity, so it is ephemeral.
     return text === null
       ? null
-      : row(key, { type: "thought", body: clip(redact(text, known), LIMITS.thought) }, true);
+      : {
+          key,
+          content: { type: "thought", body: clip(redact(text, known), LIMITS.thought) } as const,
+          ephemeral: true,
+        };
   }
   const action = itemAction(item, completed);
   if (action === null) return null;
@@ -319,220 +335,104 @@ function itemRow(event: EventRow, item: Record<string, unknown>, known: readonly
       : { result: clip(redact(action.result, known), LIMITS.result) }),
   };
   // A started step is replaced by whatever comes next, normally its completion.
-  return row(key, content, !completed);
+  return { key, content, ephemeral: !completed };
 }
 
 /** The text a `turn/completed` event's error carries. */
-function turnError(data: unknown): string | null {
-  if (!isRecord(data) || !isRecord(data.error)) return null;
-  return str(data.error.message);
+function turnError(data: Record<string, unknown>): string | null {
+  return isRecord(data.error) ? str(data.error.message) : null;
 }
 
-interface ReadContext {
-  known: readonly string[];
-  fallbackOutput: string | null;
-}
+/** The turn an event belongs to, when bb scoped it to one. */
+const scopeTurn = (event: EventRow): string | null =>
+  isRecord(event.scope) && event.scope.kind === "turn" ? str(event.scope.turnId) : null;
 
-/** One event's effect: the turn after it, and the outbox row it adds, if any. */
-type EventReader = (
+/** A nested turn (a subagent inside a tool call) marks its events with the tool call. */
+const nestedMark = (value: unknown) => isRecord(value) && str(value.parentToolCallId) !== null;
+
+/** Whether an agent message is the root turn's: completed, not nested, not another turn's. */
+const rootMessage = (
+  event: EventRow,
+  data: Record<string, unknown>,
+  item: Record<string, unknown>,
+  ofOtherTurn: boolean,
+) => event.type === "item/completed" && !ofOtherTurn && !nestedMark(data) && !nestedMark(item);
+
+const withMessage = (turn: TurnRead, item: Record<string, unknown>, known: readonly string[]) => {
+  const text = str(item.text);
+  return text ? { ...turn, turnMessage: clip(redact(text, known), LIMITS.response) } : turn;
+};
+
+/** The root turn's end: its response, or its error unless bb's "thread failed" answered it. */
+function rootTurnEnd(
   event: EventRow,
   data: Record<string, unknown>,
   turn: TurnRead,
-  context: ReadContext,
-) => { turn: TurnRead; row?: OutboxInsert | null };
-
-/** A turn's end: its response, or its error unless bb's "thread failed" already gave one. */
-const turnCompleted: EventReader = (event, data, turn, { known, fallbackOutput }) => {
+  known: readonly string[],
+): { turn: TurnRead; final: FinalActivity | null } {
   const key = `turn:${event.seq}`;
   if (str(data.status) === "completed") {
-    const body = responseBody(turn.turnMessage ?? fallbackOutput, known);
+    const body = responseBody(turn.turnMessage, known);
     return {
-      turn: { turnState: "done", turnMessage: null },
-      row: row(key, { type: "response", body }, false),
+      turn: { ...turn, turnState: "done", turnMessage: null },
+      final: final(key, { type: "response", body }),
     };
   }
+  const ended = { ...turn, turnState: "failed" as const, turnMessage: null };
   // `failed` with no turn start since: this turn was answered already.
-  if (turn.turnState === "failed") return { turn: { turnState: "failed", turnMessage: null } };
+  if (turn.turnState === "failed") return { turn: ended, final: null };
   const text = str(data.status) === "interrupted" ? "the turn was interrupted" : turnError(data);
-  return {
-    turn: { turnState: "failed", turnMessage: null },
-    row: row(key, { type: "error", body: errorBody(text, known) }, false),
-  };
-};
-
-/** An item: an agent message is remembered for the turn's end; a step or thought is a row. */
-const itemEvent: EventReader = (event, data, turn, { known }) => {
-  const item = data.item;
-  if (!isRecord(item)) return { turn };
-  if (item.type !== "agentMessage") return { turn, row: itemRow(event, item, known) };
-  const text = event.type === "item/completed" ? str(item.text) : null;
-  return text
-    ? { turn: { ...turn, turnMessage: clip(redact(text, known), LIMITS.response) } }
-    : { turn };
-};
-
-const READERS: Record<string, EventReader> = {
-  "turn/started": () => ({ turn: { turnState: "open", turnMessage: null } }),
-  "turn/completed": turnCompleted,
-  "item/started": itemEvent,
-  "item/completed": itemEvent,
-};
+  return { turn: ended, final: final(key, { type: "error", body: errorBody(text, known) }) };
+}
 
 /**
- * Reads one page of thread events (oldest first) into outbox rows. A turn's
- * end becomes its `response` (the turn's last agent message, else
- * `fallbackOutput`) or its `error`, keyed by the `turn/completed` event, so
- * it is written once with the cursor that passed it.
+ * Reads thread events (oldest first) from `from`. Only the root turn answers
+ * Linear: a nested turn (`parentToolCallId`, as bb's own turn tracking reads
+ * it) never ends the turn nor supplies its message, and an event scoped to
+ * another turn than the root's is not the root's. The read stops at the root
+ * turn's end, so its response is recorded with the cursor that reached it and
+ * nothing after it is read until it is posted. A completed turn without an
+ * agent message of its own says so; it never borrows another turn's output.
  */
 export function readPage(
   events: readonly EventRow[],
-  from: TurnRead,
+  from: TurnRead & { cursorSeq: number },
   known: readonly string[],
-  fallbackOutput: string | null = null,
 ): PageRead {
-  const rows: OutboxInsert[] = [];
-  let turn: TurnRead = { turnState: from.turnState, turnMessage: from.turnMessage };
+  let turn: TurnRead = {
+    turnId: from.turnId,
+    turnState: from.turnState,
+    turnMessage: from.turnMessage,
+  };
+  let cursorSeq = from.cursorSeq;
+  let step: Step | null = null;
   for (const event of events) {
-    const reader = READERS[event.type];
-    if (reader === undefined) continue;
-    const out = reader(event, isRecord(event.data) ? event.data : {}, turn, {
-      known,
-      fallbackOutput,
-    });
-    turn = out.turn;
-    if (out.row) rows.push(out.row);
-  }
-  return { rows, ...turn };
-}
-
-/** Whether `events` end a turn that has no agent message to answer with. */
-export function needsFallbackOutput(events: readonly EventRow[], from: TurnRead): boolean {
-  let message = from.turnMessage !== null;
-  for (const event of events) {
+    cursorSeq = Math.max(cursorSeq, Number(event.seq));
     const data = isRecord(event.data) ? event.data : {};
-    if (event.type === "turn/started") message = false;
-    else if (
-      event.type === "item/completed" &&
-      isRecord(data.item) &&
-      data.item.type === "agentMessage"
-    ) {
-      message = message || !!str(data.item.text);
-    } else if (event.type === "turn/completed" && str(data.status) === "completed" && !message) {
-      return true;
+    const scoped = scopeTurn(event);
+    const ofOtherTurn = scoped !== null && turn.turnId !== null && scoped !== turn.turnId;
+    if (event.type === "turn/started") {
+      if (!nestedMark(data)) turn = { turnId: scoped, turnState: "open", turnMessage: null };
+    } else if (event.type === "turn/completed") {
+      if (ofOtherTurn || nestedMark(data)) continue;
+      const end = rootTurnEnd(event, data, turn, known);
+      turn = end.turn;
+      if (end.final !== null) return { ...turn, cursorSeq, final: end.final, step: null };
+    } else if (isRecord(data.item)) {
+      const item = data.item;
+      if (item.type !== "agentMessage") step = itemStep(event, item, known) ?? step;
+      else if (rootMessage(event, data, item, ofOtherTurn)) turn = withMessage(turn, item, known);
     }
   }
-  return false;
+  return { ...turn, cursorSeq, final: null, step };
 }
 
-/** An `error` the session itself posts: it could not start, or started too late. */
-export function sessionErrorRow(sourceKey: string, body: string, known: readonly string[]) {
-  return row(sourceKey, { type: "error", body: clip(redact(body, known), LIMITS.error) }, false);
+/** The error that answers a thread bb reports failed outside any turn the mirror read. */
+export function failureFinal(cursorSeq: number, text: string | null, known: readonly string[]) {
+  return final(`failed:${cursorSeq}`, { type: "error", body: errorBody(text, known) });
 }
 
-/** The error row for a thread bb reports failed outside any turn the pump read. */
-export function failureRow(cursorSeq: number, text: string | null, known: readonly string[]) {
-  return row(`failed:${cursorSeq}`, { type: "error", body: errorBody(text, known) }, false);
+/** The error that ends a session that could not start (`key` is its end state). */
+export function sessionEndFinal(key: string, body: string, known: readonly string[]) {
+  return final(key, { type: "error", body: clip(redact(body, known), LIMITS.error) });
 }
-
-const contentOf = (outbox: OutboxRow) => JSON.parse(outbox.content) as ActivityContent;
-const isFinished = (outbox: OutboxRow) => outbox.kind === "action" && !outbox.ephemeral;
-const isFinal = (outbox: OutboxRow) => outbox.kind === "response" || outbox.kind === "error";
-
-/**
- * The activity a claimed group posts as: one row as itself; several finished
- * steps as one action listing them.
- */
-export function postContent(rows: readonly OutboxRow[]): {
-  content: ActivityContent;
-  ephemeral: boolean;
-} {
-  if (rows.length === 1) return { content: contentOf(rows[0]!), ephemeral: rows[0]!.ephemeral };
-  const steps = rows.map(contentOf).filter((content) => content.type === "action");
-  const lines = steps.map(
-    (step) =>
-      `- ${step.action} \`${step.parameter.replace(/`/g, "'")}\`${step.result ? ` → ${step.result}` : ""}`,
-  );
-  return {
-    content: {
-      type: "action",
-      action: `Ran ${steps.length} steps`,
-      parameter: clip(steps.map((step) => step.parameter).join("; "), LIMITS.parameter),
-      result: clip(lines.join("\n"), LIMITS.result),
-    },
-    ephemeral: false,
-  };
-}
-
-/** What the poster does next with a session's outbox. */
-export type PostPlan =
-  | { kind: "idle" }
-  | { kind: "wait"; until: number }
-  /** Rows a crash or a failure left claimed: send them again under the same key. */
-  | { kind: "resend"; postKey: string; rows: OutboxRow[]; stream: boolean }
-  | { kind: "post"; postKey: string; claim: OutboxRow[]; drop: OutboxRow[]; stream: boolean };
-
-const plan = (claim: OutboxRow[], drop: OutboxRow[], stream: boolean): PostPlan => ({
-  kind: "post",
-  postKey: `o:${claim[0]!.id}`,
-  claim,
-  drop,
-  stream,
-});
-
-/**
- * Picks the next post from a session's outbox, oldest rows first.
- *
- * - A turn's end flushes at once: the finished steps before it as one action,
- *   then the response or error. Thoughts and running steps before it go.
- * - Otherwise one post per SESSION_INTERVAL_MS: the finished steps so far as
- *   one action, else the newest thought or running step (Linear would replace
- *   the older ones anyway).
- * - bb finishes a reasoning item at the moment the next step starts, so that
- *   step would replace the thought before Linear ever showed it: the thought
- *   posts first and the step waits one interval.
- */
-export function planPost(outbox: readonly OutboxRow[], now: number, lastPostAt: number): PostPlan {
-  const claimed = outbox.filter((entry) => entry.postKey !== null);
-  if (claimed.length > 0) {
-    const postKey = claimed[0]!.postKey!;
-    const rows = claimed.filter((entry) => entry.postKey === postKey);
-    return {
-      kind: "resend",
-      postKey,
-      rows,
-      stream: !rows.some(isFinal) && rows.every((r) => r.ephemeral),
-    };
-  }
-  if (outbox.length === 0) return { kind: "idle" };
-  const final = outbox.findIndex(isFinal);
-  if (final >= 0) {
-    const before = outbox.slice(0, final);
-    const steps = before.filter(isFinished);
-    const stale = before.filter((entry) => !isFinished(entry));
-    return steps.length > 0 ? plan(steps, stale, false) : plan([outbox[final]!], stale, false);
-  }
-  if (now < lastPostAt + SESSION_INTERVAL_MS)
-    return { kind: "wait", until: lastPostAt + SESSION_INTERVAL_MS };
-  const lastDone = outbox.findLastIndex(isFinished);
-  if (lastDone >= 0) {
-    const upTo = outbox.slice(0, lastDone + 1);
-    return plan(
-      upTo.filter(isFinished),
-      upTo.filter((entry) => !isFinished(entry)),
-      true,
-    );
-  }
-  const newest = outbox.at(-1)!;
-  const thought = outbox.findLast((entry) => entry.kind === "thought");
-  if (newest.kind === "action" && thought !== undefined) {
-    return plan(
-      [thought],
-      outbox.filter((entry) => entry !== thought && entry !== newest),
-      true,
-    );
-  }
-  return plan([newest], outbox.slice(0, -1), true);
-}
-
-/** The gap between two streamed posts of one session. */
-export const SESSION_INTERVAL_MS = 5_000;

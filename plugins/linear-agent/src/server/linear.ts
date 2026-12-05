@@ -19,7 +19,7 @@ import {
   VIEWER_QUERY,
   Viewer,
 } from "./linear-http.ts";
-import { type CallKind, DEFAULT_BLOCK_MS, RateGate } from "./rate-gate.ts";
+import { type Admission, DEFAULT_BLOCK_MS, RateGate } from "./rate-gate.ts";
 import { callbackUrl, type Settings } from "./settings.ts";
 import type { Installation, Store } from "./store.ts";
 
@@ -27,6 +27,8 @@ import type { Installation, Store } from "./store.ts";
 export const REFRESH_AHEAD_MS = 2 * 60 * 60_000;
 /** A call refreshes first when its token expires within this window. */
 const CALL_MARGIN_MS = 5 * 60_000;
+/** plugin_meta key prefix for a workspace's saved 429 deadline (rate-gate.ts). */
+const BLOCK_KEY = "linear.blockedUntil:";
 /** Waits after a failed refresh: 1, 2, 4 … minutes, at most 30. */
 export const refreshBackoffMs = (failures: number) =>
   Math.min(60_000 * 2 ** Math.max(0, failures - 1), 30 * 60_000);
@@ -92,7 +94,7 @@ export class Linear extends Context.Service<
       organizationId: string,
       operation: { query: string; variables?: Record<string, unknown> },
       schema: S,
-      kind?: CallKind,
+      admission?: Admission,
     ): Effect.Effect<S["Type"], LinearCallError>;
     /** Smoke test: the app user the workspace's token acts as. */
     viewer(organizationId: string): Effect.Effect<{ id: string; name: string }, LinearCallError>;
@@ -361,14 +363,18 @@ export class Linear extends Context.Service<
           return { refreshed, failed };
         });
 
-        const gate = new RateGate();
+        const gate = new RateGate({
+          load: (organizationId) => Number(store.meta(`${BLOCK_KEY}${organizationId}`)) || null,
+          save: (organizationId, until) =>
+            store.setMeta(`${BLOCK_KEY}${organizationId}`, String(until)),
+        });
         const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
-          kind: CallKind = "normal",
+          admission: Admission = {},
         ): Effect.Effect<S["Type"], LinearCallError> => {
-          const wait = gate.take(organizationId, now(), kind);
+          const wait = gate.take(organizationId, now(), admission);
           if (wait > 0) return Effect.fail(new LinearRateLimited({ retryAfterMs: wait }));
           return authorized(organizationId, operation, schema).pipe(
             Effect.tapError((error) =>

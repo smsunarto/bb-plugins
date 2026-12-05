@@ -22,6 +22,8 @@ if (!Number.isInteger(port) || !logPath) {
 
 let issueState = { id: "state-todo", type: "unstarted" };
 let tokens = 0;
+/** Activity ids Linear holds: a second create with one is refused, as Linear does. */
+const activityIds = new Set<string>();
 
 const json = (body: unknown) => JSON.stringify(body);
 
@@ -36,8 +38,16 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
       };
     case "Viewer":
       return { data: { viewer: { id: "app-user-e2e", name: "bb" } } };
-    case "AgentActivityCreate":
+    case "AgentActivityCreate": {
+      const id = String((variables.input as { id?: string } | undefined)?.id);
+      if (activityIds.has(id)) return { errors: [{ message: "Entity already exists" }] };
+      activityIds.add(id);
       return { data: { agentActivityCreate: { success: true } } };
+    }
+    case "AgentActivity":
+      return activityIds.has(String(variables.id))
+        ? { data: { agentActivity: { id: variables.id } } }
+        : { errors: [{ message: "Entity not found: AgentActivity" }] };
     case "AgentSessionUpdate":
       return { data: { agentSessionUpdate: { success: true } } };
     case "IssueStart":

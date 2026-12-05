@@ -1,9 +1,8 @@
 /**
  * The session half of the plugin's SQLite state: the ingest queue over the
- * webhook event log, one row per Linear agent session, each session's
- * activity outbox, and the Hookdeck replay bookkeeping. Every statement is
- * synchronous, so a row is durable when the call returns. Migrations live in
- * store.ts.
+ * webhook event log, one row per Linear agent session, and the Hookdeck
+ * replay bookkeeping. Every statement is synchronous, so a row is durable when
+ * the call returns. Migrations live in store.ts.
  *
  * Three lanes (session-runtime.ts) work on a session row, each when its own
  * deadline column comes due:
@@ -11,8 +10,12 @@
  * - `ack_due_at`: post the acknowledging `thought` (or the stale `error`).
  * - `start_due_at`: read the issue, spawn or adopt the thread, link it, move
  *   the issue. Set once the acknowledgement is out.
- * - `mirror_due_at`: read the thread's new events into the outbox and post
- *   the outbox to Linear.
+ * - `mirror_due_at`: post the session's pending final activity, read the
+ *   thread's new events, stream a step.
+ *
+ * What Linear must get exactly once (the acknowledgement, links, the issue
+ * move, each turn's response or error) is recorded here before and after it
+ * is sent. Streamed thoughts and steps are best effort and never stored.
  */
 import type { Database } from "./store.ts";
 
@@ -20,20 +23,19 @@ import type { Database } from "./store.ts";
  * `new`: recorded, no thread yet. `starting`: a spawn is in flight; a restart
  * that finds a session here looks for its thread before spawning again.
  * `running`: the thread exists and is mirrored. `ended`: the thread was
- * archived or deleted. `failed`: no thread could start, or the session could
- * not be acknowledged. `expired`: past the stale horizon before work started.
+ * archived or deleted and its events are drained. `failed`: no thread could
+ * start, or the session could not be acknowledged. `expired`: past the stale
+ * horizon before work started.
  */
 export type SessionState = "new" | "starting" | "running" | "ended" | "failed" | "expired";
-
-/** States whose session is still being worked on, for `status`. */
-export const ACTIVE_STATES: readonly SessionState[] = ["new", "starting", "running"];
 
 export type Lane = "ack" | "start" | "mirror";
 
 /**
- * `none`: no turn read yet. `open`: a turn started. `done`: it completed and
- * its response is in the outbox. `failed`: it ended in an error that is in
- * the outbox (so a later "thread failed" adds no second one).
+ * The thread's root turn as the mirror last read it. `none`: no turn read
+ * yet. `open`: a turn started. `done`: it completed and its response was
+ * recorded. `failed`: it ended in an error that was recorded (so a later
+ * "thread failed" adds no second one).
  */
 export type TurnState = "none" | "open" | "done" | "failed";
 
@@ -73,20 +75,29 @@ export interface SessionRow {
   issueChecked: boolean;
   prUrl: string | null;
   prCheckedAt: number | null;
-  /** The last thread event read into the outbox. */
+  /** The last thread event the mirror read. */
   cursorSeq: number;
   /** Bumped by every sign of new thread events; the pump is done at `pumpDoneGen`. */
   pumpGen: number;
   pumpDoneGen: number;
-  /** The thread's current turn as the pump last read it. */
+  /** The root turn the mirror is in (bb's `scope.turnId`), when bb gave one. */
+  turnId: string | null;
   turnState: TurnState;
-  /** The current turn's last agent message, already redacted. */
+  /** The root turn's last agent message, already redacted. */
   turnMessage: string | null;
   /** bb reported the thread failed; posted as an error if no turn says so. */
   failedText: string | null;
+  /** bb archived or deleted the thread; the session ends once its events are drained. */
+  threadGone: boolean;
+  /**
+   * The final activity (a turn's response or error, or the error that ends the
+   * session) still to post, at most one: `finalKey` fixes its activity id.
+   * The mirror reads no further events until it is posted.
+   */
+  finalKey: string | null;
+  finalBody: string | null;
+  finalDueAt: number | null;
   mirrorDueAt: number | null;
-  mirrorFailures: number;
-  lastPostAt: number;
   lastActivityAt: number | null;
   lastActivityType: string | null;
   activityCount: number;
@@ -95,7 +106,7 @@ export interface SessionRow {
   updatedAt: number;
 }
 
-const BOOLEAN_COLUMNS = ["issueRead", "linksSet", "issueChecked"] as const;
+const BOOLEAN_COLUMNS = ["issueRead", "linksSet", "issueChecked", "threadGone"] as const;
 type RawSessionRow = Omit<SessionRow, (typeof BOOLEAN_COLUMNS)[number]> &
   Record<(typeof BOOLEAN_COLUMNS)[number], number>;
 
@@ -130,12 +141,15 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   cursorSeq: "cursor_seq",
   pumpGen: "pump_gen",
   pumpDoneGen: "pump_done_gen",
+  turnId: "turn_id",
   turnState: "turn_state",
   turnMessage: "turn_message",
   failedText: "failed_text",
+  threadGone: "thread_gone",
+  finalKey: "final_key",
+  finalBody: "final_body",
+  finalDueAt: "final_due_at",
   mirrorDueAt: "mirror_due_at",
-  mirrorFailures: "mirror_failures",
-  lastPostAt: "last_post_at",
   lastActivityAt: "last_activity_at",
   lastActivityType: "last_activity_type",
   activityCount: "activity_count",
@@ -181,32 +195,47 @@ export type SessionPatch = Partial<
   Omit<SessionRow, "sessionId" | "organizationId" | "eventSeq" | "createdAt" | "updatedAt">
 >;
 
-/** One activity for the outbox; `sourceKey` names the thread event it came from. */
-export interface OutboxInsert {
-  sourceKey: string;
-  kind: "thought" | "action" | "response" | "error";
-  ephemeral: boolean;
-  /** The activity content, JSON. Redacted before it is stored. */
-  content: string;
+/** A final activity to post exactly once: `key` fixes its id, `body` is its content as JSON. */
+export interface FinalActivity {
+  key: string;
+  body: string;
 }
 
-export interface OutboxRow extends OutboxInsert {
-  id: number;
-  /** Set when the row was claimed into a post: the post's stable key. */
-  postKey: string | null;
-}
-
-/** What one page of thread events changes, written in one transaction. */
+/** What one read of thread events changes, written in one statement. */
 export interface PumpPage {
-  rows: readonly OutboxInsert[];
   cursorSeq: number;
+  turnId: string | null;
   turnState: TurnState;
   turnMessage: string | null;
-  /** The pending failure was turned into an outbox row. */
+  /** The root turn's end, recorded with the cursor that reached it. */
+  final: FinalActivity | null;
+  /** bb's "thread failed" is answered (by `final`, or by a turn's error before it). */
   clearFailed: boolean;
 }
 
-export type ReplayOutcome = "retried" | "nothing-to-retry" | "unconfirmed" | "gave-up";
+/**
+ * Whether `status` shows a session as still working: no thread yet, or a
+ * running thread whose last activity is not its answer. `WORKING_SQL` is the
+ * same test for ordering, so the list puts exactly these first.
+ */
+export const isWorking = (s: SessionRow) =>
+  s.state === "new" ||
+  s.state === "starting" ||
+  (s.state === "running" &&
+    (s.turnState === "open" ||
+      s.finalKey !== null ||
+      (s.lastActivityType !== "response" && s.lastActivityType !== "error")));
+const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (turn_state = 'open'
+  OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
+
+export type ReplayOutcome = "retried" | "nothing-to-retry" | "pending" | "unconfirmed" | "gave-up";
+
+export interface ReplayRecord {
+  outcome: ReplayOutcome;
+  attempts: number;
+  nextAt: number | null;
+  checkedAt: number;
+}
 
 const sqlValue = (value: unknown) => (typeof value === "boolean" ? (value ? 1 : 0) : value);
 
@@ -337,12 +366,15 @@ function sessionRows(db: () => Database) {
       ).map((row) => row.id);
     },
 
-    /** After a start: every running session reads its thread again and checks its status. */
-    wakeAllRunning(now: number): number {
+    /**
+     * After a start: every running session reads its thread again and checks
+     * its status, and every session with a final activity to post is due.
+     */
+    wakeOnStart(now: number): number {
       return db()
         .prepare(
-          `UPDATE agent_sessions SET pump_gen = pump_gen + 1, mirror_due_at = ?, updated_at = ?
-          WHERE state = 'running'`,
+          `UPDATE agent_sessions SET pump_gen = pump_gen + (state = 'running'), mirror_due_at = ?,
+            updated_at = ? WHERE state = 'running' OR final_key IS NOT NULL`,
         )
         .run(now, now).changes;
     },
@@ -379,14 +411,9 @@ function sessionRows(db: () => Database) {
       ).map((row) => row.lag);
     },
 
-    /** Sessions for `status`: active ones first, then the rest, newest first within each. */
+    /** Sessions for `status`: working ones (`isWorking`) first, newest first within each. */
     statusSessions(limit: number): SessionRow[] {
-      const marks = ACTIVE_STATES.map(() => "?").join(", ");
-      return rows(
-        `${SELECT} ORDER BY (state IN (${marks})) DESC, created_at DESC LIMIT ?`,
-        ...ACTIVE_STATES,
-        limit,
-      );
+      return rows(`${SELECT} ORDER BY ${WORKING_SQL} DESC, created_at DESC LIMIT ?`, limit);
     },
 
     /**
@@ -415,61 +442,32 @@ function sessionRows(db: () => Database) {
   };
 }
 
-/** Each session's outbox: written with the pump's cursor, claimed, then deleted once posted. */
-function outboxQueries(db: () => Database) {
+/** The mirror's reads and each session's one pending final activity. */
+function mirrorQueries(db: () => Database) {
   return {
-    /**
-     * Writes one page's activities and moves the cursor past it, together, so
-     * a crash never loses an activity the cursor already passed nor repeats
-     * one: rows are keyed by their source event.
-     */
-    applyPumpPage(sessionId: string, page: PumpPage, now: number): void {
-      const conn = db();
-      conn.transaction(() => {
-        const insert = conn.prepare(
-          `INSERT INTO session_outbox (session_id, source_key, kind, ephemeral, content)
-          VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, source_key) DO NOTHING`,
+    /** Moves the cursor past a read and records what it found, in one statement. */
+    pumpPage(sessionId: string, page: PumpPage, now: number): void {
+      db()
+        .prepare(
+          `UPDATE agent_sessions SET cursor_seq = MAX(cursor_seq, ?), turn_id = ?, turn_state = ?,
+            turn_message = ?, failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
+            final_key = COALESCE(?, final_key), final_body = COALESCE(?, final_body),
+            final_due_at = CASE WHEN ? IS NULL THEN final_due_at ELSE ? END, updated_at = ?
+          WHERE session_id = ?`,
+        )
+        .run(
+          page.cursorSeq,
+          page.turnId,
+          page.turnState,
+          page.turnMessage,
+          page.clearFailed ? 1 : 0,
+          page.final?.key ?? null,
+          page.final?.body ?? null,
+          page.final?.key ?? null,
+          now,
+          now,
+          sessionId,
         );
-        for (const row of page.rows) {
-          insert.run(sessionId, row.sourceKey, row.kind, row.ephemeral ? 1 : 0, row.content);
-        }
-        conn
-          .prepare(
-            `UPDATE agent_sessions SET cursor_seq = MAX(cursor_seq, ?), turn_state = ?,
-              turn_message = ?, failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
-              updated_at = ? WHERE session_id = ?`,
-          )
-          .run(
-            page.cursorSeq,
-            page.turnState,
-            page.turnMessage,
-            page.clearFailed ? 1 : 0,
-            now,
-            sessionId,
-          );
-      })();
-    },
-
-    /**
-     * Queues one activity that did not come from a thread event (an error that
-     * ends the session) and makes the session's poster due now.
-     */
-    enqueue(sessionId: string, row: OutboxInsert, now: number): void {
-      const conn = db();
-      conn.transaction(() => {
-        conn
-          .prepare(
-            `INSERT INTO session_outbox (session_id, source_key, kind, ephemeral, content)
-            VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, source_key) DO NOTHING`,
-          )
-          .run(sessionId, row.sourceKey, row.kind, row.ephemeral ? 1 : 0, row.content);
-        conn
-          .prepare(
-            `UPDATE agent_sessions SET mirror_due_at = MIN(COALESCE(mirror_due_at, ?), ?)
-            WHERE session_id = ?`,
-          )
-          .run(now, now, sessionId);
-      })();
     },
 
     /** The pump read everything up to `gen`; a later bump keeps it due. */
@@ -481,44 +479,53 @@ function outboxQueries(db: () => Database) {
         .run(gen, sessionId);
     },
 
-    outbox(sessionId: string): OutboxRow[] {
-      return (
-        db()
-          .prepare(
-            `SELECT id, source_key AS sourceKey, kind, ephemeral, content, post_key AS postKey
-            FROM session_outbox WHERE session_id = ? ORDER BY id`,
-          )
-          .all(sessionId) as Array<Omit<OutboxRow, "ephemeral"> & { ephemeral: number }>
-      ).map((row) => Object.assign(row, { ephemeral: row.ephemeral === 1 }) as OutboxRow);
+    /**
+     * Ends the session with `state`, and records the error that tells Linear
+     * why as its final activity (unless one is already pending), due now.
+     */
+    endSession(
+      sessionId: string,
+      state: SessionState,
+      final: FinalActivity,
+      error: string,
+      now: number,
+    ): void {
+      db()
+        .prepare(
+          `UPDATE agent_sessions SET state = ?, error = ?, ack_due_at = NULL, start_due_at = NULL,
+            final_key = COALESCE(final_key, ?), final_body = COALESCE(final_body, ?),
+            final_due_at = COALESCE(final_due_at, ?), mirror_due_at = ?, updated_at = ?
+          WHERE session_id = ?`,
+        )
+        .run(state, error, final.key, final.body, now, now, now, sessionId);
+    },
+
+    /** The final activity `key` was posted (or refused for good): the slot is free. */
+    clearFinal(sessionId: string, key: string, now: number): void {
+      db()
+        .prepare(
+          `UPDATE agent_sessions SET final_key = NULL, final_body = NULL, final_due_at = NULL,
+            updated_at = ? WHERE session_id = ? AND final_key = ?`,
+        )
+        .run(now, sessionId, key);
     },
 
     /**
-     * Fixes the next post before it is sent: `claim` rows get `postKey`, and
-     * `drop` rows (superseded ephemera) go. A retry after a crash sends the
-     * same rows under the same key.
+     * Sets the mirror's next deadline from the row as it is now, in one
+     * statement, so a bump that landed while the step ran is never lost: a
+     * pending final's own retry time first (new events never cut it short),
+     * then unread events (now), else `wantAt` (a throttled step, or null).
      */
-    claimPost(
-      sessionId: string,
-      postKey: string,
-      claim: readonly number[],
-      drop: readonly number[],
-    ) {
-      const conn = db();
-      conn.transaction(() => {
-        const mark = conn.prepare(
-          `UPDATE session_outbox SET post_key = ? WHERE session_id = ? AND id = ?`,
-        );
-        for (const id of claim) mark.run(postKey, sessionId, id);
-        const remove = conn.prepare(`DELETE FROM session_outbox WHERE session_id = ? AND id = ?`);
-        for (const id of drop) remove.run(sessionId, id);
-      })();
-    },
-
-    /** Linear accepted (or permanently refused) the post: its rows go. */
-    deletePost(sessionId: string, postKey: string): void {
+    finishMirror(sessionId: string, wantAt: number | null, now: number): void {
       db()
-        .prepare(`DELETE FROM session_outbox WHERE session_id = ? AND post_key = ?`)
-        .run(sessionId, postKey);
+        .prepare(
+          `UPDATE agent_sessions SET mirror_due_at = CASE
+              WHEN final_key IS NOT NULL THEN final_due_at
+              WHEN state = 'running' AND pump_gen > pump_done_gen THEN ?
+              ELSE ? END
+          WHERE session_id = ?`,
+        )
+        .run(now, wantAt, sessionId);
     },
   };
 }
@@ -543,22 +550,63 @@ function metaQueries(db: () => Database) {
     },
 
     /** The replay's record of a Hookdeck request, or null when it was never looked at. */
-    replayRecord(requestId: string): { outcome: ReplayOutcome; attempts: number } | null {
+    replayRecord(requestId: string): ReplayRecord | null {
       const row = db()
-        .prepare(`SELECT outcome, attempts FROM hookdeck_replays WHERE request_id = ?`)
-        .get(requestId) as { outcome: ReplayOutcome; attempts: number } | undefined;
+        .prepare(
+          `SELECT outcome, attempts, next_at AS nextAt, checked_at AS checkedAt
+          FROM hookdeck_replays WHERE request_id = ?`,
+        )
+        .get(requestId) as ReplayRecord | undefined;
       return row ?? null;
     },
 
-    /** Records what a sweep did with a request; `unconfirmed` counts attempts. */
-    recordReplay(requestId: string, outcome: ReplayOutcome, now: number): void {
+    /** Records what a sweep did with a request, and when to look at it again (or null). */
+    recordReplay(
+      requestId: string,
+      outcome: ReplayOutcome,
+      attempts: number,
+      nextAt: number | null,
+      now: number,
+    ): void {
       db()
         .prepare(
-          `INSERT INTO hookdeck_replays (request_id, outcome, attempts, checked_at) VALUES (?, ?, 1, ?)
+          `INSERT INTO hookdeck_replays (request_id, outcome, attempts, next_at, checked_at)
+          VALUES (?, ?, ?, ?, ?)
           ON CONFLICT (request_id) DO UPDATE SET outcome = excluded.outcome,
-            attempts = attempts + 1, checked_at = excluded.checked_at`,
+            attempts = excluded.attempts, next_at = excluded.next_at,
+            checked_at = excluded.checked_at`,
         )
-        .run(requestId, outcome, now);
+        .run(requestId, outcome, attempts, nextAt, now);
+    },
+
+    /**
+     * Requests to look at again now: unsettled ones whose time came, and
+     * unconfirmed or given-up ones last tried before the tunnel's current
+     * connection began.
+     */
+    dueReplays(now: number, connectedAt: number, limit: number): string[] {
+      return (
+        db()
+          .prepare(
+            `SELECT request_id AS id FROM hookdeck_replays
+            WHERE (outcome IN ('pending', 'unconfirmed') AND next_at <= ?)
+              OR (outcome IN ('unconfirmed', 'gave-up') AND checked_at < ?)
+            ORDER BY checked_at LIMIT ?`,
+          )
+          .all(now, connectedAt, limit) as Array<{ id: string }>
+      ).map((row) => row.id);
+    },
+
+    /** When the earliest unsettled request is due, or null. */
+    nextReplayAt(): number | null {
+      return (
+        db()
+          .prepare(
+            `SELECT MIN(next_at) AS at FROM hookdeck_replays
+            WHERE outcome IN ('pending', 'unconfirmed')`,
+          )
+          .get() as { at: number | null }
+      ).at;
     },
 
     replayCount(outcome: ReplayOutcome): number {
@@ -577,7 +625,7 @@ export function sessionQueries(db: () => Database) {
   return {
     ...eventQueries(db),
     ...sessionRows(db),
-    ...outboxQueries(db),
+    ...mirrorQueries(db),
     ...metaQueries(db),
   };
 }
