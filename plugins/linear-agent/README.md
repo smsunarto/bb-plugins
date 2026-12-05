@@ -1,0 +1,149 @@
+# Linear Agent
+
+Installs bb into a Linear workspace as an agent app (OAuth `actor=app`), so the workspace can delegate issues to bb or @mention it. This first phase covers the foundation:
+
+- **Install:** `bb linear install` prints the authorize URL. bb's OAuth callback stores the workspace's tokens and the app user's id.
+- **Tokens:** access tokens last 24 h. A schedule refreshes them two hours ahead and persists each rotated refresh token. A failing refresh shows in `bb linear status`.
+- **Webhooks:** Linear sends webhooks to a [Hookdeck](https://hookdeck.com/docs) Source. The plugin runs `hookdeck listen`, which forwards each event from that Source to a listener the plugin owns on a loopback port. bb is never exposed to the internet. The listener checks Linear's HMAC signature and the 60 s timestamp window, drops redeliveries, and writes each event to a SQLite log before answering 200.
+
+It does not start bb threads or post agent activity yet.
+
+## Commands
+
+| Command                                   | What it does                                                                                                                                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bb linear install`                       | Prints the URL a Linear workspace admin opens to install bb. The URL works once and expires after 15 minutes.                                                                                                                         |
+| `bb linear status [--events N] [--json]`  | Shows whether the plugin is configured, the callback URL, the listener, the Hookdeck tunnel and its Source URL, the installed workspace with token expiry and refresh state, and the last N webhook events with their delivery delay. |
+| `bb linear whoami [--workspace <urlKey>]` | Calls Linear's `viewer { id name }` as the app, to check that the token works.                                                                                                                                                        |
+
+## How a webhook reaches bb
+
+```
+Linear ──HTTPS──▶ Hookdeck Source (hkdk.events/…)        acknowledges Linear at once
+                      │ queue, retries
+                      ▼
+               hookdeck listen  (run by the plugin; outbound websocket to Hookdeck)
+                      │ http://127.0.0.1:<webhookPort>/linear/webhook
+                      ▼
+               plugin listener: signature → dedupe → 60 s check → SQLite → 200
+```
+
+Hookdeck's CLI destination was chosen because it is the only Hookdeck delivery mode that needs no public endpoint on bb's side ([CLI: listen](https://hookdeck.com/docs/cli/listen), [Test and debug on localhost](https://hookdeck.com/docs/use-cases/test-debug-localhost)). Hookdeck forwards the original headers and body ([Destinations](https://hookdeck.com/docs/destinations)), so Linear's own signature still verifies.
+
+**Limits to know:**
+
+- **The CLI must be connected.** While no `hookdeck listen` is connected, Hookdeck stores each request but creates no event (`CLI_DISCONNECTED`), and nothing is delivered later on its own ([Events received while you are not listening](https://hookdeck.com/docs/cli/listen#events-received-while-you-are-not-listening)). Retry or replay those requests from the Hookdeck dashboard. `bb linear status` shows whether the tunnel is connected.
+- **Late deliveries are refused.** The plugin refuses any event Linear signed more than 60 s before it arrives. An event Hookdeck holds longer than that is answered 401, unless the log already has it, in which case the answer is 200.
+
+## Setup
+
+### 1. Install the Hookdeck CLI on the bb server machine
+
+Use Hookdeck CLI **v2.5.0 or later**: from that release `hookdeck listen` logs in with `HOOKDECK_API_KEY` itself. The flags the plugin passes were checked against v3.2.0. Install it from [the CLI docs](https://hookdeck.com/docs/cli#installation), e.g. `npm install hookdeck-cli -g` or `brew install hookdeck`. The plugin finds `hookdeck` on bb's PATH. If it is elsewhere, set `hookdeckPath` to its absolute path.
+
+### 2. Give the plugin a Hookdeck project API key
+
+Create a project API key in the Hookdeck dashboard's [project API key settings](https://dashboard.hookdeck.com/settings/project/secrets) ([API keys](https://hookdeck.com/docs/platform/api-keys)):
+
+```sh
+bb plugin config linear-agent set hookdeckApiKey <project api key>
+```
+
+On its first run, the plugin starts `hookdeck listen <webhookPort> linear-agent --path /linear/webhook`. The CLI creates the Source `linear-agent` and a CLI connection `cli-linear-agent` if they do not exist. The CLI gets the key only through its environment, and keeps its login in the plugin's own files directory, not in `~/.config/hookdeck`.
+
+When `bb linear status` shows `Hookdeck tunnel: connected`, it also prints the Source URL:
+
+```
+Webhook URL (Hookdeck source): https://hkdk.events/<id>
+```
+
+That URL is the webhook URL to give Linear.
+
+**Recommended retry rule.** In the dashboard, open the connection `cli-linear-agent` → **Rules** → **Retry**, and retry only 5xx responses: for example linear, 10 s, 5 attempts. The listener answers 4xx only for deliveries that will never succeed, such as a bad signature or a stale timestamp ([Retries](https://hookdeck.com/docs/retries)).
+
+**Optional edge verification.** Set the Source's type to **Linear** with the webhook signing secret ([Sources](https://hookdeck.com/docs/sources)). Hookdeck then drops forged requests before they reach bb. The plugin verifies every delivery either way.
+
+### 3. Create the Linear OAuth app
+
+As a Linear workspace admin, open **Settings → API → Applications → New** (`https://linear.app/settings/api/applications/new`) and fill it in:
+
+| Field                | Value                                                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Application name     | `bb` (users see it in the assign and mention menus; it must not contain "Linear")                                                       |
+| Developer name / URL | yours                                                                                                                                   |
+| Callback URLs        | The `OAuth callback URL` that `bb linear status` prints, e.g. `https://<you>.getbb.app/api/v1/plugins/linear-agent/http/oauth/callback` |
+| Public               | off: the app is private to your workspace                                                                                               |
+| Webhooks             | on                                                                                                                                      |
+| Webhook URL          | The Hookdeck Source URL from step 2: `https://hkdk.events/<id>`                                                                         |
+| Webhook categories   | **Agent session events** (required). **Inbox notifications** and **Permission changes** are optional; the log records them too.         |
+
+- **Scopes:** you do not set scopes on the app. The install URL requests `read,write,app:assignable,app:mentionable` with `actor=app`.
+- **Agent session events:** enabling them turns on Linear's agent session UI for the workspace right away.
+
+### 4. Give bb the app's credentials
+
+Copy the client ID, client secret and webhook signing secret from the app page:
+
+```sh
+bb plugin config linear-agent set clientId <client id>
+bb plugin config linear-agent set clientSecret <client secret>
+bb plugin config linear-agent set webhookSecret <webhook signing secret>
+```
+
+The secrets are secret settings: bb stores them in 0600 files and never sends them to the browser. The plugin never logs or prints them.
+
+**OAuth callback base.** `oauthRedirectBaseUrl` defaults to bb's configured app URL. Set it when your browser reaches bb at a different URL, then copy the new callback URL from `bb linear status` into the Linear app.
+
+### 5. Install into the workspace
+
+```sh
+bb linear install
+```
+
+Open the printed URL as a workspace admin, pick the teams bb may access, and approve. Linear redirects back to bb, which shows "bb is installed in the Linear workspace …". `bb linear status` then shows the workspace, the app user, and the token expiry, and `bb linear whoami` answers as the app user.
+
+## Settings
+
+| Key                    | Secret | Default        | Meaning                                                                           |
+| ---------------------- | ------ | -------------- | --------------------------------------------------------------------------------- |
+| `clientId`             | no     |                | The OAuth app's client ID                                                         |
+| `clientSecret`         | yes    |                | The OAuth app's client secret                                                     |
+| `webhookSecret`        | yes    |                | The Linear webhook signing secret                                                 |
+| `hookdeckApiKey`       | yes    |                | The Hookdeck project API key `hookdeck listen` runs with                          |
+| `hookdeckSource`       | no     | `linear-agent` | The Hookdeck Source Linear posts to; created if missing                           |
+| `hookdeckConnection`   | no     | empty          | Listen only on this connection of the Source; empty listens on all                |
+| `hookdeckPath`         | no     | `hookdeck`     | The Hookdeck CLI executable                                                       |
+| `webhookPort`          | no     | `38950`        | The loopback port the listener binds; changing it rebinds and restarts the tunnel |
+| `oauthRedirectBaseUrl` | no     | bb's app URL   | The base of the OAuth callback URL                                                |
+
+Changing any `hookdeck*` setting restarts `hookdeck listen`, and so does a change of `webhookPort`. No other setting restarts it.
+
+## Webhook handling
+
+For each request, in order:
+
+1. **Path and method.** Anything but `POST /linear/webhook` gets 404 or 405.
+2. **Size.** A body over 1 MiB gets 413.
+3. **Signature.** The `Linear-Signature` header must be the hex HMAC-SHA256 of the raw body under `webhookSecret`. A bad signature gets 401. With no secret set, every request gets 503.
+4. **Dedupe.** The delivery is a duplicate if the log already has its `Linear-Delivery` id or the same body bytes. A duplicate gets 200 and is not logged again, so Hookdeck stops retrying it.
+5. **Freshness.** The signed body's `webhookTimestamp` must be within 60 s of now. A stale one gets 401.
+6. **Log.** The event is written to the `webhook_events` table in the plugin's `data.db` before the 200 goes out, with Hookdeck's event id and attempt count for tracing. A failed write answers 500, so Hookdeck retries.
+
+The listener binds 127.0.0.1 only and times requests out after 4 s.
+
+**Delivery delay.** `bb linear status` shows each event's delay from Linear's signed send time to the moment the listener logged it, through Hookdeck. Linear expects the agent's first activity within 10 s of a session's `created` event, so this delay is the part of that budget the transport uses.
+
+To send a simulated delivery straight to a running listener:
+
+```sh
+LINEAR_WEBHOOK_SECRET=<test secret> bun scripts/send-test-webhook.ts http://127.0.0.1:38950/linear/webhook
+```
+
+## Development
+
+```sh
+bun run test       # vitest: OAuth, refresh, GraphQL errors, webhook ingress, the Hookdeck tunnel, secret leaks
+bun run typecheck
+```
+
+The tunnel tests run `test/fake-hookdeck.mjs` in place of the CLI. It prints what `hookdeck listen --output compact` prints at hookdeck-cli commit `a02b386` and forwards deliveries the way the CLI does, with no Hookdeck account and no network.

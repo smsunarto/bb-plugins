@@ -1,0 +1,348 @@
+/**
+ * The plugin's Linear identity: installing the app into a workspace, keeping
+ * each workspace's tokens fresh, and calling GraphQL as the app user. Callers
+ * name a workspace; token storage, refresh, and rotation stay in here.
+ */
+import { randomBytes } from "node:crypto";
+import { Context, Effect, Fiber, FiberMap, Layer, Option, Schema } from "effect";
+import {
+  type Fetch,
+  graphql,
+  IDENTITY_QUERY,
+  Identity,
+  LINEAR_AUTHORIZE_URL,
+  type LinearRequestError,
+  OAuthTokenError,
+  requestToken,
+  SCOPES,
+  VIEWER_QUERY,
+  Viewer,
+} from "./linear-http.ts";
+import { callbackUrl, type Settings } from "./settings.ts";
+import type { Installation, Store } from "./store.ts";
+
+/** The scheduled refresh renews tokens that expire within this window. */
+export const REFRESH_AHEAD_MS = 2 * 60 * 60_000;
+/** A call refreshes first when its token expires within this window. */
+const CALL_MARGIN_MS = 5 * 60_000;
+/** Waits after a failed refresh: 1, 2, 4 … minutes, at most 30. */
+export const refreshBackoffMs = (failures: number) =>
+  Math.min(60_000 * 2 ** Math.max(0, failures - 1), 30 * 60_000);
+
+export interface LinearDeps {
+  fetch: Fetch;
+  now: () => number;
+  store: Store;
+  settings: () => Promise<Settings>;
+  /** bb's configured app URL, the default OAuth redirect base. */
+  appUrl: () => string | null;
+}
+
+/** An install or a callback could not proceed; `message` is safe to show. */
+export class InstallError extends Schema.TaggedError<InstallError>()("InstallError", {
+  message: Schema.String,
+}) {}
+
+/**
+ * No usable access token for the workspace. `reason` says what fixes it:
+ * install, configure the client, reinstall, or wait for the next retry.
+ */
+export class TokenUnavailable extends Schema.TaggedError<TokenUnavailable>()("TokenUnavailable", {
+  organizationId: Schema.String,
+  reason: Schema.Literals(["not-installed", "not-configured", "reinstall", "refresh-failing"]),
+  detail: Schema.NullOr(Schema.String),
+}) {
+  override get message() {
+    const fix = {
+      "not-installed": "the workspace is not installed; run `bb linear install`",
+      "not-configured": "set clientId and clientSecret with `bb plugin config linear-agent`",
+      reinstall: "Linear rejected the refresh token; run `bb linear install` again",
+      "refresh-failing": "refreshing the access token keeps failing",
+    }[this.reason];
+    return `No Linear token for ${this.organizationId}: ${fix}${this.detail ? ` (${this.detail})` : ""}`;
+  }
+}
+
+export type LinearCallError = LinearRequestError | TokenUnavailable;
+
+const describe = (error: { _tag: string; message: string }) => `${error._tag}: ${error.message}`;
+
+export class Linear extends Context.Service<
+  Linear,
+  {
+    /** Records a single-use state and returns the URL that installs the app. */
+    startInstall(): Effect.Effect<{ url: string; redirectUri: string }, InstallError>;
+    /** Finishes the install Linear redirected back with. */
+    completeInstall(callback: {
+      code: string;
+      state: string;
+    }): Effect.Effect<Installation, InstallError>;
+    /** A current access token, refreshing it first when it is about to expire. */
+    accessToken(organizationId: string): Effect.Effect<string, TokenUnavailable>;
+    /** Refreshes every token due soon. Failures are recorded on the installation. */
+    refreshDue(): Effect.Effect<{ refreshed: number; failed: number }>;
+    /** Runs a GraphQL operation as the workspace's app user. */
+    request<S extends Schema.Top & { readonly DecodingServices: never }>(
+      organizationId: string,
+      operation: { query: string; variables?: Record<string, unknown> },
+      schema: S,
+    ): Effect.Effect<S["Type"], LinearCallError>;
+    /** Smoke test: the app user the workspace's token acts as. */
+    viewer(organizationId: string): Effect.Effect<{ id: string; name: string }, LinearCallError>;
+  }
+>()("linear-agent/server/Linear") {
+  static readonly layer = (deps: LinearDeps) =>
+    Layer.effect(
+      Linear,
+      Effect.gen(function* () {
+        const { store, now } = deps;
+        // One refresh per workspace at a time: Linear rotates the refresh token on
+        // every refresh, so a second concurrent refresh would spend a dead token.
+        const refreshing = yield* FiberMap.make<string, string, TokenUnavailable>();
+        const startRefresh = yield* FiberMap.runtime(refreshing)<never>();
+
+        const clientOf = (settings: Settings) =>
+          settings.clientId && settings.clientSecret
+            ? { clientId: settings.clientId, clientSecret: settings.clientSecret }
+            : null;
+
+        const refresh = (install: Installation): Effect.Effect<string, TokenUnavailable> =>
+          Effect.gen(function* () {
+            const { organizationId } = install;
+            const client = clientOf(yield* Effect.promise(deps.settings));
+            if (client === null) {
+              return yield* new TokenUnavailable({
+                organizationId,
+                reason: "not-configured",
+                detail: null,
+              });
+            }
+            const started = now();
+            const grant = yield* requestToken(
+              deps.fetch,
+              client,
+              { grant_type: "refresh_token", refresh_token: install.refreshToken },
+              started,
+            ).pipe(
+              Effect.catch((error) => {
+                // Linear lets a refresh token be retried for 30 minutes, so any
+                // failure but invalid_grant keeps the current tokens for a retry.
+                const terminal = error instanceof OAuthTokenError && error.code === "invalid_grant";
+                const failures = install.refreshFailures + 1;
+                store.recordRefreshFailure(organizationId, {
+                  state: terminal ? "reinstall" : "retrying",
+                  error: describe(error),
+                  nextRefreshAt: terminal ? null : now() + refreshBackoffMs(failures),
+                });
+                return Effect.logWarning(
+                  `Refreshing the Linear token for ${install.organizationName} failed (${describe(error)})`,
+                ).pipe(
+                  Effect.andThen(
+                    // A token that has not expired yet still works.
+                    !terminal && install.expiresAt > now()
+                      ? Effect.succeed(null)
+                      : Effect.fail(
+                          new TokenUnavailable({
+                            organizationId,
+                            reason: terminal ? "reinstall" : "refresh-failing",
+                            detail: describe(error),
+                          }),
+                        ),
+                  ),
+                );
+              }),
+            );
+            if (grant === null) return install.accessToken;
+            if (store.rotateTokens(organizationId, install.refreshToken, grant, now())) {
+              return grant.accessToken;
+            }
+            // The row changed while the request ran (a reinstall); use what it holds now.
+            const current = store.installation(organizationId);
+            return current === null
+              ? yield* new TokenUnavailable({
+                  organizationId,
+                  reason: "not-installed",
+                  detail: null,
+                })
+              : current.accessToken;
+          });
+
+        const sharedRefresh = (install: Installation) =>
+          Effect.suspend(() => {
+            const running = FiberMap.getUnsafe(refreshing, install.organizationId);
+            const fiber = Option.isSome(running)
+              ? running.value
+              : startRefresh(install.organizationId, refresh(install));
+            return Fiber.join(fiber);
+          });
+
+        const tokenFor = (organizationId: string, force: boolean) =>
+          Effect.gen(function* () {
+            const install = store.installation(organizationId);
+            if (install === null) {
+              return yield* new TokenUnavailable({
+                organizationId,
+                reason: "not-installed",
+                detail: null,
+              });
+            }
+            if (install.refreshState === "reinstall") {
+              return yield* new TokenUnavailable({
+                organizationId,
+                reason: "reinstall",
+                detail: install.refreshError,
+              });
+            }
+            const time = now();
+            const fresh = install.expiresAt - time > CALL_MARGIN_MS;
+            const backingOff = install.nextRefreshAt !== null && install.nextRefreshAt > time;
+            if (!force && (fresh || backingOff)) {
+              if (install.expiresAt > time) return install.accessToken;
+              return yield* new TokenUnavailable({
+                organizationId,
+                reason: "refresh-failing",
+                detail: install.refreshError,
+              });
+            }
+            return yield* sharedRefresh(install);
+          });
+
+        const startInstall = Effect.fn("Linear.startInstall")(function* () {
+          const settings = yield* Effect.promise(deps.settings);
+          const client = clientOf(settings);
+          if (client === null) {
+            return yield* new InstallError({
+              message:
+                "Set clientId and clientSecret first: `bb plugin config linear-agent set clientId <id>`.",
+            });
+          }
+          const redirectUri = callbackUrl(settings, deps.appUrl());
+          if (redirectUri === null) {
+            return yield* new InstallError({
+              message:
+                "bb has no app URL to redirect to; set oauthRedirectBaseUrl with `bb plugin config linear-agent set oauthRedirectBaseUrl <url>`.",
+            });
+          }
+          const state = randomBytes(32).toString("base64url");
+          store.putOAuthState(state, redirectUri, now());
+          const url = new URL(LINEAR_AUTHORIZE_URL);
+          url.search = new URLSearchParams({
+            client_id: client.clientId,
+            redirect_uri: redirectUri,
+            response_type: "code",
+            scope: SCOPES.join(","),
+            state,
+            actor: "app",
+            prompt: "consent",
+          }).toString();
+          return { url: url.toString(), redirectUri };
+        });
+
+        const completeInstall = Effect.fn("Linear.completeInstall")(function* (callback: {
+          code: string;
+          state: string;
+        }) {
+          // Consumed before the exchange, so a replayed callback never reaches Linear.
+          const pending = store.takeOAuthState(callback.state, now());
+          if (pending === null) {
+            return yield* new InstallError({
+              message:
+                "This install link expired or was already used. Run `bb linear install` again.",
+            });
+          }
+          const client = clientOf(yield* Effect.promise(deps.settings));
+          if (client === null) {
+            return yield* new InstallError({ message: "clientId and clientSecret are not set." });
+          }
+          const failed = (error: { _tag: string; message: string }) =>
+            Effect.logWarning(`Linear install failed: ${describe(error)}`).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new InstallError({ message: `Linear refused the install (${error.message}).` }),
+                ),
+              ),
+            );
+          const grant = yield* requestToken(
+            deps.fetch,
+            client,
+            {
+              grant_type: "authorization_code",
+              code: callback.code,
+              redirect_uri: pending.redirectUri,
+            },
+            now(),
+          ).pipe(Effect.catch(failed));
+          const identity = yield* graphql(
+            deps.fetch,
+            grant.accessToken,
+            { query: IDENTITY_QUERY },
+            Identity,
+            now,
+          ).pipe(Effect.catch(failed));
+          store.putInstallation(
+            {
+              organizationId: identity.organization.id,
+              organizationName: identity.organization.name,
+              organizationUrlKey: identity.organization.urlKey,
+              appUserId: identity.viewer.id,
+              appUserName: identity.viewer.name,
+              ...grant,
+            },
+            now(),
+          );
+          yield* Effect.logInfo(
+            `Installed as ${identity.viewer.name} in Linear workspace ${identity.organization.name}`,
+          );
+          const installed = store.installation(identity.organization.id);
+          return installed ?? (yield* new InstallError({ message: "The install was not saved." }));
+        });
+
+        const refreshDue = Effect.fn("Linear.refreshDue")(function* () {
+          let refreshed = 0;
+          let failed = 0;
+          for (const install of store.installations()) {
+            const time = now();
+            if (install.refreshState === "reinstall") continue;
+            if (install.expiresAt - time > REFRESH_AHEAD_MS) continue;
+            if (install.nextRefreshAt !== null && install.nextRefreshAt > time) continue;
+            const before = install.refreshToken;
+            const outcome = yield* Effect.result(sharedRefresh(install));
+            const after = store.installation(install.organizationId);
+            if (outcome._tag === "Success" && after !== null && after.refreshToken !== before) {
+              refreshed += 1;
+            } else {
+              failed += 1;
+            }
+          }
+          return { refreshed, failed };
+        });
+
+        const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
+          organizationId: string,
+          operation: { query: string; variables?: Record<string, unknown> },
+          schema: S,
+        ): Effect.Effect<S["Type"], LinearCallError> =>
+          tokenFor(organizationId, false).pipe(
+            Effect.flatMap((token) => graphql(deps.fetch, token, operation, schema, now)),
+            // A revoked or rotated-away token: refresh once and retry once.
+            Effect.catchTag("LinearUnauthorized", () =>
+              tokenFor(organizationId, true).pipe(
+                Effect.flatMap((token) => graphql(deps.fetch, token, operation, schema, now)),
+              ),
+            ),
+          );
+
+        return Linear.of({
+          startInstall,
+          completeInstall,
+          accessToken: (organizationId) => tokenFor(organizationId, false),
+          refreshDue,
+          request,
+          viewer: (organizationId) =>
+            request(organizationId, { query: VIEWER_QUERY }, Viewer).pipe(
+              Effect.map((data) => data.viewer),
+            ),
+        });
+      }),
+    );
+}

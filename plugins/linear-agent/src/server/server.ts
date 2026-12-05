@@ -1,0 +1,169 @@
+import { makePluginRuntime } from "@bb-plugins/effect-bridge";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { Effect, SubscriptionRef } from "effect";
+import { linearCli } from "./cli.ts";
+import { Linear } from "./linear.ts";
+import type { Fetch } from "./linear-http.ts";
+import { join } from "node:path";
+import { runTunnel, type TunnelConfig, type TunnelStatus } from "./hookdeck.ts";
+import { CALLBACK_ROUTE, missingSettings, type Settings, settingsDescriptors } from "./settings.ts";
+import { openStore } from "./store.ts";
+import { type ListenerState, runListener } from "./webhook.ts";
+
+export interface LinearAgentOptions {
+  /** Tests answer Linear's endpoints with a fake. */
+  fetch?: Fetch;
+  now?: () => number;
+}
+
+/** The OAuth callback lives on bb's origin, so it answers plain text and never echoes input. */
+function plain(status: number, body: string): Response {
+  return new Response(`${body}\n`, {
+    status,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+export function linearAgentPlugin(options: LinearAgentOptions = {}) {
+  return async function plugin(bb: BbPluginApi): Promise<void> {
+    const now = options.now ?? Date.now;
+    const settings = bb.settings.define(settingsDescriptors);
+    const readSettings = () => settings.get();
+    const store = openStore(bb.storage);
+    const appUrl = () => bb.server.experimental_appUrl;
+
+    const initial = await readSettings();
+    const missing = missingSettings(initial);
+    if (missing.length > 0) {
+      bb.status.needsConfiguration(
+        `Set ${missing.join(", ")} with \`bb plugin config linear-agent set <key> <value>\`; README.md lists where each comes from.`,
+      );
+    }
+
+    const runtime = await makePluginRuntime(
+      bb,
+      Linear.layer({
+        fetch: options.fetch ?? globalThis.fetch,
+        now,
+        store,
+        settings: readSettings,
+        appUrl,
+      }),
+    );
+
+    let listener: ListenerState = { state: "stopped" };
+    let tunnel: TunnelStatus | null = null;
+    let latest: Settings = initial;
+    const port = Effect.runSync(SubscriptionRef.make(initial.webhookPort));
+    const tunnelConfig = Effect.runSync(SubscriptionRef.make<TunnelConfig | null>(null));
+    // The tunnel restarts only when one of its own inputs changes: every restart
+    // is a gap in which Hookdeck has no CLI to deliver to.
+    let tunnelKey = "null";
+    const syncTunnel = () => {
+      const next: TunnelConfig | null =
+        latest.hookdeckApiKey && listener.state === "listening"
+          ? {
+              apiKey: latest.hookdeckApiKey,
+              source: latest.hookdeckSource,
+              connection: latest.hookdeckConnection,
+              command: latest.hookdeckPath,
+              port: listener.port,
+            }
+          : null;
+      const key = JSON.stringify(next);
+      if (key === tunnelKey) return;
+      tunnelKey = key;
+      runtime.fork(SubscriptionRef.set(tunnelConfig, next));
+    };
+    settings.onChange((next) => {
+      latest = next;
+      runtime.fork(SubscriptionRef.set(port, next.webhookPort));
+      syncTunnel();
+    });
+
+    bb.background.service("webhook-listener", {
+      start: runtime.service(
+        runListener(
+          {
+            store,
+            now,
+            webhookSecret: async () => (await readSettings()).webhookSecret,
+            log: (line) => bb.log.warn(line),
+          },
+          port,
+          (next) => {
+            listener = next;
+            syncTunnel();
+          },
+        ),
+      ),
+    });
+
+    bb.background.service("hookdeck-tunnel", {
+      start: runtime.service(
+        runTunnel(
+          {
+            directory: join(bb.storage.experimental_directory(), "hookdeck"),
+            now,
+            log: (line) => bb.log.debug(`hookdeck: ${line}`),
+            update: (next) => {
+              tunnel = next;
+            },
+          },
+          tunnelConfig,
+        ),
+      ),
+    });
+
+    // Tokens last 24 h; checking every 15 minutes renews them two hours ahead.
+    bb.background.schedule("refresh-tokens", "*/15 * * * *", () =>
+      runtime.run(Linear.use((linear) => linear.refreshDue())).then(() => undefined),
+    );
+
+    bb.http.route(
+      "GET",
+      CALLBACK_ROUTE,
+      async (context) => {
+        const query = new URL(context.req.url).searchParams;
+        if (query.has("error")) return plain(400, "Linear did not authorize the install.");
+        const code = query.get("code");
+        const state = query.get("state");
+        if (!code || !state) return plain(400, "This is not a Linear OAuth redirect.");
+        return runtime.run(
+          Linear.use((linear) => linear.completeInstall({ code, state })).pipe(
+            Effect.match({
+              onFailure: (error) => plain(400, error.message),
+              onSuccess: (install) =>
+                plain(
+                  200,
+                  `bb is installed in the Linear workspace ${install.organizationName} as ${install.appUserName}. You can close this tab.`,
+                ),
+            }),
+          ),
+        );
+      },
+      // The browser's top-level redirect carries no Origin, which "local" admits;
+      // the single-use state is what authenticates it.
+      { auth: "local" },
+    );
+
+    bb.cli.register(
+      linearCli({
+        runtime,
+        store,
+        settings: readSettings,
+        appUrl,
+        listener: () => listener,
+        tunnel: () => tunnel,
+        now,
+      }),
+    );
+  };
+}
+
+export default linearAgentPlugin();

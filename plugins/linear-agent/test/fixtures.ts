@@ -1,0 +1,154 @@
+import { createHmac } from "node:crypto";
+import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { linearAgentPlugin } from "../src/server/server.ts";
+import { openStore } from "../src/server/store.ts";
+
+/** Sentinels: none of these may ever appear in output or logs. */
+export const SECRETS = {
+  clientSecret: "SENTINEL-client-secret-7f3a",
+  webhookSecret: "SENTINEL-webhook-secret-91c2",
+  hookdeckApiKey: "SENTINEL-hookdeck-key-5d0e",
+};
+
+/** test/fake-hookdeck.mjs: prints `hookdeck listen` output and forwards deliveries. */
+export const FAKE_HOOKDECK = fileURLToPath(new URL("./fake-hookdeck.mjs", import.meta.url));
+
+export const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+export const DAY_MS = 24 * 60 * 60_000;
+
+export interface FetchCall {
+  url: string;
+  headers: Record<string, string>;
+  form: Record<string, string> | null;
+  json: unknown;
+}
+
+type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
+
+/**
+ * A stand-in for Linear: `token` answers the OAuth token endpoint and
+ * `graphql` answers GraphQL. Each sees the parsed request.
+ */
+export function fakeLinear(handlers: {
+  token?: (form: Record<string, string>) => Reply | Promise<Reply>;
+  graphql?: (request: { query: string; token: string }) => Reply | Promise<Reply>;
+}) {
+  const calls: FetchCall[] = [];
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const raw = String(init?.body ?? "");
+    let reply: Reply;
+    if (url === "https://api.linear.app/oauth/token") {
+      const form = Object.fromEntries(new URLSearchParams(raw).entries());
+      calls.push({ url, headers, form, json: null });
+      reply = handlers.token ? await handlers.token(form) : { status: 500, body: {} };
+    } else if (url === "https://api.linear.app/graphql") {
+      const json = JSON.parse(raw) as { query: string };
+      calls.push({ url, headers, form: null, json });
+      const token = (headers.authorization ?? "").replace(/^Bearer /, "");
+      reply = handlers.graphql
+        ? await handlers.graphql({ query: json.query, token })
+        : { status: 500, body: {} };
+    } else {
+      throw new Error(`unexpected fetch ${url}`);
+    }
+    return new Response(JSON.stringify(reply.body), {
+      status: reply.status ?? 200,
+      headers: { "content-type": "application/json", ...reply.headers },
+    });
+  }) as typeof globalThis.fetch;
+  return { fetch, calls, tokenCalls: () => calls.filter((c) => c.form !== null) };
+}
+
+export const identityReply = {
+  body: {
+    data: {
+      viewer: { id: "app-user-1", name: "bb" },
+      organization: { id: "org-1", name: "Acme", urlKey: "acme" },
+    },
+  },
+};
+
+/** A port nothing listens on right now. */
+export async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+    });
+  });
+}
+
+export async function loadPlugin(options: {
+  fetch?: typeof globalThis.fetch;
+  settings?: Record<string, string | number>;
+  clock?: { now: number };
+}) {
+  const clock = options.clock ?? { now: T0 };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "linear-agent",
+    settings: {
+      clientId: "client-123",
+      clientSecret: SECRETS.clientSecret,
+      webhookSecret: SECRETS.webhookSecret,
+      hookdeckApiKey: SECRETS.hookdeckApiKey,
+      hookdeckPath: FAKE_HOOKDECK,
+      oauthRedirectBaseUrl: "https://bb.example.com",
+      webhookPort: await freePort(),
+      ...options.settings,
+    },
+  });
+  await linearAgentPlugin({
+    fetch: options.fetch ?? fakeLinear({}).fetch,
+    now: () => clock.now,
+  })(bb);
+  const store = openStore(bb.storage);
+  return { bb, harness, store, clock };
+}
+
+export function sign(body: string, secret = SECRETS.webhookSecret): string {
+  return createHmac("sha256", secret).update(body).digest("hex");
+}
+
+export function agentSessionEvent(timestamp: number, overrides: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    type: "AgentSessionEvent",
+    action: "created",
+    organizationId: "org-1",
+    oauthClientId: "client-123",
+    appUserId: "app-user-1",
+    createdAt: new Date(timestamp).toISOString(),
+    webhookTimestamp: timestamp,
+    webhookId: "webhook-1",
+    agentSession: { id: "session-1", issueId: "issue-1", status: "pending" },
+    promptContext: "<issue>Fix the bug</issue>",
+    ...overrides,
+  });
+}
+
+/** Installs org-1 directly, as a finished OAuth callback would. */
+export function seedInstall(
+  store: ReturnType<typeof openStore>,
+  tokens: { accessToken?: string; refreshToken?: string; expiresAt: number },
+  now: number,
+) {
+  store.putInstallation(
+    {
+      organizationId: "org-1",
+      organizationName: "Acme",
+      organizationUrlKey: "acme",
+      appUserId: "app-user-1",
+      appUserName: "bb",
+      accessToken: tokens.accessToken ?? "access-0",
+      refreshToken: tokens.refreshToken ?? "refresh-0",
+      expiresAt: tokens.expiresAt,
+      scope: "read,write,app:assignable,app:mentionable",
+    },
+    now,
+  );
+}

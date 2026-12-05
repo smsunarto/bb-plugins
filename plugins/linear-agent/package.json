@@ -1,0 +1,59 @@
+{
+  "name": "@smsunarto/bb-plugin-linear-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Installs bb into a Linear workspace as an agent app and receives Linear's agent webhooks.",
+  "license": "MIT",
+  "author": "Scott Sunarto",
+  "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/linear-agent",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smsunarto/bb-plugins.git",
+    "directory": "plugins/linear-agent"
+  },
+  "type": "module",
+  "engines": {
+    "bb": ">=0.51.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Linear Agent",
+    "description": "Installs bb into a Linear workspace as an agent (OAuth actor=app) and records Linear's signed agent webhooks in a durable event log.",
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      }
+    },
+    "server": "./src/server/server.ts"
+  },
+  "files": [
+    "dist/server.js",
+    "dist/server.meta.json",
+    "assets/",
+    "src/",
+    "!src/**/*.test.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@bb-plugins/effect-bridge": "workspace:*",
+    "@get-bb/plugin-sdk": "0.6.216",
+    "effect": "4.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "better-sqlite3": "^12.0.0",
+    "typescript": "^6.0.0",
+    "vitest": "^4.1.1"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "lint": "oxlint",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-linear-agent.tsbuildinfo",
+    "test": "vitest run --config vitest.config.ts",
+    "clean": "rm -rf dist"
+  }
+}

@@ -1,0 +1,285 @@
+import { afterEach, describe, expect, test } from "vitest";
+import {
+  agentSessionEvent,
+  fakeLinear,
+  freePort,
+  loadPlugin,
+  SECRETS,
+  seedInstall,
+  sign,
+  T0,
+} from "./fixtures.ts";
+
+const disposers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (disposers.length > 0) await disposers.pop()?.();
+});
+
+async function listening(options: Parameters<typeof loadPlugin>[0] = {}) {
+  const loaded = await loadPlugin(options);
+  const service = loaded.harness.behavior.runService("webhook-listener");
+  disposers.push(async () => {
+    service.controller.abort();
+    await service.done;
+    await loaded.harness.lifecycle.dispose();
+  });
+  const port = await waitForListener(loaded.harness);
+  const post = (body: string, headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${port}/linear/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json; charset=utf-8", ...headers },
+      body,
+    });
+  const deliver = (body: string, delivery: string = crypto.randomUUID()) =>
+    post(body, {
+      "linear-signature": sign(body),
+      "linear-delivery": delivery,
+      "linear-event": "AgentSessionEvent",
+    });
+  return { ...loaded, port, post, deliver };
+}
+
+type Harness = Awaited<ReturnType<typeof loadPlugin>>["harness"];
+
+async function status(harness: Harness) {
+  return JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout);
+}
+
+async function waitForListener(harness: Harness, port?: number): Promise<number> {
+  for (let i = 0; i < 200; i += 1) {
+    const { listener } = await status(harness);
+    if (listener.state === "listening" && (port === undefined || listener.port === port)) {
+      return listener.port as number;
+    }
+    if (listener.state === "failed") throw new Error(listener.error);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("listener never came up");
+}
+
+describe("webhook ingress", () => {
+  test("a signed, fresh delivery is in the event log by the time it is acknowledged", async () => {
+    const clock = { now: T0 };
+    const { deliver, store, harness } = await listening({ clock });
+    const response = await deliver(agentSessionEvent(T0 - 2_000), "delivery-1");
+    expect(response.status).toBe(200);
+    expect(store.eventCount()).toBe(1);
+    expect(store.recentEvents(1)[0]).toMatchObject({
+      type: "AgentSessionEvent",
+      action: "created",
+      organizationId: "org-1",
+      agentSessionId: "session-1",
+      receivedAt: T0,
+    });
+    const shown = await status(harness);
+    expect(shown.events).toEqual({
+      total: 1,
+      recent: [
+        {
+          type: "AgentSessionEvent",
+          action: "created",
+          receivedAt: new Date(T0).toISOString(),
+          organizationId: "org-1",
+          agentSessionId: "session-1",
+          latencyMs: 2_000,
+          hookdeckEventId: null,
+          hookdeckAttempt: null,
+        },
+      ],
+    });
+    expect((await harness.behavior.runCli(["status"])).stdout).toContain(
+      "AgentSessionEvent/created  session session-1  (+2.0 s after Linear sent it)",
+    );
+  });
+
+  test("a bad signature is refused and not logged", async () => {
+    const { post, store } = await listening();
+    const body = agentSessionEvent(T0);
+    const forged = await post(body, {
+      "linear-signature": sign(body, "some-other-secret"),
+      "linear-delivery": "d-1",
+    });
+    expect(forged.status).toBe(401);
+    const unsigned = await post(body, { "linear-delivery": "d-2" });
+    expect(unsigned.status).toBe(401);
+    // The signature covers the raw bytes: re-serialised JSON does not verify.
+    const reformatted = await post(JSON.stringify(JSON.parse(body), null, 1), {
+      "linear-signature": sign(body),
+      "linear-delivery": "d-3",
+    });
+    expect(reformatted.status).toBe(401);
+    expect(store.eventCount()).toBe(0);
+  });
+
+  test("a delivery signed more than 60 s ago, or ahead, is refused", async () => {
+    const { deliver, store } = await listening();
+    expect((await deliver(agentSessionEvent(T0 - 61_000))).status).toBe(401);
+    expect((await deliver(agentSessionEvent(T0 + 61_000))).status).toBe(401);
+    expect((await deliver(agentSessionEvent(T0 - 59_000))).status).toBe(200);
+    expect(store.eventCount()).toBe(1);
+  });
+
+  test("a redelivery is acknowledged once and logged once", async () => {
+    const { deliver, store } = await listening();
+    const body = agentSessionEvent(T0);
+    expect((await deliver(body, "delivery-1")).status).toBe(200);
+    const retry = await deliver(body, "delivery-1");
+    expect(retry.status).toBe(200);
+    expect(await retry.text()).toBe("duplicate");
+    // A replay of the same signed bytes under a new delivery id is the same event.
+    const replay = await deliver(body, "delivery-2");
+    expect(replay.status).toBe(200);
+    expect(await replay.text()).toBe("duplicate");
+    // A retry Linear re-signs with a new timestamp keeps its delivery id.
+    expect(await (await deliver(agentSessionEvent(T0 + 1), "delivery-1")).text()).toBe("duplicate");
+    expect(store.eventCount()).toBe(1);
+  });
+
+  test("a Hookdeck retry of a logged event after the 60 s window is acknowledged, not refused", async () => {
+    const clock = { now: T0 };
+    const { deliver, store } = await listening({ clock });
+    const body = agentSessionEvent(T0);
+    expect((await deliver(body, "delivery-1")).status).toBe(200);
+    clock.now = T0 + 5 * 60_000;
+    const retry = await deliver(body, "delivery-1");
+    expect(retry.status).toBe(200);
+    expect(await retry.text()).toBe("duplicate");
+    // A new event that late is still refused.
+    expect((await deliver(agentSessionEvent(T0 + 1), "delivery-2")).status).toBe(401);
+    expect(store.eventCount()).toBe(1);
+  });
+
+  test("anything but POST to the webhook path is refused", async () => {
+    const { port, post, store } = await listening();
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${port}/api/v1/threads`)).status).toBe(404);
+    expect((await fetch(`http://127.0.0.1:${port}/linear/webhook`)).status).toBe(405);
+    const huge = "x".repeat(1024 * 1024 + 1);
+    expect(
+      (await post(huge, { "linear-signature": sign(huge), "linear-delivery": "big" })).status,
+    ).toBe(413);
+    const notJson = "not json";
+    expect(
+      (await post(notJson, { "linear-signature": sign(notJson), "linear-delivery": "nj" })).status,
+    ).toBe(400);
+    expect(store.eventCount()).toBe(0);
+  });
+
+  test("an unset signing secret refuses every delivery instead of accepting unsigned ones", async () => {
+    const { post, store } = await listening({ settings: { webhookSecret: "" } });
+    const body = agentSessionEvent(T0);
+    const response = await post(body, {
+      "linear-signature": sign(body, ""),
+      "linear-delivery": "d",
+    });
+    expect(response.status).toBe(503);
+    expect(store.eventCount()).toBe(0);
+  });
+
+  test("changing the port rebinds the listener", async () => {
+    const { harness, port } = await listening();
+    const next = await freePort();
+    await harness.behavior.setSettings({ webhookPort: next });
+    await waitForListener(harness, next);
+    await expect(
+      fetch(`http://127.0.0.1:${port}/linear/webhook`, { method: "POST" }),
+    ).rejects.toThrow();
+    const moved = agentSessionEvent(T0);
+    const response = await fetch(`http://127.0.0.1:${next}/linear/webhook`, {
+      method: "POST",
+      headers: { "linear-signature": sign(moved), "linear-delivery": "moved" },
+      body: moved,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  test("a port already in use shows the listener as down in status", async () => {
+    const { port } = await listening();
+    const other = await loadPlugin({ settings: { webhookPort: port } });
+    const service = other.harness.behavior.runService("webhook-listener");
+    disposers.push(async () => {
+      service.controller.abort();
+      await service.done;
+      await other.harness.lifecycle.dispose();
+    });
+    for (let i = 0; i < 200; i += 1) {
+      const { listener } = await status(other.harness);
+      if (listener.state === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect((await other.harness.behavior.runCli(["status"])).stdout).toMatch(
+      /Listener: DOWN on port \d+ \(.*EADDRINUSE/,
+    );
+  });
+});
+
+describe("secrets", () => {
+  test("no secret or token reaches CLI output, the callback page, or the log", async () => {
+    const tokens = { accessToken: "SENTINEL-access-token", refreshToken: "SENTINEL-refresh-token" };
+    const linear = fakeLinear({
+      token: (form) =>
+        form.grant_type === "refresh_token"
+          ? { status: 503, body: { error: "server_error", echoed: form.client_secret } }
+          : {
+              body: {
+                access_token: tokens.accessToken,
+                refresh_token: tokens.refreshToken,
+                expires_in: 60,
+              },
+            },
+      graphql: () => ({ status: 400, body: { errors: [{ message: "nope" }] } }),
+    });
+    const clock = { now: T0 };
+    const { harness, store, deliver, post } = await listening({ fetch: linear.fetch, clock });
+    // The tunnel runs too, so the Hookdeck key is in play (the fake CLI logs its env keys only).
+    const tunnel = harness.behavior.runService("hookdeck-tunnel");
+    disposers.push(async () => {
+      tunnel.controller.abort();
+      await tunnel.done;
+    });
+    for (let i = 0; i < 200; i += 1) {
+      const shown = JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout);
+      if (shown.hookdeck.state.state === "connected") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const outputs: string[] = [];
+    const run = async (argv: string[]) => {
+      const result = await harness.behavior.runCli(argv);
+      outputs.push(result.stdout, result.stderr);
+    };
+    await run(["install"]);
+    await run(["install", "--json"]);
+    // The identity query fails, so the install fails after the token exchange.
+    const state = new URL(JSON.parse(outputs[2] ?? "{}").authorizeUrl).searchParams.get("state");
+    const failed = await harness.behavior.fetchHttp("GET", `/oauth/callback?code=c&state=${state}`);
+    outputs.push(await failed.text());
+
+    seedInstall(store, { ...tokens, expiresAt: T0 + 60_000 }, T0);
+    clock.now = T0 + 120_000;
+    await harness.behavior.runSchedule("refresh-tokens");
+    await run(["whoami"]);
+    await run(["status"]);
+    await run(["status", "--json"]);
+    await deliver(agentSessionEvent(T0 + 120_000));
+    const body = agentSessionEvent(T0);
+    const forged = await post(body, { "linear-signature": "00", "linear-delivery": "x" });
+    outputs.push(await forged.text());
+
+    const everything = [
+      ...outputs,
+      ...harness.inspection.logEntries.map((entry) => entry.message),
+    ].join("\n");
+    expect(everything).toContain("Refresh: FAILING");
+    expect(everything).toContain("Hookdeck tunnel: connected");
+    for (const secret of [
+      SECRETS.clientSecret,
+      SECRETS.webhookSecret,
+      SECRETS.hookdeckApiKey,
+      tokens.accessToken,
+      tokens.refreshToken,
+    ]) {
+      expect(everything).not.toContain(secret);
+    }
+  });
+});

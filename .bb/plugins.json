@@ -78,6 +78,10 @@
     {
       "name": "scott-workspace",
       "source": "./plugins/scott-workspace"
+    },
+    {
+      "name": "linear-agent",
+      "source": "./plugins/linear-agent"
     }
   ]
 }

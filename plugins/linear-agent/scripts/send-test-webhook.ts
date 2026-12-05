@@ -1,0 +1,72 @@
+/**
+ * Sends one signed, fresh AgentSessionEvent to a running webhook listener with
+ * curl, as Linear would. The body is signed exactly as sent (`--data-binary`).
+ *
+ *   LINEAR_WEBHOOK_SECRET=<test secret> bun scripts/send-test-webhook.ts <url> [action]
+ *
+ * <url> is the full webhook URL, e.g. http://127.0.0.1:38950/linear/webhook.
+ * The secret comes from the environment so it stays out of argv and history;
+ * use a test secret, never the real one.
+ */
+import { spawnSync } from "node:child_process";
+import { createHmac, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const [url, action = "created"] = process.argv.slice(2);
+const secret = process.env.LINEAR_WEBHOOK_SECRET;
+if (!url || !secret) {
+  console.error(
+    "usage: LINEAR_WEBHOOK_SECRET=<secret> bun scripts/send-test-webhook.ts <url> [action]",
+  );
+  process.exit(2);
+}
+
+const now = Date.now();
+const body = JSON.stringify({
+  type: "AgentSessionEvent",
+  action,
+  createdAt: new Date(now).toISOString(),
+  organizationId: "test-org",
+  oauthClientId: "test-client",
+  appUserId: "test-app-user",
+  webhookTimestamp: now,
+  webhookId: "test-webhook",
+  agentSession: { id: `test-session-${randomUUID().slice(0, 8)}`, status: "pending" },
+  promptContext: '<issue identifier="TEST-1"><title>Simulated delivery</title></issue>',
+});
+const signature = createHmac("sha256", secret).update(body).digest("hex");
+
+const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "linear-webhook-"));
+try {
+  const file = join(dir, "body.json");
+  writeFileSync(file, body);
+  const result = spawnSync(
+    "curl",
+    [
+      "-sS",
+      "-w",
+      "\nHTTP %{http_code}\n",
+      "-X",
+      "POST",
+      "-H",
+      "content-type: application/json; charset=utf-8",
+      "-H",
+      `linear-delivery: ${randomUUID()}`,
+      "-H",
+      "linear-event: AgentSessionEvent",
+      "-H",
+      `linear-signature: ${signature}`,
+      "-H",
+      `linear-timestamp: ${now}`,
+      "--data-binary",
+      `@${file}`,
+      url,
+    ],
+    { stdio: "inherit" },
+  );
+  process.exitCode = result.status ?? 1;
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

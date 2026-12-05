@@ -1,0 +1,348 @@
+/**
+ * The plugin's SQLite state: pending OAuth installs, one installation per
+ * Linear workspace with its tokens, and the durable webhook event log. Every
+ * statement is synchronous on bb's better-sqlite3 handle, so each write is
+ * durable when the call returns.
+ */
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+
+type Database = ReturnType<BbPluginApi["storage"]["database"]>;
+
+/** Append-only: never edit or reorder a shipped statement. */
+const MIGRATIONS = [
+  `CREATE TABLE oauth_states (
+    state TEXT PRIMARY KEY,
+    redirect_uri TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE installations (
+    organization_id TEXT PRIMARY KEY,
+    organization_name TEXT NOT NULL,
+    organization_url_key TEXT NOT NULL,
+    app_user_id TEXT NOT NULL,
+    app_user_name TEXT NOT NULL,
+    access_token TEXT NOT NULL,
+    refresh_token TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    scope TEXT NOT NULL,
+    installed_at INTEGER NOT NULL,
+    refreshed_at INTEGER,
+    refresh_state TEXT NOT NULL DEFAULT 'ok',
+    refresh_error TEXT,
+    refresh_failures INTEGER NOT NULL DEFAULT 0,
+    next_refresh_at INTEGER
+  )`,
+  `CREATE TABLE webhook_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id TEXT NOT NULL UNIQUE,
+    body_sha256 TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL,
+    action TEXT,
+    organization_id TEXT,
+    agent_session_id TEXT,
+    webhook_timestamp INTEGER NOT NULL,
+    received_at INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    hookdeck_event_id TEXT,
+    hookdeck_attempt INTEGER,
+    processed_at INTEGER
+  )`,
+  `CREATE INDEX webhook_events_received_at ON webhook_events (received_at)`,
+];
+
+/** How long an authorize URL stays usable. */
+export const OAUTH_STATE_TTL_MS = 15 * 60_000;
+
+/**
+ * `ok`: tokens are current. `retrying`: the last refresh failed in a way a
+ * later attempt can fix, at `nextRefreshAt`. `reinstall`: Linear rejected the
+ * refresh token, so only a new install recovers.
+ */
+export type RefreshState = "ok" | "retrying" | "reinstall";
+
+export interface Tokens {
+  accessToken: string;
+  refreshToken: string;
+  /** Epoch ms. */
+  expiresAt: number;
+  scope: string;
+}
+
+export interface Installation extends Tokens {
+  organizationId: string;
+  organizationName: string;
+  organizationUrlKey: string;
+  appUserId: string;
+  appUserName: string;
+  installedAt: number;
+  refreshedAt: number | null;
+  refreshState: RefreshState;
+  refreshError: string | null;
+  refreshFailures: number;
+  nextRefreshAt: number | null;
+}
+
+/** An event as `status` shows it; the payload stays in the log. */
+export interface EventSummary {
+  seq: number;
+  type: string;
+  action: string | null;
+  organizationId: string | null;
+  agentSessionId: string | null;
+  receivedAt: number;
+  /** Linear's signed send time, so `receivedAt - webhookTimestamp` is the delivery latency. */
+  webhookTimestamp: number;
+  hookdeckEventId: string | null;
+  hookdeckAttempt: number | null;
+}
+
+export interface NewEvent {
+  deliveryId: string;
+  bodySha256: string;
+  type: string;
+  action: string | null;
+  organizationId: string | null;
+  agentSessionId: string | null;
+  webhookTimestamp: number;
+  receivedAt: number;
+  payload: string;
+  /** Unsigned Hookdeck headers, kept for tracing only. */
+  hookdeckEventId: string | null;
+  hookdeckAttempt: number | null;
+}
+
+interface InstallationRow {
+  organization_id: string;
+  organization_name: string;
+  organization_url_key: string;
+  app_user_id: string;
+  app_user_name: string;
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+  scope: string;
+  installed_at: number;
+  refreshed_at: number | null;
+  refresh_state: RefreshState;
+  refresh_error: string | null;
+  refresh_failures: number;
+  next_refresh_at: number | null;
+}
+
+const toInstallation = (row: InstallationRow): Installation => ({
+  organizationId: row.organization_id,
+  organizationName: row.organization_name,
+  organizationUrlKey: row.organization_url_key,
+  appUserId: row.app_user_id,
+  appUserName: row.app_user_name,
+  accessToken: row.access_token,
+  refreshToken: row.refresh_token,
+  expiresAt: row.expires_at,
+  scope: row.scope,
+  installedAt: row.installed_at,
+  refreshedAt: row.refreshed_at,
+  refreshState: row.refresh_state,
+  refreshError: row.refresh_error,
+  refreshFailures: row.refresh_failures,
+  nextRefreshAt: row.next_refresh_at,
+});
+
+export type Store = ReturnType<typeof openStore>;
+
+/**
+ * Migrates the plugin database and returns its operations. `database` is
+ * called per operation because bb closes the handle on reload.
+ */
+export function openStore(storage: BbPluginApi["storage"]) {
+  storage.migrate(storage.database(), MIGRATIONS);
+  const db = (): Database => storage.database();
+
+  return {
+    /** Records a fresh install attempt and drops expired ones. */
+    putOAuthState(state: string, redirectUri: string, now: number): void {
+      const conn = db();
+      conn.transaction(() => {
+        conn.prepare(`DELETE FROM oauth_states WHERE created_at < ?`).run(now - OAUTH_STATE_TTL_MS);
+        conn
+          .prepare(`INSERT INTO oauth_states (state, redirect_uri, created_at) VALUES (?, ?, ?)`)
+          .run(state, redirectUri, now);
+      })();
+    },
+
+    /**
+     * Deletes `state` and returns its redirect URI when it was issued within
+     * the TTL. A state works once: a second call returns null.
+     */
+    takeOAuthState(state: string, now: number): { redirectUri: string } | null {
+      const row = db()
+        .prepare(`DELETE FROM oauth_states WHERE state = ? RETURNING redirect_uri, created_at`)
+        .get(state) as { redirect_uri: string; created_at: number } | undefined;
+      if (row === undefined || row.created_at < now - OAUTH_STATE_TTL_MS) return null;
+      return { redirectUri: row.redirect_uri };
+    },
+
+    /** Inserts or replaces a workspace's installation, clearing any refresh failure. */
+    putInstallation(
+      install: Pick<
+        Installation,
+        | "organizationId"
+        | "organizationName"
+        | "organizationUrlKey"
+        | "appUserId"
+        | "appUserName"
+        | keyof Tokens
+      >,
+      now: number,
+    ): void {
+      db()
+        .prepare(
+          `INSERT INTO installations (
+            organization_id, organization_name, organization_url_key, app_user_id, app_user_name,
+            access_token, refresh_token, expires_at, scope, installed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (organization_id) DO UPDATE SET
+            organization_name = excluded.organization_name,
+            organization_url_key = excluded.organization_url_key,
+            app_user_id = excluded.app_user_id,
+            app_user_name = excluded.app_user_name,
+            access_token = excluded.access_token,
+            refresh_token = excluded.refresh_token,
+            expires_at = excluded.expires_at,
+            scope = excluded.scope,
+            installed_at = excluded.installed_at,
+            refreshed_at = NULL,
+            refresh_state = 'ok',
+            refresh_error = NULL,
+            refresh_failures = 0,
+            next_refresh_at = NULL`,
+        )
+        .run(
+          install.organizationId,
+          install.organizationName,
+          install.organizationUrlKey,
+          install.appUserId,
+          install.appUserName,
+          install.accessToken,
+          install.refreshToken,
+          install.expiresAt,
+          install.scope,
+          now,
+        );
+    },
+
+    installation(organizationId: string): Installation | null {
+      const row = db()
+        .prepare(`SELECT * FROM installations WHERE organization_id = ?`)
+        .get(organizationId) as InstallationRow | undefined;
+      return row === undefined ? null : toInstallation(row);
+    },
+
+    installations(): Installation[] {
+      const rows = db()
+        .prepare(`SELECT * FROM installations ORDER BY installed_at`)
+        .all() as InstallationRow[];
+      return rows.map(toInstallation);
+    },
+
+    /**
+     * Replaces the tokens only if the row still holds `previousRefreshToken`,
+     * in one statement, so a rotated refresh token is never lost or
+     * overwritten by an older one. Returns whether it replaced them.
+     */
+    rotateTokens(
+      organizationId: string,
+      previousRefreshToken: string,
+      tokens: Tokens,
+      now: number,
+    ): boolean {
+      const result = db()
+        .prepare(
+          `UPDATE installations SET
+            access_token = ?, refresh_token = ?, expires_at = ?, scope = ?,
+            refreshed_at = ?, refresh_state = 'ok', refresh_error = NULL,
+            refresh_failures = 0, next_refresh_at = NULL
+          WHERE organization_id = ? AND refresh_token = ?`,
+        )
+        .run(
+          tokens.accessToken,
+          tokens.refreshToken,
+          tokens.expiresAt,
+          tokens.scope,
+          now,
+          organizationId,
+          previousRefreshToken,
+        );
+      return result.changes === 1;
+    },
+
+    /** Records a failed refresh; the tokens stay as they were. */
+    recordRefreshFailure(
+      organizationId: string,
+      failure: { state: Exclude<RefreshState, "ok">; error: string; nextRefreshAt: number | null },
+    ): void {
+      db()
+        .prepare(
+          `UPDATE installations SET
+            refresh_state = ?, refresh_error = ?, next_refresh_at = ?,
+            refresh_failures = refresh_failures + 1
+          WHERE organization_id = ?`,
+        )
+        .run(failure.state, failure.error, failure.nextRefreshAt, organizationId);
+    },
+
+    /**
+     * Appends a delivery unless the log already has its delivery id or its
+     * exact body. Returns false for a duplicate.
+     */
+    appendEvent(event: NewEvent): boolean {
+      const result = db()
+        .prepare(
+          `INSERT INTO webhook_events (
+            delivery_id, body_sha256, type, action, organization_id, agent_session_id,
+            webhook_timestamp, received_at, payload, hookdeck_event_id, hookdeck_attempt
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT DO NOTHING`,
+        )
+        .run(
+          event.deliveryId,
+          event.bodySha256,
+          event.type,
+          event.action,
+          event.organizationId,
+          event.agentSessionId,
+          event.webhookTimestamp,
+          event.receivedAt,
+          event.payload,
+          event.hookdeckEventId,
+          event.hookdeckAttempt,
+        );
+      return result.changes === 1;
+    },
+
+    /** Whether the log already has this delivery id or these exact body bytes. */
+    hasEvent(deliveryId: string, bodySha256: string): boolean {
+      return (
+        db()
+          .prepare(`SELECT 1 FROM webhook_events WHERE delivery_id = ? OR body_sha256 = ? LIMIT 1`)
+          .get(deliveryId, bodySha256) !== undefined
+      );
+    },
+
+    /** The newest `limit` events, newest first. */
+    recentEvents(limit: number): EventSummary[] {
+      return db()
+        .prepare(
+          `SELECT seq, type, action, organization_id AS organizationId,
+            agent_session_id AS agentSessionId, received_at AS receivedAt,
+            webhook_timestamp AS webhookTimestamp, hookdeck_event_id AS hookdeckEventId,
+            hookdeck_attempt AS hookdeckAttempt
+          FROM webhook_events ORDER BY seq DESC LIMIT ?`,
+        )
+        .all(limit) as EventSummary[];
+    },
+
+    eventCount(): number {
+      return (db().prepare(`SELECT COUNT(*) AS n FROM webhook_events`).get() as { n: number }).n;
+    },
+  };
+}
