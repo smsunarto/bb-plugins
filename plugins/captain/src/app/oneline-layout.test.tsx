@@ -63,6 +63,7 @@ import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
 const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
+const SHIP_NO_KEY = "Approve deployment of the Convex P0 foundations and auth bridge to production";
 
 /** An option from before options were capped at 12 columns. */
 const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
@@ -192,6 +193,13 @@ const bannerSurface = (
 const SURFACES: Surface[] = [
   bannerSurface("banner: decision ask", { asks: [decision] }, ASK, [ASK]),
   bannerSurface(
+    // The key shares the title's line; a long one truncates too, its whole text in the tooltip.
+    "banner: decision ask, long task key",
+    { asks: [{ ...decision, task: LONG_TASK_KEY }] },
+    ASK,
+    [ASK, LONG_TASK_KEY],
+  ),
+  bannerSurface(
     "banner: an older ask with long options",
     { asks: [ask("a8", { options: [LEGACY_OPTION, "SQLite local"] })] },
     ASK,
@@ -220,6 +228,13 @@ const SURFACES: Surface[] = [
     [STEPS[1]!.title, CONFIRM_LABEL],
   ),
   bannerSurface("banner: ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
+  bannerSurface(
+    // A ship ask whose text omits its key: the key follows the title on its line.
+    "banner: ship ask, key not in its text",
+    { asks: [{ ...ship, text: SHIP_NO_KEY }] },
+    /Approve deployment/u,
+    [SHIP_NO_KEY],
+  ),
   bannerSurface(
     "banner: ship ask, two checks failed",
     { asks: [{ ...ship, ship: toShipPreview(failedChecksSummary) }] },
@@ -693,6 +708,65 @@ describe("on a 390px touch phone, Captain's labels stay on one line", () => {
       60_000,
     );
   }
+});
+
+describe("the task key on the title's line", () => {
+  /** The title and key boxes in the banner's title row, as a phone lays them out. */
+  const measure = (name: string) =>
+    onPhone(markup.get(name)!, BANNER, (page) =>
+      page.evaluate(() => {
+        const row = document.querySelector<HTMLElement>("[data-testid=captain-title-row]")!;
+        const title = row.querySelector<HTMLElement>("p")!;
+        const key = row.querySelector<HTMLElement>("[data-testid=captain-task-key]")!;
+        const box = (node: HTMLElement) => {
+          const rect = node.getBoundingClientRect();
+          return {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            clipped: node.scrollWidth > node.clientWidth,
+          };
+        };
+        return {
+          row: { ...box(row), height: row.getBoundingClientRect().height },
+          title: { ...box(title), height: title.getBoundingClientRect().height },
+          key: { ...box(key), text: key.textContent, tooltip: key.title },
+        };
+      }),
+    );
+
+  test("a long title truncates and the key after it stays whole, on one line", async () => {
+    const { row, title, key } = await measure("banner: decision ask");
+    expect(title.clipped).toBe(true);
+    expect(key.clipped).toBe(false);
+    expect(key.text).toBe(KEY);
+    expect(key.left).toBeGreaterThan(title.right);
+    expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
+    // Inline, not a second line: the row is no taller than the title alone.
+    expect(key.top).toBeLessThan(title.bottom);
+    expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
+  });
+
+  test("a ship ask's title without its key keeps the key whole after it, on one line", async () => {
+    const { row, title, key } = await measure("banner: ship ask, key not in its text");
+    expect(title.clipped).toBe(true);
+    expect(key.clipped).toBe(false);
+    expect(key.text).toBe(KEY);
+    expect(key.left).toBeGreaterThan(title.right);
+    expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
+    expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
+  });
+
+  test("a very long key truncates at two fifths of the row and keeps its text in the tooltip", async () => {
+    const { row, title, key } = await measure("banner: decision ask, long task key");
+    expect(key.clipped).toBe(true);
+    expect(key.tooltip).toBe(LONG_TASK_KEY);
+    expect(key.right - key.left).toBeLessThanOrEqual((row.right - row.left) * 0.4 + 0.5);
+    expect(title.right - title.left).toBeGreaterThan(
+      row.right - row.left - (key.right - key.left) - 16,
+    );
+  });
 });
 
 describe("the probe and the ship title's More", () => {

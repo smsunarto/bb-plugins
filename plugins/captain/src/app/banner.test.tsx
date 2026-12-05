@@ -18,7 +18,8 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { surface } from "@bb-plugins/ui/surface";
 import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
@@ -230,6 +231,85 @@ test("a lone item has no header: no tabs, counts or age, and its title once", as
   // The panel is the banner's first row, with no divider above it.
   expect(card.firstElementChild?.id).toMatch(/-panel$/u);
   expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item");
+});
+
+test("an item's task key sits on its title's line, after the title, each with its full text on hover", async () => {
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  const row = slot.getByTestId("captain-title-row");
+  const key = slot.getByTestId("captain-task-key");
+  expect([...row.children].map((child) => child.textContent)).toEqual([
+    "Pick the cache backend",
+    "PLUG-8",
+  ]);
+  expect(row.lastElementChild).toBe(key);
+  expect(row.firstElementChild?.getAttribute("title")).toBe("Pick the cache backend");
+  expect(key.getAttribute("title")).toBe("PLUG-8");
+  // One line: a row, not a column; the title truncates first, the key only past its share.
+  for (const token of ["flex", "min-w-0", "items-baseline"]) {
+    expect(row.classList.contains(token)).toBe(true);
+  }
+  expect(row.classList.contains("flex-col")).toBe(false);
+  expect(row.firstElementChild?.classList.contains("truncate")).toBe(true);
+  for (const token of ["shrink-0", "truncate", "max-w-2/5"]) {
+    expect(key.classList.contains(token)).toBe(true);
+  }
+  // Measured in Chromium at phone width: oneline-layout.test.tsx.
+});
+
+test("an item with no task key, or whose title holds it, shows the title alone", async () => {
+  const items: QueueItem[] = [
+    { ...decision, task: null },
+    { ...decision, key: "ask:a2", id: "a2", text: "Merge PLUG-8 into main" },
+  ];
+  for (const item of items) {
+    const { slot } = render(CAPTAIN, [item]);
+    await slot.findByTestId("captain-needs-you");
+    expect(slot.queryByTestId("captain-title-row")).toBeNull();
+    expect(slot.queryByTestId("captain-task-key")).toBeNull();
+    const heading = slot.getByText(item.kind === "ask" ? item.text : "");
+    expect(heading.getAttribute("title")).toBe(item.kind === "ask" ? item.text : "");
+    expect(heading.classList.contains("truncate")).toBe(true);
+    cleanup();
+  }
+});
+
+test("a ship ask's title leads with its key, so no separate key shows", async () => {
+  const ship: QueueItem = {
+    ...decision,
+    askKind: "ship",
+    text: "Ship PLUG-8: Pick the cache backend",
+    options: ["Ship", "Hold"],
+  };
+  const { slot } = render(CAPTAIN, [ship]);
+  const title = await slot.findByTestId("ship-title");
+  expect(title.textContent).toContain("PLUG-8");
+  expect(slot.queryByTestId("captain-title-row")).toBeNull();
+  expect(slot.queryByTestId("captain-task-key")).toBeNull();
+});
+
+test("a ship ask whose text lacks its key shows the key after the title, on its line", async () => {
+  const ship: QueueItem = {
+    ...decision,
+    askKind: "ship",
+    text: "Pick the cache backend",
+    options: ["Ship", "Hold"],
+  };
+  const { slot } = render(CAPTAIN, [ship]);
+  const title = await slot.findByTestId("ship-title");
+  const row = slot.getByTestId("captain-title-row");
+  const key = slot.getByTestId("captain-task-key");
+  expect([...row.children]).toEqual([title, key]);
+  expect(key.textContent).toBe("PLUG-8");
+  expect(key.getAttribute("title")).toBe("PLUG-8");
+  for (const token of ["shrink-0", "truncate", "max-w-2/5"]) {
+    expect(key.classList.contains(token)).toBe(true);
+  }
+  expect(title.classList.contains("min-w-0")).toBe(true);
+  expect(title.classList.contains("truncate")).toBe(true);
+  // The title's More stays under the row; it still opens the title in full.
+  expect(title.getAttribute("id")).toBeTruthy();
+  expect(slot.getAllByText("PLUG-8")).toHaveLength(1);
 });
 
 test("a lone item with something snoozed keeps a header for its age and N later", async () => {
@@ -725,6 +805,27 @@ test("Less keeps focus: the open detail fits its box, yet the toggle stays and r
     expect(document.activeElement).toBe(less);
     expect(less.textContent).toBe("More");
     expect(less.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    layout.restore();
+  }
+});
+
+test("More is a plain text disclosure at the text's start: hover lightens, a press dims and never fills", async () => {
+  const layout = layOut({ lines: 2, content: 4 });
+  try {
+    const { slot } = render(CAPTAIN, [decision]);
+    await slot.findByTestId("captain-needs-you");
+    const more = slot.getByRole("button", { name: "More" });
+    const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
+    for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
+    // Not the old centred, full-width row.
+    expect(more.classList.contains("w-full")).toBe(false);
+    expect(more.textContent).toBe("More");
+    const box = document.getElementById(more.getAttribute("aria-controls")!);
+    expect(box?.hasAttribute("data-detail-box")).toBe(true);
+    act(() => more.click());
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(more.textContent).toBe("Less");
   } finally {
     layout.restore();
   }

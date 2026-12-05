@@ -36,7 +36,13 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { FOCUS_OUTLINE, HORIZONTAL_SCROLL, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import {
+  DISCLOSURE_TOGGLE,
+  FOCUS_OUTLINE,
+  HORIZONTAL_SCROLL,
+  TAP,
+  TEXT_ACTION_PRESS,
+} from "./banner-tokens.ts";
 import { GithubPrLink } from "./pr-link.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -118,6 +124,7 @@ export function ShipTitle({
   taskKey,
   activeTitle,
   onToggleGone,
+  keyAfter = null,
 }: {
   captainId: string;
   askId: string;
@@ -126,6 +133,11 @@ export function ShipTitle({
   /** The task's title from the banner's `activeTasks` read, when it is there. */
   activeTitle: string | undefined;
   onToggleGone: () => void;
+  /**
+   * The task key, for a ship ask whose text omits it: it follows the title on
+   * its line, as an ordinary ask's key does, and keeps up to 40% of the row.
+   */
+  keyAfter?: string | null;
 }) {
   const fromActive = shipAskTitle(text, taskKey, activeTitle);
   const needsRead = fromActive === text && taskKey !== null && text.endsWith("…");
@@ -157,20 +169,48 @@ export function ShipTitle({
   }, [open, shown, onToggleGone]);
   return (
     <div className="flex min-w-0 flex-col items-start">
-      <p
-        ref={titleRef}
-        id={id}
-        dir="auto"
-        data-testid="ship-title"
-        // More, below, shows the whole title.
-        data-captain-disclosed=""
-        className={cn(
-          "m-0 w-full text-xs leading-snug font-medium text-foreground",
-          open ? "wrap-anywhere" : "truncate",
-        )}
-      >
-        {shown}
-      </p>
+      {keyAfter === null ? (
+        <p
+          ref={titleRef}
+          id={id}
+          dir="auto"
+          data-testid="ship-title"
+          // More, below, shows the whole title.
+          data-captain-disclosed=""
+          className={cn(
+            "m-0 text-xs leading-snug font-medium text-foreground",
+            keyAfter === null ? "w-full" : "min-w-0",
+            open ? "wrap-anywhere" : "truncate",
+          )}
+        >
+          {shown}
+        </p>
+      ) : (
+        <div className="flex w-full min-w-0 items-baseline gap-1.5" data-testid="captain-title-row">
+          <p
+            ref={titleRef}
+            id={id}
+            dir="auto"
+            data-testid="ship-title"
+            // More, below, shows the whole title.
+            data-captain-disclosed=""
+            className={cn(
+              "m-0 text-xs leading-snug font-medium text-foreground",
+              keyAfter === null ? "w-full" : "min-w-0",
+              open ? "wrap-anywhere" : "truncate",
+            )}
+          >
+            {shown}
+          </p>
+          <span
+            data-testid="captain-task-key"
+            className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
+            title={keyAfter}
+          >
+            {keyAfter}
+          </span>
+        </div>
+      )}
       <CompactButton
         ref={toggleRef}
         type="button"
@@ -184,7 +224,8 @@ export function ShipTitle({
           TAP,
           surface.bannerHover,
           TEXT_ACTION_PRESS,
-          "-ml-1.5 h-6 gap-1 px-1.5 text-xs font-normal [&[hidden]]:hidden",
+          DISCLOSURE_TOGGLE,
+          "font-normal",
         )}
         onClick={() => setOpen((value) => !value)}
       >
