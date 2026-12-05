@@ -51,14 +51,14 @@ Older hunt prompts say to open Sauce Live in a local Chrome, sign in through Goo
 - **Coordinates differ between devices:** read positions off the latest look; do not reuse them from another aspect ratio.
 - **Only `bb sauce` touches the Sauce browser.** Never run `agent-browser` against it, not even to read: a command with other launch settings restarts the browser and closes the live session. A script that drives it directly also bypasses the lease.
 - **Builds:** `bb sauce upload <file>` puts an `.apk` or `.ipa` in Sauce app storage; do not upload through a browser.
-- **Rotate toggles portrait and landscape:** `bb sauce device rotate` presses Sauce's Rotate Device, which turns a landscape device to portrait and a portrait one to landscape. It cannot flip landscape-left to landscape-right. It returns before the device turns, so look after each rotate, before rotating again or touching.
-- **Landscape apps:** `start` turns the device only for `--orientation` or the project's default; otherwise it stays portrait. Start a landscape app with `--orientation landscape`, or confirm `start` printed `orientation: landscape` and no `orientation_note`. A look saves the app upright either way, so the picture does not show how the device is held. Read the look's `rotation` instead: with the landscape app on screen, 90 or 270 means the device is portrait. If a rotate leaves it portrait, look, and rotate again until a look of the app no longer reads 90 or 270.
+- **Rotate toggles portrait and landscape:** `bb sauce device rotate` presses Sauce's Rotate Device, which turns a landscape device to portrait and a portrait one to landscape. It cannot flip landscape-left to landscape-right. It returns before the device turns, so look before rotating again.
+- **Landscape apps:** `start` leaves the device portrait unless `--orientation` or the project's default turns it, so start a landscape app with `--orientation landscape`, or confirm `start` printed `orientation: landscape`. A look saves the app upright however the device is held; with the app on screen, a `rotation` of 90 or 270 means the device is portrait, so rotate and look again until it reads neither.
 - **iOS** has no ADB shell; looks, touches, rotation, and the device log still work.
 - **Evidence:** cite look and log paths from thread storage. Sauce's own session video and logs stay in the Sauce account under the session URL.
 
 ## Rampage notes
 
-- The game runs landscape: hold the device landscape as Landscape apps under Rules says, and skip `device rotate`. A look of the game with `rotation` 90 or 270 was taken with the device portrait; turn it back before trusting the capture.
+- The game runs landscape: follow Landscape apps under Rules, and skip `device rotate`.
 - First launch: tap SKIP on the cinematic, tap the title screen, then accept the guest prompt. Matches start from the HQ DEPLOY table, then DEPLOY on the ops table.
 - Joystick: drag from the stick's centre toward the direction with `--hold` for as long as the character should move.
 - Unity logs reach the device log: `bb sauce log --grep "Unity|Exception"` searches all of it; `bb sauce log --new --grep "Exception"` shows only what the panel printed since your last check.

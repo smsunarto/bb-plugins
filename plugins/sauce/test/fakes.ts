@@ -35,7 +35,7 @@ export function screen(gray: number): Uint8Array {
   return new Uint8Array(48 * 22).fill(gray);
 }
 
-export function fakeWorld() {
+function fakeWorld() {
   return {
     page: {
       url: "https://app.saucelabs.com/live/app-testing",
