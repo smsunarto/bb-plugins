@@ -160,13 +160,13 @@ export function registerSessions(
   let prRunning = false;
 
   /** Starts the lane's due rows that are not in flight, up to its free permits. */
-  const dispatch = (fibers: Fibers, lane: Lane) =>
+  const dispatch = (fibers: Fibers, lane: Lane, at: number) =>
     Effect.gen(function* () {
       const busy = inFlight[lane];
       const free = PERMITS[lane] - busy.size;
       if (free <= 0) return;
       const rows = store
-        .dueSessions(lane, now(), busy.size + free)
+        .dueSessions(lane, at, busy.size + free)
         .filter((row) => !busy.has(row.sessionId))
         .slice(0, free);
       for (const row of rows) {
@@ -180,11 +180,11 @@ export function registerSessions(
     });
 
   /** Starts the pull request pass when it is due and none runs. */
-  const pullRequestPass = (fibers: Fibers) =>
+  const pullRequestPass = (fibers: Fibers, at: number) =>
     Effect.gen(function* () {
-      if (prRunning || now() < prNextAt) return;
+      if (prRunning || at < prNextAt) return;
       prRunning = true;
-      prNextAt = now() + PR_POLL_MS;
+      prNextAt = at + PR_POLL_MS;
       const done = Effect.sync(() => {
         prRunning = false;
       });
@@ -197,9 +197,13 @@ export function registerSessions(
       );
     });
 
-  /** How long to sleep: until the earliest future deadline. Past ones are in flight; their end wakes the loop. */
-  const sleepMs = () => {
-    const at = now();
+  /**
+   * How long to sleep after dispatching at `at`: until the earliest deadline
+   * after it. Ones at or before it were dispatched, or wait for a permit, and
+   * a step's end wakes the loop. Dispatch and this use the same `at`, so no
+   * deadline falls between "due" and "future".
+   */
+  const sleepMs = (at: number) => {
     const deadlines = [...LANES.map((lane) => store.nextDueAt(lane, at)), prNextAt].filter(
       (deadline): deadline is number => deadline !== null && deadline > at,
     );
@@ -215,9 +219,10 @@ export function registerSessions(
       for (const id of store.runningThreadIds()) runningThreads.add(id);
       while (true) {
         while (worker.ingest() > 0) {}
-        for (const lane of LANES) yield* dispatch(fibers, lane);
-        yield* pullRequestPass(fibers);
-        yield* waitFor(wakeQueue, sleepMs());
+        const at = now();
+        for (const lane of LANES) yield* dispatch(fibers, lane, at);
+        yield* pullRequestPass(fibers, at);
+        yield* waitFor(wakeQueue, sleepMs(at));
       }
     }),
   );
