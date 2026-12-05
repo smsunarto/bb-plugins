@@ -5,6 +5,8 @@
  *   LINEAR_WEBHOOK_SECRET=<test secret> bun scripts/send-test-webhook.ts <url> [action]
  *
  * <url> is the full webhook URL, e.g. http://127.0.0.1:38950/linear/webhook.
+ * The session is on issue ENG-42 of team ENG, in the workspace `test-org`
+ * (LINEAR_ORG_ID overrides it), which is the one scripts/fake-linear.ts installs.
  * The secret comes from the environment so it stays out of argv and history;
  * use a test secret, never the real one.
  */
@@ -28,13 +30,27 @@ const body = JSON.stringify({
   type: "AgentSessionEvent",
   action,
   createdAt: new Date(now).toISOString(),
-  organizationId: "test-org",
+  organizationId: process.env.LINEAR_ORG_ID ?? "test-org",
   oauthClientId: "test-client",
   appUserId: "test-app-user",
   webhookTimestamp: now,
   webhookId: "test-webhook",
-  agentSession: { id: `test-session-${randomUUID().slice(0, 8)}`, status: "pending" },
-  promptContext: '<issue identifier="TEST-1"><title>Simulated delivery</title></issue>',
+  agentSession: {
+    id: `test-session-${randomUUID().slice(0, 8)}`,
+    status: "pending",
+    issueId: "issue-eng-42",
+    url: "https://linear.app/test/agent-session/e2e",
+    issue: {
+      id: "issue-eng-42",
+      identifier: "ENG-42",
+      title: "Fix the login redirect",
+      url: "https://linear.app/test/issue/ENG-42",
+      team: { id: "team-eng", key: "ENG", name: "Engineering" },
+    },
+  },
+  promptContext:
+    '<issue identifier="ENG-42"><title>Fix the login redirect</title><description>Simulated delivery.</description><team name="Engineering"/></issue>',
+  guidance: [{ body: "Open pull requests as drafts.", origin: { type: "Organization" } }],
 });
 const signature = createHmac("sha256", secret).update(body).digest("hex");
 

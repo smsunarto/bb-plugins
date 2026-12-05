@@ -59,6 +59,8 @@ export interface TunnelStatus {
   state: TunnelState;
   /** The Hookdeck Source URL: the webhook URL to give Linear. */
   sourceUrl: string | null;
+  /** The Source and connection ids the CLI listens on, once set up. */
+  connection: { sourceId: string; connectionId: string } | null;
   lastError: string | null;
   /** The last event the CLI forwarded: when, the listener's status, round-trip ms. */
   lastForward: { at: number; status: number; ms: number } | null;
@@ -109,7 +111,7 @@ export function readLine(status: TunnelStatus, raw: string, now: number): Tunnel
   if (forward) {
     // A CLI that forwards is connected, whether or not it said so.
     const connected =
-      pid !== null && state.state === "starting"
+      pid !== null && (state.state === "starting" || state.state === "reconnecting")
         ? { state: { state: "connected" as const, pid, since: now } }
         : {};
     return {
@@ -389,7 +391,12 @@ const runOnce = (
   );
 
 type Prepared =
-  | { ok: true; command: string; sourceUrl: string }
+  | {
+      ok: true;
+      command: string;
+      sourceUrl: string;
+      connection: { sourceId: string; connectionId: string };
+    }
   | { ok: false; state: "not-installed" | "setup-failed"; error: string };
 
 /**
@@ -418,7 +425,12 @@ const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared
       const error = connection.error.split(config.apiKey).join("[redacted]");
       return { ok: false, state: "setup-failed", error } as const;
     }
-    return { ok: true, command, sourceUrl: connection.sourceUrl } as const;
+    return {
+      ok: true,
+      command,
+      sourceUrl: connection.sourceUrl,
+      connection: { sourceId: connection.sourceId, connectionId: connection.connectionId },
+    } as const;
   });
 
 /** The status while `prepare` keeps the CLI from starting, until `retryAt`. */
@@ -447,6 +459,7 @@ function exitLine(exit: Exit, lastError: string | null, delayMs: number): string
 const STOPPED: TunnelStatus = {
   state: { state: "stopped" },
   sourceUrl: null,
+  connection: null,
   lastError: null,
   lastForward: null,
   restarts: 0,
@@ -466,6 +479,7 @@ const lifecycle = (
     tracker.set({
       ...tracker.get(),
       sourceUrl: null,
+      connection: null,
       lastError: null,
       lastForward: null,
       state: { state: "not-configured" },
@@ -486,7 +500,11 @@ const lifecycle = (
         yield* Effect.sleep(delay);
         continue;
       }
-      tracker.set({ ...tracker.get(), sourceUrl: prepared.sourceUrl });
+      tracker.set({
+        ...tracker.get(),
+        sourceUrl: prepared.sourceUrl,
+        connection: prepared.connection,
+      });
       const startedAt = deps.now();
       const exit = yield* runOnce(deps, tracker, config, prepared.command);
       // A CLI that ran a while before exiting starts the backoff over.

@@ -46,7 +46,11 @@ export interface HookdeckApi {
  */
 export function fakeLinear(handlers: {
   token?: (form: Record<string, string>) => Reply | Promise<Reply>;
-  graphql?: (request: { query: string; token: string }) => Reply | Promise<Reply>;
+  graphql?: (request: {
+    query: string;
+    token: string;
+    variables: Record<string, unknown>;
+  }) => Reply | Promise<Reply>;
   hookdeck?: HookdeckApi;
 }) {
   const hookdeck = handlers.hookdeck ?? createProject();
@@ -61,11 +65,11 @@ export function fakeLinear(handlers: {
       calls.push({ url, headers, form, json: null });
       reply = handlers.token ? await handlers.token(form) : { status: 500, body: {} };
     } else if (url === "https://api.linear.app/graphql") {
-      const json = JSON.parse(raw) as { query: string };
+      const json = JSON.parse(raw) as { query: string; variables?: Record<string, unknown> };
       calls.push({ url, headers, form: null, json });
       const token = (headers.authorization ?? "").replace(/^Bearer /, "");
       reply = handlers.graphql
-        ? await handlers.graphql({ query: json.query, token })
+        ? await handlers.graphql({ query: json.query, token, variables: json.variables ?? {} })
         : { status: 500, body: {} };
     } else if (url.startsWith(`${HOOKDECK_API}/`)) {
       const json: unknown = raw ? JSON.parse(raw) : null;
@@ -166,10 +170,16 @@ export async function loadPlugin(options: {
   fetch?: typeof globalThis.fetch;
   settings?: Record<string, string | number>;
   clock?: { now: number };
+  sdk?: Parameters<typeof createFakePluginHost>[0] extends infer O
+    ? O extends { sdk?: infer S }
+      ? S
+      : never
+    : never;
 }) {
   const clock = options.clock ?? { now: T0 };
   const { bb, harness } = createFakePluginHost({
     pluginId: "linear-agent",
+    ...(options.sdk ? { sdk: options.sdk } : {}),
     settings: {
       clientId: "client-123",
       clientSecret: SECRETS.clientSecret,

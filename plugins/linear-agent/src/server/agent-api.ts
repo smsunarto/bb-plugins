@@ -1,0 +1,147 @@
+/**
+ * The Linear agent operations the session mirror uses, as the app user:
+ * activities, session external links, and the issue's start state. Every call
+ * goes through `Linear.request`, so tokens, refresh, and errors stay there.
+ * Field names follow Linear's published SDL (packages/sdk/src/schema.graphql).
+ */
+import { createHash } from "node:crypto";
+import { Effect, Schema } from "effect";
+import { Linear } from "./linear.ts";
+
+/** The activity content types an agent may create. `prompt` is the user's. */
+export type ActivityContent =
+  | { type: "thought"; body: string }
+  | { type: "action"; action: string; parameter: string; result?: string }
+  | { type: "response"; body: string }
+  | { type: "error"; body: string };
+
+export interface ActivityInput {
+  sessionId: string;
+  content: ActivityContent;
+  ephemeral?: boolean;
+  /** A stable key, so a retried post reuses its id (see `activityId`). */
+  key: string;
+}
+
+/**
+ * A UUID v4-shaped id derived from the session and a key. Linear accepts a
+ * client-chosen activity `id`; deriving it means a retried post after a lost
+ * answer names the same activity instead of creating a second one.
+ */
+export function activityId(sessionId: string, key: string): string {
+  const hex = createHash("sha256").update(`${sessionId}\u0000${key}`).digest("hex");
+  const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+const ACTIVITY_CREATE = `mutation AgentActivityCreate($input: AgentActivityCreateInput!) {
+  agentActivityCreate(input: $input) { success }
+}`;
+
+const SESSION_UPDATE = `mutation AgentSessionUpdate($id: String!, $input: AgentSessionUpdateInput!) {
+  agentSessionUpdate(id: $id, input: $input) { success }
+}`;
+
+const ISSUE_START = `query IssueStart($id: String!) {
+  issue(id: $id) {
+    id
+    identifier
+    branchName
+    state { id type }
+    team { id key states(filter: { type: { eq: "started" } }) { nodes { id name position } } }
+  }
+}`;
+
+const ISSUE_MOVE = `mutation IssueMove($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}`;
+
+const Success = (field: string) =>
+  Schema.Struct({ [field]: Schema.Struct({ success: Schema.Boolean }) });
+
+export const IssueStart = Schema.Struct({
+  issue: Schema.Struct({
+    id: Schema.String,
+    identifier: Schema.String,
+    branchName: Schema.String,
+    state: Schema.Struct({ id: Schema.String, type: Schema.String }),
+    team: Schema.Struct({
+      id: Schema.String,
+      key: Schema.String,
+      states: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Number }),
+        ),
+      }),
+    }),
+  }),
+});
+export type IssueStart = typeof IssueStart.Type;
+
+/** The state types an issue leaves for `started` when the agent begins; never later ones. */
+const NOT_STARTED = new Set(["backlog", "unstarted"]);
+
+/** The team's first `started` state when the issue is still backlog or unstarted, else null. */
+export function startStateFor(issue: IssueStart["issue"]): { id: string; name: string } | null {
+  if (!NOT_STARTED.has(issue.state.type)) return null;
+  const [first] = [...issue.team.states.nodes].sort((a, b) => a.position - b.position);
+  return first === undefined ? null : { id: first.id, name: first.name };
+}
+
+export const createActivity = (organizationId: string, input: ActivityInput) =>
+  Linear.use((linear) =>
+    linear.request(
+      organizationId,
+      {
+        query: ACTIVITY_CREATE,
+        variables: {
+          input: {
+            id: activityId(input.sessionId, input.key),
+            agentSessionId: input.sessionId,
+            content: input.content,
+            ...(input.ephemeral ? { ephemeral: true } : {}),
+          },
+        },
+      },
+      Success("agentActivityCreate"),
+    ),
+  );
+
+/**
+ * `set` replaces the session's links (the thread link when it spawns); `add`
+ * appends to them (the PR link). Linear refuses both in one update.
+ */
+export const updateSessionUrls = (
+  organizationId: string,
+  sessionId: string,
+  urls:
+    | { set: Array<{ label: string; url: string }> }
+    | { add: Array<{ label: string; url: string }> },
+) =>
+  Linear.use((linear) =>
+    linear.request(
+      organizationId,
+      {
+        query: SESSION_UPDATE,
+        variables: {
+          id: sessionId,
+          input: "set" in urls ? { externalUrls: urls.set } : { addedExternalUrls: urls.add },
+        },
+      },
+      Success("agentSessionUpdate"),
+    ),
+  );
+
+export const issueStart = (organizationId: string, issueId: string) =>
+  Linear.use((linear) =>
+    linear.request(organizationId, { query: ISSUE_START, variables: { id: issueId } }, IssueStart),
+  ).pipe(Effect.map((data) => data.issue));
+
+export const moveIssue = (organizationId: string, issueId: string, stateId: string) =>
+  Linear.use((linear) =>
+    linear.request(
+      organizationId,
+      { query: ISSUE_MOVE, variables: { id: issueId, stateId } },
+      Success("issueUpdate"),
+    ),
+  );

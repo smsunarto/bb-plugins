@@ -1,20 +1,21 @@
 # Linear Agent
 
-Installs bb into a Linear workspace as an agent app (OAuth `actor=app`), so the workspace can delegate issues to bb or @mention it. This first phase covers the foundation:
+Installs bb into a Linear workspace as an agent app (OAuth `actor=app`), so the workspace can delegate issues to bb or @mention it. Each Linear agent session starts a bb worktree thread, and the thread's progress streams back into the session.
 
 - **Install:** `bb linear install` prints the authorize URL. bb's OAuth callback stores the workspace's tokens and the app user's id.
 - **Tokens:** access tokens last 24 h. A schedule refreshes them two hours ahead and persists each rotated refresh token. A failing refresh shows in `bb linear status`.
-- **Webhooks:** Linear sends webhooks to a [Hookdeck](https://hookdeck.com/docs) Source. The plugin creates its own CLI connection on that Source and runs `hookdeck listen` on it, which forwards each event to a listener the plugin owns on a loopback port. bb is never exposed to the internet. The listener checks Linear's HMAC signature and the 60 s timestamp window, drops redeliveries, and writes each event to a SQLite log before answering 200.
+- **Webhooks:** Linear sends webhooks to a [Hookdeck](https://hookdeck.com/docs) Source. The plugin creates its own CLI connection on that Source and runs `hookdeck listen` on it, which forwards each event to a listener the plugin owns on a loopback port. bb is never exposed to the internet. The listener checks Linear's HMAC signature and the timestamp window, drops redeliveries, and writes each event to a SQLite log before answering 200. Each time the tunnel connects, the plugin asks Hookdeck to redeliver what it dropped while no CLI was connected.
+- **Sessions:** a worker processes the event log. For each session it posts a `thought` at once, starts a thread in the team's bb project, links the thread from the session, and moves the issue to the team's first started state. The thread's tool calls, reasoning, replies and pull request then show in Linear. See [Agent sessions](#agent-sessions).
 
-It does not start bb threads or post agent activity yet.
+Follow-up prompts from Linear, the stop signal, elicitations and plans are not handled yet.
 
 ## Commands
 
-| Command                                   | What it does                                                                                                                                                                                                                          |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bb linear install`                       | Prints the URL a Linear workspace admin opens to install bb. The URL works once and expires after 15 minutes.                                                                                                                         |
-| `bb linear status [--events N] [--json]`  | Shows whether the plugin is configured, the callback URL, the listener, the Hookdeck tunnel and its Source URL, the installed workspace with token expiry and refresh state, and the last N webhook events with their delivery delay. |
-| `bb linear whoami [--workspace <urlKey>]` | Calls Linear's `viewer { id name }` as the app, to check that the token works.                                                                                                                                                        |
+| Command                                                 | What it does                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bb linear install`                                     | Prints the URL a Linear workspace admin opens to install bb. The URL works once and expires after 15 minutes.                                                                                                                                                                                                                                                                       |
+| `bb linear status [--events N] [--sessions N] [--json]` | Shows whether the plugin is configured, the callback URL, the listener, the Hookdeck tunnel and its Source URL, the installed workspace with token expiry and refresh state, the last N webhook events with their delivery delay, the acknowledgement lag, the last Hookdeck replay, and the last N agent sessions (active first) with issue, thread, state and last activity time. |
+| `bb linear whoami [--workspace <urlKey>]`               | Calls Linear's `viewer { id name }` as the app, to check that the token works.                                                                                                                                                                                                                                                                                                      |
 
 ## How a webhook reaches bb
 
@@ -25,7 +26,11 @@ Linear ──HTTPS──▶ Hookdeck Source (hkdk.events/…)        acknowledge
                hookdeck listen  (run by the plugin; outbound websocket to Hookdeck)
                       │ http://127.0.0.1:<webhookPort>/linear/webhook
                       ▼
-               plugin listener: signature → dedupe → 60 s check → SQLite → 200
+               plugin listener: signature → dedupe → 7-day check → SQLite → 200
+                      │
+                      ▼
+               session worker → thought, bb thread, links, issue state
+               thread mirror  → actions, thoughts, response / error
 ```
 
 Before each start, the plugin makes sure the connection `bb-linear-agent` (or `hookdeckConnection`) runs from the Source to a CLI destination at `/linear/webhook`, through Hookdeck's API ([API reference](https://hookdeck.com/docs/api)). It reads first, and creates only what is missing (`POST /connections`, the request `hookdeck listen` itself sends when it creates a connection). It never changes an existing connection or destination. It then runs `hookdeck listen <webhookPort> <source> <connection>` without `--path`, so the CLI listens on that connection only and forwards to its destination's path. It never chooses among the Source's other CLI connections and never changes their paths.
@@ -35,7 +40,8 @@ Hookdeck's CLI destination was chosen because it is the only Hookdeck delivery m
 **Limits to know:**
 
 - **The CLI must be connected.** While no `hookdeck listen` is connected, Hookdeck stores each request but creates no event (`CLI_DISCONNECTED`), and nothing is delivered later on its own ([Events received while you are not listening](https://hookdeck.com/docs/cli/listen#events-received-while-you-are-not-listening)). Retry or replay those requests from the Hookdeck dashboard. `bb linear status` shows whether the tunnel is connected.
-- **Late deliveries are refused.** The plugin refuses any event Linear signed more than 60 s before it arrives. An event Hookdeck holds longer than that is answered 401, unless the log already has it, in which case the answer is 200.
+- **Missed deliveries are redelivered on reconnect.** Each time `hookdeck listen` connects, the plugin lists the Source's requests since its last sweep (at most 7 days back) and retries, through `POST /requests/{id}/retry` limited to its own connection, each one whose ignored event on that connection has the cause `CLI_DISCONNECTED`. The listener drops any copy it already logged. While the tunnel stays connected, a sweep that fails is repeated after 2 s, 10 s, 1 minute, then every 5 minutes, and a sweep that stops at its 1,000-request cap continues at once, until one ends clean. `bb linear status` shows the last sweep. This was built against Hookdeck's published OpenAPI document and a fake of it; it has not run against a real Hookdeck project.
+- **Deliveries older than 7 days are refused.** Hookdeck keeps a request for 3 days on its free plan and 7 on Team, and can redeliver it until then, so the listener accepts anything Linear signed up to 7 days ago (and refuses a time more than 5 minutes ahead). An event older than that is answered 401, unless the log already has it, in which case the answer is 200.
 
 ## Setup
 
@@ -121,6 +127,11 @@ Open the printed URL as a workspace admin, pick the teams bb may access, and app
 | `hookdeckPath`         | no     | `hookdeck`     | The Hookdeck CLI executable                                                       |
 | `webhookPort`          | no     | `38950`        | The loopback port the listener binds; changing it rebinds and restarts the tunnel |
 | `oauthRedirectBaseUrl` | no     | bb's app URL   | The base of the OAuth callback URL                                                |
+| `defaultProject`       | no     | empty          | The bb project a session's thread starts in when its team is not in `projectMap`  |
+| `projectMap`           | no     | empty          | `TEAM=projectId` pairs, one per line or comma-separated (`ENG=proj_abc`)          |
+| `threadProvider`       | no     | empty          | The provider id for Linear threads; empty uses the project's default              |
+| `threadModel`          | no     | empty          | The model for Linear threads; empty uses the provider's default                   |
+| `linearApiUrl`         | no     | empty          | Testing only: a loopback origin that stands in for `https://api.linear.app`       |
 
 Changing any `hookdeck*` setting restarts `hookdeck listen`, and so does a change of `webhookPort`. No other setting restarts it.
 
@@ -132,7 +143,7 @@ For each request, in order:
 2. **Size.** A body over 1 MiB gets 413.
 3. **Signature.** The `Linear-Signature` header must be the hex HMAC-SHA256 of the raw body under `webhookSecret`. A bad signature gets 401. With no secret set, every request gets 503.
 4. **Dedupe.** The delivery is a duplicate if the log already has its `Linear-Delivery` id or the same body bytes. A duplicate gets 200 and is not logged again, so Hookdeck stops retrying it.
-5. **Freshness.** The signed body's `webhookTimestamp` must be within 60 s of now. A stale one gets 401.
+5. **Freshness.** The signed body's `webhookTimestamp` must be at most 7 days old and at most 5 minutes ahead. Anything else gets 401. Linear suggests 60 s, but Hookdeck holds and replays deliveries for days; replays inside the window are refused by the signature and the dedupe, and the event log is never pruned.
 6. **Log.** The event is written to the `webhook_events` table in the plugin's `data.db` before the 200 goes out, with Hookdeck's event id and attempt count for tracing. A failed write answers 500, so Hookdeck retries.
 
 The plugin keeps its storage directory at 0700 and `data.db` with its `-wal` and `-shm` files at 0600 whatever the umask, since they hold OAuth tokens. It fixes the modes on every start.
@@ -147,10 +158,40 @@ To send a simulated delivery straight to a running listener:
 LINEAR_WEBHOOK_SECRET=<test secret> bun scripts/send-test-webhook.ts http://127.0.0.1:38950/linear/webhook
 ```
 
+**End to end on a test instance**, with no Linear account: run `bun scripts/fake-linear.ts <port> <log.jsonl>`, set `linearApiUrl` to `http://127.0.0.1:<port>`, a test `webhookSecret`, `defaultProject` and `threadProvider`, run `bb linear install --json` and open the callback URL with its `state` and any `code`, then send a delivery as above. `<log.jsonl>` records every call the plugin made to "Linear", activities included.
+
+## Agent sessions
+
+When someone delegates an issue to bb or mentions it, Linear sends an `AgentSessionEvent` with action `created`. The listener only logs it; the session worker picks it up from the log, usually within milliseconds, and works through these steps. Each step is recorded on the session's row before the next, so a retry or a bb restart resumes where it stopped, and a duplicate or replayed `created` never starts a second thread.
+
+1. **Acknowledge.** Post a `thought` ("Starting a bb thread to work on ENG-42."). Linear shows a session as unresponsive if nothing arrives within 10 s of its `webhookTimestamp`; `bb linear status` shows the measured lag. A Linear error retries after 2, 6, 18 … seconds.
+2. **Too late?** A session first processed more than 30 minutes after Linear sent it gets an `error` that says so, and no thread. 30 minutes is when Linear itself marks a session stale; whoever asked has likely moved on, and work starting unannounced would surprise them. Mentioning bb again starts a new session.
+3. **Spawn.** Read the issue (branch name, state, the team's started states), then start one worktree thread in the project `projectMap` gives the team, else `defaultProject`, on the machine that holds the project's checkout. Its prompt (`instructions/thread-prompt.md`) carries Linear's `promptContext` and guidance and tells the agent to work on the issue's branch name. The thread records the session in its plugin metadata. With no project for the team, the session gets an `error`.
+4. **Link.** `agentSessionUpdate` sets the session's external URLs to the bb thread.
+5. **Issue state.** An issue in a backlog or unstarted state moves to the team's first started state (lowest position). Nothing else moves, so an issue never goes backwards.
+
+The thread mirror then streams the thread into the session:
+
+| bb thread                                      | Linear activity                                                                 |
+| ---------------------------------------------- | ------------------------------------------------------------------------------- |
+| Command, file change, tool call, search, fetch | `action`: ephemeral while it runs, then with its result (exit code, file count) |
+| Reasoning                                      | ephemeral `thought`                                                             |
+| Turn finished, thread idle                     | `response` with the final message, once per turn                                |
+| Thread failed                                  | `error` with bb's error                                                         |
+| The thread's environment has a pull request    | the PR URL added to the session's external URLs                                 |
+
+Content is a summary: a command's command line and exit code, a change's paths, a tool's name. Output, diffs and tool results are never sent. Secret-shaped text (tokens, `*_SECRET=…`, credentials in URLs, private keys) and the plugin's own secrets and tokens are redacted as a backstop. Parameters are cut at 500 characters, results at 2,000 and responses at 50,000 (Linear accepts 250,000).
+
+**Rate budget.** Linear gives an OAuth app 5,000 requests an hour per app user, and every session in a workspace acts as the same app user, so the plugin keeps one bucket per workspace that refills at 3,000 requests an hour (burst 20). Every Linear call a session makes spends from it. Streamed `thought`s and `action`s wait for a token, and one session streams at most every 5 seconds (720 an hour); whatever arrives in between is folded into one post (several finished steps become one action listing them; of in-progress steps and thoughts only the newest is kept, except that a reasoning `thought` posts before the step that started as it ended, since bb ends a reasoning item at the moment the next step starts). Acknowledgements, responses, errors, links and issue updates never wait, but the tokens they spend are taken from streaming. A 429 pauses streaming for the workspace until its `Retry-After`.
+
+The math: a session costs about 6 calls to start (thought, issue read, link, issue move, and a PR link later) plus 1 per turn. Streaming fills whatever the bucket has left, so the total stays at 3,000 an hour, 60% of Linear's 5,000, until sessions alone need more than that: about 500 new sessions an hour. Token refreshes and `bb linear whoami` (a few an hour) are outside the bucket and fit in the remaining 2,000.
+
+bb does not replay thread events to a plugin that was not running, so on start the mirror reconciles every running session against its thread, and posts the response or error of a turn that ended meanwhile.
+
 ## Development
 
 ```sh
-bun run test       # vitest: OAuth, refresh, GraphQL errors, webhook ingress, the Hookdeck tunnel, secret leaks
+bun run test       # vitest: OAuth, refresh, webhook ingress, the Hookdeck tunnel and replay, sessions, streaming, secret leaks
 bun run typecheck
 ```
 
