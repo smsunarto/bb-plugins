@@ -302,16 +302,12 @@ function waitTimeoutNote(condition: WaitCondition, sampled: number): string {
     : "The screen did not change.";
 }
 
-export function createSauceCore(deps: SauceCoreDeps) {
+/** Each holder's latest look, by thread; see createSauceCore. */
+type LastLooks = Map<string, { kind: LookKind; pixels: Uint8Array }>;
+
+/** The lease checks and the shared-tab queue every device call goes through. */
+function sauceLeasing(deps: SauceCoreDeps, lastLook: LastLooks) {
   const enqueue = createQueue();
-  /**
-   * The upright thumbnail of each holder's latest look, for reporting whether the next
-   * one changed. A full and a fast look picture the screen differently (device pixels
-   * against the page's video), so only looks of the same kind are compared.
-   */
-  const lastLook = new Map<string, { kind: LookKind; pixels: Uint8Array }>();
-  /** The log tail each holder last read with `log --new`, so the next read returns only what followed. */
-  const logMark = new Map<string, readonly string[]>();
 
   function throwIfCancelled(ctx: Caller) {
     if (ctx.signal?.aborted)
@@ -425,6 +421,25 @@ export function createSauceCore(deps: SauceCoreDeps) {
       await rm(file.dir, { recursive: true, force: true });
     }
   }
+
+  return {
+    throwIfCancelled,
+    queued,
+    holderDescription,
+    currentLease,
+    requireBrowsable,
+    holding,
+    persist,
+  };
+}
+
+/** The device work the core's commands are built from: looks, waits, input, and device actions. */
+function sauceDeviceWork(
+  deps: SauceCoreDeps,
+  lastLook: LastLooks,
+  leasing: ReturnType<typeof sauceLeasing>,
+) {
+  const { throwIfCancelled, holding, persist } = leasing;
 
   async function look(ctx: Caller, input: LookInput = {}) {
     const shot = await holding(ctx, async (lease) => {
@@ -809,6 +824,54 @@ export function createSauceCore(deps: SauceCoreDeps) {
         return device(ctx, step);
     }
   }
+
+  return {
+    look,
+    tail,
+    before,
+    waitUntil,
+    sendKeys,
+    act,
+    gesture,
+    orient,
+    defaults,
+    device,
+    runStep,
+  };
+}
+
+export function createSauceCore(deps: SauceCoreDeps) {
+  /**
+   * The upright thumbnail of each holder's latest look, for reporting whether the next
+   * one changed. A full and a fast look picture the screen differently (device pixels
+   * against the page's video), so only looks of the same kind are compared.
+   */
+  const lastLook: LastLooks = new Map();
+  /** The log tail each holder last read with `log --new`, so the next read returns only what followed. */
+  const logMark = new Map<string, readonly string[]>();
+  const leasing = sauceLeasing(deps, lastLook);
+  const {
+    throwIfCancelled,
+    queued,
+    holderDescription,
+    currentLease,
+    requireBrowsable,
+    holding,
+    persist,
+  } = leasing;
+  const {
+    look,
+    tail,
+    before,
+    waitUntil,
+    sendKeys,
+    act,
+    gesture,
+    orient,
+    defaults,
+    device,
+    runStep,
+  } = sauceDeviceWork(deps, lastLook, leasing);
 
   return {
     async status(ctx: Caller, input: { sign_in?: boolean } = {}) {

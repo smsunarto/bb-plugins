@@ -291,10 +291,8 @@ const CURRENT_PAGE = `document.querySelector("button[aria-current=page]")?.getAt
 /** Non-empty cell texts of a device-table row: name, status, OS version, screen. */
 const ROW_CELLS = `const rowCells = (r) => [...r.querySelectorAll("[role=gridcell],[role=rowheader]")].map((c) => c.innerText.trim()).filter(Boolean);`;
 
-export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = defaultPageDeps) {
-  /** Browser launches counted when the current session started; a later launch closed its page. */
-  let launchesAtStart: number | null = null;
-
+/** The page itself: scripts, polling, navigation, and sign-in. */
+function saucePageBasics(browser: BrowserRunner, deps: SaucePageDeps) {
   async function evaluate<T>(script: string, timeoutMs?: number): Promise<T> {
     const data = await browser.run(["eval", script], timeoutMs);
     return data.result as T;
@@ -456,6 +454,17 @@ export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = de
       },
     );
   }
+
+  return { evaluate, poll, state, open, home, signIn, requireLive, tryAction };
+}
+
+/** Sauce's app storage and device table. */
+function sauceCatalog(
+  browser: BrowserRunner,
+  deps: SaucePageDeps,
+  basics: ReturnType<typeof saucePageBasics>,
+) {
+  const { evaluate, poll, open, requireLive, tryAction } = basics;
 
   async function openAppPicker() {
     const ready = await poll(
@@ -753,6 +762,22 @@ export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = de
     return { app: label, devices: rows, truncated };
   }
 
+  return { listApps, uploadApp, listDevices, selectApp, showDeviceTable, walkRows };
+}
+
+/** Starting and ending a session, and touching its device. */
+function sauceSessionControl(
+  browser: BrowserRunner,
+  deps: SaucePageDeps,
+  basics: ReturnType<typeof saucePageBasics>,
+  catalog: ReturnType<typeof sauceCatalog>,
+) {
+  const { evaluate, poll, state, open, requireLive, tryAction } = basics;
+  const { selectApp, showDeviceTable, walkRows } = catalog;
+
+  /** Browser launches counted when the current session started; a later launch closed its page. */
+  let launchesAtStart: number | null = null;
+
   function rowMatches(row: DeviceRow, device: string, os: string | undefined) {
     return (
       row.name.toLowerCase() === device.toLowerCase() &&
@@ -899,6 +924,36 @@ export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = de
     await open(LIVE_HOME);
     const left = await poll(20_000, async () => (await state()).kind !== "session", 1000);
     if (!left) return endSession();
+    return true;
+  }
+
+  async function endSession(): Promise<boolean> {
+    const current = await state();
+    if (current.kind !== "session") return false;
+    // A missing or covered button falls through to leaving the page below.
+    if (await tryAction(["find", "role", "button", "click", "--name", "End Session", "--exact"])) {
+      // Older layouts asked to confirm.
+      await deps.sleep(1500);
+      await evaluate(`(() => {
+        const b = [...document.querySelectorAll("button")].filter((b) => /^(End Session|End|Yes|Confirm)$/i.test(b.innerText.trim()) && b.offsetParent);
+        if (b.length > 1) b.at(-1).click();
+        return b.length;
+      })()`).catch(() => 0);
+      const ended = await poll(20_000, async () => (await state()).kind !== "session", 1000);
+      if (ended) return true;
+    }
+    // The End Session click missed or the page hung. Leaving the session page closes
+    // its device connection, which Sauce treats as the end of the session (measured
+    // 2026-11-13: the slot took a new session 30 s after the page was left).
+    await open(LIVE_HOME);
+    const left = await poll(20_000, async () => (await state()).kind !== "session", 1000);
+    if (!left) {
+      throw new SauceError(
+        "timeout",
+        "The live session did not end, and the browser could not leave its page.",
+        "Run `bb sauce end` again; if it keeps failing, ask the user to check the sauce-live browser on the bb server machine.",
+      );
+    }
     return true;
   }
 
@@ -1056,6 +1111,30 @@ export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = de
       );
     return { turned: true };
   }
+
+  return {
+    startSession,
+    abortStart,
+    endSession,
+    requireSession,
+    canvasRect,
+    requireUncovered,
+    tap,
+    drag,
+    clickMenu,
+    orient,
+  };
+}
+
+/** A session's screen, keyboard, ADB shell, and device log. */
+function sauceSessionIo(
+  browser: BrowserRunner,
+  deps: SaucePageDeps,
+  basics: ReturnType<typeof saucePageBasics>,
+  control: ReturnType<typeof sauceSessionControl>,
+) {
+  const { evaluate, poll, tryAction } = basics;
+  const { requireSession, canvasRect, requireUncovered, clickMenu } = control;
 
   /** Clicks a marked element through agent-browser's download, which saves what the click downloads. */
   async function downloadMarked(markScript: string, path: string, what: string) {
@@ -1448,35 +1527,37 @@ export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = de
     await download(path, "device log");
   }
 
-  async function endSession(): Promise<boolean> {
-    const current = await state();
-    if (current.kind !== "session") return false;
-    // A missing or covered button falls through to leaving the page below.
-    if (await tryAction(["find", "role", "button", "click", "--name", "End Session", "--exact"])) {
-      // Older layouts asked to confirm.
-      await deps.sleep(1500);
-      await evaluate(`(() => {
-        const b = [...document.querySelectorAll("button")].filter((b) => /^(End Session|End|Yes|Confirm)$/i.test(b.innerText.trim()) && b.offsetParent);
-        if (b.length > 1) b.at(-1).click();
-        return b.length;
-      })()`).catch(() => 0);
-      const ended = await poll(20_000, async () => (await state()).kind !== "session", 1000);
-      if (ended) return true;
-    }
-    // The End Session click missed or the page hung. Leaving the session page closes
-    // its device connection, which Sauce treats as the end of the session (measured
-    // 2026-11-13: the slot took a new session 30 s after the page was left).
-    await open(LIVE_HOME);
-    const left = await poll(20_000, async () => (await state()).kind !== "session", 1000);
-    if (!left) {
-      throw new SauceError(
-        "timeout",
-        "The live session did not end, and the browser could not leave its page.",
-        "Run `bb sauce end` again; if it keeps failing, ask the user to check the sauce-live browser on the bb server machine.",
-      );
-    }
-    return true;
-  }
+  return {
+    captureScreen,
+    glanceScreen,
+    sampleScreen,
+    typeText,
+    pressKey,
+    shell,
+    logTail,
+    downloadLog,
+  };
+}
+
+export function createSaucePage(browser: BrowserRunner, deps: SaucePageDeps = defaultPageDeps) {
+  const basics = saucePageBasics(browser, deps);
+  const catalog = sauceCatalog(browser, deps, basics);
+  const control = sauceSessionControl(browser, deps, basics, catalog);
+  const io = sauceSessionIo(browser, deps, basics, control);
+  const { state, home, signIn } = basics;
+  const { listApps, uploadApp, listDevices } = catalog;
+  const { startSession, abortStart, endSession, requireSession, tap, drag, clickMenu, orient } =
+    control;
+  const {
+    captureScreen,
+    glanceScreen,
+    sampleScreen,
+    typeText,
+    pressKey,
+    shell,
+    logTail,
+    downloadLog,
+  } = io;
 
   return {
     state,
