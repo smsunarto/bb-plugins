@@ -100,16 +100,22 @@ export function milliseconds(text: string, name: string, max: number): number {
   return Math.round(value);
 }
 
+/** Whether `pattern` compiles as a case-insensitive regular expression. */
+function compiles(pattern: string): boolean {
+  try {
+    return Boolean(new RegExp(pattern, "i"));
+  } catch {
+    return false;
+  }
+}
+
 /** `stable`, `changed`, or `log:<regex>` (case-insensitive, matched against new device-log lines). */
 function until(text: string | undefined): Until {
   if (text === "stable" || text === "changed") return text;
   if (text?.startsWith("log:") && text.length > 4) {
     const pattern = text.slice(4);
-    try {
-      new RegExp(pattern, "i");
-    } catch {
+    if (!compiles(pattern))
       throw usage(`wait log: needs a valid regular expression, got "${pattern}"`);
-    }
     return { log: pattern };
   }
   throw usage(
@@ -143,15 +149,15 @@ function deviceAction(text: string | undefined): DeviceAction {
   return action;
 }
 
-/**
- * One batch step from its text, in the same words as the standalone commands:
- * `tap .9 .1 --hold 2s`, `drag .5 .8 .5 .2 --duration 300`, `wait stable --timeout 5s`,
- * `look --label lobby --if-changed`, `key enter`, `device rotate`. A `type` step is
- * the exception: everything after the word is the text, spaces and dashes included.
- */
-export function parseStep(text: string): Step {
-  const typed = /^\s*type\s(.*)$/s.exec(text);
-  if (typed) return { do: "type", text: typedText(typed[1] as string) };
+/** A batch step's words after the verb: bare values and `--name value` options. */
+type StepArgs = {
+  text: string;
+  verb: string | undefined;
+  bare: string[];
+  flags: Map<string, string | true>;
+};
+
+function stepArgs(text: string): StepArgs {
   const tokens = text.trim().split(/\s+/).filter(Boolean);
   const [verb, ...rest] = tokens;
   const bare: string[] = [];
@@ -166,89 +172,118 @@ export function parseStep(text: string): Step {
     if (name === "if-changed" || name === "fast") flags.set(name, true);
     else flags.set(name, rest[(at += 1)] ?? "");
   }
-  const allow = (...names: string[]) => {
-    for (const name of flags.keys())
-      if (!names.includes(name)) throw usage(`step "${text}": unknown option --${name}`);
+  return { text, verb, bare, flags };
+}
+
+function allowStepOptions(args: StepArgs, ...names: string[]) {
+  for (const name of args.flags.keys())
+    if (!names.includes(name)) throw usage(`step "${args.text}": unknown option --${name}`);
+}
+
+function takeStepValues(args: StepArgs, count: number) {
+  if (args.bare.length !== count)
+    throw usage(`step "${args.text}": ${args.verb} takes ${count} value${count === 1 ? "" : "s"}`);
+}
+
+function stepDuration(args: StepArgs, name: string, max: number) {
+  const value = args.flags.get(name);
+  return typeof value === "string" ? milliseconds(value, `--${name}`, max) : undefined;
+}
+
+function stepFrame(args: StepArgs) {
+  const value = args.flags.get("frame");
+  if (value === undefined) return {};
+  const id = Number(value);
+  if (!Number.isInteger(id) || id < 1 || id > FRAME_MAX)
+    throw usage(`step "${args.text}": --frame takes a look's frame id, got "${String(value)}"`);
+  return { frame: id };
+}
+
+function tapStep(args: StepArgs): Step {
+  allowStepOptions(args, "hold", "frame");
+  takeStepValues(args, 2);
+  const holdMs = stepDuration(args, "hold", HOLD_MAX_MS);
+  return {
+    do: "tap",
+    x: fraction(args.bare[0] as string, "x"),
+    y: fraction(args.bare[1] as string, "y"),
+    ...(holdMs === undefined ? {} : { holdMs }),
+    ...stepFrame(args),
   };
-  const take = (count: number) => {
-    if (bare.length !== count)
-      throw usage(`step "${text}": ${verb} takes ${count} value${count === 1 ? "" : "s"}`);
+}
+
+function dragStep(args: StepArgs): Step {
+  allowStepOptions(args, "hold", "duration", "frame");
+  takeStepValues(args, 4);
+  const holdMs = stepDuration(args, "hold", HOLD_MAX_MS);
+  const durationMs = stepDuration(args, "duration", DRAG_MAX_MS);
+  return {
+    do: "drag",
+    x: fraction(args.bare[0] as string, "x"),
+    y: fraction(args.bare[1] as string, "y"),
+    toX: fraction(args.bare[2] as string, "to-x"),
+    toY: fraction(args.bare[3] as string, "to-y"),
+    ...(durationMs === undefined ? {} : { durationMs }),
+    ...(holdMs === undefined ? {} : { holdMs }),
+    ...stepFrame(args),
   };
-  const duration = (name: string, max: number) => {
-    const value = flags.get(name);
-    return typeof value === "string" ? milliseconds(value, `--${name}`, max) : undefined;
+}
+
+function waitStep(args: StepArgs): Step {
+  allowStepOptions(args, "timeout");
+  takeStepValues(args, 1);
+  const timeoutMs = stepDuration(args, "timeout", WAIT_MAX_MS);
+  return {
+    do: "wait",
+    until: until(args.bare[0]),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   };
-  const stepFrame = () => {
-    const value = flags.get("frame");
-    if (value === undefined) return {};
-    const id = Number(value);
-    if (!Number.isInteger(id) || id < 1 || id > FRAME_MAX)
-      throw usage(`step "${text}": --frame takes a look's frame id, got "${String(value)}"`);
-    return { frame: id };
+}
+
+function lookStep(args: StepArgs): Step {
+  allowStepOptions(args, "label", "if-changed", "fast");
+  takeStepValues(args, 0);
+  const label = args.flags.get("label");
+  return {
+    do: "look",
+    ...(typeof label === "string" && label ? { label } : {}),
+    ...(args.flags.has("if-changed") ? { ifChanged: true } : {}),
+    ...(args.flags.has("fast") ? { fast: true } : {}),
   };
-  switch (verb) {
-    case "tap": {
-      allow("hold", "frame");
-      take(2);
-      const holdMs = duration("hold", HOLD_MAX_MS);
-      return {
-        do: "tap",
-        x: fraction(bare[0] as string, "x"),
-        y: fraction(bare[1] as string, "y"),
-        ...(holdMs === undefined ? {} : { holdMs }),
-        ...stepFrame(),
-      };
-    }
-    case "drag": {
-      allow("hold", "duration", "frame");
-      take(4);
-      const holdMs = duration("hold", HOLD_MAX_MS);
-      const durationMs = duration("duration", DRAG_MAX_MS);
-      return {
-        do: "drag",
-        x: fraction(bare[0] as string, "x"),
-        y: fraction(bare[1] as string, "y"),
-        toX: fraction(bare[2] as string, "to-x"),
-        toY: fraction(bare[3] as string, "to-y"),
-        ...(durationMs === undefined ? {} : { durationMs }),
-        ...(holdMs === undefined ? {} : { holdMs }),
-        ...stepFrame(),
-      };
-    }
+}
+
+/**
+ * One batch step from its text, in the same words as the standalone commands:
+ * `tap .9 .1 --hold 2s`, `drag .5 .8 .5 .2 --duration 300`, `wait stable --timeout 5s`,
+ * `look --label lobby --if-changed`, `key enter`, `device rotate`. A `type` step is
+ * the exception: everything after the word is the text, spaces and dashes included.
+ */
+export function parseStep(text: string): Step {
+  const typed = /^\s*type\s(.*)$/s.exec(text);
+  if (typed) return { do: "type", text: typedText(typed[1] as string) };
+  const args = stepArgs(text);
+  switch (args.verb) {
+    case "tap":
+      return tapStep(args);
+    case "drag":
+      return dragStep(args);
     case "type":
       throw usage(`step "${text}": type needs text`);
     case "key":
-      allow();
-      take(1);
-      return { do: "key", key: keyName(bare[0]) };
-    case "wait": {
-      allow("timeout");
-      take(1);
-      const timeoutMs = duration("timeout", WAIT_MAX_MS);
-      return {
-        do: "wait",
-        until: until(bare[0]),
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      };
-    }
-    case "look": {
-      allow("label", "if-changed", "fast");
-      take(0);
-      const label = flags.get("label");
-      return {
-        do: "look",
-        ...(typeof label === "string" && label ? { label } : {}),
-        ...(flags.has("if-changed") ? { ifChanged: true } : {}),
-        ...(flags.has("fast") ? { fast: true } : {}),
-      };
-    }
+      allowStepOptions(args);
+      takeStepValues(args, 1);
+      return { do: "key", key: keyName(args.bare[0]) };
+    case "wait":
+      return waitStep(args);
+    case "look":
+      return lookStep(args);
     case "device":
-      allow();
-      take(1);
-      return { do: "device", action: deviceAction(bare[0]) };
+      allowStepOptions(args);
+      takeStepValues(args, 1);
+      return { do: "device", action: deviceAction(args.bare[0]) };
     default:
       throw usage(
-        `step "${text}": unknown step "${verb ?? ""}"`,
+        `step "${text}": unknown step "${args.verb ?? ""}"`,
         "A step is one of: tap, drag, type, key, wait, look, device.",
       );
   }
@@ -275,23 +310,30 @@ function gestureOptions(options: Parameters<typeof afterOptions>[0] & { frame?: 
   };
 }
 
+/** One list entry on its own line; objects print as JSON. */
+function renderItem(item: unknown, indent: string): string {
+  return `${indent}  - ${item !== null && typeof item === "object" ? JSON.stringify(item) : String(item)}`;
+}
+
+/** The lines for one `key: value` entry, nested values indented. */
+function renderEntry(key: string, entry: unknown, indent: string): string[] {
+  if (Array.isArray(entry))
+    return [
+      `${indent}${key}:${entry.length === 0 ? " []" : ""}`,
+      ...entry.map((item) => renderItem(item, indent)),
+    ];
+  if (entry !== null && typeof entry === "object")
+    return [`${indent}${key}:`, render(entry, `${indent}  `)];
+  return [`${indent}${key}: ${String(entry)}`];
+}
+
 /** Readable `key: value` lines; nested values indent, list entries stay on one line each. */
 export function render(value: unknown, indent = ""): string {
   if (value === null || typeof value !== "object") return `${indent}${String(value)}`;
   const lines: string[] = [];
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
     if (entry === undefined) continue;
-    if (Array.isArray(entry)) {
-      lines.push(`${indent}${key}:${entry.length === 0 ? " []" : ""}`);
-      for (const item of entry)
-        lines.push(
-          `${indent}  - ${item !== null && typeof item === "object" ? JSON.stringify(item) : String(item)}`,
-        );
-    } else if (entry !== null && typeof entry === "object") {
-      lines.push(`${indent}${key}:`, render(entry, `${indent}  `));
-    } else {
-      lines.push(`${indent}${key}: ${String(entry)}`);
-    }
+    lines.push(...renderEntry(key, entry, indent));
   }
   return lines.join("\n");
 }

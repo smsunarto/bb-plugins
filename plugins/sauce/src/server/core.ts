@@ -273,6 +273,35 @@ function describeError(error: unknown) {
   return { code: "failed", error: error instanceof Error ? error.message : String(error) };
 }
 
+function lookKind(input: LookInput, lease: SauceLease): LookKind {
+  return input.fast && lease.measured && lease.rotation !== null ? "fast" : "full";
+}
+
+/** The rotation a full look settles on, whether it is measured, and what to tell the caller. */
+function fullLookRotation(reading: RotationReading, lease: SauceLease, fast: boolean | undefined) {
+  const chosen = chooseRotation(reading, lease.rotation);
+  let note = ROTATION_NOTES[chosen.rule];
+  if (fast && !note)
+    note = "Took a full look: a fast look needs a rotation a full look measured first.";
+  return {
+    rotation: chosen.rotation,
+    // Whether this look itself read the rotation, which is what its result reports.
+    measuredNow: chosen.measured,
+    // An unclear reading that kept a measured rotation leaves it measured.
+    measured: chosen.measured || (chosen.rule === "kept" && lease.measured),
+    note,
+  };
+}
+
+/** Why a screen wait timed out, from what it saw. */
+function waitTimeoutNote(condition: WaitCondition, sampled: number): string {
+  if (sampled === 0)
+    return "The device screen could not be sampled; run `bb sauce look` to see it.";
+  return condition === "stable"
+    ? "The screen kept moving. An animated scene may never hold still; look, or wait for `changed`."
+    : "The screen did not change.";
+}
+
 export function createSauceCore(deps: SauceCoreDeps) {
   const enqueue = createQueue();
   /**
@@ -404,8 +433,7 @@ export function createSauceCore(deps: SauceCoreDeps) {
         const local = join(dir, "screen.png");
         // A fast look turns the page's picture by a rotation it cannot check, so it
         // runs only on one a full look measured; otherwise this is a full look.
-        const kind: LookKind =
-          input.fast && lease.measured && lease.rotation !== null ? "fast" : "full";
+        const kind = lookKind(input, lease);
         let capture: { width: number; height: number; thumbnail: Uint8Array | null };
         let rotation = lease.rotation;
         let measured = lease.measured;
@@ -416,15 +444,12 @@ export function createSauceCore(deps: SauceCoreDeps) {
           capture = await deps.page.glanceScreen(local, lease.rotation as number);
         } else {
           const full = await deps.page.captureScreen(local);
-          const chosen = chooseRotation(full.reading, lease.rotation);
           capture = full;
-          rotation = chosen.rotation;
-          // An unclear reading that kept a measured rotation leaves it measured.
-          measuredNow = chosen.measured;
-          measured = chosen.measured || (chosen.rule === "kept" && lease.measured);
-          note = ROTATION_NOTES[chosen.rule];
-          if (input.fast && !note)
-            note = "Took a full look: a fast look needs a rotation a full look measured first.";
+          ({ rotation, measured, measuredNow, note } = fullLookRotation(
+            full.reading,
+            lease,
+            input.fast,
+          ));
         }
         const before = lastLook.get(ctx.threadId);
         const change =
@@ -511,12 +536,7 @@ export function createSauceCore(deps: SauceCoreDeps) {
           met: false,
           ...measured(),
           timed_out: true,
-          note:
-            sampled === 0
-              ? "The device screen could not be sampled; run `bb sauce look` to see it."
-              : condition === "stable"
-                ? "The screen kept moving. An animated scene may never hold still; look, or wait for `changed`."
-                : "The screen did not change.",
+          note: waitTimeoutNote(condition, sampled),
         };
       }
       await deps.sleep(WAIT_POLL_MS);

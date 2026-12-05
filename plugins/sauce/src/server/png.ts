@@ -26,21 +26,13 @@ export async function pngGrayThumbnail(
 ): Promise<Uint8Array | null> {
   const size = pngSize(bytes);
   if (!size) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const depth = bytes[24];
   const colorType = bytes[25] ?? -1;
   const interlace = bytes[28];
   const channels = CHANNELS[colorType];
   if (depth !== 8 || interlace !== 0 || !channels) return null;
 
-  const idat: Uint8Array[] = [];
-  for (let at = 8; at + 8 <= bytes.length;) {
-    const length = view.getUint32(at);
-    const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
-    if (type === "IDAT") idat.push(bytes.subarray(at + 8, at + 8 + length));
-    if (type === "IEND") break;
-    at += 12 + length;
-  }
+  const idat = idatChunks(bytes);
   let raw: Uint8Array;
   try {
     // Inflating off the event loop leaves only the ~50 ms unfilter pass on it.
@@ -82,6 +74,20 @@ export async function pngGrayThumbnail(
   return out;
 }
 
+/** The image data chunks of a PNG, in order, up to IEND. */
+function idatChunks(bytes: Uint8Array): Uint8Array[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const idat: Uint8Array[] = [];
+  for (let at = 8; at + 8 <= bytes.length;) {
+    const length = view.getUint32(at);
+    const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+    if (type === "IDAT") idat.push(bytes.subarray(at + 8, at + 8 + length));
+    if (type === "IEND") break;
+    at += 12 + length;
+  }
+  return idat;
+}
+
 /** Reverses one scanline's PNG filter into `out`, given the previous decoded line. */
 function unfilter(
   filter: number,
@@ -119,15 +125,7 @@ export async function pngPixels(bytes: Uint8Array): Promise<Pixels | null> {
   const size = pngSize(bytes);
   const channels = CHANNELS[bytes[25] ?? -1];
   if (!size || bytes[24] !== 8 || bytes[28] !== 0 || !channels) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const idat: Uint8Array[] = [];
-  for (let at = 8; at + 8 <= bytes.length;) {
-    const length = view.getUint32(at);
-    const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
-    if (type === "IDAT") idat.push(bytes.subarray(at + 8, at + 8 + length));
-    if (type === "IEND") break;
-    at += 12 + length;
-  }
+  const idat = idatChunks(bytes);
   let raw: Uint8Array;
   try {
     raw = await inflateAsync(Buffer.concat(idat));

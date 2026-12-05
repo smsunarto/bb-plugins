@@ -200,21 +200,28 @@ export function createAgentBrowserRunner(
         scope = false;
         ({ file, result } = await run(false));
       }
-      const { error, stdout, stderr } = result;
       if (signal?.aborted) throw abortError(signal);
-      if (error && error.code === "ENOENT") {
-        throw new BrowserUnavailableError(`${file} is not installed on the bb server machine`);
-      }
-      const parsed = parseReply(stdout);
-      if (parsed?.success === true) {
-        const data = (parsed.data ?? {}) as Record<string, unknown>;
-        if (launchedBrowser(data)) launches += 1;
-        return data;
-      }
-      const detail = `${parsed?.error ?? (stderr || stdout || error?.message || "no output")}`;
-      throw new BrowserCommandError(args[0] ?? "", detail.trim().slice(0, 600));
+      const data = replyData(args, file, result);
+      if (launchedBrowser(data)) launches += 1;
+      return data;
     },
   };
+}
+
+/** A finished call's data, or the error its exit and output describe. */
+function replyData(
+  args: readonly string[],
+  file: string,
+  result: ExecResult,
+): Record<string, unknown> {
+  const { error, stdout, stderr } = result;
+  if (error && error.code === "ENOENT") {
+    throw new BrowserUnavailableError(`${file} is not installed on the bb server machine`);
+  }
+  const parsed = parseReply(stdout);
+  if (parsed?.success === true) return (parsed.data ?? {}) as Record<string, unknown>;
+  const detail = `${parsed?.error ?? (stderr || stdout || error?.message || "no output")}`;
+  throw new BrowserCommandError(args[0] ?? "", detail.trim().slice(0, 600));
 }
 
 /** agent-browser reports in `lifecycle` when a call started a browser that was not running. */
