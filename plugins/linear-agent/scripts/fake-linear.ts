@@ -46,6 +46,7 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
           issue: {
             id: variables.id,
             identifier: "ENG-42",
+            title: "Fix the login redirect",
             branchName: "e2e/eng-42-fix-login",
             state: issueState,
             team: {
