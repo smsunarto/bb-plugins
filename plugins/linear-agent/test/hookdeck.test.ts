@@ -79,11 +79,12 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): 
   return value;
 }
 
+/** The fake CLI's runs. A line still being appended has no newline yet; it is left for the next read. */
 const calls = (dir: string) =>
   existsSync(join(dir, "calls.jsonl"))
     ? readFileSync(join(dir, "calls.jsonl"), "utf8")
-        .trim()
         .split("\n")
+        .slice(0, -1)
         .map(
           (line) =>
             JSON.parse(line) as { argv: string[]; hasKey: boolean; envKeys: string[]; pid: number },
