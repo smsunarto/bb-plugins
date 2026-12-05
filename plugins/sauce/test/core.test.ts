@@ -47,17 +47,21 @@ type FakeState = {
   onStart?: () => void;
 };
 
-function fakePage(state: FakeState): SaucePage {
-  const session = (device: string): PageState => ({
+function sessionState(device: string): PageState {
+  return {
     url: "https://app.saucelabs.com/live/mobile/x",
     kind: "session",
     device,
     capacityReached: false,
-  });
-  const requireSession = () => {
-    if (state.page.kind !== "session")
-      throw new SauceError("no_session", "No live session is open.");
   };
+}
+
+function requireFakeSession(state: FakeState) {
+  if (state.page.kind !== "session") throw new SauceError("no_session", "No live session is open.");
+}
+
+/** The Sauce pages around a session: apps, devices, starting and ending. */
+function fakeBrowsePages(state: FakeState) {
   return {
     state: async () => state.page,
     home: async () => state.page,
@@ -73,36 +77,10 @@ function fakePage(state: FakeState): SaucePage {
       if (input.device === "Slow Phone") {
         throw new SauceError("start_pending", "Start Test was clicked; no session page yet.");
       }
-      state.page = session(`${input.device} - Android 16`);
+      state.page = sessionState(`${input.device} - Android 16`);
       return { app: "Rampage/build.apk", device: state.page.device!, url: state.page.url };
     },
-    tap: async (point, rotation, holdMs = 0) => {
-      requireSession();
-      state.taps.push({ point, rotation, ...(holdMs > 0 ? { holdMs } : {}) });
-    },
-    drag: async (from, to, rotation, durationMs, holdMs) => {
-      requireSession();
-      state.taps.push({ from, to, rotation, durationMs, holdMs });
-    },
-    clickMenu: async () => requireSession(),
-    captureScreen: async (path) => {
-      requireSession();
-      await writeFile(path, PNG);
-      return { width: 2340, height: 1080, reading: state.reading, thumbnail: null };
-    },
-    sampleScreen: async () => null,
-    glanceScreen: async () => ({ width: 2340, height: 1080, thumbnail: null }),
     uploadApp: async () => ({ id: "f2", label: "upload" }),
-    typeText: async () => {},
-    logTail: async () => [],
-    pressKey: async () => {},
-    requireSession: async () => {
-      requireSession();
-      return state.page;
-    },
-    shell: async () => "ok",
-    downloadLog: async (path) =>
-      writeFile(path, `a\nUnity boom\nb\nUnity payload ${"x".repeat(1000)}`),
     endSession: async () => {
       if (state.page.kind !== "session") return false;
       state.page = { ...state.page, kind: "session_ended" };
@@ -110,7 +88,43 @@ function fakePage(state: FakeState): SaucePage {
       return true;
     },
     abortStart: async () => true,
-  } as SaucePage;
+  } satisfies Partial<SaucePage>;
+}
+
+/** The live session: touches, keys, looks, and the device log. */
+function fakeSessionPage(state: FakeState) {
+  return {
+    tap: async (point, rotation, holdMs = 0) => {
+      requireFakeSession(state);
+      state.taps.push({ point, rotation, ...(holdMs > 0 ? { holdMs } : {}) });
+    },
+    drag: async (from, to, rotation, durationMs, holdMs) => {
+      requireFakeSession(state);
+      state.taps.push({ from, to, rotation, durationMs, holdMs });
+    },
+    clickMenu: async () => requireFakeSession(state),
+    captureScreen: async (path) => {
+      requireFakeSession(state);
+      await writeFile(path, PNG);
+      return { width: 2340, height: 1080, reading: state.reading, thumbnail: null };
+    },
+    sampleScreen: async () => null,
+    glanceScreen: async () => ({ width: 2340, height: 1080, thumbnail: null }),
+    typeText: async () => {},
+    logTail: async () => [],
+    pressKey: async () => {},
+    requireSession: async () => {
+      requireFakeSession(state);
+      return state.page;
+    },
+    shell: async () => "ok",
+    downloadLog: async (path) =>
+      writeFile(path, `a\nUnity boom\nb\nUnity payload ${"x".repeat(1000)}`),
+  } satisfies Partial<SaucePage>;
+}
+
+function fakePage(state: FakeState): SaucePage {
+  return { ...fakeBrowsePages(state), ...fakeSessionPage(state) } as SaucePage;
 }
 
 function harness() {
@@ -406,38 +420,46 @@ test("rotation scoring finds the turn and flags a frame that does not match", ()
   });
 });
 
+function paeth(a: number, b: number, c: number) {
+  const p = a + b - c;
+  const [pa, pb, pc] = [Math.abs(p - a), Math.abs(p - b), Math.abs(p - c)];
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+/** What PNG `filter` predicts for byte `i` of row `y`, from its left, up, and up-left neighbours. */
+function predicted(rgb: number[], stride: number, y: number, i: number, filter: number) {
+  const a = i >= 3 ? (rgb[y * stride + i - 3] ?? 0) : 0;
+  const b = y > 0 ? (rgb[(y - 1) * stride + i] ?? 0) : 0;
+  const c = y > 0 && i >= 3 ? (rgb[(y - 1) * stride + i - 3] ?? 0) : 0;
+  if (filter === 1) return a;
+  if (filter === 2) return b;
+  return filter === 4 ? paeth(a, b, c) : 0;
+}
+
+function pngChunk(type: string, data: Uint8Array) {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  out.set(
+    [...type].map((ch) => ch.charCodeAt(0)),
+    4,
+  );
+  out.set(data, 8);
+  return out; // pngGrayThumbnail does not check CRCs
+}
+
 /** An RGB PNG whose rows use filters None, Sub, Up, and Paeth in turn. */
 function encodePng(width: number, height: number, rgb: number[]) {
   const stride = width * 3;
-  const paeth = (a: number, b: number, c: number) => {
-    const p = a + b - c;
-    const [pa, pb, pc] = [Math.abs(p - a), Math.abs(p - b), Math.abs(p - c)];
-    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-  };
   const raw: number[] = [];
   for (let y = 0; y < height; y += 1) {
     const filter = [0, 1, 2, 4][y % 4] ?? 0;
     raw.push(filter);
     for (let i = 0; i < stride; i += 1) {
       const x = rgb[y * stride + i] ?? 0;
-      const a = i >= 3 ? (rgb[y * stride + i - 3] ?? 0) : 0;
-      const b = y > 0 ? (rgb[(y - 1) * stride + i] ?? 0) : 0;
-      const c = y > 0 && i >= 3 ? (rgb[(y - 1) * stride + i - 3] ?? 0) : 0;
-      const predicted = filter === 1 ? a : filter === 2 ? b : filter === 4 ? paeth(a, b, c) : 0;
-      raw.push((x - predicted + 256) % 256);
+      raw.push((x - predicted(rgb, stride, y, i, filter) + 256) % 256);
     }
   }
-  const chunk = (type: string, data: Uint8Array) => {
-    const out = new Uint8Array(12 + data.length);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, data.length);
-    out.set(
-      [...type].map((ch) => ch.charCodeAt(0)),
-      4,
-    );
-    out.set(data, 8);
-    return out; // pngGrayThumbnail does not check CRCs
-  };
   const header = new Uint8Array(13);
   new DataView(header.buffer).setUint32(0, width);
   new DataView(header.buffer).setUint32(4, height);
@@ -451,9 +473,9 @@ function encodePng(width: number, height: number, rgb: number[]) {
     0x0a,
     0x1a,
     0x0a,
-    ...chunk("IHDR", header),
-    ...chunk("IDAT", new Uint8Array(deflateSync(new Uint8Array(raw)))),
-    ...chunk("IEND", new Uint8Array()),
+    ...pngChunk("IHDR", header),
+    ...pngChunk("IDAT", new Uint8Array(deflateSync(new Uint8Array(raw)))),
+    ...pngChunk("IEND", new Uint8Array()),
   ]);
 }
 
@@ -535,6 +557,28 @@ test("a start still coming up keeps its lease even before the session page shows
   expect(store.read()?.threadId).toBe("thr_b");
 });
 
+/** Answers the live page's eval probes for an Android build's device list. */
+function androidDeviceListEval(script: string, pickerOpen: boolean): unknown {
+  if (script.includes("location.host")) {
+    return {
+      url: "https://app.saucelabs.com/live/app-testing",
+      host: "app.saucelabs.com",
+      path: "/live/app-testing",
+      ended: false,
+      device: null,
+      capacity: false,
+    };
+  }
+  if (script.includes("[data-qa=search-dialog]")) return pickerOpen;
+  if (script.includes("app-search-and-select-file-id-")) {
+    return [{ id: "f1", label: "Rampage/Rampage-se-dev.apk" }];
+  }
+  if (script.includes("[data-qa=device-table]")) {
+    return [{ name: "Samsung Galaxy S23", status: "Available", os: "Android 16", screen: "6.1" }];
+  }
+  return true;
+}
+
 test("picker and search actions that hit a re-rendering element retry instead of failing", async () => {
   const calls: string[] = [];
   let pickerOpen = false;
@@ -556,31 +600,7 @@ test("picker and search actions that hit a re-rendering element retry instead of
         }
         if (command === "find" && args.includes("Dismiss")) pickerOpen = false;
         if (command !== "eval") return {};
-        const script = target ?? "";
-        const result = script.includes("location.host")
-          ? {
-              url: "https://app.saucelabs.com/live/app-testing",
-              host: "app.saucelabs.com",
-              path: "/live/app-testing",
-              ended: false,
-              device: null,
-              capacity: false,
-            }
-          : script.includes("[data-qa=search-dialog]")
-            ? pickerOpen
-            : script.includes("app-search-and-select-file-id-")
-              ? [{ id: "f1", label: "Rampage/Rampage-se-dev.apk" }]
-              : script.includes("[data-qa=device-table]")
-                ? [
-                    {
-                      name: "Samsung Galaxy S23",
-                      status: "Available",
-                      os: "Android 16",
-                      screen: "6.1",
-                    },
-                  ]
-                : true;
-        return { result };
+        return { result: androidDeviceListEval(target ?? "", pickerOpen) };
       },
     },
     { sleep: async (ms) => void (now += ms), now: () => now, grayThumbnail: async () => null },

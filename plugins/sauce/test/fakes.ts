@@ -35,12 +35,8 @@ export function screen(gray: number): Uint8Array {
   return new Uint8Array(48 * 22).fill(gray);
 }
 
-/**
- * A stand-in for the Sauce Live tab at the level the core drives it: what the device
- * shows (`gray`), what reached it (`sent`), and a clock that only waiting advances.
- */
-export function fakeDevice() {
-  const world = {
+export function fakeWorld() {
+  return {
     page: {
       url: "https://app.saucelabs.com/live/app-testing",
       kind: "live",
@@ -68,12 +64,18 @@ export function fakeDevice() {
     orientation: "portrait" as Orientation,
     failOrient: null as SauceError | null,
   };
-  const requireSession = () => {
-    if (world.page.kind !== "session")
-      throw new SauceError("no_session", "No live session is open.");
-    return world.page;
-  };
-  const page = {
+}
+
+type FakeWorld = ReturnType<typeof fakeWorld>;
+
+function requireFakeSession(world: FakeWorld) {
+  if (world.page.kind !== "session") throw new SauceError("no_session", "No live session is open.");
+  return world.page;
+}
+
+/** The Sauce pages around a session: apps, devices, starting and ending. */
+function fakeBrowsePages(world: FakeWorld) {
+  return {
     state: async () => world.page,
     home: async () => world.page,
     signIn: async () => world.page,
@@ -99,8 +101,20 @@ export function fakeDevice() {
       world.orientation = "portrait";
       return { app: "Rampage/build.apk", device: world.page.device as string, url: SESSION_URL };
     },
+    endSession: async () => {
+      if (world.page.kind !== "session") return false;
+      world.page = { ...world.page, kind: "session_ended" };
+      return true;
+    },
+    abortStart: async () => true,
+  };
+}
+
+/** The live session: touches, keys, looks, and the device log. */
+function fakeSessionPage(world: FakeWorld) {
+  return {
     orient: async (target: Orientation) => {
-      requireSession();
+      requireFakeSession(world);
       if (world.failOrient) throw world.failOrient;
       const turned = world.orientation !== target;
       if (turned) world.sent.push(`orient ${target}`);
@@ -108,7 +122,7 @@ export function fakeDevice() {
       return { turned };
     },
     tap: async (point: { x: number; y: number }, _rotation: number, holdMs = 0) => {
-      requireSession();
+      requireFakeSession(world);
       const text = `tap ${point.x} ${point.y}${holdMs ? ` hold ${holdMs}` : ""}`;
       world.sent.push(text);
       world.onGesture(text);
@@ -120,17 +134,17 @@ export function fakeDevice() {
       durationMs: number,
       holdMs: number,
     ) => {
-      requireSession();
+      requireFakeSession(world);
       const text = `drag ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs} ${holdMs}`;
       world.sent.push(text);
       world.onGesture(text);
     },
     clickMenu: async (name: string) => {
-      requireSession();
+      requireFakeSession(world);
       world.sent.push(`menu ${name}`);
     },
     captureScreen: async (path: string) => {
-      requireSession();
+      requireFakeSession(world);
       if (world.failCapture) throw world.failCapture;
       world.captures += 1;
       const bytes = new Uint8Array(32);
@@ -147,7 +161,7 @@ export function fakeDevice() {
       };
     },
     glanceScreen: async (path: string, rotation: number) => {
-      requireSession();
+      requireFakeSession(world);
       world.glances += 1;
       world.sent.push(`glance ${rotation}`);
       await writeFile(path, new Uint8Array(8));
@@ -155,12 +169,12 @@ export function fakeDevice() {
       return { width: 900, height: 415, thumbnail: screen(world.gray + 3) };
     },
     typeText: async (text: string) => {
-      requireSession();
+      requireFakeSession(world);
       world.sent.push(`type ${text}`);
       world.onGesture(`type ${text}`);
     },
     pressKey: async (key: string) => {
-      requireSession();
+      requireFakeSession(world);
       world.sent.push(`key ${key}`);
       world.onGesture(`key ${key}`);
     },
@@ -170,27 +184,24 @@ export function fakeDevice() {
       world.onSample(world.samples);
       return screen(world.gray);
     },
-    requireSession: async () => requireSession(),
+    requireSession: async () => requireFakeSession(world),
     shell: async (command: string) => {
-      requireSession();
+      requireFakeSession(world);
       world.sent.push(`shell ${command}`);
       return "ok";
     },
     logTail: async () => {
-      requireSession();
+      requireFakeSession(world);
       world.tails += 1;
       world.onTail(world.tails);
       return [...world.log];
     },
     downloadLog: async (path: string) => writeFile(path, "a\nUnity boom\nb"),
-    endSession: async () => {
-      if (world.page.kind !== "session") return false;
-      world.page = { ...world.page, kind: "session_ended" };
-      return true;
-    },
-    abortStart: async () => true,
-  } as unknown as SaucePage;
-  const deps: SauceCoreDeps = {
+  };
+}
+
+function fakeDeps(world: FakeWorld, page: SaucePage): SauceCoreDeps {
+  return {
     page,
     store: memoryStore(),
     defaults: memoryDefaults(),
@@ -205,6 +216,16 @@ export function fakeDevice() {
     threadTitle: async (threadId) => `title of ${threadId}`,
     fileSize: async (path) => (path.startsWith("/builds/") ? 72_183_687 : null),
   };
+}
+
+/**
+ * A stand-in for the Sauce Live tab at the level the core drives it: what the device
+ * shows (`gray`), what reached it (`sent`), and a clock that only waiting advances.
+ */
+export function fakeDevice() {
+  const world = fakeWorld();
+  const page = { ...fakeBrowsePages(world), ...fakeSessionPage(world) } as unknown as SaucePage;
+  const deps = fakeDeps(world, page);
   return { world, deps, core: createSauceCore(deps) };
 }
 
