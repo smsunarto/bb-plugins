@@ -1,9 +1,9 @@
 /**
- * One test per BBP-299 review finding (round 1), named "finding N". Each uses
- * only the plugin's public surface (webhooks, bb events, the CLI, session
- * rows), so scripts/review-proof.ts can run this file against the reviewed
- * commit and show that every test fails there. Finding 8 lives in
- * hookdeck.test.ts, next to the tunnel it needs.
+ * One test per BBP-299 review finding (round 1), named "finding N", through
+ * the plugin's public surface (webhooks, bb events, the CLI, session rows).
+ * Finding 8 lives in hookdeck.test.ts, next to the tunnel it needs. Finding 6
+ * (a queued step survives a restart) no longer applies: streamed steps are
+ * best effort since round 2 (README.md, Agent sessions).
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -104,26 +104,20 @@ describe("BBP-299 review round 1", () => {
       "/bin/bash -lc 'PGPASSWORD=pgpass777 psql -h db.internal'",
     ];
     const world = threadWorld();
-    // thr_1 runs all five in one turn (posted as one "Ran 5 steps"); thr_2 runs one.
-    world.events.set(
-      "thr_1",
-      turnEvents(
-        1,
-        commands.flatMap((command, i) => commandEvents(2 + i * 2, command)),
-        "Done.",
-      ),
-    );
-    world.events.set("thr_2", turnEvents(1, commandEvents(2, commands[0]!), "Done."));
-    const { deliver, linear } = await start({ world });
-    await deliver(createdEvent(Date.now(), { sessionId: "multi" }));
+    // Each running session's thread runs one of the commands; its step streams.
+    commands.forEach((command, i) => {
+      world.events.set(`thr_s${i}`, [
+        { seq: 1, type: "turn/started", data: {} },
+        ...commandEvents(2, command),
+      ]);
+    });
+    const { linear } = await start({
+      world,
+      before: ({ store }) => commands.forEach((_, i) => seedRunning(store, i)),
+    });
     await waitFor(
-      () => linear.of("multi").filter((a) => a.content.type === "response").length,
-      (n) => n === 1,
-    );
-    await deliver(createdEvent(Date.now(), { sessionId: "single" }));
-    await waitFor(
-      () => linear.of("single").filter((a) => a.content.type === "response").length,
-      (n) => n === 1,
+      () => linear.activities.filter((a) => a.content.type === "action").length,
+      (n) => n === commands.length,
     );
     const text = postedText(linear);
     expect(text).toContain("curl");
@@ -207,7 +201,7 @@ describe("BBP-299 review round 1", () => {
   );
 
   test(
-    "finding 5: a failed event read or a long turn still posts every step, then the response once, last",
+    "finding 5: a failed event read or a long turn still posts the response once, last",
     { timeout: 20_000 },
     async () => {
       const world = threadWorld();
@@ -253,53 +247,8 @@ describe("BBP-299 review round 1", () => {
         const after = linear.of(session).filter((a) => a.content.type !== "thought");
         expect(after.filter((a) => a.content.type === "response")).toHaveLength(1);
         expect(after.at(-1)!.content).toMatchObject({ type: "response", body: reply });
-        expect(posted.some((a) => a.content.type === "action")).toBe(true);
+        expect(posted.length).toBeGreaterThan(0);
       }
-    },
-  );
-
-  test(
-    "finding 6: a finished step queued when bb restarts is still posted after it",
-    { timeout: 20_000 },
-    async () => {
-      const world = threadWorld();
-      const running: EventRow[] = [
-        { seq: 1, type: "turn/started", data: {} },
-        commandEvents(2, "git status")[0]!,
-      ];
-      world.events.set("thr_1", running);
-      const started = await start({ world });
-      await started.deliver(createdEvent(Date.now()));
-      await waitFor(
-        () => started.linear.of("session-1").filter((a) => a.content.type === "action"),
-        (a) => a.length === 1,
-      );
-      // The step finishes inside the 5 s gap between posts; bb restarts before the next.
-      world.events.set("thr_1", [...running, commandEvents(2, "git status")[1]!]);
-      await started.loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
-        thread: makeThreadResponse({ id: "thr_1", status: "active", environmentId: "env_thr_1" }),
-        sequence: 3,
-      } as never);
-      await sleep(800);
-      const reloaded = await started.loaded.harness.lifecycle.reload(
-        linearAgentPlugin({ fetch: started.linear.fetch, now: () => Date.now() }),
-      );
-      const services = sessionServices(reloaded.harness).map((name) =>
-        reloaded.harness.behavior.runService(name),
-      );
-      cleanups.push(async () => {
-        for (const service of services) service.controller.abort();
-        await Promise.allSettled(services.map((service) => service.done));
-      });
-      const finished = await waitFor(
-        () =>
-          started.linear
-            .of("session-1")
-            .filter((a) => a.content.type === "action" && a.content.result !== undefined),
-        (a) => a.length > 0,
-        10_000,
-      );
-      expect(finished[0]!.content.result).toContain("exit 0");
     },
   );
 

@@ -7,7 +7,7 @@ import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
-import type { SessionRow } from "./session-store.ts";
+import { isWorking, type SessionRow } from "./session-store.ts";
 import { callbackUrl, DEFAULT_CONNECTION, missingSettings, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
@@ -17,6 +17,8 @@ export interface ReplayStatus {
   at: number;
   checked: number;
   retried: number;
+  /** Requests Hookdeck never confirmed redelivering; tried again on the next connection. */
+  gaveUp: number;
   error: string | null;
 }
 
@@ -31,14 +33,11 @@ export interface CliDeps {
   now: () => number;
 }
 
-/** Sessions still worth watching come first; finished ones fill the rest of the list. */
-
-/** What a session is doing, in one word, from its row. */
+/** What a session is doing, in one word, from its row; `isWorking` orders the list the same way. */
 function sessionStatus(session: SessionRow): string {
   if (session.state !== "running") return session.state;
-  if (session.lastActivityType === "response") return "responded";
-  if (session.lastActivityType === "error") return "errored";
-  return "working";
+  if (isWorking(session)) return "working";
+  return session.lastActivityType === "error" ? "errored" : "responded";
 }
 
 function sessionSummary(session: SessionRow) {
@@ -219,10 +218,10 @@ function sessionLines(status: Status): string[] {
   const { replay } = status;
   if (replay !== null) {
     lines.push(
-      `Hookdeck replay at ${replay.at}: checked ${replay.checked}, redelivered ${replay.retried}${replay.error ? `, FAILED: ${replay.error}` : ""}`,
+      `Hookdeck replay at ${replay.at}: checked ${replay.checked}, redelivered ${replay.retried}${replay.gaveUp > 0 ? `, ${replay.gaveUp} unconfirmed until the tunnel reconnects` : ""}${replay.error ? `, FAILED: ${replay.error}` : ""}`,
     );
   }
-  lines.push(list.length === 0 ? "Sessions: none" : "Sessions (active first):");
+  lines.push(list.length === 0 ? "Sessions: none" : "Sessions (working first):");
   for (const session of list) {
     const when = session.lastActivityAt ? `last activity ${session.lastActivityAt}` : "no activity";
     lines.push(

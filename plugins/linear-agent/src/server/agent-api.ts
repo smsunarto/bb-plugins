@@ -9,7 +9,8 @@ import { Effect, Schema } from "effect";
 import type { ActivityContent } from "./activities.ts";
 import { Linear } from "./linear.ts";
 import { LinearGraphqlError } from "./linear-http.ts";
-import type { CallKind } from "./rate-gate.ts";
+import type { Admission } from "./rate-gate.ts";
+import { isTransient } from "./steps.ts";
 
 export interface ActivityInput {
   sessionId: string;
@@ -33,6 +34,8 @@ export function activityId(sessionId: string, key: string): string {
 const ACTIVITY_CREATE = `mutation AgentActivityCreate($input: AgentActivityCreateInput!) {
   agentActivityCreate(input: $input) { success }
 }`;
+
+const ACTIVITY_GET = `query AgentActivity($id: String!) { agentActivity(id: $id) { id } }`;
 
 const SESSION_UPDATE = `mutation AgentSessionUpdate($id: String!, $input: AgentSessionUpdateInput!) {
   agentSessionUpdate(id: $id, input: $input) { success }
@@ -64,9 +67,9 @@ const mutate = (
   organizationId: string,
   field: string,
   operation: { query: string; variables: Record<string, unknown> },
-  kind: CallKind = "normal",
+  admission: Admission = {},
 ) =>
-  Linear.use((linear) => linear.request(organizationId, operation, Success(field), kind)).pipe(
+  Linear.use((linear) => linear.request(organizationId, operation, Success(field), admission)).pipe(
     Effect.flatMap((data) =>
       (data as Record<string, { success: boolean }>)[field]?.success === true
         ? Effect.void
@@ -106,7 +109,46 @@ export function startStateFor(issue: IssueStart["issue"]): { id: string; name: s
   return first === undefined ? null : { id: first.id, name: first.name };
 }
 
-export const createActivity = (organizationId: string, input: ActivityInput, kind?: CallKind) =>
+/**
+ * Whether Linear holds activity `id`. Linear answers an id it does not hold
+ * with a GraphQL error, which is "no"; a transient failure fails, so the
+ * caller asks again rather than deciding.
+ */
+const activityExists = (organizationId: string, id: string) =>
+  Linear.use((linear) =>
+    linear.request(
+      organizationId,
+      { query: ACTIVITY_GET, variables: { id } },
+      Schema.Struct({ agentActivity: Schema.Struct({ id: Schema.String }) }),
+    ),
+  ).pipe(
+    Effect.as(true),
+    Effect.catch((error) => (isTransient(error) ? Effect.fail(error) : Effect.succeed(false))),
+  );
+
+/**
+ * Posts an activity once. The id derives from the session and `key`, so a
+ * retry after a lost answer names the same activity; when Linear refuses it
+ * for good (a duplicate id, as after an answer lost in transit), the activity
+ * is looked up, and one Linear already holds counts as posted.
+ */
+export const postActivity = (organizationId: string, input: ActivityInput) =>
+  createActivity(organizationId, input).pipe(
+    Effect.catch((error) =>
+      isTransient(error)
+        ? Effect.fail(error)
+        : activityExists(organizationId, activityId(input.sessionId, input.key)).pipe(
+            Effect.flatMap((exists) => (exists ? Effect.void : Effect.fail(error))),
+          ),
+    ),
+  );
+
+/** Posts an activity once, with no lookup on failure: for streamed, best-effort steps. */
+export const createActivity = (
+  organizationId: string,
+  input: ActivityInput,
+  admission?: Admission,
+) =>
   mutate(
     organizationId,
     "agentActivityCreate",
@@ -121,7 +163,7 @@ export const createActivity = (organizationId: string, input: ActivityInput, kin
         },
       },
     },
-    kind,
+    admission,
   );
 
 /**
@@ -138,13 +180,22 @@ export const addSessionUrls = (
     variables: { id: sessionId, input: { addedExternalUrls: urls } },
   });
 
-export const issueStart = (organizationId: string, issueId: string) =>
+/** Reads the issue; `tokens: 2` admits the move that may follow with it (rate-gate.ts). */
+export const issueStart = (organizationId: string, issueId: string, admission?: Admission) =>
   Linear.use((linear) =>
-    linear.request(organizationId, { query: ISSUE_START, variables: { id: issueId } }, IssueStart),
+    linear.request(
+      organizationId,
+      { query: ISSUE_START, variables: { id: issueId } },
+      IssueStart,
+      admission,
+    ),
   ).pipe(Effect.map((data) => data.issue));
 
+/** Moves the issue; the read before it paid its token. */
 export const moveIssue = (organizationId: string, issueId: string, stateId: string) =>
-  mutate(organizationId, "issueUpdate", {
-    query: ISSUE_MOVE,
-    variables: { id: issueId, stateId },
-  });
+  mutate(
+    organizationId,
+    "issueUpdate",
+    { query: ISSUE_MOVE, variables: { id: issueId, stateId } },
+    { tokens: 0 },
+  );

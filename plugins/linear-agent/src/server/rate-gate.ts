@@ -12,8 +12,12 @@
  * - Streamed activities (`stream`) only take a token while STREAM_RESERVE stay
  *   behind, so acknowledgements, responses, errors, links and issue updates
  *   always find one.
+ * - Calls that must go together are admitted together: the issue read before
+ *   a move takes both tokens (`tokens: 2`) and the move takes none, so a low
+ *   bucket never lets the read through and starves the move behind it.
  * - A 429 closes the workspace until its Retry-After (60 s when Linear gave
- *   none) for every caller.
+ *   none) for every caller, prepaid ones included. The deadline is saved
+ *   (`BlockStore`), so a reload keeps it.
  *
  * The gate never waits: `take` says when to come back, and the caller moves
  * its row's deadline there instead of holding a worker.
@@ -25,7 +29,17 @@ export const STREAM_RESERVE = 10;
 /** How long a 429 without Retry-After closes the workspace. */
 export const DEFAULT_BLOCK_MS = 60_000;
 
-export type CallKind = "normal" | "stream";
+/** How a call is admitted: `stream` keeps the reserve; `tokens` is what it costs (default 1). */
+export interface Admission {
+  stream?: boolean;
+  tokens?: number;
+}
+
+/** Where a workspace's 429 deadline survives a reload. */
+export interface BlockStore {
+  load(organizationId: string): number | null;
+  save(organizationId: string, until: number): void;
+}
 
 interface Bucket {
   tokens: number;
@@ -36,10 +50,20 @@ interface Bucket {
 export class RateGate {
   private readonly buckets = new Map<string, Bucket>();
 
+  private readonly blocks: BlockStore;
+
+  constructor(blocks: BlockStore) {
+    this.blocks = blocks;
+  }
+
   private bucket(organizationId: string, now: number): Bucket {
     let bucket = this.buckets.get(organizationId);
     if (bucket === undefined) {
-      bucket = { tokens: BURST, updatedAt: now, blockedUntil: 0 };
+      bucket = {
+        tokens: BURST,
+        updatedAt: now,
+        blockedUntil: this.blocks.load(organizationId) ?? 0,
+      };
       this.buckets.set(organizationId, bucket);
     }
     const elapsed = Math.max(0, now - bucket.updatedAt);
@@ -48,13 +72,14 @@ export class RateGate {
     return bucket;
   }
 
-  /** Spends a token and returns 0, or returns how many ms to wait before asking again. */
-  take(organizationId: string, now: number, kind: CallKind = "normal"): number {
+  /** Spends the call's tokens and returns 0, or returns how many ms to wait before asking again. */
+  take(organizationId: string, now: number, admission: Admission = {}): number {
     const bucket = this.bucket(organizationId, now);
     if (now < bucket.blockedUntil) return bucket.blockedUntil - now;
-    const needed = kind === "stream" ? 1 + STREAM_RESERVE : 1;
+    const cost = admission.tokens ?? 1;
+    const needed = cost + (admission.stream ? STREAM_RESERVE : 0);
     if (bucket.tokens >= needed) {
-      bucket.tokens -= 1;
+      bucket.tokens -= cost;
       return 0;
     }
     return Math.max(1, Math.ceil(((needed - bucket.tokens) * 3_600_000) / RATE_PER_HOUR));
@@ -64,5 +89,6 @@ export class RateGate {
   block(organizationId: string, until: number, now: number): void {
     const bucket = this.bucket(organizationId, now);
     bucket.blockedUntil = Math.max(bucket.blockedUntil, until);
+    this.blocks.save(organizationId, bucket.blockedUntil);
   }
 }

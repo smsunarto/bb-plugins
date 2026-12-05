@@ -215,7 +215,7 @@ export function registerSessions(
       const fibers = yield* FiberSet.make<void, never>();
       // Nothing is replayed to a plugin that was not running: every running
       // session reads its thread again.
-      store.wakeAllRunning(now());
+      store.wakeOnStart(now());
       for (const id of store.runningThreadIds()) runningThreads.add(id);
       while (true) {
         while (worker.ingest() > 0) {}
@@ -287,7 +287,7 @@ export function registerSessions(
       return;
     }
     if (connected?.pid === pid) return;
-    connected = { pid, target: { apiKey, ...next.connection } };
+    connected = { pid, target: { apiKey, ...next.connection, connectedAt: now() } };
     if (sweeping) {
       rerun = true;
       Queue.offerUnsafe(replayWake, undefined);
