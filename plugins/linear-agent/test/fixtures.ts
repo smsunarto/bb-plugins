@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -107,6 +108,47 @@ export const identityReply = {
     },
   },
 };
+
+/**
+ * SIGKILLs process group `pgid`. Refuses anything but a group id above 1:
+ * `process.kill(-0)` would signal the test runner's own group, and -1 every
+ * process the user owns.
+ */
+export function killGroup(pgid: number): void {
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) {
+    throw new Error(`refusing to signal process group ${pgid}`);
+  }
+  try {
+    process.kill(-pgid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+/**
+ * Starts `fake-hookdeck.mjs listen` with `config` in a process group of its
+ * own, as a crashed bb run would leave it, and returns that group's id. Hands
+ * `cleanup` the group's kill only once spawn has produced an id above 1, so a
+ * failed spawn registers nothing that could signal another group.
+ */
+export function spawnEarlierRun(
+  config: string,
+  cleanup: (dispose: () => Promise<void>) => void,
+  command: string = process.execPath,
+): number {
+  const child = spawn(
+    command,
+    [FAKE_HOOKDECK, "listen", "1", "linear-agent", "x", "--hookdeck-config", config],
+    { detached: true, stdio: "ignore" },
+  );
+  child.on("error", () => undefined);
+  const pgid = child.pid;
+  if (pgid === undefined || pgid <= 1)
+    throw new Error(`the earlier run did not start (pid ${pgid})`);
+  child.unref();
+  cleanup(async () => killGroup(pgid));
+  return pgid;
+}
 
 /** A port nothing listens on right now. */
 export async function freePort(): Promise<number> {

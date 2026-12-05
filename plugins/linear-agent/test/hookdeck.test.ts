@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -18,13 +17,16 @@ import { settingsDescriptors } from "../src/server/settings.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
   agentSessionEvent,
-  FAKE_HOOKDECK,
   fakeLinear,
+  freePort,
+  killGroup,
   HOOKDECK_API,
   loadPlugin,
   SECRETS,
   sign,
+  spawnEarlierRun,
 } from "./fixtures.ts";
+import { createServer } from "node:http";
 
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -105,6 +107,28 @@ const gone = (pid: number) =>
     async () => alive(pid),
     (running) => !running,
   );
+
+/**
+ * Leaves an earlier run behind, as a crashed bb would: a fake CLI in its own
+ * process group and its record in listen.pid (`record` overrides the record's
+ * text). Waits until the CLI runs with its config, as it would by the time bb
+ * restarts. Its group is killed after the test.
+ */
+function seedEarlierRun(dir: string, record?: (pgid: number, config: string) => string) {
+  const config = join(dir, "earlier.toml");
+  const pgid = spawnEarlierRun(config, (dispose) => disposers.push(dispose));
+  writeFileSync(
+    join(dir, "listen.pid"),
+    record ? record(pgid, config) : JSON.stringify({ pgid, config }),
+  );
+  let native = 0;
+  for (let i = 0; i < 400 && native === 0; i += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    native = calls(dir)[0]?.pid ?? 0;
+  }
+  if (native === 0) throw new Error("the earlier run never started");
+  return { pgid, native };
+}
 
 /** Writes a delivery for the fake CLI to forward. */
 function queueDelivery(dir: string, name: string, delivery: string) {
@@ -304,29 +328,17 @@ describe("hookdeck listen tunnel", () => {
   });
 
   test("a CLI process group a crashed bb left behind is killed at start", async () => {
-    let orphan: { launcher: number; native: number } = { launcher: 0, native: 0 };
+    let orphan = { pgid: 0, native: 0 };
     const { harness } = await running(
       {},
       {
         before: (dir) => {
           writeFileSync(join(dir, "fake-launcher"), "");
-          const config = join(dir, "crashed.toml");
-          const child = spawn(
-            process.execPath,
-            [FAKE_HOOKDECK, "listen", "1", "linear-agent", "x", "--hookdeck-config", config],
-            { detached: true, stdio: "ignore" },
-          );
-          child.unref();
-          writeFileSync(join(dir, "listen.pid"), JSON.stringify({ pgid: child.pid, config }));
-          for (let i = 0; i < 400 && orphan.native === 0; i += 1) {
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-            orphan = { launcher: child.pid ?? 0, native: calls(dir)[0]?.pid ?? 0 };
-          }
-          expect(alive(orphan.native)).toBe(true);
+          orphan = seedEarlierRun(dir);
         },
       },
     );
-    await gone(orphan.launcher);
+    await gone(orphan.pgid);
     await gone(orphan.native);
     await waitFor(() => status(harness), connected);
   });
@@ -543,15 +555,98 @@ describe("configuration changes and earlier runs", () => {
         },
       },
     );
-    const tunnel = services[1];
-    const outcome = await Promise.race([
-      tunnel?.done.then(
-        () => "ended",
-        () => "failed",
+    // It fails with the fixture's error: not a hang, and not a clean stop.
+    await expect(services[1]?.done).rejects.toThrow(/EACCES/);
+  });
+
+  test(
+    "an earlier run is stopped at start even with no Hookdeck key",
+    { timeout: 15_000 },
+    async () => {
+      let orphan = { pgid: 0, native: 0 };
+      const { harness, dir } = await running(
+        { hookdeckApiKey: "" },
+        { before: (d) => (orphan = seedEarlierRun(d)) },
+      );
+      await gone(orphan.pgid);
+      await waitFor(
+        async () => existsSync(join(dir, "listen.pid")),
+        (exists) => !exists,
+      );
+      await waitFor(
+        () => status(harness),
+        (s) => s.hookdeck.state.state === "not-configured",
+      );
+    },
+  );
+
+  test(
+    "an earlier run is stopped at start even while the listener cannot bind",
+    { timeout: 15_000 },
+    async () => {
+      const busy = createServer();
+      const port = await freePort();
+      await new Promise<void>((resolve) => busy.listen(port, "127.0.0.1", resolve));
+      disposers.push(() => new Promise<void>((resolve) => busy.close(() => resolve())));
+      let orphan = { pgid: 0, native: 0 };
+      const { harness } = await running(
+        { webhookPort: port },
+        { before: (d) => (orphan = seedEarlierRun(d)) },
+      );
+      await gone(orphan.pgid);
+      await waitFor(
+        () => status(harness),
+        (s) => s.listener.state === "failed" && s.hookdeck.state.state === "waiting-for-listener",
+      );
+    },
+  );
+
+  test(
+    "an unreadable record blocks the CLI, shows in status, and is kept until someone clears it",
+    { timeout: 15_000 },
+    async () => {
+      let orphan = { pgid: 0, native: 0 };
+      // What a write cut short by a crash leaves.
+      const truncated = (pgid: number) => `{"pgid":${pgid},"con`;
+      const { harness, dir } = await running(
+        {},
+        { before: (d) => (orphan = seedEarlierRun(d, truncated)) },
+      );
+      const shown = await waitFor(
+        () => status(harness),
+        (s) => s.hookdeck.state.state === "setup-failed",
+      );
+      expect(shown.hookdeck.lastError).toContain("is unreadable");
+      expect(readFileSync(join(dir, "listen.pid"), "utf8")).toBe(truncated(orphan.pgid));
+      expect(alive(orphan.native)).toBe(true);
+      expect(calls(dir).map((call) => call.pid)).toEqual([orphan.native]);
+
+      // Once the earlier CLI is stopped and the record deleted, the retry starts one.
+      killGroup(orphan.pgid);
+      rmSync(join(dir, "listen.pid"));
+      await waitFor(() => status(harness), connected);
+      // The new record was renamed into place whole.
+      const record = JSON.parse(readFileSync(join(dir, "listen.pid"), "utf8")) as { pgid: number };
+      expect(record.pgid).toBe(calls(dir).at(-1)?.pid);
+      expect(existsSync(join(dir, "listen.pid.tmp"))).toBe(false);
+    },
+  );
+
+  test("a test's earlier run that fails to spawn registers no cleanup, and groups 0 and 1 are never signalled", () => {
+    const registered: Array<() => Promise<void>> = [];
+    const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "earlier-"));
+    expect(() =>
+      spawnEarlierRun(
+        join(scratch, "x.toml"),
+        (dispose) => registered.push(dispose),
+        "/nonexistent/node",
       ),
-      new Promise((resolve) => setTimeout(() => resolve("hung"), 3_000)),
-    ]);
-    expect(outcome).not.toBe("hung");
+    ).toThrow("did not start");
+    expect(registered).toEqual([]);
+    for (const pgid of [0, 1, -3, Number.NaN]) {
+      expect(() => killGroup(pgid)).toThrow("refusing to signal");
+    }
+    rmSync(scratch, { recursive: true, force: true });
   });
 
   test(
@@ -565,29 +660,16 @@ describe("configuration changes and earlier runs", () => {
       }
       const path = process.env.PATH;
       process.env.PATH = `${stubs}:${path}`;
-      let orphan = 0;
       disposers.push(async () => {
         process.env.PATH = path;
-        try {
-          process.kill(-orphan, "SIGKILL");
-        } catch {
-          // Already gone.
-        }
         rmSync(stubs, { recursive: true, force: true });
       });
+      let orphan = 0;
       const { harness, dir } = await running(
         {},
         {
           before: (d) => {
-            const config = join(d, "earlier.toml");
-            const child = spawn(
-              process.execPath,
-              [FAKE_HOOKDECK, "listen", "1", "linear-agent", "x", "--hookdeck-config", config],
-              { detached: true, stdio: "ignore" },
-            );
-            child.unref();
-            orphan = child.pid ?? 0;
-            writeFileSync(join(d, "listen.pid"), JSON.stringify({ pgid: orphan, config }));
+            orphan = seedEarlierRun(d).pgid;
           },
         },
       );

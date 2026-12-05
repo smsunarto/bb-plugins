@@ -23,7 +23,7 @@
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { experimental_hostToolchain as hostToolchain } from "@get-bb/plugin-sdk/process";
@@ -185,7 +185,8 @@ const groupRunsConfig = (pgid: number, config: string) =>
   });
 
 /**
- * Makes sure no `hookdeck listen` an earlier bb run recorded still runs: kills
+ * Runs once when the tunnel service starts. Makes sure no `hookdeck listen` an
+ * earlier bb run recorded still runs: kills
  * its process group if it is ours, and only then forgets the record. Returns
  * why not when that cannot be proven; the record stays for the next attempt,
  * since a second CLI on the same connection would split the deliveries.
@@ -202,9 +203,14 @@ const clearOrphan = (directory: string): Effect.Effect<string | null> =>
       return `could not read the record of an earlier run (${pidFile}): ${(error as Error).message}`;
     }
     const recorded = decodeRecorded(raw);
-    // An unreadable record names no group, and a group id of 0 or 1 is not one we made.
-    if (Option.isSome(recorded) && recorded.value.pgid > 1 && groupExists(recorded.value.pgid)) {
-      const { pgid, config } = recorded.value;
+    // An undecodable record may still stand for a running CLI (the plugin writes
+    // records atomically, so it is not ours as written): it blocks until someone
+    // stops that CLI and deletes the record.
+    if (Option.isNone(recorded) || recorded.value.pgid <= 1) {
+      return `the record of an earlier run (${pidFile}) is unreadable, so whether its hookdeck listen still runs is unknown; stop any hookdeck listen using ${directory}, then delete the record`;
+    }
+    const { pgid, config } = recorded.value;
+    if (groupExists(pgid)) {
       const ours = yield* Effect.result(groupRunsConfig(pgid, config));
       if (ours._tag === "Failure") {
         return `could not check whether the hookdeck listen of an earlier run (process group ${pgid}) still runs: ${ours.failure.message}`;
@@ -347,9 +353,12 @@ const runOnce = (
           stop(process).pipe(Effect.andThen(Effect.sync(() => rmSync(pidFile, { force: true })))),
       );
       if (child.pid !== undefined) {
-        writeFileSync(pidFile, JSON.stringify({ pgid: child.pid, config: configFile }), {
+        // Written whole and renamed into place, so a crash never leaves half a record.
+        const temporary = `${pidFile}.tmp`;
+        writeFileSync(temporary, JSON.stringify({ pgid: child.pid, config: configFile }), {
           mode: 0o600,
         });
+        renameSync(temporary, pidFile);
         tracker.set({
           ...tracker.get(),
           state: { state: "starting", pid: child.pid, since: deps.now() },
@@ -384,13 +393,10 @@ type Prepared =
   | { ok: false; state: "not-installed" | "setup-failed"; error: string };
 
 /**
- * Clears what an earlier run left, finds a supported CLI, and makes sure the
- * plugin's connection exists. Interrupting it aborts the check in flight.
+ * Finds a supported CLI and makes sure the plugin's connection exists. Interrupting it aborts the check in flight.
  */
 const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared> =>
   Effect.gen(function* () {
-    const orphan = yield* clearOrphan(deps.directory);
-    if (orphan !== null) return { ok: false, state: "setup-failed", error: orphan } as const;
     const command = hostToolchain.resolve(config.command);
     if (command === null) {
       return {
@@ -523,6 +529,20 @@ export const runTunnel = (
         deps.update(next);
       },
     };
+    // Before any configuration counts: a CLI an earlier bb run left behind still
+    // takes deliveries, whatever the key or the listener are now.
+    for (let failures = 1; ; failures += 1) {
+      const orphan = yield* clearOrphan(deps.directory);
+      if (orphan === null) break;
+      const delay = restartDelayMs(failures);
+      tracker.set({
+        ...status,
+        lastError: orphan,
+        state: { state: "setup-failed", error: orphan, retryAt: deps.now() + delay },
+      });
+      if (failures === 1) yield* Effect.logError(orphan);
+      yield* Effect.sleep(delay);
+    }
     while (true) {
       const current = yield* SubscriptionRef.get(config);
       const changed = SubscriptionRef.changes(config).pipe(
