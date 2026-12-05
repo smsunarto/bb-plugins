@@ -159,7 +159,10 @@ describe("hookdeck listen tunnel", () => {
       lastError: null,
     });
     // It looks first, then creates the Source, connection and CLI destination it lacks.
-    const api = hookdeck.calls.filter((c) => c.url.startsWith(HOOKDECK_API));
+    // The replay of missed deliveries that follows a connect has its own test.
+    const api = hookdeck.calls.filter(
+      (c) => c.url.startsWith(HOOKDECK_API) && !c.url.startsWith(`${HOOKDECK_API}/requests`),
+    );
     expect(api.map((c) => `${c.method} ${c.url.slice(HOOKDECK_API.length)}`)).toEqual([
       "GET /sources?name=linear-agent",
       "GET /destinations?name=bb-linear-agent",
@@ -696,6 +699,7 @@ describe("hookdeck listen output", () => {
   const base: TunnelStatus = {
     state: { state: "starting", pid: 7, since: 0 },
     sourceUrl: null,
+    connection: null,
     lastError: null,
     lastForward: null,
     restarts: 0,
@@ -718,10 +722,148 @@ describe("hookdeck listen output", () => {
     expect(s.lastError).toBe("error while starting a new session");
   });
 
+  test("a forward after a reconnect means the CLI is connected again", () => {
+    let s = readLine(base, "Connected. Waiting for events...", 1);
+    s = readLine(s, "Connection lost, reconnecting...", 2);
+    s = readLine(s, "12:00:03 [200] POST http://localhost:1/linear/webhook (9ms) → x", 3);
+    expect(s.state).toEqual({ state: "connected", pid: 7, since: 3 });
+    // A later forward keeps the original connect time.
+    s = readLine(s, "12:00:04 [200] POST http://localhost:1/linear/webhook (9ms) → x", 4);
+    expect(s.state).toEqual({ state: "connected", pid: 7, since: 3 });
+  });
+
   test("an unrecognised line changes nothing", () => {
     expect(
       readLine(base, "💡 View dashboard to inspect, retry & bookmark events: https://x", 1),
     ).toBe(base);
     expect(readLine(base, "Listening on 1 source • 1 connection", 1)).toBe(base);
+  });
+});
+
+describe("replaying deliveries Hookdeck dropped while the CLI was away", () => {
+  test("each connect retries only CLI_DISCONNECTED requests of the plugin's own connection, once", async () => {
+    const project = createProject({
+      destinations: [{ name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } }],
+      connections: [
+        { name: "bb-linear-agent", source: "linear-agent", destination: "bb-linear-agent" },
+      ],
+    });
+    const source = project.sources[0]!;
+    const ours = project.connections[0]!.id;
+    const at = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+    const missed = [{ webhook_id: ours, cause: "CLI_DISCONNECTED" }];
+    project.requests.push(
+      { id: "req_missed", source_id: source.id, ingested_at: at(60 * 60_000), ignored: missed },
+      {
+        id: "req_other_connection",
+        source_id: source.id,
+        ingested_at: at(50 * 60_000),
+        ignored: [{ webhook_id: "web_someone_else", cause: "CLI_DISCONNECTED" }],
+      },
+      {
+        id: "req_filtered",
+        source_id: source.id,
+        ingested_at: at(40 * 60_000),
+        ignored: [{ webhook_id: ours, cause: "FILTERED" }],
+      },
+      { id: "req_delivered", source_id: source.id, ingested_at: at(30 * 60_000), ignored: [] },
+      // Past the 7-day window the listener would refuse it anyway.
+      {
+        id: "req_too_old",
+        source_id: source.id,
+        ingested_at: at(8 * 24 * 60 * 60_000),
+        ignored: missed,
+      },
+    );
+    const api = fakeLinear({ hookdeck: project });
+    const { harness } = await running({}, { fetch: api.fetch });
+    await waitFor(
+      () => status(harness),
+      (s) => connected(s) && s.replay !== null,
+    );
+    expect(project.retries).toEqual([{ requestId: "req_missed", webhookIds: [ours] }]);
+    const first = await status(harness);
+    expect(first.replay).toMatchObject({ retried: 1, error: null });
+    const listed = api.calls.find((c) => c.url.startsWith(`${HOOKDECK_API}/requests?`));
+    expect(new URL(listed!.url).searchParams.get("source_id")).toBe(source.id);
+    // Nothing was fetched for the request Hookdeck delivered.
+    expect(api.calls.some((c) => c.url.includes("req_delivered"))).toBe(false);
+
+    // A later reconnect (a new CLI) sweeps again: only what is new is retried.
+    project.requests.push({
+      id: "req_missed_later",
+      source_id: source.id,
+      ingested_at: at(2 * 60_000),
+      ignored: missed,
+    });
+    await harness.behavior.setSettings({ hookdeckApiKey: "SENTINEL-second-hookdeck-key" });
+    await waitFor(
+      async () => project.retries.length,
+      (n) => n === 2,
+    );
+    expect(project.retries[1]).toEqual({ requestId: "req_missed_later", webhookIds: [ours] });
+    expect(project.retries.filter((r) => r.requestId === "req_missed")).toHaveLength(1);
+  });
+
+  function ourProject() {
+    const project = createProject({
+      destinations: [{ name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } }],
+      connections: [
+        { name: "bb-linear-agent", source: "linear-agent", destination: "bb-linear-agent" },
+      ],
+    });
+    const missed = [{ webhook_id: project.connections[0]!.id, cause: "CLI_DISCONNECTED" }];
+    return { project, sourceId: project.sources[0]!.id, missed };
+  }
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  test("a sweep the Hookdeck API fails retries while the tunnel stays connected", async () => {
+    const { project, sourceId, missed } = ourProject();
+    project.requests.push({
+      id: "req_missed",
+      source_id: sourceId,
+      ingested_at: minutesAgo(30),
+      ignored: missed,
+    });
+    project.outage.requests = 1;
+    const api = fakeLinear({ hookdeck: project });
+    const { harness } = await running({}, { fetch: api.fetch });
+    const failed = await waitFor(
+      () => status(harness),
+      (s) => s.replay !== null,
+    );
+    expect(failed.replay?.error).toMatch(/HTTP 503/u);
+    // The next sweep runs after a 2 s back-off, with no reconnect.
+    await waitFor(
+      async () => project.retries.length,
+      (n) => n === 1,
+    );
+    expect((await status(harness)).replay).toMatchObject({ retried: 1, error: null });
+  }, 15_000);
+
+  test("a sweep that stops at its page cap continues until the backlog is done", async () => {
+    const { project, sourceId, missed } = ourProject();
+    // 1,000 delivered requests fill one sweep; the missed one is the 1,001st.
+    for (let i = 0; i < 1000; i += 1) {
+      project.requests.push({
+        id: `req_ok_${i}`,
+        source_id: sourceId,
+        ingested_at: new Date(Date.now() - 3 * 60 * 60_000 + i * 1000).toISOString(),
+        ignored: [],
+      });
+    }
+    project.requests.push({
+      id: "req_late",
+      source_id: sourceId,
+      ingested_at: minutesAgo(30),
+      ignored: missed,
+    });
+    const api = fakeLinear({ hookdeck: project });
+    await running({}, { fetch: api.fetch });
+    await waitFor(
+      async () => project.retries.map((r) => r.requestId),
+      (ids) => ids.includes("req_late"),
+    );
+    expect(project.retries).toHaveLength(1);
   });
 });

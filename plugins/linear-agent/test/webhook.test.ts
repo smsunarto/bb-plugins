@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import {
   agentSessionEvent,
+  DAY_MS,
   fakeLinear,
   freePort,
   loadPlugin,
@@ -111,12 +112,14 @@ describe("webhook ingress", () => {
     expect(store.eventCount()).toBe(0);
   });
 
-  test("a delivery signed more than 60 s ago, or ahead, is refused", async () => {
+  test("a delivery up to 7 days old is accepted; older, or more than 5 minutes ahead, is refused", async () => {
     const { deliver, store } = await listening();
-    expect((await deliver(agentSessionEvent(T0 - 61_000))).status).toBe(401);
-    expect((await deliver(agentSessionEvent(T0 + 61_000))).status).toBe(401);
-    expect((await deliver(agentSessionEvent(T0 - 59_000))).status).toBe(200);
-    expect(store.eventCount()).toBe(1);
+    expect((await deliver(agentSessionEvent(T0 - 7 * DAY_MS - 1_000))).status).toBe(401);
+    expect((await deliver(agentSessionEvent(T0 + 5 * 60_000 + 1_000))).status).toBe(401);
+    // A Hookdeck replay days later, and a sender clock a little ahead, are fine.
+    expect((await deliver(agentSessionEvent(T0 - 6 * DAY_MS))).status).toBe(200);
+    expect((await deliver(agentSessionEvent(T0 + 4 * 60_000))).status).toBe(200);
+    expect(store.eventCount()).toBe(2);
   });
 
   test("a redelivery is acknowledged once and logged once", async () => {
@@ -135,12 +138,12 @@ describe("webhook ingress", () => {
     expect(store.eventCount()).toBe(1);
   });
 
-  test("a Hookdeck retry of a logged event after the 60 s window is acknowledged, not refused", async () => {
+  test("a Hookdeck retry of a logged event after the window is acknowledged, not refused", async () => {
     const clock = { now: T0 };
     const { deliver, store } = await listening({ clock });
     const body = agentSessionEvent(T0);
     expect((await deliver(body, "delivery-1")).status).toBe(200);
-    clock.now = T0 + 5 * 60_000;
+    clock.now = T0 + 8 * DAY_MS;
     const retry = await deliver(body, "delivery-1");
     expect(retry.status).toBe(200);
     expect(await retry.text()).toBe("duplicate");

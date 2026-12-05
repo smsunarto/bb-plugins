@@ -12,8 +12,19 @@ import { Effect, Option, Schema, Stream, SubscriptionRef } from "effect";
 import { WEBHOOK_PATH } from "./settings.ts";
 import type { NewEvent, Store } from "./store.ts";
 
-/** Linear's replay window: a delivery signed longer ago than this is refused. */
-export const MAX_AGE_MS = 60_000;
+/**
+ * How old a signed delivery may be when it arrives. Linear suggests 60 s, but
+ * a delivery reaches bb through Hookdeck, which holds it while the CLI is away
+ * and lets it be retried or replayed for as long as it keeps the request: 3
+ * days on Hookdeck's free plan, 7 on Team (hookdeck.com/pricing). Seven days
+ * covers both. Replays inside the window are still refused: the signature
+ * proves Linear sent the body, and the event log, which is never pruned,
+ * answers a second copy of a delivery id or body as a duplicate. Sessions this
+ * late are not worked on (see STALE_HORIZON_MS in sessions.ts).
+ */
+export const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+/** A signed time this far ahead of bb's clock is refused: clocks drift, but not by more. */
+export const MAX_FUTURE_MS = 5 * 60_000;
 /** Linear's agent payloads are a few KiB; anything near this is not Linear. */
 export const MAX_BODY_BYTES = 1024 * 1024;
 /** A slow client gets cut off well inside Linear's own 5 s deadline. */
@@ -92,8 +103,8 @@ export function verifyDelivery(input: DeliveryInput): Exclude<Delivery, { outcom
  * durable, so the 200 that follows never acknowledges a lost event.
  *
  * Order matters: a redelivery of an event already logged answers 200 before
- * the freshness check, so a Hookdeck retry that lands after the 60 s window
- * stops instead of failing on every attempt.
+ * the freshness check, so a Hookdeck retry that lands after the window stops
+ * instead of failing on every attempt.
  */
 export function ingest(store: Store, input: DeliveryInput): Delivery {
   const verdict = verifyDelivery(input);
@@ -101,7 +112,8 @@ export function ingest(store: Store, input: DeliveryInput): Delivery {
   const { event } = verdict;
   if (store.hasEvent(event.deliveryId, event.bodySha256)) return { outcome: "duplicate", event };
   // Freshness comes from the signed body, not the unsigned Linear-Timestamp header.
-  if (Math.abs(input.now - event.webhookTimestamp) > MAX_AGE_MS) {
+  const age = input.now - event.webhookTimestamp;
+  if (age > MAX_AGE_MS || age < -MAX_FUTURE_MS) {
     return { outcome: "rejected", status: 401, reason: "stale timestamp" };
   }
   return store.appendEvent(event) ? verdict : { outcome: "duplicate", event };
@@ -119,6 +131,8 @@ export interface ListenerDeps {
   /** Read on every delivery, so it must be cheap and current. */
   webhookSecret: () => string | undefined;
   log: (line: string) => void;
+  /** Called after an event is logged, to wake the session worker. Must not block. */
+  appended?: () => void;
 }
 
 function send(response: ServerResponse, status: number, body: string): void {
@@ -200,6 +214,7 @@ function handler(deps: ListenerDeps) {
         logRejection(result.reason);
         return send(response, result.status, result.reason);
       }
+      if (result.outcome === "accepted") deps.appended?.();
       return send(response, 200, result.outcome === "duplicate" ? "duplicate" : "ok");
     } catch (error) {
       // A failed write answers 500 so Linear retries the delivery later.

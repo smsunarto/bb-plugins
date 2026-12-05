@@ -7,8 +7,9 @@
 import { chmodSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { sessionQueries } from "./session-store.ts";
 
-type Database = ReturnType<BbPluginApi["storage"]["database"]>;
+export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
 /** Append-only: never edit or reorder a shipped statement. */
 const MIGRATIONS = [
@@ -50,6 +51,49 @@ const MIGRATIONS = [
     processed_at INTEGER
   )`,
   `CREATE INDEX webhook_events_received_at ON webhook_events (received_at)`,
+  // Phase 2: the session worker processes the log. `process_outcome` says what
+  // processing did; retries wait until `next_attempt_at`.
+  `ALTER TABLE webhook_events ADD COLUMN process_outcome TEXT`,
+  `ALTER TABLE webhook_events ADD COLUMN process_attempts INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE webhook_events ADD COLUMN next_attempt_at INTEGER`,
+  `ALTER TABLE webhook_events ADD COLUMN process_error TEXT`,
+  `CREATE INDEX webhook_events_pending ON webhook_events (seq) WHERE processed_at IS NULL`,
+  `CREATE TABLE agent_sessions (
+    session_id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    event_seq INTEGER NOT NULL,
+    webhook_timestamp INTEGER NOT NULL,
+    issue_id TEXT,
+    issue_identifier TEXT,
+    issue_title TEXT,
+    team_key TEXT,
+    session_url TEXT,
+    state TEXT NOT NULL,
+    ack_at INTEGER,
+    ack_lag_ms INTEGER,
+    project_id TEXT,
+    thread_id TEXT UNIQUE,
+    environment_id TEXT,
+    thread_url TEXT,
+    links_set INTEGER NOT NULL DEFAULT 0,
+    issue_checked INTEGER NOT NULL DEFAULT 0,
+    pr_url TEXT,
+    cursor_seq INTEGER NOT NULL DEFAULT 0,
+    answered_seq INTEGER NOT NULL DEFAULT 0,
+    last_activity_at INTEGER,
+    last_activity_type TEXT,
+    activity_count INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX agent_sessions_state ON agent_sessions (state, updated_at)`,
+  `CREATE TABLE hookdeck_replays (
+    request_id TEXT PRIMARY KEY,
+    outcome TEXT NOT NULL,
+    checked_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE plugin_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 ];
 
 /** How long an authorize URL stays usable. */
@@ -178,6 +222,8 @@ export function openStore(storage: BbPluginApi["storage"]) {
   const db = (): Database => storage.database();
 
   return {
+    ...sessionQueries(db),
+
     /** Records a fresh install attempt and drops expired ones. */
     putOAuthState(state: string, redirectUri: string, now: number): void {
       const conn = db();

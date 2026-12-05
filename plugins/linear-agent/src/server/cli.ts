@@ -7,9 +7,18 @@ import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
+import type { SessionRow } from "./session-store.ts";
 import { callbackUrl, DEFAULT_CONNECTION, missingSettings, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
+
+/** The last sweep for deliveries Hookdeck dropped while the tunnel was down. */
+export interface ReplayStatus {
+  at: number;
+  checked: number;
+  retried: number;
+  error: string | null;
+}
 
 export interface CliDeps {
   runtime: PluginRuntime<Linear>;
@@ -18,13 +27,47 @@ export interface CliDeps {
   appUrl: () => string | null;
   listener: () => ListenerState;
   tunnel: () => TunnelStatus | null;
+  replay: () => ReplayStatus | null;
   now: () => number;
 }
+
+/** Sessions still worth watching come first; finished ones fill the rest of the list. */
+const ACTIVE_STATES = new Set(["new", "starting", "running"]);
+
+/** What a session is doing, in one word, from its row. */
+function sessionStatus(session: SessionRow): string {
+  if (session.state !== "running") return session.state;
+  if (session.lastActivityType === "response") return "responded";
+  if (session.lastActivityType === "error") return "errored";
+  return "working";
+}
+
+function sessionSummary(session: SessionRow) {
+  return {
+    sessionId: session.sessionId,
+    issue: session.issueIdentifier ?? session.issueId,
+    threadId: session.threadId,
+    state: sessionStatus(session),
+    lastActivity: session.lastActivityType,
+    lastActivityAt: iso(session.lastActivityAt),
+    activities: session.activityCount,
+    ackLagMs: session.ackLagMs,
+    threadUrl: session.threadUrl,
+    prUrl: session.prUrl,
+    error: session.error,
+  };
+}
+
+const median = (values: readonly number[]) => {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? null;
+};
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
 
 /** Everything `status` reports, with no secret values. */
-export async function readStatus(deps: CliDeps, eventLimit: number) {
+export async function readStatus(deps: CliDeps, eventLimit: number, sessionLimit = 10) {
   const settings = await deps.settings();
   const missing = missingSettings(settings);
   const now = deps.now();
@@ -51,6 +94,23 @@ export async function readStatus(deps: CliDeps, eventLimit: number) {
         nextAttemptAt: iso(install.nextRefreshAt),
       },
     })),
+    linearApi: settings.linearApiUrl || null,
+    sessions: {
+      ackLagMs: (() => {
+        const lags = deps.store.ackLags(20);
+        return { last: lags[0] ?? null, median: median(lags), samples: lags.length };
+      })(),
+      list: (() => {
+        const recent = deps.store.recentSessions(Math.max(sessionLimit, 1) * 2);
+        const active = recent.filter((session) => ACTIVE_STATES.has(session.state));
+        const rest = recent.filter((session) => !ACTIVE_STATES.has(session.state));
+        return [...active, ...rest].slice(0, sessionLimit).map(sessionSummary);
+      })(),
+    },
+    replay: (() => {
+      const replay = deps.replay();
+      return replay === null ? null : { ...replay, at: iso(replay.at) };
+    })(),
     events: {
       total: deps.store.eventCount(),
       recent: deps.store.recentEvents(eventLimit).map((event) => ({
@@ -154,6 +214,29 @@ function eventLine(event: Status["events"]["recent"][number]): string {
   return `  ${event.receivedAt}  ${event.type}${action}${session}  (+${(event.latencyMs / 1000).toFixed(1)} s after Linear sent it)`;
 }
 
+function sessionLines(status: Status): string[] {
+  const { ackLagMs, list } = status.sessions;
+  const lag =
+    ackLagMs.last === null
+      ? "no session acknowledged yet"
+      : `last ${ackLagMs.last} ms, median ${ackLagMs.median ?? 0} ms over ${ackLagMs.samples} (Linear allows 10 s)`;
+  const lines = [`Session acknowledgement lag (Linear sent → thought posted): ${lag}`];
+  const { replay } = status;
+  if (replay !== null) {
+    lines.push(
+      `Hookdeck replay at ${replay.at}: checked ${replay.checked}, redelivered ${replay.retried}${replay.error ? `, FAILED: ${replay.error}` : ""}`,
+    );
+  }
+  lines.push(list.length === 0 ? "Sessions: none" : "Sessions (active first):");
+  for (const session of list) {
+    const when = session.lastActivityAt ? `last activity ${session.lastActivityAt}` : "no activity";
+    lines.push(
+      `  ${session.issue ?? "(no issue)"}  ${session.state}  thread ${session.threadId ?? "-"}  ${when}${session.prUrl ? `  PR ${session.prUrl}` : ""}${session.error ? `  (${session.error.slice(0, 120)})` : ""}`,
+    );
+  }
+  return lines;
+}
+
 function formatStatus(status: Status): string {
   const configured = status.configured
     ? "Configured: yes"
@@ -172,7 +255,10 @@ function formatStatus(status: Status): string {
     "",
     `Webhook events: ${status.events.total} logged`,
     ...status.events.recent.map(eventLine),
+    "",
+    ...sessionLines(status),
   ];
+  if (status.linearApi) lines.unshift(`Linear API: ${status.linearApi} (TESTING override)`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -221,7 +307,7 @@ export function linearCli(deps: CliDeps) {
       }),
       status: cliCommand({
         summary:
-          "Show configuration, the installed workspace, token expiry, listener, and recent webhook events",
+          "Show configuration, the installed workspace, token expiry, listener, recent webhook events, and Linear agent sessions",
         options: {
           events: {
             type: "integer",
@@ -230,10 +316,17 @@ export function linearCli(deps: CliDeps) {
             default: 10,
             description: "How many recent webhook events to show (0-100).",
           },
+          sessions: {
+            type: "integer",
+            min: 0,
+            max: 100,
+            default: 10,
+            description: "How many Linear agent sessions to show, active ones first (0-100).",
+          },
           json,
         },
         async run(input) {
-          const status = await readStatus(deps, input.options.events);
+          const status = await readStatus(deps, input.options.events, input.options.sessions);
           return {
             exitCode: 0,
             stdout: input.options.json

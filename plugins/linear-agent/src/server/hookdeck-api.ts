@@ -28,7 +28,7 @@ const Destination = Schema.Struct({
     Schema.NullOr(Schema.Struct({ path: Schema.optional(Schema.NullOr(Schema.String)) })),
   ),
 });
-const Connection = Schema.Struct({ source: Source, destination: Destination });
+const Connection = Schema.Struct({ id: Schema.String, source: Source, destination: Destination });
 const list = <S extends Schema.Top>(model: S) => Schema.Struct({ models: Schema.Array(model) });
 const decodeMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ message: Schema.String })),
@@ -40,7 +40,10 @@ export interface ConnectionRequest {
   connection: string;
 }
 
-export type ConnectionResult = { ok: true; sourceUrl: string } | { ok: false; error: string };
+/** The ids are what the replay of missed deliveries (hookdeck-replay.ts) filters on. */
+export type ConnectionResult =
+  | { ok: true; sourceUrl: string; sourceId: string; connectionId: string }
+  | { ok: false; error: string };
 
 class ApiFailure extends Error {}
 
@@ -115,7 +118,9 @@ export async function ensureConnection(
       ).models;
       if (existing !== undefined) {
         const error = mismatch(`connection ${name}`, existing.destination);
-        return error === null ? { ok: true, sourceUrl: source.url } : { ok: false, error };
+        return error === null
+          ? { ok: true, sourceUrl: source.url, sourceId: source.id, connectionId: existing.id }
+          : { ok: false, error };
       }
     }
     const [destination] = (await call("GET", `/destinations${query({ name })}`, list(Destination)))
@@ -132,7 +137,14 @@ export async function ensureConnection(
         : { destination_id: destination.id }),
     });
     const error = mismatch(`connection ${name}`, created.destination);
-    return error === null ? { ok: true, sourceUrl: created.source.url } : { ok: false, error };
+    return error === null
+      ? {
+          ok: true,
+          sourceUrl: created.source.url,
+          sourceId: created.source.id,
+          connectionId: created.id,
+        }
+      : { ok: false, error };
   } catch (error) {
     if (error instanceof ApiFailure) return { ok: false, error: error.message };
     throw error;

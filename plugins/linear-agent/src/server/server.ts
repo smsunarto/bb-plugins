@@ -6,7 +6,15 @@ import { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
 import { join } from "node:path";
 import { runTunnel, type TunnelConfig, type TunnelStatus } from "./hookdeck.ts";
-import { CALLBACK_ROUTE, missingSettings, type Settings, settingsDescriptors } from "./settings.ts";
+import { registerSessions } from "./session-runtime.ts";
+import {
+  CALLBACK_ROUTE,
+  LINEAR_API_ORIGIN,
+  loopbackOriginProblem,
+  missingSettings,
+  type Settings,
+  settingsDescriptors,
+} from "./settings.ts";
 import { openStore } from "./store.ts";
 import { type ListenerState, runListener } from "./webhook.ts";
 
@@ -45,10 +53,24 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       );
     }
 
+    let latest: Settings = initial;
+    const baseFetch = options.fetch ?? globalThis.fetch;
+    // `linearApiUrl` (loopback only, for tests) stands in for Linear's API origin.
+    // The check repeats here so a stored value that bypassed the schema can never
+    // send tokens or the client secret anywhere but the loopback interface.
+    const linearFetch: Fetch = async (input, init) => {
+      const url = String(input);
+      const origin = latest.linearApiUrl;
+      if (!origin || !url.startsWith(`${LINEAR_API_ORIGIN}/`)) return baseFetch(input, init);
+      const problem = loopbackOriginProblem(origin);
+      if (problem !== null) throw new Error(`linearApiUrl ${problem}; refusing to call it`);
+      return baseFetch(`${origin.replace(/\/+$/, "")}${url.slice(LINEAR_API_ORIGIN.length)}`, init);
+    };
+
     const runtime = await makePluginRuntime(
       bb,
       Linear.layer({
-        fetch: options.fetch ?? globalThis.fetch,
+        fetch: linearFetch,
         now,
         store,
         settings: readSettings,
@@ -58,7 +80,15 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
 
     let listener: ListenerState = { state: "stopped" };
     let tunnel: TunnelStatus | null = null;
-    let latest: Settings = initial;
+
+    const sessions = registerSessions(bb, runtime, {
+      store,
+      now,
+      settings: () => latest,
+      appUrl,
+      fetch: baseFetch,
+    });
+
     const port = Effect.runSync(SubscriptionRef.make(initial.webhookPort));
     const tunnelConfig = Effect.runSync(SubscriptionRef.make<TunnelConfig | null>(null));
     // The tunnel restarts only when one of its own inputs changes: every restart
@@ -99,6 +129,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
             // onChange keeps `latest` current, so a delivery reads no settings file.
             webhookSecret: () => latest.webhookSecret,
             log: (line) => bb.log.warn(line),
+            appended: sessions.wake,
           },
           port,
           (next) => {
@@ -113,12 +144,13 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       start: runtime.service(
         runTunnel(
           {
-            fetch: options.fetch ?? globalThis.fetch,
+            fetch: baseFetch,
             directory: join(bb.storage.experimental_directory(), "hookdeck"),
             now,
             log: (line) => bb.log.debug(`hookdeck: ${line}`),
             update: (next) => {
               tunnel = next;
+              sessions.onTunnel(next);
             },
           },
           tunnelConfig,
@@ -172,6 +204,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
         appUrl,
         listener: () => listener,
         tunnel: () => tunnel,
+        replay: sessions.replay,
         now,
       }),
     );

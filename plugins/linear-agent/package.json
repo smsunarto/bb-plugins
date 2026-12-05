@@ -2,7 +2,7 @@
   "name": "@smsunarto/bb-plugin-linear-agent",
   "version": "0.1.0",
   "private": true,
-  "description": "Installs bb into a Linear workspace as an agent app and receives Linear's agent webhooks.",
+  "description": "Lets a Linear workspace delegate issues to bb as an agent: each Linear agent session starts a bb thread, whose progress streams back into Linear.",
   "license": "MIT",
   "author": "Scott Sunarto",
   "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/linear-agent",
@@ -18,7 +18,7 @@
   },
   "bb": {
     "name": "Linear Agent",
-    "description": "Installs bb into a Linear workspace as an agent (OAuth actor=app) and records Linear's signed agent webhooks in a durable event log.",
+    "description": "Linear agent sessions start bb worktree threads; their tool calls, reasoning, replies and PR links stream back into Linear. Webhooks arrive through Hookdeck.",
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {
@@ -32,6 +32,7 @@
     "dist/server.js",
     "dist/server.meta.json",
     "assets/",
+    "instructions/",
     "src/",
     "!src/**/*.test.ts",
     "README.md",
@@ -39,8 +40,10 @@
   ],
   "dependencies": {
     "@bb-plugins/effect-bridge": "workspace:*",
+    "@bb-plugins/instructions": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.216",
-    "effect": "4.1.0"
+    "effect": "4.1.0",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

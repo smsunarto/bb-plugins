@@ -1,0 +1,222 @@
+[
+  {
+    "id": "evt_i3i4x2txrv",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 17,
+    "createdAt": 1796464969666,
+    "type": "turn/started",
+    "data": {
+      "providerThreadId": "fake-3718864-1"
+    }
+  },
+  {
+    "id": "evt_w9zwar9qnz",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 18,
+    "createdAt": 1796464969666,
+    "type": "turn/input/accepted",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "clientRequestId": "creq_3kv9rdvcwj"
+    }
+  },
+  {
+    "id": "evt_9aeu9w4e2r",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 19,
+    "createdAt": 1796464969666,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "item": {
+        "type": "reasoning",
+        "id": "da0c0c2fb4-i1",
+        "summary": [],
+        "content": []
+      }
+    }
+  },
+  {
+    "id": "evt_ns2mitz2f9",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 20,
+    "createdAt": 1796464969715,
+    "type": "item/reasoning/textDelta",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "itemId": "da0c0c2fb4-i1",
+      "delta": "Reading the issue and planning the change."
+    }
+  },
+  {
+    "id": "evt_t3udii2fns",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 21,
+    "createdAt": 1796464971173,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "item": {
+        "type": "reasoning",
+        "id": "da0c0c2fb4-i1",
+        "summary": [],
+        "content": ["Reading the issue and planning the change."]
+      }
+    }
+  },
+  {
+    "id": "evt_3a4e5sc426",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 22,
+    "createdAt": 1796464971173,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "item": {
+        "type": "commandExecution",
+        "id": "da0c0c2fb4-i2",
+        "command": "git checkout -b eng-42-fix-login",
+        "cwd": "/home/user/.bb/data/plugins/environment-git-worktree/host-data/worktrees/thr_gtnpcx9d8b-1/fixture-repo",
+        "status": "pending",
+        "approvalStatus": null,
+        "presentation": {
+          "label": {
+            "pending": "Running command",
+            "completed": "Ran command"
+          },
+          "icon": {
+            "glyph": "Terminal"
+          },
+          "title": "git checkout -b eng-42-fix-login"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_93jt4w69bi",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 23,
+    "createdAt": 1796464972737,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "item": {
+        "type": "commandExecution",
+        "id": "da0c0c2fb4-i2",
+        "command": "git checkout -b eng-42-fix-login",
+        "cwd": "/home/user/.bb/data/plugins/environment-git-worktree/host-data/worktrees/thr_gtnpcx9d8b-1/fixture-repo",
+        "status": "completed",
+        "approvalStatus": null,
+        "aggregatedOutput": "Switched to a new branch 'eng-42-fix-login'",
+        "exitCode": 0,
+        "presentation": {
+          "label": {
+            "pending": "Running command",
+            "completed": "Ran command"
+          },
+          "icon": {
+            "glyph": "Terminal"
+          },
+          "title": "git checkout -b eng-42-fix-login"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_4ud9b3bxy2",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 24,
+    "createdAt": 1796464974217,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "item": {
+        "type": "agentMessage",
+        "id": "da0c0c2fb4-i3",
+        "text": ""
+      }
+    }
+  },
+  {
+    "id": "evt_umzhi9h828",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 25,
+    "createdAt": 1796464974217,
+    "type": "item/agentMessage/delta",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "itemId": "da0c0c2fb4-i3",
+      "delta": "Created branch eng-42-fix-login and fixed the login redirect."
+    }
+  },
+  {
+    "id": "evt_vrn28e48pb",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 26,
+    "createdAt": 1796464974217,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "item": {
+        "type": "agentMessage",
+        "id": "da0c0c2fb4-i3",
+        "text": "Created branch eng-42-fix-login and fixed the login redirect."
+      }
+    }
+  },
+  {
+    "id": "evt_4pb9ubjnw5",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da0c0c2fb4-t1"
+    },
+    "threadId": "thr_gtnpcx9d8b",
+    "seq": 27,
+    "createdAt": 1796464974217,
+    "type": "turn/completed",
+    "data": {
+      "providerThreadId": "fake-3718864-1",
+      "status": "completed"
+    }
+  }
+]
