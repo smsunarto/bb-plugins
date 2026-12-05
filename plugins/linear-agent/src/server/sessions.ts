@@ -43,9 +43,17 @@ import type { Store } from "./store.ts";
  * before every spawn; a thread that already exists is still adopted.
  */
 export const STALE_HORIZON_MS = 30 * 60_000;
-/** Acknowledgement retries: 1 s, 3 s, 9 s … so the first lands inside Linear's 10 s. */
-const ACK_RETRY = { base: 1_000, max: 60_000, attempts: 6 };
-/** Start-step retries: 2 s, 6 s, 18 s … at most 10 minutes. */
+/**
+ * Acknowledgement retries: 1 s, 3 s, 9 s … so the first lands inside Linear's
+ * 10 s. Transient errors retry until the stale horizon, which then expires
+ * the session.
+ */
+const ACK_RETRY = { base: 1_000, max: 60_000 };
+/**
+ * Start-step retries: 2 s, 6 s, 18 s … at most 10 minutes. A spawn gives up
+ * after `attempts`; a running session's link and issue move retry transient
+ * errors until they are done.
+ */
 const START_RETRY = { base: 2_000, max: 10 * 60_000, attempts: 8 };
 /** Threads listed per page while looking for an interrupted spawn's thread. */
 const THREAD_PAGE = 200;
@@ -189,7 +197,10 @@ export function sessionWorker(deps: SessionDeps) {
       store.patchSession(session.sessionId, { [due]: now() + error.retryAfterMs }, now());
       return Effect.void;
     }
-    if (error.retry && attempts + 1 < retry.attempts) {
+    // Exactly-once steps (the acknowledgement; a running session's link and
+    // move) retry until done; only the spawn has an attempt cap.
+    const capped = lane === "start" && session.state !== "running";
+    if (error.retry && (!capped || attempts + 1 < START_RETRY.attempts)) {
       store.patchSession(
         session.sessionId,
         { [due]: now() + backoffMs(attempts, retry.base, retry.max), [count]: attempts + 1 },
@@ -200,9 +211,9 @@ export function sessionWorker(deps: SessionDeps) {
       );
     }
     if (lane === "start" && session.state === "running") {
-      // The thread runs; only linking or moving the issue is given up.
+      // Linear refused the link for good: the thread runs; the refusal is recorded.
       store.patchSession(session.sessionId, { startDueAt: null, error: error.message }, now());
-      return Effect.logError(`Linear session ${session.sessionId}: gave up on ${error.message}`);
+      return Effect.logError(`Linear session ${session.sessionId}: refused ${error.message}`);
     }
     return end(session, "failed", endBody(error.message));
   };
