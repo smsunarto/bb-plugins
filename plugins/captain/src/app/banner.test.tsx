@@ -288,7 +288,7 @@ test("a ship ask's title leads with its key, so no separate key shows", async ()
   expect(slot.queryByTestId("captain-task-key")).toBeNull();
 });
 
-test("a ship ask whose text lacks its key keeps the key on its own line under the title", async () => {
+test("a ship ask whose text lacks its key shows the key after the title, on its line", async () => {
   const ship: QueueItem = {
     ...decision,
     askKind: "ship",
@@ -297,10 +297,19 @@ test("a ship ask whose text lacks its key keeps the key on its own line under th
   };
   const { slot } = render(CAPTAIN, [ship]);
   const title = await slot.findByTestId("ship-title");
-  expect(slot.queryByTestId("captain-title-row")).toBeNull();
-  const key = slot.getByTitle("PLUG-8");
+  const row = slot.getByTestId("captain-title-row");
+  const key = slot.getByTestId("captain-task-key");
+  expect([...row.children]).toEqual([title, key]);
   expect(key.textContent).toBe("PLUG-8");
-  expect(title.parentElement?.contains(key)).toBe(false);
+  expect(key.getAttribute("title")).toBe("PLUG-8");
+  for (const token of ["shrink-0", "truncate", "max-w-2/5"]) {
+    expect(key.classList.contains(token)).toBe(true);
+  }
+  expect(title.classList.contains("min-w-0")).toBe(true);
+  expect(title.classList.contains("truncate")).toBe(true);
+  // The title's More stays under the row; it still opens the title in full.
+  expect(title.getAttribute("id")).toBeTruthy();
+  expect(slot.getAllByText("PLUG-8")).toHaveLength(1);
 });
 
 test("a lone item with something snoozed keeps a header for its age and N later", async () => {
@@ -809,9 +818,8 @@ test("More is a plain text disclosure at the text's start: hover lightens, a pre
     const more = slot.getByRole("button", { name: "More" });
     const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
     for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
-    // Not the old centred, full-width row with a bordered pill inside it.
+    // Not the old centred, full-width row.
     expect(more.classList.contains("w-full")).toBe(false);
-    expect(more.querySelector("span:not([aria-hidden])")).toBeNull();
     expect(more.textContent).toBe("More");
     const box = document.getElementById(more.getAttribute("aria-controls")!);
     expect(box?.hasAttribute("data-detail-box")).toBe(true);

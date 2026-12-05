@@ -2478,6 +2478,7 @@ function Heading({
           taskKey={item.task}
           activeTitle={ship.activeTitle}
           onToggleGone={ship.onToggleGone}
+          keyAfter={taskKey}
         />
       ) : taskKey === null ? (
         <p
@@ -2507,12 +2508,6 @@ function Heading({
           </span>
         </div>
       )}
-      {isShip && taskKey !== null ? (
-        // A ship ask's text leads with its key (`Ship KEY: …`); one without it keeps the key below.
-        <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={taskKey}>
-          {taskKey}
-        </span>
-      ) : null}
       {asksError !== undefined ? (
         <span className="text-muted-foreground" title={asksError}>
           {ASKS_UNAVAILABLE}

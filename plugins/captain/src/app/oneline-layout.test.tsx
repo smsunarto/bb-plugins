@@ -63,6 +63,7 @@ import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
 const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
+const SHIP_NO_KEY = "Approve deployment of the Convex P0 foundations and auth bridge to production";
 
 /** An option from before options were capped at 12 columns. */
 const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
@@ -227,6 +228,13 @@ const SURFACES: Surface[] = [
     [STEPS[1]!.title, CONFIRM_LABEL],
   ),
   bannerSurface("banner: ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
+  bannerSurface(
+    // A ship ask whose text omits its key: the key follows the title on its line.
+    "banner: ship ask, key not in its text",
+    { asks: [{ ...ship, text: SHIP_NO_KEY }] },
+    /Approve deployment/u,
+    [SHIP_NO_KEY],
+  ),
   bannerSurface(
     "banner: ship ask, two checks failed",
     { asks: [{ ...ship, ship: toShipPreview(failedChecksSummary) }] },
@@ -737,6 +745,16 @@ describe("the task key on the title's line", () => {
     expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
     // Inline, not a second line: the row is no taller than the title alone.
     expect(key.top).toBeLessThan(title.bottom);
+    expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
+  });
+
+  test("a ship ask's title without its key keeps the key whole after it, on one line", async () => {
+    const { row, title, key } = await measure("banner: ship ask, key not in its text");
+    expect(title.clipped).toBe(true);
+    expect(key.clipped).toBe(false);
+    expect(key.text).toBe(KEY);
+    expect(key.left).toBeGreaterThan(title.right);
+    expect(key.right).toBeLessThanOrEqual(row.right + 0.5);
     expect(row.height).toBeLessThanOrEqual(title.height + 0.5);
   });
 
