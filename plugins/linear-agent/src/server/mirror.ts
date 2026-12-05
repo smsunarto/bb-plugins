@@ -41,6 +41,12 @@ const MAX_FINALS = 3;
 export const STEP_INTERVAL_MS = 5_000;
 /** Back-off after a failed read or final post: 2 s, 6 s, 18 s … at most 5 minutes. */
 const RETRY = { base: 2_000, max: 5 * 60_000 };
+/**
+ * Reads of an archived or deleted thread that may fail in a row (about four
+ * minutes of back-off) before its session ends undrained: a deleted thread's
+ * events are gone, and a passing failure must not lose an archived one's.
+ */
+const GONE_READ_ATTEMPTS = 5;
 /** How often eligible sessions are asked about a pull request. */
 export const PR_POLL_MS = 60_000;
 /** Sessions stop looking for a PR this long after their last update. */
@@ -277,10 +283,16 @@ export function threadMirror(deps: MirrorDeps) {
       Effect.catchTag("StepFailed", (error) =>
         Effect.gen(function* () {
           const session = store.session(initial.sessionId) ?? initial;
-          if (session.threadGone) {
-            // bb no longer serves the thread's events: nothing left to drain.
+          if (
+            session.threadGone &&
+            (failures.get(session.sessionId) ?? 0) + 1 >= GONE_READ_ATTEMPTS
+          ) {
+            failures.delete(session.sessionId);
             store.patchSession(session.sessionId, { state: "ended" }, now(), "running");
             store.finishMirror(session.sessionId, null, now());
+            yield* Effect.logWarning(
+              `Linear session ${session.sessionId} ended: its thread is gone and unreadable (${error.message})`,
+            );
             return;
           }
           const { delay, first } = backoff(session.sessionId);

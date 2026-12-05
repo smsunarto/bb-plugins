@@ -83,7 +83,8 @@ const idle = (threadId: string) =>
     lastAssistantText: null,
   }) as never;
 
-describe("BBP-299 review round 2", () => {
+// Fixed waits let a test fail on its assertion, not on a timeout; slow machines need the room.
+describe("BBP-299 review round 2", { timeout: 20_000 }, () => {
   test("r2 finding 1: a turn that ends while a step's post is in flight still gets its response", async () => {
     const world = threadWorld();
     const step = commandEvents(2, "git status");
@@ -324,19 +325,26 @@ describe("BBP-299 review round 2", () => {
     expect(bodies[1]).toBe("Finished B");
   });
 
-  test("r2 finding 8: a thread archived while bb was down still gets the response of its last turn", async () => {
-    const world = threadWorld();
-    world.archived.add("thr_archived");
-    world.events.set("thr_archived", turnEvents(1, [], "finished before archive"));
-    const { loaded, linear, run } = await start({ world, services: false });
-    seedRunning(loaded.store, "arch", "thr_archived");
-    run();
-    await waitFor(
-      () => loaded.store.session("arch")?.state,
-      (state) => state === "ended",
-    );
-    expect(responses(linear, "arch")).toEqual(["finished before archive"]);
-  });
+  test(
+    "r2 finding 8: a thread archived while bb was down still gets the response of its last turn",
+    { timeout: 15_000 },
+    async () => {
+      const world = threadWorld();
+      world.archived.add("thr_archived");
+      world.events.set("thr_archived", turnEvents(1, [], "finished before archive"));
+      // One passing failure while reading it must not lose the response.
+      world.failEventReads.set("thr_archived", 1);
+      const { loaded, linear, run } = await start({ world, services: false });
+      seedRunning(loaded.store, "arch", "thr_archived");
+      run();
+      await waitFor(
+        () => loaded.store.session("arch")?.state,
+        (state) => state === "ended",
+        12_000,
+      );
+      expect(responses(linear, "arch")).toEqual(["finished before archive"]);
+    },
+  );
 
   test("r2 finding 9: one session's refused PR link does not hold another session's", async () => {
     const world = threadWorld();
@@ -378,11 +386,11 @@ describe("BBP-299 review round 2", () => {
     );
     await sleep(200);
     expect(linear.issue.stateType).toBe("backlog");
-    expect(loaded.store.session("session-1")!.error).toMatch(/moving the issue/);
+    expect(loaded.store.session("session-1")!.error ?? "").toMatch(/moving the issue/);
     const row = (await status(loaded.harness)).sessions.list.find(
       (s) => s.sessionId === "session-1",
     ) as { error?: string | null } | undefined;
-    expect(row?.error).toMatch(/moving the issue/);
+    expect(row?.error ?? "").toMatch(/moving the issue/);
   });
 
   test("r2 finding 11: a working session is listed before twenty newer responded ones", async () => {
