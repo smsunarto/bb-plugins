@@ -1,5 +1,52 @@
 # @smsunarto/bb-plugin-monokai
 
+## [0.6.0](https://github.com/smsunarto/bb-plugins/compare/monokai/v0.5.0...monokai/v0.6.0) (2026-12-05)
+
+
+### Features
+
+* **genui,kitchen-sink:** native share sheet for cards, code blocks and thread links (BBP-177) ([#297](https://github.com/smsunarto/bb-plugins/issues/297)) ([af43d30](https://github.com/smsunarto/bb-plugins/commit/af43d30bbca475627d0a43a7b97e29ae387fb931))
+* **mobile:** float the phone thread header over the stream ([#169](https://github.com/smsunarto/bb-plugins/issues/169)) ([6524391](https://github.com/smsunarto/bb-plugins/commit/6524391a33570dce62bbfd99542e599b015455e2))
+* **mobile:** Wave 0 + Wave 1 mobile UI foundation and P0 fixes ([#343](https://github.com/smsunarto/bb-plugins/issues/343)) ([5a74f65](https://github.com/smsunarto/bb-plugins/commit/5a74f65659db37a4fe8d649262689d7cce8842cd))
+* **monokai:** adopt bb 0.50 layout and retire fixed workarounds ([#232](https://github.com/smsunarto/bb-plugins/issues/232)) ([2c12296](https://github.com/smsunarto/bb-plugins/commit/2c12296ba5511a65b668377addb93bbd66a9a4ea))
+* **monokai:** Apple-style depth, reduced motion and reading measure ([#365](https://github.com/smsunarto/bb-plugins/issues/365)) ([87f669a](https://github.com/smsunarto/bb-plugins/commit/87f669a3f9d21013884dd97bce857646e52865eb))
+* **monokai:** Apple-style press states on buttons, menu items and rows ([#373](https://github.com/smsunarto/bb-plugins/issues/373)) ([83b96a8](https://github.com/smsunarto/bb-plugins/commit/83b96a8df4f09f9eead9307ff8fc99783db15ccd))
+* **monokai:** restyle thread surfaces after shadcn AI Elements (BBP-133) ([#274](https://github.com/smsunarto/bb-plugins/issues/274)) ([730ffb8](https://github.com/smsunarto/bb-plugins/commit/730ffb8dafe38df9119723963ea64b7c1f42a466))
+* **monokai:** right panel opens on a new tab; bb search fields as shadcn inputs ([#179](https://github.com/smsunarto/bb-plugins/issues/179)) ([df951bb](https://github.com/smsunarto/bb-plugins/commit/df951bb775d32edeac23b38802312936c7d202e8))
+* **scott-workspace:** yoji's look from bb tokens (BBP-266) ([#414](https://github.com/smsunarto/bb-plugins/issues/414)) ([e38328d](https://github.com/smsunarto/bb-plugins/commit/e38328dd275a7777ff530a060a32afd71e3bbc8f))
+* **source-control:** optimistic merge with in-app notification ([#212](https://github.com/smsunarto/bb-plugins/issues/212)) ([79b90c5](https://github.com/smsunarto/bb-plugins/commit/79b90c57993707cd051c9e3c5b805e9221321353))
+* **ui:** kit pressed states on touch, ghost role, Monokai press layers (BBP-178) ([#324](https://github.com/smsunarto/bb-plugins/issues/324)) ([645eafb](https://github.com/smsunarto/bb-plugins/commit/645eafb7e7beab4030c96374ee273823b748f7e2))
+* **ui:** publish the kit as the [@bb-plugins](https://github.com/bb-plugins) shadcn registry and migrate plugins to it ([#256](https://github.com/smsunarto/bb-plugins/issues/256)) ([6d3e671](https://github.com/smsunarto/bb-plugins/commit/6d3e671193b5aaea5406c22bdd1a8afb02249c2f))
+* **ui:** shared native-shell lib for haptics, share and resume (BBP-165) ([#289](https://github.com/smsunarto/bb-plugins/issues/289)) ([4db8c34](https://github.com/smsunarto/bb-plugins/commit/4db8c34a8d8d86d5a9f8b5b1d8acf0c86349a324))
+
+
+### Bug Fixes
+
+* **monokai,ui:** phone drawer depth and even control hairlines at 3x ([#171](https://github.com/smsunarto/bb-plugins/issues/171)) ([bd3be99](https://github.com/smsunarto/bb-plugins/commit/bd3be99be076d94727a632a822cc61060c5db3c7))
+* **monokai:** collapse empty sidebar top reserve row on phone (BBP-150) ([#278](https://github.com/smsunarto/bb-plugins/issues/278)) ([570a53b](https://github.com/smsunarto/bb-plugins/commit/570a53b6b1b657405fa7e92faee71d89a32788ea))
+* **monokai:** hairline the PR-description h2 and context-card section rules (BBP-112) ([#313](https://github.com/smsunarto/bb-plugins/issues/313)) ([b6143ab](https://github.com/smsunarto/bb-plugins/commit/b6143ab9823eac526f06af5d08f0a5c2c83a75be))
+* **monokai:** hold the New thread halftone still when the right panel opens ([3e141f8](https://github.com/smsunarto/bb-plugins/commit/3e141f8aadd57472fedfc80147d2c71355c12db5))
+* **monokai:** keep one-line previews from wrapping (BBP-89) ([#225](https://github.com/smsunarto/bb-plugins/issues/225)) ([29ada26](https://github.com/smsunarto/bb-plugins/commit/29ada26fb82b45ab0f727a281c8ac48009622a13))
+* **monokai:** keep phone plugin pages clear of the home indicator ([#358](https://github.com/smsunarto/bb-plugins/issues/358)) ([16b2bf7](https://github.com/smsunarto/bb-plugins/commit/16b2bf7ee47ea3407579850d211ccbff5ff6d285))
+* **monokai:** keep scroll-to-latest arrow white while active (BBP-161) ([#287](https://github.com/smsunarto/bb-plugins/issues/287)) ([9becd4f](https://github.com/smsunarto/bb-plugins/commit/9becd4f544c42b622ae77fad6f6eda56904e2746))
+* **monokai:** keep the error edge on invalid fields ([c357266](https://github.com/smsunarto/bb-plugins/commit/c35726659919b588bc6559aa5b9830c6895a2a24))
+* **monokai:** keep the thread title in step with the left sidebar ([53b1344](https://github.com/smsunarto/bb-plugins/commit/53b1344fe608c33dc3528d89ae01b8a465de2f5f))
+* **monokai:** launcher labels hide with the mobile shelf ([#214](https://github.com/smsunarto/bb-plugins/issues/214)) ([655d742](https://github.com/smsunarto/bb-plugins/commit/655d74294458241331ee358bc3be545ac034508a))
+* **monokai:** no border beside the open right panel in Dark ([#402](https://github.com/smsunarto/bb-plugins/issues/402)) ([d2814f3](https://github.com/smsunarto/bb-plugins/commit/d2814f35ca532aabdd6b15569c51aeb61a5518f7))
+* **monokai:** panel tab switch without the expanding artifact ([#210](https://github.com/smsunarto/bb-plugins/issues/210)) ([dfb0139](https://github.com/smsunarto/bb-plugins/commit/dfb0139dbfb3dea21420d3dd22e590ca0d288365))
+* **monokai:** phone halftone host, readable subtle tier, 3:1 focus ring, masked scrollers, touch targets ([d723757](https://github.com/smsunarto/bb-plugins/commit/d723757718c38a01506edef6354fcc9ba6854c68))
+* **monokai:** pin conversation ground to a palette token, drop test-mock branch ([2d8f369](https://github.com/smsunarto/bb-plugins/commit/2d8f369380a098dd861e4d0d71cb1fdbfabdcf82))
+* **monokai:** preserve checked radio fills and focus-visible contrast on compact selection controls (BBP-134) ([#263](https://github.com/smsunarto/bb-plugins/issues/263)) ([734ac96](https://github.com/smsunarto/bb-plugins/commit/734ac96374039ca737ae09d44e47f152f654d6ed))
+* **monokai:** remove main content frame border (BBP-142) ([#267](https://github.com/smsunarto/bb-plugins/issues/267)) ([df1caa1](https://github.com/smsunarto/bb-plugins/commit/df1caa168f04db9d9ba96c39fbb2e077392f62ec))
+* **monokai:** restate Tasks' container border overrides, and test that every conditional border variant is restated ([9f2c502](https://github.com/smsunarto/bb-plugins/commit/9f2c50219e943d931df2bd5d701301582d0bd2f0))
+* **monokai:** restore the previous phone new-thread layout ([#247](https://github.com/smsunarto/bb-plugins/issues/247)) ([a098532](https://github.com/smsunarto/bb-plugins/commit/a098532564bbf301ed86d233888fa7e7e391b3d0))
+* **monokai:** stop the phone thread window dropping 48px on load ([#369](https://github.com/smsunarto/bb-plugins/issues/369)) ([b57db28](https://github.com/smsunarto/bb-plugins/commit/b57db28cad29548b02080030c7123a5c21b2b7ed))
+* **monokai:** touch feel on coarse pointers — no tap flash, touch-action, chrome select, send/voice press scale (BBP-166) ([#291](https://github.com/smsunarto/bb-plugins/issues/291)) ([424f7af](https://github.com/smsunarto/bb-plugins/commit/424f7af4845ce0ffb90041823f15eb62ad6d2e40))
+* **prompt-banners:** one style source and a drift guard (BBP-135) ([#273](https://github.com/smsunarto/bb-plugins/issues/273)) ([367b40f](https://github.com/smsunarto/bb-plugins/commit/367b40f0d2f11b99ccdb138b18d3dca7865cd829))
+* remove every press/click flash (Monokai, kit, plugins) ([#405](https://github.com/smsunarto/bb-plugins/issues/405)) ([3c6cb60](https://github.com/smsunarto/bb-plugins/commit/3c6cb60b049ffb03357a71768f4dd250257f8dfc))
+* **review:** tighten source-control patch parser, add agentation server/ to files, narrow monokai diff-header observer, and update stale docs ([404bed7](https://github.com/smsunarto/bb-plugins/commit/404bed713b8ad07210e143808f07a2844be4b79f))
+* **t3-composer, monokai:** name style roots so bb 0.51 keeps the fast style scope ([#384](https://github.com/smsunarto/bb-plugins/issues/384)) ([d59157d](https://github.com/smsunarto/bb-plugins/commit/d59157dc6ad7be0fc3efbe41c10b9b1bb3b120ec))
+
 ## [0.5.0](https://github.com/smsunarto/bb-plugins/compare/monokai/v0.4.0...monokai/v0.5.0) (2026-10-21)
 
 ### Features
