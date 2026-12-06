@@ -20,6 +20,7 @@ import {
   threadSdk,
   threadWorld,
   turnEvents,
+  waitFor,
 } from "./session-fixtures.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -222,7 +223,11 @@ describe("BBP-299 final review (BBP-301)", () => {
         },
         x.now() + 1 + i,
       );
-      x.store.patchSession(`n${i}`, { state: "ended", ackAt: x.now() }, x.now() + 1 + i);
+      x.store.patchSession(
+        `n${i}`,
+        { state: "ended", ackAt: x.now(), linksSet: true, issueChecked: true },
+        x.now() + 1 + i,
+      );
     }
     const { list } = (await status(x.started.loaded.harness)).sessions;
     expect(list[0]).toMatchObject({ sessionId: "s", pending: ["pull request link"] });
@@ -362,5 +367,135 @@ describe("BBP-299 final review (BBP-301)", () => {
     x.store.notePump("s", x.now());
     await x.run(mirror.step(x.row()));
     expect(x.linear.of("s").map((a) => a.content.parameter)).toEqual(["bun test"]);
+  });
+});
+
+describe("BBP-301 review round 2", () => {
+  /** Refuses the first link or move, then archives the thread while the start lane backs off. */
+  const archivedDuringBackoff = async (script: LinearScript, owed: "linksSet" | "issueChecked") => {
+    const x = await lanes(script);
+    x.store.patchSession("s", { [owed]: false, startDueAt: x.now() }, x.now());
+    await x.run(x.worker.start(x.row()));
+    expect(x.row()[owed]).toBe(false);
+    x.world.archived.add("th");
+    const mirror = x.mirror();
+    mirror.onGone(x.row());
+    await x.run(mirror.step(x.row()));
+    expect(x.row().state).toBe("ended");
+    const [shown] = (await status(x.started.loaded.harness)).sessions.list;
+    expect(shown?.pending).toEqual([owed === "linksSet" ? "thread link" : "issue move"]);
+    x.to(x.row().startDueAt);
+    await x.run(x.worker.start(x.row()));
+    return x;
+  };
+
+  test("r3b finding 1: a refused thread link is still made after the thread is archived", async () => {
+    const x = await archivedDuringBackoff(
+      { fail: { AgentSessionUpdate: [{ status: 403 }] } },
+      "linksSet",
+    );
+    expect(x.linear.opsNamed("AgentSessionUpdate")).toHaveLength(2);
+    expect(x.row()).toMatchObject({ linksSet: true, startDueAt: null, error: null });
+  });
+
+  test("r3b finding 1: a refused issue move is still made after the thread is archived", async () => {
+    const x = await archivedDuringBackoff(
+      { fail: { IssueMove: ["success-false"] } },
+      "issueChecked",
+    );
+    expect(x.linear.issue.stateType).toBe("started");
+    expect(x.row()).toMatchObject({ issueChecked: true, startDueAt: null, error: null });
+  });
+
+  test("r3b finding 2: a found pull request is linked however long the session sat idle", async () => {
+    const x = await lanes({ fail: { AgentSessionUpdate: [{ status: 503 }] } });
+    x.world.prs.set("env", { number: 1, url: "https://github.com/acme/x/pull/1" });
+    const mirror = x.mirror();
+    await x.run(mirror.pullRequests);
+    x.advance(8 * 24 * 60 * 60_000);
+    // A token refreshed meanwhile, as the refresh schedule keeps it.
+    const install = x.store.installation("org-1")!;
+    x.store.rotateTokens(
+      "org-1",
+      install.refreshToken,
+      { ...install, expiresAt: x.now() + 86_400_000 },
+      x.now(),
+    );
+    await x.run(mirror.pullRequests);
+    expect(x.linear.opsNamed("AgentSessionUpdate")).toHaveLength(2);
+    expect(x.row().prLinked).toBe(true);
+  });
+
+  test("r3b finding 3: a request Hookdeck fails is retried later, and the next one is not held up", async () => {
+    const x = await lanes();
+    const at = x.now();
+    x.store.recordReplay("a", "gave-up", 3, null, at - 2_000);
+    x.store.recordReplay("b", "gave-up", 3, null, at - 1_000);
+    let failing = true;
+    const retried: string[] = [];
+    const fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (failing && url.includes("/a/ignored_events")) return new Response(null, { status: 500 });
+      if (url.includes("ignored_events")) {
+        return Response.json({ models: [{ webhook_id: "c", cause: "CLI_DISCONNECTED" }] });
+      }
+      if (url.includes("/retry")) {
+        retried.push(url.includes("/a/") ? "a" : "b");
+        return Response.json({ events: [{ webhook_id: "c" }] });
+      }
+      return Response.json({ models: [] });
+    }) as typeof globalThis.fetch;
+    const deps = { store: x.store, now: x.now, fetch, horizonMs: 604_800_000 };
+    const target = { sourceId: "s", connectionId: "c", apiKey: "test", connectedAt: at };
+    const first = await replayMissed(deps, target, new AbortController().signal);
+    expect(first.error).toBeNull();
+    expect(retried).toEqual(["b"]);
+    expect(first.revisitAt).not.toBeNull();
+    failing = false;
+    x.to(first.revisitAt);
+    await replayMissed(deps, target, new AbortController().signal);
+    expect(retried).toEqual(["b", "a"]);
+    expect(x.store.replayRecord("a")?.outcome).toBe("retried");
+  });
+
+  test("r3b finding 4: every pull request one lookup finds is recorded before the first link", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    cleanups.push(() => release());
+    const x = await lanes({ fail: { AgentSessionUpdate: [{ hold: held }] } });
+    x.store.insertSession(
+      {
+        sessionId: "s2",
+        organizationId: "org-1",
+        eventSeq: 2,
+        webhookTimestamp: x.now(),
+        sessionUrl: null,
+        issueId: null,
+        issueIdentifier: null,
+        issueTitle: null,
+        teamKey: null,
+      },
+      x.now(),
+    );
+    x.store.patchSession(
+      "s2",
+      { state: "running", threadId: "th2", environmentId: "env2" },
+      x.now(),
+    );
+    x.world.prs.set("env", { number: 1, url: "https://github.com/acme/x/pull/1" });
+    x.world.prs.set("env2", { number: 2, url: "https://github.com/acme/x/pull/2" });
+    const pass = x.run(x.mirror().pullRequests);
+    await waitFor(
+      () => x.store.session("s")?.prUrl ?? x.store.session("s2")?.prUrl ?? null,
+      (url) => url !== null,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The first link is still out: both URLs are already durable.
+    expect([x.store.session("s")?.prUrl, x.store.session("s2")?.prUrl]).toEqual([
+      "https://github.com/acme/x/pull/1",
+      "https://github.com/acme/x/pull/2",
+    ]);
+    release();
+    await pass;
   });
 });

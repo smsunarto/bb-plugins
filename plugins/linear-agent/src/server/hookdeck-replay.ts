@@ -97,12 +97,12 @@ class ApiFailure extends Error {
 }
 
 /**
- * Whether a failure belongs to one request (Hookdeck refused that request)
- * rather than to the whole sweep (unreachable, a server error, the key
+ * Whether a failure belongs to one request (Hookdeck answered that request
+ * with an error) rather than to the whole sweep (unreachable, the key
  * refused, rate limited), which stops the sweep and is retried with it.
  */
 const perRequest = (error: ApiFailure) =>
-  error.status !== null && error.status < 500 && ![401, 403, 429].includes(error.status);
+  error.status !== null && ![401, 403, 429].includes(error.status);
 
 /** A Hookdeck API call with the key; any failure is an ApiFailure. `schema` null skips the body. */
 function hookdeckClient(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSignal) {
@@ -159,7 +159,9 @@ const ingestedAt = (request: typeof RequestModel.Type) =>
  *   the request) are final.
  *
  * A request Hookdeck refuses (a 4xx for that request) counts as an
- * unconfirmed retry of it alone, and the sweep goes on to the next.
+ * unconfirmed retry of it alone; one it fails (a 5xx) is looked at again
+ * after UNCONFIRMED_REVISIT_MS without counting. Either way the sweep goes
+ * on to the next.
  */
 export async function replayMissed(
   deps: ReplayDeps,
@@ -222,9 +224,14 @@ export async function replayMissed(
       await visit(requestId, ingested);
     } catch (error) {
       if (!(error instanceof ApiFailure) || !perRequest(error)) throw error;
+      const record = store.replayRecord(requestId);
       if (error.status === 404 || error.status === 410) {
         store.recordReplay(requestId, "expired", 0, null, deps.now());
-      } else unconfirmed(requestId, store.replayRecord(requestId));
+      } else if ((error.status ?? 0) >= 500) {
+        const attempts = attemptsAfter(record, target.connectedAt) - 1;
+        const next = deps.now() + UNCONFIRMED_REVISIT_MS;
+        store.recordReplay(requestId, "unconfirmed", attempts, next, deps.now());
+      } else unconfirmed(requestId, record);
     }
   };
 

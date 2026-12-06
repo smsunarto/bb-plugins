@@ -30,7 +30,7 @@ import {
   startStateFor,
 } from "./agent-api.ts";
 import { threadPrompt } from "./prompt.ts";
-import type { NewSession, PendingEvent, SessionRow } from "./session-store.ts";
+import { hasThread, type NewSession, type PendingEvent, type SessionRow } from "./session-store.ts";
 import { bbBaseUrl, PLUGIN_ID, projectForTeam, type Settings } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
@@ -51,9 +51,9 @@ export const STALE_HORIZON_MS = 30 * 60_000;
 const ACK_RETRY = { base: 1_000, max: 60_000 };
 /**
  * Start-step retries: 2 s, 6 s, 18 s … at most 10 minutes. A spawn gives up
- * after `attempts` or on a refusal; a running session's link and issue move
- * retry every failure, a refusal included, until they are done or the
- * session stops running.
+ * after `attempts` or on a refusal; the thread's link and issue move retry
+ * every failure, a refusal included, until they are done, also after the
+ * thread is archived or deleted.
  */
 const START_RETRY = { base: 2_000, max: 10 * 60_000, attempts: 8 };
 /** Threads listed per page while looking for an interrupted spawn's thread. */
@@ -196,10 +196,10 @@ export function sessionWorker(deps: SessionDeps) {
       store.patchSession(session.sessionId, { [due]: now() + error.retryAfterMs }, now());
       return Effect.void;
     }
-    // Exactly-once writes (the acknowledgement; a running session's link and
-    // move) stay pending through refusals too: access may come back. Only the
-    // spawn gives up.
-    const exactlyOnce = lane === "ack" || session.state === "running";
+    // Exactly-once writes (the acknowledgement; the thread's link and move,
+    // also after it is archived) stay pending through refusals too: access
+    // may come back. Only the spawn gives up.
+    const exactlyOnce = lane === "ack" || hasThread(session);
     if (exactlyOnce || (error.retry && attempts + 1 < START_RETRY.attempts)) {
       store.patchSession(
         session.sessionId,
@@ -471,7 +471,7 @@ export function sessionWorker(deps: SessionDeps) {
         session = yield* readIssue(session);
         session = yield* ensureThread(session);
       }
-      if (session === null || session.state !== "running") {
+      if (session === null || !hasThread(session)) {
         if (session !== null) store.patchSession(session.sessionId, { startDueAt: null }, now());
         return;
       }

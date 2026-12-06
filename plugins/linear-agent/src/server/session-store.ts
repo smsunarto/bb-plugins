@@ -238,14 +238,17 @@ export const isWorking = (s: SessionRow) =>
 /**
  * The exactly-once writes Linear has not confirmed yet, read from the row:
  * each stays pending, retried with back-off, until Linear has it or the
- * session can no longer get it (the ack lane's stale horizon; a session no
- * longer running for its link and move).
+ * session can no longer get it (the ack lane's stale horizon). A thread's
+ * link and move stay owed after the thread is archived or deleted.
  */
+/** The session's thread was started: it runs, or it ran and was archived or deleted. */
+export const hasThread = (s: SessionRow) => s.state === "running" || s.state === "ended";
+
 export function pendingWrites(s: SessionRow): string[] {
   const pending: string[] = [];
   if (s.state === "new" && s.ackAt === null) pending.push("acknowledgement");
-  if (s.state === "running" && !s.linksSet) pending.push("thread link");
-  if (s.state === "running" && !s.issueChecked) pending.push("issue move");
+  if (hasThread(s) && !s.linksSet) pending.push("thread link");
+  if (hasThread(s) && !s.issueChecked) pending.push("issue move");
   if (s.finalBody !== null) {
     pending.push((JSON.parse(s.finalBody) as { type: string }).type);
   }
@@ -257,7 +260,7 @@ const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (tu
   OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
 /** `pendingWrites(s).length > 0`, for ordering: a session that owes Linear a write is listed first. */
 const PENDING_SQL = `(final_key IS NOT NULL OR (state = 'new' AND ack_at IS NULL)
-  OR (state = 'running' AND (links_set = 0 OR issue_checked = 0))
+  OR (state IN ('running', 'ended') AND (links_set = 0 OR issue_checked = 0))
   OR (pr_url IS NOT NULL AND pr_linked = 0))`;
 
 export type ReplayOutcome =
@@ -507,12 +510,13 @@ function sessionRows(db: () => Database) {
       );
     },
 
-    /** Sessions whose pull request was found and not linked yet, within the same window. */
-    unlinkedPrs(now: number, windowMs: number, limit: number): SessionRow[] {
+    /**
+     * Sessions whose pull request was found and not linked yet, however old:
+     * the lookup window applies only to finding one.
+     */
+    unlinkedPrs(limit: number): SessionRow[] {
       return rows(
-        `${SELECT} WHERE pr_url IS NOT NULL AND pr_linked = 0 AND updated_at >= ?
-        ORDER BY pr_checked_at LIMIT ?`,
-        now - windowMs,
+        `${SELECT} WHERE pr_url IS NOT NULL AND pr_linked = 0 ORDER BY pr_checked_at LIMIT ?`,
         limit,
       );
     },

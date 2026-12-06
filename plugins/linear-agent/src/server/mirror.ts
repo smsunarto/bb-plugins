@@ -365,7 +365,7 @@ export function threadMirror(deps: MirrorDeps) {
    * holds the others.
    */
   const pullRequests = Effect.gen(function* () {
-    const unlinked = store.unlinkedPrs(now(), PR_LOOKUP_WINDOW_MS, PR_BATCH);
+    const unlinked = store.unlinkedPrs(PR_BATCH);
     store.markPrChecked(
       unlinked.map((session) => session.sessionId),
       now(),
@@ -388,12 +388,14 @@ export function threadMirror(deps: MirrorDeps) {
       due.map((session) => session.sessionId),
       now(),
     );
-    for (const session of due) {
+    // Every URL found is recorded before the first link goes out.
+    const found = due.flatMap((session) => {
       const row = rows[session.environmentId as string];
-      if (row?.outcome !== "available") continue;
-      store.patchSession(session.sessionId, { prUrl: row.pullRequest.url }, now());
-      yield* linkPullRequest(session, row.pullRequest.url);
-    }
+      return row?.outcome === "available" ? [{ session, url: row.pullRequest.url }] : [];
+    });
+    for (const { session, url } of found)
+      store.patchSession(session.sessionId, { prUrl: url }, now());
+    for (const { session, url } of found) yield* linkPullRequest(session, url);
   });
 
   return {
