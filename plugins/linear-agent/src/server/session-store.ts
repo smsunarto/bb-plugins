@@ -12,11 +12,14 @@
  *   the issue. Set once the acknowledgement is out.
  * - `mirror_due_at`: post the session's pending final activity, read the
  *   thread's new events, stream a step.
+ * - `inbox_due_at`: act on what Linear's users said (inbox.ts): stop the
+ *   thread, pass a follow-up on, answer a question.
  *
  * What Linear must get exactly once (the acknowledgement, links, the issue
  * move, each turn's response or error) is recorded here before and after it
  * is sent. Streamed thoughts and steps are best effort and never stored.
  */
+import { finalContent } from "./activities.ts";
 import type { Database } from "./store.ts";
 
 /**
@@ -25,11 +28,19 @@ import type { Database } from "./store.ts";
  * `running`: the thread exists and is mirrored. `ended`: the thread was
  * archived or deleted and its events are drained. `failed`: no thread could
  * start. `expired`: past the stale horizon before work started (bb was away,
- * or Linear refused the acknowledgement until then).
+ * or Linear refused the acknowledgement until then). `stopped`: a stop
+ * arrived before the thread started, so none did.
  */
-export type SessionState = "new" | "starting" | "running" | "ended" | "failed" | "expired";
+export type SessionState =
+  | "new"
+  | "starting"
+  | "running"
+  | "ended"
+  | "failed"
+  | "expired"
+  | "stopped";
 
-export type Lane = "ack" | "start" | "mirror";
+export type Lane = "ack" | "start" | "mirror" | "inbox";
 
 /**
  * The thread's root turn as the mirror last read it. `none`: no turn read
@@ -43,6 +54,7 @@ const LANE_COLUMN: Record<Lane, string> = {
   ack: "ack_due_at",
   start: "start_due_at",
   mirror: "mirror_due_at",
+  inbox: "inbox_due_at",
 };
 
 export interface SessionRow {
@@ -85,6 +97,10 @@ export interface SessionRow {
   pumpDoneGen: number;
   /** The root turn the mirror is in (bb's `scope.turnId`), when bb gave one. */
   turnId: string | null;
+  /** Where that turn started. */
+  turnStartSeq: number | null;
+  /** A stop silenced every root turn that started at or before this seq. */
+  quietThroughSeq: number | null;
   turnState: TurnState;
   /** The root turn's last agent message, already redacted. */
   turnMessage: string | null;
@@ -101,6 +117,7 @@ export interface SessionRow {
   finalBody: string | null;
   finalDueAt: number | null;
   mirrorDueAt: number | null;
+  inboxDueAt: number | null;
   lastActivityAt: number | null;
   lastActivityType: string | null;
   activityCount: number;
@@ -152,6 +169,8 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   pumpGen: "pump_gen",
   pumpDoneGen: "pump_done_gen",
   turnId: "turn_id",
+  turnStartSeq: "turn_start_seq",
+  quietThroughSeq: "quiet_through_seq",
   turnState: "turn_state",
   turnMessage: "turn_message",
   failedText: "failed_text",
@@ -160,6 +179,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   finalBody: "final_body",
   finalDueAt: "final_due_at",
   mirrorDueAt: "mirror_due_at",
+  inboxDueAt: "inbox_due_at",
   lastActivityAt: "last_activity_at",
   lastActivityType: "last_activity_type",
   activityCount: "activity_count",
@@ -215,6 +235,8 @@ export interface FinalActivity {
 export interface PumpPage {
   cursorSeq: number;
   turnId: string | null;
+  /** Where the root turn started; null when no turn was read. */
+  turnStartSeq?: number | null;
   turnState: TurnState;
   turnMessage: string | null;
   /** The root turn's end, recorded with the cursor that reached it. */
@@ -249,13 +271,21 @@ export function pendingWrites(s: SessionRow): string[] {
   if (s.state === "new" && s.ackAt === null) pending.push("acknowledgement");
   if (hasThread(s) && !s.linksSet) pending.push("thread link");
   if (hasThread(s) && !s.issueChecked) pending.push("issue move");
-  if (s.finalBody !== null) {
-    pending.push((JSON.parse(s.finalBody) as { type: string }).type);
-  }
+  if (s.finalBody !== null) pending.push(finalContent(s.finalBody).content.type);
   if (s.prUrl !== null && !s.prLinked) pending.push("pull request link");
   return pending;
 }
 
+/** A prompt or interaction of the session owes Linear a reply not yet in the final slot. */
+const OWES_REPLY_SQL = `(EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = agent_sessions.session_id
+    AND p.reply_state = 'owed') OR EXISTS (SELECT 1 FROM session_interactions i
+    WHERE i.session_id = agent_sessions.session_id AND i.reply_state = 'owed'))`;
+/**
+ * A turn a stop silenced (activities.ts `isQuiet`), for the final a pump page
+ * would record; the parameter is that turn's start seq. Checked against the
+ * row as it is now, so a stop that lands during a read still silences it.
+ */
+const QUIET = `(COALESCE(?, 0) <= COALESCE(quiet_through_seq, -1))`;
 const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (turn_state = 'open'
   OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
 /** `pendingWrites(s).length > 0`, for ordering: a session that owes Linear a write is listed first. */
@@ -413,13 +443,30 @@ function sessionRows(db: () => Database) {
      * back-off forgotten (access may have come back while bb was away).
      */
     wakeOnStart(now: number): number {
-      return db()
-        .prepare(
-          `UPDATE agent_sessions SET pump_gen = pump_gen + (state = 'running'), mirror_due_at = ?,
-            final_due_at = MIN(final_due_at, ?), updated_at = ?
-          WHERE state = 'running' OR final_key IS NOT NULL`,
-        )
-        .run(now, now, now).changes;
+      const conn = db();
+      return conn.transaction(() => {
+        // What the inbox owes is due now too: a stop, a follow-up or an answer
+        // that was in flight when bb stopped is looked at again.
+        conn
+          .prepare(
+            `UPDATE session_prompts SET due_at = MIN(COALESCE(due_at, ?), ?),
+              ack_due_at = MIN(ack_due_at, ?) WHERE status != 'done' OR ack_due_at IS NOT NULL`,
+          )
+          .run(now, now, now);
+        conn
+          .prepare(
+            `UPDATE agent_sessions SET inbox_due_at = ? WHERE session_id IN
+              (SELECT session_id FROM session_prompts WHERE status != 'done' OR ack_due_at IS NOT NULL)`,
+          )
+          .run(now);
+        return conn
+          .prepare(
+            `UPDATE agent_sessions SET pump_gen = pump_gen + (state = 'running'), mirror_due_at = ?,
+              final_due_at = MIN(final_due_at, ?), updated_at = ?
+            WHERE state = 'running' OR final_key IS NOT NULL OR ${OWES_REPLY_SQL}`,
+          )
+          .run(now, now, now).changes;
+      })();
     },
 
     /** Running sessions: the ones a start finds mid-thread. */
@@ -540,20 +587,27 @@ function mirrorQueries(db: () => Database) {
     pumpPage(sessionId: string, page: PumpPage, now: number): void {
       db()
         .prepare(
-          `UPDATE agent_sessions SET cursor_seq = MAX(cursor_seq, ?), turn_id = ?, turn_state = ?,
-            turn_message = ?, failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
-            final_key = COALESCE(?, final_key), final_body = COALESCE(?, final_body),
-            final_due_at = CASE WHEN ? IS NULL THEN final_due_at ELSE ? END, updated_at = ?
+          `UPDATE agent_sessions SET cursor_seq = MAX(cursor_seq, ?), turn_id = ?,
+            turn_start_seq = ?, turn_state = ?, turn_message = ?,
+            failed_text = CASE WHEN ? THEN NULL ELSE failed_text END,
+            final_key = CASE WHEN ${QUIET} THEN final_key ELSE COALESCE(?, final_key) END,
+            final_body = CASE WHEN ${QUIET} THEN final_body ELSE COALESCE(?, final_body) END,
+            final_due_at = CASE WHEN ${QUIET} OR ? IS NULL THEN final_due_at ELSE ? END,
+            updated_at = ?
           WHERE session_id = ?`,
         )
         .run(
           page.cursorSeq,
           page.turnId,
+          page.turnStartSeq ?? null,
           page.turnState,
           page.turnMessage,
           page.clearFailed ? 1 : 0,
+          page.turnStartSeq ?? null,
           page.final?.key ?? null,
+          page.turnStartSeq ?? null,
           page.final?.body ?? null,
+          page.turnStartSeq ?? null,
           page.final?.key ?? null,
           now,
           now,
@@ -572,7 +626,9 @@ function mirrorQueries(db: () => Database) {
 
     /**
      * Ends the session with `state`, and records the error that tells Linear
-     * why as its final activity (unless one is already pending), due now.
+     * why as its final activity (unless one is already pending), due now. A
+     * session a stop ended first keeps its state: a start-lane step that read
+     * the row before the stop must not overwrite it.
      */
     endSession(
       sessionId: string,
@@ -586,7 +642,7 @@ function mirrorQueries(db: () => Database) {
           `UPDATE agent_sessions SET state = ?, error = ?, ack_due_at = NULL, start_due_at = NULL,
             final_key = COALESCE(final_key, ?), final_body = COALESCE(final_body, ?),
             final_due_at = COALESCE(final_due_at, ?), mirror_due_at = ?, updated_at = ?
-          WHERE session_id = ?`,
+          WHERE session_id = ? AND state != 'stopped'`,
         )
         .run(state, error, final.key, final.body, now, now, now, sessionId);
     },
@@ -604,19 +660,21 @@ function mirrorQueries(db: () => Database) {
     /**
      * Sets the mirror's next deadline from the row as it is now, in one
      * statement, so a bump that landed while the step ran is never lost: a
-     * pending final's own retry time first (new events never cut it short),
-     * then unread events (now), else `wantAt` (a throttled step, or null).
+     * pending final's own retry time first (new events never cut it short;
+     * `wantAt`, a heartbeat, may come sooner), then unread events or an owed
+     * reply (now), else `wantAt` (a throttled step, or null).
      */
     finishMirror(sessionId: string, wantAt: number | null, now: number): void {
       db()
         .prepare(
           `UPDATE agent_sessions SET mirror_due_at = CASE
-              WHEN final_key IS NOT NULL THEN final_due_at
+              WHEN final_key IS NOT NULL THEN MIN(final_due_at, COALESCE(?, final_due_at))
               WHEN state = 'running' AND pump_gen > pump_done_gen THEN ?
+              WHEN ${OWES_REPLY_SQL} THEN ?
               ELSE ? END
           WHERE session_id = ?`,
         )
-        .run(now, wantAt, sessionId);
+        .run(wantAt, now, now, wantAt, sessionId);
     },
   };
 }

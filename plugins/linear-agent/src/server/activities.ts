@@ -30,6 +30,9 @@ export const LIMITS = {
   thought: 2_000,
   response: 50_000,
   error: 4_000,
+  elicitation: 10_000,
+  /** Linear's limit on a `select` option's label and value. */
+  option: 256,
 } as const;
 
 const SECRET_PATTERNS: RegExp[] = [
@@ -268,7 +271,29 @@ export type ActivityContent =
   | { type: "thought"; body: string }
   | { type: "action"; action: string; parameter: string; result?: string }
   | { type: "response"; body: string }
-  | { type: "error"; body: string };
+  | { type: "error"; body: string }
+  | { type: "elicitation"; body: string };
+
+/** A final activity's signal: `select` offers the options of an elicitation. */
+export interface ActivitySignal {
+  signal: "select";
+  signalMetadata: { options: Array<{ label: string; value: string }> };
+}
+
+/** A final activity as stored: its content, with the signal when it has one. */
+export interface FinalContent {
+  content: ActivityContent;
+  signal?: ActivitySignal;
+}
+
+/**
+ * Reads a stored final's body: plain content (phase 2 rows, and every final
+ * without a signal), or `{ content, signal }`.
+ */
+export function finalContent(body: string): FinalContent {
+  const parsed = JSON.parse(body) as ActivityContent | FinalContent;
+  return "content" in parsed ? parsed : { content: parsed };
+}
 
 /** A streamed thought or step: best effort, never stored. `key` names its event. */
 export interface Step {
@@ -280,6 +305,8 @@ export interface Step {
 /** The root turn as a read of thread events leaves it (session-store.ts). */
 export interface TurnRead {
   turnId: string | null;
+  /** The seq of the root turn's `turn/started`, which says whether a stop silenced it. */
+  turnStartSeq: number | null;
   turnState: TurnState;
   /** The root turn's last agent message, redacted. */
   turnMessage: string | null;
@@ -295,10 +322,23 @@ export interface PageRead extends TurnRead {
   step: Step | null;
 }
 
-const final = (key: string, content: ActivityContent): FinalActivity => ({
+export const final = (
+  key: string,
+  content: ActivityContent,
+  signal?: ActivitySignal,
+): FinalActivity => ({
   key,
-  body: JSON.stringify(content),
+  body: JSON.stringify(signal === undefined ? content : { content, signal }),
 });
+
+/**
+ * Whether a stop silenced the root turn: one that started at or before the
+ * last event of the thread when the stop went through (`quietThrough`). It
+ * streams nothing and its end posts nothing; the stop's own response is its
+ * answer.
+ */
+export const isQuiet = (turn: { turnStartSeq: number | null }, quietThrough: number | null) =>
+  quietThrough !== null && (turn.turnStartSeq ?? 0) <= quietThrough;
 
 const responseBody = (text: string | null, known: readonly string[]) =>
   clip(
@@ -393,14 +433,21 @@ function rootTurnEnd(
  * turn's end, so its response is recorded with the cursor that reached it and
  * nothing after it is read until it is posted. A completed turn without an
  * agent message of its own says so; it never borrows another turn's output.
+ * A turn a stop silenced (`isQuiet`) yields no step, message or final.
  */
 export function readPage(
   events: readonly EventRow[],
-  from: TurnRead & { cursorSeq: number },
+  from: Omit<TurnRead, "turnStartSeq"> & {
+    cursorSeq: number;
+    turnStartSeq?: number | null;
+    quietThroughSeq?: number | null;
+  },
   known: readonly string[],
 ): PageRead {
+  const quietThrough = from.quietThroughSeq ?? null;
   let turn: TurnRead = {
     turnId: from.turnId,
+    turnStartSeq: from.turnStartSeq ?? null,
     turnState: from.turnState,
     turnMessage: from.turnMessage,
   };
@@ -408,24 +455,60 @@ export function readPage(
   let step: Step | null = null;
   for (const event of events) {
     cursorSeq = Math.max(cursorSeq, Number(event.seq));
-    const data = isRecord(event.data) ? event.data : {};
-    const scoped = scopeTurn(event);
-    const ofOtherTurn = scoped !== null && turn.turnId !== null && scoped !== turn.turnId;
-    if (event.type === "turn/started") {
-      if (!nestedMark(data)) turn = { turnId: scoped, turnState: "open", turnMessage: null };
-    } else if (event.type === "turn/completed") {
-      if (ofOtherTurn || nestedMark(data)) continue;
-      const end = rootTurnEnd(event, data, turn, known);
-      turn = end.turn;
-      if (end.final !== null) return { ...turn, cursorSeq, final: end.final, step: null };
-    } else if (isRecord(data.item)) {
-      const item = data.item;
-      if (item.type !== "agentMessage") step = itemStep(event, item, known) ?? step;
-      else if (rootMessage(event, data, item, ofOtherTurn)) turn = withMessage(turn, item, known);
-    }
+    const read = readEvent(event, turn, isQuiet(turn, quietThrough), known);
+    turn = read.turn;
+    if (read.final !== null) return { ...turn, cursorSeq, final: read.final, step: null };
+    if (isQuiet(turn, quietThrough)) step = null;
+    else step = read.step ?? step;
   }
   return { ...turn, cursorSeq, final: null, step };
 }
+
+/** One event's effect on the root turn: its new state, the turn's end, or a step. */
+function readEvent(
+  event: EventRow,
+  turn: TurnRead,
+  quiet: boolean,
+  known: readonly string[],
+): { turn: TurnRead; final: FinalActivity | null; step: Step | null } {
+  const none = { turn, final: null, step: null };
+  const data = isRecord(event.data) ? event.data : {};
+  const scoped = scopeTurn(event);
+  const ofOtherTurn = scoped !== null && turn.turnId !== null && scoped !== turn.turnId;
+  if (event.type === "turn/started") {
+    return nestedMark(data) ? none : { ...none, turn: startedTurn(event, scoped) };
+  }
+  if (event.type === "turn/completed") {
+    if (ofOtherTurn || nestedMark(data)) return none;
+    return {
+      ...(quiet ? quietEnd(turn, data) : rootTurnEnd(event, data, turn, known)),
+      step: null,
+    };
+  }
+  if (!isRecord(data.item) || quiet) return none;
+  const item = data.item;
+  if (item.type !== "agentMessage") return { ...none, step: itemStep(event, item, known) };
+  return rootMessage(event, data, item, ofOtherTurn)
+    ? { ...none, turn: withMessage(turn, item, known) }
+    : none;
+}
+
+const startedTurn = (event: EventRow, turnId: string | null): TurnRead => ({
+  turnId,
+  turnStartSeq: Number(event.seq),
+  turnState: "open",
+  turnMessage: null,
+});
+
+/** A stopped turn ends without a word: the stop's response answered it. */
+const quietEnd = (turn: TurnRead, data: Record<string, unknown>) => ({
+  turn: {
+    ...turn,
+    turnState: str(data.status) === "completed" ? ("done" as const) : ("failed" as const),
+    turnMessage: null,
+  },
+  final: null,
+});
 
 /** The error that answers a thread bb reports failed outside any turn the mirror read. */
 export function failureFinal(cursorSeq: number, text: string | null, known: readonly string[]) {

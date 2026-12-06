@@ -16,18 +16,28 @@
  * gate refuses, or that is waiting when bb stops is dropped, never retried.
  * After a start, a session already running reads its history for finals only,
  * until it has caught up: its steps from then are history, not news.
+ *
+ * The conversation: what a prompt or a bb interaction owes Linear (a stop's
+ * response, an elicitation, a notice) moves into the final slot once the
+ * thread's events are read up to now, so it lands after the turn ends that
+ * came before it. A turn a stop silenced streams nothing and posts no final.
+ * While a turn runs with nothing pending, a heartbeat `thought` goes out after
+ * HEARTBEAT_MS without activity, so Linear never marks the session stale (30
+ * minutes).
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import { z } from "zod";
 import {
-  type ActivityContent,
   type EventRow,
   failureFinal,
+  finalContent,
+  isQuiet,
   readPage,
   type Step,
 } from "./activities.ts";
 import { addSessionUrls, createActivity, postActivity } from "./agent-api.ts";
+import { classifyInteraction, type PendingInteraction } from "./conversation.ts";
 import type { SessionRow } from "./session-store.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
@@ -42,6 +52,13 @@ const MAX_PAGES = 5;
 const MAX_FINALS = 3;
 /** The gap between two streamed steps of one session. */
 export const STEP_INTERVAL_MS = 5_000;
+/**
+ * A running turn with no activity for this long gets a heartbeat thought:
+ * well inside the 30 minutes after which Linear marks a session stale.
+ */
+export const HEARTBEAT_MS = 20 * 60_000;
+/** A heartbeat that failed or was refused is tried again after this. */
+const HEARTBEAT_RETRY_MS = 60_000;
 /**
  * Back-off after a failed read or final post: 2 s, 6 s, 18 s … at most 5
  * minutes, or an hour while Linear refuses the post (a start retries at once).
@@ -84,6 +101,8 @@ export function threadMirror(deps: MirrorDeps) {
   const failures = new Map<string, number>();
   /** Sessions running when bb started that have not read up to now yet: no steps from history. */
   const catchingUp = new Set(store.runningSessionIds());
+  /** A failed heartbeat's retry time, per session. */
+  const beatRetryAt = new Map<string, number>();
 
   const readFailed = (what: string) => (error: unknown) =>
     new StepFailed({ message: `${what}: ${errorText(error)}`, retry: true });
@@ -115,6 +134,8 @@ export function threadMirror(deps: MirrorDeps) {
         try: () => deps.sdk.threads.get({ threadId }),
         catch: readFailed("reading the thread"),
       });
+      // `interaction.pending` is not replayed to a plugin that was not running.
+      yield* reconcileInteractions(session, threadId);
       statusRead.add(session.sessionId);
       if (thread.archivedAt || thread.deletedAt) {
         store.patchSession(session.sessionId, { threadGone: true }, now());
@@ -126,6 +147,65 @@ export function threadMirror(deps: MirrorDeps) {
     });
 
   /**
+   * Records a pending interaction of the session's thread, owing its
+   * elicitation or its notice (conversation.ts decides which). One of a turn a
+   * stop silenced is left to bb.
+   */
+  const recordInteraction = (
+    session: SessionRow,
+    interaction: PendingInteraction,
+  ): string | null => {
+    if (
+      isQuiet(session, session.quietThroughSeq) &&
+      interaction.turnId !== null &&
+      interaction.turnId === session.turnId
+    ) {
+      return null;
+    }
+    const classified = classifyInteraction(interaction, session.threadUrl, deps.secrets());
+    const inserted = store.insertInteraction(
+      {
+        interactionId: interaction.id,
+        sessionId: session.sessionId,
+        threadId: interaction.threadId,
+        turnId: interaction.turnId ?? null,
+        relay: classified.relay,
+        reason: classified.reason,
+        spec: classified.relay ? JSON.stringify(classified.spec) : null,
+        reply: classified.relay ? classified.ask : classified.notice,
+      },
+      now(),
+    );
+    if (!inserted) return null;
+    // A step waiting to stream would land after the question and hide it.
+    pendingStep.delete(session.sessionId);
+    return `Linear session ${session.sessionId}: bb interaction ${interaction.id} ${classified.relay ? "relayed as an elicitation" : `kept in bb (${classified.reason})`}`;
+  };
+
+  /**
+   * Matches the session's interactions to what bb has pending now: new ones
+   * are recorded, and open ones bb no longer has (answered in bb, or their
+   * turn ended) are closed, so an answer from Linear goes on as a follow-up.
+   */
+  const reconcileInteractions = (session: SessionRow, threadId: string) =>
+    Effect.gen(function* () {
+      const pending = yield* Effect.tryPromise({
+        try: () => deps.sdk.threads.interactions.list({ threadId }),
+        catch: readFailed("reading the thread's pending interactions"),
+      });
+      const ids = new Set(pending.map((interaction) => interaction.id));
+      for (const open of store.openInteractions(session.sessionId)) {
+        if (!ids.has(open.interactionId)) {
+          store.setInteractionStatus(open.interactionId, "gone", now());
+        }
+      }
+      for (const interaction of pending) {
+        const recorded = recordInteraction(session, interaction);
+        if (recorded !== null) yield* Effect.logInfo(recorded);
+      }
+    });
+
+  /**
    * Posts the session's final activity when it is due. Only Linear having it
    * frees the slot; a failure or refusal sets its own retry time, which new
    * thread events never move.
@@ -133,17 +213,21 @@ export function threadMirror(deps: MirrorDeps) {
   const postFinal = (session: SessionRow & { finalKey: string; finalBody: string }) =>
     Effect.gen(function* () {
       if ((session.finalDueAt ?? 0) > now()) return false;
-      const content = JSON.parse(session.finalBody) as ActivityContent;
+      const { content, signal } = finalContent(session.finalBody);
+      // Linear has the activity no earlier than this: an answer to an
+      // elicitation is one Linear wrote after it (conversation-store.ts `answerable`).
+      const sentAt = now();
       const outcome = yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
         key: session.finalKey,
         content,
+        ...(signal ? { signal } : {}),
       }).pipe(
         Effect.mapError((error) => fromLinear(error, `posting the ${content.type}`)),
         Effect.result,
       );
       if (outcome._tag === "Success") {
-        store.clearFinal(session.sessionId, session.finalKey, now());
+        store.finalPosted(session.sessionId, session.finalKey, sentAt, now());
         store.recordActivity(session.sessionId, content.type, now());
         store.noteWritten(session.sessionId);
         failures.delete(session.sessionId);
@@ -172,12 +256,14 @@ export function threadMirror(deps: MirrorDeps) {
   const finishDrain = (sessionId: string) => {
     const session = store.session(sessionId);
     if (session === null || session.failedText === null) return;
-    const answered = session.turnState === "failed";
+    // A stopped turn's failure is answered by the stop's response.
+    const answered = session.turnState === "failed" || isQuiet(session, session.quietThroughSeq);
     store.pumpPage(
       sessionId,
       {
         cursorSeq: session.cursorSeq,
         turnId: session.turnId,
+        turnStartSeq: session.turnStartSeq,
         turnState: "failed",
         turnMessage: null,
         final: answered
@@ -233,7 +319,14 @@ export function threadMirror(deps: MirrorDeps) {
   const streamStep = (session: SessionRow) =>
     Effect.gen(function* () {
       const step = pendingStep.get(session.sessionId);
-      if (step === undefined || session.finalKey !== null || session.state !== "running") {
+      if (
+        step === undefined ||
+        session.finalKey !== null ||
+        session.state !== "running" ||
+        isQuiet(session, session.quietThroughSeq) ||
+        store.openInteractions(session.sessionId).length > 0
+      ) {
+        // Silenced, or a person is asked: a step would end `awaitingInput`.
         pendingStep.delete(session.sessionId);
         return null;
       }
@@ -276,11 +369,82 @@ export function threadMirror(deps: MirrorDeps) {
           if (!posted) return;
           continue;
         }
-        if (session.state !== "running" || session.threadId === null) return;
-        yield* checkStatus(session, session.threadId);
-        if (session.pumpGen <= session.pumpDoneGen) return;
-        if ((yield* pump(session, session.threadId)) !== "final") return;
+        const read = yield* readThread(session);
+        if (read === "final") continue;
+        if (read === "busy") return;
+        // Read up to now: what the conversation owes goes next, in order.
+        if (!store.slotReply(sessionId, now())) return;
+        // A step read before the reply must not land after it.
+        pendingStep.delete(sessionId);
       }
+    });
+
+  /**
+   * Reads a running session's new thread events: `final` when a turn's end
+   * was recorded, `busy` when more events came meanwhile, else `idle`.
+   */
+  const readThread = (session: SessionRow) =>
+    Effect.gen(function* () {
+      if (session.state !== "running" || session.threadId === null) return "idle" as const;
+      yield* checkStatus(session, session.threadId);
+      if (session.pumpGen <= session.pumpDoneGen) return "idle" as const;
+      if (store.openInteractions(session.sessionId).length > 0) {
+        yield* reconcileInteractions(session, session.threadId);
+      }
+      if ((yield* pump(session, session.threadId)) === "final") return "final" as const;
+      const after = store.session(session.sessionId);
+      // The drain answered a failure bb reported (`finishDrain`): post it now.
+      if (after?.finalKey) return "final" as const;
+      // Events arrived while reading: read them before a reply goes out.
+      return after !== null && after.pumpGen > after.pumpDoneGen
+        ? ("busy" as const)
+        : ("idle" as const);
+    });
+
+  /**
+   * When a heartbeat is due, or null: a turn runs, nothing waits on a person
+   * or on Linear, and the stop did not silence it.
+   */
+  const heartbeatAt = (session: SessionRow) => {
+    if (
+      session.state !== "running" ||
+      session.turnState !== "open" ||
+      session.finalKey !== null ||
+      isQuiet(session, session.quietThroughSeq) ||
+      store.openInteractions(session.sessionId).length > 0
+    ) {
+      beatRetryAt.delete(session.sessionId);
+      return null;
+    }
+    const last = Math.max(session.lastActivityAt ?? 0, session.ackAt ?? 0, session.createdAt);
+    return Math.max(last + HEARTBEAT_MS, beatRetryAt.get(session.sessionId) ?? 0);
+  };
+
+  /**
+   * Posts the heartbeat when due; returns when the next one is due. Best
+   * effort, inside the workspace's rate gate; a failure is tried again a
+   * minute later, well before the stale horizon.
+   */
+  const heartbeat = (session: SessionRow) =>
+    Effect.gen(function* () {
+      const at = heartbeatAt(session);
+      if (at === null || at > now()) return at;
+      const posted = yield* createActivity(session.organizationId, {
+        sessionId: session.sessionId,
+        key: `beat:${now()}`,
+        content: { type: "thought", body: "Still working on this in bb." },
+        ephemeral: true,
+      }).pipe(Effect.result);
+      if (posted._tag === "Success") {
+        beatRetryAt.delete(session.sessionId);
+        store.recordActivity(session.sessionId, "thought", now());
+        return now() + HEARTBEAT_MS;
+      }
+      beatRetryAt.set(session.sessionId, now() + HEARTBEAT_RETRY_MS);
+      yield* Effect.logDebug(
+        `Heartbeat for Linear session ${session.sessionId} failed: ${posted.failure._tag}`,
+      );
+      return now() + HEARTBEAT_RETRY_MS;
     });
 
   /** The mirror lane's step for one session. Sets its next deadline before it returns. */
@@ -298,8 +462,10 @@ export function threadMirror(deps: MirrorDeps) {
         // Archived or deleted, and everything it said is posted.
         store.patchSession(session.sessionId, { state: "ended" }, now(), "running");
       }
-      const wantAt = yield* streamStep(store.session(initial.sessionId) ?? session);
-      store.finishMirror(initial.sessionId, wantAt, now());
+      const stepAt = yield* streamStep(store.session(initial.sessionId) ?? session);
+      const beatAt = yield* heartbeat(store.session(initial.sessionId) ?? session);
+      const wants = [stepAt, beatAt].filter((at): at is number => at !== null);
+      store.finishMirror(initial.sessionId, wants.length > 0 ? Math.min(...wants) : null, now());
     }).pipe(
       Effect.catchTag("StepFailed", (error) =>
         Effect.gen(function* () {
@@ -401,6 +567,7 @@ export function threadMirror(deps: MirrorDeps) {
   return {
     step,
     pullRequests,
+    recordInteraction,
     /** The thread has new events (or ended a turn, or failed): pump its session. */
     onThreadChange(
       session: SessionRow,

@@ -213,9 +213,23 @@ export interface ThreadWorld {
   onSpawn?: () => void;
   /** Event reads to fail before they work, per thread. */
   failEventReads: Map<string, number>;
-  /** A read of this thread's events waits for this promise. */
+  /** A read of this thread's turns (the mirror's) waits for this promise. */
   holdEvents: Map<string, Promise<void>>;
   eventReads: string[];
+  /** Pending interactions by thread, as bb reports them; `list` returns the pending ones. */
+  interactions: Map<string, Array<Record<string, unknown> & { id: string; status: string }>>;
+  /** Every `threads.send`, `threads.stop` and `interactions.resolve` call, in order. */
+  sends: Array<{ threadId: string; mode: string; text: string }>;
+  stops: string[];
+  resolves: Array<{ threadId: string; interactionId: string; resolution: unknown }>;
+  /** Queued messages by thread. */
+  queued: Map<string, Array<{ content: Array<{ type: "text"; text: string }> }>>;
+  /** Calls to fail before they work, by method. */
+  failCalls: Map<"send" | "stop" | "resolve", number>;
+  /** The status `threads.stop` reports. */
+  stopStatus: string;
+  /** Called as each send is recorded, before it returns. */
+  onSend?: (args: { threadId: string; text: string }) => void;
 }
 
 export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
@@ -231,12 +245,36 @@ export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
     failEventReads: new Map(),
     holdEvents: new Map(),
     eventReads: [],
+    interactions: new Map(),
+    sends: [],
+    stops: [],
+    resolves: [],
+    queued: new Map(),
+    failCalls: new Map(),
+    stopStatus: "idle",
     ...partial,
   };
 }
 
 const page = <T>(items: readonly T[], args: { limit?: number; offset?: number }) =>
   items.slice(args.offset ?? 0, (args.offset ?? 0) + Math.min(args.limit ?? 200, 200));
+
+/** Throws once while `world.failCalls` holds a count for `method`. */
+function maybeFail(world: ThreadWorld, method: "send" | "stop" | "resolve") {
+  const left = world.failCalls.get(method) ?? 0;
+  if (left > 0) {
+    world.failCalls.set(method, left - 1);
+    throw new Error(`HTTP 409: ${method} refused for now`);
+  }
+}
+
+/** Appends an event to a thread, after its last one. */
+export function appendEvent(world: ThreadWorld, threadId: string, event: Omit<EventRow, "seq">) {
+  const rows = world.events.get(threadId) ?? [];
+  const seq = (rows.at(-1)?.seq ?? 0) + 1;
+  world.events.set(threadId, [...rows, { ...event, seq }]);
+  return seq;
+}
 
 /** bb's thread SDK as the plugin uses it, over `world`. */
 export function threadSdk(world: ThreadWorld) {
@@ -254,14 +292,70 @@ export function threadSdk(world: ThreadWorld) {
           status: "active",
         });
       },
+      send: async (args: {
+        threadId: string;
+        mode: string;
+        input: Array<{ type: string; text: string }>;
+      }) => {
+        maybeFail(world, "send");
+        const text = args.input.map((part) => part.text).join("\n");
+        world.sends.push({ threadId: args.threadId, mode: args.mode, text });
+        // As bb records every send.
+        appendEvent(world, args.threadId, {
+          type: "client/turn/requested",
+          data: { input: args.input },
+          scope: { kind: "thread" },
+        });
+        world.onSend?.({ threadId: args.threadId, text });
+        return { ok: true, delivery: "sent", messageSequence: null };
+      },
+      stop: async (args: { threadId: string }) => {
+        maybeFail(world, "stop");
+        world.stops.push(args.threadId);
+        return { ok: true, status: world.stopStatus };
+      },
+      queuedMessages: {
+        list: async (args: { threadId: string }) => world.queued.get(args.threadId) ?? [],
+      },
+      interactions: {
+        list: async (args: { threadId: string }) =>
+          (world.interactions.get(args.threadId) ?? []).filter((i) => i.status === "pending"),
+        get: async (args: { threadId: string; interactionId: string }) => {
+          const found = (world.interactions.get(args.threadId) ?? []).find(
+            (i) => i.id === args.interactionId,
+          );
+          if (!found) throw new Error("interaction_not_found");
+          return found;
+        },
+        resolve: async (args: { threadId: string; interactionId: string; resolution: unknown }) => {
+          maybeFail(world, "resolve");
+          const found = (world.interactions.get(args.threadId) ?? []).find(
+            (i) => i.id === args.interactionId,
+          );
+          if (!found || found.status !== "pending") throw new Error("HTTP 409: not pending");
+          world.resolves.push(args);
+          found.status = "resolved";
+          found.resolution = args.resolution;
+          return { ok: true };
+        },
+      },
       events: {
-        list: async (args: { threadId: string; afterSeq?: string; limit?: string }) => {
+        list: async (args: {
+          threadId: string;
+          afterSeq?: string;
+          limit?: string;
+          order?: string;
+          types?: readonly string[];
+        }) => {
           world.eventReads.push(args.threadId);
           // As bb 0.51 does.
           if (Number(args.limit ?? 100) > 100) {
             throw new Error("HTTP 400: Thread event limit cannot exceed 100");
           }
-          const hold = world.holdEvents.get(args.threadId);
+          // Only the mirror's reads (of turns) wait; the inbox's own reads go on.
+          const hold = args.types?.includes("turn/started")
+            ? world.holdEvents.get(args.threadId)
+            : undefined;
           if (hold) await hold;
           const failures = world.failEventReads.get(args.threadId) ?? 0;
           if (failures > 0) {
@@ -269,9 +363,13 @@ export function threadSdk(world: ThreadWorld) {
             throw new Error("HTTP 503: bb is busy");
           }
           const rows = world.events.get(args.threadId) ?? world.events.get("default") ?? [];
-          return rows
-            .filter((row) => row.seq > Number(args.afterSeq ?? 0))
-            .slice(0, Number(args.limit ?? 100));
+          const matching = rows.filter(
+            (row) =>
+              row.seq > Number(args.afterSeq ?? 0) &&
+              (args.types === undefined || args.types.includes(row.type)),
+          );
+          const ordered = args.order === "desc" ? [...matching].reverse() : matching;
+          return ordered.slice(0, Number(args.limit ?? 100));
         },
       },
       output: async () => ({ output: "fallback output" }),

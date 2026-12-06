@@ -1,5 +1,5 @@
 /**
- * Runs the session lanes (sessions.ts, mirror.ts) and the Hookdeck replay
+ * Runs the session lanes (sessions.ts, mirror.ts, inbox.ts) and the Hookdeck replay
  * (hookdeck-replay.ts): bb's thread events, the scheduler service, and the
  * tunnel's connect hook.
  *
@@ -15,6 +15,7 @@ import { Effect, FiberSet, Queue } from "effect";
 import type { ReplayStatus } from "./cli.ts";
 import type { TunnelStatus } from "./hookdeck.ts";
 import { type ReplayTarget, replayMissed } from "./hookdeck-replay.ts";
+import { sessionInbox } from "./inbox.ts";
 import type { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
 import { PR_POLL_MS, threadMirror } from "./mirror.ts";
@@ -27,10 +28,16 @@ import { MAX_AGE_MS } from "./webhook.ts";
 
 /**
  * Steps run at once per lane. Acknowledgements are one quick Linear call;
- * starts spend seconds provisioning a worktree; mirror steps are per session.
+ * starts spend seconds provisioning a worktree; mirror and inbox steps are per
+ * session, the inbox's mostly quick bb calls (stop, send, resolve).
  */
-const PERMITS: Record<Lane, number> = { ack: 8, start: 4, mirror: 8 };
-const DUE_COLUMN = { ack: "ackDueAt", start: "startDueAt", mirror: "mirrorDueAt" } as const;
+const PERMITS: Record<Lane, number> = { ack: 8, start: 4, mirror: 8, inbox: 8 };
+const DUE_COLUMN = {
+  ack: "ackDueAt",
+  start: "startDueAt",
+  mirror: "mirrorDueAt",
+  inbox: "inboxDueAt",
+} as const;
 const LANES = Object.keys(PERMITS) as Lane[];
 /** The scheduler's longest sleep with nothing due. */
 const IDLE_MS = 60_000;
@@ -93,15 +100,19 @@ export function registerSessions(
     track: (session) => {
       if (session.threadId !== null) runningThreads.add(session.threadId);
       store.notePump(session.sessionId, now());
+      // Follow-ups and a stop that waited for the thread go now.
+      store.wakeInbox(session.sessionId, now());
       // A new thread may reuse a branch that already has a pull request.
       prSoon(2_000);
       wake();
     },
   });
+  const inbox = sessionInbox({ sdk: bb.sdk, store, now, secrets });
   const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {
     ack: worker.ack,
     start: worker.start,
     mirror: mirror.step,
+    inbox: inbox.step,
   };
 
   const changed = (threadId: string, change: Parameters<typeof mirror.onThreadChange>[1]) => {
@@ -128,6 +139,14 @@ export function registerSessions(
     if (session !== null) mirror.onGone(session);
     wake();
   };
+  bb.events.on("interaction.pending", ({ thread, interaction }) => {
+    if (!runningThreads.has(thread.id)) return;
+    const session = store.sessionByThread(thread.id);
+    if (session === null || session.state !== "running") return;
+    const recorded = mirror.recordInteraction(session, interaction);
+    if (recorded !== null) runtime.fork(Effect.logInfo(recorded));
+    wake();
+  });
   bb.events.on("thread.archived", gone);
   bb.events.on("thread.deleted", gone);
 
@@ -156,6 +175,7 @@ export function registerSessions(
     ack: new Set(),
     start: new Set(),
     mirror: new Set(),
+    inbox: new Set(),
   };
   let prRunning = false;
 
@@ -219,6 +239,7 @@ export function registerSessions(
       for (const id of store.runningThreadIds()) runningThreads.add(id);
       while (true) {
         while (worker.ingest() > 0) {}
+        for (const problem of worker.drainProblems()) yield* Effect.logError(problem);
         const at = now();
         for (const lane of LANES) yield* dispatch(fibers, lane, at);
         yield* pullRequestPass(fibers, at);

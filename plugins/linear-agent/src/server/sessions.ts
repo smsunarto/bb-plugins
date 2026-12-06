@@ -21,6 +21,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Option, Schema } from "effect";
 import { clip, sessionEndFinal } from "./activities.ts";
+import { decodePrompted, stopReply } from "./conversation.ts";
 import {
   addSessionUrls,
   postActivity,
@@ -143,17 +144,21 @@ const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the is
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
 
-  /** Ends the session; its error is the final activity the mirror posts. */
+  /**
+   * Ends the session; its error is the final activity the mirror posts. A
+   * follow-up or stop that waited for the thread is answered now.
+   */
   const end = (session: SessionRow, state: "failed" | "expired", body: string) =>
-    Effect.sync(() =>
+    Effect.sync(() => {
       store.endSession(
         session.sessionId,
         state,
         sessionEndFinal(state, body, deps.secrets()),
         body,
         now(),
-      ),
-    ).pipe(
+      );
+      store.wakeInbox(session.sessionId, now());
+    }).pipe(
       Effect.andThen(Effect.logWarning(`Linear session ${session.sessionId} ${state}: ${body}`)),
     );
 
@@ -163,12 +168,53 @@ export function sessionWorker(deps: SessionDeps) {
       ? `bb received this request ${Math.round(age / 60_000)} minutes after it was sent, past Linear's 30-minute stale horizon (bb was offline or unreachable), so it did not start work. Mention bb again to start now.`
       : `bb could not acknowledge this request within Linear's 30-minute stale horizon (${session.error}), so it did not start work. Mention bb again to start now.`;
 
-  /** Ingest: every logged event becomes a session row or an outcome. Synchronous. */
+  /**
+   * A stop that came for a session whose thread has not started: the session
+   * ends `stopped` and no thread starts. Done here, synchronously, before the
+   * lanes are dispatched, so it beats the start lane's claim.
+   */
+  const stopIfNew = (sessionId: string) =>
+    store.stopBeforeStart(sessionId, "new", stoppedBeforeStart, now());
+  const stoppedBeforeStart = (stopActivityId: string, superseded: number) =>
+    stopReply(stopActivityId, "before-start", superseded);
+  /** What ingest could not read, logged by the scheduler (ingest is synchronous). */
+  const problems: string[] = [];
+
+  /** The conversation's prompts for the session are due in the inbox lane. */
+  const promptsArrived = (sessionId: string) => {
+    if (store.session(sessionId) === null) return;
+    stopIfNew(sessionId);
+    store.wakeInbox(sessionId, now());
+  };
+
+  /** A `prompted` event: recorded once by Linear's activity id, then the inbox acts on it. */
+  const ingestPrompted = (event: PendingEvent) => {
+    const prompted = decodePrompted(event.payload);
+    if (prompted === null) {
+      store.finishEvent(event.seq, "invalid", now());
+      problems.push(`Linear webhook event ${event.seq}: a prompted event bb cannot read`);
+      return;
+    }
+    if (store.installation(prompted.organizationId) === null) {
+      store.finishEvent(event.seq, "not-installed", now());
+      return;
+    }
+    const inserted = store.insertPrompt({ ...prompted, eventSeq: event.seq }, now());
+    store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
+    // A prompt for a session not recorded yet waits for its `created` event.
+    if (inserted) promptsArrived(prompted.sessionId);
+  };
+
+  /** Ingest: every logged event becomes a session row, a prompt, or an outcome. Synchronous. */
   const ingest = (): number => {
     const events = store.pendingEvents(100);
     for (const event of events) {
+      if (event.type === "AgentSessionEvent" && event.action === "prompted") {
+        ingestPrompted(event);
+        continue;
+      }
       if (event.type !== "AgentSessionEvent" || event.action !== "created") {
-        // Other events (prompted, inbox, permissions) belong to later phases.
+        // Other events (inbox, permissions) belong to later phases.
         store.finishEvent(event.seq, "ignored", now());
         continue;
       }
@@ -180,6 +226,9 @@ export function sessionWorker(deps: SessionDeps) {
       } else {
         const inserted = store.insertSession(newSession(event, created.value), now());
         store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
+        if (inserted && store.openPrompts(created.value.agentSession.id).length > 0) {
+          promptsArrived(created.value.agentSession.id);
+        }
       }
     }
     return events.length;
@@ -222,7 +271,9 @@ export function sessionWorker(deps: SessionDeps) {
   /** The ack lane's step. */
   const ack = (session: SessionRow) =>
     Effect.gen(function* () {
-      if (session.state !== "new" || session.ackAt !== null) {
+      // Read fresh: a stop may have ended the session since this row was read.
+      const current = store.session(session.sessionId) ?? session;
+      if (current.state !== "new" || current.ackAt !== null) {
         store.patchSession(session.sessionId, { ackDueAt: null }, now());
         return;
       }
@@ -339,6 +390,10 @@ export function sessionWorker(deps: SessionDeps) {
       try: async () => {
         // A managed worktree needs the machine that holds the project's checkout.
         const project = await deps.sdk.projects.get({ projectId });
+        // A stop that came while the project was read cancels the spawn.
+        if (store.stopBeforeStart(session.sessionId, "starting", stoppedBeforeStart, now())) {
+          return store.session(session.sessionId) ?? session;
+        }
         const source =
           project.sources.find((candidate) => candidate.isDefault) ?? project.sources[0];
         if (!source?.hostId) throw new Error(`project ${projectId} has no checkout on a machine`);
@@ -445,7 +500,8 @@ export function sessionWorker(deps: SessionDeps) {
    */
   const startIssue = (session: SessionRow) =>
     Effect.gen(function* () {
-      if (session.issueId !== null) {
+      // A session someone stopped is not work in progress: the issue stays put.
+      if (session.issueId !== null && !store.hasStop(session.sessionId)) {
         const issue: IssueStart["issue"] = yield* issueStart(
           session.organizationId,
           session.issueId,
@@ -484,5 +540,11 @@ export function sessionWorker(deps: SessionDeps) {
       ),
     );
 
-  return { ingest, ack, start };
+  return {
+    ingest,
+    ack,
+    start,
+    /** Takes what ingest could not read since the last call. */
+    drainProblems: () => problems.splice(0),
+  };
 }

@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
-import type { ActivityContent } from "./activities.ts";
+import type { ActivityContent, ActivitySignal } from "./activities.ts";
 import { Linear } from "./linear.ts";
 import { LinearGraphqlError } from "./linear-http.ts";
 import type { Admission } from "./rate-gate.ts";
@@ -16,6 +16,8 @@ export interface ActivityInput {
   sessionId: string;
   content: ActivityContent;
   ephemeral?: boolean;
+  /** An elicitation's `select` options. */
+  signal?: ActivitySignal;
   /** A stable key, so a retried post reuses its id (see `activityId`). */
   key: string;
 }
@@ -163,6 +165,7 @@ export const createActivity = (
           agentSessionId: input.sessionId,
           content: input.content,
           ...(input.ephemeral ? { ephemeral: true } : {}),
+          ...(input.signal ? input.signal : {}),
         },
       },
     },

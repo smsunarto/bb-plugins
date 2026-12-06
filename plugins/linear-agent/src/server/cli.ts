@@ -40,7 +40,7 @@ function sessionStatus(session: SessionRow): string {
   return session.lastActivityType === "error" ? "errored" : "responded";
 }
 
-function sessionSummary(session: SessionRow) {
+function sessionSummary(session: SessionRow, conversation: readonly string[]) {
   return {
     sessionId: session.sessionId,
     issue: session.issueIdentifier ?? session.issueId,
@@ -52,8 +52,11 @@ function sessionSummary(session: SessionRow) {
     ackLagMs: session.ackLagMs,
     threadUrl: session.threadUrl,
     prUrl: session.prUrl,
-    /** Exactly-once writes Linear has not confirmed; each is retried until it does. */
-    pending: pendingWrites(session),
+    /**
+     * Exactly-once writes Linear has not confirmed, and the follow-ups, stops
+     * and replies the conversation still owes; each is retried until done.
+     */
+    pending: [...pendingWrites(session), ...conversation],
     error: session.error,
   };
 }
@@ -101,7 +104,11 @@ export async function readStatus(deps: CliDeps, eventLimit: number, sessionLimit
         return { last: lags[0] ?? null, median: median(lags), samples: lags.length };
       })(),
       // Active sessions first, chosen in SQL before the limit.
-      list: deps.store.statusSessions(sessionLimit).map(sessionSummary),
+      list: deps.store
+        .statusSessions(sessionLimit)
+        .map((session) =>
+          sessionSummary(session, deps.store.conversationPending(session.sessionId)),
+        ),
     },
     replay: (() => {
       const replay = deps.replay();
