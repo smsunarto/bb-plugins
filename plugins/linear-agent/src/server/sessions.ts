@@ -45,14 +45,15 @@ import type { Store } from "./store.ts";
 export const STALE_HORIZON_MS = 30 * 60_000;
 /**
  * Acknowledgement retries: 1 s, 3 s, 9 s … so the first lands inside Linear's
- * 10 s. Transient errors retry until the stale horizon, which then expires
- * the session.
+ * 10 s. Every failure, a refusal included, retries until the stale horizon,
+ * which then expires the session.
  */
 const ACK_RETRY = { base: 1_000, max: 60_000 };
 /**
  * Start-step retries: 2 s, 6 s, 18 s … at most 10 minutes. A spawn gives up
- * after `attempts`; a running session's link and issue move retry transient
- * errors until they are done.
+ * after `attempts` or on a refusal; a running session's link and issue move
+ * retry every failure, a refusal included, until they are done or the
+ * session stops running.
  */
 const START_RETRY = { base: 2_000, max: 10 * 60_000, attempts: 8 };
 /** Threads listed per page while looking for an interrupted spawn's thread. */
@@ -197,23 +198,21 @@ export function sessionWorker(deps: SessionDeps) {
       store.patchSession(session.sessionId, { [due]: now() + error.retryAfterMs }, now());
       return Effect.void;
     }
-    // Exactly-once steps (the acknowledgement; a running session's link and
-    // move) retry until done; only the spawn has an attempt cap.
-    const capped = lane === "start" && session.state !== "running";
-    if (error.retry && (!capped || attempts + 1 < START_RETRY.attempts)) {
+    // Exactly-once writes (the acknowledgement; a running session's link and
+    // move) stay pending through refusals too: access may come back. Only the
+    // spawn gives up.
+    const exactlyOnce = lane === "ack" || session.state === "running";
+    if (exactlyOnce || (error.retry && attempts + 1 < START_RETRY.attempts)) {
       store.patchSession(
         session.sessionId,
         { [due]: now() + backoffMs(attempts, retry.base, retry.max), [count]: attempts + 1 },
         now(),
       );
-      return Effect.logWarning(
-        `Linear session ${session.sessionId} (${lane}): ${error.message}; retrying (attempt ${attempts + 1})`,
+      if (!error.retry) store.noteRefusal(session.sessionId, `Linear refused ${error.message}`);
+      const log = error.retry ? Effect.logWarning : Effect.logError;
+      return log(
+        `Linear session ${session.sessionId} (${lane}): ${error.retry ? "" : "refused "}${error.message}; retrying (attempt ${attempts + 1})`,
       );
-    }
-    if (lane === "start" && session.state === "running") {
-      // Linear refused the link for good: the thread runs; the refusal is recorded.
-      store.patchSession(session.sessionId, { startDueAt: null, error: error.message }, now());
-      return Effect.logError(`Linear session ${session.sessionId}: refused ${error.message}`);
     }
     return end(session, "failed", endBody(error.message));
   };
@@ -245,6 +244,7 @@ export function sessionWorker(deps: SessionDeps) {
         },
         ackAt,
       );
+      store.noteWritten(session.sessionId);
     }).pipe(
       Effect.catchTag("StepFailed", (error) =>
         retryOrEnd(
@@ -438,6 +438,7 @@ export function sessionWorker(deps: SessionDeps) {
         ]).pipe(Effect.mapError((error) => fromLinear(error, "linking the thread")));
       }
       store.patchSession(session.sessionId, { linksSet: true, startAttempts: 0 }, now());
+      store.noteWritten(session.sessionId);
     });
 
   /**
@@ -446,7 +447,8 @@ export function sessionWorker(deps: SessionDeps) {
    * someone finished meanwhile never moves back. The read pays for the move
    * too, so both go together. Linear's issue update takes no expected state,
    * so a change someone makes between the read and the move (milliseconds) is
-   * not seen; README.md records this.
+   * not seen; README.md records this. A refusal (no permission, a workflow
+   * rule, `success: false`) is retried like any failure (`retryOrEnd`).
    */
   const startIssue = (session: SessionRow) =>
     Effect.gen(function* () {
@@ -465,25 +467,8 @@ export function sessionWorker(deps: SessionDeps) {
         }
       }
       store.patchSession(session.sessionId, { issueChecked: true }, now());
-    }).pipe(
-      // A refusal (no permission, a workflow rule, `success: false`) does not
-      // fail the session; it is recorded, so status shows it.
-      Effect.catchTag("StepFailed", (error) =>
-        error.retry
-          ? Effect.fail(error)
-          : Effect.sync(() =>
-              store.patchSession(
-                session.sessionId,
-                { issueChecked: true, error: `Linear refused ${error.message}` },
-                now(),
-              ),
-            ).pipe(
-              Effect.andThen(
-                Effect.logWarning(`Could not move ${identifierOf(session)}: ${error.message}`),
-              ),
-            ),
-      ),
-    );
+      store.noteWritten(session.sessionId);
+    });
 
   /** The start lane's step: each part runs once and is recorded before the next. */
   const start = (initial: SessionRow) =>

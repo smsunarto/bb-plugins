@@ -117,6 +117,10 @@ const MIGRATIONS = [
     checked_at INTEGER NOT NULL
   )`,
   `CREATE TABLE plugin_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // `pr_url` is the pull request found for the session, recorded before it is
+  // linked; `pr_linked` says Linear has the link. Rows linked before are done.
+  `ALTER TABLE agent_sessions ADD COLUMN pr_linked INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE agent_sessions SET pr_linked = 1 WHERE pr_url IS NOT NULL`,
 ];
 
 /** How long an authorize URL stays usable. */

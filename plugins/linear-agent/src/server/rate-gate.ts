@@ -5,16 +5,17 @@
  * workspace.
  *
  * - A token bucket refills at RATE_PER_HOUR (3,600/h, one a second) and holds
- *   at most BURST. Every call spends one, so the plugin never sends more than
- *   3,600 + BURST GraphQL requests an hour per workspace. Token refreshes go
- *   to Linear's token endpoint, not through the gate: at most one a day per
- *   workspace.
+ *   at most BURST. Every call spends one (a pair pays both up front), so the
+ *   plugin never sends more than 3,600 + BURST GraphQL requests an hour per
+ *   workspace. Token refreshes go to Linear's token endpoint, not through the
+ *   gate: at most one a day per workspace.
  * - Streamed activities (`stream`) only take a token while STREAM_RESERVE stay
  *   behind, so acknowledgements, responses, errors, links and issue updates
  *   always find one.
- * - Calls that must go together are admitted together: the issue read before
- *   a move takes both tokens (`tokens: 2`) and the move takes none, so a low
- *   bucket never lets the read through and starves the move behind it.
+ * - Calls that must go together are admitted together: the first takes both
+ *   tokens (`tokens: 2`) and the second none, so a low bucket never lets the
+ *   first through and starves the second. The issue read pays for the move,
+ *   and an exactly-once activity create pays for the lookup that confirms it.
  * - A 429 closes the workspace until its Retry-After (60 s when Linear gave
  *   none) for every caller, prepaid ones included. The deadline is saved
  *   (`BlockStore`), so a reload keeps it.

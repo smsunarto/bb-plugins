@@ -73,7 +73,10 @@ export interface SessionRow {
   threadUrl: string | null;
   linksSet: boolean;
   issueChecked: boolean;
+  /** The pull request found for the session, recorded before it is linked. */
   prUrl: string | null;
+  /** Linear has the `prUrl` link. */
+  prLinked: boolean;
   prCheckedAt: number | null;
   /** The last thread event the mirror read. */
   cursorSeq: number;
@@ -106,7 +109,13 @@ export interface SessionRow {
   updatedAt: number;
 }
 
-const BOOLEAN_COLUMNS = ["issueRead", "linksSet", "issueChecked", "threadGone"] as const;
+const BOOLEAN_COLUMNS = [
+  "issueRead",
+  "linksSet",
+  "issueChecked",
+  "threadGone",
+  "prLinked",
+] as const;
 type RawSessionRow = Omit<SessionRow, (typeof BOOLEAN_COLUMNS)[number]> &
   Record<(typeof BOOLEAN_COLUMNS)[number], number>;
 
@@ -137,6 +146,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   linksSet: "links_set",
   issueChecked: "issue_checked",
   prUrl: "pr_url",
+  prLinked: "pr_linked",
   prCheckedAt: "pr_checked_at",
   cursorSeq: "cursor_seq",
   pumpGen: "pump_gen",
@@ -225,10 +235,34 @@ export const isWorking = (s: SessionRow) =>
     (s.turnState === "open" ||
       s.finalKey !== null ||
       (s.lastActivityType !== "response" && s.lastActivityType !== "error")));
+/**
+ * The exactly-once writes Linear has not confirmed yet, read from the row:
+ * each stays pending, retried with back-off, until Linear has it or the
+ * session can no longer get it (the ack lane's stale horizon; a session no
+ * longer running for its link and move).
+ */
+export function pendingWrites(s: SessionRow): string[] {
+  const pending: string[] = [];
+  if (s.state === "new" && s.ackAt === null) pending.push("acknowledgement");
+  if (s.state === "running" && !s.linksSet) pending.push("thread link");
+  if (s.state === "running" && !s.issueChecked) pending.push("issue move");
+  if (s.finalBody !== null) {
+    pending.push((JSON.parse(s.finalBody) as { type: string }).type);
+  }
+  if (s.prUrl !== null && !s.prLinked) pending.push("pull request link");
+  return pending;
+}
+
 const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (turn_state = 'open'
   OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
 
-export type ReplayOutcome = "retried" | "nothing-to-retry" | "pending" | "unconfirmed" | "gave-up";
+export type ReplayOutcome =
+  | "retried"
+  | "nothing-to-retry"
+  | "pending"
+  | "unconfirmed"
+  | "gave-up"
+  | "expired";
 
 export interface ReplayRecord {
   outcome: ReplayOutcome;
@@ -368,15 +402,48 @@ function sessionRows(db: () => Database) {
 
     /**
      * After a start: every running session reads its thread again and checks
-     * its status, and every session with a final activity to post is due.
+     * its status, and every session with a final activity to post is due, its
+     * back-off forgotten (access may have come back while bb was away).
      */
     wakeOnStart(now: number): number {
       return db()
         .prepare(
           `UPDATE agent_sessions SET pump_gen = pump_gen + (state = 'running'), mirror_due_at = ?,
-            updated_at = ? WHERE state = 'running' OR final_key IS NOT NULL`,
+            final_due_at = MIN(final_due_at, ?), updated_at = ?
+          WHERE state = 'running' OR final_key IS NOT NULL`,
         )
-        .run(now, now).changes;
+        .run(now, now, now).changes;
+    },
+
+    /** Running sessions: the ones a start finds mid-thread. */
+    runningSessionIds(): string[] {
+      return (
+        db()
+          .prepare(`SELECT session_id AS id FROM agent_sessions WHERE state = 'running'`)
+          .all() as Array<{ id: string }>
+      ).map((row) => row.id);
+    },
+
+    /**
+     * Linear refused one of the session's exactly-once writes: `message` says
+     * which and why. A failed or expired session keeps the reason it ended.
+     */
+    noteRefusal(sessionId: string, message: string): void {
+      db()
+        .prepare(
+          `UPDATE agent_sessions SET error = ?
+          WHERE session_id = ? AND state NOT IN ('failed', 'expired')`,
+        )
+        .run(message, sessionId);
+    },
+
+    /** A write went through: with none left pending, a refusal recorded earlier is cleared. */
+    noteWritten(sessionId: string): void {
+      const session = rows(`${SELECT} WHERE session_id = ?`, sessionId)[0] ?? null;
+      if (session === null || session.state === "failed" || session.state === "expired") return;
+      if (session.error !== null && pendingWrites(session).length === 0) {
+        db().prepare(`UPDATE agent_sessions SET error = NULL WHERE session_id = ?`).run(sessionId);
+      }
     },
 
     /** The thread has new events: pump the session now. */
@@ -425,6 +492,16 @@ function sessionRows(db: () => Database) {
         `${SELECT} WHERE state IN ('running', 'ended') AND environment_id IS NOT NULL
           AND pr_url IS NULL AND updated_at >= ?
         ORDER BY pr_checked_at IS NOT NULL, pr_checked_at LIMIT ?`,
+        now - windowMs,
+        limit,
+      );
+    },
+
+    /** Sessions whose pull request was found and not linked yet, within the same window. */
+    unlinkedPrs(now: number, windowMs: number, limit: number): SessionRow[] {
+      return rows(
+        `${SELECT} WHERE pr_url IS NOT NULL AND pr_linked = 0 AND updated_at >= ?
+        ORDER BY pr_checked_at LIMIT ?`,
         now - windowMs,
         limit,
       );

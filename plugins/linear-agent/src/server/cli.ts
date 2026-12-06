@@ -7,7 +7,7 @@ import { Effect } from "effect";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
-import { isWorking, type SessionRow } from "./session-store.ts";
+import { isWorking, pendingWrites, type SessionRow } from "./session-store.ts";
 import { callbackUrl, DEFAULT_CONNECTION, missingSettings, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
@@ -52,6 +52,8 @@ function sessionSummary(session: SessionRow) {
     ackLagMs: session.ackLagMs,
     threadUrl: session.threadUrl,
     prUrl: session.prUrl,
+    /** Exactly-once writes Linear has not confirmed; each is retried until it does. */
+    pending: pendingWrites(session),
     error: session.error,
   };
 }
@@ -225,7 +227,7 @@ function sessionLines(status: Status): string[] {
   for (const session of list) {
     const when = session.lastActivityAt ? `last activity ${session.lastActivityAt}` : "no activity";
     lines.push(
-      `  ${session.issue ?? "(no issue)"}  ${session.state}  thread ${session.threadId ?? "-"}  ${when}${session.prUrl ? `  PR ${session.prUrl}` : ""}${session.error ? `  (${session.error.slice(0, 120)})` : ""}`,
+      `  ${session.issue ?? "(no issue)"}  ${session.state}  thread ${session.threadId ?? "-"}  ${when}${session.prUrl ? `  PR ${session.prUrl}` : ""}${session.pending.length > 0 ? `  pending: ${session.pending.join(", ")}` : ""}${session.error ? `  (${session.error.slice(0, 120)})` : ""}`,
     );
   }
   return lines;

@@ -120,6 +120,7 @@ const activityExists = (organizationId: string, id: string) =>
       organizationId,
       { query: ACTIVITY_GET, variables: { id } },
       Schema.Struct({ agentActivity: Schema.Struct({ id: Schema.String }) }),
+      { tokens: 0 },
     ),
   ).pipe(
     Effect.as(true),
@@ -130,10 +131,12 @@ const activityExists = (organizationId: string, id: string) =>
  * Posts an activity once. The id derives from the session and `key`, so a
  * retry after a lost answer names the same activity; when Linear refuses it
  * for good (a duplicate id, as after an answer lost in transit), the activity
- * is looked up, and one Linear already holds counts as posted.
+ * is looked up, and one Linear already holds counts as posted. The create
+ * pays for the lookup too (`tokens: 2`), so a low bucket never lets the
+ * duplicate through and starves the lookup that would settle it.
  */
 export const postActivity = (organizationId: string, input: ActivityInput) =>
-  createActivity(organizationId, input).pipe(
+  createActivity(organizationId, input, { tokens: 2 }).pipe(
     Effect.catch((error) =>
       isTransient(error)
         ? Effect.fail(error)

@@ -479,10 +479,17 @@ describe("BBP-299 review round 1", () => {
     await deliver(createdEvent(Date.now()));
     const out = await waitFor(
       () => status(loaded.harness),
-      (s) => world.spawns.length > 0 || s.sessions.list.some((row) => row.state === "failed"),
+      (s) => world.spawns.length > 0 || (s.sessions.list[0]?.error ?? null) !== null,
     );
+    // Still owed (BBP-301): pending, not done and not failed.
     expect(world.spawns).toHaveLength(0);
-    expect(out.sessions.list[0]?.state).toBe("failed");
+    expect(out.sessions.list[0]).toMatchObject({ state: "new", pending: ["acknowledgement"] });
+    expect(out.sessions.list[0]?.error).toMatch(/success: false/);
+    await waitFor(
+      () => world.spawns.length,
+      (n) => n === 1,
+    );
+    expect(linear.of("session-1").filter((a) => a.content.type === "thought")).toHaveLength(1);
   });
 
   test("finding 16: one session's slow event read does not hold another session's response", async () => {
@@ -551,15 +558,17 @@ describe("BBP-299 review round 1", () => {
     expect(statements).toBeLessThan(40);
   });
 
-  test("finding 18: a session whose acknowledgement Linear refuses ends as failed, not active", async () => {
+  test("finding 18: a session whose acknowledgement Linear refuses shows it pending, not active", async () => {
     const linear = agentLinear({ failSession: { "session-1": [{ status: 400 }] } });
     const { deliver, loaded, world } = await start({ linear });
     await deliver(createdEvent(Date.now()));
     const out = await waitFor(
       () => status(loaded.harness),
-      (s) => s.sessions.list.some((row) => row.state === "failed"),
+      (s) => (s.sessions.list[0]?.error ?? null) !== null,
     );
-    expect(out.sessions.list[0]?.state).toBe("failed");
+    // BBP-301: a refusal keeps the acknowledgement owed until the stale horizon.
+    expect(out.sessions.list[0]).toMatchObject({ state: "new", pending: ["acknowledgement"] });
+    expect(out.sessions.list[0]?.error).toMatch(/refused acknowledging/);
     expect(world.spawns).toHaveLength(0);
   });
 

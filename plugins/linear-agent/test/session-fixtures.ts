@@ -462,7 +462,14 @@ export async function status(harness: Loaded["harness"]) {
   ) as {
     listener: { state: string; port?: number };
     sessions: {
-      list: Array<{ sessionId?: string; issue?: string; state: string; threadId: string | null }>;
+      list: Array<{
+        sessionId?: string;
+        issue?: string;
+        state: string;
+        threadId: string | null;
+        pending?: string[];
+        error?: string | null;
+      }>;
     };
     replay: { retried: number; error: string | null } | null;
   };

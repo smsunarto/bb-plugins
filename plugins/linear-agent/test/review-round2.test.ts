@@ -380,17 +380,22 @@ describe("BBP-299 review round 2", { timeout: 20_000 }, () => {
     const linear = agentLinear({ fail: { IssueMove: ["success-false"] } });
     const { deliver, loaded } = await start({ linear });
     await deliver(createdEvent(Date.now()));
+    const row = await waitFor(
+      async () =>
+        (await status(loaded.harness)).sessions.list.find((s) => s.sessionId === "session-1"),
+      (found) => (found?.error ?? null) !== null,
+    );
+    expect(linear.issue.stateType).toBe("backlog");
+    expect(row?.error ?? "").toMatch(/moving the issue/);
+    expect(row?.pending).toEqual(["issue move"]);
+    // BBP-301: still owed, so it is retried, and the diagnostic goes once it is done.
     await waitFor(
       () => loaded.store.session("session-1")?.startDueAt,
       (due) => due === null,
+      6_000,
     );
-    await sleep(200);
-    expect(linear.issue.stateType).toBe("backlog");
-    expect(loaded.store.session("session-1")!.error ?? "").toMatch(/moving the issue/);
-    const row = (await status(loaded.harness)).sessions.list.find(
-      (s) => s.sessionId === "session-1",
-    ) as { error?: string | null } | undefined;
-    expect(row?.error ?? "").toMatch(/moving the issue/);
+    expect(linear.issue.stateType).toBe("started");
+    expect(loaded.store.session("session-1")).toMatchObject({ issueChecked: true, error: null });
   });
 
   test("r2 finding 11: a working session is listed before twenty newer responded ones", async () => {

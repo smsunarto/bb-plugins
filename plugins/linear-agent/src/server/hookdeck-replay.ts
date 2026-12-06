@@ -86,7 +86,23 @@ export interface ReplayResult {
   gaveUp: number;
 }
 
-class ApiFailure extends Error {}
+/** A Hookdeck API call failed; `status` is the HTTP status when Hookdeck answered one. */
+class ApiFailure extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null = null) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Whether a failure belongs to one request (Hookdeck answered for that
+ * request) rather than to the whole sweep (unreachable, the key refused, rate
+ * limited), which stops the sweep.
+ */
+const perRequest = (error: ApiFailure) =>
+  error.status !== null && ![401, 403, 429].includes(error.status);
 
 /** A Hookdeck API call with the key; any failure is an ApiFailure. `schema` null skips the body. */
 function hookdeckClient(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSignal) {
@@ -113,7 +129,9 @@ function hookdeckClient(fetch: typeof globalThis.fetch, apiKey: string, signal: 
       throw new ApiFailure(`Hookdeck API unreachable: ${(error as Error).message}`);
     }
     const what = `Hookdeck ${method} ${path.split("?")[0]}`;
-    if (!response.ok) throw new ApiFailure(`${what} failed (HTTP ${response.status})`);
+    if (!response.ok) {
+      throw new ApiFailure(`${what} failed (HTTP ${response.status})`, response.status);
+    }
     if (schema === null) return null;
     const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(schema))(text);
     if (Option.isNone(decoded)) throw new ApiFailure(`${what} answered unexpectedly`);
@@ -137,7 +155,11 @@ const ingestedAt = (request: typeof RequestModel.Type) =>
  *   connection, up to MAX_UNCONFIRMED times a connection.
  * - `gave-up`: unconfirmed that often; shown in status and tried again
  *   when the tunnel next connects.
- * - `retried` and `nothing-to-retry` are final.
+ * - `retried`, `nothing-to-retry` and `expired` (Hookdeck no longer holds
+ *   the request) are final.
+ *
+ * A failure Hookdeck answers for one request counts as an unconfirmed retry
+ * of that request alone, and the sweep goes on to the next.
  */
 export async function replayMissed(
   deps: ReplayDeps,
@@ -172,11 +194,21 @@ export async function replayMissed(
     const confirmed = (answer?.events ?? []).some(
       (event) => event.webhook_id === target.connectionId,
     );
-    const attempts = attemptsAfter(record, target.connectedAt);
     if (confirmed) {
       retried += 1;
-      store.recordReplay(requestId, "retried", attempts, null, deps.now());
-    } else if (attempts >= MAX_UNCONFIRMED) {
+      store.recordReplay(
+        requestId,
+        "retried",
+        attemptsAfter(record, target.connectedAt),
+        null,
+        deps.now(),
+      );
+    } else unconfirmed(requestId, record);
+  };
+
+  const unconfirmed = (requestId: string, record: ReplayRecord | null) => {
+    const attempts = attemptsAfter(record, target.connectedAt);
+    if (attempts >= MAX_UNCONFIRMED) {
       store.recordReplay(requestId, "gave-up", attempts, null, deps.now());
     } else {
       const next = deps.now() + UNCONFIRMED_REVISIT_MS;
@@ -184,19 +216,31 @@ export async function replayMissed(
     }
   };
 
+  /** `visit`, with a failure Hookdeck answered for this request recorded on it alone. */
+  const visitOne = async (requestId: string, ingested: number) => {
+    try {
+      await visit(requestId, ingested);
+    } catch (error) {
+      if (!(error instanceof ApiFailure) || !perRequest(error)) throw error;
+      if (error.status === 404 || error.status === 410) {
+        store.recordReplay(requestId, "expired", 0, null, deps.now());
+      } else unconfirmed(requestId, store.replayRecord(requestId));
+    }
+  };
+
   /** A listed request: visited when new and ignored, recorded when too young to settle. */
   const listed = async (request: typeof RequestModel.Type) => {
     if (store.replayRecord(request.id) !== null) return;
     const ingested = Date.parse(ingestedAt(request) ?? "");
-    if ((request.ignored_count ?? 1) > 0) await visit(request.id, ingested);
+    if ((request.ignored_count ?? 1) > 0) await visitOne(request.id, ingested);
     else if (ingested > deps.now() - SETTLE_MS) {
       store.recordReplay(request.id, "pending", 0, ingested + SETTLE_MS, deps.now());
     }
   };
 
-  try {
+  /** Visits the Source's requests since the last sweep; returns whether pages are left. */
+  const listSince = async () => {
     let next: string | null = null;
-    let more = false;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const query: URLSearchParams = new URLSearchParams({
         source_id: target.sourceId,
@@ -217,13 +261,19 @@ export async function replayMissed(
         if (at !== null) store.setMeta(CURSOR_KEY, at);
       }
       next = found?.pagination?.next ?? null;
-      more = next !== null && (found?.models.length ?? 0) >= PAGE;
-      if (!more) break;
+      if (next === null || (found?.models.length ?? 0) < PAGE) return false;
     }
-    // Recorded requests whose time came, or that a new connection may now deliver.
-    for (const id of store.dueReplays(deps.now(), target.connectedAt, MAX_REVISITS)) {
-      await visit(id, 0);
-    }
+    return true;
+  };
+
+  try {
+    const pagesLeft = await listSince();
+    // Recorded requests whose time came, or that a new connection may now
+    // deliver. Each visit takes its request out of this set, so one more than
+    // the cap tells whether another sweep has work.
+    const due = store.dueReplays(deps.now(), target.connectedAt, MAX_REVISITS + 1);
+    for (const id of due.slice(0, MAX_REVISITS)) await visitOne(id, 0);
+    const more = pagesLeft || due.length > MAX_REVISITS;
     return { checked, retried, error: null, more, ...pending(store) };
   } catch (error) {
     if (error instanceof ApiFailure) {

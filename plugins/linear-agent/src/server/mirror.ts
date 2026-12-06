@@ -8,11 +8,14 @@
  * reached it (session-store.ts `pumpPage`), posted under an id its key fixes
  * until Linear has it (agent-api.ts `postActivity`), and only then is the
  * thread read further. So every turn is answered once, in order, across
- * failures and restarts.
+ * failures, refusals and restarts. A pull request found for the session is
+ * recorded the same way before it is linked.
  *
  * Best effort: thoughts and steps stream at most one per STEP_INTERVAL_MS per
  * session, the newest one, held only in memory. One that fails, that the rate
  * gate refuses, or that is waiting when bb stops is dropped, never retried.
+ * After a start, a session already running reads its history for finals only,
+ * until it has caught up: its steps from then are history, not news.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
@@ -26,7 +29,7 @@ import {
 } from "./activities.ts";
 import { addSessionUrls, createActivity, postActivity } from "./agent-api.ts";
 import type { SessionRow } from "./session-store.ts";
-import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
+import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
 
 /** The event types the pump reads. `item/completed` carries agent messages too. */
@@ -39,14 +42,11 @@ const MAX_PAGES = 5;
 const MAX_FINALS = 3;
 /** The gap between two streamed steps of one session. */
 export const STEP_INTERVAL_MS = 5_000;
-/** Back-off after a failed read or final post: 2 s, 6 s, 18 s … at most 5 minutes. */
-const RETRY = { base: 2_000, max: 5 * 60_000 };
 /**
- * Reads of an archived or deleted thread that may fail in a row (about four
- * minutes of back-off) before its session ends undrained: a deleted thread's
- * events are gone, and a passing failure must not lose an archived one's.
+ * Back-off after a failed read or final post: 2 s, 6 s, 18 s … at most 5
+ * minutes, or an hour while Linear refuses the post (a start retries at once).
  */
-const GONE_READ_ATTEMPTS = 5;
+const RETRY = { base: 2_000, max: 5 * 60_000, refusedMax: 60 * 60_000 };
 /** How often eligible sessions are asked about a pull request. */
 export const PR_POLL_MS = 60_000;
 /** Sessions stop looking for a PR this long after their last update. */
@@ -82,15 +82,30 @@ export function threadMirror(deps: MirrorDeps) {
   const lastStepAt = new Map<string, number>();
   /** Consecutive failures, for back-off; a restart starts over. */
   const failures = new Map<string, number>();
+  /** Sessions running when bb started that have not read up to now yet: no steps from history. */
+  const catchingUp = new Set(store.runningSessionIds());
 
   const readFailed = (what: string) => (error: unknown) =>
     new StepFailed({ message: `${what}: ${errorText(error)}`, retry: true });
 
-  const backoff = (sessionId: string) => {
+  const backoff = (sessionId: string, refused = false) => {
     const count = failures.get(sessionId) ?? 0;
     failures.set(sessionId, count + 1);
-    return { delay: backoffMs(count, RETRY.base, RETRY.max), first: count === 0 };
+    const max = refused ? RETRY.refusedMax : RETRY.max;
+    return { delay: backoffMs(count, RETRY.base, max), first: count === 0 };
   };
+
+  /**
+   * Whether bb confirms the thread deleted, so its unread events are gone for
+   * good. Any other answer, a failed question included, is "not confirmed".
+   */
+  const confirmedDeleted = (threadId: string) =>
+    Effect.promise(() =>
+      deps.sdk.threads.get({ threadId }).then(
+        (thread) => thread.deletedAt != null,
+        (error: unknown) => /thread_not_found|thread not found/i.test(errorText(error)),
+      ),
+    );
 
   /** Reads the thread once per bb start: one archived, deleted or failed while bb was away. */
   const checkStatus = (session: SessionRow, threadId: string) =>
@@ -111,9 +126,9 @@ export function threadMirror(deps: MirrorDeps) {
     });
 
   /**
-   * Posts the session's final activity when it is due. Linear having it, or
-   * refusing it for good, frees the slot; a transient failure sets its own
-   * retry time, which new thread events never move.
+   * Posts the session's final activity when it is due. Only Linear having it
+   * frees the slot; a failure or refusal sets its own retry time, which new
+   * thread events never move.
    */
   const postFinal = (session: SessionRow & { finalKey: string; finalBody: string }) =>
     Effect.gen(function* () {
@@ -130,23 +145,24 @@ export function threadMirror(deps: MirrorDeps) {
       if (outcome._tag === "Success") {
         store.clearFinal(session.sessionId, session.finalKey, now());
         store.recordActivity(session.sessionId, content.type, now());
+        store.noteWritten(session.sessionId);
         failures.delete(session.sessionId);
         return true;
       }
       const error = outcome.failure;
-      if (!error.retry) {
-        store.clearFinal(session.sessionId, session.finalKey, now());
-        store.patchSession(session.sessionId, { error: `Linear refused ${error.message}` }, now());
-        yield* Effect.logError(`Linear session ${session.sessionId}: refused ${error.message}`);
-        return true;
-      }
-      const retry = error.retryAfterMs === undefined ? backoff(session.sessionId) : null;
+      const retry =
+        error.retryAfterMs === undefined ? backoff(session.sessionId, !error.retry) : null;
       store.patchSession(
         session.sessionId,
         { finalDueAt: now() + (error.retryAfterMs ?? retry!.delay) },
         now(),
       );
-      if (retry?.first) {
+      if (!error.retry) {
+        store.noteRefusal(session.sessionId, `Linear refused ${error.message}`);
+        yield* Effect.logError(
+          `Linear session ${session.sessionId}: refused ${error.message}; retrying`,
+        );
+      } else if (retry?.first) {
         yield* Effect.logWarning(`Linear session ${session.sessionId}: ${error.message}; retrying`);
       }
       return false;
@@ -199,10 +215,13 @@ export function threadMirror(deps: MirrorDeps) {
           pendingStep.delete(initial.sessionId);
           return "final" as const;
         }
-        if (read.step !== null) pendingStep.set(initial.sessionId, read.step);
+        if (read.step !== null && !catchingUp.has(initial.sessionId)) {
+          pendingStep.set(initial.sessionId, read.step);
+        }
         if (events.length < PAGE) {
           store.finishPump(initial.sessionId, gen);
           finishDrain(initial.sessionId);
+          catchingUp.delete(initial.sessionId);
           return "drained" as const;
         }
         from = store.session(initial.sessionId) ?? from;
@@ -238,7 +257,11 @@ export function threadMirror(deps: MirrorDeps) {
       return null;
     });
 
-  /** Posts due finals and reads the thread, in order, a bounded number of rounds. */
+  /**
+   * Posts due finals and reads the thread, in order, a bounded number of
+   * rounds. A pending final needs nothing from bb, so it goes before the
+   * thread's status is read.
+   */
   const advance = (sessionId: string) =>
     Effect.gen(function* () {
       for (let round = 0; round < MAX_FINALS + 1; round += 1) {
@@ -254,6 +277,7 @@ export function threadMirror(deps: MirrorDeps) {
           continue;
         }
         if (session.state !== "running" || session.threadId === null) return;
+        yield* checkStatus(session, session.threadId);
         if (session.pumpGen <= session.pumpDoneGen) return;
         if ((yield* pump(session, session.threadId)) !== "final") return;
       }
@@ -262,9 +286,6 @@ export function threadMirror(deps: MirrorDeps) {
   /** The mirror lane's step for one session. Sets its next deadline before it returns. */
   const step = (initial: SessionRow) =>
     Effect.gen(function* () {
-      if (initial.state === "running" && initial.threadId !== null) {
-        yield* checkStatus(initial, initial.threadId);
-      }
       yield* advance(initial.sessionId);
       const session = store.session(initial.sessionId);
       if (session === null) return;
@@ -283,15 +304,17 @@ export function threadMirror(deps: MirrorDeps) {
       Effect.catchTag("StepFailed", (error) =>
         Effect.gen(function* () {
           const session = store.session(initial.sessionId) ?? initial;
+          // An archived thread's events are kept: only a deleted one ends unread.
           if (
             session.threadGone &&
-            (failures.get(session.sessionId) ?? 0) + 1 >= GONE_READ_ATTEMPTS
+            session.threadId !== null &&
+            (yield* confirmedDeleted(session.threadId))
           ) {
             failures.delete(session.sessionId);
             store.patchSession(session.sessionId, { state: "ended" }, now(), "running");
             store.finishMirror(session.sessionId, null, now());
             yield* Effect.logWarning(
-              `Linear session ${session.sessionId} ended: its thread is gone and unreadable (${error.message})`,
+              `Linear session ${session.sessionId} ended: its thread was deleted (${error.message})`,
             );
             return;
           }
@@ -306,28 +329,48 @@ export function threadMirror(deps: MirrorDeps) {
       ),
     );
 
-  /** Links one session's pull request; a refusal is logged and the session asked again later. */
-  const linkPullRequest = (session: SessionRow, pr: { url: string; number: number }) =>
-    addSessionUrls(session.organizationId, session.sessionId, [
-      { label: `Pull request #${pr.number}`, url: pr.url },
+  /**
+   * Links the session's recorded pull request `url`. A failure or refusal is
+   * logged and the link tried again on the next pass, from the recorded URL.
+   */
+  const linkPullRequest = (session: SessionRow, url: string) => {
+    const number = /\/pull\/(\d+)/.exec(url)?.[1];
+    return addSessionUrls(session.organizationId, session.sessionId, [
+      { label: number ? `Pull request #${number}` : "Pull request", url },
     ]).pipe(
       Effect.andThen(
-        Effect.sync(() => store.patchSession(session.sessionId, { prUrl: pr.url }, now())),
+        Effect.sync(() => {
+          store.patchSession(session.sessionId, { prLinked: true }, now());
+          store.noteWritten(session.sessionId);
+        }),
       ),
-      Effect.andThen(Effect.logInfo(`Linked ${pr.url} to Linear session ${session.sessionId}`)),
-      Effect.catch((error) =>
-        Effect.logWarning(
-          `Linking ${pr.url} to Linear session ${session.sessionId} failed: ${error._tag}: ${error.message}`,
-        ),
-      ),
+      Effect.andThen(Effect.logInfo(`Linked ${url} to Linear session ${session.sessionId}`)),
+      Effect.catch((error) => {
+        if (!isTransient(error)) {
+          store.noteRefusal(session.sessionId, `Linear refused linking ${url}: ${error.message}`);
+        }
+        return Effect.logWarning(
+          `Linking ${url} to Linear session ${session.sessionId} failed: ${error._tag}: ${error.message}`,
+        );
+      }),
     );
+  };
 
   /**
-   * One pull request pass: the least recently checked eligible sessions, each
-   * by its own environment, so every session gets its turn. Each link stands
-   * alone: one refused never holds the others.
+   * One pull request pass. Pull requests found earlier and not linked yet go
+   * first, from their recorded URL, whatever a lookup says now. Then the least
+   * recently checked eligible sessions are looked up, each by its own
+   * environment, so every session gets its turn; a found pull request is
+   * recorded before it is linked. Each link stands alone: one refused never
+   * holds the others.
    */
   const pullRequests = Effect.gen(function* () {
+    const unlinked = store.unlinkedPrs(now(), PR_LOOKUP_WINDOW_MS, PR_BATCH);
+    store.markPrChecked(
+      unlinked.map((session) => session.sessionId),
+      now(),
+    );
+    for (const session of unlinked) yield* linkPullRequest(session, session.prUrl as string);
     const due = store.prCandidates(now(), PR_LOOKUP_WINDOW_MS, PR_BATCH);
     if (due.length === 0) return;
     const keys = [...new Set(due.map((session) => session.environmentId as string))];
@@ -347,7 +390,9 @@ export function threadMirror(deps: MirrorDeps) {
     );
     for (const session of due) {
       const row = rows[session.environmentId as string];
-      if (row?.outcome === "available") yield* linkPullRequest(session, row.pullRequest);
+      if (row?.outcome !== "available") continue;
+      store.patchSession(session.sessionId, { prUrl: row.pullRequest.url }, now());
+      yield* linkPullRequest(session, row.pullRequest.url);
     }
   });
 
