@@ -29,14 +29,16 @@ import { MAX_AGE_MS } from "./webhook.ts";
 /**
  * Steps run at once per lane. Acknowledgements are one quick Linear call;
  * starts spend seconds provisioning a worktree; mirror and inbox steps are per
- * session, the inbox's mostly quick bb calls (stop, send, resolve).
+ * session, the inbox's quick bb calls (stop, send); a follow-up's
+ * acknowledgement is one Linear call.
  */
-const PERMITS: Record<Lane, number> = { ack: 8, start: 4, mirror: 8, inbox: 8 };
+const PERMITS: Record<Lane, number> = { ack: 8, start: 4, mirror: 8, inbox: 8, promptAck: 8 };
 const DUE_COLUMN = {
   ack: "ackDueAt",
   start: "startDueAt",
   mirror: "mirrorDueAt",
   inbox: "inboxDueAt",
+  promptAck: "promptAckDueAt",
 } as const;
 const LANES = Object.keys(PERMITS) as Lane[];
 /** The scheduler's longest sleep with nothing due. */
@@ -107,12 +109,13 @@ export function registerSessions(
       wake();
     },
   });
-  const inbox = sessionInbox({ sdk: bb.sdk, store, now, secrets });
+  const inbox = sessionInbox({ sdk: bb.sdk, store, now });
   const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {
     ack: worker.ack,
     start: worker.start,
     mirror: mirror.step,
     inbox: inbox.step,
+    promptAck: inbox.acknowledgements,
   };
 
   const changed = (threadId: string, change: Parameters<typeof mirror.onThreadChange>[1]) => {
@@ -143,7 +146,7 @@ export function registerSessions(
     if (!runningThreads.has(thread.id)) return;
     const session = store.sessionByThread(thread.id);
     if (session === null || session.state !== "running") return;
-    const recorded = mirror.recordInteraction(session, interaction);
+    const recorded = mirror.recordQuestion(session, interaction);
     if (recorded !== null) runtime.fork(Effect.logInfo(recorded));
     wake();
   });
@@ -176,6 +179,7 @@ export function registerSessions(
     start: new Set(),
     mirror: new Set(),
     inbox: new Set(),
+    promptAck: new Set(),
   };
   let prRunning = false;
 

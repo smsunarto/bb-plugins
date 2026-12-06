@@ -17,27 +17,26 @@
  * After a start, a session already running reads its history for finals only,
  * until it has caught up: its steps from then are history, not news.
  *
- * The conversation: what a prompt or a bb interaction owes Linear (a stop's
- * response, an elicitation, a notice) moves into the final slot once the
- * thread's events are read up to now, so it lands after the turn ends that
- * came before it. A turn a stop silenced streams nothing and posts no final.
- * While a turn runs with nothing pending, a heartbeat `thought` goes out after
- * HEARTBEAT_MS without activity, so Linear never marks the session stale (30
- * minutes).
+ * The conversation: what it owes Linear (a stop's response, a question's
+ * elicitation) moves into the final slot once the thread's events are read
+ * up to now, so it lands after the turn ends that came before it. After a
+ * stop (`stopAt`) nothing of the thread is read or posted until a follow-up
+ * goes (inbox.ts). While a turn runs with nothing pending, a heartbeat
+ * `thought` goes out after HEARTBEAT_MS without activity, so Linear never
+ * marks the session stale (30 minutes).
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import { z } from "zod";
 import {
+  type ActivityContent,
   type EventRow,
   failureFinal,
-  finalContent,
-  isQuiet,
   readPage,
   type Step,
 } from "./activities.ts";
 import { addSessionUrls, createActivity, postActivity } from "./agent-api.ts";
-import { classifyInteraction, type PendingInteraction } from "./conversation.ts";
+import { type PendingInteraction, questionNotice } from "./conversation.ts";
 import type { SessionRow } from "./session-store.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
@@ -135,7 +134,14 @@ export function threadMirror(deps: MirrorDeps) {
         catch: readFailed("reading the thread"),
       });
       // `interaction.pending` is not replayed to a plugin that was not running.
-      yield* reconcileInteractions(session, threadId);
+      const pending = yield* Effect.tryPromise({
+        try: () => deps.sdk.threads.interactions.list({ threadId }),
+        catch: readFailed("reading the thread's pending questions"),
+      });
+      for (const interaction of pending) {
+        const recorded = recordQuestion(session, interaction);
+        if (recorded !== null) yield* Effect.logInfo(recorded);
+      }
       statusRead.add(session.sessionId);
       if (thread.archivedAt || thread.deletedAt) {
         store.patchSession(session.sessionId, { threadGone: true }, now());
@@ -147,63 +153,18 @@ export function threadMirror(deps: MirrorDeps) {
     });
 
   /**
-   * Records a pending interaction of the session's thread, owing its
-   * elicitation or its notice (conversation.ts decides which). One of a turn a
-   * stop silenced is left to bb.
+   * Owes Linear the elicitation for a pending bb interaction of the session's
+   * thread, once (conversation.ts `questionNotice`). None while a stop holds
+   * the session silent. Returns what to log.
    */
-  const recordInteraction = (
-    session: SessionRow,
-    interaction: PendingInteraction,
-  ): string | null => {
-    if (
-      isQuiet(session, session.quietThroughSeq) &&
-      interaction.turnId !== null &&
-      interaction.turnId === session.turnId
-    ) {
-      return null;
-    }
-    const classified = classifyInteraction(interaction, session.threadUrl, deps.secrets());
-    const inserted = store.insertInteraction(
-      {
-        interactionId: interaction.id,
-        sessionId: session.sessionId,
-        threadId: interaction.threadId,
-        turnId: interaction.turnId ?? null,
-        relay: classified.relay,
-        reason: classified.reason,
-        spec: classified.relay ? JSON.stringify(classified.spec) : null,
-        reply: classified.relay ? classified.ask : classified.notice,
-      },
-      now(),
-    );
-    if (!inserted) return null;
+  const recordQuestion = (session: SessionRow, interaction: PendingInteraction) => {
+    if (session.stopAt !== null) return null;
+    const notice = questionNotice(interaction, session.threadUrl);
+    if (!store.oweReply(session.sessionId, notice, now())) return null;
     // A step waiting to stream would land after the question and hide it.
     pendingStep.delete(session.sessionId);
-    return `Linear session ${session.sessionId}: bb interaction ${interaction.id} ${classified.relay ? "relayed as an elicitation" : `kept in bb (${classified.reason})`}`;
+    return `Linear session ${session.sessionId}: bb interaction ${interaction.id} posted as an elicitation`;
   };
-
-  /**
-   * Matches the session's interactions to what bb has pending now: new ones
-   * are recorded, and open ones bb no longer has (answered in bb, or their
-   * turn ended) are closed, so an answer from Linear goes on as a follow-up.
-   */
-  const reconcileInteractions = (session: SessionRow, threadId: string) =>
-    Effect.gen(function* () {
-      const pending = yield* Effect.tryPromise({
-        try: () => deps.sdk.threads.interactions.list({ threadId }),
-        catch: readFailed("reading the thread's pending interactions"),
-      });
-      const ids = new Set(pending.map((interaction) => interaction.id));
-      for (const open of store.openInteractions(session.sessionId)) {
-        if (!ids.has(open.interactionId)) {
-          store.setInteractionStatus(open.interactionId, "gone", now());
-        }
-      }
-      for (const interaction of pending) {
-        const recorded = recordInteraction(session, interaction);
-        if (recorded !== null) yield* Effect.logInfo(recorded);
-      }
-    });
 
   /**
    * Posts the session's final activity when it is due. Only Linear having it
@@ -213,21 +174,17 @@ export function threadMirror(deps: MirrorDeps) {
   const postFinal = (session: SessionRow & { finalKey: string; finalBody: string }) =>
     Effect.gen(function* () {
       if ((session.finalDueAt ?? 0) > now()) return false;
-      const { content, signal } = finalContent(session.finalBody);
-      // Linear has the activity no earlier than this: an answer to an
-      // elicitation is one Linear wrote after it (conversation-store.ts `answerable`).
-      const sentAt = now();
+      const content = JSON.parse(session.finalBody) as ActivityContent;
       const outcome = yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
         key: session.finalKey,
         content,
-        ...(signal ? { signal } : {}),
       }).pipe(
         Effect.mapError((error) => fromLinear(error, `posting the ${content.type}`)),
         Effect.result,
       );
       if (outcome._tag === "Success") {
-        store.finalPosted(session.sessionId, session.finalKey, sentAt, now());
+        store.finalPosted(session.sessionId, session.finalKey, now());
         store.recordActivity(session.sessionId, content.type, now());
         store.noteWritten(session.sessionId);
         failures.delete(session.sessionId);
@@ -256,14 +213,13 @@ export function threadMirror(deps: MirrorDeps) {
   const finishDrain = (sessionId: string) => {
     const session = store.session(sessionId);
     if (session === null || session.failedText === null) return;
-    // A stopped turn's failure is answered by the stop's response.
-    const answered = session.turnState === "failed" || isQuiet(session, session.quietThroughSeq);
+    // After a stop, the stop's response answers it.
+    const answered = session.turnState === "failed" || session.stopAt !== null;
     store.pumpPage(
       sessionId,
       {
         cursorSeq: session.cursorSeq,
         turnId: session.turnId,
-        turnStartSeq: session.turnStartSeq,
         turnState: "failed",
         turnMessage: null,
         final: answered
@@ -323,10 +279,8 @@ export function threadMirror(deps: MirrorDeps) {
         step === undefined ||
         session.finalKey !== null ||
         session.state !== "running" ||
-        isQuiet(session, session.quietThroughSeq) ||
-        store.openInteractions(session.sessionId).length > 0
+        session.stopAt !== null
       ) {
-        // Silenced, or a person is asked: a step would end `awaitingInput`.
         pendingStep.delete(session.sessionId);
         return null;
       }
@@ -388,8 +342,10 @@ export function threadMirror(deps: MirrorDeps) {
       if (session.state !== "running" || session.threadId === null) return "idle" as const;
       yield* checkStatus(session, session.threadId);
       if (session.pumpGen <= session.pumpDoneGen) return "idle" as const;
-      if (store.openInteractions(session.sessionId).length > 0) {
-        yield* reconcileInteractions(session, session.threadId);
+      if (session.stopAt !== null) {
+        // Silent after a stop: the first follow-up moves the cursor past it.
+        store.finishPump(session.sessionId, session.pumpGen);
+        return "idle" as const;
       }
       if ((yield* pump(session, session.threadId)) === "final") return "final" as const;
       const after = store.session(session.sessionId);
@@ -402,16 +358,17 @@ export function threadMirror(deps: MirrorDeps) {
     });
 
   /**
-   * When a heartbeat is due, or null: a turn runs, nothing waits on a person
-   * or on Linear, and the stop did not silence it.
+   * When a heartbeat is due, or null: a turn runs, nothing waits on Linear,
+   * no stop silenced it, and no question waits on a person (a thought would
+   * take the session out of `awaitingInput`).
    */
   const heartbeatAt = (session: SessionRow) => {
     if (
       session.state !== "running" ||
       session.turnState !== "open" ||
       session.finalKey !== null ||
-      isQuiet(session, session.quietThroughSeq) ||
-      store.openInteractions(session.sessionId).length > 0
+      session.stopAt !== null ||
+      session.lastActivityType === "elicitation"
     ) {
       beatRetryAt.delete(session.sessionId);
       return null;
@@ -422,19 +379,24 @@ export function threadMirror(deps: MirrorDeps) {
 
   /**
    * Posts the heartbeat when due; returns when the next one is due. Best
-   * effort, inside the workspace's rate gate; a failure is tried again a
-   * minute later, well before the stale horizon.
+   * effort, admitted as a streamed step (it never spends the tokens kept for
+   * acknowledgements and finals); a failure is tried again a minute later,
+   * well before the stale horizon.
    */
   const heartbeat = (session: SessionRow) =>
     Effect.gen(function* () {
       const at = heartbeatAt(session);
       if (at === null || at > now()) return at;
-      const posted = yield* createActivity(session.organizationId, {
-        sessionId: session.sessionId,
-        key: `beat:${now()}`,
-        content: { type: "thought", body: "Still working on this in bb." },
-        ephemeral: true,
-      }).pipe(Effect.result);
+      const posted = yield* createActivity(
+        session.organizationId,
+        {
+          sessionId: session.sessionId,
+          key: `beat:${now()}`,
+          content: { type: "thought", body: "Still working on this in bb." },
+          ephemeral: true,
+        },
+        { stream: true },
+      ).pipe(Effect.result);
       if (posted._tag === "Success") {
         beatRetryAt.delete(session.sessionId);
         store.recordActivity(session.sessionId, "thought", now());
@@ -567,7 +529,7 @@ export function threadMirror(deps: MirrorDeps) {
   return {
     step,
     pullRequests,
-    recordInteraction,
+    recordQuestion,
     /** The thread has new events (or ended a turn, or failed): pump its session. */
     onThreadChange(
       session: SessionRow,

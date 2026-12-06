@@ -218,14 +218,28 @@ export interface ThreadWorld {
   eventReads: string[];
   /** Pending interactions by thread, as bb reports them; `list` returns the pending ones. */
   interactions: Map<string, Array<Record<string, unknown> & { id: string; status: string }>>;
-  /** Every `threads.send`, `threads.stop` and `interactions.resolve` call, in order. */
+  /** `interactions.list` calls. */
+  interactionLists: number;
+  /** Every `threads.send` and `threads.stop` that took effect, in order. */
   sends: Array<{ threadId: string; mode: string; text: string }>;
   stops: string[];
-  resolves: Array<{ threadId: string; interactionId: string; resolution: unknown }>;
+  /** `threads.send` calls begun, held or not. */
+  sendCalls: number;
+  /** A send waits for this before it takes effect. */
+  holdSends?: Promise<void>;
+  /** Sends go to the queue (bb's `queued` delivery) instead of starting a turn. */
+  queueSends: boolean;
+  /** A read of the thread's last event (`order: "desc"`) waits for this; `latestReads` counts them. */
+  holdLatest?: Promise<void>;
+  latestReads: number;
+  /** Called after a read of the thread's requests, before it returns: bb draining its queue. */
+  onRequestsRead?: () => void;
   /** Queued messages by thread. */
-  queued: Map<string, Array<{ content: Array<{ type: "text"; text: string }> }>>;
+  queued: Map<string, Array<{ id: string; content: Array<{ type: "text"; text: string }> }>>;
   /** Calls to fail before they work, by method. */
-  failCalls: Map<"send" | "stop" | "resolve", number>;
+  failCalls: Map<"send" | "stop", number>;
+  /** Calls that take effect, then fail as if their reply were lost, by method. */
+  loseReplies: Map<"send" | "stop", number>;
   /** The status `threads.stop` reports. */
   stopStatus: string;
   /** Called as each send is recorded, before it returns. */
@@ -246,11 +260,15 @@ export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
     holdEvents: new Map(),
     eventReads: [],
     interactions: new Map(),
+    interactionLists: 0,
+    latestReads: 0,
     sends: [],
     stops: [],
-    resolves: [],
+    sendCalls: 0,
+    queueSends: false,
     queued: new Map(),
     failCalls: new Map(),
+    loseReplies: new Map(),
     stopStatus: "idle",
     ...partial,
   };
@@ -259,12 +277,12 @@ export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
 const page = <T>(items: readonly T[], args: { limit?: number; offset?: number }) =>
   items.slice(args.offset ?? 0, (args.offset ?? 0) + Math.min(args.limit ?? 200, 200));
 
-/** Throws once while `world.failCalls` holds a count for `method`. */
-function maybeFail(world: ThreadWorld, method: "send" | "stop" | "resolve") {
-  const left = world.failCalls.get(method) ?? 0;
+/** Throws once while `counts` holds a count for `method`. */
+function maybeFail(counts: Map<"send" | "stop", number>, method: "send" | "stop", why: string) {
+  const left = counts.get(method) ?? 0;
   if (left > 0) {
-    world.failCalls.set(method, left - 1);
-    throw new Error(`HTTP 409: ${method} refused for now`);
+    counts.set(method, left - 1);
+    throw new Error(`HTTP 503: ${method} ${why}`);
   }
 }
 
@@ -297,46 +315,52 @@ export function threadSdk(world: ThreadWorld) {
         mode: string;
         input: Array<{ type: string; text: string }>;
       }) => {
-        maybeFail(world, "send");
+        world.sendCalls += 1;
+        if (world.holdSends) await world.holdSends;
+        maybeFail(world.failCalls, "send", "refused for now");
         const text = args.input.map((part) => part.text).join("\n");
         world.sends.push({ threadId: args.threadId, mode: args.mode, text });
-        // As bb records every send.
-        appendEvent(world, args.threadId, {
-          type: "client/turn/requested",
-          data: { input: args.input },
-          scope: { kind: "thread" },
-        });
+        if (world.queueSends) {
+          const queue = world.queued.get(args.threadId) ?? [];
+          const id = `qmsg_${world.sends.length}`;
+          world.queued.set(args.threadId, [...queue, { id, content: [{ type: "text", text }] }]);
+        } else {
+          // As bb records every send that starts or steers a turn.
+          appendEvent(world, args.threadId, {
+            type: "client/turn/requested",
+            data: { input: args.input },
+            scope: { kind: "thread" },
+          });
+        }
         world.onSend?.({ threadId: args.threadId, text });
-        return { ok: true, delivery: "sent", messageSequence: null };
+        maybeFail(world.loseReplies, "send", "reply lost");
+        return { ok: true, delivery: world.queueSends ? "queued" : "sent", messageSequence: null };
       },
       stop: async (args: { threadId: string }) => {
-        maybeFail(world, "stop");
+        maybeFail(world.failCalls, "stop", "refused for now");
         world.stops.push(args.threadId);
+        // As bb: a stopped thread goes idle, unless it is still stopping.
+        if (world.stopStatus !== "stopping") world.status.set(args.threadId, "idle");
+        maybeFail(world.loseReplies, "stop", "reply lost");
         return { ok: true, status: world.stopStatus };
       },
       queuedMessages: {
         list: async (args: { threadId: string }) => world.queued.get(args.threadId) ?? [],
+        delete: async (args: { threadId: string; queuedMessageId: string }) => {
+          const queue = world.queued.get(args.threadId) ?? [];
+          world.queued.set(
+            args.threadId,
+            queue.filter((message) => message.id !== args.queuedMessageId),
+          );
+          return { ok: true };
+        },
       },
       interactions: {
-        list: async (args: { threadId: string }) =>
-          (world.interactions.get(args.threadId) ?? []).filter((i) => i.status === "pending"),
-        get: async (args: { threadId: string; interactionId: string }) => {
-          const found = (world.interactions.get(args.threadId) ?? []).find(
-            (i) => i.id === args.interactionId,
+        list: async (args: { threadId: string }) => {
+          world.interactionLists += 1;
+          return (world.interactions.get(args.threadId) ?? []).filter(
+            (i) => i.status === "pending",
           );
-          if (!found) throw new Error("interaction_not_found");
-          return found;
-        },
-        resolve: async (args: { threadId: string; interactionId: string; resolution: unknown }) => {
-          maybeFail(world, "resolve");
-          const found = (world.interactions.get(args.threadId) ?? []).find(
-            (i) => i.id === args.interactionId,
-          );
-          if (!found || found.status !== "pending") throw new Error("HTTP 409: not pending");
-          world.resolves.push(args);
-          found.status = "resolved";
-          found.resolution = args.resolution;
-          return { ok: true };
         },
       },
       events: {
@@ -351,6 +375,10 @@ export function threadSdk(world: ThreadWorld) {
           // As bb 0.51 does.
           if (Number(args.limit ?? 100) > 100) {
             throw new Error("HTTP 400: Thread event limit cannot exceed 100");
+          }
+          if (args.order === "desc") {
+            world.latestReads += 1;
+            if (world.holdLatest) await world.holdLatest;
           }
           // Only the mirror's reads (of turns) wait; the inbox's own reads go on.
           const hold = args.types?.includes("turn/started")
@@ -369,7 +397,9 @@ export function threadSdk(world: ThreadWorld) {
               (args.types === undefined || args.types.includes(row.type)),
           );
           const ordered = args.order === "desc" ? [...matching].reverse() : matching;
-          return ordered.slice(0, Number(args.limit ?? 100));
+          const result = ordered.slice(0, Number(args.limit ?? 100));
+          if (args.types?.includes("client/turn/requested")) world.onRequestsRead?.();
+          return result;
         },
       },
       output: async () => ({ output: "fallback output" }),

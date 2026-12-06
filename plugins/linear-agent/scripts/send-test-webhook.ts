@@ -10,7 +10,7 @@
  * The session is on issue ENG-42 of team ENG, in the workspace `test-org`
  * (LINEAR_ORG_ID overrides it), which is the one scripts/fake-linear.ts installs.
  * `created` starts a new session (LINEAR_SESSION_ID names it, else a random
- * id); `prompted` sends a follow-up, an answer, or with `--stop` a stop, into
+ * id); `prompted` sends a follow-up, or with `--stop` a stop, into
  * the session LINEAR_SESSION_ID.
  * The secret comes from the environment so it stays out of argv and history;
  * use a test secret, never the real one.

@@ -2,19 +2,14 @@
  * Phase 3, the conversation: follow-ups, stop, questions and keepalive, with
  * a fake Linear (agentLinear) and a fake thread source (threadWorld). Each
  * done-means item of BBP-304 has its tests here; the restart tests reload the
- * plugin on the same store mid-step.
+ * plugin on the same store mid-step. "Review N" names the BBP-304 review
+ * finding a test pins.
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
 import { afterEach, describe, expect, test } from "vitest";
-import {
-  bbOnlyNotice,
-  classifyInteraction,
-  decodePrompted,
-  followUpMarker,
-  resolutionFor,
-} from "../src/server/conversation.ts";
-import { sessionInbox } from "../src/server/inbox.ts";
+import { createActivity } from "../src/server/agent-api.ts";
+import { decodePrompted, followUpMarker, questionNotice } from "../src/server/conversation.ts";
 import { Linear } from "../src/server/linear.ts";
 import { HEARTBEAT_MS, threadMirror } from "../src/server/mirror.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
@@ -351,6 +346,82 @@ describe("follow-ups (done-means 1)", () => {
     await sleep(300);
     expect(world.sends).toHaveLength(1);
   }, 20_000);
+
+  test("review 2: the acknowledgement goes out while bb holds the send", async () => {
+    let release = () => {};
+    const world = threadWorld();
+    cleanups.push(() => release());
+    const started = await running({ world });
+    world.holdSends = new Promise<void>((resolve) => (release = resolve));
+    const sentAt = Date.now();
+    await started.deliver(promptedEvent("act-held", "Also update the docs."));
+    const ack = await waitFor(
+      () =>
+        started.linear
+          .of("session-1")
+          .find((a) => a.content.body === "Passing your message to the bb thread."),
+      (a) => a !== undefined,
+    );
+    expect(ack!.at - sentAt).toBeLessThan(10_000);
+    expect(world.sends).toHaveLength(0);
+    release();
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 1,
+    );
+  });
+
+  test("review 3: a stop that arrives while a send is in flight goes before the follow-ups after it", async () => {
+    let release = () => {};
+    const world = threadWorld();
+    cleanups.push(() => release());
+    world.holdSends = new Promise<void>((resolve) => (release = resolve));
+    const started = await start({ world, services: false });
+    started.run(["webhook-listener"]);
+    await started.deliver(createdEvent(Date.now()));
+    const at = Date.now();
+    // All three wait for the thread, so one inbox step finds them together.
+    for (const [i, text] of ["One.", "Two.", "Three."].entries()) {
+      await started.deliver(promptedEvent(`act-b${i}`, text, { at: at + i }));
+    }
+    await waitFor(
+      () => started.loaded.store.pendingEvents(10).length,
+      (n) => n === 4,
+    );
+    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
+    await waitFor(
+      () => world.sendCalls,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("act-b-stop", null, { stop: true, at: at + 10 }));
+    await waitFor(
+      () => started.loaded.store.prompt("act-b-stop"),
+      (stop) => stop !== null,
+    );
+    release();
+    await waitFor(
+      () => world.stops.length,
+      (n) => n === 1,
+    );
+    await sleep(500);
+    expect(world.sends.map((s) => s.text.split("\n").at(-1))).toEqual(["One."]);
+  });
+
+  test("review 13: a follow-up that waits holds the session's deadline, not the one behind it", async () => {
+    const world = threadWorld();
+    world.failCalls.set("send", 100);
+    const started = await running({ world });
+    await started.deliver(promptedEvent("act-h1", "First."));
+    await waitFor(
+      () => started.loaded.store.prompt("act-h1")?.attempts ?? 0,
+      (n) => n >= 1,
+    );
+    await started.deliver(promptedEvent("act-h2", "Second."));
+    await sleep(300);
+    const first = started.loaded.store.prompt("act-h1")!;
+    expect(first.status).not.toBe("done");
+    expect(sessionRow(started).inboxDueAt).toBe(first.dueAt);
+  });
 });
 
 describe("stop (done-means 2)", () => {
@@ -608,10 +679,6 @@ describe("stop (done-means 2)", () => {
       () => world.stops,
       (s) => s.length === 1,
     );
-    await waitFor(
-      () => sessionRow(started).quietThroughSeq,
-      (seq) => seq !== null && seq < Number.MAX_SAFE_INTEGER,
-    );
     release();
     await waitFor(
       () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
@@ -621,7 +688,7 @@ describe("stop (done-means 2)", () => {
     expect(started.linear.of("session-1").filter((a) => a.content.type === "error")).toEqual([]);
   });
 
-  test("a stop supersedes a follow-up still waiting to go, and says so", async () => {
+  test("a stop drops the follow-ups still waiting to go, and says so", async () => {
     const world = threadWorld();
     world.failCalls.set("send", 50);
     const started = await running({ world });
@@ -635,116 +702,167 @@ describe("stop (done-means 2)", () => {
       () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
       (r) => r.length === 1,
     );
-    expect(reply[0]!.content.body).toMatch(/A follow-up sent before the stop was not passed on/);
+    expect(reply[0]!.content.body).toMatch(/A message sent before the stop was not passed on/);
     expect(started.loaded.store.prompt("act-wait")).toMatchObject({
       status: "done",
-      outcome: "superseded",
+      outcome: "dropped",
     });
     world.failCalls.set("send", 0);
     await sleep(500);
     expect(world.sends).toHaveLength(0);
   });
+
+  test("a stop deletes the follow-ups still waiting in bb's queue", async () => {
+    const world = threadWorld({ queueSends: true });
+    const started = await running({ world });
+    await started.deliver(promptedEvent("act-queued", "Production"));
+    await waitFor(
+      () => world.queued.get("thr_1")?.length ?? 0,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("act-stop-q", null, { stop: true }));
+    const reply = await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
+      (r) => r.length === 1,
+    );
+    expect(reply[0]!.content.body).toMatch(/A message sent before the stop was not passed on/);
+    expect(world.queued.get("thr_1")).toEqual([]);
+    expect(world.stops).toEqual(["thr_1"]);
+  });
+
+  test("a stop that arrives while a follow-up's send is being prepared drops it", async () => {
+    let release = () => {};
+    const world = threadWorld();
+    cleanups.push(() => release());
+    const started = await running({ world });
+    world.holdLatest = new Promise<void>((resolve) => (release = resolve));
+    const reads = world.latestReads;
+    await started.deliver(promptedEvent("act-prep", "Prepare me."));
+    await waitFor(
+      () => world.latestReads,
+      (n) => n > reads,
+    );
+    await started.deliver(promptedEvent("act-prep-stop", null, { stop: true }));
+    await waitFor(
+      () => started.loaded.store.prompt("act-prep-stop"),
+      (stop) => stop !== null,
+    );
+    release();
+    const reply = await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
+      (r) => r.length === 1,
+    );
+    expect(reply[0]!.content.body).toMatch(/A message sent before the stop was not passed on/);
+    await sleep(300);
+    expect(world.sends).toHaveLength(0);
+    expect(world.stops).toEqual(["thr_1"]);
+  });
+
+  test("review 5: a stop whose reply was lost is not repeated on a turn started since", async () => {
+    const world = threadWorld();
+    world.loseReplies.set("stop", 1);
+    const started = await running({ world });
+    await started.deliver(promptedEvent("act-lost-stop", null, { stop: true }));
+    await waitFor(
+      () => started.loaded.store.prompt("act-lost-stop")?.attempts ?? 0,
+      (n) => n >= 1,
+    );
+    // Someone starts a new turn in bb before the retry.
+    appendEvent(world, "thr_1", {
+      type: "turn/started",
+      data: {},
+      scope: { kind: "turn", turnId: "t-new" },
+    });
+    const reloaded = await restart(started);
+    await waitFor(
+      () => reloaded.store.prompt("act-lost-stop")?.status,
+      (s) => s === "done",
+    );
+    expect(world.stops).toEqual(["thr_1"]);
+    await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
+      (r) => r.length === 1,
+    );
+  });
+
+  test("review 6: a follow-up written before a stop is never sent, even when it arrives after", async () => {
+    const world = threadWorld();
+    const started = await running({ world });
+    const at = Date.now();
+    await started.deliver(promptedEvent("act-s6", null, { stop: true, at }));
+    await waitFor(
+      () => world.stops.length,
+      (n) => n === 1,
+    );
+    // Linear redelivers an older follow-up that never reached bb.
+    await started.deliver(promptedEvent("act-old", "Old request.", { at: at - 1_000 }));
+    await sleep(500);
+    expect(world.sends).toHaveLength(0);
+    expect(started.loaded.store.prompt("act-old")?.outcome).toBe("dropped");
+  });
+
+  test("review 6: a stop older than a follow-up bb already took stops nothing", async () => {
+    const world = threadWorld();
+    const started = await running({ world });
+    const at = Date.now();
+    await started.deliver(promptedEvent("act-new", "Newer work.", { at }));
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("act-old-stop", null, { stop: true, at: at - 1_000 }));
+    const reply = await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
+      (r) => r.length === 1,
+    );
+    expect(reply[0]!.content.body).toMatch(/^Not stopped/);
+    expect(world.stops).toHaveLength(0);
+  });
 });
 
 describe("questions (done-means 3)", () => {
-  test("a closed question is relayed with select, and the reply resolves it in bb", async () => {
-    const world = threadWorld();
-    const started = await running({ world });
-    await raise(started, question());
-    const [ask] = await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
-      (e) => e.length === 1,
-    );
-    expect(ask!.content.body).toContain("Where should I deploy the fix?");
-    expect(ask).toMatchObject({
-      signal: "select",
-      signalMetadata: {
-        options: [
-          { label: "Staging", value: "Staging" },
-          { label: "Production", value: "Production" },
-        ],
+  const kinds: Array<[string, Record<string, unknown>, string]> = [
+    ["a question", {}, "a question"],
+    [
+      "a question asking for a credential",
+      {
+        payload: {
+          kind: "user_question",
+          questions: [
+            {
+              id: "npm_token",
+              prompt: "Paste your npm token",
+              multiSelect: false,
+              allowFreeText: true,
+              required: true,
+            },
+          ],
+        },
       },
-    });
-    await started.deliver(promptedEvent("act-ans", "Production"));
-    await waitFor(
-      () => world.resolves.length,
-      (n) => n === 1,
-    );
-    expect(world.resolves[0]).toEqual({
-      threadId: "thr_1",
-      interactionId: "pint_q1",
-      resolution: { kind: "user_answer", answers: { target: { selected: ["production"] } } },
-    });
-    await waitFor(
-      () => started.linear.of("session-1").map((a) => a.content.body),
-      (b) => b.includes("Passing your answer to bb."),
-    );
-    expect(world.sends).toHaveLength(0);
-  });
-
-  test("a reply written before the question reached Linear is a follow-up, not an answer", async () => {
-    const world = threadWorld();
-    const started = await running({ world });
-    const before = Date.now() - 2_000;
-    await raise(started, question());
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation").length,
-      (n) => n === 1,
-    );
-    await started.deliver(promptedEvent("act-early-ans", "Production", { at: before }));
-    await waitFor(
-      () => world.sends.length,
-      (n) => n === 1,
-    );
-    expect(world.resolves).toHaveLength(0);
-  });
-
-  test("a reply that names no option asks again, and resolves nothing", async () => {
-    const world = threadWorld();
-    const started = await running({ world });
-    await raise(started, question());
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation").length,
-      (n) => n === 1,
-    );
-    await started.deliver(promptedEvent("act-vague", "the usual place"));
-    const asks = await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
-      (e) => e.length === 2,
-    );
-    expect(asks[1]!.content.body).toContain("1. Staging");
-    expect(world.resolves).toHaveLength(0);
-    await started.deliver(promptedEvent("act-2", "2"));
-    await waitFor(
-      () => world.resolves.length,
-      (n) => n === 1,
-    );
-    expect(world.resolves[0]!.resolution).toEqual({
-      kind: "user_answer",
-      answers: { target: { selected: ["production"] } },
-    });
-  });
-
-  test("a question answered in bb first: the Linear reply goes on as a follow-up", async () => {
-    const world = threadWorld();
-    const started = await running({ world });
-    const q = question();
-    await raise(started, q);
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation").length,
-      (n) => n === 1,
-    );
-    q.status = "resolved";
-    await started.deliver(promptedEvent("act-late", "Staging"));
-    await waitFor(
-      () => world.sends.length,
-      (n) => n === 1,
-    );
-    expect(world.sends[0]!.text).toContain("Staging");
-    expect(world.resolves).toHaveLength(0);
-  });
-
-  const bbOnly: Array<[string, Record<string, unknown>]> = [
+      "a question",
+    ],
+    [
+      "a confirmation that approves (Accept/Decline)",
+      {
+        payload: {
+          kind: "user_question",
+          questions: [
+            {
+              id: "confirm",
+              prompt: "Run rm -rf build?",
+              multiSelect: false,
+              allowFreeText: false,
+              required: true,
+              options: [
+                { value: "accept", label: "Accept" },
+                { value: "decline", label: "Decline" },
+              ],
+            },
+          ],
+        },
+      },
+      "a question",
+    ],
     [
       "a command approval",
       {
@@ -762,22 +880,7 @@ describe("questions (done-means 3)", () => {
           },
         },
       },
-    ],
-    [
-      "a plan approval",
-      {
-        payload: {
-          kind: "approval",
-          availableDecisions: ["allow_once", "deny"],
-          reason: null,
-          subject: {
-            kind: "plan",
-            itemId: "i",
-            plan: "Rewrite the auth module",
-            planFilePath: null,
-          },
-        },
-      },
+      "a permission request",
     ],
     [
       "a plugin form (secret or sudo)",
@@ -785,26 +888,10 @@ describe("questions (done-means 3)", () => {
         origin: { kind: "plugin", pluginId: "secrets", rendererId: "r" },
         payload: { kind: "plugin", title: "Enter GITHUB_TOKEN", data: {} },
       },
+      "a form",
     ],
     [
-      "a question asking for a credential",
-      {
-        payload: {
-          kind: "user_question",
-          questions: [
-            {
-              id: "k",
-              prompt: "Paste your npm token",
-              multiSelect: false,
-              allowFreeText: true,
-              required: true,
-            },
-          ],
-        },
-      },
-    ],
-    [
-      "an MCP elicitation of an unknown kind",
+      "an interaction of an unknown kind",
       {
         payload: {
           kind: "mcp/elicitation",
@@ -812,44 +899,41 @@ describe("questions (done-means 3)", () => {
           data: { url: "https://auth.example.com" },
         },
       },
+      "a request",
     ],
   ];
 
-  test.each(bbOnly)(
-    "%s is never relayed: a notice links to bb, and a reply never answers it",
-    async (_name, overrides) => {
+  test.each(kinds)(
+    "%s posts one elicitation that names its kind and links bb, and a reply never answers it",
+    async (_name, overrides, kind) => {
       const world = threadWorld();
       const started = await running({ world });
-      await raise(started, question("pint_secret", overrides as never));
-      const [notice] = await waitFor(
-        () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
-        (r) => r.length === 1,
+      await raise(started, question("pint_q", overrides as never));
+      const [ask] = await waitFor(
+        () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
+        (e) => e.length === 1,
       );
-      expect(notice!.content.body).toMatch(/waiting for an answer in bb/);
-      expect(notice!.content.body).toContain(sessionRow(started).threadUrl ?? "Answer it in bb.");
-      const posted = JSON.stringify(started.linear.activities);
-      for (const leak of [
-        "sk-live-secret",
-        "Rewrite the auth module",
-        "GITHUB_TOKEN",
-        "npm token",
-        "auth.example.com",
-      ]) {
-        expect(posted).not.toContain(leak);
-      }
-      expect(
-        started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
-      ).toHaveLength(0);
+      expect(ask!.content.body).toContain(`waiting for an answer to ${kind}`);
+      expect(ask!.content.body).toContain(sessionRow(started).threadUrl!);
+      expect(JSON.stringify(started.linear.activities)).not.toMatch(
+        /sk-live-secret|GITHUB_TOKEN|npm token|auth\.example\.com|rm -rf|Deploy target|Staging|signal/,
+      );
+      // The reply goes to the thread as a message; nothing resolves the question.
       await started.deliver(promptedEvent("act-try", "hunter2"));
       await waitFor(
         () => world.sends.length,
         (n) => n === 1,
       );
-      expect(world.resolves).toHaveLength(0);
+      expect("resolve" in (threadSdk(world).threads.interactions as object)).toBe(false);
+      await raise(started, question("pint_q", overrides as never));
+      await sleep(300);
+      expect(
+        started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
+      ).toHaveLength(1);
     },
   );
 
-  test("a question pending while bb was away is found at start and relayed", async () => {
+  test("a question pending while bb was away is found at start and posted", async () => {
     const world = threadWorld();
     const started = await running({ world });
     world.interactions.set("thr_1", [question("pint_away")]);
@@ -858,6 +942,36 @@ describe("questions (done-means 3)", () => {
       () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
       (e) => e.length === 1,
     );
+  });
+
+  test("review 16: an open question costs no interactions read per thread update", async () => {
+    const world = threadWorld();
+    const started = await running({ world });
+    await raise(started, question("pint_poll"));
+    await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
+      (e) => e.length === 1,
+    );
+    const lists = world.interactionLists;
+    for (let seq = 1; seq <= 5; seq += 1) {
+      appendEvent(world, "thr_1", {
+        type: "item/completed",
+        data: {
+          item: { type: "commandExecution", id: `c${seq}`, command: "ls", status: "completed" },
+        },
+        scope: { kind: "turn", turnId: "t1" },
+      });
+      await started.loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
+        thread: thread(),
+        sequence: seq,
+      } as never);
+      await sleep(50);
+    }
+    await waitFor(
+      () => sessionRow(started).cursorSeq,
+      (seq) => seq >= 5,
+    );
+    expect(world.interactionLists).toBe(lists);
   });
 });
 
@@ -899,8 +1013,11 @@ describe("durability (done-means 5)", () => {
         linearAt: Date.now(),
       },
       Date.now(),
+      () => {
+        throw new Error("not a stop");
+      },
     );
-    started.loaded.store.patchPrompt("act-lost", { status: "sending", sendFromSeq: 0 }, Date.now());
+    started.loaded.store.patchPrompt("act-lost", { status: "sending" }, Date.now());
     await restart(started);
     await waitFor(
       () => world.sends.length,
@@ -910,64 +1027,32 @@ describe("durability (done-means 5)", () => {
     expect(world.sends).toHaveLength(1);
   });
 
-  test("a restart mid-answer does not resolve twice", async () => {
-    const world = threadWorld();
+  test("review 9: a restart finds a follow-up bb moved from its queue to the thread between reads", async () => {
+    const world = threadWorld({ queueSends: true });
+    world.loseReplies.set("send", 1);
     const started = await running({ world });
-    const q = question("pint_mid");
-    await raise(started, q);
+    await started.deliver(promptedEvent("act-q", "Queue me."));
     await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation").length,
-      (n) => n === 1,
-    );
-    await started.deliver(promptedEvent("act-mid", "Staging"));
-    await waitFor(
-      () => world.resolves.length,
-      (n) => n === 1,
-    );
-    // As if bb stopped after the resolve, before the prompt was marked done.
-    started.loaded.store.patchPrompt(
-      "act-mid",
-      { status: "answering", interactionId: "pint_mid", dueAt: Date.now() },
-      Date.now(),
-    );
-    const reloaded = await restart(started);
-    await waitFor(
-      () => reloaded.store.prompt("act-mid")?.status,
-      (s) => s === "done",
-    );
-    expect(reloaded.store.prompt("act-mid")?.outcome).toBe("answered");
-    expect(world.resolves).toHaveLength(1);
-    expect(world.sends).toHaveLength(0);
-  });
-
-  test("a restart mid-stop stops once more and posts one response", async () => {
-    const world = threadWorld();
-    world.failCalls.set("stop", 100);
-    const started = await running({ world });
-    await started.deliver(promptedEvent("act-stop-r", null, { stop: true }));
-    await waitFor(
-      () => started.loaded.store.prompt("act-stop-r")?.attempts ?? 0,
+      () => started.loaded.store.prompt("act-q")?.attempts ?? 0,
       (n) => n >= 1,
     );
-    // Silent while the stop is in flight.
-    expect(sessionRow(started).quietThroughSeq).toBe(Number.MAX_SAFE_INTEGER);
-    world.failCalls.set("stop", 0);
+    // bb starts the queued message right after the plugin read the thread's requests.
+    world.onRequestsRead = () => {
+      const [queued] = world.queued.get("thr_1") ?? [];
+      if (queued === undefined) return;
+      world.queued.set("thr_1", []);
+      appendEvent(world, "thr_1", {
+        type: "client/turn/requested",
+        data: { input: queued.content },
+        scope: { kind: "thread" },
+      });
+    };
     const reloaded = await restart(started);
     await waitFor(
-      () => reloaded.store.prompt("act-stop-r")?.status,
+      () => reloaded.store.prompt("act-q")?.status,
       (s) => s === "done",
     );
-    await waitFor(
-      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
-      (r) => r.length === 1,
-    );
-    await sleep(300);
-    expect(
-      started.linear.of("session-1").filter((a) => a.content.type === "response"),
-    ).toHaveLength(1);
-    expect(reloaded.store.session("session-1")!.quietThroughSeq).toBeLessThan(
-      Number.MAX_SAFE_INTEGER,
-    );
+    expect(world.sends).toHaveLength(1);
   });
 
   test("status lists what the conversation still owes", async () => {
@@ -1031,7 +1116,6 @@ async function lanes(script: LinearScript = {}) {
     advance: (ms: number) => (t += ms),
     run: <A, E>(effect: Effect.Effect<A, E, Linear>) =>
       Effect.runPromise(effect.pipe(Effect.provide(layer)) as Effect.Effect<A, never>),
-    inbox: sessionInbox({ store, now, sdk: threadSdkFor(world), secrets: () => [] }),
   };
 }
 
@@ -1078,30 +1162,44 @@ describe("keepalive (done-means 4)", () => {
       { seq: 1, type: "turn/started", data: {}, scope: { kind: "turn", turnId: "t" } },
     ]);
     await x.run(x.mirror.step(x.row()));
-    x.store.insertInteraction(
-      {
-        interactionId: "i1",
-        sessionId: "s",
-        threadId: "th",
-        turnId: "t",
-        relay: false,
-        reason: "approval",
-        spec: null,
-        reply: bbOnlyNotice("i1", "approval", null),
-      },
-      Date.now(),
+    x.mirror.recordQuestion(x.row(), question("i1") as never);
+    await x.run(x.mirror.step(x.row()));
+    expect(x.linear.of("s").map((a) => a.content.type)).toEqual(["elicitation"]);
+    x.advance(HEARTBEAT_MS * 2);
+    await x.run(x.mirror.step(x.row()));
+    expect(x.linear.of("s")).toHaveLength(1);
+    x.store.recordActivity("s", "action", Date.now());
+    x.store.patchSession("s", { stopAt: Date.now() }, Date.now());
+    x.advance(HEARTBEAT_MS * 2);
+    await x.run(x.mirror.step(x.row()));
+    expect(x.linear.of("s")).toHaveLength(1);
+  });
+
+  test("review 17: a heartbeat never spends the tokens kept for acknowledgements and finals", async () => {
+    const x = await lanes();
+    x.world.events.set("th", [
+      { seq: 1, type: "turn/started", data: {}, scope: { kind: "turn", turnId: "t" } },
+    ]);
+    await x.run(x.mirror.step(x.row()));
+    x.advance(HEARTBEAT_MS);
+    const streamed = await x.run(
+      Effect.gen(function* () {
+        // Streamed steps of other sessions spend the bucket down to its reserve.
+        let posted = 0;
+        for (let i = 0; i < 40; i += 1) {
+          const step = yield* createActivity(
+            "org-1",
+            { sessionId: "other", key: `step-${i}`, content: { type: "thought", body: "…" } },
+            { stream: true },
+          ).pipe(Effect.result);
+          if (step._tag === "Success") posted += 1;
+        }
+        yield* x.mirror.step(x.row());
+        return posted;
+      }),
     );
-    x.world.interactions.set("th", [{ id: "i1", status: "pending" }]);
-    await x.run(x.mirror.step(x.row()));
-    const notices = x.linear.of("s").length;
-    x.advance(HEARTBEAT_MS * 2);
-    await x.run(x.mirror.step(x.row()));
-    expect(x.linear.of("s")).toHaveLength(notices);
-    x.store.setInteractionStatus("i1", "gone", Date.now());
-    x.store.patchSession("s", { quietThroughSeq: 5 }, Date.now());
-    x.advance(HEARTBEAT_MS * 2);
-    await x.run(x.mirror.step(x.row()));
-    expect(x.linear.of("s")).toHaveLength(notices);
+    expect(streamed).toBeGreaterThan(0);
+    expect(x.linear.of("s")).toHaveLength(0);
   });
 });
 
@@ -1120,85 +1218,13 @@ describe("rules", () => {
     expect(decodePrompted(promptedEvent("c", "   "))).toBeNull();
   });
 
-  test("only a question one reply can answer is relayed; select only for 1 to 100 single choices", () => {
-    const relayed = classifyInteraction(question() as never, "http://bb/t", []);
-    expect(relayed.relay).toBe(true);
-    const many = question("m", {
-      payload: {
-        kind: "user_question",
-        questions: [
-          {
-            id: "a",
-            prompt: "A?",
-            multiSelect: false,
-            allowFreeText: false,
-            required: true,
-            options: [{ value: "x", label: "X" }],
-          },
-          {
-            id: "b",
-            prompt: "B?",
-            multiSelect: false,
-            allowFreeText: false,
-            required: true,
-            options: [{ value: "y", label: "Y" }],
-          },
-        ],
-      },
+  test("a question's elicitation is a link to bb, never its content", () => {
+    expect(questionNotice({ id: "q", payload: { kind: "approval" } } as never, null)).toEqual({
+      key: "ask:q",
+      body: JSON.stringify({
+        type: "elicitation",
+        body: "bb's thread is waiting for an answer to a permission request. Answer it in bb.\n\nA reply here goes to the thread as a new message; it does not answer the permission request.",
+      }),
     });
-    expect(classifyInteraction(many as never, null, [])).toMatchObject({
-      relay: false,
-      reason: "several-questions",
-    });
-    const options = Array.from({ length: 101 }, (_, i) => ({
-      value: `v${i}`,
-      label: `Option ${i}`,
-    }));
-    const wide = question("w", {
-      payload: {
-        kind: "user_question",
-        questions: [
-          {
-            id: "q",
-            prompt: "Pick",
-            multiSelect: false,
-            allowFreeText: false,
-            required: true,
-            options,
-          },
-        ],
-      },
-    });
-    const wideOut = classifyInteraction(wide as never, null, []);
-    expect(wideOut.relay).toBe(true);
-    expect(JSON.parse(wideOut.relay ? wideOut.ask.body : "{}")).not.toHaveProperty("signal");
-  });
-
-  test("resolutionFor maps numbers, labels, values and free text, and refuses a row not relayed", () => {
-    const spec = JSON.stringify({
-      questions: [
-        {
-          id: "q",
-          multiSelect: true,
-          allowFreeText: true,
-          options: [
-            { value: "a", label: "Alpha" },
-            { value: "b", label: "Beta" },
-          ],
-        },
-      ],
-    });
-    expect(resolutionFor({ relay: true, spec }, "1, beta")).toEqual({
-      kind: "resolve",
-      resolution: { kind: "user_answer", answers: { q: { selected: ["a", "b"] } } },
-    });
-    expect(resolutionFor({ relay: true, spec }, "something else")).toEqual({
-      kind: "resolve",
-      resolution: {
-        kind: "user_answer",
-        answers: { q: { selected: [], freeText: "something else" } },
-      },
-    });
-    expect(() => resolutionFor({ relay: false, spec: null }, "1")).toThrow();
   });
 });

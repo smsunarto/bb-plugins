@@ -175,8 +175,8 @@ export function sessionWorker(deps: SessionDeps) {
    */
   const stopIfNew = (sessionId: string) =>
     store.stopBeforeStart(sessionId, "new", stoppedBeforeStart, now());
-  const stoppedBeforeStart = (stopActivityId: string, superseded: number) =>
-    stopReply(stopActivityId, "before-start", superseded);
+  const stoppedBeforeStart = (stopActivityId: string, dropped: number) =>
+    stopReply(stopActivityId, "before-start", dropped);
   /** What ingest could not read, logged by the scheduler (ingest is synchronous). */
   const problems: string[] = [];
 
@@ -199,7 +199,9 @@ export function sessionWorker(deps: SessionDeps) {
       store.finishEvent(event.seq, "not-installed", now());
       return;
     }
-    const inserted = store.insertPrompt({ ...prompted, eventSeq: event.seq }, now());
+    const inserted = store.insertPrompt({ ...prompted, eventSeq: event.seq }, now(), () =>
+      stopReply(prompted.activityId, "stale", 0),
+    );
     store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
     // A prompt for a session not recorded yet waits for its `created` event.
     if (inserted) promptsArrived(prompted.sessionId);
@@ -226,9 +228,8 @@ export function sessionWorker(deps: SessionDeps) {
       } else {
         const inserted = store.insertSession(newSession(event, created.value), now());
         store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
-        if (inserted && store.openPrompts(created.value.agentSession.id).length > 0) {
-          promptsArrived(created.value.agentSession.id);
-        }
+        // Prompts that came before their session's `created` event go now.
+        if (inserted) promptsArrived(created.value.agentSession.id);
       }
     }
     return events.length;

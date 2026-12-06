@@ -122,18 +122,17 @@ const MIGRATIONS = [
   // linked; `pr_linked` says Linear has the link. Rows linked before are done.
   `ALTER TABLE agent_sessions ADD COLUMN pr_linked INTEGER NOT NULL DEFAULT 0`,
   `UPDATE agent_sessions SET pr_linked = 1 WHERE pr_url IS NOT NULL`,
-  // The conversation (conversation-store.ts). `inbox_due_at`
-  // is the inbox lane's deadline. `turn_start_seq` is where the root turn
-  // started; a stop silences every turn that started at or before
-  // `quiet_through_seq`.
+  // The conversation (conversation-store.ts). `inbox_due_at` and
+  // `prompt_ack_due_at` are the inbox and acknowledgement lanes' deadlines.
+  // `stop_at` is the Linear time of a stop the mirror is silent for.
   `ALTER TABLE agent_sessions ADD COLUMN inbox_due_at INTEGER`,
-  `ALTER TABLE agent_sessions ADD COLUMN turn_start_seq INTEGER`,
-  `ALTER TABLE agent_sessions ADD COLUMN quiet_through_seq INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN prompt_ack_due_at INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN stop_at INTEGER`,
   `CREATE INDEX agent_sessions_inbox_due ON agent_sessions (inbox_due_at) WHERE inbox_due_at IS NOT NULL`,
-  // One row per Linear `prompt` activity (a follow-up, an answer, or a stop),
-  // keyed by Linear's activity id, so a replayed event finds it already here.
-  // `reply_*` is a final activity the session owes because of it, moved into
-  // the session's final slot in turn.
+  `CREATE INDEX agent_sessions_prompt_ack_due ON agent_sessions (prompt_ack_due_at)
+    WHERE prompt_ack_due_at IS NOT NULL`,
+  // One row per Linear `prompt` activity (a follow-up or a stop), keyed by
+  // Linear's activity id, so a replayed event finds it already here.
   `CREATE TABLE session_prompts (
     activity_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -144,43 +143,34 @@ const MIGRATIONS = [
     linear_at INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     outcome TEXT,
-    interaction_id TEXT,
     send_from_seq INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
     due_at INTEGER,
-    ack_at INTEGER,
+    dropped INTEGER NOT NULL DEFAULT 0,
+    sent_at INTEGER,
     ack_due_at INTEGER,
     ack_attempts INTEGER NOT NULL DEFAULT 0,
-    error TEXT,
-    reply_key TEXT,
-    reply_body TEXT,
-    reply_state TEXT,
-    reply_owed_at INTEGER,
-    replied_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX session_prompts_session ON session_prompts (session_id, event_seq)`,
-  // One row per bb pending interaction of a session's thread: relayed to
-  // Linear as an elicitation, or answered by a notice that it waits in bb.
-  `CREATE TABLE session_interactions (
-    interaction_id TEXT PRIMARY KEY,
+  `CREATE INDEX session_prompts_open ON session_prompts (session_id, kind, linear_at, event_seq)
+    WHERE status != 'done'`,
+  `CREATE INDEX session_prompts_ack ON session_prompts (session_id, ack_due_at)
+    WHERE ack_due_at IS NOT NULL`,
+  // Final activities the conversation owes Linear (a stop's response, a
+  // question's elicitation), keyed by the final's key, moved into the
+  // session's one final slot in turn: `owed`, then `slotted`, then `posted`.
+  `CREATE TABLE session_replies (
+    key TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    turn_id TEXT,
-    relay INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    spec TEXT,
-    status TEXT NOT NULL DEFAULT 'open',
-    reply_key TEXT,
-    reply_body TEXT,
-    reply_state TEXT,
-    reply_owed_at INTEGER,
-    replied_at INTEGER,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    body TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'owed',
+    owed_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX session_interactions_session ON session_interactions (session_id, status)`,
+  `CREATE INDEX session_replies_owed ON session_replies (session_id, owed_at) WHERE state = 'owed'`,
+  // Stops and follow-ups by Linear's time, settled ones included: a stop is
+  // compared with every follow-up of its session, and the reverse.
+  `CREATE INDEX session_prompts_kind ON session_prompts (session_id, kind, linear_at)`,
 ];
 
 /** How long an authorize URL stays usable. */
