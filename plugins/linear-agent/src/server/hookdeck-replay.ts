@@ -97,12 +97,12 @@ class ApiFailure extends Error {
 }
 
 /**
- * Whether a failure belongs to one request (Hookdeck answered for that
- * request) rather than to the whole sweep (unreachable, the key refused, rate
- * limited), which stops the sweep.
+ * Whether a failure belongs to one request (Hookdeck refused that request)
+ * rather than to the whole sweep (unreachable, a server error, the key
+ * refused, rate limited), which stops the sweep and is retried with it.
  */
 const perRequest = (error: ApiFailure) =>
-  error.status !== null && ![401, 403, 429].includes(error.status);
+  error.status !== null && error.status < 500 && ![401, 403, 429].includes(error.status);
 
 /** A Hookdeck API call with the key; any failure is an ApiFailure. `schema` null skips the body. */
 function hookdeckClient(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSignal) {
@@ -158,8 +158,8 @@ const ingestedAt = (request: typeof RequestModel.Type) =>
  * - `retried`, `nothing-to-retry` and `expired` (Hookdeck no longer holds
  *   the request) are final.
  *
- * A failure Hookdeck answers for one request counts as an unconfirmed retry
- * of that request alone, and the sweep goes on to the next.
+ * A request Hookdeck refuses (a 4xx for that request) counts as an
+ * unconfirmed retry of it alone, and the sweep goes on to the next.
  */
 export async function replayMissed(
   deps: ReplayDeps,

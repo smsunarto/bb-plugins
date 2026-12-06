@@ -24,8 +24,8 @@ import type { Database } from "./store.ts";
  * that finds a session here looks for its thread before spawning again.
  * `running`: the thread exists and is mirrored. `ended`: the thread was
  * archived or deleted and its events are drained. `failed`: no thread could
- * start, or the session could not be acknowledged. `expired`: past the stale
- * horizon before work started.
+ * start. `expired`: past the stale horizon before work started (bb was away,
+ * or Linear refused the acknowledgement until then).
  */
 export type SessionState = "new" | "starting" | "running" | "ended" | "failed" | "expired";
 
@@ -255,6 +255,10 @@ export function pendingWrites(s: SessionRow): string[] {
 
 const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (turn_state = 'open'
   OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
+/** `pendingWrites(s).length > 0`, for ordering: a session that owes Linear a write is listed first. */
+const PENDING_SQL = `(final_key IS NOT NULL OR (state = 'new' AND ack_at IS NULL)
+  OR (state = 'running' AND (links_set = 0 OR issue_checked = 0))
+  OR (pr_url IS NOT NULL AND pr_linked = 0))`;
 
 export type ReplayOutcome =
   | "retried"
@@ -478,9 +482,15 @@ function sessionRows(db: () => Database) {
       ).map((row) => row.lag);
     },
 
-    /** Sessions for `status`: working ones (`isWorking`) first, newest first within each. */
+    /**
+     * Sessions for `status`: working ones (`isWorking`) and ones with a write
+     * pending (`pendingWrites`) first, newest first within each.
+     */
     statusSessions(limit: number): SessionRow[] {
-      return rows(`${SELECT} ORDER BY ${WORKING_SQL} DESC, created_at DESC LIMIT ?`, limit);
+      return rows(
+        `${SELECT} ORDER BY (${WORKING_SQL} OR ${PENDING_SQL}) DESC, created_at DESC LIMIT ?`,
+        limit,
+      );
     },
 
     /**
@@ -577,7 +587,7 @@ function mirrorQueries(db: () => Database) {
         .run(state, error, final.key, final.body, now, now, now, sessionId);
     },
 
-    /** The final activity `key` was posted (or refused for good): the slot is free. */
+    /** Linear has the final activity `key`: the slot is free. */
     clearFinal(sessionId: string, key: string, now: number): void {
       db()
         .prepare(

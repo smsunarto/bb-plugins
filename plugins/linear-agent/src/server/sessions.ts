@@ -157,8 +157,11 @@ export function sessionWorker(deps: SessionDeps) {
       Effect.andThen(Effect.logWarning(`Linear session ${session.sessionId} ${state}: ${body}`)),
     );
 
-  const staleBody = (age: number) =>
-    `bb received this request ${Math.round(age / 60_000)} minutes after it was sent, past Linear's 30-minute stale horizon (bb was offline or unreachable), so it did not start work. Mention bb again to start now.`;
+  /** Why a session past the stale horizon gets no thread: bb was away, or Linear kept refusing it. */
+  const staleBody = (age: number, session: SessionRow) =>
+    session.error === null
+      ? `bb received this request ${Math.round(age / 60_000)} minutes after it was sent, past Linear's 30-minute stale horizon (bb was offline or unreachable), so it did not start work. Mention bb again to start now.`
+      : `bb could not acknowledge this request within Linear's 30-minute stale horizon (${session.error}), so it did not start work. Mention bb again to start now.`;
 
   /** Ingest: every logged event becomes a session row or an outcome. Synchronous. */
   const ingest = (): number => {
@@ -182,13 +185,8 @@ export function sessionWorker(deps: SessionDeps) {
     return events.length;
   };
 
-  /** Moves a failed step's row to its next deadline, or ends the session when retries are spent. */
-  const retryOrEnd = (
-    lane: "ack" | "start",
-    session: SessionRow,
-    error: StepFailed,
-    endBody: (message: string) => string,
-  ) => {
+  /** Moves a failed step's row to its next deadline, or fails a spawn that cannot succeed. */
+  const retryOrEnd = (lane: "ack" | "start", session: SessionRow, error: StepFailed) => {
     const retry = lane === "ack" ? ACK_RETRY : START_RETRY;
     const attempts = lane === "ack" ? session.ackAttempts : session.startAttempts;
     const due = lane === "ack" ? "ackDueAt" : "startDueAt";
@@ -214,7 +212,11 @@ export function sessionWorker(deps: SessionDeps) {
         `Linear session ${session.sessionId} (${lane}): ${error.retry ? "" : "refused "}${error.message}; retrying (attempt ${attempts + 1})`,
       );
     }
-    return end(session, "failed", endBody(error.message));
+    return end(
+      session,
+      "failed",
+      `bb could not start a thread for ${identifierOf(session)}: ${error.message}`,
+    );
   };
 
   /** The ack lane's step. */
@@ -225,7 +227,7 @@ export function sessionWorker(deps: SessionDeps) {
         return;
       }
       const age = now() - session.webhookTimestamp;
-      if (age > STALE_HORIZON_MS) return yield* end(session, "expired", staleBody(age));
+      if (age > STALE_HORIZON_MS) return yield* end(session, "expired", staleBody(age, session));
       const what = session.issueIdentifier ? ` on ${session.issueIdentifier}` : "";
       yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
@@ -245,16 +247,7 @@ export function sessionWorker(deps: SessionDeps) {
         ackAt,
       );
       store.noteWritten(session.sessionId);
-    }).pipe(
-      Effect.catchTag("StepFailed", (error) =>
-        retryOrEnd(
-          "ack",
-          session,
-          error,
-          (message) => `bb could not acknowledge this request: ${message}`,
-        ),
-      ),
-    );
+    }).pipe(Effect.catchTag("StepFailed", (error) => retryOrEnd("ack", session, error)));
 
   /** Reads the issue: its branch, team and identifier replace what the webhook said. */
   const readIssue = (session: SessionRow) =>
@@ -410,7 +403,7 @@ export function sessionWorker(deps: SessionDeps) {
     // No thread yet: new work, so the stale horizon applies again.
     const age = now() - session.webhookTimestamp;
     if (age > STALE_HORIZON_MS) {
-      yield* end(session, "expired", staleBody(age));
+      yield* end(session, "expired", staleBody(age, session));
       return null;
     }
     const projectId = projectForTeam(deps.settings(), session.teamKey);
@@ -487,12 +480,7 @@ export function sessionWorker(deps: SessionDeps) {
       store.patchSession(session.sessionId, { startDueAt: null, startAttempts: 0 }, now());
     }).pipe(
       Effect.catchTag("StepFailed", (error) =>
-        retryOrEnd(
-          "start",
-          store.session(initial.sessionId) ?? initial,
-          error,
-          (message) => `bb could not start a thread for ${identifierOf(initial)}: ${message}`,
-        ),
+        retryOrEnd("start", store.session(initial.sessionId) ?? initial, error),
       ),
     );
 

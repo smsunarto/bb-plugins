@@ -474,7 +474,9 @@ describe("BBP-299 review round 1", () => {
   });
 
   test("finding 15: an activity Linear answers with success: false is not taken as posted", async () => {
-    const linear = agentLinear({ failSession: { "session-1": ["success-false"] } });
+    const linear = agentLinear({
+      failSession: { "session-1": ["success-false", "success-false"] },
+    });
     const { deliver, world, loaded } = await start({ linear });
     await deliver(createdEvent(Date.now()));
     const out = await waitFor(
@@ -559,7 +561,9 @@ describe("BBP-299 review round 1", () => {
   });
 
   test("finding 18: a session whose acknowledgement Linear refuses shows it pending, not active", async () => {
-    const linear = agentLinear({ failSession: { "session-1": [{ status: 400 }] } });
+    const linear = agentLinear({
+      failSession: { "session-1": [{ status: 400 }, { status: 400 }] },
+    });
     const { deliver, loaded, world } = await start({ linear });
     await deliver(createdEvent(Date.now()));
     const out = await waitFor(

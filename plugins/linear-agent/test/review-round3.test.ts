@@ -182,6 +182,52 @@ describe("BBP-299 final review (BBP-301)", () => {
     expect(x.row()).toMatchObject({ finalKey: null, error: "no project" });
   });
 
+  test("r3 finding 2: a start retries a refused final at once, not at its back-off time", async () => {
+    const x = await lanes();
+    x.store.pumpPage(
+      "s",
+      {
+        cursorSeq: 5,
+        turnId: "root",
+        turnState: "done",
+        turnMessage: null,
+        final: { key: "turn:5", body: JSON.stringify({ type: "response", body: "done" }) },
+        clearFailed: false,
+      },
+      x.now(),
+    );
+    x.store.patchSession("s", { finalDueAt: x.now() + 3_600_000 }, x.now());
+    x.store.wakeOnStart(x.now());
+    expect(x.row()).toMatchObject({ finalDueAt: x.now(), mirrorDueAt: x.now() });
+    await x.run(x.mirror().step(x.row()));
+    expect(x.linear.of("s").map((a) => a.content.body)).toEqual(["done"]);
+  });
+
+  test("r3 finding 2: a session that owes Linear a write is listed before newer ones", async () => {
+    const x = await lanes();
+    x.store.patchSession("s", { prUrl: "https://github.com/acme/x/pull/1" }, x.now());
+    x.store.recordActivity("s", "response", x.now());
+    for (let i = 0; i < 12; i += 1) {
+      x.store.insertSession(
+        {
+          sessionId: `n${i}`,
+          organizationId: "org-1",
+          eventSeq: 2 + i,
+          webhookTimestamp: x.now(),
+          sessionUrl: null,
+          issueId: null,
+          issueIdentifier: null,
+          issueTitle: null,
+          teamKey: null,
+        },
+        x.now() + 1 + i,
+      );
+      x.store.patchSession(`n${i}`, { state: "ended", ackAt: x.now() }, x.now() + 1 + i);
+    }
+    const { list } = (await status(x.started.loaded.harness)).sessions;
+    expect(list[0]).toMatchObject({ sessionId: "s", pending: ["pull request link"] });
+  });
+
   test("r3 finding 3: an archived thread whose history fails five times still posts its final", async () => {
     const world = threadWorld();
     world.archived.add("th");
