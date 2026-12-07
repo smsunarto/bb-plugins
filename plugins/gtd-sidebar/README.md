@@ -321,21 +321,36 @@ plugin by its id, so the renamed plugin installs as a separate one: install
 `gtd-sidebar`, then uninstall `t3sidebar`. Snoozes do not carry over — they live in
 the old plugin's database and go with it.
 
-|          |                                                                                                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Upstream | [`get-bb/bb` → `examples/plugins/t3sidebar`](https://github.com/get-bb/bb/tree/f13c2d35f96540012b305f3b555839b30e1b6163/examples/plugins/t3sidebar)                            |
-| Commit   | `f13c2d35f96540012b305f3b555839b30e1b6163` (2026-08-07)                                                                                                                        |
-| Status   | Upstream removed the example in `9d0b8a9d5` (2026-08-20, #2143). Its last four commits only renamed the SDK package and raised the engines floor, both already reflected here. |
+|          |                                                                                                                                                                                                                                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Upstream | [`get-bb/bb` → `examples/plugins/t3sidebar`](https://github.com/get-bb/bb/tree/f13c2d35f96540012b305f3b555839b30e1b6163/examples/plugins/t3sidebar)                                                                                                                                                                            |
+| Commit   | `f13c2d35f96540012b305f3b555839b30e1b6163` (2026-08-07)                                                                                                                                                                                                                                                                        |
+| Status   | Upstream removed the example in `9d0b8a9d5` (2026-08-20, #2143). Its last four commits are already reflected here: `96ffc38a7`, `5db62c817` and `4e07269cc` raised the engines floor and renamed the SDK package; `564090dfb` (#1708) added `experimental_Original` to the list props, which this plugin's test fixtures pass. |
 
 Thread naming adapts the lifecycle design from
 [`suiramdev/bb-plugin-thread-namer`](https://github.com/suiramdev/bb-plugin-thread-namer)
-at commit `023d1229db020330a940e4bff060e23bd4b278d8`.
+at commit `023d1229db020330a940e4bff060e23bd4b278d8`, still its latest commit on
+2026-12-06.
 
 The in-place rename editor, and the compact-viewport hooks it reads, are ported
 from bb's forkable built-in Thread list (`plugins/thread-list`) and its component
 registry at `desktop-v0.44.0` (`0baa605b32a00619c1d7e3f32be6553ebcf8244a`). GTD
 Sidebar is not a fork of that plugin: its t3sidebar lineage has no upstream to merge
 from, so features are ported one at a time.
+
+Rename sync, each upstream change from `desktop-v0.44.0` to `main`:
+
+- **Synced to** `desktop-v0.51.0` (`2f766f523f448b2e2167a5cf8370448e1ab93406`, 2026-12-02). `main` at `400594e4b85e` (2026-12-06) changes only an upstream test after it (`b007ffd18`).
+- **Ported:** `b91c67ff5` (#7793), the IME guard on Enter and Escape.
+- **Already had:**
+  - `1fbc83a2b` (#6546): the rename session is an external store, so typing redraws only the editor.
+  - `b02281f0f` (#5042) and `b6743a36b` (#6364): no double-click rename on touch. GTD has no double-click rename at all.
+- **Skipped:**
+  - `b02281f0f` (#5042), `c7a10f237` (#6119) and `6794581f6` (#6763): rename in a dialog on a compact viewport or coarse pointer. GTD has no rename dialog. On a phone, the long-press sheet has no Rename. On a wide touch screen, the long-press opens the desktop menu, and its Rename focuses the inline editor only after the menu closes, so iOS may not raise the keyboard. That gap is open.
+  - `2f004d573` (#5275): the move into `packages/shared-ui` (`inline-rename`, `inline-rename-editor`), structure only.
+  - The editor's `fitContent` option (the thread header's), the pending-save shimmer (GTD dims the input), and the section, machine, clear and length-limit paths (GTD renames threads only).
+  - `b007ffd18` (#8910): deletes upstream rename tests, with no source change.
+- **Not shipped any more:** the Codex transport, removed from this plugin in `449a43891`. Its nine upstream commits since `desktop-v0.44.0` are skipped for that reason: `3f28c07f2`, `f59402885`, `3ffe70dbc`, `f526a8b9b`, `dbb247c60`, `0113f78e9`, `ac2829b9a`, `343b5e832`, `d9bcc98ca`.
 
 ## Develop from source
 

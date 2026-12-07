@@ -13,6 +13,11 @@
 
 ### Patch Changes
 
+- Renaming a thread in place no longer saves or cancels on the Enter or
+  Escape that confirms a Chinese, Japanese or Korean input-method candidate
+  in Safari, which sends that key after composition ends. Ported from bb
+  desktop-v0.51.0 (get-bb/bb#7793).
+
 - Double-clicking a row no longer opens its inline rename, so clicking the
   open thread's row again, or clicking twice, only opens it. Rename stays in
   the row's right-click menu (Shift+F10 from the keyboard).

@@ -3034,6 +3034,40 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       ]);
     });
 
+    // Safari sends the key that commits an IME candidate after
+    // `compositionend`, with `isComposing` false and keyCode 229.
+    it("ignores Enter and Escape that confirm an IME candidate", async () => {
+      const currentActions = actions();
+      const view = mount({ ...hostState([thread("a")]), actions: currentActions });
+      await renameFromMenu(view.slot, "a");
+      const title = await screen.findByRole("textbox", { name: "Thread name" });
+      fireEvent.change(title, { target: { value: "日本" } });
+
+      // fireEvent returns false when a handler called preventDefault, which
+      // would swallow the key the input method needs.
+      let notPrevented: boolean[] = [];
+      await act(async () => {
+        notPrevented = [
+          fireEvent.keyDown(title, { key: "Enter", keyCode: 229 }),
+          fireEvent.keyDown(title, { key: "Escape", keyCode: 229 }),
+        ];
+      });
+      assert.deepEqual(notPrevented, [true, true]);
+      assert.equal(
+        (screen.getByRole("textbox", { name: "Thread name" }) as HTMLInputElement).value,
+        "日本",
+      );
+      assert.equal(currentActions.rename.mock.calls.length, 0);
+
+      await act(async () => {
+        fireEvent.keyDown(title, { key: "Enter", keyCode: 13 });
+      });
+      await waitFor(() =>
+        assert.equal(screen.queryByRole("textbox", { name: "Thread name" }) === null, true),
+      );
+      assert.deepEqual(currentActions.rename.mock.calls, [["a", "日本"]]);
+    });
+
     // One rename session for the list: each row subscribes only to whether it
     // is the row being renamed.
     it("redraws no row while typing, and only the two rows a new editor moves between", async () => {
