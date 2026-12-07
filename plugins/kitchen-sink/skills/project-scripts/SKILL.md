@@ -1,46 +1,59 @@
 ---
 name: project-scripts
-description: Generate and save repository commands as BB project scripts in the thread-details card. Use when asked to set up runnable project scripts for a repo.
+description: Generate, update, and keep BB project scripts in Kitchen Sink's thread-details card in sync with a repository's commands. Use when setting up project scripts, reconciling stale entries, or after adding, renaming, or removing a repo's dev, test, lint, or build entrypoints.
 ---
 
 # Project scripts
 
-Inspect the repository, choose useful existing commands, and save them in Kitchen Sink's thread-details card. These scripts are shared by every thread in the BB project and run in a terminal at each thread's checkout root.
+Inspect the repository, reconcile its commands against Kitchen Sink's saved scripts, and persist updates to the thread-details card. Saved scripts are shared by every thread in the BB project and run in a terminal at each thread's checkout root.
 
-## Find the commands
+## 1. Resolve target and read current scripts
 
-Run `bb status --json` for the current `project.id` and `thread.environment.hostId`; it does not return a checkout path. For another repo, use `bb project list --json` to match the requested name or Git remote and select its project ID. Resolve ambiguous matches before saving.
+1. Run `bb status --json` for the current `project.id` and `thread.environment.hostId` (it does not return a checkout path). For another repo, run `bb project list --json` and match by name or Git remote; resolve ambiguous matches before saving.
+2. Run `bb project show <project-id> --json` and pick the `sources[].path` whose `hostId` matches the thread's checkout host. When already inside a checkout of that project (including a worktree), inspect the active working directory. Verify the path exists locally; if the checkout lives on another host, use that host's connection tools or report it unreachable rather than treating a remote path as local.
+3. Read the project's current scripts before inspecting or changing anything, using the selected `projectId` for every RPC call:
 
-Run `bb project show <project-id> --json` and select a `sources[].path` whose `hostId` matches the thread's checkout host. Verify that path exists on the machine where you inspect files. When already in a checkout of that project, use its actual working directory, including a worktree, to inspect the repo. If the checkout is on another host, use that host's available connection tools or report that it is unreachable; a remote path is not a local checkout. Use the selected project's ID for every script RPC.
+```sh
+TMP_DIR="${BB_THREAD_STORAGE:-${TMPDIR:-/tmp}}"
+printf '{"projectId":"%s"}\n' "$PROJECT_ID" > "$TMP_DIR/project-scripts-list.json"
+bb plugin rpc call kitchen-sink projectScripts --input-file "$TMP_DIR/project-scripts-list.json" --json
+```
 
-Read the repo's agent instructions, README, task manifests, and lockfiles. Prefer its existing entrypoints (`package.json` scripts, mise tasks, Make targets, or equivalent), using the package manager and runtime the repo declares. Follow the command to its configuration when its purpose or working directory is unclear.
-
-For a specific request, create the requested script. Otherwise choose a small set of useful development commands, with the main dev/run command first. Add test, lint, or build scripts when they are useful for this repo; an available task alone does not make it worth a card entry.
-
-Use short action names such as `Dev server` or `Run tests`. Commands start at the checkout root: use relative paths, and prefix a subdirectory command with `cd <quoted-relative-path> && ...`. Keep machine-specific absolute paths and credentials out of saved commands. Repo-defined commands should work across the project's supported checkout hosts; describe any platform or prerequisite limits.
-
-## Save in BB
-
-Use the existing discoverable RPC; no repo config file or new wrapper is needed just to populate the card. Inspect its current contract if a call rejects the input:
+If an RPC call rejects its input, inspect the live contract instead of guessing:
 
 ```sh
 bb plugin rpc inspect kitchen-sink projectScripts
 bb plugin rpc inspect kitchen-sink saveProjectScript
 ```
 
-Write JSON inputs to temporary files. List existing scripts first:
+**Done when:** you have the target `projectId`, verified local repo path, and current saved script list.
 
-```json
-{ "projectId": "<resolved-project-id>" }
-```
+## 2. Inspect repository commands
 
-```sh
-bb plugin rpc call kitchen-sink projectScripts --input-file <list-input.json> --json
-```
+- Read the repo's agent instructions, README, task manifests (`package.json`, `mise.toml`, `Makefile`, `Justfile`, `Taskfile.yml`, etc.), and lockfiles. Prefer existing entrypoints using the package manager and runtime the repo declares; follow a command to its config when its purpose or working directory is unclear.
+- **Specific request:** create, update, or remove only the requested script(s).
+- **Initial setup or full sync:** choose a concise set of everyday development commands with the main dev/run command first (typically dev/run, test, lint/typecheck, build/apply as useful for this repo). An available task alone does not justify a card entry.
+- **Proactive upkeep (after editing repo entrypoints):** update only scripts affected by the entrypoint changes, or add initial scripts if the project has none and you just defined its core commands.
+- **Naming and portability:**
+  - Use short action names such as `Dev server`, `Run tests`, or `Lint`.
+  - Commands start at the checkout root: use relative paths, and prefix subdirectory commands with `cd <quoted-relative-path> && ...`.
+  - Keep machine-specific absolute paths and credentials out of saved commands. Commands should work across the project's supported checkout hosts; note any platform or prerequisite limits in the report.
 
-Keep existing scripts. Reuse an existing ID when updating the same intended script; keep an unchanged matching command instead of adding a duplicate. Give each new script a stable ID of at most 64 characters, a name of at most 80, and a command of at most 4000. A project holds at most 20 scripts. If full, report the limit and propose which existing entry to replace.
+**Done when:** every intended command maps to a verified repository entrypoint.
 
-Save one edit at a time:
+## 3. Reconcile and save in BB
+
+Use Kitchen Sink's RPC directly; no repo config file or wrapper script is needed just to populate the card. Classify every saved script before writing:
+
+- **Unchanged and valid:** still resolves to the intended repo entrypoint -> keep without writing.
+- **Drifted:** the repo renamed or changed the command, flags, package manager, or working directory -> `upsert` with the **existing `id`** to update it in place.
+- **Stale or broken:** references a removed task, deleted path, or retired script -> `delete` by `scriptId` (or update in place when a clear replacement exists).
+- **Custom user script:** a personal or external-tool command that is not a broken repo entrypoint -> preserve unless the user asked to remove it.
+- **Missing:** a core command is absent -> `upsert` with a new stable slug `id` (<= 64 chars, e.g. `dev`, `test`, `lint`, `build`), `name` <= 80 chars, `command` <= 4000 chars. Pass `"index": 0` only when inserting a new primary dev/run script ahead of existing entries (`index` applies to inserts; updates stay in place).
+
+A project holds at most 20 scripts. Delete stale entries before inserting new ones; if still full, report the limit and propose which existing entry to replace.
+
+Apply one edit at a time (`upsert` or `delete`):
 
 ```json
 {
@@ -52,14 +65,26 @@ Save one edit at a time:
 }
 ```
 
-```sh
-bb plugin rpc call kitchen-sink saveProjectScript --input-file <save-input.json> --json
+```json
+{
+  "projectId": "<resolved-project-id>",
+  "edit": {
+    "kind": "delete",
+    "scriptId": "<stale-script-id>"
+  }
+}
 ```
 
-Read the list again and confirm every intended ID, name, and command was persisted. If a save's outcome is uncertain, read before retrying with the same ID. Remove this run's temporary input files.
+```sh
+bb plugin rpc call kitchen-sink saveProjectScript --input-file "$TMP_DIR/project-scripts-edit.json" --json
+```
 
-## Verify and report
+After all edits, call `projectScripts` again to confirm every intended `id`, `name`, `command`, and deletion persisted. If a write's outcome is uncertain, re-read before retrying with the same `id`. Remove this run's temporary input files.
 
-Confirm that each command resolves to a real repo entrypoint and note its prerequisites. Saving a script does not require launching it: run it only when requested or needed for the task's verification, and clean up processes you start. Separate commands actually tested from commands checked through repo configuration.
+**Done when:** the re-read script list matches the reconciled set and temporary files are removed.
 
-Report the target project, saved script names and commands, and any untested prerequisites. If the plugin is unavailable or saving fails, provide the prepared scripts and state that they were not saved.
+## 4. Verify and report
+
+- Confirm every saved command resolves to a real repo entrypoint and note its prerequisites.
+- Saving a script does not require running it: execute a script only when requested or needed for verification, and clean up any processes you start. Separate commands tested live from commands verified through repo configuration.
+- Report the target project, what changed (added, updated, deleted, preserved), the final script names and commands, and any untested prerequisites. If the plugin is unavailable or saving fails, return the prepared script changes and state that they were not saved.
