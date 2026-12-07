@@ -21,6 +21,7 @@
  * move, each turn's response or error) is recorded here before and after it
  * is sent. Streamed thoughts and steps are best effort and never stored.
  */
+import type { RouteRule } from "./routing.ts";
 import type { Database } from "./store.ts";
 
 /**
@@ -75,6 +76,8 @@ export interface SessionRow {
   branchName: string | null;
   /** The issue was read from Linear and the fields above hold its answer. */
   issueRead: boolean;
+  /** The issue's label names as JSON, from the issue read; null before it. */
+  issueLabels: string | null;
   state: SessionState;
   ackAt: number | null;
   ackLagMs: number | null;
@@ -83,6 +86,17 @@ export interface SessionRow {
   startAttempts: number;
   startDueAt: number | null;
   projectId: string | null;
+  /** The routing rule that chose `projectId` (routing.ts), and why, once one has. */
+  routeRule: RouteRule | null;
+  routeDetail: string | null;
+  /** `selecting` while bb waits for an answer to its project question; null otherwise. */
+  routeState: "selecting" | null;
+  /** The options offered (routing.ts `SelectOption[]` as JSON), kept after the choice. */
+  routeOptions: string | null;
+  /** When the question was asked, by bb's clock; its timeout counts from here. */
+  routeSelectAt: number | null;
+  /** The reply to the question, consumed by the plugin and never sent to bb. */
+  routeReply: string | null;
   threadId: string | null;
   environmentId: string | null;
   threadUrl: string | null;
@@ -156,6 +170,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   teamKey: "team_key",
   branchName: "branch_name",
   issueRead: "issue_read",
+  issueLabels: "issue_labels",
   state: "state",
   ackAt: "ack_at",
   ackLagMs: "ack_lag_ms",
@@ -164,6 +179,12 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   startAttempts: "start_attempts",
   startDueAt: "start_due_at",
   projectId: "project_id",
+  routeRule: "route_rule",
+  routeDetail: "route_detail",
+  routeState: "route_state",
+  routeOptions: "route_options",
+  routeSelectAt: "route_select_at",
+  routeReply: "route_reply",
   threadId: "thread_id",
   environmentId: "environment_id",
   threadUrl: "thread_url",

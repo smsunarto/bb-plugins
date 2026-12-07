@@ -241,14 +241,17 @@ describe("prompt, routing and issue state", () => {
     expect(noBranch).not.toContain("eng-1`");
   });
 
-  test("the team map parses TEAM=project pairs and refuses anything else", () => {
-    const parsed = parseProjectMap("ENG=proj_a, ops = proj_b\n\n");
-    expect(parsed.ok && [...parsed.map]).toEqual([
-      ["ENG", "proj_a"],
-      ["OPS", "proj_b"],
+  test("the team map parses TEAM=project and TEAM/label=project, and refuses anything else", () => {
+    const parsed = parseProjectMap("ENG=proj_a, ops = proj_b\n\nENG / Area/Backend = proj_c");
+    expect(parsed.ok && parsed.entries).toEqual([
+      { team: "ENG", label: null, projectId: "proj_a" },
+      { team: "OPS", label: null, projectId: "proj_b" },
+      { team: "ENG", label: "Area/Backend", projectId: "proj_c" },
     ]);
     expect(parseProjectMap("ENG").ok).toBe(false);
     expect(parseProjectMap("ENG=a=b").ok).toBe(false);
+    expect(parseProjectMap("ENG/=proj_a").ok).toBe(false);
+    expect(parseProjectMap("/bug=proj_a").ok).toBe(false);
   });
 
   test("only a loopback origin may stand in for Linear's API", () => {

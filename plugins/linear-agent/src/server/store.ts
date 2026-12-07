@@ -7,7 +7,7 @@
 import { chmodSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { conversationQueries } from "./conversation-store.ts";
+import { conversationQueries, replyQueries } from "./conversation-store.ts";
 import { sessionQueries } from "./session-store.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
@@ -229,6 +229,18 @@ export const MIGRATIONS = [
       CASE reply_state WHEN 'owed' THEN 'owed' WHEN 'slotted' THEN 'slotted' ELSE 'posted' END,
       COALESCE(reply_owed_at, created_at)
     FROM session_interactions WHERE reply_key IS NOT NULL AND reply_body IS NOT NULL`,
+  // Phase 4: routing. `issue_labels` is the issue's label names as JSON;
+  // `route_rule` and `route_detail` say which rule chose `project_id` and why;
+  // while bb asks which project to use, `route_state` is 'selecting' with the
+  // options offered (`route_options`, JSON), when they were offered, and the
+  // reply that came (`route_reply`).
+  `ALTER TABLE agent_sessions ADD COLUMN issue_labels TEXT`,
+  `ALTER TABLE agent_sessions ADD COLUMN route_rule TEXT`,
+  `ALTER TABLE agent_sessions ADD COLUMN route_detail TEXT`,
+  `ALTER TABLE agent_sessions ADD COLUMN route_state TEXT`,
+  `ALTER TABLE agent_sessions ADD COLUMN route_options TEXT`,
+  `ALTER TABLE agent_sessions ADD COLUMN route_select_at INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN route_reply TEXT`,
 ];
 
 /** How long an authorize URL stays usable. */
@@ -359,6 +371,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
   return {
     ...sessionQueries(db),
     ...conversationQueries(db),
+    ...replyQueries(db),
 
     /** Records a fresh install attempt and drops expired ones. */
     putOAuthState(state: string, redirectUri: string, now: number): void {

@@ -13,6 +13,7 @@
  *   in one transaction (`slotReply`); the mirror posts it exactly once, as
  *   any other final.
  */
+import { exactOption, type SelectOption } from "./routing.ts";
 import type { FinalActivity, SessionState } from "./session-store.ts";
 import type { Database } from "./store.ts";
 
@@ -76,103 +77,111 @@ const PROMPT_FIELDS: Record<keyof PromptPatch, string> = {
 const OPEN = `FROM session_prompts WHERE session_id = ? AND kind = ? AND status != 'done'
   ORDER BY linear_at, event_seq LIMIT 1`;
 
-export function conversationQueries(db: () => Database) {
-  const patchPrompt = (activityId: string, patch: PromptPatch, now: number) => {
-    const entries = Object.entries(patch).filter(([, value]) => value !== undefined);
+function patchPrompt(db: () => Database, activityId: string, patch: PromptPatch, now: number) {
+  const entries = Object.entries(patch).filter(([, value]) => value !== undefined);
+  db()
+    .prepare(
+      `UPDATE session_prompts SET ${[
+        ...entries.map(([key]) => `${PROMPT_FIELDS[key as keyof PromptPatch]} = ?`),
+        "updated_at = ?",
+      ].join(", ")} WHERE activity_id = ?`,
+    )
+    .run(...entries.map(([, value]) => value as string | number | null), now, activityId);
+}
+
+/** Owes `reply` once (by its key); the mirror posts it when the final slot is free. */
+function oweReply(
+  db: () => Database,
+  sessionId: string,
+  reply: FinalActivity,
+  now: number,
+): boolean {
+  const inserted =
     db()
       .prepare(
-        `UPDATE session_prompts SET ${[
-          ...entries.map(([key]) => `${PROMPT_FIELDS[key as keyof PromptPatch]} = ?`),
-          "updated_at = ?",
-        ].join(", ")} WHERE activity_id = ?`,
-      )
-      .run(...entries.map(([, value]) => value as string | number | null), now, activityId);
-  };
-
-  /** Owes `reply` once (by its key); the mirror posts it when the final slot is free. */
-  const oweReply = (sessionId: string, reply: FinalActivity, now: number): boolean => {
-    const inserted =
-      db()
-        .prepare(
-          `INSERT INTO session_replies (key, session_id, body, owed_at) VALUES (?, ?, ?, ?)
+        `INSERT INTO session_replies (key, session_id, body, owed_at) VALUES (?, ?, ?, ?)
           ON CONFLICT (key) DO NOTHING`,
-        )
-        .run(reply.key, sessionId, reply.body, now).changes === 1;
-    if (inserted) {
-      db()
-        .prepare(
-          `UPDATE agent_sessions SET mirror_due_at = MIN(COALESCE(mirror_due_at, ?), ?)
-          WHERE session_id = ?`,
-        )
-        .run(now, now, sessionId);
-    }
-    return inserted;
-  };
-
-  /** Drops the session's open follow-ups Linear wrote before `before`; returns how many. */
-  const dropBefore = (sessionId: string, before: number, now: number) =>
-    db()
-      .prepare(
-        `UPDATE session_prompts SET status = 'done', outcome = 'dropped', due_at = NULL,
-          ack_due_at = NULL, updated_at = ?
-        WHERE session_id = ? AND kind = 'message' AND status = 'pending' AND linear_at < ?`,
       )
-      .run(now, sessionId, before).changes;
-
-  /** Wakes a lane of the session now. */
-  const wake = (
-    column: "inbox_due_at" | "stop_due_at" | "prompt_ack_due_at",
-    sessionId: string,
-    now: number,
-  ) =>
+      .run(reply.key, sessionId, reply.body, now).changes === 1;
+  if (inserted) {
     db()
       .prepare(
-        `UPDATE agent_sessions SET ${column} = MIN(COALESCE(${column}, ?), ?) WHERE session_id = ?`,
+        `UPDATE agent_sessions SET mirror_due_at = MIN(COALESCE(mirror_due_at, ?), ?)
+          WHERE session_id = ?`,
       )
       .run(now, now, sessionId);
+  }
+  return inserted;
+}
 
-  /** The session's prompts that waited (for its thread, or its row) are due now, in every lane. */
-  const wakeAll = (sessionId: string, now: number) => {
-    db()
-      .prepare(
-        `UPDATE session_prompts SET due_at = ?
+/** Drops the session's open follow-ups Linear wrote before `before`; returns how many. */
+function dropBefore(db: () => Database, sessionId: string, before: number, now: number) {
+  return db()
+    .prepare(
+      `UPDATE session_prompts SET status = 'done', outcome = 'dropped', due_at = NULL,
+          ack_due_at = NULL, updated_at = ?
+        WHERE session_id = ? AND kind = 'message' AND status = 'pending' AND linear_at < ?`,
+    )
+    .run(now, sessionId, before).changes;
+}
+
+/** Wakes a lane of the session now. */
+function wake(
+  db: () => Database,
+  column: "inbox_due_at" | "stop_due_at" | "prompt_ack_due_at",
+  sessionId: string,
+  now: number,
+) {
+  db()
+    .prepare(
+      `UPDATE agent_sessions SET ${column} = MIN(COALESCE(${column}, ?), ?) WHERE session_id = ?`,
+    )
+    .run(now, now, sessionId);
+}
+
+/** The session's prompts that waited (for its thread, or its row) are due now, in every lane. */
+function wakeAll(db: () => Database, sessionId: string, now: number) {
+  db()
+    .prepare(
+      `UPDATE session_prompts SET due_at = ?
         WHERE session_id = ? AND status != 'done' AND due_at IS NULL`,
-      )
-      .run(now, sessionId);
-    wake("inbox_due_at", sessionId, now);
-    wake("stop_due_at", sessionId, now);
-    wake("prompt_ack_due_at", sessionId, now);
-  };
+    )
+    .run(now, sessionId);
+  wake(db, "inbox_due_at", sessionId, now);
+  wake(db, "stop_due_at", sessionId, now);
+  wake(db, "prompt_ack_due_at", sessionId, now);
+}
 
-  /**
-   * A stop: the mirror goes silent and the follow-ups written before it are
-   * dropped. A stop older than a follow-up bb already took is answered
-   * without stopping anything: it would stop newer work.
-   */
-  const stopArrived = (stop: NewPrompt, now: number, stale: () => FinalActivity) => {
-    const newer = db()
-      .prepare(
-        `SELECT 1 FROM session_prompts WHERE session_id = ? AND kind = 'message'
+/**
+ * A stop: the mirror goes silent and the follow-ups written before it are
+ * dropped. A stop older than a follow-up bb already took is answered
+ * without stopping anything: it would stop newer work.
+ */
+function stopArrived(db: () => Database, stop: NewPrompt, now: number, stale: () => FinalActivity) {
+  const newer = db()
+    .prepare(
+      `SELECT 1 FROM session_prompts WHERE session_id = ? AND kind = 'message'
           AND sent_at IS NOT NULL AND linear_at > ? LIMIT 1`,
-      )
-      .get(stop.sessionId, stop.linearAt);
-    if (newer !== undefined) {
-      patchPrompt(stop.activityId, { status: "done", outcome: "stale", dueAt: null }, now);
-      oweReply(stop.sessionId, stale(), now);
-      return;
-    }
-    const dropped = dropBefore(stop.sessionId, stop.linearAt, now);
-    db()
-      .prepare(`UPDATE session_prompts SET dropped = ? WHERE activity_id = ?`)
-      .run(dropped, stop.activityId);
-    db()
-      .prepare(
-        `UPDATE agent_sessions SET stop_at = MAX(COALESCE(stop_at, 0), ?), updated_at = ?
+    )
+    .get(stop.sessionId, stop.linearAt);
+  if (newer !== undefined) {
+    patchPrompt(db, stop.activityId, { status: "done", outcome: "stale", dueAt: null }, now);
+    oweReply(db, stop.sessionId, stale(), now);
+    return;
+  }
+  const dropped = dropBefore(db, stop.sessionId, stop.linearAt, now);
+  db()
+    .prepare(`UPDATE session_prompts SET dropped = ? WHERE activity_id = ?`)
+    .run(dropped, stop.activityId);
+  db()
+    .prepare(
+      `UPDATE agent_sessions SET stop_at = MAX(COALESCE(stop_at, 0), ?), updated_at = ?
         WHERE session_id = ?`,
-      )
-      .run(stop.linearAt, now, stop.sessionId);
-  };
+    )
+    .run(stop.linearAt, now, stop.sessionId);
+}
 
+export function conversationQueries(db: () => Database) {
   return {
     /**
      * Records a prompt the first time Linear sends it, in one transaction:
@@ -214,9 +223,9 @@ export function conversationQueries(db: () => Database) {
               now,
             ).changes === 1;
         if (!inserted) return false;
-        if (prompt.kind === "stop") stopArrived(prompt, now, staleStop);
-        wake(prompt.kind === "stop" ? "stop_due_at" : "inbox_due_at", prompt.sessionId, now);
-        if (live) wake("prompt_ack_due_at", prompt.sessionId, now);
+        if (prompt.kind === "stop") stopArrived(db, prompt, now, staleStop);
+        wake(db, prompt.kind === "stop" ? "stop_due_at" : "inbox_due_at", prompt.sessionId, now);
+        if (live) wake(db, "prompt_ack_due_at", prompt.sessionId, now);
         return true;
       })();
     },
@@ -248,7 +257,8 @@ export function conversationQueries(db: () => Database) {
         .all(sessionId, now) as PromptRow[];
     },
 
-    patchPrompt,
+    patchPrompt: (activityId: string, patch: PromptPatch, now: number) =>
+      patchPrompt(db, activityId, patch, now),
 
     /** Whether a stop for the session arrived, handled or not. */
     hasStop(sessionId: string): boolean {
@@ -286,7 +296,7 @@ export function conversationQueries(db: () => Database) {
      * due now, and so are their acknowledgements.
      */
     wakeInbox(sessionId: string, now: number): void {
-      wakeAll(sessionId, now);
+      wakeAll(db, sessionId, now);
     },
 
     /**
@@ -306,7 +316,7 @@ export function conversationQueries(db: () => Database) {
 
     /** The follow-ups that waited for a stop may go now. */
     wakeSends(sessionId: string, now: number): void {
-      wake("inbox_due_at", sessionId, now);
+      wake(db, "inbox_due_at", sessionId, now);
     },
 
     /** Sets the stop lane's next deadline: the oldest open stop's. */
@@ -366,9 +376,12 @@ export function conversationQueries(db: () => Database) {
           .prepare(`SELECT activity_id AS id, dropped ${OPEN}`)
           .get(sessionId, "stop") as { id: string; dropped: number } | undefined;
         if (stop === undefined) return false;
+        // A question about the project ends with the session: a follow-up that
+        // starts it again routes afresh rather than being taken as the answer.
         const ended = conn
           .prepare(
             `UPDATE agent_sessions SET state = 'stopped', ack_due_at = NULL, start_due_at = NULL,
+              route_state = NULL, route_options = NULL, route_reply = NULL, route_select_at = NULL,
               updated_at = ? WHERE session_id = ? AND state = ?`,
           )
           .run(now, sessionId, from);
@@ -380,16 +393,16 @@ export function conversationQueries(db: () => Database) {
               AND status != 'done'`,
           )
           .get(sessionId) as { at: number };
-        const dropped = dropBefore(sessionId, newest.at, now) + stop.dropped;
+        const dropped = dropBefore(db, sessionId, newest.at, now) + stop.dropped;
         conn
           .prepare(
             `UPDATE session_prompts SET status = 'done', outcome = 'stopped-before-start',
               due_at = NULL, updated_at = ? WHERE session_id = ? AND kind = 'stop' AND status != 'done'`,
           )
           .run(now, sessionId);
-        oweReply(sessionId, reply(stop.id, dropped), now);
+        oweReply(db, sessionId, reply(stop.id, dropped), now);
         // A newer follow-up that waited for the thread starts the session again.
-        wakeAll(sessionId, now);
+        wakeAll(db, sessionId, now);
         return true;
       })();
     },
@@ -398,8 +411,8 @@ export function conversationQueries(db: () => Database) {
     doneWithReply(prompt: PromptRow, outcome: string, reply: FinalActivity, now: number): void {
       const conn = db();
       conn.transaction(() => {
-        patchPrompt(prompt.activityId, { status: "done", outcome, dueAt: null }, now);
-        oweReply(prompt.sessionId, reply, now);
+        patchPrompt(db, prompt.activityId, { status: "done", outcome, dueAt: null }, now);
+        oweReply(db, prompt.sessionId, reply, now);
       })();
     },
 
@@ -441,8 +454,93 @@ export function conversationQueries(db: () => Database) {
         return true;
       })();
     },
+  };
+}
 
-    oweReply,
+/**
+ * The replies the conversation owes Linear, and the answer to bb's project
+ * question, which the plugin keeps from bb (router.ts).
+ */
+export function replyQueries(db: () => Database) {
+  return {
+    /** Owes `reply` once (by its key); the mirror posts it when the final slot is free. */
+    oweReply: (sessionId: string, reply: FinalActivity, now: number) =>
+      oweReply(db, sessionId, reply, now),
+
+    /**
+     * A follow-up that answers bb's project question, consumed here and never
+     * passed to bb, in one transaction with its prompt row (recorded done, with
+     * no acknowledgement, so a replay finds it):
+     *
+     * - `reply`: the session is waiting for the answer. Any message is the
+     *   answer; the start lane matches it against the stored options.
+     * - `late`: the session already chose (the question timed out, or posting
+     *   it seemed to fail), and the message is exactly one of the options
+     *   offered: a pick from the question's buttons, which must not reach bb.
+     *
+     * Null for anything else, which `insertPrompt` records as usual.
+     */
+    consumeSelectReply(prompt: NewPrompt, now: number): "reply" | "late" | null {
+      if (prompt.kind !== "message" || prompt.body === null) return null;
+      const conn = db();
+      return conn.transaction(() => {
+        const known = conn
+          .prepare(`SELECT 1 FROM session_prompts WHERE activity_id = ?`)
+          .get(prompt.activityId);
+        if (known !== undefined) return null;
+        const session = conn
+          .prepare(
+            `SELECT state, route_state AS routeState, route_options AS routeOptions,
+              route_reply AS routeReply FROM agent_sessions WHERE session_id = ?`,
+          )
+          .get(prompt.sessionId) as
+          | {
+              state: string;
+              routeState: string | null;
+              routeOptions: string | null;
+              routeReply: string | null;
+            }
+          | undefined;
+        if (session === undefined || session.routeOptions === null) return null;
+        const waiting =
+          session.state === "new" &&
+          session.routeState === "selecting" &&
+          session.routeReply === null;
+        const options = JSON.parse(session.routeOptions) as SelectOption[];
+        const outcome = waiting
+          ? ("reply" as const)
+          : exactOption(prompt.body!, options) !== null
+            ? ("late" as const)
+            : null;
+        if (outcome === null) return null;
+        conn
+          .prepare(
+            `INSERT INTO session_prompts (activity_id, session_id, event_seq, kind, body, author,
+              linear_at, status, outcome, created_at, updated_at)
+            VALUES (?, ?, ?, 'message', ?, ?, ?, 'done', ?, ?, ?)`,
+          )
+          .run(
+            prompt.activityId,
+            prompt.sessionId,
+            prompt.eventSeq,
+            prompt.body,
+            prompt.author,
+            prompt.linearAt,
+            outcome === "reply" ? "select-reply" : "select-late",
+            now,
+            now,
+          );
+        if (outcome === "reply") {
+          conn
+            .prepare(
+              `UPDATE agent_sessions SET route_reply = ?, start_due_at = ?, updated_at = ?
+              WHERE session_id = ?`,
+            )
+            .run(prompt.body, now, now, prompt.sessionId);
+        }
+        return outcome;
+      })();
+    },
 
     /**
      * Moves the session's oldest owed reply into its final slot when the slot

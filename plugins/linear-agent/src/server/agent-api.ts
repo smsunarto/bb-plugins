@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
-import type { ActivityContent } from "./activities.ts";
+import type { ActivityContent, PlanEntry } from "./activities.ts";
 import { Linear } from "./linear.ts";
 import { LinearGraphqlError } from "./linear-http.ts";
 import type { Admission } from "./rate-gate.ts";
@@ -18,6 +18,9 @@ export interface ActivityInput {
   ephemeral?: boolean;
   /** A stable key, so a retried post reuses its id (see `activityId`). */
   key: string;
+  /** `select` with an elicitation; its options go in `signalMetadata`. */
+  signal?: "select";
+  signalMetadata?: Record<string, unknown>;
 }
 
 /**
@@ -48,6 +51,7 @@ const ISSUE_START = `query IssueStart($id: String!) {
     title
     branchName
     state { id type }
+    labels(first: 50) { nodes { name } }
     team { id key states(filter: { type: { eq: "started" } }) { nodes { id name position } } }
   }
 }`;
@@ -86,6 +90,9 @@ export const IssueStart = Schema.Struct({
     title: Schema.String,
     branchName: Schema.String,
     state: Schema.Struct({ id: Schema.String, type: Schema.String }),
+    labels: Schema.optional(
+      Schema.NullOr(Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) })),
+    ),
     team: Schema.Struct({
       id: Schema.String,
       key: Schema.String,
@@ -163,6 +170,7 @@ export const createActivity = (
           agentSessionId: input.sessionId,
           content: input.content,
           ...(input.ephemeral ? { ephemeral: true } : {}),
+          ...(input.signal ? { signal: input.signal, signalMetadata: input.signalMetadata } : {}),
         },
       },
     },
@@ -201,4 +209,68 @@ export const moveIssue = (organizationId: string, issueId: string, stateId: stri
     "issueUpdate",
     { query: ISSUE_MOVE, variables: { id: issueId, stateId } },
     { tokens: 0 },
+  );
+
+const REPOSITORY_SUGGESTIONS = `query IssueRepositorySuggestions($issueId: String!, $agentSessionId: String, $candidates: [CandidateRepository!]!) {
+  issueRepositorySuggestions(issueId: $issueId, agentSessionId: $agentSessionId, candidateRepositories: $candidates) {
+    suggestions { repositoryFullName hostname confidence }
+  }
+}`;
+
+const RepositorySuggestions = Schema.Struct({
+  issueRepositorySuggestions: Schema.Struct({
+    suggestions: Schema.Array(
+      Schema.Struct({
+        repositoryFullName: Schema.String,
+        hostname: Schema.optional(Schema.NullOr(Schema.String)),
+        confidence: Schema.Number,
+      }),
+    ),
+  }),
+});
+
+/**
+ * Asks Linear which of `candidates` the issue belongs in: Linear ranks them
+ * with a confidence from 0 to 1 (agent-interaction docs, "Repository
+ * suggestions"). Only hosts and `owner/repo` names go out.
+ */
+export const repositorySuggestions = (
+  organizationId: string,
+  issueId: string,
+  sessionId: string,
+  candidates: ReadonlyArray<{ hostname: string; fullName: string }>,
+) =>
+  Linear.use((linear) =>
+    linear.request(
+      organizationId,
+      {
+        query: REPOSITORY_SUGGESTIONS,
+        variables: {
+          issueId,
+          agentSessionId: sessionId,
+          candidates: candidates.map((repo) => ({
+            hostname: repo.hostname,
+            repositoryFullName: repo.fullName,
+          })),
+        },
+      },
+      RepositorySuggestions,
+    ),
+  ).pipe(Effect.map((data) => data.issueRepositorySuggestions.suggestions));
+
+/**
+ * Replaces the session's plan with `plan` (null clears it). Best effort:
+ * admitted as a streamed post, so it never spends the tokens kept for
+ * exactly-once writes (rate-gate.ts).
+ */
+export const setPlan = (
+  organizationId: string,
+  sessionId: string,
+  plan: readonly PlanEntry[] | null,
+) =>
+  mutate(
+    organizationId,
+    "agentSessionUpdate",
+    { query: SESSION_UPDATE, variables: { id: sessionId, input: { plan } } },
+    { stream: true },
   );

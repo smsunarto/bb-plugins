@@ -31,6 +31,9 @@ export const LIMITS = {
   response: 50_000,
   error: 4_000,
   elicitation: 10_000,
+  /** One plan entry's text (Linear accepts 10,000), and entries per plan (Linear accepts 100). */
+  planEntry: 500,
+  planEntries: 100,
 } as const;
 
 const SECRET_PATTERNS: RegExp[] = [
@@ -287,6 +290,58 @@ export interface TurnRead {
   turnMessage: string | null;
 }
 
+/** One entry of a session's plan, as Linear's `AgentSessionUpdateInput.plan` takes it. */
+export interface PlanEntry {
+  content: string;
+  status: "pending" | "inProgress" | "completed" | "canceled";
+}
+
+/** The newest plan a read found: the event's seq orders it; null `entries` clears the plan. */
+export interface PlanRead {
+  seq: number;
+  entries: PlanEntry[] | null;
+}
+
+/** bb's plan step statuses (`planSteps` items, legacy `turn/plan/updated`) as Linear's. */
+const PLAN_STATUS: Record<string, PlanEntry["status"]> = {
+  pending: "pending",
+  active: "inProgress",
+  completed: "completed",
+  failed: "canceled",
+};
+
+/**
+ * A plan event as the whole plan Linear gets: bb's `planSteps` item (what
+ * Claude's to-dos, Codex's plan and an ACP plan become) or the legacy
+ * `turn/plan/updated`. A step without a status is pending; an empty plan
+ * clears Linear's. Step text is redacted and clipped like any other text.
+ */
+export function planEntries(steps: unknown, known: readonly string[]): PlanEntry[] | null {
+  const entries = (Array.isArray(steps) ? steps : []).filter(isRecord).flatMap((step) => {
+    const text = str(step.step)?.trim();
+    if (!text) return [];
+    return [
+      {
+        content: clip(redact(text, known), LIMITS.planEntry),
+        status: PLAN_STATUS[str(step.status) ?? "pending"] ?? "pending",
+      },
+    ];
+  });
+  return entries.length === 0 ? null : entries.slice(0, LIMITS.planEntries);
+}
+
+/** The root turn's plan an event carries, or undefined when it carries none. */
+function planOf(event: EventRow, data: Record<string, unknown>, known: readonly string[]) {
+  if (event.type === "turn/plan/updated") {
+    return nestedMark(data) ? undefined : planEntries(data.plan, known);
+  }
+  const item = data.item;
+  if (event.type !== "item/completed" || !isRecord(item) || item.type !== "planSteps")
+    return undefined;
+  // A subagent's plan is its own, not the session's.
+  return nestedMark(data) || nestedMark(item) ? undefined : planEntries(item.steps, known);
+}
+
 /** What one read of thread events found. */
 export interface PageRead extends TurnRead {
   /** The last event read: the root turn's end when the read found one. */
@@ -295,6 +350,8 @@ export interface PageRead extends TurnRead {
   final: FinalActivity | null;
   /** The newest thought or step before that, to stream if the throttle allows. */
   step: Step | null;
+  /** The newest plan read, up to the final when there is one. */
+  plan: PlanRead | null;
 }
 
 export const final = (key: string, content: ActivityContent): FinalActivity => ({
@@ -419,14 +476,37 @@ export function readPage(
       if (ofOtherTurn || nestedMark(data)) continue;
       const end = rootTurnEnd(event, data, turn, known);
       turn = end.turn;
-      if (end.final !== null) return { ...turn, cursorSeq, final: end.final, step: null };
+      if (end.final !== null) {
+        return {
+          ...turn,
+          cursorSeq,
+          final: end.final,
+          step: null,
+          plan: newestPlan(events, cursorSeq, known),
+        };
+      }
     } else if (isRecord(data.item)) {
       const item = data.item;
       if (item.type !== "agentMessage") step = itemStep(event, item, known) ?? step;
       else if (rootMessage(event, data, item, ofOtherTurn)) turn = withMessage(turn, item, known);
     }
   }
-  return { ...turn, cursorSeq, final: null, step };
+  return { ...turn, cursorSeq, final: null, step, plan: newestPlan(events, cursorSeq, known) };
+}
+
+/** The newest root plan among `events` up to `cursorSeq` (the read stops at a turn's end). */
+function newestPlan(
+  events: readonly EventRow[],
+  cursorSeq: number,
+  known: readonly string[],
+): PlanRead | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (Number(event.seq) > cursorSeq) continue;
+    const entries = planOf(event, isRecord(event.data) ? event.data : {}, known);
+    if (entries !== undefined) return { seq: Number(event.seq), entries };
+  }
+  return null;
 }
 
 /** The error that answers a thread bb reports failed outside any turn the mirror read. */

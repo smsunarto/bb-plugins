@@ -30,9 +30,11 @@ import {
   moveIssue,
   startStateFor,
 } from "./agent-api.ts";
+import type { Linear } from "./linear.ts";
 import { threadPrompt } from "./prompt.ts";
+import { projectRouter } from "./router.ts";
 import { hasThread, type NewSession, type PendingEvent, type SessionRow } from "./session-store.ts";
-import { bbBaseUrl, PLUGIN_ID, projectForTeam, type Settings } from "./settings.ts";
+import { bbBaseUrl, PLUGIN_ID, type Settings } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
 
@@ -143,6 +145,7 @@ const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the is
 
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
+  const route = projectRouter(deps);
 
   /**
    * Ends the session; its error is the final activity the mirror posts. A
@@ -197,6 +200,12 @@ export function sessionWorker(deps: SessionDeps) {
     }
     if (store.installation(prompted.organizationId) === null) {
       store.finishEvent(event.seq, "not-installed", now());
+      return;
+    }
+    // The answer to bb's project question is the plugin's: it never reaches bb.
+    const consumed = store.consumeSelectReply({ ...prompted, eventSeq: event.seq }, now());
+    if (consumed !== null) {
+      store.finishEvent(event.seq, consumed === "reply" ? "select-reply" : "select-late", now());
       return;
     }
     const inserted = store.insertPrompt({ ...prompted, eventSeq: event.seq }, now(), () =>
@@ -314,6 +323,7 @@ export function sessionWorker(deps: SessionDeps) {
           issueRead: true,
           branchName: issue.branchName || null,
           teamKey: issue.team.key,
+          issueLabels: JSON.stringify((issue.labels?.nodes ?? []).map((label) => label.name)),
           issueIdentifier: issue.identifier,
           issueTitle: issue.title,
           startAttempts: 0,
@@ -446,8 +456,10 @@ export function sessionWorker(deps: SessionDeps) {
         new StepFailed({ message: `building the prompt: ${errorText(error)}`, retry: false }),
     });
 
-  /** Spawns the thread, or adopts the one an interrupted spawn made. */
-  const ensureThread = Effect.fnUntraced(function* (initial: SessionRow) {
+  /** Spawns the thread, or adopts the one an interrupted spawn made; or says when to come back. */
+  const ensureThread = Effect.fnUntraced(function* (
+    initial: SessionRow,
+  ): Effect.fn.Return<SessionRow | null | { waitUntil: number }, StepFailed, Linear> {
     let session = initial;
     if (session.state === "starting" && session.projectId !== null) {
       const found = yield* findSpawned(session, session.projectId);
@@ -462,7 +474,9 @@ export function sessionWorker(deps: SessionDeps) {
       yield* end(session, "expired", staleBody(age, session));
       return null;
     }
-    const projectId = projectForTeam(deps.settings(), session.teamKey);
+    const routed = yield* route(session);
+    if ("waitUntil" in routed) return routed;
+    const { projectId } = routed;
     if (projectId === null) {
       yield* end(
         session,
@@ -471,6 +485,7 @@ export function sessionWorker(deps: SessionDeps) {
       );
       return null;
     }
+    session = store.session(session.sessionId) ?? session;
     const prompt = yield* promptFor(session);
     // Claimed before the spawn: a restart that finds `starting` looks for the thread first.
     if (!store.patchSession(session.sessionId, { state: "starting", projectId }, now(), "new")) {
@@ -526,7 +541,13 @@ export function sessionWorker(deps: SessionDeps) {
       let session: SessionRow | null = initial;
       if (session.state === "new" || session.state === "starting") {
         session = yield* readIssue(session);
-        session = yield* ensureThread(session);
+        const ensured = yield* ensureThread(session);
+        if (ensured !== null && "waitUntil" in ensured) {
+          // Waiting for the answer to the project question, or its timeout.
+          store.patchSession(initial.sessionId, { startDueAt: ensured.waitUntil }, now());
+          return;
+        }
+        session = ensured;
       }
       if (session === null || !hasThread(session)) {
         if (session !== null) store.patchSession(session.sessionId, { startDueAt: null }, now());

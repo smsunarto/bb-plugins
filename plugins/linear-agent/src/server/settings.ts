@@ -77,12 +77,20 @@ const loopbackOrigin = Schema.String.check(
   Schema.makeFilter((value) => (value === "" ? true : (loopbackOriginProblem(value) ?? true))),
 );
 
-/** `TEAM=projectId` pairs, one per line or comma-separated. */
+/** `TEAM=projectId` and `TEAM/label=projectId` entries, one per line or comma-separated. */
 const projectMapSchema = Schema.String.check(
   Schema.makeFilter((value) => {
     const parsed = parseProjectMap(value);
     return parsed.ok ? true : parsed.error;
   }),
+);
+
+export const DEFAULT_ROUTING_CONFIDENCE = 0.8;
+
+const confidence = Schema.Number.check(
+  Schema.makeFilter((value) =>
+    Number.isFinite(value) && value >= 0 && value <= 1 ? true : "must be a number from 0 to 1",
+  ),
 );
 
 const port = Schema.Number.check(
@@ -165,17 +173,25 @@ export const settingsDescriptors = {
     type: "project",
     label: "Default bb project",
     description:
-      "The bb project a Linear session starts its thread in when its team has no entry in the team map.",
+      "The bb project a Linear session starts its thread in when nothing else picks one: no team map entry, no confident repository suggestion, and no answer to bb's question in the session.",
     default: "",
   },
   projectMap: {
     type: "string",
-    label: "Linear team → bb project",
+    label: "Linear team (and label) → bb project",
     description:
-      "One `TEAM=projectId` per line (or comma-separated), e.g. `ENG=proj_abc123`. TEAM is the Linear team key.",
+      "One `TEAM=projectId` or `TEAM/label=projectId` per line (or comma-separated), e.g. `ENG=proj_abc123` or `ENG/Backend=proj_def456`. TEAM is the Linear team key; a label entry wins over its team's plain entry. A team with no entry is routed by Linear's repository suggestions, then by asking in the session, then to the default project.",
     experimental_multiline: true,
     experimental_schema: standard(projectMapSchema),
     default: "",
+  },
+  routingConfidence: {
+    type: "number",
+    label: "Repository suggestion confidence",
+    description:
+      "For a team with no map entry, Linear's top repository suggestion picks the bb project when its confidence is at least this (0 to 1). Below it, bb asks in the session.",
+    experimental_schema: standard(confidence),
+    default: DEFAULT_ROUTING_CONFIDENCE,
   },
   threadProvider: {
     type: "string",
@@ -223,29 +239,68 @@ export const LINEAR_API_ORIGIN = "https://api.linear.app";
 /** Linear team keys are short letters and digits; allow some slack. */
 const TEAM_KEY = /^[A-Za-z0-9_]{1,20}$/;
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A label name: anything but the separators, at most 80 characters. */
+const LABEL = /^[^=,\n]{1,80}$/;
 
-/** Parses `projectMap`: team key (upper-cased) → bb project id. */
+/** One `projectMap` entry: a team, optionally narrowed to issues with `label`. */
+export interface ProjectMapEntry {
+  /** Upper-cased. */
+  team: string;
+  /** Compared without case; null for the team's plain entry. */
+  label: string | null;
+  projectId: string;
+}
+
+/** Parses `projectMap` into its entries, in the order written. */
 export function parseProjectMap(
   value: string,
-): { ok: true; map: Map<string, string> } | { ok: false; error: string } {
-  const map = new Map<string, string>();
+): { ok: true; entries: ProjectMapEntry[] } | { ok: false; error: string } {
+  const entries: ProjectMapEntry[] = [];
   for (const raw of value.split(/[\n,]/)) {
     const entry = raw.trim();
     if (entry === "") continue;
-    const [team, project, ...rest] = entry.split("=").map((part) => part.trim());
-    if (rest.length > 0 || !team || !project || !TEAM_KEY.test(team) || !PROJECT_ID.test(project)) {
-      return { ok: false, error: `"${entry.slice(0, 60)}" is not TEAM=projectId` };
+    const [key, project, ...rest] = entry.split("=").map((part) => part.trim());
+    const slash = key?.indexOf("/") ?? -1;
+    const team = slash < 0 ? key : key!.slice(0, slash).trim();
+    const label = slash < 0 ? null : key!.slice(slash + 1).trim();
+    if (
+      rest.length > 0 ||
+      !team ||
+      !project ||
+      !TEAM_KEY.test(team) ||
+      !PROJECT_ID.test(project) ||
+      (label !== null && !LABEL.test(label))
+    ) {
+      return {
+        ok: false,
+        error: `"${entry.slice(0, 60)}" is not TEAM=projectId or TEAM/label=projectId`,
+      };
     }
-    map.set(team.toUpperCase(), project);
+    entries.push({ team: team.toUpperCase(), label, projectId: project });
   }
-  return { ok: true, map };
+  return { ok: true, entries };
 }
 
-/** The bb project for a Linear team: its mapped project, else the default; null when neither is set. */
-export function projectForTeam(settings: Settings, teamKey: string | null): string | null {
+/**
+ * The `projectMap` entry for an issue: the first entry for its team whose
+ * label the issue carries, else the team's first plain entry; null when the
+ * team has none. Labels compare without case.
+ */
+export function mappedProject(
+  settings: Settings,
+  teamKey: string | null,
+  labels: readonly string[],
+): ProjectMapEntry | null {
   const parsed = parseProjectMap(settings.projectMap);
-  const mapped = parsed.ok && teamKey ? parsed.map.get(teamKey.toUpperCase()) : undefined;
-  return mapped ?? (settings.defaultProject || null);
+  if (!parsed.ok || teamKey === null) return null;
+  const team = teamKey.toUpperCase();
+  const names = new Set(labels.map((name) => name.trim().toLowerCase()));
+  const ofTeam = parsed.entries.filter((entry) => entry.team === team);
+  return (
+    ofTeam.find((entry) => entry.label !== null && names.has(entry.label.toLowerCase())) ??
+    ofTeam.find((entry) => entry.label === null) ??
+    null
+  );
 }
 
 /** bb's base URL as the user's browser reaches it, for links Linear shows. */

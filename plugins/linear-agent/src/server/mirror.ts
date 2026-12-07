@@ -32,17 +32,27 @@ import {
   type ActivityContent,
   type EventRow,
   failureFinal,
+  type PlanRead,
   readPage,
   type Step,
 } from "./activities.ts";
-import { addSessionUrls, createActivity, postActivity } from "./agent-api.ts";
+import { addSessionUrls, createActivity, postActivity, setPlan } from "./agent-api.ts";
 import { type PendingInteraction, questionNotice } from "./conversation.ts";
 import type { SessionRow } from "./session-store.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
 
-/** The event types the pump reads. `item/completed` carries agent messages too. */
-const EVENT_TYPES = ["item/started", "item/completed", "turn/started", "turn/completed"] as const;
+/**
+ * The event types the pump reads. `item/completed` carries agent messages and
+ * plans (`planSteps`) too; `turn/plan/updated` is the plan of older threads.
+ */
+const EVENT_TYPES = [
+  "item/started",
+  "item/completed",
+  "turn/started",
+  "turn/completed",
+  "turn/plan/updated",
+] as const;
 /** bb refuses a thread event page over 100 ("Thread event limit cannot exceed 100"). */
 const PAGE = 100;
 /** Pages read per step, so one very busy thread yields to the others; it stays due. */
@@ -51,6 +61,10 @@ const MAX_PAGES = 5;
 const MAX_FINALS = 3;
 /** The gap between two streamed steps of one session. */
 export const STEP_INTERVAL_MS = 5_000;
+/** The gap between two plan updates of one session; only the newest plan goes. */
+export const PLAN_INTERVAL_MS = 10_000;
+/** Times one plan is sent before it is dropped (a later plan is always sent). */
+const PLAN_TRIES = 2;
 /**
  * A running turn with no activity for this long gets a heartbeat thought:
  * well inside the 30 minutes after which Linear marks a session stale.
@@ -102,6 +116,22 @@ export function threadMirror(deps: MirrorDeps) {
   const catchingUp = new Set(store.runningSessionIds());
   /** A failed heartbeat's retry time, per session. */
   const beatRetryAt = new Map<string, number>();
+  /**
+   * Per session, in memory only: the newest plan not sent yet (with the tries
+   * it had), the seq of the last plan sent, and when one last went. A plan is
+   * only ever replaced by a newer one (a higher seq), and one session's plans
+   * go out one at a time from its own mirror step, so a stale plan never goes
+   * after a newer one.
+   */
+  const pendingPlan = new Map<string, PlanRead & { tries: number }>();
+  const sentPlanSeq = new Map<string, number>();
+  const lastPlanAt = new Map<string, number>();
+
+  /** Keeps `plan` to send if it is newer than anything pending or sent. */
+  const notePlan = (sessionId: string, plan: PlanRead) => {
+    const newest = Math.max(pendingPlan.get(sessionId)?.seq ?? 0, sentPlanSeq.get(sessionId) ?? 0);
+    if (plan.seq > newest) pendingPlan.set(sessionId, { ...plan, tries: 0 });
+  };
 
   const readFailed = (what: string) => (error: unknown) =>
     new StepFailed({ message: `${what}: ${errorText(error)}`, retry: true });
@@ -250,6 +280,8 @@ export function threadMirror(deps: MirrorDeps) {
         })) as unknown as EventRow[];
         failures.delete(initial.sessionId);
         const read = readPage(events, from, deps.secrets());
+        // History during catch-up too: the newest plan is the thread's current one.
+        if (read.plan !== null) notePlan(initial.sessionId, read.plan);
         if (events.length > 0) {
           store.pumpPage(initial.sessionId, { ...read, clearFailed: false }, now());
         }
@@ -302,6 +334,46 @@ export function threadMirror(deps: MirrorDeps) {
         ),
       );
       return null;
+    });
+
+  /**
+   * Sends the session's newest plan when the throttle allows; returns when to
+   * try again, or null. Best effort, admitted as a streamed post: a failure is
+   * tried once more at the next slot (an unanswered update may not have
+   * landed), then dropped. Nothing goes while a stop holds the session silent.
+   */
+  const streamPlan = (session: SessionRow) =>
+    Effect.gen(function* () {
+      const plan = pendingPlan.get(session.sessionId);
+      if (plan === undefined) return null;
+      if (session.state !== "running" || session.stopAt !== null) {
+        pendingPlan.delete(session.sessionId);
+        return null;
+      }
+      const next = (lastPlanAt.get(session.sessionId) ?? 0) + PLAN_INTERVAL_MS;
+      if (now() < next) return next;
+      lastPlanAt.set(session.sessionId, now());
+      const sent = yield* setPlan(session.organizationId, session.sessionId, plan.entries).pipe(
+        Effect.result,
+      );
+      // A newer plan read while this one was out replaces it; this one is done either way.
+      const current = pendingPlan.get(session.sessionId);
+      if (sent._tag === "Success") {
+        sentPlanSeq.set(
+          session.sessionId,
+          Math.max(sentPlanSeq.get(session.sessionId) ?? 0, plan.seq),
+        );
+        if (current?.seq === plan.seq) pendingPlan.delete(session.sessionId);
+        return pendingPlan.has(session.sessionId) ? now() + PLAN_INTERVAL_MS : null;
+      }
+      if (current?.seq === plan.seq) {
+        if (plan.tries + 1 >= PLAN_TRIES) pendingPlan.delete(session.sessionId);
+        else pendingPlan.set(session.sessionId, { ...plan, tries: plan.tries + 1 });
+      }
+      yield* Effect.logDebug(
+        `Plan update for Linear session ${session.sessionId} failed: ${sent.failure._tag}`,
+      );
+      return pendingPlan.has(session.sessionId) ? now() + PLAN_INTERVAL_MS : null;
     });
 
   /**
@@ -436,8 +508,9 @@ export function threadMirror(deps: MirrorDeps) {
         store.patchSession(session.sessionId, { state: "ended" }, now(), "running");
       }
       const stepAt = yield* streamStep(store.session(initial.sessionId) ?? session);
+      const planAt = yield* streamPlan(store.session(initial.sessionId) ?? session);
       const beatAt = yield* heartbeat(store.session(initial.sessionId) ?? session);
-      const wants = [stepAt, beatAt].filter((at): at is number => at !== null);
+      const wants = [stepAt, planAt, beatAt].filter((at): at is number => at !== null);
       store.finishMirror(initial.sessionId, wants.length > 0 ? Math.min(...wants) : null, now());
     }).pipe(
       Effect.catchTag("StepFailed", (error) =>
