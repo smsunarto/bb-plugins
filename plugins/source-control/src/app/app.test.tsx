@@ -3,7 +3,11 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { useLayoutEffect, type ComponentType } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import {
+  loadPluginApp,
+  mountPluginContentScripts,
+  renderSlot,
+} from "@get-bb/plugin-sdk/testing/app";
 import type { Branch, ForgeResult, ThreadChange, WorkspaceValue } from "../core/change.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import { reviewPath } from "../core/review.ts";
@@ -1905,6 +1909,90 @@ test("the header button shows only for a thread with a checkout, says where its 
   expect(item("thread-unread")?.detail).toBeUndefined();
   item("thread-draft")!.run({ requestRename: () => {} });
   expect(opened).toEqual([{ tab: SOURCE_CONTROL_TAB }]);
+});
+
+/** `checkout()` on a branch with commits, its push status set and its pull request, if any, changed. */
+function headerState(
+  status: Branch["status"],
+  pr: { state: "open" | "merged" | "closed"; isDraft: boolean } | null,
+): ThreadChange {
+  const name = `scott/${status}`;
+  const row = checkout(name, pr ? "A change" : null);
+  if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
+  row.local.read.value = local(name, {
+    stacks: [{ key: name, branches: [branchOf(name, { status, push: "none" })], assigned: [] }],
+  });
+  if (pr && row.forge.read?.value) row.forge.read.value = { ...row.forge.read.value, ...pr };
+  return row;
+}
+
+test("the header button draws one icon in every state", async () => {
+  const unread = checkout("scott/unread", null);
+  if (unread.state !== "checkout") throw new Error("fixture");
+  unread.local = { read: null, problem: null };
+  // Each state's thread id, and the label its header button reads.
+  const states: Record<string, [ThreadChange, string]> = {
+    unpushed: [headerState("ahead", null), "Unpushed"],
+    pushed: [headerState("pushed", null), "Pushed, no pull request"],
+    draft: [headerState("pushed", { state: "open", isDraft: true }), "#482 · Draft"],
+    open: [headerState("pushed", { state: "open", isDraft: false }), "#482 · Review requested"],
+    merged: [headerState("integrated", { state: "merged", isDraft: false }), "#482 · Merged"],
+    closed: [headerState("pushed", { state: "closed", isDraft: false }), "#482 · Closed"],
+    unread: [unread, "View in Source Control"],
+  };
+  const { item } = await headerItems(
+    Object.fromEntries(Object.entries(states).map(([id, [row]]) => [id, row])),
+  );
+  // bb 0.51 draws a header action as its icon, then its label, in this row.
+  const actions = document.createElement("div");
+  actions.setAttribute("data-thread-header-workflow-actions", "");
+  document.body.append(actions);
+  const scripts = await mountPluginContentScripts(app, { pluginId: "source-control" });
+  for (const [id, [, label]] of Object.entries(states)) {
+    const action = item(id)!;
+    expect(action).toMatchObject({ label, icon: "GitBranch" });
+    const button = document.createElement("button");
+    button.innerHTML = `<svg data-icon-root aria-hidden="true"></svg>`;
+    button.append(label);
+    actions.replaceChildren(button);
+    // Let any content script's observer see the new button.
+    await new Promise((settle) => setTimeout(settle, 0));
+    expect([id, button.querySelectorAll("svg").length]).toEqual([id, 1]);
+  }
+  await scripts.lifecycle.dispose();
+  actions.remove();
+});
+
+test("a long header label is cut to fit, keeps its state word, and gives the whole status in its tooltip", async () => {
+  const { HEADER_LABEL, HEADER_LABEL_MAX } = await import("./thread-info.tsx");
+  const base = `release/${"resize-checkout-header-".repeat(9)}verification`;
+  const conflicting = headerState("pushed", { state: "open", isDraft: false });
+  if (conflicting.state !== "checkout" || !conflicting.forge.read?.value)
+    throw new Error("fixture");
+  conflicting.forge.read.value = {
+    ...conflicting.forge.read.value,
+    mergeable: "conflicting",
+    baseRef: base,
+  };
+  const busy = headerState("pushed", { state: "open", isDraft: true });
+  if (busy.state !== "checkout" || !busy.forge.read?.value) throw new Error("fixture");
+  busy.forge.read.value = {
+    ...busy.forge.read.value,
+    number: 48213,
+    checks: { passed: 0, failed: 0, pending: 12 },
+  };
+  const { item } = await headerItems({ conflicting, busy });
+  const cases: [string, string, string][] = [
+    ["conflicting", "#482 · Conflicts with ", `#482 · Conflicts with ${base}`],
+    ["busy", "#48213 · Draft · ", "#48213 · Draft · 12 checks running"],
+  ];
+  for (const [id, kept, whole] of cases) {
+    const action = item(id)!;
+    expect(Array.from(action.label).length).toBeLessThanOrEqual(HEADER_LABEL_MAX);
+    expect(action.label.startsWith(kept)).toBe(true);
+    expect(action.label.endsWith("…")).toBe(true);
+    expect(action.detail).toBe(`${HEADER_LABEL}: ${whole}`);
+  }
 });
 
 test("a header switched to a thread it has shown keeps its action before bb publishes the id", async () => {
