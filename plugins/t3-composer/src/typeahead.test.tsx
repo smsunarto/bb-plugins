@@ -52,8 +52,10 @@ function pathMention(path: string): ExperimentalComposerMentionSuggestion {
 function command(
   name: string,
   origin: ExperimentalComposerCommandSuggestion["origin"],
+  // BB 0.51.0 sends `submitOnSelect`; the pinned SDK types predate it, and older hosts omit it.
+  submitOnSelect?: boolean,
 ): ExperimentalComposerCommandSuggestion {
-  return {
+  const suggestion: ExperimentalComposerCommandSuggestion = {
     kind: "command",
     name,
     source: origin === "builtin" ? "command" : "skill",
@@ -61,6 +63,7 @@ function command(
     description: null,
     argumentHint: null,
   };
+  return submitOnSelect === undefined ? suggestion : Object.assign(suggestion, { submitOnSelect });
 }
 
 async function mountComposer(surface: ExperimentalComposerInput["surface"] = "new-thread") {
@@ -363,31 +366,43 @@ describe("/ command menu", () => {
   });
 
   it.each([
-    { origin: "builtin" as const, name: "compact", sends: true },
-    { origin: "builtin" as const, name: "clear", sends: true },
-    { origin: "builtin" as const, name: "goal", sends: false },
-    { origin: "builtin" as const, name: "loop", sends: false },
-    { origin: "user" as const, name: "review", sends: false },
-  ])("a click on a $origin /$name command sends it: $sends", async ({ origin, name, sends }) => {
-    search.mention = searchState([]);
-    search.command = searchState([
-      { key: "commands", label: "Commands", suggestions: [command(name, origin)] },
-    ]);
-    const { slot, run, type } = await mountComposer();
-    try {
-      type(`/${name.slice(0, 3)}`);
-      const row = await waitFor(() => slot.getByTitle(name));
-      fireEvent.mouseDown(row);
-      if (sends) {
-        await waitFor(() => expect(run).toHaveBeenCalledOnce());
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(run).not.toHaveBeenCalled();
+    { origin: "builtin" as const, name: "compact", submitOnSelect: undefined, sends: true },
+    { origin: "builtin" as const, name: "clear", submitOnSelect: undefined, sends: true },
+    { origin: "builtin" as const, name: "goal", submitOnSelect: undefined, sends: false },
+    { origin: "builtin" as const, name: "loop", submitOnSelect: undefined, sends: false },
+    { origin: "user" as const, name: "review", submitOnSelect: undefined, sends: false },
+    { origin: "builtin" as const, name: "compact", submitOnSelect: true, sends: true },
+    // A live provider command BB marks insert-only wins over the name-based fallback.
+    { origin: "builtin" as const, name: "compact", submitOnSelect: false, sends: false },
+    { origin: "builtin" as const, name: "goal", submitOnSelect: false, sends: false },
+    { origin: "builtin" as const, name: "rewind", submitOnSelect: true, sends: true },
+  ])(
+    "a click on a $origin /$name command (submitOnSelect $submitOnSelect) sends it: $sends",
+    async ({ origin, name, submitOnSelect, sends }) => {
+      search.mention = searchState([]);
+      search.command = searchState([
+        {
+          key: "commands",
+          label: "Commands",
+          suggestions: [command(name, origin, submitOnSelect)],
+        },
+      ]);
+      const { slot, run, type } = await mountComposer();
+      try {
+        type(`/${name.slice(0, 3)}`);
+        const row = await waitFor(() => slot.getByTitle(name));
+        fireEvent.mouseDown(row);
+        if (sends) {
+          await waitFor(() => expect(run).toHaveBeenCalledOnce());
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(run).not.toHaveBeenCalled();
+        }
+      } finally {
+        slot.lifecycle.unmount();
       }
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
+    },
+  );
 
   it("picking builtin /goal from the menu via click inserts /goal and keeps focus without sending", async () => {
     search.mention = searchState([]);

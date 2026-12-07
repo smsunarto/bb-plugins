@@ -430,7 +430,7 @@ export function PromptBoxInternal({
   const isPointerCoarse = usePointerCoarse();
   const isCompactViewport = useIsCompactViewport();
   const blurOnPointerSubmit = surface === "thread" && isCompactViewport && isPointerCoarse;
-  const isIPadOSWebKitDevice = useMemo(isIPadOSWebKit, []);
+  const isIPadOSWebKitDevice = useMemo(() => isIPadOSWebKit(), []);
   const editorEnterKeyHint = isPointerCoarse ? "enter" : "send";
   const formRef = useRef<HTMLFormElement>(null);
   // The stylesheet finds BB's composer wrapper by this mark, not by an ancestor `:has()`.
@@ -1866,8 +1866,8 @@ export function PromptBoxInternal({
     submitPrompt();
   }, [pendingCommandSubmit, submitPrompt]);
 
-  // BB handles its standalone built-in commands (/clear, /compact, /handoff) on submit;
-  // live provider commands like /goal also arrive with origin "builtin" and must only insert.
+  // BB handles its standalone built-in commands (/clear, /compact, /handoff) on submit. BB 0.51.0
+  // flags them with `submitOnSelect`; live provider commands like /goal only insert.
   const chooseSuggestion = useCallback(
     (item: TypeaheadSuggestion) => {
       applyTrigger(item);

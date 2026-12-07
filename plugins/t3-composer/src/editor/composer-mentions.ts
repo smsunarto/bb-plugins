@@ -86,7 +86,8 @@ export function isBuiltinHandoff(
 }
 
 /**
- * BB's standalone built-in commands that execute immediately when picked from the `/` menu.
+ * BB's standalone built-in commands that execute immediately when picked from the `/` menu,
+ * for hosts older than BB 0.51.0 that do not send `submitOnSelect`.
  * Mirrors `BUILT_IN_PROVIDER_COMMANDS` in
  * `apps/server/src/services/threads/provider-command-typeahead.ts` (`clear`, `compact`) and
  * `THREAD_HANDOFF_COMMAND_SUGGESTION` in
@@ -96,10 +97,21 @@ export function isBuiltinHandoff(
  */
 const IMMEDIATE_BUILTIN_COMMANDS: ReadonlySet<string> = new Set(["clear", "compact", "handoff"]);
 
+/**
+ * BB 0.51.0 (SDK 0.6.210, get-bb/bb#8304) marks each command suggestion with `submitOnSelect`.
+ * The pinned SDK types predate it, so read it from the object; `undefined` means an older host.
+ */
+function hostSubmitOnSelect(command: object): boolean | undefined {
+  if (!("submitOnSelect" in command)) return undefined;
+  return typeof command.submitOnSelect === "boolean" ? command.submitOnSelect : undefined;
+}
+
 export function isImmediateBuiltinCommand(
   command: Pick<ExperimentalComposerCommandSuggestion, "name" | "origin" | "source">,
   trigger: ExperimentalComposerCommandTrigger,
 ): boolean {
+  const submitOnSelect = hostSubmitOnSelect(command);
+  if (submitOnSelect !== undefined) return trigger === "/" && submitOnSelect;
   return isBuiltinSlashCommand(command, trigger) && IMMEDIATE_BUILTIN_COMMANDS.has(command.name);
 }
 
