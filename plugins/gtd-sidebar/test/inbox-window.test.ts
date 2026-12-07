@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import type { VisibleInboxRow } from "../lib/inbox-tree.ts";
-import { groupCollapseKey, type ProjectGroup } from "../lib/project-groups.ts";
+import { groupCollapseKey, SHELVED_GROUP_ID, type ProjectGroup } from "../lib/project-groups.ts";
 import {
   buildInboxWindow,
   encodeWindowedNav,
@@ -45,6 +45,43 @@ function group(projectId: string, ids: string[]): ProjectGroup {
 }
 
 describe("buildInboxWindow", () => {
+  it("keeps the Shelved group's header whether or not the list groups by project", () => {
+    const shelvedKey = groupCollapseKey("captains", SHELVED_GROUP_ID);
+    const captains = (expanded: boolean, grouped: boolean) =>
+      buildInboxWindow(
+        [
+          {
+            shelf: "captains",
+            expanded: true,
+            groups: [
+              { ...group("", ["c1"]), ungrouped: true },
+              { ...group(SHELVED_GROUP_ID, ["c2", "c3"]), shelved: true },
+            ],
+          },
+        ],
+        grouped,
+        (key) => key !== shelvedKey || expanded,
+      );
+    for (const grouped of [true, false]) {
+      const folded = captains(false, grouped);
+      expect(folded.items.map((item) => item.key)).toEqual([
+        "shelf:captains",
+        "row:c1",
+        shelvedKey,
+      ]);
+      expect(folded.headerIndex.get(shelvedKey)).toBe(2);
+      const open = captains(true, grouped);
+      expect(open.items.map((item) => item.key)).toEqual([
+        "shelf:captains",
+        "row:c1",
+        shelvedKey,
+        "row:c2",
+        "row:c3",
+      ]);
+      expect(open.rowsStart.get(shelvedKey)).toBe(3);
+    }
+  });
+
   it("flattens shelves, groups and rows in draw order, skipping folded ones", () => {
     const layout = buildInboxWindow(
       [

@@ -213,6 +213,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   const { isLongLivedThread } = await import("../lib/long-lived.ts");
   const EMPTY_NEEDS_YOU: Readonly<Record<string, number>> = {};
+  const NO_HIDDEN: ReadonlySet<string> = new Set();
   mock.module("../hooks/use-captain.ts", () => ({
     useCaptainRoster: () => {
       const host = useHost();
@@ -227,7 +228,14 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         host.calls.captainRefetch += 1;
       }, [host]);
       return useMemo(
-        () => ({ available, captainIds, needsYou: EMPTY_NEEDS_YOU, refetch }),
+        () => ({
+          available,
+          captainIds,
+          hiddenIds: NO_HIDDEN,
+          shelvedIds: NO_HIDDEN,
+          needsYou: EMPTY_NEEDS_YOU,
+          refetch,
+        }),
         [available, captainIds, refetch],
       );
     },

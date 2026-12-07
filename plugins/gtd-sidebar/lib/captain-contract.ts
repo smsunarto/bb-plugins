@@ -18,6 +18,12 @@ export const captainContract = defineRpcContract({
     output: z.object({ ids: z.array(threadId) }).strict(),
     tags: () => ["captains"],
   },
+  /** Captains the user hid into the Captains shelf's Shelved group. */
+  hiddenCaptains: {
+    input: z.object({}).strict(),
+    output: z.object({ ids: z.array(threadId) }).strict(),
+    tags: () => ["captains", "hidden-captains"],
+  },
   needsYou: {
     input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }).strict(),
     output: z.record(z.string(), z.number().int().nonnegative()),

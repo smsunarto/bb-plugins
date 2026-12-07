@@ -4,6 +4,13 @@
 
 ### Minor Changes
 
+- Captains hidden with Captain's Hide menu item move to a Shelved group at
+  the bottom of the Captains shelf, folded by default; unfold it to see and
+  open them. A hidden Captain with a Needs you item stays in the main list
+  until it clears. The list draws from this browser's copy of Captain's
+  `hiddenCaptains` answer until the answer lands, so nothing jumps at first
+  paint.
+
 - A live Captain's row leads with its Captain icon instead of the machine
   globe: Captain's default glyph, an icon set with `bb captain icon` or in
   Captain settings, or a picture set in settings, read in one batch from Captain's

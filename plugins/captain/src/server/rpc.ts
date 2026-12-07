@@ -13,6 +13,7 @@ import {
   crewOfTag,
   crewTag,
   driveTag,
+  HIDDEN_CAPTAINS_TAG,
   LADDERS_TAG,
   type RoutineDraft,
   type RoutineRow,
@@ -208,6 +209,15 @@ export function registerRpc(
       return ladderOf(role);
     },
     captains: () => ({ ids: deps.store.liveCaptains().map((captain) => captain.threadId) }),
+    hiddenCaptains: () => ({ ids: deps.store.hiddenCaptainIds() }),
+    setHidden: ({ captainId, hidden }) => {
+      if (deps.registry.get(captainId) === null) {
+        throw new Error(`${captainId} is not a live Captain`);
+      }
+      deps.store.setCaptainHidden(captainId, hidden ? deps.now() : null);
+      bb.rpc.experimental_invalidate([HIDDEN_CAPTAINS_TAG]);
+      return { hidden };
+    },
     homeProjects: () => ({
       projectIds: [...new Set(deps.store.liveCaptains().map((captain) => captain.homeProjectId))],
     }),

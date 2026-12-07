@@ -12,6 +12,99 @@ export interface ProjectGroup {
   attention: number;
   /** True when these rows draw flat on the shelf with no project folder header. */
   ungrouped?: boolean;
+  /**
+   * True for the Captains shelf's Shelved group: the Captains the user hid,
+   * under their own header whether or not the list groups by project.
+   */
+  shelved?: boolean;
+}
+
+/** The Shelved group's id in its shelf; never a bb project id, which starts `proj_`. */
+export const SHELVED_GROUP_ID = "shelved";
+
+/** True for a group under a project's own header: neither drawn flat nor the Shelved group. */
+export function isProjectGroup(group: ProjectGroup): boolean {
+  return group.ungrouped !== true && group.shelved !== true;
+}
+
+/** A shelf's groups drawn flat: every row but the Shelved group's, and that group. */
+export function splitShelvedGroup(groups: readonly ProjectGroup[]): {
+  flat: VisibleInboxRow[];
+  shelved: ProjectGroup | undefined;
+} {
+  const flat: VisibleInboxRow[] = [];
+  let shelved: ProjectGroup | undefined;
+  for (const group of groups) {
+    if (group.shelved === true) shelved = group;
+    else flat.push(...group.rows);
+  }
+  return { flat, shelved };
+}
+
+/**
+ * The hidden Captains the Shelved group holds: those whose last confirmed
+ * Needs you count is 0. One with an item, or whose count is not known yet,
+ * stays in the main list, so hiding never buries something waiting on the
+ * user and an unanswered count never moves a row.
+ */
+export function shelvedCaptainIds(
+  hiddenIds: ReadonlySet<string>,
+  confirmedNeedsYou: Readonly<Record<string, number>>,
+): ReadonlySet<string> {
+  if (hiddenIds.size === 0) return hiddenIds;
+  const shelved = [...hiddenIds].filter((id) => confirmedNeedsYou[id] === 0);
+  return shelved.length === hiddenIds.size ? hiddenIds : new Set(shelved);
+}
+
+/**
+ * The confirmed Needs you count of each hidden Captain: Captain's answer
+ * where it has one, else the last confirmed count. Returns `previous` when
+ * nothing changed, so a render that changes no count keeps its identity.
+ */
+export function confirmNeedsYou(
+  previous: Readonly<Record<string, number>>,
+  answered: Readonly<Record<string, number>> | undefined,
+  hiddenIds: ReadonlySet<string>,
+): Readonly<Record<string, number>> {
+  const next: Record<string, number> = {};
+  for (const id of hiddenIds) {
+    const count = answered?.[id] ?? previous[id];
+    if (typeof count === "number") next[id] = count;
+  }
+  const keys = Object.keys(next);
+  const same =
+    keys.length === Object.keys(previous).length && keys.every((id) => previous[id] === next[id]);
+  return same ? previous : next;
+}
+
+/**
+ * Moves the families whose root the user hid out of a shelf's rows into one
+ * trailing Shelved group, counted the way a project group is. Returns the
+ * rows left to show, and the group, null when nothing is hidden.
+ */
+export function shelveHiddenFamilies(
+  rows: readonly VisibleInboxRow[],
+  hiddenIds: ReadonlySet<string>,
+): { shown: VisibleInboxRow[]; shelved: ProjectGroup | null } {
+  const shown: VisibleInboxRow[] = [];
+  const hidden: VisibleInboxRow[] = [];
+  let into = shown;
+  for (const row of rows) {
+    if (row.depth === 0) into = hiddenIds.has(row.node.thread.id) ? hidden : shown;
+    into.push(row);
+  }
+  if (hidden.length === 0) return { shown, shelved: null };
+  return {
+    shown,
+    shelved: {
+      projectId: SHELVED_GROUP_ID,
+      rows: hidden,
+      families: hidden.filter((row) => row.depth === 0).length,
+      // Its header counts Captains: unread replies are not Needs you.
+      attention: 0,
+      shelved: true,
+    },
+  };
 }
 
 /** True when the row's status glyph says the user is needed. */
@@ -249,9 +342,16 @@ export function groupCollapseKey(shelf: InboxShelf, projectId: string): string {
   return `${shelf} ${projectId}`;
 }
 
-/** Settled groups start folded: the shelf is a look-back, opened one project at a time. */
+/**
+ * Settled groups start folded: the shelf is a look-back, opened one project at
+ * a time. The Captains shelf's Shelved group starts folded too: hiding a
+ * Captain is asking not to see it.
+ */
 export function groupStartsCollapsed(key: string): boolean {
-  return key.startsWith(groupCollapseKey("settled", ""));
+  return (
+    key.startsWith(groupCollapseKey("settled", "")) ||
+    key === groupCollapseKey("captains", SHELVED_GROUP_ID)
+  );
 }
 
 const NO_UNGROUPED_PROJECTS: ReadonlySet<string> = new Set();

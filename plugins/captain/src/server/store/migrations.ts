@@ -338,6 +338,9 @@ export const MIGRATIONS: readonly string[] = [
   // after the checkout moved or the project gained a source on another machine.
   "ALTER TABLE captain_repos ADD COLUMN folder_path TEXT",
   "ALTER TABLE captain_repos ADD COLUMN folder_source_id TEXT",
+  // BBP-309: when the user hid a Captain from the sidebar's main Captains list
+  // into its Shelved group; null while it shows. Hiding changes nothing else.
+  "ALTER TABLE captains ADD COLUMN hidden_at INTEGER",
 ];
 
 const ASK_ANSWERER_SLOT = MIGRATIONS.indexOf(ASK_ANSWERER_MIGRATION);

@@ -37,6 +37,25 @@ export function rowsKey(shelf: InboxShelf, projectId: string | null): string {
   return projectId === null ? shelfKey(shelf) : groupCollapseKey(shelf, projectId);
 }
 
+/**
+ * How a shelf's groups draw: flat, every group but Shelved folds into the
+ * shelf's own row list, ahead of Shelved, which keeps its header either way.
+ */
+function drawnGroups(groups: readonly ProjectGroup[], grouped: boolean): readonly ProjectGroup[] {
+  if (grouped) return groups;
+  const flat = groups.filter((group) => group.shelved !== true);
+  return [
+    {
+      projectId: "",
+      rows: flat.flatMap((group) => group.rows),
+      families: 0,
+      attention: 0,
+      ungrouped: true,
+    },
+    ...groups.filter((group) => group.shelved === true),
+  ];
+}
+
 export function buildInboxWindow(
   shelves: readonly InboxShelfLayout[],
   grouped: boolean,
@@ -51,29 +70,22 @@ export function buildInboxWindow(
       items.push({ kind: "row", key: `row:${row.node.thread.id}`, row, shelf });
     }
   };
+  const pushGroup = (shelf: InboxShelf, group: ProjectGroup) => {
+    if (group.ungrouped) {
+      pushRows(shelf, shelfKey(shelf), group.rows);
+      return;
+    }
+    const key = groupCollapseKey(shelf, group.projectId);
+    headerIndex.set(key, items.length);
+    items.push({ kind: "group", key });
+    if (groupExpanded(key)) pushRows(shelf, key, group.rows);
+  };
   for (const { shelf, expanded, groups } of shelves) {
     if (groups.length === 0) continue;
     headerIndex.set(shelfKey(shelf), items.length);
     items.push({ kind: "shelf", key: shelfKey(shelf) });
     if (!expanded) continue;
-    if (!grouped) {
-      pushRows(
-        shelf,
-        shelfKey(shelf),
-        groups.flatMap((group) => group.rows),
-      );
-      continue;
-    }
-    for (const group of groups) {
-      if (group.ungrouped) {
-        pushRows(shelf, shelfKey(shelf), group.rows);
-        continue;
-      }
-      const key = groupCollapseKey(shelf, group.projectId);
-      headerIndex.set(key, items.length);
-      items.push({ kind: "group", key });
-      if (groupExpanded(key)) pushRows(shelf, key, group.rows);
-    }
+    for (const group of drawnGroups(groups, grouped)) pushGroup(shelf, group);
   }
   return { items, headerIndex, rowsStart };
 }

@@ -136,10 +136,68 @@ export function ProjectGroup({
   );
 }
 
+export const SHELVED_LABEL = "Shelved";
+const CAPTAINS = ["Captain", "Captains"] as const;
+
+/**
+ * The Captains shelf's Shelved group: the Captains the user hid, behind a
+ * header drawn like a project's. Folded by default; it carries no New thread,
+ * reorder menu, drag or drop, since it is no project. Its count is how many
+ * Captains it holds: none of them has a Needs you item, since one that does
+ * stays in the main list, and unread replies are not Needs you.
+ */
+export function ShelvedGroup({
+  families,
+  expanded,
+  onToggle,
+  isCompactViewport,
+  measureRef,
+  measureIndex,
+  children,
+}: ShelvedGroupProps) {
+  return (
+    <div className="gtd-project-group" data-gtd-shelved-group="">
+      <ProjectGroupHeader
+        headerRef={measureRef}
+        measureIndex={measureIndex}
+        name={SHELVED_LABEL}
+        icon="Archive"
+        noun="group"
+        countNoun={CAPTAINS}
+        families={families}
+        attention={0}
+        expanded={expanded}
+        isCompactViewport={isCompactViewport}
+        useTouchSheet={false}
+        isDropOver={false}
+        hasReorderMenu={false}
+        onToggle={onToggle}
+      />
+      <SlidingDisclosure open={expanded}>
+        <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
+      </SlidingDisclosure>
+    </div>
+  );
+}
+
+export interface ShelvedGroupProps extends HeaderMeasureProps {
+  families: number;
+  expanded: boolean;
+  onToggle: () => void;
+  isCompactViewport: boolean;
+  children: ReactNode;
+}
+
 interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   headerRef: (element: HTMLDivElement | null) => void;
   measureIndex: number | undefined;
   name: string;
+  /** The resting glyph before the name; the chevron replaces it on hover. */
+  icon?: IconName;
+  /** What the toggle's accessible name calls the group, after its name. */
+  noun?: string;
+  /** What the folded count counts, singular and plural, for the accessible name. */
+  countNoun?: readonly [string, string];
   families: number;
   attention: number;
   expanded: boolean;
@@ -151,7 +209,8 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Absent on parked shelves, which draw no New thread button. */
   onNewThread?: () => void;
   onSortablePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
-  longPressProps: ReturnType<typeof useIosLongPress<HTMLElement>>;
+  /** Absent on a header with no long-press sheet. */
+  longPressProps?: ReturnType<typeof useIosLongPress<HTMLElement>>;
 }
 
 const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
@@ -160,6 +219,9 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       headerRef,
       measureIndex,
       name,
+      icon = "Folder",
+      noun = "project",
+      countNoun = THREADS,
       families,
       attention,
       expanded,
@@ -185,7 +247,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     const [toggleFocusVisible, setToggleFocusVisible] = useState(false);
     const showChevron = hovered || toggleFocusVisible;
     const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
-    const toggleAriaLabel = `${name} project${expanded ? "" : `, ${spokenCount(families, attention)}`}`;
+    const toggleAriaLabel = `${name} ${noun}${expanded ? "" : `, ${spokenCount(families, attention, countNoun)}`}`;
     const setCombinedRef = useCallback(
       (element: HTMLDivElement | null) => {
         headerRef(element);
@@ -205,6 +267,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           isCompactViewport && "gtd-project-group-header-touch",
         )}
         data-drop-target={isDropOver ? "true" : undefined}
+        data-has-new={onNewThread === undefined ? undefined : ""}
         data-new-focus-visible={newFocusVisible}
         onContextMenu={onContextMenu}
         onPointerEnter={(event) => {
@@ -242,8 +305,8 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         >
           <span className="gtd-disclosure gtd-project-group-chevron">
             <Icon
-              key={showChevron ? "chevron" : "folder"}
-              name={showChevron ? "ChevronDown" : "Folder"}
+              key={showChevron ? "chevron" : icon}
+              name={showChevron ? "ChevronDown" : icon}
               className={cn(
                 "gtd-chevron-motion",
                 isCompactViewport ? "size-4" : "size-3",
@@ -355,9 +418,11 @@ function ProjectGroupTouchSheet({
   );
 }
 
+const THREADS = ["thread", "threads"] as const;
+
 /** The folded count in words: a screen reader reads the visible `2 / 5` as "2 slash 5". */
-function spokenCount(families: number, attention: number) {
-  const threads = `${families} ${families === 1 ? "thread" : "threads"}`;
+function spokenCount(families: number, attention: number, [one, many]: readonly [string, string]) {
+  const threads = `${families} ${families === 1 ? one : many}`;
   if (attention <= 0) return threads;
   return `${threads}, ${attention} ${attention === 1 ? "needs" : "need"} you`;
 }
