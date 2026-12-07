@@ -159,7 +159,7 @@ export function threadMirror(deps: MirrorDeps) {
    */
   const recordQuestion = (session: SessionRow, interaction: PendingInteraction) => {
     if (session.stopAt !== null) return null;
-    const notice = questionNotice(interaction, session.threadUrl);
+    const notice = questionNotice(interaction, session.threadUrl, deps.secrets());
     if (!store.oweReply(session.sessionId, notice, now())) return null;
     // A step waiting to stream would land after the question and hide it.
     pendingStep.delete(session.sessionId);
@@ -358,17 +358,17 @@ export function threadMirror(deps: MirrorDeps) {
     });
 
   /**
-   * When a heartbeat is due, or null: a turn runs, nothing waits on Linear,
-   * no stop silenced it, and no question waits on a person (a thought would
-   * take the session out of `awaitingInput`).
+   * When a heartbeat is due, or null: the thread works on a turn, nothing
+   * waits on Linear, and no stop silenced it. Whether a question waits on a
+   * person is asked of bb when it is due (`heartbeat`).
    */
   const heartbeatAt = (session: SessionRow) => {
     if (
       session.state !== "running" ||
+      session.threadId === null ||
       session.turnState !== "open" ||
       session.finalKey !== null ||
-      session.stopAt !== null ||
-      session.lastActivityType === "elicitation"
+      session.stopAt !== null
     ) {
       beatRetryAt.delete(session.sessionId);
       return null;
@@ -386,7 +386,18 @@ export function threadMirror(deps: MirrorDeps) {
   const heartbeat = (session: SessionRow) =>
     Effect.gen(function* () {
       const at = heartbeatAt(session);
-      if (at === null || at > now()) return at;
+      const { threadId } = session;
+      if (at === null || at > now() || threadId === null) return at;
+      // A question bb still has pending keeps the session `awaitingInput`: a
+      // thought would end that. Asked again a minute later, so the heartbeat
+      // follows soon after someone answers in bb.
+      const pending = yield* Effect.tryPromise(() =>
+        deps.sdk.threads.interactions.list({ threadId }),
+      ).pipe(Effect.result);
+      if (pending._tag === "Failure" || pending.success.length > 0) {
+        beatRetryAt.set(session.sessionId, now() + HEARTBEAT_RETRY_MS);
+        return now() + HEARTBEAT_RETRY_MS;
+      }
       const posted = yield* createActivity(
         session.organizationId,
         {

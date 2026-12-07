@@ -2,9 +2,10 @@
  * What Linear's users said, acted on in bb, in two lanes of their own
  * (session-runtime.ts), so neither waits behind the mirror:
  *
- * - **The inbox lane** (`step`) calls bb. A stop goes ahead of every
- *   follow-up. Follow-ups go in Linear's order, a few per step, and none goes
- *   while a stop waits.
+ * - **The stop lane** (`stopStep`) stops the thread. It never waits for a
+ *   send in flight: a follow-up that lands after the stop is stopped again.
+ * - **The inbox lane** (`step`) sends follow-ups, in Linear's order, a few
+ *   per step, and none while a stop waits.
  * - **The acknowledgement lane** (`acknowledgements`) posts each follow-up's
  *   `thought` and needs nothing from bb, so a slow bb call never delays it.
  *
@@ -67,6 +68,8 @@ type EventTypes = NonNullable<
 
 export function sessionInbox(deps: InboxDeps) {
   const { store, now, sdk } = deps;
+  /** Follow-ups whose `threads.send` is running now: a stop leaves them to finish. */
+  const inFlight = new Set<string>();
 
   const retry = (prompt: PromptRow, error: unknown, what: string) =>
     Effect.gen(function* () {
@@ -197,6 +200,7 @@ export function sessionInbox(deps: InboxDeps) {
     Effect.gen(function* () {
       const prompt = store.nextPrompt(stop.sessionId, "message");
       if (prompt?.status !== "sending" || prompt.linearAt > stop.linearAt) return stop;
+      if (inFlight.has(prompt.activityId)) return stop;
       const sent = yield* alreadySent(threadId, prompt);
       store.patchPrompt(
         prompt.activityId,
@@ -288,13 +292,14 @@ export function sessionInbox(deps: InboxDeps) {
       if (seq._tag === "Failure") return yield* retry(prompt, seq.failure, "reading the thread");
       // A stop that came during the reads above dropped it.
       if (!store.markSending(prompt, seq.success, now())) return true;
+      inFlight.add(prompt.activityId);
       const sent = yield* Effect.tryPromise(() =>
         sdk.threads.send({
           threadId,
           mode: "steer-if-active",
           input: [{ type: "text", text: followUpText(prompt), mentions: [] }],
         }),
-      ).pipe(Effect.result);
+      ).pipe(Effect.result, Effect.ensuring(Effect.sync(() => inFlight.delete(prompt.activityId))));
       if (sent._tag === "Failure") {
         // Still `sending`: the next attempt looks for the marker first.
         return yield* retry(
@@ -306,13 +311,31 @@ export function sessionInbox(deps: InboxDeps) {
       yield* Effect.logInfo(
         `Linear session ${session.sessionId}: follow-up ${prompt.activityId} ${sent.success.delivery}`,
       );
+      const stop = store.newestStop(session.sessionId);
+      if (stop !== null && stop.linearAt >= prompt.linearAt) {
+        // A stop came while bb took it: what it started is stopped too.
+        done("stopped");
+        yield* dropQueued(threadId, stop).pipe(
+          Effect.andThen(Effect.tryPromise(() => sdk.threads.stop({ threadId }))),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Linear session ${session.sessionId}: stopping a follow-up that landed after a stop: ${errorText(error)}`,
+            ),
+          ),
+        );
+        return true;
+      }
       return done(sent.success.delivery);
     });
 
   /** Acts on one follow-up. Returns whether later ones may go (order is kept). */
   const handleMessage = (session: SessionRow, prompt: PromptRow) =>
     Effect.gen(function* () {
-      if (session.state === "new" || session.state === "starting") {
+      if (session.state === "stopped") {
+        // Stopped before its thread started: a new message starts it.
+        store.restartStopped(session.sessionId, now());
+      }
+      if (["new", "starting", "stopped"].includes(session.state)) {
         // Waits for the thread; `wakeInbox` brings it back once it runs or the session ends.
         store.patchPrompt(prompt.activityId, { dueAt: null }, now());
         return false;
@@ -333,15 +356,24 @@ export function sessionInbox(deps: InboxDeps) {
 
   const due = (at: number | null) => at !== null && at <= now();
 
-  /** The inbox lane's step: a due stop, else up to MAX_SENDS due follow-ups. */
-  const step = (row: SessionRow) =>
+  /** The stop lane's step: the oldest due stop. Then the follow-ups behind it may go. */
+  const stopStep = (row: SessionRow) =>
     Effect.gen(function* () {
       const stop = store.nextPrompt(row.sessionId, "stop");
-      if (stop !== null) {
-        const session = store.session(row.sessionId);
-        if (session !== null && due(stop.dueAt)) yield* handleStop(session, stop);
-        return;
-      }
+      const session = store.session(row.sessionId);
+      if (stop === null || session === null || !due(stop.dueAt)) return;
+      yield* handleStop(session, stop);
+      if (store.nextPrompt(row.sessionId, "stop") === null) store.wakeSends(row.sessionId, now());
+    }).pipe(
+      Effect.catchDefect((defect) =>
+        Effect.logError(`Linear session ${row.sessionId} (stop) crashed: ${errorText(defect)}`),
+      ),
+      Effect.ensuring(Effect.sync(() => store.finishStops(row.sessionId))),
+    );
+
+  /** The inbox lane's step: up to MAX_SENDS due follow-ups, none while a stop waits. */
+  const step = (row: SessionRow) =>
+    Effect.gen(function* () {
       for (let sent = 0; sent < MAX_SENDS; sent += 1) {
         // Read fresh each time: a stop ingested during a send goes first.
         if (store.nextPrompt(row.sessionId, "stop") !== null) return;
@@ -408,5 +440,5 @@ export function sessionInbox(deps: InboxDeps) {
       }
     }).pipe(Effect.ensuring(Effect.sync(() => store.finishPromptAcks(row.sessionId))));
 
-  return { step, acknowledgements };
+  return { step, stopStep, acknowledgements };
 }

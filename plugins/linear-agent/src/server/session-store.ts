@@ -12,8 +12,8 @@
  *   the issue. Set once the acknowledgement is out.
  * - `mirror_due_at`: post the session's pending final activity, read the
  *   thread's new events, stream a step.
- * - `inbox_due_at`: act on what Linear's users said (inbox.ts): stop the
- *   thread, pass a follow-up on.
+ * - `inbox_due_at`: pass a follow-up on (inbox.ts).
+ * - `stop_due_at`: stop the thread (inbox.ts), never behind a send.
  * - `prompt_ack_due_at`: acknowledge a follow-up with a `thought`, needing
  *   nothing from bb (inbox.ts `acknowledgements`).
  *
@@ -41,7 +41,7 @@ export type SessionState =
   | "expired"
   | "stopped";
 
-export type Lane = "ack" | "start" | "mirror" | "inbox" | "promptAck";
+export type Lane = "ack" | "start" | "mirror" | "inbox" | "stop" | "promptAck";
 
 /**
  * The thread's root turn as the mirror last read it. `none`: no turn read
@@ -56,6 +56,7 @@ const LANE_COLUMN: Record<Lane, string> = {
   start: "start_due_at",
   mirror: "mirror_due_at",
   inbox: "inbox_due_at",
+  stop: "stop_due_at",
   promptAck: "prompt_ack_due_at",
 };
 
@@ -116,6 +117,7 @@ export interface SessionRow {
   finalDueAt: number | null;
   mirrorDueAt: number | null;
   inboxDueAt: number | null;
+  stopDueAt: number | null;
   promptAckDueAt: number | null;
   /**
    * The Linear time of a stop: the mirror reads and posts nothing of the
@@ -183,6 +185,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   finalDueAt: "final_due_at",
   mirrorDueAt: "mirror_due_at",
   inboxDueAt: "inbox_due_at",
+  stopDueAt: "stop_due_at",
   promptAckDueAt: "prompt_ack_due_at",
   stopAt: "stop_at",
   lastActivityAt: "last_activity_at",
@@ -454,13 +457,17 @@ function sessionRows(db: () => Database) {
           .prepare(
             `UPDATE agent_sessions SET
               inbox_due_at = CASE WHEN EXISTS (SELECT 1 FROM session_prompts p WHERE
-                p.session_id = agent_sessions.session_id AND p.status != 'done') THEN ? END,
+                p.session_id = agent_sessions.session_id AND p.status != 'done'
+                AND p.kind = 'message') THEN ? END,
+              stop_due_at = CASE WHEN EXISTS (SELECT 1 FROM session_prompts p WHERE
+                p.session_id = agent_sessions.session_id AND p.status != 'done'
+                AND p.kind = 'stop') THEN ? END,
               prompt_ack_due_at = CASE WHEN EXISTS (SELECT 1 FROM session_prompts p WHERE
                 p.session_id = agent_sessions.session_id AND p.ack_due_at IS NOT NULL) THEN ? END
             WHERE session_id IN (SELECT session_id FROM session_prompts
               WHERE status != 'done' OR ack_due_at IS NOT NULL)`,
           )
-          .run(now, now);
+          .run(now, now, now);
         return conn
           .prepare(
             `UPDATE agent_sessions SET pump_gen = pump_gen + (state = 'running'), mirror_due_at = ?,

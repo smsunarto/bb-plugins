@@ -12,8 +12,11 @@ import { sessionQueries } from "./session-store.ts";
 
 export type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
-/** Append-only: never edit or reorder a shipped statement. */
-const MIGRATIONS = [
+/**
+ * Append-only: never edit or reorder a statement any build has run (bb records
+ * each one's hash and refuses a changed one); add new ones at the end.
+ */
+export const MIGRATIONS = [
   `CREATE TABLE oauth_states (
     state TEXT PRIMARY KEY,
     redirect_uri TEXT NOT NULL,
@@ -122,17 +125,18 @@ const MIGRATIONS = [
   // linked; `pr_linked` says Linear has the link. Rows linked before are done.
   `ALTER TABLE agent_sessions ADD COLUMN pr_linked INTEGER NOT NULL DEFAULT 0`,
   `UPDATE agent_sessions SET pr_linked = 1 WHERE pr_url IS NOT NULL`,
-  // The conversation (conversation-store.ts). `inbox_due_at` and
-  // `prompt_ack_due_at` are the inbox and acknowledgement lanes' deadlines.
-  // `stop_at` is the Linear time of a stop the mirror is silent for.
+  // The conversation (conversation-store.ts). `inbox_due_at`
+  // is the inbox lane's deadline. `turn_start_seq` is where the root turn
+  // started; a stop silences every turn that started at or before
+  // `quiet_through_seq`.
   `ALTER TABLE agent_sessions ADD COLUMN inbox_due_at INTEGER`,
-  `ALTER TABLE agent_sessions ADD COLUMN prompt_ack_due_at INTEGER`,
-  `ALTER TABLE agent_sessions ADD COLUMN stop_at INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN turn_start_seq INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN quiet_through_seq INTEGER`,
   `CREATE INDEX agent_sessions_inbox_due ON agent_sessions (inbox_due_at) WHERE inbox_due_at IS NOT NULL`,
-  `CREATE INDEX agent_sessions_prompt_ack_due ON agent_sessions (prompt_ack_due_at)
-    WHERE prompt_ack_due_at IS NOT NULL`,
-  // One row per Linear `prompt` activity (a follow-up or a stop), keyed by
-  // Linear's activity id, so a replayed event finds it already here.
+  // One row per Linear `prompt` activity (a follow-up, an answer, or a stop),
+  // keyed by Linear's activity id, so a replayed event finds it already here.
+  // `reply_*` is a final activity the session owes because of it, moved into
+  // the session's final slot in turn.
   `CREATE TABLE session_prompts (
     activity_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -143,20 +147,66 @@ const MIGRATIONS = [
     linear_at INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     outcome TEXT,
+    interaction_id TEXT,
     send_from_seq INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
     due_at INTEGER,
-    dropped INTEGER NOT NULL DEFAULT 0,
-    sent_at INTEGER,
+    ack_at INTEGER,
     ack_due_at INTEGER,
     ack_attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    reply_key TEXT,
+    reply_body TEXT,
+    reply_state TEXT,
+    reply_owed_at INTEGER,
+    replied_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE INDEX session_prompts_session ON session_prompts (session_id, event_seq)`,
+  // One row per bb pending interaction of a session's thread: relayed to
+  // Linear as an elicitation, or answered by a notice that it waits in bb.
+  `CREATE TABLE session_interactions (
+    interaction_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    turn_id TEXT,
+    relay INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    spec TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    reply_key TEXT,
+    reply_body TEXT,
+    reply_state TEXT,
+    reply_owed_at INTEGER,
+    replied_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX session_interactions_session ON session_interactions (session_id, status)`,
+  // Phase 3 as simplified (BBP-304 round 1), on top of the statements above:
+  // `prompt_ack_due_at` and `stop_due_at` are the acknowledgement and stop
+  // lanes' deadlines, `stop_at` the Linear time of a stop the mirror is
+  // silent for. Columns above that nothing reads any more stay.
+  `ALTER TABLE agent_sessions ADD COLUMN prompt_ack_due_at INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN stop_at INTEGER`,
+  `ALTER TABLE agent_sessions ADD COLUMN stop_due_at INTEGER`,
+  `CREATE INDEX agent_sessions_prompt_ack_due ON agent_sessions (prompt_ack_due_at)
+    WHERE prompt_ack_due_at IS NOT NULL`,
+  `CREATE INDEX agent_sessions_stop_due ON agent_sessions (stop_due_at)
+    WHERE stop_due_at IS NOT NULL`,
+  `ALTER TABLE session_prompts ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE session_prompts ADD COLUMN sent_at INTEGER`,
+  // Answers from Linear are gone: one still in flight is dropped.
+  `UPDATE session_prompts SET status = 'done', outcome = 'dropped', due_at = NULL
+    WHERE status = 'answering'`,
   `CREATE INDEX session_prompts_open ON session_prompts (session_id, kind, linear_at, event_seq)
     WHERE status != 'done'`,
   `CREATE INDEX session_prompts_ack ON session_prompts (session_id, ack_due_at)
     WHERE ack_due_at IS NOT NULL`,
+  // Stops and follow-ups by Linear's time, settled ones included: a stop is
+  // compared with every follow-up of its session, and the reverse.
+  `CREATE INDEX session_prompts_kind ON session_prompts (session_id, kind, linear_at)`,
   // Final activities the conversation owes Linear (a stop's response, a
   // question's elicitation), keyed by the final's key, moved into the
   // session's one final slot in turn: `owed`, then `slotted`, then `posted`.
@@ -168,9 +218,17 @@ const MIGRATIONS = [
     owed_at INTEGER NOT NULL
   )`,
   `CREATE INDEX session_replies_owed ON session_replies (session_id, owed_at) WHERE state = 'owed'`,
-  // Stops and follow-ups by Linear's time, settled ones included: a stop is
-  // compared with every follow-up of its session, and the reverse.
-  `CREATE INDEX session_prompts_kind ON session_prompts (session_id, kind, linear_at)`,
+  // Replies the first schema kept on its prompt and interaction rows move here.
+  `INSERT OR IGNORE INTO session_replies (key, session_id, body, state, owed_at)
+    SELECT reply_key, session_id, reply_body,
+      CASE reply_state WHEN 'owed' THEN 'owed' WHEN 'slotted' THEN 'slotted' ELSE 'posted' END,
+      COALESCE(reply_owed_at, created_at)
+    FROM session_prompts WHERE reply_key IS NOT NULL AND reply_body IS NOT NULL`,
+  `INSERT OR IGNORE INTO session_replies (key, session_id, body, state, owed_at)
+    SELECT reply_key, session_id, reply_body,
+      CASE reply_state WHEN 'owed' THEN 'owed' WHEN 'slotted' THEN 'slotted' ELSE 'posted' END,
+      COALESCE(reply_owed_at, created_at)
+    FROM session_interactions WHERE reply_key IS NOT NULL AND reply_body IS NOT NULL`,
 ];
 
 /** How long an authorize URL stays usable. */

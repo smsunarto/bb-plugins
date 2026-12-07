@@ -3,15 +3,18 @@
  * the words the plugin posts. The inbox (inbox.ts) and the mirror (mirror.ts)
  * act on them.
  *
- * **Questions stay in bb.** Any pending bb interaction (a question, a
- * permission request, a plugin form such as a secret or sudo request, or a
- * kind bb adds later) gets one `elicitation` in Linear that names only its
- * kind and links the bb thread. Its content never reaches Linear, and nothing
- * from Linear answers it: a reply there is passed on as a follow-up.
+ * **Questions are answered in bb.** Any pending bb interaction gets one
+ * `elicitation` in Linear that links the bb thread; nothing from Linear
+ * answers it (a reply there is passed on as a follow-up). It shows the
+ * question's own words only for a plain question (`user_question`) none of
+ * whose ids, labels or options names a credential, a secret, an approval or
+ * a permission (`SENSITIVE`), redacted. Any other interaction (a permission
+ * request, a plugin form such as a secret or sudo request, a kind bb adds
+ * later) names only its kind.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Option, Schema } from "effect";
-import { final } from "./activities.ts";
+import { clip, final, LIMITS, redact } from "./activities.ts";
 import type { FinalActivity } from "./session-store.ts";
 
 const PromptedEvent = Schema.Struct({
@@ -80,16 +83,48 @@ const KIND: Record<string, string> = {
   plugin: "a form",
 };
 
-/** The elicitation for a pending bb interaction: its kind and the bb link, nothing of its content. */
+/** Words that keep a question's text out of Linear. Conservative: a false match only hides the text. */
+const SENSITIVE =
+  /\b(pass(?:word|phrase|code)s?|secrets?|tokens?|api[ _-]?keys?|credentials?|sudo|otp|2fa|mfa|totp|one[- ]time|verification[- ]code|private[ _-]?keys?|ssh|log ?in|sign[ -]?in|auth\w*|cookies?|session[ _-]?ids?|approv\w*|permi\w*|allow\w*|deny|denied|accept|decline|grant\w*|consent)\b/i;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const strings = (record: Record<string, unknown>, keys: readonly string[]) =>
+  keys.map((key) => record[key]).filter((value): value is string => typeof value === "string");
+
+/** A plain question's prompts, when none of its words is `SENSITIVE`; else null. */
+function safeQuestionText(payload: unknown): string | null {
+  if (!isRecord(payload) || payload.kind !== "user_question") return null;
+  const questions = Array.isArray(payload.questions) ? payload.questions.filter(isRecord) : [];
+  if (questions.length === 0) return null;
+  const words = questions.flatMap((question) => [
+    ...strings(question, ["id", "prompt", "shortLabel"]),
+    ...(Array.isArray(question.options) ? question.options.filter(isRecord) : []).flatMap(
+      (option) => strings(option, ["value", "label", "description"]),
+    ),
+  ]);
+  // Identifiers count word by word: `npm_token`, `apiKey`.
+  const plain = (word: string) => word.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_.-]+/g, " ");
+  if (words.some((word) => SENSITIVE.test(plain(word)))) return null;
+  return questions.flatMap((question) => strings(question, ["prompt"])).join("\n\n");
+}
+
+/** The elicitation for a pending bb interaction (see the module comment), with where to answer it. */
 export function questionNotice(
-  interaction: Pick<PendingInteraction, "id" | "payload">,
+  interaction: Pick<PendingInteraction, "id" | "payload" | "threadId">,
   threadUrl: string | null,
+  known: readonly string[],
 ): FinalActivity {
   const kind = KIND[(interaction.payload as { kind?: string }).kind ?? ""] ?? "a request";
-  const where = threadUrl ? `Answer it in bb: ${threadUrl}` : "Answer it in bb.";
+  const where = `Answer it in bb: ${threadUrl ?? `the bb thread ${interaction.threadId}`}.`;
+  const text = safeQuestionText(interaction.payload);
+  const asked =
+    text === null
+      ? `bb's thread is waiting for an answer to ${kind}.`
+      : `bb's thread asks:\n\n${clip(redact(text, known), LIMITS.elicitation - 400)}`;
   return final(`ask:${interaction.id}`, {
     type: "elicitation",
-    body: `bb's thread is waiting for an answer to ${kind}. ${where}\n\nA reply here goes to the thread as a new message; it does not answer the ${kind.replace(/^an? /, "")}.`,
+    body: `${asked}\n\n${where} A reply here goes to the thread as a new message; it does not answer the ${text === null ? kind.replace(/^an? /, "") : "question"}.`,
   });
 }
 

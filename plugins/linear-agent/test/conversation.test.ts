@@ -758,6 +758,64 @@ describe("stop (done-means 2)", () => {
     expect(world.stops).toEqual(["thr_1"]);
   });
 
+  test("round 2 (#3): a stop reaches bb while a send is still in flight, and stops what the send starts", async () => {
+    let release = () => {};
+    const world = threadWorld();
+    cleanups.push(() => release());
+    const started = await running({ world });
+    world.holdSends = new Promise<void>((resolve) => (release = resolve));
+    await started.deliver(promptedEvent("act-flight", "Long request."));
+    await waitFor(
+      () => world.sendCalls,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("act-flight-stop", null, { stop: true }));
+    await waitFor(
+      () => world.stops.length,
+      (n) => n === 1,
+    );
+    expect(world.sends).toHaveLength(0);
+    release();
+    // The follow-up landed after the stop: what it started is stopped too.
+    await waitFor(
+      () => world.stops.length,
+      (n) => n === 2,
+    );
+    expect(started.loaded.store.prompt("act-flight")).toMatchObject({ outcome: "stopped" });
+  });
+
+  test("round 2 (B3): after a stop that cancelled the spawn, a later follow-up starts the work", async () => {
+    const world = threadWorld();
+    const started = await start({ world, services: false });
+    started.run(["webhook-listener"]);
+    const at = Date.now();
+    await started.deliver(createdEvent(at));
+    await started.deliver(promptedEvent("act-b3-stop", null, { stop: true, at }));
+    // Written after the stop, though it arrives with it: it is not dropped.
+    await started.deliver(promptedEvent("act-b3-newer", "Start after all.", { at: at + 1_000 }));
+    await waitFor(
+      () => started.loaded.store.pendingEvents(10).length,
+      (n) => n === 3,
+    );
+    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 1,
+    );
+    expect(world.spawns).toHaveLength(1);
+    expect(world.sends[0]!.text).toContain("Start after all.");
+    // And one more, later.
+    await started.deliver(promptedEvent("act-b3-later", "Also this."));
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 2,
+    );
+    const replies = started.linear.of("session-1").filter((a) => a.content.type === "response");
+    expect(replies.map((a) => a.content.body)).not.toContainEqual(
+      expect.stringMatching(/could not pass this on/),
+    );
+  });
+
   test("review 5: a stop whose reply was lost is not repeated on a turn started since", async () => {
     const world = threadWorld();
     world.loseReplies.set("stop", 1);
@@ -821,8 +879,20 @@ describe("stop (done-means 2)", () => {
 });
 
 describe("questions (done-means 3)", () => {
+  test("round 2 (B6): a plain question shows its own words, redacted, with the bb link", async () => {
+    const world = threadWorld();
+    const started = await running({ world });
+    await raise(started, question("pint_plain"));
+    const [ask] = await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
+      (e) => e.length === 1,
+    );
+    expect(ask!.content.body).toContain("Where should I deploy the fix?");
+    expect(ask!.content.body).toContain(`Answer it in bb: ${sessionRow(started).threadUrl!}`);
+    expect(JSON.stringify(started.linear.activities)).not.toMatch(/signal/);
+  });
+
   const kinds: Array<[string, Record<string, unknown>, string]> = [
-    ["a question", {}, "a question"],
     [
       "a question asking for a credential",
       {
@@ -904,7 +974,7 @@ describe("questions (done-means 3)", () => {
   ];
 
   test.each(kinds)(
-    "%s posts one elicitation that names its kind and links bb, and a reply never answers it",
+    "%s posts one elicitation that names only its kind and links bb, and a reply never answers it",
     async (_name, overrides, kind) => {
       const world = threadWorld();
       const started = await running({ world });
@@ -1163,16 +1233,39 @@ describe("keepalive (done-means 4)", () => {
     ]);
     await x.run(x.mirror.step(x.row()));
     x.mirror.recordQuestion(x.row(), question("i1") as never);
+    x.world.interactions.set("th", [question("i1", { threadId: "th" })]);
     await x.run(x.mirror.step(x.row()));
     expect(x.linear.of("s").map((a) => a.content.type)).toEqual(["elicitation"]);
     x.advance(HEARTBEAT_MS * 2);
     await x.run(x.mirror.step(x.row()));
     expect(x.linear.of("s")).toHaveLength(1);
+    // A follow-up's thought after the question does not make a heartbeat right: bb still asks.
+    x.store.recordActivity("s", "thought", Date.now());
+    x.advance(HEARTBEAT_MS * 2);
+    await x.run(x.mirror.step(x.row()));
+    expect(x.linear.of("s")).toHaveLength(1);
+    x.world.interactions.set("th", []);
     x.store.recordActivity("s", "action", Date.now());
     x.store.patchSession("s", { stopAt: Date.now() }, Date.now());
     x.advance(HEARTBEAT_MS * 2);
     await x.run(x.mirror.step(x.row()));
     expect(x.linear.of("s")).toHaveLength(1);
+  });
+
+  test("round 2 (B5): answered in bb, a quiet resumed turn gets its heartbeat", async () => {
+    const x = await lanes();
+    x.world.events.set("th", [
+      { seq: 1, type: "turn/started", data: {}, scope: { kind: "turn", turnId: "t" } },
+    ]);
+    await x.run(x.mirror.step(x.row()));
+    x.mirror.recordQuestion(x.row(), question("i2") as never);
+    await x.run(x.mirror.step(x.row()));
+    expect(x.row().lastActivityType).toBe("elicitation");
+    // Someone answers in bb; the turn goes on without a word.
+    x.world.interactions.set("th", []);
+    x.advance(HEARTBEAT_MS);
+    await x.run(x.mirror.step(x.row()));
+    expect(x.linear.of("s").map((a) => a.content.type)).toEqual(["elicitation", "thought"]);
   });
 
   test("review 17: a heartbeat never spends the tokens kept for acknowledgements and finals", async () => {
@@ -1218,13 +1311,40 @@ describe("rules", () => {
     expect(decodePrompted(promptedEvent("c", "   "))).toBeNull();
   });
 
-  test("a question's elicitation is a link to bb, never its content", () => {
-    expect(questionNotice({ id: "q", payload: { kind: "approval" } } as never, null)).toEqual({
-      key: "ask:q",
-      body: JSON.stringify({
-        type: "elicitation",
-        body: "bb's thread is waiting for an answer to a permission request. Answer it in bb.\n\nA reply here goes to the thread as a new message; it does not answer the permission request.",
-      }),
+  test("round 2 (B6): a question's words show only when nothing in it is sensitive", () => {
+    const body = (payload: unknown, url: string | null = "http://bb/t") =>
+      (
+        JSON.parse(
+          questionNotice({ id: "q", threadId: "thr_9", payload } as never, url, ["s3cr3t-value"])
+            .body,
+        ) as { body: string }
+      ).body;
+    const plain = (prompt: string, extra: Record<string, unknown> = {}) => ({
+      kind: "user_question",
+      questions: [{ id: "q1", prompt, multiSelect: false, allowFreeText: true, ...extra }],
     });
+    expect(body(plain("Which branch should I base this on?"))).toBe(
+      "bb's thread asks:\n\nWhich branch should I base this on?\n\nAnswer it in bb: http://bb/t. A reply here goes to the thread as a new message; it does not answer the question.",
+    );
+    // Redacted with the plugin's secrets.
+    expect(body(plain("Use s3cr3t-value as the base?"))).not.toContain("s3cr3t-value");
+    // No URL: still where to answer, by the thread's id.
+    expect(body(plain("Which branch?"), null)).toContain("Answer it in bb: the bb thread thr_9.");
+    for (const sensitive of [
+      plain("Paste the value here", { id: "npm_token" }),
+      plain("Run the migration?", {
+        options: [
+          { value: "accept", label: "Accept" },
+          { value: "decline", label: "Decline" },
+        ],
+      }),
+      plain("Grant write access to the repo?"),
+      { kind: "approval", subject: { kind: "command", command: "rm -rf build" } },
+      { kind: "plugin", title: "Which branch?" },
+    ]) {
+      const text = body(sensitive);
+      expect(text).toMatch(/^bb's thread is waiting for an answer to /);
+      expect(text).not.toMatch(/Paste|migration|Grant|rm -rf|Which branch/);
+    }
   });
 });

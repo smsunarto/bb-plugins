@@ -32,12 +32,20 @@ import { MAX_AGE_MS } from "./webhook.ts";
  * session, the inbox's quick bb calls (stop, send); a follow-up's
  * acknowledgement is one Linear call.
  */
-const PERMITS: Record<Lane, number> = { ack: 8, start: 4, mirror: 8, inbox: 8, promptAck: 8 };
+const PERMITS: Record<Lane, number> = {
+  ack: 8,
+  start: 4,
+  mirror: 8,
+  inbox: 8,
+  stop: 8,
+  promptAck: 8,
+};
 const DUE_COLUMN = {
   ack: "ackDueAt",
   start: "startDueAt",
   mirror: "mirrorDueAt",
   inbox: "inboxDueAt",
+  stop: "stopDueAt",
   promptAck: "promptAckDueAt",
 } as const;
 const LANES = Object.keys(PERMITS) as Lane[];
@@ -115,6 +123,7 @@ export function registerSessions(
     start: worker.start,
     mirror: mirror.step,
     inbox: inbox.step,
+    stop: inbox.stopStep,
     promptAck: inbox.acknowledgements,
   };
 
@@ -179,6 +188,7 @@ export function registerSessions(
     start: new Set(),
     mirror: new Set(),
     inbox: new Set(),
+    stop: new Set(),
     promptAck: new Set(),
   };
   let prRunning = false;

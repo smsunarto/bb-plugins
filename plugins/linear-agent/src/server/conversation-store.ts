@@ -120,12 +120,29 @@ export function conversationQueries(db: () => Database) {
       .run(now, sessionId, before).changes;
 
   /** Wakes a lane of the session now. */
-  const wake = (column: "inbox_due_at" | "prompt_ack_due_at", sessionId: string, now: number) =>
+  const wake = (
+    column: "inbox_due_at" | "stop_due_at" | "prompt_ack_due_at",
+    sessionId: string,
+    now: number,
+  ) =>
     db()
       .prepare(
         `UPDATE agent_sessions SET ${column} = MIN(COALESCE(${column}, ?), ?) WHERE session_id = ?`,
       )
       .run(now, now, sessionId);
+
+  /** The session's prompts that waited (for its thread, or its row) are due now, in every lane. */
+  const wakeAll = (sessionId: string, now: number) => {
+    db()
+      .prepare(
+        `UPDATE session_prompts SET due_at = ?
+        WHERE session_id = ? AND status != 'done' AND due_at IS NULL`,
+      )
+      .run(now, sessionId);
+    wake("inbox_due_at", sessionId, now);
+    wake("stop_due_at", sessionId, now);
+    wake("prompt_ack_due_at", sessionId, now);
+  };
 
   /**
    * A stop: the mirror goes silent and the follow-ups written before it are
@@ -198,7 +215,7 @@ export function conversationQueries(db: () => Database) {
             ).changes === 1;
         if (!inserted) return false;
         if (prompt.kind === "stop") stopArrived(prompt, now, staleStop);
-        wake("inbox_due_at", prompt.sessionId, now);
+        wake(prompt.kind === "stop" ? "stop_due_at" : "inbox_due_at", prompt.sessionId, now);
         if (live) wake("prompt_ack_due_at", prompt.sessionId, now);
         return true;
       })();
@@ -242,6 +259,18 @@ export function conversationQueries(db: () => Database) {
       );
     },
 
+    /** The session's newest stop by Linear's time, or null. */
+    newestStop(sessionId: string): PromptRow | null {
+      return (
+        (db()
+          .prepare(
+            `SELECT ${PROMPT_COLUMNS} FROM session_prompts WHERE session_id = ? AND kind = 'stop'
+            ORDER BY linear_at DESC LIMIT 1`,
+          )
+          .get(sessionId) as PromptRow | undefined) ?? null
+      );
+    },
+
     /** The Linear time of the session's newest stop, or null. */
     newestStopAt(sessionId: string): number | null {
       const row = db()
@@ -257,29 +286,52 @@ export function conversationQueries(db: () => Database) {
      * due now, and so are their acknowledgements.
      */
     wakeInbox(sessionId: string, now: number): void {
-      db()
-        .prepare(
-          `UPDATE session_prompts SET due_at = ?
-          WHERE session_id = ? AND status != 'done' AND due_at IS NULL`,
-        )
-        .run(now, sessionId);
-      wake("inbox_due_at", sessionId, now);
-      wake("prompt_ack_due_at", sessionId, now);
+      wakeAll(sessionId, now);
     },
 
     /**
-     * Sets the inbox lane's next deadline from what can run: an open stop's,
-     * else the oldest follow-up's (the ones after it wait for it).
+     * Sets the inbox lane's next deadline from what can run: the oldest
+     * follow-up's (the ones after it wait for it), none while a stop waits
+     * (the stop lane wakes it once the stop is done).
      */
     finishInbox(sessionId: string): void {
       db()
         .prepare(
           `UPDATE agent_sessions SET inbox_due_at = CASE
-              WHEN EXISTS (SELECT 1 ${OPEN}) THEN (SELECT due_at ${OPEN})
-              ELSE (SELECT due_at ${OPEN}) END
+              WHEN EXISTS (SELECT 1 ${OPEN}) THEN NULL ELSE (SELECT due_at ${OPEN}) END
           WHERE session_id = ?`,
         )
-        .run(sessionId, "stop", sessionId, "stop", sessionId, "message", sessionId);
+        .run(sessionId, "stop", sessionId, "message", sessionId);
+    },
+
+    /** The follow-ups that waited for a stop may go now. */
+    wakeSends(sessionId: string, now: number): void {
+      wake("inbox_due_at", sessionId, now);
+    },
+
+    /** Sets the stop lane's next deadline: the oldest open stop's. */
+    finishStops(sessionId: string): void {
+      db()
+        .prepare(
+          `UPDATE agent_sessions SET stop_due_at = (SELECT due_at ${OPEN}) WHERE session_id = ?`,
+        )
+        .run(sessionId, "stop", sessionId);
+    },
+
+    /**
+     * A follow-up to a session a stop ended before its thread started starts
+     * it again: back to `new`, acknowledged first if it never was, with the
+     * stop cleared so the new work is mirrored and sent without waiting.
+     */
+    restartStopped(sessionId: string, now: number): void {
+      db()
+        .prepare(
+          `UPDATE agent_sessions SET state = 'new', stop_at = NULL,
+            ack_due_at = CASE WHEN ack_at IS NULL THEN ? END,
+            start_due_at = CASE WHEN ack_at IS NULL THEN NULL ELSE ? END, updated_at = ?
+          WHERE session_id = ? AND state = 'stopped'`,
+        )
+        .run(now, now, now, sessionId);
     },
 
     /** Sets the acknowledgement lane's next deadline: the earliest owed. */
@@ -319,7 +371,14 @@ export function conversationQueries(db: () => Database) {
           )
           .run(now, sessionId, from);
         if (ended.changes !== 1) return false;
-        const dropped = dropBefore(sessionId, Number.MAX_SAFE_INTEGER, now) + stop.dropped;
+        // Only what Linear wrote before the stop: a newer follow-up starts it again.
+        const newest = conn
+          .prepare(
+            `SELECT MAX(linear_at) AS at FROM session_prompts WHERE session_id = ? AND kind = 'stop'
+              AND status != 'done'`,
+          )
+          .get(sessionId) as { at: number };
+        const dropped = dropBefore(sessionId, newest.at, now) + stop.dropped;
         conn
           .prepare(
             `UPDATE session_prompts SET status = 'done', outcome = 'stopped-before-start',
@@ -327,6 +386,8 @@ export function conversationQueries(db: () => Database) {
           )
           .run(now, sessionId);
         oweReply(sessionId, reply(stop.id, dropped), now);
+        // A newer follow-up that waited for the thread starts the session again.
+        wakeAll(sessionId, now);
         return true;
       })();
     },
