@@ -503,16 +503,13 @@
   }
 }
 
-/* Sidebar motion follows Capy's shell, measured frame by frame on its web app.
- * The left sidebar eases out (quint) over 200ms to open and 150ms to close,
- * where bb slides it linearly over 200ms both ways. Its contents fade and
- * drift 16px with it: in over 200ms after a 40ms lag, out over 120ms. Rules
- * key on the state being entered, so a closing sidebar runs the close
- * timing. bb's left/right/width/visibility list is restated whole, or the
+/* The left sidebar follows Linear's slide, measured frame by frame on its web
+ * app (BBP-310): one spring both ways, where bb slides it linearly over
+ * 200ms. Motion is not palette, so the slide runs in Light and Dark alike, on
+ * desktop widths (framed window or not); the right panel's rules stay Dark. bb's left/right/width/visibility list is restated whole, or the
  * closing panel would go hidden on its first frame. translate is in the list
  * for bb builds that slide the off-canvas panel with it instead of left;
  * without it that panel jumps its full width on the first collapsed frame.
- * The off-canvas sidebar fades its contents as it closes.
  * bb's resize drag still wins with its own !important zero duration.
  *
  * The right panel has no width animation: the timeline panel, resize handle,
@@ -525,67 +522,63 @@
  * load, and while dragging.
  * Closing is instant. Compact viewports keep bb's drawer and shelf motion. */
 @media (min-width: 768px) {
-  .dark [data-variant="sidebar"][data-side="left"][data-state="expanded"] > [data-sidebar="gap"] {
-    transition: width 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* Linear's sidebar slide (BBP-310): a critically damped spring, about
+   * 300ms to settle, the same both ways. The panel slides whole while the
+   * gap beside it closes on the same curve, so the page reflows in step; the
+   * contents do not fade. linear() holds the sampled spring. Declared on
+   * both the sidebar and the page beside it, whose header padding follows. */
+  [data-variant="sidebar"][data-side="left"],
+  [data-sidebar="inset"] {
+    --monokai-sidebar-slide-duration: 300ms;
+    --monokai-sidebar-slide-ease: linear(
+      0,
+      0.084,
+      0.249,
+      0.422,
+      0.573,
+      0.694,
+      0.786,
+      0.853,
+      0.902,
+      0.936,
+      0.96,
+      0.976,
+      0.987,
+      0.995,
+      1
+    );
   }
 
-  .dark [data-variant="sidebar"][data-side="left"][data-state="collapsed"] > [data-sidebar="gap"] {
-    transition: width 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  [data-variant="sidebar"][data-side="left"][data-state] > [data-sidebar="gap"] {
+    transition: width var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease);
   }
 
   /* bb slides the page header's left padding (room for the sidebar toggle)
    * on its own linear 200ms. Against the eased gap, the thread title
    * overshot by about 14px and crept back. Run it on the gap's timing. */
-  .dark
-    [data-variant="sidebar"][data-side="left"][data-state="expanded"]
+  [data-variant="sidebar"][data-side="left"][data-state]
     ~ [data-sidebar="inset"]
     [data-testid="app-page-header-content-row"] {
-    transition: padding 200ms cubic-bezier(0.23, 1, 0.32, 1);
+    transition: padding var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease);
   }
 
-  .dark
-    [data-variant="sidebar"][data-side="left"][data-state="collapsed"]
-    ~ [data-sidebar="inset"]
-    [data-testid="app-page-header-content-row"] {
-    transition: padding 150ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-
-  .dark [data-variant="sidebar"][data-side="left"][data-state="expanded"] > [data-sidebar="panel"] {
+  [data-variant="sidebar"][data-side="left"][data-state="expanded"] > [data-sidebar="panel"] {
     transition:
-      left 200ms cubic-bezier(0.23, 1, 0.32, 1),
-      right 200ms cubic-bezier(0.23, 1, 0.32, 1),
-      translate 200ms cubic-bezier(0.23, 1, 0.32, 1),
-      width 200ms cubic-bezier(0.23, 1, 0.32, 1),
+      left var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      right var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      translate var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      width var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
       visibility 0s linear 0s;
   }
 
-  .dark [data-variant="sidebar"][data-side="left"][data-state="collapsed"] > [data-sidebar="panel"] {
+  /* The panel stays visible until it has slid out. */
+  [data-variant="sidebar"][data-side="left"][data-state="collapsed"] > [data-sidebar="panel"] {
     transition:
-      left 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      right 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      translate 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      width 150ms cubic-bezier(0.23, 1, 0.32, 1),
-      visibility 0s linear 150ms;
-  }
-
-  .dark
-    [data-variant="sidebar"][data-side="left"][data-state="expanded"]
-    > [data-sidebar="panel"]
-    > [data-sidebar="sidebar"] {
-    transition:
-      opacity 200ms cubic-bezier(0.23, 1, 0.32, 1) 40ms,
-      translate 200ms cubic-bezier(0.23, 1, 0.32, 1) 40ms;
-  }
-
-  .dark
-    [data-variant="sidebar"][data-side="left"][data-collapsible="offcanvas"]
-    > [data-sidebar="panel"]
-    > [data-sidebar="sidebar"] {
-    opacity: 0;
-    translate: -16px 0;
-    transition:
-      opacity 120ms cubic-bezier(0.23, 1, 0.32, 1),
-      translate 120ms cubic-bezier(0.23, 1, 0.32, 1);
+      left var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      right var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      translate var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      width var(--monokai-sidebar-slide-duration) var(--monokai-sidebar-slide-ease),
+      visibility 0s linear var(--monokai-sidebar-slide-duration);
   }
 
   .dark [id^="thread-detail-timeline-panel"],
@@ -608,26 +601,52 @@
 
 }
 
-/* Reduced motion keeps only the left sidebar's content fade, at 110ms, as
- * Capy does. bb's own motion-reduce utilities lose to the rules above, so
+/* Reduced motion: the left sidebar opens and closes at once, as Linear does
+ * with no motion. bb's own motion-reduce utilities lose to the rules above, so
  * each selector here matches the specificity of the rule it overrides. */
 @media (min-width: 768px) and (prefers-reduced-motion: reduce) {
-  .dark [data-variant="sidebar"][data-side="left"][data-state] > [data-sidebar="gap"],
-  .dark [data-variant="sidebar"][data-side="left"][data-state] > [data-sidebar="panel"],
-  .dark
-    [data-variant="sidebar"][data-side="left"][data-state]
+  [data-variant="sidebar"][data-side="left"][data-state] > [data-sidebar="gap"],
+  [data-variant="sidebar"][data-side="left"][data-state] > [data-sidebar="panel"],
+  [data-variant="sidebar"][data-side="left"][data-state]
     ~ [data-sidebar="inset"]
     [data-testid="app-page-header-content-row"],
   .dark [id^="thread-detail-secondary-panel"] > aside[aria-hidden] > div {
     transition: none;
   }
+}
 
-  .dark
-    [data-variant="sidebar"][data-side="left"][data-state]
-    > [data-sidebar="panel"]
-    > [data-sidebar="sidebar"] {
-    transition: opacity 110ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
+/* gtd-sidebar reads these (BBP-310). Linear's fold: one 170ms exponential
+ * ease-out driving a panel's height and fade together, with linear() holding
+ * the sampled curve; and Linear's 1px gap between 28px rows. Motion and
+ * spacing are not palette, so both appearances share them.
+ *
+ * Hover lightens. Dark's --sidebar-accent is already a lighter 8% step, so
+ * Dark sets no hover variable and gtd-sidebar falls back to it. Light's
+ * --sidebar-accent darkens the sidebar, so Light's row hover takes the page
+ * ground, one step lighter than the sidebar, and the hovered text lifts. */
+[data-sidebar="sidebar"] {
+  --monokai-disclosure-duration: 170ms;
+  --monokai-disclosure-ease: linear(
+    0,
+    0.28,
+    0.482,
+    0.628,
+    0.734,
+    0.811,
+    0.866,
+    0.906,
+    0.935,
+    0.956,
+    0.971,
+    0.982,
+    0.99,
+    0.996,
+    1
+  );
+}
+
+:root:not(.dark) [data-sidebar="sidebar"] {
+  --monokai-sidebar-row-hover: var(--background);
 }
 
 /* Accessibility preferences for bb's floating layers.
@@ -1236,9 +1255,29 @@
     animation: revert-layer;
   }
 
-  /* gtd-sidebar's shelf header pins over the top 24px of its list. */
+  /* gtd-sidebar's shelf header pins over the top 36px of its list. Its fades
+   * take Linear's 44px bands: the top one grows over the first 44px of
+   * scroll, under the header, and the bottom one masks the last 44px. */
   .dark [data-gtd-sidebar-thread-list] > .overflow-y-auto {
-    --monokai-fade-top-inset: 24px;
+    --monokai-fade-top-inset: 36px;
+    animation-name:
+      monokai-fade-gate, monokai-fade-gate, monokai-fade-top-band, monokai-fade-bottom-band,
+      monokai-fade-left, monokai-fade-right;
+    animation-range:
+      normal,
+      normal,
+      0 44px,
+      calc(100% - 44px) 100%,
+      0 24px,
+      calc(100% - 24px) 100%;
+  }
+
+  /* A coarse pointer grows a folding shelf's pinned header to 52px (8px plus
+   * its 44px toggle), so the fade starts below it. */
+  @media (pointer: coarse) {
+    .dark [data-gtd-sidebar-thread-list] > .overflow-y-auto {
+      --monokai-fade-top-inset: 52px;
+    }
   }
 
   /* bb's composer is sticky at the bottom of the thread, so rows already
@@ -1269,6 +1308,24 @@
     }
     to {
       --monokai-fade-top: 24px;
+    }
+  }
+
+  @keyframes monokai-fade-top-band {
+    from {
+      --monokai-fade-top: 0px;
+    }
+    to {
+      --monokai-fade-top: 44px;
+    }
+  }
+
+  @keyframes monokai-fade-bottom-band {
+    from {
+      --monokai-fade-bottom: 44px;
+    }
+    to {
+      --monokai-fade-bottom: 0px;
     }
   }
 
