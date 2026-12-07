@@ -1,8 +1,11 @@
 // Ported from get-bb/bb `plugins/thread-list/app/rows/SidebarRenameEditor.tsx`
 // at desktop-v0.44.0 (MIT), without the clear button bb draws for names that
-// can fall back to a default. A thread title cannot.
+// can fall back to a default. A thread title cannot. Synced with its successor,
+// `packages/shared-ui/src/components/ui/inline-rename-editor.tsx`, at
+// desktop-v0.51.0: the IME guard on Enter and Escape (get-bb/bb#7793).
 import { useEffect, useId, useRef, type RefObject, type SyntheticEvent } from "react";
 import { useStore } from "zustand";
+import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { cn } from "@bb-plugins/ui/utils";
 import type { RenameStore } from "./inline-rename";
 
@@ -137,11 +140,13 @@ export function RenameEditor({
       onKeyUp={stopRowGesture}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing || composingRef.current) return;
-        if (event.key === "Escape") {
+        // Safari reports the key that commits an IME candidate as keyCode 229
+        // after `compositionend`, so `isComposing` alone lets it save the row.
+        if (isImeComposing(event) || composingRef.current) return;
+        if (isNonImeKey(event, "Escape")) {
           event.preventDefault();
           cancel(true);
-        } else if (event.key === "Enter" && event.target === inputRef.current) {
+        } else if (isNonImeKey(event, "Enter") && event.target === inputRef.current) {
           event.preventDefault();
           void submit(true);
         }

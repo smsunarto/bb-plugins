@@ -12,13 +12,12 @@ applies to each copyright notice listed here.
 
 MIT License, Copyright (c) 2026 Michael Yong.
 
-| What                                                                                                                         | Where it ships                                  |
-| ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| The whole plugin, forked from `examples/plugins/t3sidebar` at commit `f13c2d35f96540012b305f3b555839b30e1b6163` (2026-08-07) | `dist/app.js`, `dist/server.js`, `dist/app.css` |
-| Codex inference transport, `plugins/provider-codex/src/ai` at `desktop-v0.44.0` (`0baa605b32a0`), unmodified                 | `dist/host.js`                                  |
-| Inline thread rename from `plugins/thread-list/app/rows/SidebarInlineRename.tsx` at `desktop-v0.44.0` (`0baa605b32a0`)       | `dist/app.js`                                   |
-| `use-compact-viewport` and `use-media-query` from bb's plugin component registry at `desktop-v0.44.0`                        | `dist/app.js`                                   |
-| shadcn/ui-derived components, vendored through bb's plugin component registry                                                | `dist/app.js`                                   |
+| What                                                                                                                                                                                                                                                  | Where it ships                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| The whole plugin, forked from `examples/plugins/t3sidebar` at commit `f13c2d35f96540012b305f3b555839b30e1b6163` (2026-08-07)                                                                                                                          | `dist/app.js`, `dist/server.js`, `dist/app.css` |
+| Inline thread rename from `plugins/thread-list/app/rows/SidebarInlineRename.tsx` at `desktop-v0.44.0` (`0baa605b32a0`), synced to `desktop-v0.51.0` (`2f766f523f44`, 2026-12-02); skipped changes are listed in [README → Credits](README.md#credits) | `dist/app.js`                                   |
+| `use-compact-viewport` and `use-media-query` from bb's plugin component registry at `desktop-v0.44.0`                                                                                                                                                 | `dist/app.js`                                   |
+| shadcn/ui-derived components, vendored through bb's plugin component registry                                                                                                                                                                         | `dist/app.js`                                   |
 
 Source: <https://github.com/get-bb/bb>
 
