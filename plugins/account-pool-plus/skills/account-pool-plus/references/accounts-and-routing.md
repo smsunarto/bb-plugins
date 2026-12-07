@@ -20,7 +20,7 @@ bb pool account refresh <id>
 bb pool status [--json]
 bb pool routing <claude|codex> [--off]
 bb pool config
-bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|switchThreshold|parentMode> <value>
+bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|switchThreshold|accountSelection|parentMode> <value>
 bb pool parent [proxy|isolate]
 bb pool token rotate --machine <id-or-name>
 bb pool bypass <thread-id> [--off]
@@ -84,11 +84,14 @@ prior token valid for ten minutes. Agents should pipe API keys to
 `--api-key <key>` is an unsafe compatibility form that exposes the key in
 process arguments, shell history, and agent transcripts. OAuth quota refreshes
 on add, enable, or re-login of an enabled account and every five minutes while
-an account is idle. Before a request falls back to an account at or above the
-switch threshold, or is refused, the pool first refreshes the OAuth accounts at
-or above the threshold for that request, at most once every 30 seconds per
-account, so a plan upgrade or an early reset takes effect on the next turn. Use
-`bb pool account refresh <id>` to request an immediate refresh for one account.
+an account is idle. Usage checks for accounts of the same provider run one at a
+time, and a failed or rate-limited check backs off from 30 seconds up to five
+minutes (longer when the provider's `Retry-After` asks for it). Before a request
+falls back to an account at or above the switch threshold, or is refused, the
+pool first refreshes the OAuth accounts at or above the threshold for that
+request, at most once every 30 seconds per account, so a plan upgrade or an
+early reset takes effect on the next turn. Use `bb pool account refresh <id>` to
+request an immediate refresh for one account.
 For an OAuth account in error, `refresh` also forces a new token with the stored
 refresh token and clears the error when that succeeds, so a spurious error does
 not require logging in again.
@@ -124,6 +127,48 @@ conversation that inherits its parent's pin follows the same rule. Short tempora
 account once; longer holds return Retry-After for pinned conversations while new
 conversations can advance. A model-family limit detours only requests for that
 family without moving the session's main pin or the provider cursor.
+
+`accountSelection` (default `stay`; settings: **Account selection**)
+can replace that rotation for new conversations and failovers:
+
+- `first` picks the first eligible account in priority order, so new
+  conversations return to an earlier account as soon as it is back below the
+  switch threshold.
+- `spread` picks the eligible account with the fewest conversations used in
+  the last hour, then the most weekly quota left relative to the time until
+  that window resets (an account with no weekly reading counts as on pace).
+- `expiring-first` picks the eligible account whose longest limit window (the
+  weekly window for Claude and Codex) resets soonest, so quota about to expire
+  is spent first. Accounts with no known or an already passed reset sort last.
+
+Ties keep the priority order. The switch threshold, pins, family detours and
+retries work as above. When a request leaves an account after an HTTP 408, 500,
+502, 503, 504 or 529 response or a connection failure, these options sort that
+account last for one minute, so `first` does not try a failing account on
+every new conversation. A successful response on the account ends the minute
+early.
+
+The account a new conversation would be sent to right now is `active: true` in
+`bb pool status --json` and `bb pool account list --json`, the Active column of
+`bb pool account list`, and an Active badge in settings. At most one account per
+provider is active, and the router computes it the same way it routes a request
+with no session pin:
+
+- With `stay`, the current account, or the next one after it once it cannot
+  take new conversations. On a fresh pool, the first account by
+  priority that can take a new conversation.
+- With `first`, `expiring-first` and `spread`, the account the next new
+  conversation would start on.
+- An account held by a rate limit of 20 seconds or less stays active, since the
+  request waits for it. A longer hold moves the marker to the account the
+  request would fail over to.
+
+The pool works out the active account each time status is read. An open
+settings page re-reads status when accounts or settings change, when its window
+regains focus, every 30 seconds while visible and connected, and once when its
+connection returns, so time-driven changes such as a hold ending show within
+about 30 seconds. `bb pool status` always shows the current
+answer.
 
 An HTTP 408, 500, 502, 503, 504 or 529 response, or a connection failure,
 before the response starts, retries a pinned conversation on its own account
@@ -204,6 +249,10 @@ and neutralises the inherited values rather than pointing agents at a dead hub.
 In `isolate` mode the nested server contributes empty routing variables, which
 overrides the inherited values so threads fall back to that instance's own
 accounts or to each provider's own credentials.
+
+A newer parent pool may also send its token in `ANTHROPIC_CUSTOM_HEADERS`. A
+nested server clears that variable whenever its Claude threads do not route
+through the parent: isolated, bypassed, or served by its own hub.
 
 Proxied traffic authenticates as the parent machine's token, so `bb pool status`
 on the parent attributes it to the parent host rather than to the nested

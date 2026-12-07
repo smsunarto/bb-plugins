@@ -45,6 +45,7 @@
     "app.tsx",
     "settings-section.tsx",
     "README.md",
+    "THIRD_PARTY_NOTICES.md",
     "LICENSE"
   ],
   "dependencies": {

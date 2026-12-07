@@ -9,6 +9,10 @@ import type {
   PoolStatus,
 } from "./src/contracts.js";
 
+// jsdom lacks the pointer and scroll APIs Radix Select calls while opening.
+Element.prototype.scrollIntoView ??= () => {};
+Element.prototype.hasPointerCapture ??= () => false;
+
 const app = await loadPluginApp(() => import("./app"));
 afterEach(() => {
   cleanup();
@@ -99,6 +103,7 @@ function account(overrides: Partial<AccountSummary> = {}): AccountSummary {
     heldUntil: null,
     error: null,
     inFlight: 0,
+    active: false,
     status: "ready",
     ...overrides,
   };
@@ -123,6 +128,7 @@ function config(overrides: Partial<AccountPoolConfig> = {}): AccountPoolConfig {
     anthropicUpstreamBaseUrl: "https://api.anthropic.com",
     codexUpstreamBaseUrl: "https://chatgpt.com/backend-api/codex",
     switchThreshold: 0.98,
+    accountSelection: "stay",
     parentMode: "proxy",
     ...overrides,
   };
@@ -132,6 +138,7 @@ function render(
   accounts = [account()],
   extraRpc: Record<string, () => object | null | Promise<object | null>> = {},
   copyToClipboard?: () => Promise<boolean>,
+  realtimeConnectionState?: "connected" | "connecting" | "reconnecting",
 ) {
   return renderSlot(
     app.settingsSections[0]!,
@@ -144,6 +151,7 @@ function render(
       },
       openUrl: () => true,
       experimental_copyToClipboard: copyToClipboard,
+      realtimeConnectionState,
     },
   );
 }
@@ -477,6 +485,344 @@ describe("Account Pool settings", () => {
         input: { provider: "claude", enabled: false },
       }),
     );
+  });
+
+  it("saves Account selection and re-reads status for the new Active account", async () => {
+    const slot = render([account()], {
+      "config.set": () => config({ accountSelection: "first" }),
+    });
+    const trigger = await slot.findByRole("combobox", { name: "Account selection" });
+    await waitFor(() => expect(trigger.hasAttribute("data-disabled")).toBe(false));
+    const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+    const readsBefore = statusReads();
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("option", { name: "Back to first" }));
+    await waitFor(() =>
+      expect(slot.rpcCalls).toContainEqual({
+        method: "config.set",
+        input: { accountSelection: "first" },
+      }),
+    );
+    await waitFor(() => expect(statusReads()).toBeGreaterThan(readsBefore));
+    expect(await slot.findByText(/Always start on the highest account/u)).toBeTruthy();
+  });
+
+  it("re-reads status for Active badges when the selection changes elsewhere", async () => {
+    let selection: AccountPoolConfig["accountSelection"] = "first";
+    const second = {
+      id: "22222222-2222-4222-8222-222222222222",
+      label: "backup@example.com",
+      email: "backup@example.com",
+    };
+    const slot = render([], {
+      "config.get": () => config({ accountSelection: selection }),
+      "status.get": () =>
+        status([
+          account({ active: selection === "first" }),
+          account({ ...second, active: selection === "spread" }),
+        ]),
+    });
+    expect(await slot.findAllByText("Active")).toHaveLength(1);
+    const readsBefore = slot.rpcCalls.filter((call) => call.method === "status.get").length;
+    selection = "spread";
+    await slot.emitRealtime("config-changed", {});
+    await waitFor(() =>
+      expect(slot.rpcCalls.filter((call) => call.method === "status.get").length).toBe(
+        readsBefore + 1,
+      ),
+    );
+    await waitFor(() => expect(slot.getAllByText("Active")).toHaveLength(1));
+  });
+
+  it("ends on the follow-up read's status when an event arrives during a read", async () => {
+    const reads = [deferred<PoolStatus>(), deferred<PoolStatus>()];
+    let call = 0;
+    const slot = render([], { "status.get": () => reads[call++]!.promise });
+    await slot.emitRealtime("accounts-changed", {});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(call).toBe(1);
+    reads[0]!.resolve(status([account({ limitWindows: [claudeWindow("primary", 0.21)] })]));
+    await waitFor(() => expect(call).toBe(2));
+    reads[1]!.resolve(status([account({ limitWindows: [claudeWindow("primary", 0.6)] })]));
+    expect(await slot.findByText("60%")).toBeTruthy();
+    expect(slot.queryByText("21%")).toBeNull();
+    const cached = JSON.parse(
+      window.localStorage.getItem(STATUS_CACHE_KEY) ?? "null",
+    ) as PoolStatus;
+    expect(cached.accounts[0]?.limitWindows[0]?.utilization).toBe(0.6);
+  });
+
+  it("clears a failed read's error when the follow-up read succeeds", async () => {
+    const reads = [deferred<PoolStatus>(), deferred<PoolStatus>()];
+    let call = 0;
+    const slot = render([], { "status.get": () => reads[call++]!.promise });
+    await slot.emitRealtime("accounts-changed", {});
+    reads[0]!.reject(new Error("first read failed"));
+    await waitFor(() => expect(call).toBe(2));
+    reads[1]!.resolve(status());
+    expect(await slot.findByText("person@example.com")).toBeTruthy();
+    expect(slot.queryByText(/first read failed/u)).toBeNull();
+  });
+
+  it("never lets a closed page's late status read replace the saved status", async () => {
+    const stale = deferred<PoolStatus>();
+    const first = render([], { "status.get": () => stale.promise });
+    first.unmount();
+    const second = render([account({ label: "New" })]);
+    expect(await second.findByText("New")).toBeTruthy();
+    stale.resolve(status([account({ label: "Old" })]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const cached = JSON.parse(
+      window.localStorage.getItem(STATUS_CACHE_KEY) ?? "null",
+    ) as PoolStatus;
+    expect(cached.accounts[0]?.label).toBe("New");
+  });
+
+  it("drops a pending refresh when the page closes", async () => {
+    const slot = render();
+    expect(await slot.findByText("person@example.com")).toBeTruthy();
+    const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+    const readsBefore = statusReads();
+    await slot.emitRealtime("accounts-changed", {});
+    slot.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(statusReads()).toBe(readsBefore);
+  });
+
+  it("re-reads status when the window regains focus", async () => {
+    const slot = render();
+    expect(await slot.findByText("person@example.com")).toBeTruthy();
+    const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+    const readsBefore = statusReads();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(statusReads()).toBe(readsBefore + 1));
+  });
+
+  it("re-reads status every 30 seconds while the page is visible, and not while hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const slot = render();
+      expect(await slot.findByText("person@example.com")).toBeTruthy();
+      const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+      const readsBefore = statusReads();
+      await vi.advanceTimersByTimeAsync(30_200);
+      await waitFor(() => expect(statusReads()).toBe(readsBefore + 1));
+      visibility.mockReturnValue("hidden");
+      await vi.advanceTimersByTimeAsync(60_400);
+      expect(statusReads()).toBe(readsBefore + 1);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets a 31-second status read finish while the 30-second poll waits for it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const slot = render([], {
+        "status.get": () =>
+          new Promise<PoolStatus>((resolve) => {
+            setTimeout(() => resolve(status([account({ label: "Slow" })])), 31_000);
+          }),
+      });
+      const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+      await vi.advanceTimersByTimeAsync(30_500);
+      expect(statusReads()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await slot.findByText("Slow")).toBeTruthy();
+      const cached = JSON.parse(
+        window.localStorage.getItem(STATUS_CACHE_KEY) ?? "null",
+      ) as PoolStatus | null;
+      expect(cached?.accounts[0]?.label).toBe("Slow");
+      await vi.advanceTimersByTimeAsync(92_000);
+      expect(slot.getByText("Slow")).toBeTruthy();
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("queues one follow-up read behind a read in flight when events arrive", async () => {
+    const reads = [deferred<PoolStatus>(), deferred<PoolStatus>(), deferred<PoolStatus>()];
+    let call = 0;
+    const slot = render([], { "status.get": () => reads[call++]!.promise });
+    await slot.emitRealtime("accounts-changed", {});
+    await slot.emitRealtime("config-changed", {});
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(call).toBe(1);
+    reads[0]!.resolve(status([account({ label: "First" })]));
+    expect(await slot.findByText("First")).toBeTruthy();
+    await waitFor(() => expect(call).toBe(2));
+    reads[1]!.resolve(status([account({ label: "Second" })]));
+    expect(await slot.findByText("Second")).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(call).toBe(2);
+  });
+
+  it("starts no status read for a save that finishes after the page closes", async () => {
+    const saved = deferred<AccountPoolConfig>();
+    const slot = render([account()], { "config.set": () => saved.promise });
+    const trigger = await slot.findByRole("combobox", { name: "Account selection" });
+    await waitFor(() => expect(trigger.hasAttribute("data-disabled")).toBe(false));
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("option", { name: "Back to first" }));
+    await waitFor(() =>
+      expect(slot.rpcCalls.some((call) => call.method === "config.set")).toBe(true),
+    );
+    const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+    const readsBefore = statusReads();
+    slot.unmount();
+    saved.resolve(config({ accountSelection: "first" }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(statusReads()).toBe(readsBefore);
+  });
+
+  it("skips polling while the connection is down and reads once when it returns", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const slot = render([account()], {}, undefined, "connected");
+      expect(await slot.findByText("person@example.com")).toBeTruthy();
+      const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+      const readsBefore = statusReads();
+      await slot.setRealtimeConnectionState("reconnecting");
+      await vi.advanceTimersByTimeAsync(60_400);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(statusReads()).toBe(readsBefore);
+      await slot.setRealtimeConnectionState("connected");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(statusReads()).toBe(readsBefore + 1);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips polling while the browser is offline and reads once when it is back online", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    try {
+      const slot = render();
+      expect(await slot.findByText("person@example.com")).toBeTruthy();
+      const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+      const readsBefore = statusReads();
+      online.mockReturnValue(false);
+      await vi.advanceTimersByTimeAsync(60_400);
+      expect(statusReads()).toBe(readsBefore);
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(statusReads()).toBe(readsBefore + 1);
+    } finally {
+      online.mockRestore();
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads status once for one local selection save", async () => {
+    const slot = render([account()], {
+      "config.set": () => config({ accountSelection: "first" }),
+    });
+    const trigger = await slot.findByRole("combobox", { name: "Account selection" });
+    await waitFor(() => expect(trigger.hasAttribute("data-disabled")).toBe(false));
+    const statusReads = () => slot.rpcCalls.filter((call) => call.method === "status.get").length;
+    const readsBefore = statusReads();
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("option", { name: "Back to first" }));
+    await waitFor(() =>
+      expect(slot.rpcCalls).toContainEqual({
+        method: "config.set",
+        input: { accountSelection: "first" },
+      }),
+    );
+    // The server announces the save to every window, this one included.
+    await slot.emitRealtime("config-changed", {});
+    await slot.emitRealtime("accounts-changed", {});
+    await waitFor(() => expect(statusReads()).toBe(readsBefore + 1));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(statusReads()).toBe(readsBefore + 1);
+  });
+
+  it("keeps rows from a status cache written before Active existed", async () => {
+    const legacy = status([account()]);
+    window.localStorage.setItem(
+      STATUS_CACHE_KEY,
+      JSON.stringify({
+        ...legacy,
+        accounts: legacy.accounts.map(({ active: _active, ...rest }) => rest),
+      }),
+    );
+    const live = deferred<PoolStatus>();
+    const slot = render([], { "status.get": () => live.promise });
+    expect(slot.getByText("person@example.com")).toBeTruthy();
+    expect(slot.queryByText("Active")).toBeNull();
+    live.resolve(status([account({ active: true })]));
+    expect(await slot.findByText("Active")).toBeTruthy();
+  });
+
+  it("keeps an invalid threshold draft and its error when the selection saves", async () => {
+    const slot = render([account()], {
+      "config.set": () => config({ accountSelection: "first" }),
+    });
+    fireEvent.click(await slot.findByRole("button", { name: "Advanced" }));
+    const threshold = await slot.findByLabelText("Quota switch threshold");
+    if (!(threshold instanceof HTMLInputElement)) throw new Error("Expected an input.");
+    await waitFor(() => expect(threshold.value).toBe("98"));
+    fireEvent.change(threshold, { target: { value: "101" } });
+    fireEvent.blur(threshold);
+    expect(await slot.findByText("Enter a percent greater than 0 and at most 100.")).toBeTruthy();
+    const trigger = slot.getByRole("combobox", { name: "Account selection" });
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("option", { name: "Back to first" }));
+    await waitFor(() =>
+      expect(slot.rpcCalls).toContainEqual({
+        method: "config.set",
+        input: { accountSelection: "first" },
+      }),
+    );
+    await waitFor(() => expect(trigger.hasAttribute("data-disabled")).toBe(false));
+    expect(threshold.value).toBe("101");
+    expect(slot.getByText("Enter a percent greater than 0 and at most 100.")).toBeTruthy();
+  });
+
+  it("locks the account selection while an Advanced field saves", async () => {
+    const save = deferred<AccountPoolConfig>();
+    const slot = render([account()], { "config.set": () => save.promise });
+    fireEvent.click(await slot.findByRole("button", { name: "Advanced" }));
+    const threshold = await slot.findByLabelText("Quota switch threshold");
+    if (!(threshold instanceof HTMLInputElement)) throw new Error("Expected an input.");
+    await waitFor(() => expect(threshold.value).toBe("98"));
+    fireEvent.change(threshold, { target: { value: "90" } });
+    fireEvent.blur(threshold);
+    const trigger = slot.getByRole("combobox", { name: "Account selection" });
+    await waitFor(() => expect(trigger.hasAttribute("data-disabled")).toBe(true));
+    await act(async () => save.resolve(config({ switchThreshold: 0.9 })));
+    await waitFor(() => expect(trigger.hasAttribute("data-disabled")).toBe(false));
+  });
+
+  it("marks the active account and labels a Max 20x tier as Ultra", async () => {
+    const slot = render([
+      account({ active: true, rateLimitTier: "default_claude_max_20x", subscriptionType: "max" }),
+      account({
+        id: "22222222-2222-4222-8222-222222222222",
+        label: "backup@example.com",
+        email: "backup@example.com",
+        active: false,
+      }),
+    ]);
+    expect(await slot.findByText("Ultra")).toBeTruthy();
+    expect(slot.getAllByText("Active")).toHaveLength(1);
+    expect(slot.getAllByText("Max")).toHaveLength(1);
   });
 
   it("edits Advanced config fields and shows URL validation inline", async () => {
