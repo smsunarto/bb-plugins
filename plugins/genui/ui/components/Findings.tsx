@@ -104,7 +104,7 @@ const STATUS_STYLE: Record<FindingStatus, { label: string; tone: Tone }> = {
 const VERDICT_ICON: Record<VerdictTone, string> = { good: "CircleCheck", warn: "AlertTriangle", bad: "CircleX" };
 
 /** A tool's message with its `code spans` (Ruff, Biome, reviews) in monospace. */
-function ToolText({ text }: { text: string }) {
+export function ToolText({ text }: { text: string }) {
   return text.split(/(`[^`\n]+`)/).map((part, index) =>
     index % 2 === 1 ? (
       <code key={index} className="rounded-sm bg-surface-recessed px-1 font-mono text-[0.92em]">

@@ -37,6 +37,8 @@ export interface ProbeReport {
   readonly failures: readonly ProbeFailure[];
   /** Evaluated interaction states, for checking resources revealed by inputs. */
   readonly interactionRoots: readonly (readonly UiNode[])[];
+  /** Local (bb-plugins): what each of interactionRoots did, in the same order, by field name only ("changing $more"). */
+  readonly interactions: readonly string[];
 }
 
 /**
@@ -54,7 +56,9 @@ export function probeInteractions(
   const probes = interactions(initial.roots, state).slice(0, MAX_PROBES);
   const failures: ProbeFailure[] = [];
   const interactionRoots: (readonly UiNode[])[] = [];
+  const described: string[] = [];
   for (const probe of probes) {
+    described.push(probeLabel(probe));
     const watched = applyWatchers(program, state, { ...state, [probe.name]: probe.value }, data);
     const { roots, diagnostics } = evaluate(program, watched.state, data);
     interactionRoots.push(roots);
@@ -62,7 +66,7 @@ export function probeInteractions(
     const added = allDiagnostics.filter((d) => d.severity === "error" && !baseline.has(diagnosticKey(d)));
     if (added.length > 0) failures.push({ probe, diagnostics: added });
   }
-  return { tried: probes.length, failures, interactionRoots };
+  return { tried: probes.length, failures, interactionRoots, interactions: described };
 }
 
 /** The distinct interactions the inputs in `roots` offer, minus ones that change nothing. */
@@ -145,6 +149,15 @@ function setActions(action: Value | undefined): [string, Value, string][] {
 /** An option is its own value, or an object's `value`. */
 function optionValue(option: Value): Value {
   return isObject(option) && "value" in option ? ((option.value as Value | undefined) ?? null) : option;
+}
+
+/**
+ * Local (bb-plugins): an interaction named by the field it changes, never the
+ * value it sets, for diagnostics that quote it (the Agent components' check).
+ */
+function probeLabel(probe: { readonly name: string; readonly describe: string }): string {
+  const name = probe.name.length > 30 ? `${probe.name.slice(0, 29)}…` : probe.name;
+  return probe.describe.startsWith("pressing") ? `pressing a button that sets $${name}` : `changing $${name}`;
 }
 
 function show(value: Value): string {

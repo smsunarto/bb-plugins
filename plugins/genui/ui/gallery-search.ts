@@ -15,6 +15,7 @@ export const GALLERY_GROUPS: readonly ComponentGroup[] = [
   "Dev",
   "Manage",
   "Evidence",
+  "Agent",
 ];
 
 /** A group's components in catalog order. */

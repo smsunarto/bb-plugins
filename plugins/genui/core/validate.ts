@@ -7,6 +7,7 @@ import {
   FUNCTIONS,
   METHODS,
   TAUGHT_COMPONENTS,
+  type CatalogComponentSpec,
   type ComponentSpec,
   type FunctionName,
   type ParamKind,
@@ -26,7 +27,7 @@ import type { Value } from "./types";
 // never hit Object.prototype.
 export const COMPONENT_SPECS: ReadonlyMap<string, ComponentSpec> = new Map(Object.entries(COMPONENTS));
 /** Local (bb-plugins): components kept only for old replies (catalog.ts `retired`). */
-const RETIRED: ReadonlySet<string> = new Set(Object.keys(COMPONENTS).filter((name) => !(TAUGHT_COMPONENTS as readonly string[]).includes(name)));
+const RETIRED: ReadonlySet<string> = new Set(Object.keys(COMPONENTS).filter((name) => (COMPONENTS[name as keyof typeof COMPONENTS] as CatalogComponentSpec).retired === true));
 export const ACTION_SPECS: ReadonlyMap<string, ComponentSpec> = new Map(Object.entries(ACTIONS));
 
 type MethodName = (typeof METHODS)[keyof typeof METHODS][number];

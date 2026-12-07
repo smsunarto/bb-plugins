@@ -1,0 +1,6 @@
+Retries([
+  {status: "failed", duration: 31, error: "npm publish: 503 Service Unavailable"},
+  {status: "failed", waited: 2, duration: 12, error: "npm publish: ETIMEDOUT registry.npmjs.org"},
+  {status: "failed", waited: 4, duration: 3, error: "npm publish: 503 Service Unavailable"},
+  {status: "passed", waited: 8, duration: 14}
+], title: "Publish orbit-ui 2.4.0", limit: 5)

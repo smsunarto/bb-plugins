@@ -64,7 +64,7 @@ export interface ComponentSpec {
 }
 
 /** Instruction-prompt grouping; one line per group. */
-export type ComponentGroup = "Layout" | "Content" | "Media" | "Data" | "Inputs" | "Widgets" | "Project" | "Dev" | "Manage" | "Evidence";
+export type ComponentGroup = "Layout" | "Content" | "Media" | "Data" | "Inputs" | "Widgets" | "Project" | "Dev" | "Manage" | "Evidence" | "Agent";
 
 export interface CatalogComponentSpec extends ComponentSpec {
   readonly group: ComponentGroup;
@@ -711,6 +711,41 @@ export const COMPONENTS = {
     params: [{ name: "items", kind: "list" }],
     summary:
       "BB plugins you installed, reloaded or removed, each with what BB runs now: [{id, action: installed|reloaded|removed|not-reloaded, note?}]; note: why not reloaded",
+  },
+  // Local (bb-plugins): Agent, what an agent reports about its own work: the
+  // handoff, what is waiting, the subagents it ran, and a step's tries. Taught
+  // in the code-work section beside Evidence.
+  Handoff: {
+    group: "Agent",
+    proseStreaming: true,
+    params: [
+      { name: "asked", kind: "text" },
+      { name: "status", kind: "enum", optional: true, values: ["done", "partial", "blocked"] },
+      { name: "tried", kind: "list", optional: true },
+      { name: "stopped", kind: "text", optional: true },
+      { name: "questions", kind: "list", optional: true },
+      { name: "actions", kind: "nodes", optional: true },
+    ],
+    summary: "tried [{text, status?: done|partial|failed|skipped, note?}], actions [Button]",
+  },
+  Waiting: {
+    group: "Agent",
+    params: [{ name: "items", kind: "list" }],
+    summary: "[{what, on: you|ci|thread|person|review|external|timer, who?, since?: ISO | waited?: s, note?, action?: Button}]",
+  },
+  Agents: {
+    group: "Agent",
+    params: [{ name: "agents", kind: "list" }, { name: "title", kind: "string", optional: true }],
+    summary: "[{name, type?, status: done|running|failed|waiting|stopped, on?: you, duration?: s, steps?, result?, children?}]",
+  },
+  Retries: {
+    group: "Agent",
+    params: [
+      { name: "attempts", kind: "list" },
+      { name: "title", kind: "string", optional: true },
+      { name: "limit", kind: "number", optional: true },
+    ],
+    summary: "[{status: failed|passed|running, error?, at?, duration?: s, waited?: s}]",
   },
 } as const satisfies Record<string, CatalogComponentSpec>;
 

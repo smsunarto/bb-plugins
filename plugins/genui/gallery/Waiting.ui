@@ -1,0 +1,7 @@
+Waiting([
+  {what: "Approve the database migration plan", on: "you", waited: 2820, note: "Adds two columns to orders; plan below", action: Button("Approve the plan")},
+  {what: "CI on the export branch", on: "ci", who: "GitHub Actions", waited: 540, note: "5 of 9 checks done"},
+  {what: "Design review of the empty state", on: "person", who: "Dana (design)", waited: 7200, note: "Asked in #design at 10:40"},
+  {what: "Search index rebuild", on: "thread", who: "the indexing thread", waited: 1260, note: "Step 3 of 4"},
+  {what: "Re-check the staging deploy", on: "timer", who: "a wakeup", waited: 240, note: "Wakes in 16m"}
+])

@@ -72,7 +72,7 @@ const MAP_EXAMPLE = instructionText.read("examples/map");
  * with that line, replies after a task shrank to one sentence plus UI.
  */
 export const CODE_WORK_INSTRUCTIONS = instructionText.read("code-work", {
-  components: componentLines(["Evidence"]),
+  components: componentLines(["Evidence", "Agent"]),
 });
 
 /**
