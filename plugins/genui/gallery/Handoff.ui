@@ -1,0 +1,19 @@
+Handoff(
+  "Add CSV export to the reports page",
+  status: "partial",
+  tried: [
+    {text: "Export button and `exportCsv()` for the current view", status: "done"},
+    {text: "Unit tests in `export.test.ts`", status: "done", note: "9 pass"},
+    {text: "Export of a 50,000-row report", status: "failed", note: "the browser tab runs out of memory"},
+    {text: "Streaming the file from the server", status: "skipped", note: "needs a new API route"}
+  ],
+  stopped: "Large reports need a server-side export, which adds a public API route.",
+  questions: [
+    "Should reports over 10,000 rows export on the server and arrive by email?",
+    "Ship the export for small reports now?"
+  ],
+  actions: [
+    Button("⭐ Ship small exports now"),
+    Button("Build the server export first")
+  ]
+)

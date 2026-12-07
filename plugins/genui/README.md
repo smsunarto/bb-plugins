@@ -87,11 +87,12 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
 
 ## What you get
 
-- **84 components in 10 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes and sandboxed mini-apps. Browse all of them, with 170+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
+- **90 components in 11 groups**, from cards, tables and charts to maps, kanban boards, Gantt roadmaps, quizzes and sandboxed mini-apps. Browse all of them, with 170+ examples, on the **Gen-UI Gallery** page in BB's sidebar.
 - **Interactive without extra model calls.** Sliders, toggles, editable tables and filters re-evaluate the UI in the page. Buttons, forms and plan approvals put your answers in your message, however many questions a reply asks; nothing is sent until you send it.
 - **Files instead of retyped numbers.** The agent saves what a tool printed and the component reads it: test reports (vitest, jest, JUnit), logs, ESLint / `tsc` / SARIF findings, coverage (lcov, istanbul, coverage.py, Go), `npm outdated` and `npm audit`, CI runs, HAR files, hyperfine benchmarks. Code is shown from the file, at the lines asked for. Tables, charts and metrics say where their numbers came from: the file they loaded, or the `source:` the agent gave.
 - **Your BB project, read live.** `Changes()`, `Commits()`, `Threads()` and `Environments()` show the thread's diff, its branch, its workers and your worktrees, straight from BB.
 - **Evidence you can check.** Acceptance grids that say what was really verified and by whom, image comparisons with a pixel difference, the chain from a commit to what is actually installed or deployed, and the plugins a handoff reloaded beside what BB runs now.
+- **Agent work at a glance.** A handoff with what was asked, tried, where it stopped and the open questions, with next steps as buttons; what is still waiting and on whom; the subagents a turn ran, a failed or waiting one raised to the top; and the tries of a step that failed before it passed.
 - **At home in BB.** Components use BB's own colours and type, follow light and dark mode, render while the reply streams, and keep their state as you scroll back. They follow your system's reduced-motion setting, and the plugin's _Animations_ setting turns motion off altogether.
 
 <table>
@@ -134,6 +135,10 @@ BB shows a card with a plan switch, a seat slider and a live total. Moving the s
   <tr>
     <td><b>Evidence</b></td>
     <td>Acceptance · Compare · Provenance · Plugins</td>
+  </tr>
+  <tr>
+    <td><b>Agent</b></td>
+    <td>Handoff · Waiting · Agents · Retries</td>
   </tr>
 </table>
 

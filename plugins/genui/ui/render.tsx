@@ -6,6 +6,7 @@ import { COMPONENTS, type CatalogComponentSpec, type ComponentName } from "../co
 import { isSourced, sourceCaption } from "../core/source";
 import type { ComponentNode, PropsOf, UiNode } from "../core/types";
 import { Acceptance } from "./components/Acceptance";
+import { Agents, Handoff, Retries, Waiting } from "./components/agentWork";
 import { CalendarHeatmap } from "./components/CalendarHeatmap";
 import { Benchmark } from "./components/Benchmark";
 import { Chart, Sparkline } from "./components/Chart";
@@ -139,6 +140,10 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
   Provenance,
   Plugins,
   Acceptance,
+  Handoff,
+  Agents,
+  Retries,
+  Waiting,
 };
 
 /**

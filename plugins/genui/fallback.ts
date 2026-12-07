@@ -17,6 +17,7 @@ import {
   type LoadedData,
 } from "./core";
 import {
+  agentProblems,
   imageSearches,
   localImages,
   localVideos,
@@ -149,6 +150,34 @@ export async function renderReplyMarkdown(text: string, load: Loader, find?: Ima
   return output.join("\n");
 }
 
+type MediaLoader = (path: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+
+/** Each of `paths` (once) that `loader` can't load, as `path: error`; none without a loader. */
+async function mediaProblems(paths: readonly string[], loader: MediaLoader | undefined): Promise<string[]> {
+  if (loader === undefined) return [];
+  const problems: string[] = [];
+  for (const path of new Set(paths)) {
+    const result = await loader(path);
+    if (!result.ok) problems.push(`${path}: ${result.error}`);
+  }
+  return problems;
+}
+
+/**
+ * Local (bb-plugins): the Agent components' reader errors, at first render and
+ * after each interaction tried, the latter named by the interaction.
+ */
+function agentCheck(roots: readonly UiNode[], probed: ReturnType<typeof probeInteractions>): string[] {
+  const initial = agentProblems(roots);
+  return [
+    ...initial,
+    ...probed.interactionRoots.flatMap((after, index) => {
+      const added = agentProblems(after).filter((problem) => !initial.includes(problem));
+      return added.length === 0 ? [] : [`After ${probed.interactions[index]}:\n${added.join("\n")}`];
+    }),
+  ];
+}
+
 /**
  * What the check_ui tool tells the agent about one ```ui block: why it fails
  * to compile, which files Load and Snippet can't read, evaluation errors, the
@@ -160,8 +189,8 @@ export async function checkSpec(
   load: Loader,
   find?: ImageFinder,
   project?: ProjectReader,
-  loadImage?: (path: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>,
-  loadVideo?: (path: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>,
+  loadImage?: MediaLoader,
+  loadVideo?: MediaLoader,
 ): Promise<{ readonly ok: boolean; readonly report: string }> {
   const compiled = compile(spec);
   if (compiled.program === null) {
@@ -174,25 +203,17 @@ export async function checkSpec(
   const initial = evaluate(compiled.program, state, data);
   const { roots, diagnostics } = initial;
   const probed = probeInteractions(compiled.program, state, initial, data);
-  const imageProblems: string[] = [];
-  if (loadImage !== undefined) {
-    const paths = new Set([roots, ...probed.interactionRoots].flatMap(localImages));
-    for (const path of paths) {
-      const result = await loadImage(path);
-      if (!result.ok) imageProblems.push(`${path}: ${result.error}`);
-    }
-  }
-  if (loadVideo !== undefined) {
-    for (const path of new Set([roots, ...probed.interactionRoots].flatMap(localVideos))) {
-      const result = await loadVideo(path);
-      if (!result.ok) imageProblems.push(`${path}: ${result.error}`);
-    }
-  }
+  const shown = [roots, ...probed.interactionRoots];
+  const imageProblems = [
+    ...(await mediaProblems(shown.flatMap(localImages), loadImage)),
+    ...(await mediaProblems(shown.flatMap(localVideos), loadVideo)),
+  ];
   const problems = [
     ...imageProblems,
     ...loaded.flatMap(([request, result]) => (result.ok ? [] : [`${request.path}: ${result.error}`])),
     ...(diagnostics.length > 0 ? [formatDiagnostics(diagnostics)] : []),
     ...projectProblems(roots),
+    ...agentCheck(roots, probed),
     ...probed.failures.map(({ probe, diagnostics }) => `After ${probe.describe}:\n${formatDiagnostics(diagnostics)}`),
   ];
   const tried = probed.tried === 0 ? "" : ` Tried ${probed.tried} interaction${probed.tried === 1 ? "" : "s"}.`;

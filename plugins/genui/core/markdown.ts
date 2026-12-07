@@ -17,6 +17,16 @@ import {
 } from "./benchmark";
 import { formatAmount as perfAmount, formatBytes, formatDelta, formatMs, formatPercent as formatChange, formatShare } from "./perf-units";
 import { readTreemap, type TreeNode } from "./treemap";
+import {
+  agentsMarkdown,
+  handoffMarkdown,
+  readAgents,
+  readHandoff,
+  readRetries,
+  readWaiting,
+  retriesMarkdown,
+  waitingMarkdown,
+} from "./agent-work";
 import { readWaterfall, type Span } from "./waterfall";
 import { boxSummary, EDGES_ERROR, histogram, leftOutNote, readSample } from "./distribution";
 import { groupByDay, readPlaces } from "./map";
@@ -894,6 +904,26 @@ const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
   Compare: (_, props) => compareMarkdown(props.images),
   Provenance: (_, props) => provenanceMarkdown(props.stages, props.expected),
   Acceptance: (_, props) => acceptanceMarkdown(props.criteria, props.columns),
+  // Local (bb-plugins): Agent components.
+  Handoff: (_, props, ctx) => {
+    const read = readHandoff(props);
+    if (!read.ok) return `_(error: ${read.error})_`;
+    return paragraphs([handoffMarkdown(read.value), ...blocks(children(props.actions), true, ctx)]);
+  },
+  Agents: (_, props, ctx) => {
+    const read = readAgents(props.agents);
+    return read.ok ? agentsMarkdown(read.value, inline(props.title, ctx).trim() || null) : `_(error: ${read.error})_`;
+  },
+  Retries: (_, props) => {
+    const read = readRetries(props);
+    return read.ok ? retriesMarkdown(read.value) : `_(error: ${read.error})_`;
+  },
+  Waiting: (_, props, ctx) => {
+    const read = readWaiting(props.items);
+    return read.ok
+      ? waitingMarkdown(read.value, Date.now(), (action) => inline(action, ctx))
+      : `_(error: ${read.error})_`;
+  },
   Error: (node) => `_(error: ${(node as Extract<UiNode, { type: "Error" }>).props.message})_`,
   Loading: (node) => `_(loading ${(node as Extract<UiNode, { type: "Loading" }>).props.path})_`,
 };
@@ -1202,6 +1232,26 @@ export function projectProblems(roots: readonly UiNode[]): string[] {
   walkNodes(roots, (node) => {
     const request = projectRequest(node);
     if (request !== null && !request.ok && !problems.includes(request.error)) problems.push(request.error);
+  });
+  return problems;
+}
+
+/** Local (bb-plugins): what the Agent components' readers refuse, anywhere in the tree, so check_ui fails on it. */
+export function agentProblems(roots: readonly UiNode[]): string[] {
+  const problems: string[] = [];
+  walkNodes(roots, (node) => {
+    const props = node.props as Readonly<Record<string, Value>>;
+    const read =
+      node.type === "Handoff"
+        ? readHandoff(props)
+        : node.type === "Agents"
+          ? readAgents(props.agents)
+          : node.type === "Retries"
+            ? readRetries(props)
+            : node.type === "Waiting"
+              ? readWaiting(props.items)
+              : null;
+    if (read !== null && !read.ok && !problems.includes(read.error)) problems.push(read.error);
   });
   return problems;
 }

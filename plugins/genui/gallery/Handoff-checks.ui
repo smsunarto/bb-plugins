@@ -1,0 +1,12 @@
+Handoff(
+  "Fix the date picker skipping a day in UTC+13",
+  tried: [
+    {text: "Parse dates as local calendar days, not UTC midnights", status: "done"},
+    {text: "Regression test for Pacific/Auckland and Pacific/Tongatapu", status: "done"}
+  ]
+)
+Acceptance([
+  {name: "Unit tests", status: "passed", method: "npm test", note: "214 pass"},
+  {name: "Type-check", status: "passed", method: "tsc --noEmit"},
+  {name: "Browser check at UTC+13", status: "passed", note: "Picks 1 March, shows 1 March"}
+])

@@ -1,0 +1,9 @@
+Agents([
+  {name: "Find every caller of formatPrice", type: "Explore", status: "done", duration: 42, steps: 11, result: "14 callers in 9 files; 3 pass a string, not a number."},
+  {name: "Update the checkout callers", type: "general-purpose", status: "done", duration: 248, steps: 31, result: "Changed 6 files; `npm test` passes."},
+  {name: "Update the invoice PDF", type: "general-purpose", status: "failed", duration: 67, steps: 9, result: "`pdf.test.ts` snapshots differ in the currency column; left unchanged."},
+  {name: "Review the change", type: "Explore", status: "running", duration: 94, steps: 18, children: [
+    {name: "Check rounding in tests", type: "Explore", status: "done", duration: 21, result: "Rounding matches the old helper."},
+    {name: "Screenshot the cart at 390px", type: "general-purpose", status: "waiting", on: "you", duration: 40, result: "Needs you to sign in to staging first."}
+  ]}
+], title: "Rename formatPrice to formatMoney")

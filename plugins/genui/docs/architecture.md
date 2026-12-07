@@ -435,6 +435,36 @@ the instructions list it.
     still installed) is marked. BB reports no load time, so a matching row
     says the plugin runs, not that the reload happened. It needs no thread
     and polls only while a plugin is starting.
+- Agent, what an agent reports about its own work (`core/agent-work.ts`,
+  `ui/components/agentWork.tsx`), from uistacks' AI-agent patterns and our
+  thread traces, laid out like Linear's lists (36px rows, 44px on phones;
+  13px titles; 12px muted meta; 14px status icons; hover fill in at once,
+  out over 150ms; no press fill):
+  - Handoff: asked, tried (each with a status), where it stopped, open
+    questions and next-step Buttons, which stage answers like any Button
+    and get a 44px box each on a coarse pointer. The checks behind it stay
+    in Acceptance.
+  - Waiting: what is blocked and on whom, the user's items first, then the
+    longest. `since` (ISO) keeps a live clock; `waited` (seconds) is the wait
+    as of the reply. One 1s clock per card runs while the card's root (which
+    wraps the error and the list alike) is on screen and a wait is live; each
+    tick recomputes ages and order. An action, which must be a Button, sits
+    beside its request when the card is wide and under it when narrow.
+  - Agents: subagents, nested up to four levels; a deeper agent is an
+    error. A failed or waiting child is raised onto its parent, and failed or
+    waiting rows open on mount. A wait is the user's ("needs you") only with
+    `on: "you"`.
+  - Retries: a step's tries on a purely proportional time axis, a bar per
+    try and a dashed gap per wait, 1px apart; only the last try has a 2px
+    floor. The header says how it ended and notes doubling backoff.
+  - Readers reject a status or owner outside its choices. A top-level
+    optional argument passed as null counts as omitted, as everywhere in the
+    evaluator, so Handoff("…", status: null) is Done; a null inside a row
+    (`tried`, `items`, `attempts`, an agent) is invalid. Only an omitted
+    field gets a default. Errors name the field's path and a bounded type
+    ("an object", "a list"), never the value. check_ui fails on any reader
+    error, nested ones and those an interaction reveals included; the
+    interaction is named by the field it changes ("After changing $more").
 
 Table, Chart and Metric take `source:`, a catalog param flagged `unlisted`:
 accepted, but left out of the signatures, since the reference states it once.
