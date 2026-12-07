@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import type { readStatus } from "../src/server/cli.ts";
-import { readLine, type TunnelStatus } from "../src/server/hookdeck.ts";
+import { readLine, stripQueries, type TunnelStatus } from "../src/server/hookdeck.ts";
 import { settingsDescriptors } from "../src/server/settings.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
@@ -164,9 +164,12 @@ describe("hookdeck listen tunnel", () => {
     const api = hookdeck.calls.filter(
       (c) => c.url.startsWith(HOOKDECK_API) && !c.url.startsWith(`${HOOKDECK_API}/requests`),
     );
+    // Then the same for the OAuth Source, whose connection reuses that destination (oauth.test.ts).
     expect(api.map((c) => `${c.method} ${c.url.slice(HOOKDECK_API.length)}`)).toEqual([
       "GET /sources?name=linear-agent",
       "GET /destinations?name=bb-linear-agent",
+      "POST /connections",
+      "GET /sources?name=linear-agent-oauth",
       "POST /connections",
     ]);
     expect(api[2]?.json).toEqual({
@@ -182,7 +185,7 @@ describe("hookdeck listen tunnel", () => {
     expect(call?.argv.slice(0, 4)).toEqual([
       "listen",
       String(port),
-      "linear-agent",
+      "linear-agent,linear-agent-oauth",
       "bb-linear-agent",
     ]);
     // No --path: with it, the CLI may pick among or rewrite other CLI destinations.
@@ -376,9 +379,15 @@ describe("hookdeck listen tunnel", () => {
   test("an existing connection that is already right is used without a write", async () => {
     const hookdeck = fakeLinear({
       hookdeck: createProject({
-        sources: [{ name: "linear-agent" }],
+        sources: [
+          { name: "linear-agent" },
+          { name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } },
+        ],
         destinations: [{ name: "mine", type: "CLI", config: { path: "/linear/webhook" } }],
-        connections: [{ name: "mine", source: "linear-agent", destination: "mine" }],
+        connections: [
+          { name: "mine", source: "linear-agent", destination: "mine" },
+          { name: "mine", source: "linear-agent-oauth", destination: "mine" },
+        ],
       }),
     });
     const { harness, dir } = await running(
@@ -387,7 +396,7 @@ describe("hookdeck listen tunnel", () => {
     );
     await waitFor(() => status(harness), connected);
     expect(hookdeck.calls.filter((c) => c.method === "POST")).toEqual([]);
-    expect(calls(dir)[0]?.argv.slice(2, 4)).toEqual(["linear-agent", "mine"]);
+    expect(calls(dir)[0]?.argv.slice(2, 4)).toEqual(["linear-agent,linear-agent-oauth", "mine"]);
   });
 
   const refused = async (seed: Parameters<typeof createProject>[0], connection: string) => {
@@ -700,6 +709,8 @@ describe("hookdeck listen output", () => {
   const base: TunnelStatus = {
     state: { state: "starting", pid: 7, since: 0 },
     sourceUrl: null,
+    oauthSourceUrl: null,
+    oauthError: null,
     connection: null,
     lastError: null,
     lastForward: null,
@@ -707,8 +718,9 @@ describe("hookdeck listen output", () => {
   };
 
   test("reads the lines hookdeck-cli a02b386 prints in compact mode", () => {
+    // Source URLs come from Hookdeck's API: the CLI prints one per Source.
     let s = readLine(base, "│  Requests to → https://hkdk.events/abc123", 1);
-    expect(s.sourceUrl).toBe("https://hkdk.events/abc123");
+    expect(s).toEqual(base);
     s = readLine(s, "\u001b[2mConnected. Waiting for events...\u001b[0m", 2);
     expect(s.state).toEqual({ state: "connected", pid: 7, since: 2 });
     s = readLine(
@@ -721,6 +733,29 @@ describe("hookdeck listen output", () => {
     expect(s.state.state).toBe("reconnecting");
     s = readLine(s, "ERROR: error while starting a new session", 5);
     expect(s.lastError).toBe("error while starting a new session");
+  });
+
+  test("query strings are removed from every URL in a line", () => {
+    expect(
+      stripQueries(
+        "12:00:01 [200] GET http://localhost:1/linear/webhook?code=abc&state=xyz (5ms) → https://inspect.hookdeck.com/?event_id=evt_1",
+      ),
+    ).toBe(
+      "12:00:01 [200] GET http://localhost:1/linear/webhook?[query-removed] (5ms) → https://inspect.hookdeck.com/?[query-removed]",
+    );
+    expect(
+      stripQueries(
+        '[ERROR] Failed to GET: GET "http://localhost:1/linear/webhook?code=abc": refused',
+      ),
+    ).toBe(
+      '[ERROR] Failed to GET: GET "http://localhost:1/linear/webhook?[query-removed]": refused',
+    );
+    const forward = readLine(
+      base,
+      stripQueries("12:00:01 [200] GET http://localhost:1/linear/webhook?code=a (5ms) → x"),
+      9,
+    );
+    expect(forward.lastForward).toEqual({ at: 9, status: 200, ms: 5 });
   });
 
   test("a forward after a reconnect means the CLI is connected again", () => {

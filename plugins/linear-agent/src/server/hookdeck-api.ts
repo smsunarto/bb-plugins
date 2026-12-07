@@ -11,15 +11,36 @@
  * mismatch is reported instead of repaired, since repairing would retarget
  * resources the user may rely on.
  *
+ * The OAuth Source (`ensureOAuthSource`) is a second Source, which accepts
+ * GET only, with a connection of the same name to that same CLI destination,
+ * so the one `hookdeck listen` forwards Linear's OAuth redirect too.
+ *
  * API: https://hookdeck.com/docs/api (GET /sources, GET /connections,
  * GET /destinations, POST /connections).
  */
 import { Option, Schema } from "effect";
-import { DEFAULT_CONNECTION, HOOKDECK_API_URL, WEBHOOK_PATH } from "./settings.ts";
+import {
+  DEFAULT_CONNECTION,
+  HOOKDECK_API_URL,
+  OAUTH_SOURCE_RESPONSE,
+  WEBHOOK_PATH,
+} from "./settings.ts";
 
 const TIMEOUT_MS = 15_000;
 
-const Source = Schema.Struct({ id: Schema.String, url: Schema.String });
+const Source = Schema.Struct({
+  id: Schema.String,
+  url: Schema.String,
+  /** Whether Hookdeck verifies a signature on each request; a browser redirect carries none. */
+  authenticated: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  config: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        allowed_http_methods: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+      }),
+    ),
+  ),
+});
 const Destination = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -40,9 +61,12 @@ export interface ConnectionRequest {
   connection: string;
 }
 
-/** The ids are what the replay of missed deliveries (hookdeck-replay.ts) filters on. */
+/**
+ * The ids are what the replay of missed deliveries (hookdeck-replay.ts)
+ * filters on; the OAuth Source's connection reuses `destinationId`.
+ */
 export type ConnectionResult =
-  | { ok: true; sourceUrl: string; sourceId: string; connectionId: string }
+  | { ok: true; sourceUrl: string; sourceId: string; connectionId: string; destinationId: string }
   | { ok: false; error: string };
 
 class ApiFailure extends Error {}
@@ -55,31 +79,23 @@ function mismatch(connection: string, destination: typeof Destination.Type): str
   return `Hookdeck ${connection} sends to ${destination.type ?? "a"} destination ${destination.name}${at}, not the CLI path ${WEBHOOK_PATH}; set hookdeckConnection to a new name`;
 }
 
-/**
- * Finds or creates the plugin's connection and returns the Source URL. Creates
- * the Source, the connection and its CLI destination only when missing. The
- * key goes to Hookdeck's API only; tests replace `fetch`. Aborting `signal`
- * aborts the request in flight and every later one.
- */
-export async function ensureConnection(
-  fetch: typeof globalThis.fetch,
-  request: ConnectionRequest,
-  signal: AbortSignal,
-): Promise<ConnectionResult> {
-  const name = request.connection || DEFAULT_CONNECTION;
-  const call = async <S extends Schema.Top & { readonly DecodingServices: never }>(
-    method: "GET" | "POST",
-    path: string,
-    schema: S,
-    body?: unknown,
-  ): Promise<S["Type"]> => {
+type Call = <S extends Schema.Top & { readonly DecodingServices: never }>(
+  method: "GET" | "POST",
+  path: string,
+  schema: S,
+  body?: unknown,
+) => Promise<S["Type"]>;
+
+/** Hookdeck API calls with `apiKey`; every failure is an ApiFailure. Aborting `signal` aborts them all. */
+function client(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSignal): Call {
+  return async (method, path, schema, body) => {
     let response: Response;
     let text: string;
     try {
       response = await fetch(`${HOOKDECK_API_URL}${path}`, {
         method,
         headers: {
-          authorization: `Bearer ${request.apiKey}`,
+          authorization: `Bearer ${apiKey}`,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -107,8 +123,23 @@ export async function ensureConnection(
     }
     return decoded.value;
   };
-  const query = (params: Record<string, string>) => `?${new URLSearchParams(params)}`;
+}
 
+const query = (params: Record<string, string>) => `?${new URLSearchParams(params)}`;
+
+/**
+ * Finds or creates the plugin's connection and returns the Source URL. Creates
+ * the Source, the connection and its CLI destination only when missing. The
+ * key goes to Hookdeck's API only; tests replace `fetch`. Aborting `signal`
+ * aborts the request in flight and every later one.
+ */
+export async function ensureConnection(
+  fetch: typeof globalThis.fetch,
+  request: ConnectionRequest,
+  signal: AbortSignal,
+): Promise<ConnectionResult> {
+  const name = request.connection || DEFAULT_CONNECTION;
+  const call = client(fetch, request.apiKey, signal);
   try {
     const [source] = (await call("GET", `/sources${query({ name: request.source })}`, list(Source)))
       .models;
@@ -119,7 +150,13 @@ export async function ensureConnection(
       if (existing !== undefined) {
         const error = mismatch(`connection ${name}`, existing.destination);
         return error === null
-          ? { ok: true, sourceUrl: source.url, sourceId: source.id, connectionId: existing.id }
+          ? {
+              ok: true,
+              sourceUrl: source.url,
+              sourceId: source.id,
+              connectionId: existing.id,
+              destinationId: existing.destination.id,
+            }
           : { ok: false, error };
       }
     }
@@ -143,8 +180,86 @@ export async function ensureConnection(
           sourceUrl: created.source.url,
           sourceId: created.source.id,
           connectionId: created.id,
+          destinationId: created.destination.id,
         }
       : { ok: false, error };
+  } catch (error) {
+    if (error instanceof ApiFailure) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+export interface OAuthSourceRequest {
+  apiKey: string;
+  /** The OAuth Source's name. */
+  source: string;
+  /** The webhook connection's name, which the OAuth Source's connection shares. */
+  connection: string;
+  /** The webhook connection's CLI destination, which the OAuth connection reuses. */
+  destinationId: string;
+}
+
+export type OAuthSourceResult = { ok: true; sourceUrl: string } | { ok: false; error: string };
+
+/**
+ * Finds or creates the OAuth Source and its connection to the webhook
+ * connection's CLI destination, and returns the Source URL: the OAuth
+ * callback URL. A new Source accepts GET only and answers the browser with
+ * OAUTH_SOURCE_RESPONSE. An existing Source is checked, never changed: it
+ * must accept GET and verify no signature, which a redirect cannot carry.
+ */
+export async function ensureOAuthSource(
+  fetch: typeof globalThis.fetch,
+  request: OAuthSourceRequest,
+  signal: AbortSignal,
+): Promise<OAuthSourceResult> {
+  const name = request.connection || DEFAULT_CONNECTION;
+  const call = client(fetch, request.apiKey, signal);
+  const fix = "set hookdeckOAuthSource to a new name";
+  try {
+    const [source] = (await call("GET", `/sources${query({ name: request.source })}`, list(Source)))
+      .models;
+    if (source !== undefined) {
+      // Hookdeck may leave `config` out of a listed Source; only a list without GET refuses.
+      const methods = source.config?.allowed_http_methods;
+      if (methods && !methods.includes("GET")) {
+        return {
+          ok: false,
+          error: `Hookdeck source ${request.source} does not accept GET, which Linear's redirect uses; ${fix}`,
+        };
+      }
+      if (source.authenticated === true) {
+        return {
+          ok: false,
+          error: `Hookdeck source ${request.source} verifies signatures, which Linear's redirect does not carry; ${fix}`,
+        };
+      }
+      const [existing] = (
+        await call("GET", `/connections${query({ name, source_id: source.id })}`, list(Connection))
+      ).models;
+      if (existing !== undefined) {
+        const error = mismatch(`connection ${name} on ${request.source}`, existing.destination);
+        return error === null ? { ok: true, sourceUrl: source.url } : { ok: false, error };
+      }
+    }
+    const created = await call("POST", "/connections", Connection, {
+      name,
+      ...(source === undefined
+        ? {
+            source: {
+              name: request.source,
+              type: "WEBHOOK",
+              config: {
+                allowed_http_methods: ["GET"],
+                custom_response: { content_type: "text", body: OAUTH_SOURCE_RESPONSE },
+              },
+            },
+          }
+        : { source_id: source.id }),
+      destination_id: request.destinationId,
+    });
+    const error = mismatch(`connection ${name} on ${request.source}`, created.destination);
+    return error === null ? { ok: true, sourceUrl: created.source.url } : { ok: false, error };
   } catch (error) {
     if (error instanceof ApiFailure) return { ok: false, error: error.message };
     throw error;

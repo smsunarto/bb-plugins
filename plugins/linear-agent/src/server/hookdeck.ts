@@ -12,7 +12,13 @@
  *
  * Before each run the plugin checks the CLI's version and makes sure its own
  * connection exists (hookdeck-api.ts), so the CLI never chooses or rewrites a
- * destination. Health comes first from the process: it runs or it exited.
+ * destination. The same run also listens on the OAuth Source, which forwards
+ * Linear's install redirect (a GET with `code` and `state`) to the same
+ * listener. A problem with the OAuth Source never stops webhooks: the CLI then
+ * listens on the webhook Source alone and status shows why.
+ *
+ * Forwarded URLs carry the redirect's `code` and `state`, so every CLI line
+ * has its query strings removed before it is logged or parsed. Health comes first from the process: it runs or it exited.
  * Parsed output only adds detail (connected or reconnecting, the last
  * forward, the last error), and a line it does not recognise never changes
  * the state.
@@ -28,13 +34,15 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { experimental_hostToolchain as hostToolchain } from "@get-bb/plugin-sdk/process";
 import { Effect, Fiber, Option, Schema, Stream, SubscriptionRef } from "effect";
-import { ensureConnection } from "./hookdeck-api.ts";
+import { ensureConnection, ensureOAuthSource } from "./hookdeck-api.ts";
 import { DEFAULT_CONNECTION } from "./settings.ts";
 
 /** What the tunnel needs; null while unconfigured or before the listener is up. */
 export interface TunnelConfig {
   apiKey: string;
   source: string;
+  /** The Source Linear's OAuth redirect goes to. */
+  oauthSource: string;
   connection: string;
   command: string;
   port: number;
@@ -59,6 +67,10 @@ export interface TunnelStatus {
   state: TunnelState;
   /** The Hookdeck Source URL: the webhook URL to give Linear. */
   sourceUrl: string | null;
+  /** The OAuth Source URL: the callback URL to register on the Linear OAuth app. */
+  oauthSourceUrl: string | null;
+  /** Why the OAuth Source is not set up, so the CLI listens on the webhook Source alone. */
+  oauthError: string | null;
   /** The Source and connection ids the CLI listens on, once set up. */
   connection: { sourceId: string; connectionId: string } | null;
   lastError: string | null;
@@ -82,6 +94,12 @@ export interface TunnelDeps {
 /** Waits after the CLI exits or is missing: 2, 4, 8 … seconds, at most a minute. */
 export const restartDelayMs = (failures: number) =>
   Math.min(2_000 * 2 ** Math.max(0, failures - 1), 60_000);
+/**
+ * Waits before setting up the OAuth Source again while the CLI listens on the
+ * webhook Source alone: 5, 10, 20 … seconds, at most 5 minutes.
+ */
+export const oauthRetryDelayMs = (attempt: number) =>
+  Math.min(5_000 * 2 ** Math.max(0, attempt - 1), 5 * 60_000);
 /** How long SIGTERM gets before SIGKILL. */
 const STOP_GRACE_MS = 3_000;
 /**
@@ -94,11 +112,20 @@ export const MIN_CLI_VERSION = [2, 6, 0] as const;
 // eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
-/** Applies one line of `hookdeck listen --output compact` output to `status`. */
+/**
+ * Removes the query string of every URL in a CLI line: the CLI prints each
+ * forwarded URL whole, and the OAuth redirect's query holds `code` and `state`.
+ */
+export const stripQueries = (line: string) =>
+  line.replace(/(https?:\/\/[^\s?#"]*)\?[^\s"#]*/gu, "$1?[query-removed]");
+
+/**
+ * Applies one line of `hookdeck listen --output compact` output to `status`.
+ * The Source URLs come from Hookdeck's API (`prepare`), never from output: the
+ * CLI prints one per Source it listens on.
+ */
 export function readLine(status: TunnelStatus, raw: string, now: number): TunnelStatus {
   const line = raw.replace(ANSI, "").trim();
-  const sourceUrl = /Requests? (?:to|sents to) → (https?:\/\/\S+)/u.exec(line)?.[1];
-  if (sourceUrl) return { ...status, sourceUrl };
   const { state } = status;
   const pid = "pid" in state ? state.pid : null;
   if (pid !== null && line.startsWith("Connected.")) {
@@ -290,11 +317,12 @@ function checkVersion(directory: string, command: string): Effect.Effect<string 
  * `hookdeck listen` on the plugin's connection only, in compact output. No
  * `--path`: the connection's CLI destination already holds WEBHOOK_PATH.
  */
-function listenArgs(config: TunnelConfig, configFile: string): string[] {
+function listenArgs(config: TunnelConfig, configFile: string, oauth: boolean): string[] {
   return [
     "listen",
     String(config.port),
-    config.source,
+    // The connection name below picks the plugin's connection on each Source.
+    oauth ? `${config.source},${config.oauthSource}` : config.source,
     config.connection || DEFAULT_CONNECTION,
     "--output",
     "compact",
@@ -327,17 +355,18 @@ const runOnce = (
   tracker: Tracker,
   config: TunnelConfig,
   command: string,
+  oauth: boolean,
 ): Effect.Effect<Exit> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const redact = (line: string) => line.split(config.apiKey).join("[redacted]");
+      const redact = (line: string) => stripQueries(line.split(config.apiKey).join("[redacted]"));
       const configFile = configFor(deps.directory, config.apiKey);
       const pidFile = join(deps.directory, "listen.pid");
       // The exit and error listeners go on in the same tick as spawn(): Node
       // emits a spawn failure on the next tick, and unheard it would throw.
       const { child, exit } = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const process = spawn(command, listenArgs(config, configFile), {
+          const process = spawn(command, listenArgs(config, configFile, oauth), {
             stdio: ["ignore", "pipe", "pipe"],
             // Its own process group, which stop() signals as a whole.
             detached: true,
@@ -390,12 +419,82 @@ const runOnce = (
     }),
   );
 
+/** Finds or creates the OAuth Source (hookdeck-api.ts), with the key removed from any error. */
+const setUpOAuth = (deps: TunnelDeps, config: TunnelConfig, destinationId: string) =>
+  Effect.promise((signal) =>
+    ensureOAuthSource(
+      deps.fetch,
+      {
+        apiKey: config.apiKey,
+        source: config.oauthSource,
+        connection: config.connection,
+        destinationId,
+      },
+      signal,
+    ),
+  ).pipe(
+    Effect.map((oauth) =>
+      oauth.ok
+        ? oauth
+        : { ok: false as const, error: oauth.error.split(config.apiKey).join("[redacted]") },
+    ),
+  );
+
+/**
+ * While the CLI listens on the webhook Source alone, sets up the OAuth Source
+ * again with backoff, and returns once it is ready, so the lifecycle restarts
+ * the CLI on both Sources. Webhooks keep flowing meanwhile.
+ */
+const retryOAuth = (
+  deps: TunnelDeps,
+  tracker: Tracker,
+  config: TunnelConfig,
+  destinationId: string,
+) =>
+  Effect.gen(function* () {
+    for (let attempt = 1; ; attempt += 1) {
+      yield* Effect.sleep(oauthRetryDelayMs(attempt));
+      const oauth = yield* setUpOAuth(deps, config, destinationId);
+      if (oauth.ok) return "oauth-ready" as const;
+      tracker.set({ ...tracker.get(), oauthError: oauth.error });
+    }
+  });
+
+/**
+ * Runs the CLI until it exits. Without the OAuth Source it listens on the
+ * webhook Source alone, and stops early with "oauth-ready" once a retry has
+ * set the OAuth Source up.
+ */
+const listen = (deps: TunnelDeps, tracker: Tracker, config: TunnelConfig, prepared: Ready) => {
+  const run = runOnce(deps, tracker, config, prepared.command, prepared.oauth.ok);
+  return prepared.oauth.ok
+    ? run
+    : Effect.raceFirst(run, retryOAuth(deps, tracker, config, prepared.destinationId));
+};
+
+/** The status once `prepare` succeeded: both Source URLs, or why the OAuth Source is missing. */
+function ready(status: TunnelStatus, prepared: Ready): TunnelStatus {
+  const { oauth } = prepared;
+  return {
+    ...status,
+    sourceUrl: prepared.sourceUrl,
+    oauthSourceUrl: oauth.ok ? oauth.sourceUrl : null,
+    oauthError: oauth.ok ? null : oauth.error,
+    connection: prepared.connection,
+  };
+}
+
+type Ready = Extract<Prepared, { ok: true }>;
+
 type Prepared =
   | {
       ok: true;
       command: string;
       sourceUrl: string;
       connection: { sourceId: string; connectionId: string };
+      /** The webhook connection's CLI destination, which the OAuth connection reuses. */
+      destinationId: string;
+      oauth: { ok: true; sourceUrl: string } | { ok: false; error: string };
     }
   | { ok: false; state: "not-installed" | "setup-failed"; error: string };
 
@@ -430,6 +529,8 @@ const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared
       command,
       sourceUrl: connection.sourceUrl,
       connection: { sourceId: connection.sourceId, connectionId: connection.connectionId },
+      destinationId: connection.destinationId,
+      oauth: yield* setUpOAuth(deps, config, connection.destinationId),
     } as const;
   });
 
@@ -459,6 +560,8 @@ function exitLine(exit: Exit, lastError: string | null, delayMs: number): string
 const STOPPED: TunnelStatus = {
   state: { state: "stopped" },
   sourceUrl: null,
+  oauthSourceUrl: null,
+  oauthError: null,
   connection: null,
   lastError: null,
   lastForward: null,
@@ -479,6 +582,8 @@ const lifecycle = (
     tracker.set({
       ...tracker.get(),
       sourceUrl: null,
+      oauthSourceUrl: null,
+      oauthError: null,
       connection: null,
       lastError: null,
       lastForward: null,
@@ -500,13 +605,12 @@ const lifecycle = (
         yield* Effect.sleep(delay);
         continue;
       }
-      tracker.set({
-        ...tracker.get(),
-        sourceUrl: prepared.sourceUrl,
-        connection: prepared.connection,
-      });
+      if (!prepared.oauth.ok && failures === 0) yield* Effect.logError(prepared.oauth.error);
+      tracker.set(ready(tracker.get(), prepared));
       const startedAt = deps.now();
-      const exit = yield* runOnce(deps, tracker, config, prepared.command);
+      const exit = yield* listen(deps, tracker, config, prepared);
+      // The OAuth Source is ready: the CLI stopped, and starts again on both Sources.
+      if (exit === "oauth-ready") continue;
       // A CLI that ran a while before exiting starts the backoff over.
       if (deps.now() - startedAt > 60_000) failures = 0;
       const delay = backOff();

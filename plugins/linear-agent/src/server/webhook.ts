@@ -5,6 +5,11 @@
  * WEBHOOK_PATH only, verifies Linear's HMAC over the raw body, drops
  * redeliveries, rejects stale timestamps, and appends each accepted delivery
  * to the event log before it answers 200.
+ *
+ * GET on WEBHOOK_PATH is Linear's OAuth redirect, which the OAuth Source
+ * forwards (see hookdeck-api.ts); `oauthCallback` handles it. Anyone who can
+ * reach a Hookdeck Source can send one, so the single-use `state` is its only
+ * authentication, and its answer goes to Hookdeck, never to the browser.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -133,6 +138,8 @@ export interface ListenerDeps {
   log: (line: string) => void;
   /** Called after an event is logged, to wake the session worker. Must not block. */
   appended?: () => void;
+  /** Handles Linear's OAuth redirect from its query; absent, GET is refused. */
+  oauthCallback?: (query: URLSearchParams) => Promise<{ status: number; body: string }>;
 }
 
 function send(response: ServerResponse, status: number, body: string): void {
@@ -182,13 +189,32 @@ function rejectionLogger(deps: ListenerDeps) {
   };
 }
 
+/** Answers Linear's OAuth redirect; a failure that escapes the callback answers 500. */
+async function answerOAuth(
+  callback: NonNullable<ListenerDeps["oauthCallback"]>,
+  search: string,
+  response: ServerResponse,
+  log: (line: string) => void,
+): Promise<void> {
+  try {
+    const answer = await callback(new URLSearchParams(search));
+    send(response, answer.status, answer.body);
+  } catch (error) {
+    log(`OAuth callback failed: ${error instanceof Error ? error.message : String(error)}`);
+    send(response, 500, "internal error");
+  }
+}
+
 function handler(deps: ListenerDeps) {
   const logRejection = rejectionLogger(deps);
   return async (request: IncomingMessage, response: ServerResponse) => {
-    const path = (request.url ?? "").split("?")[0];
+    const [path, search = ""] = (request.url ?? "").split(/\?(.*)/su);
     if (path !== WEBHOOK_PATH) return send(response, 404, "not found");
+    if (request.method === "GET" && deps.oauthCallback !== undefined) {
+      return answerOAuth(deps.oauthCallback, search, response, deps.log);
+    }
     if (request.method !== "POST") {
-      response.setHeader("allow", "POST");
+      response.setHeader("allow", deps.oauthCallback === undefined ? "POST" : "GET, POST");
       return send(response, 405, "method not allowed");
     }
     try {

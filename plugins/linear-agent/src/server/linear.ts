@@ -20,7 +20,7 @@ import {
   Viewer,
 } from "./linear-http.ts";
 import { type Admission, DEFAULT_BLOCK_MS, RateGate } from "./rate-gate.ts";
-import { callbackUrl, type Settings } from "./settings.ts";
+import type { Settings } from "./settings.ts";
 import type { Installation, Store } from "./store.ts";
 
 /** The scheduled refresh renews tokens that expire within this window. */
@@ -38,13 +38,21 @@ export interface LinearDeps {
   now: () => number;
   store: Store;
   settings: () => Promise<Settings>;
-  /** bb's configured app URL, the default OAuth redirect base. */
-  appUrl: () => string | null;
+  /**
+   * The OAuth callback URL Linear redirects to (the OAuth Source's URL), or
+   * why an install cannot be started now.
+   */
+  redirectUri: () => { ok: true; url: string } | { ok: false; error: string };
 }
 
-/** An install or a callback could not proceed; `message` is safe to show. */
+/**
+ * An install or a callback could not proceed; `message` is safe to show.
+ * `badState` marks a callback whose state was unknown, used or expired: it
+ * proves nothing about who sent it, so it is not reported as an install attempt.
+ */
 export class InstallError extends Schema.TaggedError<InstallError>()("InstallError", {
   message: Schema.String,
+  badState: Schema.optional(Schema.Boolean),
 }) {}
 
 /**
@@ -76,6 +84,8 @@ export class Linear extends Context.Service<
   {
     /** Records a single-use state and returns the URL that installs the app. */
     startInstall(): Effect.Effect<{ url: string; redirectUri: string }, InstallError>;
+    /** Consumes the state of a redirect in which Linear reports a denial; whether it was valid. */
+    denyInstall(state: string): Effect.Effect<boolean>;
     /** Finishes the install Linear redirected back with. */
     completeInstall(callback: {
       code: string;
@@ -262,13 +272,9 @@ export class Linear extends Context.Service<
                 "Set clientId and clientSecret first: `bb plugin config linear-agent set clientId <id>`.",
             });
           }
-          const redirectUri = callbackUrl(settings, deps.appUrl());
-          if (redirectUri === null) {
-            return yield* new InstallError({
-              message:
-                "bb has no app URL to redirect to; set oauthRedirectBaseUrl with `bb plugin config linear-agent set oauthRedirectBaseUrl <url>`.",
-            });
-          }
+          const redirect = deps.redirectUri();
+          if (!redirect.ok) return yield* new InstallError({ message: redirect.error });
+          const redirectUri = redirect.url;
           const state = randomBytes(32).toString("base64url");
           store.putOAuthState(state, redirectUri, now());
           const url = new URL(LINEAR_AUTHORIZE_URL);
@@ -294,6 +300,7 @@ export class Linear extends Context.Service<
             return yield* new InstallError({
               message:
                 "This install link expired or was already used. Run `bb linear install` again.",
+              badState: true,
             });
           }
           const client = clientOf(yield* Effect.promise(deps.settings));
@@ -411,6 +418,7 @@ export class Linear extends Context.Service<
 
         return Linear.of({
           startInstall,
+          denyInstall: (state) => Effect.sync(() => store.takeOAuthState(state, now()) !== null),
           completeInstall,
           accessToken: (organizationId) => tokenFor(organizationId, null),
           refreshDue,

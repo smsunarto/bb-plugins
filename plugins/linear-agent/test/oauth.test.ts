@@ -1,9 +1,15 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { OAUTH_SOURCE_RESPONSE } from "../src/server/settings.ts";
+import { createProject } from "./fake-hookdeck-api.mjs";
 import {
+  connectTunnel,
   DAY_MS,
   fakeLinear,
   identityReply,
   loadPlugin,
+  oauthRedirect,
   SECRETS,
   seedInstall,
   T0,
@@ -30,92 +36,321 @@ const tokenGrant = (n: number) => ({
   },
 });
 
+/** Loads the plugin with the listener and the tunnel running and connected. */
+async function connected(options: Parameters<typeof loadPlugin>[0]) {
+  const loaded = await load(options);
+  const tunnel = await connectTunnel(loaded, (dispose) => disposers.push(dispose));
+  return { ...loaded, ...tunnel };
+}
+
+async function startInstall(harness: Awaited<ReturnType<typeof load>>["harness"]) {
+  const printed = await harness.behavior.runCli(["install", "--json"]);
+  expect(printed.exitCode).toBe(0);
+  const parsed = JSON.parse(printed.stdout) as { authorizeUrl: string; redirectUri: string };
+  return { ...parsed, state: new URL(parsed.authorizeUrl).searchParams.get("state") ?? "" };
+}
+
+type Status = {
+  oauthCallbackUrl: string | null;
+  oauth: {
+    source: string;
+    error: string | null;
+    lastCallback: { at: string; ok: boolean; message: string } | null;
+  };
+  hookdeck: { state: { state: string }; lastForward: { status: number } | null };
+};
+const readStatus = async (harness: Awaited<ReturnType<typeof load>>["harness"]) =>
+  JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as Status;
+
+async function until<T>(
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
+  { attempts = 300 } = {},
+): Promise<T> {
+  let value = await read();
+  for (let i = 0; i < attempts && !done(value); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    value = await read();
+  }
+  if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)}`);
+  return value;
+}
+
+/** The fake CLI's runs, from its calls.jsonl. */
+const listenRuns = (dir: string) =>
+  readFileSync(join(dir, "calls.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { argv: string[] });
+
 describe("bb linear install", () => {
-  test("prints an actor=app authorize URL and the callback stores the workspace's tokens", async () => {
-    const linear = fakeLinear({
-      token: () => tokenGrant(1),
-      graphql: ({ token }) => (token === "access-1" ? identityReply : { status: 401, body: {} }),
-    });
-    const { harness, store } = await load({ fetch: linear.fetch });
+  test(
+    "prints an actor=app authorize URL that redirects to the OAuth Source, and the redirect Hookdeck forwards stores the tokens",
+    { timeout: 15_000 },
+    async () => {
+      const linear = fakeLinear({
+        token: () => tokenGrant(1),
+        graphql: ({ token }) => (token === "access-1" ? identityReply : { status: 401, body: {} }),
+      });
+      const { harness, store, dir } = await connected({ fetch: linear.fetch });
 
-    const printed = await harness.behavior.runCli(["install", "--json"]);
-    expect(printed.exitCode).toBe(0);
-    const { authorizeUrl, redirectUri } = JSON.parse(printed.stdout) as {
-      authorizeUrl: string;
-      redirectUri: string;
-    };
-    const url = new URL(authorizeUrl);
-    expect(url.origin + url.pathname).toBe("https://linear.app/oauth/authorize");
-    expect(url.searchParams.get("actor")).toBe("app");
-    expect(url.searchParams.get("scope")).toBe("read,write,app:assignable,app:mentionable");
-    expect(url.searchParams.get("client_id")).toBe("client-123");
-    expect(url.searchParams.get("response_type")).toBe("code");
-    expect(redirectUri).toBe(
-      "https://bb.example.com/api/v1/plugins/linear-agent/http/oauth/callback",
+      const { authorizeUrl, redirectUri, state } = await startInstall(harness);
+      const url = new URL(authorizeUrl);
+      expect(url.origin + url.pathname).toBe("https://linear.app/oauth/authorize");
+      expect(url.searchParams.get("actor")).toBe("app");
+      expect(url.searchParams.get("scope")).toBe("read,write,app:assignable,app:mentionable");
+      expect(url.searchParams.get("client_id")).toBe("client-123");
+      expect(url.searchParams.get("response_type")).toBe("code");
+      // The OAuth Source's URL, not a bb URL: the browser needs no bb session.
+      expect(redirectUri).toBe("https://hkdk.events/fake-linear-agent-oauth");
+      expect(url.searchParams.get("redirect_uri")).toBe(redirectUri);
+      expect(state.length).toBeGreaterThanOrEqual(43);
+      expect((await readStatus(harness)).oauthCallbackUrl).toBe(redirectUri);
+
+      // The browser's GET reaches the OAuth Source; the fake CLI forwards it as Hookdeck does.
+      writeFileSync(
+        join(dir, "deliver-oauth.json"),
+        JSON.stringify({
+          method: "GET",
+          source: "linear-agent-oauth",
+          query: `code=SENTINEL-code-4b1d&state=${encodeURIComponent(state)}`,
+          headers: {},
+        }),
+      );
+      const shown = await until(
+        () => readStatus(harness),
+        (s) => s.oauth.lastCallback !== null && s.hookdeck.lastForward !== null,
+      );
+      expect(shown.oauth.lastCallback).toMatchObject({
+        ok: true,
+        message: "Installed in the Linear workspace Acme as bb.",
+      });
+      expect(shown.hookdeck.lastForward?.status).toBe(200);
+
+      const [exchange] = linear.tokenCalls();
+      expect(exchange?.form).toEqual({
+        grant_type: "authorization_code",
+        code: "SENTINEL-code-4b1d",
+        redirect_uri: redirectUri,
+        client_id: "client-123",
+        client_secret: expect.any(String),
+      });
+      expect(store.installation("org-1")).toMatchObject({
+        organizationName: "Acme",
+        appUserId: "app-user-1",
+        accessToken: "access-1",
+        refreshToken: "refresh-1",
+        expiresAt: T0 + 86_399_000,
+        refreshState: "ok",
+      });
+      // The CLI prints the forwarded URL whole; neither code nor state reaches the log or status.
+      const text = [
+        ...harness.inspection.logEntries.map((entry) => entry.message),
+        (await harness.behavior.runCli(["status"])).stdout,
+      ].join("\n");
+      expect(text).toContain("GET http://localhost:");
+      expect(text).toContain("?[query-removed]");
+      expect(text).not.toContain("SENTINEL-code-4b1d");
+      expect(text).not.toContain(state);
+      expect(text).toContain("Last install callback: ");
+    },
+  );
+
+  test("the tunnel listens on both Sources, and a new OAuth Source accepts GET only and reuses the CLI destination", async () => {
+    const project = createProject();
+    const hookdeck = fakeLinear({ hookdeck: project });
+    const { harness, dir } = await connected({ fetch: hookdeck.fetch });
+    const [run] = listenRuns(dir);
+    expect(run?.argv.slice(2, 4)).toEqual(["linear-agent,linear-agent-oauth", "bb-linear-agent"]);
+    const posts = hookdeck.calls.filter(
+      (c) => c.method === "POST" && c.url.endsWith("/connections"),
     );
-    expect(url.searchParams.get("redirect_uri")).toBe(redirectUri);
-    const state = url.searchParams.get("state") ?? "";
-    expect(state.length).toBeGreaterThanOrEqual(43);
-
-    const callback = await harness.behavior.fetchHttp(
-      "GET",
-      `/oauth/callback?code=the-code&state=${encodeURIComponent(state)}`,
+    expect(posts).toHaveLength(2);
+    const webhook = project.connections.find((c) => c.source.name === "linear-agent");
+    expect(posts[1]?.json).toEqual({
+      name: "bb-linear-agent",
+      source: {
+        name: "linear-agent-oauth",
+        type: "WEBHOOK",
+        config: {
+          allowed_http_methods: ["GET"],
+          custom_response: { content_type: "text", body: OAUTH_SOURCE_RESPONSE },
+        },
+      },
+      destination_id: webhook?.destination.id,
+    });
+    expect(OAUTH_SOURCE_RESPONSE.length).toBeLessThanOrEqual(1000);
+    const text = (await harness.behavior.runCli(["status"])).stdout;
+    expect(text).toContain(
+      "OAuth callback URL (register it on the Linear OAuth app): https://hkdk.events/fake-linear-agent-oauth",
     );
-    expect(callback.status).toBe(200);
-    expect(await callback.text()).toContain("Acme");
+  });
 
-    const [exchange] = linear.tokenCalls();
-    expect(exchange?.form).toEqual({
-      grant_type: "authorization_code",
-      code: "the-code",
-      redirect_uri: redirectUri,
-      client_id: "client-123",
-      client_secret: expect.any(String),
+  test("an OAuth Source that refuses GET leaves webhooks running and install refused with the reason", async () => {
+    const project = createProject({ sources: [{ name: "linear-agent-oauth" }] });
+    const { harness, dir } = await connected({ fetch: fakeLinear({ hookdeck: project }).fetch });
+    const [run] = listenRuns(dir);
+    expect(run?.argv.slice(2, 4)).toEqual(["linear-agent", "bb-linear-agent"]);
+    const shown = await readStatus(harness);
+    expect(shown.hookdeck.state.state).toBe("connected");
+    expect(shown.oauthCallbackUrl).toBeNull();
+    expect(shown.oauth.error).toContain("does not accept GET");
+    const refused = await harness.behavior.runCli(["install"]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain("does not accept GET");
+    expect((await harness.behavior.runCli(["status"])).stdout).toContain(
+      "OAuth source NOT SET UP: Hookdeck source linear-agent-oauth does not accept GET",
+    );
+  });
+
+  test("an existing OAuth Source listed without its config is used", async () => {
+    const project = createProject({
+      sources: [{ name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } }],
     });
-    const install = store.installation("org-1");
-    expect(install).toMatchObject({
-      organizationName: "Acme",
-      appUserId: "app-user-1",
-      accessToken: "access-1",
-      refreshToken: "refresh-1",
-      expiresAt: T0 + 86_399_000,
-      refreshState: "ok",
+    // Hookdeck's Source model does not require `config`; a list may leave it out.
+    const hookdeck = fakeLinear({
+      hookdeck: {
+        handle: async (method, url, body) => {
+          const reply = await project.handle(method, url, body);
+          if (method !== "GET" || !url.startsWith("/sources")) return reply;
+          const listed = reply.body as { models: Array<Record<string, unknown>> };
+          return {
+            ...reply,
+            body: {
+              ...listed,
+              models: listed.models.map((model) =>
+                Object.fromEntries(Object.entries(model).filter(([key]) => key !== "config")),
+              ),
+            },
+          };
+        },
+      },
     });
+    const { harness, dir } = await connected({ fetch: hookdeck.fetch });
+    expect((await readStatus(harness)).oauthCallbackUrl).toBe(
+      "https://hkdk.events/fake-linear-agent-oauth",
+    );
+    expect(listenRuns(dir)[0]?.argv[2]).toBe("linear-agent,linear-agent-oauth");
+  });
+
+  test(
+    "an OAuth Source that failed to set up is retried while webhooks run, then the CLI listens on both",
+    { timeout: 20_000 },
+    async () => {
+      const project = createProject();
+      let outage = 1;
+      const hookdeck = fakeLinear({
+        hookdeck: {
+          handle: (method, url, body) => {
+            if (url === "/sources?name=linear-agent-oauth" && outage > 0) {
+              outage -= 1;
+              return { status: 503, body: { message: "unavailable" } };
+            }
+            return project.handle(method, url, body);
+          },
+        },
+      });
+      const { harness, dir } = await connected({ fetch: hookdeck.fetch });
+      const first = await readStatus(harness);
+      expect(first.oauth.error).toContain("HTTP 503");
+      expect(listenRuns(dir)[0]?.argv[2]).toBe("linear-agent");
+      const ready = await until(
+        () => readStatus(harness),
+        (s) => s.oauthCallbackUrl !== null && s.hookdeck.state.state === "connected",
+        { attempts: 600 },
+      );
+      expect(ready.oauth.error).toBeNull();
+      expect(listenRuns(dir).at(-1)?.argv[2]).toBe("linear-agent,linear-agent-oauth");
+    },
+  );
+
+  test("an OAuth Source that verifies signatures is not used", async () => {
+    const project = createProject({
+      sources: [
+        {
+          name: "linear-agent-oauth",
+          authenticated: true,
+          config: { allowed_http_methods: ["GET"] },
+        },
+      ],
+    });
+    const { harness } = await connected({ fetch: fakeLinear({ hookdeck: project }).fetch });
+    expect((await readStatus(harness)).oauth.error).toContain("verifies signatures");
+  });
+
+  test("install is refused while the tunnel is not connected", async () => {
+    const { harness } = await load({});
+    const refused = await harness.behavior.runCli(["install"]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain("the Hookdeck tunnel is stopped");
   });
 
   test("a state works once, and an unknown or expired one never reaches Linear", async () => {
     const linear = fakeLinear({ token: () => tokenGrant(1), graphql: () => identityReply });
     const clock = { now: T0 };
-    const { harness } = await load({ fetch: linear.fetch, clock });
+    const { harness, port } = await connected({ fetch: linear.fetch, clock });
 
-    const first = JSON.parse((await harness.behavior.runCli(["install", "--json"])).stdout);
-    const state = new URL(first.authorizeUrl).searchParams.get("state");
-    const ok = await harness.behavior.fetchHttp("GET", `/oauth/callback?code=c&state=${state}`);
-    expect(ok.status).toBe(200);
-    const replay = await harness.behavior.fetchHttp("GET", `/oauth/callback?code=c&state=${state}`);
-    expect(replay.status).toBe(400);
-    const forged = await harness.behavior.fetchHttp("GET", "/oauth/callback?code=c&state=forged");
-    expect(forged.status).toBe(400);
+    const { state } = await startInstall(harness);
+    expect((await oauthRedirect(port, `code=c&state=${state}`)).status).toBe(200);
+    expect((await oauthRedirect(port, `code=c&state=${state}`)).status).toBe(400);
+    const forged = "f".repeat(43);
+    expect((await oauthRedirect(port, `code=c&state=${forged}`)).status).toBe(400);
+    expect((await oauthRedirect(port, "code=c&state=short")).status).toBe(400);
+    expect((await oauthRedirect(port, `state=${forged}`)).status).toBe(400);
 
-    const second = JSON.parse((await harness.behavior.runCli(["install", "--json"])).stdout);
+    const second = await startInstall(harness);
     clock.now += 16 * 60_000;
-    const expired = await harness.behavior.fetchHttp(
-      "GET",
-      `/oauth/callback?code=c&state=${new URL(second.authorizeUrl).searchParams.get("state")}`,
-    );
-    expect(expired.status).toBe(400);
+    expect((await oauthRedirect(port, `code=c&state=${second.state}`)).status).toBe(400);
     expect(linear.tokenCalls()).toHaveLength(1);
+    // Only the callback with a valid state is reported.
+    expect((await readStatus(harness)).oauth.lastCallback).toMatchObject({ ok: true });
   });
 
-  test("a denied install and a reflected error_description are answered without echoing input", async () => {
-    const { harness } = await load({});
-    const response = await harness.behavior.fetchHttp(
-      "GET",
-      "/oauth/callback?error=access_denied&error_description=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
-    );
-    expect(response.status).toBe(400);
-    expect(response.headers.get("content-type")).toMatch(/^text\/plain/);
-    expect(await response.text()).not.toContain("script");
+  test("a POST with an OAuth query is a webhook delivery, never an install", async () => {
+    const linear = fakeLinear({ token: () => tokenGrant(1), graphql: () => identityReply });
+    const { harness, port } = await connected({ fetch: linear.fetch });
+    const { state } = await startInstall(harness);
+    const posted = await fetch(`http://127.0.0.1:${port}/linear/webhook?code=c&state=${state}`, {
+      method: "POST",
+      body: "{}",
+    });
+    expect(posted.status).toBe(401);
+    expect(linear.tokenCalls()).toHaveLength(0);
+    // The state is still unused.
+    expect((await oauthRedirect(port, `code=c&state=${state}`)).status).toBe(200);
+  });
+
+  test("a denial is reported only with a valid state, and answered without echoing input", async () => {
+    const linear = fakeLinear({ token: () => tokenGrant(1), graphql: () => identityReply });
+    const { harness, port } = await connected({ fetch: linear.fetch });
+    const xss = "error=access_denied&error_description=%3Cscript%3Ealert(1)%3C%2Fscript%3E";
+    const anonymous = await oauthRedirect(port, `${xss}&state=${"a".repeat(43)}`);
+    expect(anonymous.status).toBe(400);
+    expect(await anonymous.text()).not.toContain("script");
+    expect((await readStatus(harness)).oauth.lastCallback).toBeNull();
+
+    const { state } = await startInstall(harness);
+    const denied = await oauthRedirect(port, `${xss}&state=${state}`);
+    expect(denied.status).toBe(200);
+    expect(denied.headers.get("content-type")).toMatch(/^text\/plain/);
+    expect(await denied.text()).not.toContain("script");
+    expect((await readStatus(harness)).oauth.lastCallback).toMatchObject({
+      ok: false,
+      message: "Linear did not authorize the install. Run `bb linear install` again.",
+    });
+    // The denial used the state up.
+    expect((await oauthRedirect(port, `code=c&state=${state}`)).status).toBe(400);
+    expect(linear.tokenCalls()).toHaveLength(0);
+  });
+
+  test("a failed exchange after a valid state is reported in status", async () => {
+    const linear = fakeLinear({ token: () => ({ status: 400, body: { error: "invalid_grant" } }) });
+    const { harness, port } = await connected({ fetch: linear.fetch });
+    const { state } = await startInstall(harness);
+    expect((await oauthRedirect(port, `code=c&state=${state}`)).status).toBe(422);
+    const last = (await readStatus(harness)).oauth.lastCallback;
+    expect(last?.ok).toBe(false);
+    expect(last?.message).toContain("Linear refused the install");
   });
 
   test("refuses to print a URL until the OAuth client is configured", async () => {

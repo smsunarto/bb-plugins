@@ -1,19 +1,18 @@
 /**
- * The plugin's settings and the OAuth callback URL derived from them. The
- * README and `bb linear status` print that URL, so the Linear app is
- * registered with exactly what the plugin serves. The webhook URL is the
- * Hookdeck Source URL, which the Hookdeck API reports (see hookdeck-api.ts).
+ * The plugin's settings. The webhook URL and the OAuth callback URL are the
+ * URLs of the plugin's two Hookdeck Sources, which the Hookdeck API reports
+ * (see hookdeck-api.ts); `bb linear status` prints both.
  */
 import type { BbPluginApi, PluginSettingsHandle, StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import { Schema } from "effect";
 
 export const PLUGIN_ID = "linear-agent";
 
-/** The only path the webhook listener answers; the plugin's Hookdeck CLI destination forwards here. */
+/**
+ * The only path the listener answers; the plugin's Hookdeck CLI destination
+ * forwards here. POST is a Linear webhook, GET is Linear's OAuth redirect.
+ */
 export const WEBHOOK_PATH = "/linear/webhook";
-
-/** The `bb.http` route that receives Linear's OAuth redirect. */
-export const CALLBACK_ROUTE = "/oauth/callback";
 
 export const DEFAULT_WEBHOOK_PORT = 38950;
 
@@ -121,9 +120,9 @@ export const settingsDescriptors = {
   },
   oauthRedirectBaseUrl: {
     type: "string",
-    label: "OAuth redirect base URL",
+    label: "bb base URL for links",
     description:
-      "The bb URL your browser opens, e.g. https://you.getbb.app. Empty uses bb's configured app URL.",
+      "The bb URL your browser opens, e.g. https://you.getbb.app, for the thread links Linear shows. Empty uses bb's configured app URL. The OAuth callback does not use it.",
     experimental_schema: standard(baseUrl(["https:", "http:"])),
     default: "",
   },
@@ -140,6 +139,14 @@ export const settingsDescriptors = {
     description: "The Hookdeck Source Linear sends webhooks to. The plugin creates it if missing.",
     experimental_schema: standard(name),
     default: "linear-agent",
+  },
+  hookdeckOAuthSource: {
+    type: "string",
+    label: "Hookdeck OAuth source name",
+    description:
+      "The Hookdeck Source Linear redirects the installing browser to. It accepts GET only, and the plugin creates it if missing. Its URL is the callback URL to register on the Linear OAuth app.",
+    experimental_schema: standard(name),
+    default: "linear-agent-oauth",
   },
   hookdeckConnection: {
     type: "string",
@@ -203,6 +210,14 @@ export function missingSettings(settings: Settings): string[] {
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
 
+/**
+ * What the installing browser sees once Linear redirects it to the OAuth
+ * Source: Hookdeck answers at once, before bb has seen the request, so it
+ * cannot say whether the install worked. At most 1,000 characters.
+ */
+export const OAUTH_SOURCE_RESPONSE =
+  "Hookdeck passed Linear's answer on to bb. This page cannot tell whether the install worked: run `bb linear status` to see the installed workspace or why the install failed. You can close this tab.";
+
 export const LINEAR_API_ORIGIN = "https://api.linear.app";
 
 /** Linear team keys are short letters and digits; allow some slack. */
@@ -237,13 +252,4 @@ export function projectForTeam(settings: Settings, teamKey: string | null): stri
 export function bbBaseUrl(settings: Settings, appUrl: string | null): string | null {
   const base = settings.oauthRedirectBaseUrl || appUrl;
   return base ? trimSlash(base) : null;
-}
-
-/**
- * Where Linear redirects the installing browser. `appUrl` is bb's configured
- * app URL, the default when the setting is empty.
- */
-export function callbackUrl(settings: Settings, appUrl: string | null): string | null {
-  const base = settings.oauthRedirectBaseUrl || appUrl;
-  return base ? `${trimSlash(base)}/api/v1/plugins/${PLUGIN_ID}/http${CALLBACK_ROUTE}` : null;
 }

@@ -10,7 +10,14 @@ import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, test } from "vitest";
 import { linearAgentPlugin } from "../src/server/server.ts";
 import { openStore } from "../src/server/store.ts";
-import { freePort, loadPlugin } from "./fixtures.ts";
+import {
+  connectTunnel,
+  fakeLinear,
+  freePort,
+  HOOKDECK_API,
+  loadPlugin,
+  oauthRedirect,
+} from "./fixtures.ts";
 import {
   agentLinear,
   commandEvents,
@@ -435,24 +442,27 @@ describe("BBP-299 review round 1", () => {
       res.end();
     });
     const redirectPort = await listen(redirector);
+    // Hookdeck's API is the fake; Linear's endpoint is the redirector.
+    const hookdeck = fakeLinear({}).fetch;
     const loaded = await loadPlugin({
-      fetch: globalThis.fetch,
+      fetch: (input, init) =>
+        String(input).startsWith(HOOKDECK_API)
+          ? hookdeck(input, init)
+          : globalThis.fetch(input, init),
       clock: realClock,
       settings: { ...SETTINGS, linearApiUrl: `http://127.0.0.1:${redirectPort}` },
       sdk: threadSdk(threadWorld()) as never,
     });
     cleanups.push(() => loaded.harness.lifecycle.dispose());
+    const { port } = await connectTunnel(loaded, (dispose) => cleanups.push(dispose));
     const printed = JSON.parse(
       (await loaded.harness.behavior.runCli(["install", "--json"])).stdout,
     ) as {
       authorizeUrl: string;
     };
     const state = new URL(printed.authorizeUrl).searchParams.get("state")!;
-    const callback = await loaded.harness.behavior.fetchHttp(
-      "GET",
-      `/oauth/callback?code=the-code&state=${encodeURIComponent(state)}`,
-    );
-    expect(callback.status).toBe(400);
+    const callback = await oauthRedirect(port, `code=the-code&state=${encodeURIComponent(state)}`);
+    expect(callback.status).toBe(422);
     expect(received).toHaveLength(0);
   });
 

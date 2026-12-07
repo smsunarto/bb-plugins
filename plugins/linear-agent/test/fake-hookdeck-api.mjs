@@ -49,7 +49,7 @@ function requestRoute(requests, retries, retryAnswers, method, pathname, body) {
 
 /**
  * One Hookdeck project. `seed` adds resources that exist before the plugin
- * runs: `{sources: [{name}], destinations: [{name, type, config}],
+ * runs: `{sources: [{name, config?, authenticated?}], destinations: [{name, type, config}],
  * connections: [{name, source, destination}]}` with names for references.
  */
 export function createProject(seed = {}) {
@@ -58,8 +58,19 @@ export function createProject(seed = {}) {
   const sources = [];
   const destinations = [];
   const connections = [];
-  const addSource = (name) => {
-    const source = { id: id("src"), name, url: `https://hkdk.events/fake-${name}` };
+  // As Hookdeck: a Source accepts PUT, POST, PATCH and DELETE unless its config says otherwise.
+  const addSource = ({ name, config, authenticated = false }) => {
+    const source = {
+      id: id("src"),
+      name,
+      url: `https://hkdk.events/fake-${name}`,
+      authenticated,
+      config: {
+        allowed_http_methods: ["POST", "PUT", "PATCH", "DELETE"],
+        custom_response: null,
+        ...config,
+      },
+    };
     sources.push(source);
     return source;
   };
@@ -68,13 +79,13 @@ export function createProject(seed = {}) {
     destinations.push(destination);
     return destination;
   };
-  for (const { name } of seed.sources ?? []) addSource(name);
+  for (const source of seed.sources ?? []) addSource(source);
   for (const destination of seed.destinations ?? []) addDestination(destination);
   for (const { name, source, destination } of seed.connections ?? []) {
     connections.push({
       id: id("web"),
       name,
-      source: sources.find((s) => s.name === source) ?? addSource(source),
+      source: sources.find((s) => s.name === source) ?? addSource({ name: source }),
       destination: destinations.find((d) => d.name === destination),
     });
   }
@@ -93,7 +104,7 @@ export function createProject(seed = {}) {
   function createConnection(body) {
     const source = body.source_id
       ? sources.find((s) => s.id === body.source_id)
-      : (sources.find((s) => s.name === body.source.name) ?? addSource(body.source.name));
+      : (sources.find((s) => s.name === body.source.name) ?? addSource(body.source));
     const taken = connections.some((c) => c.name === body.name && c.source === source);
     const nameTaken =
       !body.destination_id && destinations.some((d) => d.name === body.destination.name);

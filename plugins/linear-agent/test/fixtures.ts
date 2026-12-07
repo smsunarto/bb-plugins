@@ -258,3 +258,40 @@ export function seedInstall(
     now,
   );
 }
+
+type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
+
+/**
+ * Runs the listener and the tunnel (the fake CLI, answered by the fake
+ * Hookdeck API in `fetch`) as bb does, and waits until the tunnel is
+ * connected. `cleanup` gets their stop. Returns the listener's port and the
+ * CLI's directory, where `deliver-*.json` files queue requests for it.
+ */
+export async function connectTunnel(
+  loaded: Loaded,
+  cleanup: (dispose: () => Promise<void>) => void,
+): Promise<{ port: number; dir: string }> {
+  const services = ["webhook-listener", "hookdeck-tunnel"].map((name) =>
+    loaded.harness.behavior.runService(name),
+  );
+  cleanup(async () => {
+    for (const service of services) service.controller.abort();
+    await Promise.allSettled(services.map((service) => service.done));
+  });
+  for (let i = 0; i < 300; i += 1) {
+    const shown = JSON.parse((await loaded.harness.behavior.runCli(["status", "--json"])).stdout);
+    if (shown.hookdeck.state.state === "connected" && shown.listener.state === "listening") {
+      return {
+        port: shown.listener.port as number,
+        dir: `${loaded.bb.storage.experimental_directory()}/hookdeck`,
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("the tunnel never connected");
+}
+
+/** Linear's OAuth redirect as `hookdeck listen` forwards it: GET on the listener's path, query unchanged. */
+export function oauthRedirect(port: number, query: string): Promise<Response> {
+  return fetch(`http://127.0.0.1:${port}/linear/webhook?${query}`);
+}

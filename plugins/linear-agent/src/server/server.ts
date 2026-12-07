@@ -7,8 +7,8 @@ import type { Fetch } from "./linear-http.ts";
 import { join } from "node:path";
 import { runTunnel, type TunnelConfig, type TunnelStatus } from "./hookdeck.ts";
 import { registerSessions } from "./session-runtime.ts";
+import { oauthCallbacks } from "./oauth-callback.ts";
 import {
-  CALLBACK_ROUTE,
   LINEAR_API_ORIGIN,
   loopbackOriginProblem,
   missingSettings,
@@ -24,17 +24,25 @@ export interface LinearAgentOptions {
   now?: () => number;
 }
 
-/** The OAuth callback lives on bb's origin, so it answers plain text and never echoes input. */
-function plain(status: number, body: string): Response {
-  return new Response(`${body}\n`, {
-    status,
-    headers: {
-      "content-type": "text/plain; charset=utf-8",
-      "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-    },
-  });
+/**
+ * Linear redirects the install to the OAuth Source, so an install needs the
+ * tunnel up: a redirect Hookdeck takes while no CLI listens is dropped.
+ */
+function redirectFor(
+  tunnel: TunnelStatus | null,
+): { ok: true; url: string } | { ok: false; error: string } {
+  if (tunnel?.oauthSourceUrl && tunnel.state.state === "connected") {
+    return { ok: true, url: tunnel.oauthSourceUrl };
+  }
+  const why =
+    tunnel?.oauthError ??
+    (tunnel === null || tunnel.state.state !== "connected"
+      ? `the Hookdeck tunnel is ${tunnel === null ? "stopped" : tunnel.state.state}`
+      : "the Hookdeck OAuth source is not set up yet");
+  return {
+    ok: false,
+    error: `Linear redirects the install to bb through Hookdeck, and ${why}. \`bb linear status\` shows the tunnel; run \`bb linear install\` again once it is connected.`,
+  };
 }
 
 export function linearAgentPlugin(options: LinearAgentOptions = {}) {
@@ -71,6 +79,9 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       return baseFetch(`${origin.replace(/\/+$/, "")}${url.slice(LINEAR_API_ORIGIN.length)}`, init);
     };
 
+    let listener: ListenerState = { state: "stopped" };
+    let tunnel: TunnelStatus | null = null;
+
     const runtime = await makePluginRuntime(
       bb,
       Linear.layer({
@@ -78,12 +89,13 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
         now,
         store,
         settings: readSettings,
-        appUrl,
+        // Linear redirects the browser to the OAuth Source, so an install needs
+        // the tunnel up: a redirect Hookdeck takes while no CLI listens is dropped.
+        redirectUri: () => redirectFor(tunnel),
       }),
     );
 
-    let listener: ListenerState = { state: "stopped" };
-    let tunnel: TunnelStatus | null = null;
+    const oauth = oauthCallbacks({ runtime, now });
 
     const sessions = registerSessions(bb, runtime, {
       store,
@@ -104,6 +116,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
           ? {
               apiKey: latest.hookdeckApiKey,
               source: latest.hookdeckSource,
+              oauthSource: latest.hookdeckOAuthSource,
               connection: latest.hookdeckConnection,
               command: latest.hookdeckPath,
               port: listener.port,
@@ -134,6 +147,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
             webhookSecret: () => latest.webhookSecret,
             log: (line) => bb.log.warn(line),
             appended: sessions.wake,
+            oauthCallback: oauth.handle,
           },
           port,
           (next) => {
@@ -173,33 +187,6 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
       }
     });
 
-    bb.http.route(
-      "GET",
-      CALLBACK_ROUTE,
-      async (context) => {
-        const query = new URL(context.req.url).searchParams;
-        if (query.has("error")) return plain(400, "Linear did not authorize the install.");
-        const code = query.get("code");
-        const state = query.get("state");
-        if (!code || !state) return plain(400, "This is not a Linear OAuth redirect.");
-        return runtime.run(
-          Linear.use((linear) => linear.completeInstall({ code, state })).pipe(
-            Effect.match({
-              onFailure: (error) => plain(400, error.message),
-              onSuccess: (install) =>
-                plain(
-                  200,
-                  `bb is installed in the Linear workspace ${install.organizationName} as ${install.appUserName}. You can close this tab.`,
-                ),
-            }),
-          ),
-        );
-      },
-      // The browser's top-level redirect carries no Origin, which "local" admits;
-      // the single-use state is what authenticates it.
-      { auth: "local" },
-    );
-
     bb.cli.register(
       linearCli({
         runtime,
@@ -208,6 +195,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
         appUrl,
         listener: () => listener,
         tunnel: () => tunnel,
+        lastCallback: oauth.last,
         replay: sessions.replay,
         now,
       }),

@@ -9,7 +9,10 @@
 // HOME, for `--version`), because the plugin passes the child an allowlisted
 // environment:
 //   calls.jsonl        one line per listen run: argv, whether HOOKDECK_API_KEY was set, pid
-//   deliver-*.json     {body, headers} to forward; renamed to *.sent once sent
+//   deliver-*.json     {body, headers, method?, query?, source?} to forward; renamed to
+//                      *.sent once sent. `method` GET with `query` is a browser
+//                      redirect to the Source `source`, forwarded with its query,
+//                      as the real CLI forwards it (seen with hookdeck-cli 3.2.0)
 //   fake-version       what `--version` reports; 3.2.0 when absent
 //   fake-launcher      present: run as npm installs it, a Node launcher that
 //                      starts the "native" CLI as a child (bin/hookdeck.js in
@@ -71,12 +74,18 @@ if (key === "fake-rejected-key") {
 }
 
 const url = `http://localhost:${port}${path}`;
-console.log("Listening on 1 source • 1 connection");
+// "a,b" listens on both Sources, as the real CLI does.
+const sources = (source ?? "").split(",");
+console.log(
+  `Listening on ${sources.length} source${sources.length === 1 ? "" : "s"} • ${sources.length} connection${sources.length === 1 ? "" : "s"}`,
+);
 console.log("");
-console.log(source);
-console.log(`│  Requests to → https://hkdk.events/fake-${source}`);
-console.log(`└─ Forwards to → ${url} (${connection ?? `cli-${source}`})`);
-console.log("");
+for (const name of sources) {
+  console.log(name);
+  console.log(`│  Requests to → https://hkdk.events/fake-${name}`);
+  console.log(`└─ Forwards to → ${url} (${connection ?? `cli-${name}`})`);
+  console.log("");
+}
 if (!existsSync(join(dir, "fake-quiet"))) console.log("Connected. Waiting for events...");
 console.log("");
 
@@ -92,30 +101,34 @@ async function deliverPending() {
     } catch {
       continue; // Still being written; the next pass reads it.
     }
-    const { body, headers } = delivery;
+    const { body, headers, method = "POST", query = "", source: to = sources[0] } = delivery;
     renameSync(file, `${file}.sent`);
+    // Hookdeck forwards only what reaches a Source the CLI listens on.
+    if (!sources.includes(to)) continue;
+    const target = `${url}${query ? `?${query}` : ""}`;
     event += 1;
     const id = `evt_fake${event}`;
     const started = Date.now();
     try {
-      const response = await fetch(url, {
-        method: "POST",
+      const response = await fetch(target, {
+        method,
         headers: {
           ...headers,
           "X-Hookdeck-EventID": id,
           "X-Hookdeck-Attempt-Count": "1",
-          "X-Hookdeck-Source-Name": source,
+          "X-Hookdeck-Source-Name": to,
         },
-        body,
+        ...(method === "GET" ? {} : { body }),
       });
       await response.text();
       const time = new Date().toTimeString().slice(0, 8);
       console.log(
-        `${time} [${response.status}] POST ${url} (${Date.now() - started}ms) → https://dashboard.hookdeck.com/events/${id}`,
+        `${time} [${response.status}] ${method} ${target} (${Date.now() - started}ms) → https://dashboard.hookdeck.com/events/${id}`,
       );
     } catch (error) {
+      // The real CLI's error names the whole URL, query included.
       console.log(
-        `${new Date().toTimeString().slice(0, 8)} [ERROR] Failed to POST: ${error.message}`,
+        `${new Date().toTimeString().slice(0, 8)} [ERROR] Failed to ${method}: ${method} "${target}": ${error.message}`,
       );
     }
   }

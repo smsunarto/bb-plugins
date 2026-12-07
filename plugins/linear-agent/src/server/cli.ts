@@ -8,7 +8,8 @@ import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
 import { isWorking, pendingWrites, type SessionRow } from "./session-store.ts";
-import { callbackUrl, DEFAULT_CONNECTION, missingSettings, type Settings } from "./settings.ts";
+import type { OAuthCallbackOutcome } from "./oauth-callback.ts";
+import { DEFAULT_CONNECTION, missingSettings, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
 
@@ -29,6 +30,8 @@ export interface CliDeps {
   appUrl: () => string | null;
   listener: () => ListenerState;
   tunnel: () => TunnelStatus | null;
+  /** The last install callback that carried a valid state. */
+  lastCallback: () => OAuthCallbackOutcome | null;
   replay: () => ReplayStatus | null;
   now: () => number;
 }
@@ -77,7 +80,16 @@ export async function readStatus(deps: CliDeps, eventLimit: number, sessionLimit
   return {
     configured: missing.length === 0,
     missingSettings: missing,
-    oauthCallbackUrl: callbackUrl(settings, deps.appUrl()),
+    // The OAuth Source's URL: what the Linear OAuth app must list as a callback URL.
+    oauthCallbackUrl: deps.tunnel()?.oauthSourceUrl ?? null,
+    oauth: {
+      source: settings.hookdeckOAuthSource,
+      error: deps.tunnel()?.oauthError ?? null,
+      lastCallback: (() => {
+        const last = deps.lastCallback();
+        return last === null ? null : { ...last, at: iso(last.at) };
+      })(),
+    },
     listener: deps.listener(),
     hookdeck: hookdeckStatus(settings, deps.tunnel(), deps.listener()),
     installations: deps.store.installations().map((install) => ({
@@ -188,6 +200,18 @@ function tunnelLines(hookdeck: Status["hookdeck"]): string[] {
   return lines;
 }
 
+function oauthLines(status: Status): string[] {
+  const { oauth } = status;
+  const lines = [
+    `OAuth callback URL (register it on the Linear OAuth app): ${status.oauthCallbackUrl ?? `(shown once the plugin has set up its Hookdeck source ${oauth.source})`}`,
+  ];
+  if (oauth.error) lines.push(`  OAuth source NOT SET UP: ${oauth.error}`);
+  const last = oauth.lastCallback;
+  if (last)
+    lines.push(`  Last install callback: ${last.at} ${last.ok ? "ok" : "FAILED"}: ${last.message}`);
+  return lines;
+}
+
 function listenerLine(listener: ListenerState): string {
   if (listener.state === "listening") return `Listener: up on 127.0.0.1:${listener.port}`;
   if (listener.state === "failed")
@@ -250,7 +274,7 @@ function formatStatus(status: Status): string {
       : status.installations.flatMap(installationLines);
   const lines = [
     configured,
-    `OAuth callback URL: ${status.oauthCallbackUrl ?? "(set oauthRedirectBaseUrl)"}`,
+    ...oauthLines(status),
     listenerLine(status.listener),
     ...tunnelLines(status.hookdeck),
     "",
@@ -275,7 +299,7 @@ export function linearCli(deps: CliDeps) {
       install: cliCommand({
         summary: "Print the URL that installs bb into a Linear workspace as an agent app",
         description:
-          "A Linear workspace admin opens the URL and approves. Linear then redirects the browser to bb's OAuth callback, which stores the workspace's tokens. The URL works once and expires after 15 minutes.",
+          "A Linear workspace admin opens the URL and approves. Linear then redirects the browser to the plugin's Hookdeck OAuth source, which forwards the redirect to bb; bb stores the workspace's tokens. The browser needs no bb session. The URL works once and expires after 15 minutes; it needs the Hookdeck tunnel connected.",
         options: { json },
         async run(input, ctx) {
           const result = await deps.runtime.run(
@@ -300,9 +324,10 @@ export function linearCli(deps: CliDeps) {
               "",
               result.url,
               "",
-              `Linear redirects to ${result.redirectUri}`,
+              `Linear redirects to ${result.redirectUri} (the plugin's Hookdeck OAuth source).`,
               "That exact URL must be a callback URL on the Linear OAuth app.",
               `The link works once and expires in ${minutes} minutes.`,
+              "The page Hookdeck shows afterwards cannot tell whether the install worked; `bb linear status` does.",
               "",
             ].join("\n"),
           };

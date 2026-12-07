@@ -156,7 +156,11 @@ describe("webhook ingress", () => {
     const { port, post, store } = await listening();
     expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${port}/api/v1/threads`)).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${port}/linear/webhook`)).status).toBe(405);
+    // GET is Linear's OAuth redirect (oauth.test.ts); without a state it is refused.
+    expect((await fetch(`http://127.0.0.1:${port}/linear/webhook`)).status).toBe(400);
+    const put = await fetch(`http://127.0.0.1:${port}/linear/webhook`, { method: "PUT" });
+    expect(put.status).toBe(405);
+    expect(put.headers.get("allow")).toBe("GET, POST");
     const huge = "x".repeat(1024 * 1024 + 1);
     expect(
       (await post(huge, { "linear-signature": sign(huge), "linear-delivery": "big" })).status,
@@ -275,7 +279,9 @@ describe("secrets", () => {
     await run(["install", "--json"]);
     // The identity query fails, so the install fails after the token exchange.
     const state = new URL(JSON.parse(outputs[2] ?? "{}").authorizeUrl).searchParams.get("state");
-    const failed = await harness.behavior.fetchHttp("GET", `/oauth/callback?code=c&state=${state}`);
+    const port = (await status(harness)).listener.port as number;
+    const failed = await fetch(`http://127.0.0.1:${port}/linear/webhook?code=c&state=${state}`);
+    expect(failed.status).toBe(422);
     outputs.push(await failed.text());
 
     seedInstall(store, { ...tokens, expiresAt: T0 + 60_000 }, T0);
