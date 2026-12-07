@@ -264,6 +264,7 @@ export class AccountPoolHub {
             await this.options.accounts.clearRejectedRefresh(accountId);
             const quota = this.options.quotas.get(accountId);
             this.options.quotas.put({ ...quota, error: null });
+            return undefined;
           })
           .finally(() => {
             if (this.refreshes.get(accountId) === flight) this.refreshes.delete(accountId);
@@ -485,6 +486,7 @@ export class AccountPoolHub {
             result.kind === "rate-limited" ? result.retryAfterMs : null,
           );
         }
+        return undefined;
       })
       .catch(() => {
         this.recordUsageFailure(account.id, "failed", null);
@@ -620,6 +622,7 @@ export class AccountPoolHub {
     return { kind: "wait", heldMs };
   }
 
+  // oxlint-disable-next-line complexity/complexity -- upstream bb routing, kept in upstream's shape so syncs stay close (README, Upstream sync)
   private async forward(
     request: Request,
     body: Uint8Array,
@@ -1039,6 +1042,7 @@ export class AccountPoolHub {
             ) {
               apply();
             }
+            return undefined;
           })
           .finally(() => {
             if (this.refreshes.get(account.id) === flight) this.refreshes.delete(account.id);
@@ -1050,6 +1054,7 @@ export class AccountPoolHub {
     }
   }
 
+  // oxlint-disable-next-line complexity/complexity -- upstream bb routing, kept in upstream's shape so syncs stay close (README, Upstream sync)
   private async select(
     provider: PoolProvider,
     candidateIds: ReadonlySet<string>,
@@ -1304,6 +1309,7 @@ export class AccountPoolHub {
     return [...accounts].sort((left, right) => compareOrderKeys(orderKey(left), orderKey(right)));
   }
 
+  // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
   private async freshSecret(
     account: Account,
     adapter: ProviderAdapter,
@@ -1349,6 +1355,7 @@ export class AccountPoolHub {
         use,
         result: this.options.accounts
           .readSecret(account.id)
+          // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
           .then(async (secret) => {
             let backoff = this.refreshBackoffs.get(account.id);
             if (secret.kind !== "oauth" || backoff?.accessToken !== secret.accessToken) {
@@ -1855,6 +1862,7 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
       (result) => {
         signal.removeEventListener("abort", abort);
         resolve(result);
+        return undefined;
       },
       (error) => {
         signal.removeEventListener("abort", abort);

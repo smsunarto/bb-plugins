@@ -103,6 +103,7 @@ export function resolveAccountsSecretDir(
 }
 
 export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) {
+  // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
   return async function accountPoolPlugin(bb: BbPluginApi): Promise<void> {
     const storedConfig = z
       .record(z.string(), z.unknown())

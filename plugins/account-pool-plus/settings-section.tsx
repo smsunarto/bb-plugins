@@ -1108,6 +1108,7 @@ function AccountSelectionCard({
   );
 }
 
+// oxlint-disable-next-line complexity/complexity -- one settings page or dialog state machine; splitting it is a separate refactor
 export function AccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
@@ -2092,6 +2093,7 @@ function LoginError({ message, restart }: { message: string; restart: () => void
   );
 }
 
+// oxlint-disable-next-line complexity/complexity -- one settings page or dialog state machine; splitting it is a separate refactor
 function LoginDialog({
   provider,
   relogin,

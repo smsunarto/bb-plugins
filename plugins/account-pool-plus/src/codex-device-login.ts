@@ -204,6 +204,7 @@ export class CodexDeviceLogin {
     };
   }
 
+  // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
   async poll(input: { sessionId: string }): Promise<CodexDeviceLoginPoll> {
     const session = this.sessions.get(input.sessionId);
     if (session === undefined) {

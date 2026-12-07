@@ -227,6 +227,7 @@ describe("Account Pool parent banner", () => {
   });
 });
 
+// oxlint-disable-next-line complexity/complexity -- one describe block of independent cases
 describe("Account Pool settings", () => {
   it("renders cached accounts as refreshing until live status arrives, then caches it", async () => {
     window.localStorage.setItem(

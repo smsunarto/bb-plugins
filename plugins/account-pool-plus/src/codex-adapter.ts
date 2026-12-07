@@ -70,6 +70,7 @@ function previousWindow(previous: AccountQuota, slot: LimitWindowSlot): LimitWin
   return previous.limitWindows.find((window) => window.slot === slot) ?? null;
 }
 
+// oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
 function windowFromHeaders(
   headers: Headers,
   slot: LimitWindowSlot,
@@ -264,6 +265,7 @@ function windowFromUsage(
   };
 }
 
+// oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
 export function codexQuotaFromUsage(
   accountId: string,
   payload: unknown,

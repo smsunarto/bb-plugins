@@ -466,6 +466,7 @@ describe("Account Pool config schema", () => {
   });
 });
 
+// oxlint-disable-next-line complexity/complexity -- one describe block of independent cases
 describe("Account Pool plugin", () => {
   it("removes persisted cache debugging settings while preserving pool configuration across reloads", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "bb-account-pool-config-upgrade-"));
@@ -4116,6 +4117,7 @@ describe("Account Pool plugin", () => {
     expect(attempts).toBe(1);
   });
 
+  // oxlint-disable-next-line complexity/complexity -- one describe block of independent cases
   describe("session affinity", () => {
     const sessionId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const claudeBody = (id: string, model = "claude-fable-5") =>
@@ -8340,6 +8342,7 @@ it("refreshes usage and drops a stale 5h window while a streaming request is in 
             signalStreamOpen();
             void streamDone.then(() => {
               controller.close();
+              return undefined;
             });
           },
         });

@@ -65,6 +65,7 @@ export function registerUsageSource(
           (account) => account.id === resourceId,
         );
         if (accounts.length === 0) throw new Error("Usage resource no longer exists.");
+        // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
         const resources: UsageResource[] = accounts.map((account) => {
           const windows: Extract<UsageResource["usage"], { status: "ok" }>["windows"] = [];
           const add = (
