@@ -96,6 +96,7 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
           :root { --bb-window-title-bar-height: 40px; }
           [data-sidebar="inset"] {
             position: relative;
+            height: 400px;
             padding-inline: 1px;
             padding-bottom: 1px;
           }
@@ -142,9 +143,13 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
         const edge = document.querySelector('[data-sidebar="inset-edge"]')!;
         const panel = document.querySelector('aside[data-surface-tone="sidebar"]')!;
         const insetStyle = getComputedStyle(inset);
+        // bb's title-bar stub. bb Monokai's framed dark page reuses the
+        // pseudo-element for its panel seam corners, which take no area
+        // without a right panel, so the check is that nothing paints.
+        const seam = getComputedStyle(inset, "::after");
         return {
           edgeDisplay: getComputedStyle(edge).display,
-          seamDisplay: getComputedStyle(inset, "::after").display,
+          seamPainted: seam.display !== "none" && parseFloat(seam.height) > 0,
           paddingLeft: insetStyle.paddingLeft,
           paddingRight: insetStyle.paddingRight,
           paddingBottom: insetStyle.paddingBottom,
@@ -155,7 +160,7 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
     // Host baseline: all framed border pieces and 1px reservations are active.
     expect(await read()).toEqual({
       edgeDisplay: "block",
-      seamDisplay: "block",
+      seamPainted: true,
       paddingLeft: "1px",
       paddingRight: "1px",
       paddingBottom: "1px",
@@ -166,7 +171,7 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
     const style = await page.addStyleTag({ content: FRAME_BORDER_CSS });
     expect(await read()).toEqual({
       edgeDisplay: "none",
-      seamDisplay: "none",
+      seamPainted: false,
       paddingLeft: "0px",
       paddingRight: "0px",
       paddingBottom: "0px",
@@ -177,7 +182,7 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
     await style.evaluate((node) => (node as Element).remove());
     expect(await read()).toEqual({
       edgeDisplay: "block",
-      seamDisplay: "block",
+      seamPainted: true,
       paddingLeft: "1px",
       paddingRight: "1px",
       paddingBottom: "1px",
@@ -190,7 +195,7 @@ test("clears framed border, title-bar seam, and 1px reservations in a real brows
     await page.addStyleTag({ content: FRAME_BORDER_CSS });
     expect(await read()).toEqual({
       edgeDisplay: "none",
-      seamDisplay: "none",
+      seamPainted: false,
       paddingLeft: "0px",
       paddingRight: "0px",
       paddingBottom: "0px",

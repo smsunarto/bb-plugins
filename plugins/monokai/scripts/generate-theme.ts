@@ -557,6 +557,8 @@ const darkTokenEntries: Record<string, string> = {
   "--border": roleValues["solid.hairline"],
   "--hairline-width": "0.5px",
   "--hairline-ring-width": "var(--monokai-device-pixel, 1px)",
+  // The page's corner radius on desktop layouts, framed and unframed.
+  "--bb-monokai-page-radius": "12px",
   "--border-hairline": roleValues["solid.hairline"],
   "--foreground": palette.shell.ink,
   "--muted-foreground": palette.shell.secondary,
