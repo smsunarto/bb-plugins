@@ -226,6 +226,7 @@
   --border: #39393a;
   --hairline-width: 0.5px;
   --hairline-ring-width: var(--monokai-device-pixel, 1px);
+  --bb-monokai-page-radius: 12px;
   --border-hairline: #39393a;
   --foreground: #ebebec;
   --muted-foreground: #99999a;
@@ -359,12 +360,13 @@
   background-color: var(--terminal-background);
 }
 
-/* The macOS framed window takes Capy's desktop shell. The sidebar lies flat
- * on the frame with no card or outline. The page is Capy's inset panel below
- * the title bar: bb's own 8px frame lip keeps it off the window's edges, and
- * all four corners round at 12px with no border, as on the unframed page.
- * bb's card mask (8px corners, the top-left squared beside an open sidebar),
- * inset edge, and title-bar seam go. */
+/* The macOS framed window takes Capy's desktop shell. Both outer sidebars lie
+ * flat on the frame with no card or outline. The page is Capy's inset panel
+ * below the title bar: bb's own 8px frame lip keeps it off the window's
+ * edges, and its four corners round at --bb-monokai-page-radius with no border,
+ * as on the unframed page. clip-path shape() draws it, since it takes var()
+ * where an SVG mask's rx cannot. bb's card mask (8px corners, the top-left squared
+ * beside an open sidebar), inset edge, and title-bar seam go. */
 .dark [data-testid="app-layout-root"][data-framed] {
   background-image: none;
 }
@@ -376,22 +378,112 @@
   clip-path: inset(0 -6px 0 0);
 }
 
-/* The inset spans the title bar, whose band holds the page header, so the
- * mask keeps that band whole and clips everything below it to the rounded
- * page. The SVG's rx is the page radius. app/frame-border.ts owns the
+/* The page shape: the title-bar band whole, since it holds the page header,
+ * and everything below it a rounded rect. app/frame-border.ts owns the
  * palette-independent 1px rim, inset-edge, and title-bar seam removals. */
 .dark [data-framed] [data-sidebar="inset"] {
-  mask-image:
-    linear-gradient(black, black),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25'%3E%3Crect width='100%25' height='100%25' rx='12'/%3E%3C/svg%3E");
-  mask-size:
-    100% var(--bb-window-title-bar-height, 0px),
-    100% calc(100% - var(--bb-window-title-bar-height, 0px));
-  mask-position: top, bottom;
-  mask-repeat: no-repeat;
-  clip-path: none;
+  --monokai-page-top: var(--bb-window-title-bar-height, 0px);
+  --monokai-page-radius: var(--bb-monokai-page-radius);
+  mask-image: none;
+  clip-path: shape(
+    from 0 0,
+    hline to 100%,
+    vline to var(--monokai-page-top),
+    hline by calc(-1 * var(--monokai-page-radius)),
+    arc by var(--monokai-page-radius) var(--monokai-page-radius) of var(--monokai-page-radius) cw,
+    vline to calc(100% - var(--monokai-page-radius)),
+    arc by calc(-1 * var(--monokai-page-radius)) var(--monokai-page-radius) of
+      var(--monokai-page-radius) cw,
+    hline to var(--monokai-page-radius),
+    arc by calc(-1 * var(--monokai-page-radius)) calc(-1 * var(--monokai-page-radius)) of
+      var(--monokai-page-radius) cw,
+    vline to calc(var(--monokai-page-top) + var(--monokai-page-radius)),
+    arc by var(--monokai-page-radius) calc(-1 * var(--monokai-page-radius)) of
+      var(--monokai-page-radius) cw,
+    hline to 0,
+    close
+  );
 }
 
+/* A page with a right panel rounds again at the panel seam, so the flat
+ * panel mirrors the flat left sidebar. Every host of bb's right panel (a
+ * thread, a split with or without a thread, New thread, plugin and extension
+ * pages) lays the page column, a resize handle, and the panel out in one
+ * horizontal panel group. The handle names the seam as a CSS anchor, and the
+ * inset's own ::after, free on the framed window, draws the page's two seam
+ * corners against it: a frame-coloured square minus a quarter disc at each
+ * end, reaching left over the column. Anchored to the inset rather than
+ * painted by the handle, the corners stay put while bb fades the handle out
+ * (Full Screen) and start where the handle starts, so a page header above
+ * the group (extension details) moves them down with it. Each reaches 1px
+ * past the seam: at a fractional seam the panel's border snaps to the next
+ * device pixel, and the page ground would show beside the corner. With the
+ * panel closed or no handle, the box collapses to nothing. bb renders
+ * nothing above the inset that says a panel is open, and the theme takes no
+ * :has(), so the inset keeps its four rounded corners; a full-width panel
+ * shows them. */
+.dark [data-framed] [data-split-resize-grid-root][data-panel-group][data-panel-group-direction="horizontal"] > [data-resize-handle] {
+  anchor-name: --monokai-panel-seam;
+}
+
+/* Outranks frame-border.ts, which hides bb's title-bar stub on this element,
+ * and the New thread dither, which uses it below 768px only. */
+.dark [data-framed] main[data-sidebar="inset"]::after {
+  --monokai-seam-radius: var(--bb-monokai-page-radius);
+  display: block;
+  content: "";
+  position: absolute;
+  position-anchor: --monokai-panel-seam;
+  inset: auto;
+  top: max(var(--bb-window-title-bar-height, 0px), anchor(--monokai-panel-seam top, 100%));
+  bottom: anchor(--monokai-panel-seam bottom, 0px);
+  /* A closed panel leaves the handle on the inset's right edge; the last
+   * term then pushes the box past it, so the inset's own corners stand alone. */
+  left: calc(
+    anchor(--monokai-panel-seam left, 100%) - var(--monokai-seam-radius) +
+      clamp(0px, (anchor(--monokai-panel-seam left, 100%) - 100% + 0.5px) * 1000, 100%)
+  );
+  /* 1px past the seam, or less when a Full Screen panel leaves the page no
+   * room, where the overhang would notch the inset's left edge. */
+  right: calc(
+    anchor(--monokai-panel-seam left, 0px) - min(1px, 100% - anchor(--monokai-panel-seam left, 0px))
+  );
+  z-index: 30;
+  width: auto;
+  height: auto;
+  background-color: var(--sidebar);
+  background-image: none;
+  mask-image: none;
+  pointer-events: none;
+  clip-path: shape(
+    from 0 0,
+    hline to 100%,
+    vline to var(--monokai-seam-radius),
+    hline to var(--monokai-seam-radius),
+    arc to 0 0 of var(--monokai-seam-radius) ccw,
+    close,
+    move to 0 100%,
+    hline to 100%,
+    vline to calc(100% - var(--monokai-seam-radius)),
+    hline to var(--monokai-seam-radius),
+    arc to 0 100% of var(--monokai-seam-radius) cw,
+    close
+  );
+}
+
+/* bb's panel reserves a 1px left border. Transparent, it showed the page
+ * ground as a hairline past the rounded corners; on the frame it takes the
+ * frame colour, so the page ends at the seam. The id selector outranks the
+ * unframed transparent rule. */
+.dark [data-framed] #thread-detail-secondary-panel > aside,
+.dark
+  [data-framed]
+  [data-split-resize-grid-root][data-panel-group][data-panel-group-direction="horizontal"]
+  > [data-resize-handle]
+  + [data-panel]
+  > aside {
+  border-left-color: var(--sidebar);
+}
 
 /* Unframed desktop layouts (Linux, the web app) take Capy's inset page: the
  * frame shows 8px around the page on every side, so the gap holds while the
@@ -407,7 +499,7 @@
 
   .dark [data-testid="app-layout-root"]:not([data-framed]) > [data-sidebar="inset"] {
     overflow: clip;
-    border-radius: 12px;
+    border-radius: var(--bb-monokai-page-radius);
   }
 }
 
