@@ -852,3 +852,67 @@ describe("GraphQL as the app", () => {
     expect(store.installation("org-1")?.refreshToken).toBe("refresh-5");
   });
 });
+
+describe("bb linear install while Hookdeck changes under it", () => {
+  test(
+    "a tunnel that exits while install reads Hookdeck refuses the install",
+    { timeout: 15_000 },
+    async () => {
+      const project = createProject();
+      // Holds the next read of the OAuth Source's connections until released.
+      let gate: { reached: () => void; release: Promise<void> } | null = null;
+      const held: HookdeckApi = {
+        handle: async (method, url, body) => {
+          const oauthSource = project.sources.find((s) => s.name === "linear-agent-oauth");
+          if (gate && method === "GET" && url === `/connections?source_id=${oauthSource?.id}`) {
+            const { reached, release } = gate;
+            gate = null;
+            reached();
+            await release;
+          }
+          return project.handle(method, url, body);
+        },
+      };
+      const { harness, dir } = await connected({ fetch: fakeLinear({ hookdeck: held }).fetch });
+      let release = () => {};
+      const reached = new Promise<void>((resolve) => {
+        gate = { reached: resolve, release: new Promise((done) => (release = done)) };
+      });
+      const install = harness.behavior.runCli(["install", "--json"]);
+      await reached;
+      killGroup(listenRuns(dir).at(-1)?.pid ?? 0);
+      await until(
+        () => readStatus(harness),
+        (s) => s.hookdeck.state.state === "exited" && !s.oauth.listening,
+      );
+      release();
+      const refused = await install;
+      // Still exited: the first restart waits 2 s.
+      expect((await readStatus(harness)).hookdeck.state.state).toBe("exited");
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain("the Hookdeck tunnel is exited");
+      expect(refused.stdout).not.toContain("linear.app/oauth/authorize");
+    },
+  );
+
+  test("a verification error that echoes the Hookdeck API key shows it redacted", async () => {
+    const project = createProject();
+    let fail = false;
+    const echoing: HookdeckApi = {
+      handle: (method, url, body) => {
+        if (fail && method === "GET" && url.startsWith("/sources?")) {
+          fail = false;
+          return { status: 503, body: { message: `bad key ${SECRETS.hookdeckApiKey}` } };
+        }
+        return project.handle(method, url, body);
+      },
+    };
+    const { harness } = await connected({ fetch: fakeLinear({ hookdeck: echoing }).fetch });
+    fail = true;
+    const refused = await harness.behavior.runCli(["install"]);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("HTTP 503");
+    expect(refused.stderr).toContain("[redacted]");
+    expect(refused.stderr + refused.stdout).not.toContain(SECRETS.hookdeckApiKey);
+  });
+});

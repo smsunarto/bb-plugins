@@ -252,13 +252,18 @@ export async function verifyOAuthSource(
   request: Pick<OAuthSourceRequest, "apiKey" | "source" | "connection">,
   signal: AbortSignal,
 ): Promise<OAuthSourceResult> {
+  // As the tunnel's own setup does, no error shows the key, whatever Hookdeck echoes.
+  const refuse = (error: string) => ({
+    ok: false as const,
+    error: request.apiKey ? error.split(request.apiKey).join("[redacted]") : error,
+  });
   try {
     const found = await inspectOAuthSource(client(fetch, request.apiKey, signal), request);
     if (found.state === "ok") return { ok: true, ...found };
-    if (found.state === "refused") return { ok: false, error: found.error };
-    return { ok: false, error: `Hookdeck source ${request.source} has no connection for bb yet` };
+    if (found.state === "refused") return refuse(found.error);
+    return refuse(`Hookdeck source ${request.source} has no connection for bb yet`);
   } catch (error) {
-    if (error instanceof ApiFailure) return { ok: false, error: error.message };
+    if (error instanceof ApiFailure) return refuse(error.message);
     throw error;
   }
 }

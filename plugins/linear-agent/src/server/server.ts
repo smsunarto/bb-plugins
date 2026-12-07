@@ -31,29 +31,37 @@ export interface LinearAgentOptions {
  * Linear redirects the install to the OAuth Source, so an install needs the
  * tunnel up, its CLI bound to the OAuth connection, and, read fresh from
  * Hookdeck before every URL, that connection still the Source's only route.
- * A cached check could hand the code to a connection added since.
+ * A cached check could hand the code to a connection added since. The tunnel
+ * is read again after that read, since the CLI can exit while it runs.
  */
 async function redirectFor(
-  tunnel: TunnelStatus | null,
+  currentTunnel: () => TunnelStatus | null,
   verify: () => Promise<OAuthSourceResult>,
 ): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
   const refuse = (why: string) => ({
     ok: false as const,
     error: `Linear redirects the install to bb through Hookdeck, and ${why}. \`bb linear status\` shows the tunnel; run \`bb linear install\` again once it is connected.`,
   });
-  const connected = tunnel?.state.state === "connected";
-  if (!tunnel?.oauthSourceUrl || !tunnel.oauthListening || !connected) {
-    return refuse(
+  /** Why `tunnel` cannot take the redirect, or null. */
+  const unready = (tunnel: TunnelStatus | null): string | null => {
+    const connected = tunnel?.state.state === "connected";
+    if (tunnel?.oauthSourceUrl && tunnel.oauthListening && connected) return null;
+    return (
       tunnel?.oauthError ??
-        (connected
-          ? "the Hookdeck OAuth source is not set up yet"
-          : `the Hookdeck tunnel is ${tunnel === null ? "stopped" : tunnel.state.state}`),
+      (connected
+        ? "the Hookdeck OAuth source is not set up yet"
+        : `the Hookdeck tunnel is ${tunnel === null ? "stopped" : tunnel.state.state}`)
     );
-  }
+  };
+  const before = unready(currentTunnel());
+  if (before !== null) return refuse(before);
   const fresh = await verify();
   if (!fresh.ok) return refuse(fresh.error);
+  const tunnel = currentTunnel();
+  const after = unready(tunnel);
+  if (after !== null) return refuse(after);
   if (
-    fresh.connectionId !== tunnel.oauthBoundConnectionId ||
+    fresh.connectionId !== tunnel?.oauthBoundConnectionId ||
     fresh.sourceUrl !== tunnel.oauthSourceUrl
   ) {
     return refuse("the Hookdeck OAuth connection changed; the CLI is restarting on the new one");
@@ -108,16 +116,18 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
         // Linear redirects the browser to the OAuth Source, so an install needs
         // the tunnel up: a redirect Hookdeck takes while no CLI listens is dropped.
         redirectUri: () =>
-          redirectFor(tunnel, () =>
-            verifyOAuthSource(
-              baseFetch,
-              {
-                apiKey: latest.hookdeckApiKey ?? "",
-                source: latest.hookdeckOAuthSource,
-                connection: latest.hookdeckConnection,
-              },
-              AbortSignal.timeout(20_000),
-            ),
+          redirectFor(
+            () => tunnel,
+            () =>
+              verifyOAuthSource(
+                baseFetch,
+                {
+                  apiKey: latest.hookdeckApiKey ?? "",
+                  source: latest.hookdeckOAuthSource,
+                  connection: latest.hookdeckConnection,
+                },
+                AbortSignal.timeout(20_000),
+              ),
           ),
       }),
     );
