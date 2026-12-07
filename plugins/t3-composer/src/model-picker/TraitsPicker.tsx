@@ -89,6 +89,7 @@ function TraitsPillContent(props: {
   );
 }
 
+// oxlint-disable-next-line complexity/complexity -- one render function for the effort, speed and agent-option panels; splitting it is a large refactor.
 export function TraitsPicker(props: {
   effort: Traits["effort"];
   speed: Traits["speed"];

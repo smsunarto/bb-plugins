@@ -212,6 +212,7 @@ export function createPromptThreadLinkPasteExtension(options: PromptThreadLinkPa
   return Extension.create({
     name: "promptThreadLinkPaste",
     priority: 50,
+    // oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
     onTransaction({ editor, transaction, appendedTransactions }) {
       const added: PendingPaste[] = [];
       for (const current of [transaction, ...appendedTransactions]) {

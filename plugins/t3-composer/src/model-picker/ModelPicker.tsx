@@ -57,6 +57,30 @@ function isMacPlatform() {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 }
 
+/** Ctrl+D (⌘D on a Mac) stars or unstars the highlighted model. */
+function isFavoriteShortcut(event: ReactKeyboardEvent<HTMLInputElement>): boolean {
+  const modifier = isMacPlatform() ? event.metaKey : event.ctrlKey;
+  return modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d";
+}
+
+/** Left on an empty search, or Shift+Tab, moves focus from the search box to the provider rail. */
+function isRailKey(event: ReactKeyboardEvent<HTMLInputElement>, queryEmpty: boolean): boolean {
+  return (event.key === "ArrowLeft" && queryEmpty) || (event.key === "Tab" && event.shiftKey);
+}
+
+/** Focuses the rail's selected tab, or its first enabled one; false when there is none. */
+function focusRail(input: HTMLElement): boolean {
+  const rail = input
+    .closest("[data-t3-model-picker]")
+    ?.querySelector("[data-t3-model-picker-rail]");
+  const button =
+    rail?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:not(:disabled)') ??
+    rail?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+  if (!button) return false;
+  button.focus();
+  return true;
+}
+
 function jumpLabel(index: number) {
   return isMacPlatform() ? `⌘${index + 1}` : `Ctrl+${index + 1}`;
 }
@@ -190,6 +214,7 @@ export function ModelPicker(props: {
   );
 }
 
+// oxlint-disable-next-line complexity/complexity -- one render function for search, rail, tabs and list states; splitting it is a large refactor.
 function ModelPickerContent(props: {
   catalog: ModelCatalog;
   providerId: string | undefined;
@@ -321,8 +346,7 @@ function ModelPickerContent(props: {
   const onSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     // Enter and arrows belong to an input method while it composes.
     if (isImeComposing(event)) return;
-    const modifier = isMacPlatform() ? event.metaKey : event.ctrlKey;
-    if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d") {
+    if (isFavoriteShortcut(event)) {
       event.preventDefault();
       const item = visibleItems[highlightIndex];
       if (item) toggle(item.provider.id, item.model.model);
@@ -341,20 +365,8 @@ function ModelPickerContent(props: {
       select(visibleItems[highlightIndex]);
       return;
     }
-    if (
-      !isSearching &&
-      ((event.key === "ArrowLeft" && query.length === 0) || (event.key === "Tab" && event.shiftKey))
-    ) {
-      const rail = event.currentTarget
-        .closest("[data-t3-model-picker]")
-        ?.querySelector("[data-t3-model-picker-rail]");
-      const button =
-        rail?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:not(:disabled)') ??
-        rail?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-      if (button) {
-        event.preventDefault();
-        button.focus();
-      }
+    if (!isSearching && isRailKey(event, query.length === 0) && focusRail(event.currentTarget)) {
+      event.preventDefault();
     }
   };
 

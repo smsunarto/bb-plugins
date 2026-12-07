@@ -87,6 +87,7 @@ function defaultRuleErrorLogger(sourceId: string, ruleId: string, error: unknown
   );
 }
 
+// oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
 function buildDecorations(
   doc: ProseMirrorNode,
   sources: readonly PromptDecorationSource[],

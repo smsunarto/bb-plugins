@@ -338,6 +338,7 @@ export function AttachmentPreview({
           <FileUploadPreview key={upload.id} file={upload.file} />
         ))}
         {imageAttachments.map((attachment, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- upstream key: the index keeps two attachments of one path distinct.
           <div key={`${attachment.path}-${index}`} className={IMAGE_TILE_CLASS}>
             <button
               type="button"
