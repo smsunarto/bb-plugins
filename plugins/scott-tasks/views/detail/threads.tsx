@@ -296,6 +296,7 @@ interface DispatchControlProps {
   menu?: { open: boolean; onOpenChange: (open: boolean) => void };
 }
 
+// oxlint-disable-next-line complexity/complexity -- one dispatch control's menu handlers; splitting it is a separate refactor.
 export function DispatchControl({
   taskId,
   presets,

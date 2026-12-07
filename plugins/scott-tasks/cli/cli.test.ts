@@ -93,6 +93,7 @@ function stdout(result: { exitCode: number; stdout: string; stderr: string }): s
   return result.stdout;
 }
 
+// oxlint-disable-next-line complexity/complexity -- each nested `it` is an independent case; the count is not branching.
 describe("bb tasks CLI", () => {
   it("moves a task to another project and still resolves its old key", async () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });

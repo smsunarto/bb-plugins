@@ -11,14 +11,39 @@ it. Both claim the `bb tasks` command, so disable the built-in before enabling
 the fork.
 
 Forked from [`get-bb/bb/plugins/tasks`](https://github.com/get-bb/bb/tree/desktop-v0.44.0/plugins/tasks).
-Last synced with upstream `main` at `b0ddaad731565d7e4de68d824120d802fc78f7d5`
-on 2026-11-26, whose latest Tasks change is
-[#7968](https://github.com/get-bb/bb/pull/7968) (`041f71314435ab617487edc265e906169aca15ee`).
-Every upstream Tasks change since the previous base (`48c3a784`, 2026-11-18) is
-ported or covered, except these:
+Last synced with upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
+on 2026-12-06, whose latest Tasks change is
+[#8979](https://github.com/get-bb/bb/pull/8979) (`5f489995f6e84c7ff15f05fac09d735b43f297b4`).
+bb `0.51.0` ships no Tasks change after the previous base (`b0ddaad7`,
+2026-11-26). Every upstream Tasks change since that base is ported or covered,
+except the ones listed below.
+
+Covered by the fork's own code:
+
+- [#8979](https://github.com/get-bb/bb/pull/8979): the fork's CLI already
+  refuses file paths from a thread without an environment unless `--machine`
+  names one (`cli/shared.ts`). The fork differs in two ways. It is stricter
+  outside a thread, where upstream uses the server machine and the fork
+  refuses. It is looser on a one-machine fleet, where it uses that machine.
+- [#8817](https://github.com/get-bb/bb/pull/8817) bumps Hono and cron-parser,
+  which the fork does not depend on.
+- [#7882](https://github.com/get-bb/bb/pull/7882): the fork's tests already run
+  in a temporary directory (`scripts/test-tmp-root.mjs`).
+- [#8910](https://github.com/get-bb/bb/pull/8910) only deletes upstream tests.
+  The fork prunes its own suite separately.
 
 Held on purpose:
 
+- [#8711](https://github.com/get-bb/bb/pull/8711) is ported only in part
+  (`editor/markdown-serializers.ts`): lone `~` and literal entity text,
+  including invalid numeric references such as `&#128;`. Two parts are held:
+  - Bare URLs: links and URL text save as before the sync, because writing
+    links bare broke link boundaries on round-trip. Upstream has the same
+    patterns. One difference: a `~` in a URL that is not linked yet stays
+    unescaped, because the old `\~` put a backslash into the reopened href.
+  - Hard breaks as `<br>`: descriptions load through
+    `@bb-plugins/markdown-editor`, whose `sourceModeReason` treats inline HTML
+    as raw syntax, so a `<br>` would reopen the description in source mode.
 - [#4464](https://github.com/get-bb/bb/pull/4464) (lifecycle without polling):
   the fork keeps its thread-status reconcile loop. The host fixes #4464
   relied on shipped in bb 0.45, so porting it is now a choice, not a wait.
@@ -35,22 +60,28 @@ Held on purpose:
   blanked `is_image` migration already ran here. Fork tests still use
   `displayWidth` and the description saver's `schedule` option.
 
-Held for a newer bb / Plugin SDK (live bb `0.50.1` runs `@get-bb/plugin-sdk`
-`0.6.157`):
+Held for a dependency bump in the repository's root `bun.lock`:
 
-- [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`): requires
-  `experimental_matchesShortcutKey` (`bbPluginSdk >=0.6.160`).
-- [#7749](https://github.com/get-bb/bb/pull/7749) (`53cb9701`): requires
-  `experimental_thread.settled` and the server spawn event-ordering gate
-  (`bbPluginSdk >=0.6.160`).
-- [#7875](https://github.com/get-bb/bb/pull/7875) (`bce7015f`): requires
-  `experimental_BbHttpError` and server-branded SDK errors
-  (`bbPluginSdk >=0.6.173`).
-- [#8047](https://github.com/get-bb/bb/pull/8047) (`1c8e7434`): requires
-  `PluginMentionSearchContext.experimental_signal` (`bbPluginSdk >=0.6.183`).
-- [#7956](https://github.com/get-bb/bb/pull/7956) (`29173ce7`): requires
-  `PluginCommandRegistration.experimental_keyScope: "pluginPage"`
-  (`bbPluginSdk >=0.6.183`).
+- [#8861](https://github.com/get-bb/bb/pull/8861) (tiptap 3). It also needs
+  `@bb-plugins/markdown-editor` on tiptap 3, since descriptions share its
+  editor engine.
+- [#8868](https://github.com/get-bb/bb/pull/8868) (better-sqlite3 13) and
+  [#8863](https://github.com/get-bb/bb/pull/8863) (Vitest 5): major bumps.
+- [#8847](https://github.com/get-bb/bb/pull/8847) (Hugeicons 4.4) and
+  [#8820](https://github.com/get-bb/bb/pull/8820) (`@types/react` 19.3.3):
+  the fork's ranges allow them, but `bun.lock` resolves 4.3.5 and 19.3.0.
+- These need a newer `@get-bb/plugin-sdk` than the pinned `0.6.157`. Live bb
+  `0.51.0` ships SDK `0.6.216`, so only the pin holds them back now:
+  [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
+  `experimental_matchesShortcutKey`, `>=0.6.160`),
+  [#7749](https://github.com/get-bb/bb/pull/7749) (`53cb9701`,
+  `experimental_thread.settled` and the spawn event-ordering gate,
+  `>=0.6.160`), [#7875](https://github.com/get-bb/bb/pull/7875) (`bce7015f`,
+  `experimental_BbHttpError`, `>=0.6.173`),
+  [#8047](https://github.com/get-bb/bb/pull/8047) (`1c8e7434`,
+  `PluginMentionSearchContext.experimental_signal`, `>=0.6.183`) and
+  [#7956](https://github.com/get-bb/bb/pull/7956) (`29173ce7`,
+  `experimental_keyScope: "pluginPage"`, `>=0.6.183`).
 
 The fork also fixes three bugs from upstream's incremental loading
 ([#4442](https://github.com/get-bb/bb/pull/4442)):
