@@ -27,7 +27,6 @@ export interface CliDeps {
   runtime: PluginRuntime<Linear>;
   store: Store;
   settings: () => Promise<Settings>;
-  appUrl: () => string | null;
   listener: () => ListenerState;
   tunnel: () => TunnelStatus | null;
   /** The last install callback that carried a valid state. */
@@ -85,6 +84,8 @@ export async function readStatus(deps: CliDeps, eventLimit: number, sessionLimit
     oauth: {
       source: settings.hookdeckOAuthSource,
       error: deps.tunnel()?.oauthError ?? null,
+      /** Whether the running `hookdeck listen` forwards the OAuth Source; install needs it. */
+      listening: deps.tunnel()?.oauthListening ?? false,
       lastCallback: (() => {
         const last = deps.lastCallback();
         return last === null ? null : { ...last, at: iso(last.at) };

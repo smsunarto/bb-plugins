@@ -31,14 +31,15 @@ export interface LinearAgentOptions {
 function redirectFor(
   tunnel: TunnelStatus | null,
 ): { ok: true; url: string } | { ok: false; error: string } {
-  if (tunnel?.oauthSourceUrl && tunnel.state.state === "connected") {
+  const connected = tunnel?.state.state === "connected";
+  if (tunnel?.oauthSourceUrl && tunnel.oauthListening && connected) {
     return { ok: true, url: tunnel.oauthSourceUrl };
   }
   const why =
     tunnel?.oauthError ??
-    (tunnel === null || tunnel.state.state !== "connected"
-      ? `the Hookdeck tunnel is ${tunnel === null ? "stopped" : tunnel.state.state}`
-      : "the Hookdeck OAuth source is not set up yet");
+    (connected
+      ? "the Hookdeck OAuth source is not set up yet"
+      : `the Hookdeck tunnel is ${tunnel === null ? "stopped" : tunnel.state.state}`);
   return {
     ok: false,
     error: `Linear redirects the install to bb through Hookdeck, and ${why}. \`bb linear status\` shows the tunnel; run \`bb linear install\` again once it is connected.`,
@@ -192,7 +193,6 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
         runtime,
         store,
         settings: readSettings,
-        appUrl,
         listener: () => listener,
         tunnel: () => tunnel,
         lastCallback: oauth.last,

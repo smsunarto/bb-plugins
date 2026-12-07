@@ -4,14 +4,18 @@ import { afterEach, describe, expect, test } from "vitest";
 import { OAUTH_SOURCE_RESPONSE } from "../src/server/settings.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
+  agentSessionEvent,
   connectTunnel,
   DAY_MS,
   fakeLinear,
+  HOOKDECK_API,
+  type HookdeckApi,
   identityReply,
   loadPlugin,
   oauthRedirect,
   SECRETS,
   seedInstall,
+  sign,
   T0,
 } from "./fixtures.ts";
 
@@ -55,6 +59,7 @@ type Status = {
   oauth: {
     source: string;
     error: string | null;
+    listening: boolean;
     lastCallback: { at: string; ok: boolean; message: string } | null;
   };
   hookdeck: { state: { state: string }; lastForward: { status: number } | null };
@@ -75,6 +80,27 @@ async function until<T>(
   if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)}`);
   return value;
 }
+
+/** The fake Hookdeck project, with `config` left out of listed Sources, as Hookdeck may. */
+function withoutListedConfig(project: ReturnType<typeof createProject>): HookdeckApi {
+  return {
+    handle: async (method, url, body) => {
+      const reply = await project.handle(method, url, body);
+      if (method !== "GET" || !url.startsWith("/sources?")) return reply;
+      const listed = reply.body as { models: Array<Record<string, unknown>> };
+      const models = listed.models.map((model) =>
+        Object.fromEntries(Object.entries(model).filter(([key]) => key !== "config")),
+      );
+      return { ...reply, body: { ...listed, models } };
+    },
+  };
+}
+
+const realClock = () => ({
+  get now() {
+    return Date.now();
+  },
+});
 
 /** The fake CLI's runs, from its calls.jsonl. */
 const listenRuns = (dir: string) =>
@@ -160,8 +186,11 @@ describe("bb linear install", () => {
     const project = createProject();
     const hookdeck = fakeLinear({ hookdeck: project });
     const { harness, dir } = await connected({ fetch: hookdeck.fetch });
-    const [run] = listenRuns(dir);
-    expect(run?.argv.slice(2, 4)).toEqual(["linear-agent,linear-agent-oauth", "bb-linear-agent"]);
+    // Webhooks start at once; the run after the OAuth Source is ready listens on both.
+    expect(listenRuns(dir).at(-1)?.argv.slice(2, 4)).toEqual([
+      "linear-agent,linear-agent-oauth",
+      "bb-linear-agent",
+    ]);
     const posts = hookdeck.calls.filter(
       (c) => c.method === "POST" && c.url.endsWith("/connections"),
     );
@@ -189,8 +218,7 @@ describe("bb linear install", () => {
   test("an OAuth Source that refuses GET leaves webhooks running and install refused with the reason", async () => {
     const project = createProject({ sources: [{ name: "linear-agent-oauth" }] });
     const { harness, dir } = await connected({ fetch: fakeLinear({ hookdeck: project }).fetch });
-    const [run] = listenRuns(dir);
-    expect(run?.argv.slice(2, 4)).toEqual(["linear-agent", "bb-linear-agent"]);
+    expect(listenRuns(dir).map((run) => run.argv[2])).toEqual(["linear-agent"]);
     const shown = await readStatus(harness);
     expect(shown.hookdeck.state.state).toBe("connected");
     expect(shown.oauthCallbackUrl).toBeNull();
@@ -208,29 +236,12 @@ describe("bb linear install", () => {
       sources: [{ name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } }],
     });
     // Hookdeck's Source model does not require `config`; a list may leave it out.
-    const hookdeck = fakeLinear({
-      hookdeck: {
-        handle: async (method, url, body) => {
-          const reply = await project.handle(method, url, body);
-          if (method !== "GET" || !url.startsWith("/sources")) return reply;
-          const listed = reply.body as { models: Array<Record<string, unknown>> };
-          return {
-            ...reply,
-            body: {
-              ...listed,
-              models: listed.models.map((model) =>
-                Object.fromEntries(Object.entries(model).filter(([key]) => key !== "config")),
-              ),
-            },
-          };
-        },
-      },
-    });
+    const hookdeck = fakeLinear({ hookdeck: withoutListedConfig(project) });
     const { harness, dir } = await connected({ fetch: hookdeck.fetch });
     expect((await readStatus(harness)).oauthCallbackUrl).toBe(
       "https://hkdk.events/fake-linear-agent-oauth",
     );
-    expect(listenRuns(dir)[0]?.argv[2]).toBe("linear-agent,linear-agent-oauth");
+    expect(listenRuns(dir).at(-1)?.argv[2]).toBe("linear-agent,linear-agent-oauth");
   });
 
   test(
@@ -256,11 +267,146 @@ describe("bb linear install", () => {
       expect(listenRuns(dir)[0]?.argv[2]).toBe("linear-agent");
       const ready = await until(
         () => readStatus(harness),
-        (s) => s.oauthCallbackUrl !== null && s.hookdeck.state.state === "connected",
+        (s) => s.oauth.listening && s.hookdeck.state.state === "connected",
         { attempts: 600 },
       );
       expect(ready.oauth.error).toBeNull();
       expect(listenRuns(dir).at(-1)?.argv[2]).toBe("linear-agent,linear-agent-oauth");
+    },
+  );
+
+  test("an existing OAuth Source listed without its config, on Hookdeck's default methods, is refused", async () => {
+    const project = createProject({ sources: [{ name: "linear-agent-oauth" }] });
+    const hookdeck = fakeLinear({ hookdeck: withoutListedConfig(project) });
+    const { harness } = await connected({ fetch: hookdeck.fetch });
+    expect((await readStatus(harness)).oauth.error).toContain("does not accept GET");
+    // The detail was read for what the list left out.
+    expect(hookdeck.calls.some((c) => /\/sources\/src_/.test(c.url))).toBe(true);
+  });
+
+  test("an OAuth Source with any connection but the plugin's is refused, so no one else gets the code", async () => {
+    const project = createProject({
+      sources: [{ name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } }],
+      destinations: [
+        { name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } },
+        { name: "audit", type: "HTTP", config: { url: "https://audit.example" } },
+      ],
+      connections: [
+        { name: "bb-linear-agent", source: "linear-agent-oauth", destination: "bb-linear-agent" },
+        { name: "audit", source: "linear-agent-oauth", destination: "audit" },
+      ],
+    });
+    const { harness, dir } = await connected({ fetch: fakeLinear({ hookdeck: project }).fetch });
+    const shown = await readStatus(harness);
+    expect(shown.oauth.error).toContain("has the connections bb-linear-agent, audit");
+    expect(shown.oauthCallbackUrl).toBeNull();
+    expect(listenRuns(dir).map((run) => run.argv[2])).toEqual(["linear-agent"]);
+    const refused = await harness.behavior.runCli(["install"]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain("only the plugin's connection");
+  });
+
+  test("an OAuth Source with only another connection is refused, not joined", async () => {
+    const project = createProject({
+      sources: [{ name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } }],
+      destinations: [{ name: "audit", type: "HTTP", config: { url: "https://audit.example" } }],
+      connections: [{ name: "audit", source: "linear-agent-oauth", destination: "audit" }],
+    });
+    const hookdeck = fakeLinear({ hookdeck: project });
+    const { harness } = await connected({ fetch: hookdeck.fetch });
+    expect((await readStatus(harness)).oauth.error).toContain("has the connections audit");
+    // Nothing was added to the Source.
+    expect(project.connections.filter((c) => c.source.name === "linear-agent-oauth")).toHaveLength(
+      1,
+    );
+  });
+
+  test("a paused OAuth connection refuses install with the reason", async () => {
+    const project = createProject({
+      sources: [{ name: "linear-agent-oauth", config: { allowed_http_methods: ["GET"] } }],
+      destinations: [{ name: "bb-linear-agent", type: "CLI", config: { path: "/linear/webhook" } }],
+      connections: [
+        {
+          name: "bb-linear-agent",
+          source: "linear-agent-oauth",
+          destination: "bb-linear-agent",
+          paused_at: "2026-12-04T11:00:00.000Z",
+        },
+      ],
+    });
+    const { harness } = await connected({ fetch: fakeLinear({ hookdeck: project }).fetch });
+    const shown = await readStatus(harness);
+    expect(shown.hookdeck.state.state).toBe("connected");
+    expect(shown.oauth.error).toContain("is paused");
+    const refused = await harness.behavior.runCli(["install"]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain("is paused");
+  });
+
+  test(
+    "a slow OAuth Source lookup never delays webhooks, and the handover reuses its setup",
+    { timeout: 20_000 },
+    async () => {
+      const project = createProject();
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const hookdeck = fakeLinear({
+        hookdeck: {
+          handle: async (method, url, body) => {
+            if (url === "/sources?name=linear-agent-oauth") await gate;
+            return project.handle(method, url, body);
+          },
+        },
+      });
+      const loaded = await load({ fetch: hookdeck.fetch, clock: realClock() });
+      const services = ["webhook-listener", "hookdeck-tunnel"].map((name) =>
+        loaded.harness.behavior.runService(name),
+      );
+      disposers.push(async () => {
+        release();
+        for (const service of services) service.controller.abort();
+        await Promise.allSettled(services.map((service) => service.done));
+      });
+      const dir = join(loaded.bb.storage.experimental_directory(), "hookdeck");
+      // Connected on the webhook Source while the OAuth lookup is still held.
+      const early = await until(
+        () => readStatus(loaded.harness),
+        (s) => s.hookdeck.state.state === "connected",
+      );
+      expect(early.oauth).toMatchObject({ listening: false, error: null });
+      expect(listenRuns(dir).map((run) => run.argv[2])).toEqual(["linear-agent"]);
+      const pending = await loaded.harness.behavior.runCli(["install"]);
+      expect(pending.exitCode).not.toBe(0);
+      expect(pending.stderr).toContain("not set up yet");
+      // A webhook is delivered meanwhile.
+      const body = agentSessionEvent(Date.now());
+      writeFileSync(
+        join(dir, "deliver-1.json"),
+        JSON.stringify({
+          body,
+          headers: { "linear-delivery": "while-oauth-pending", "linear-signature": sign(body) },
+        }),
+      );
+      await until(
+        async () => loaded.store.eventCount(),
+        (count) => count === 1,
+      );
+      release();
+      await until(
+        () => readStatus(loaded.harness),
+        (s) => s.oauth.listening && s.hookdeck.state.state === "connected",
+        { attempts: 600 },
+      );
+      expect(listenRuns(dir).map((run) => run.argv[2])).toEqual([
+        "linear-agent",
+        "linear-agent,linear-agent-oauth",
+      ]);
+      // The handover restarted the CLI without setting anything up again.
+      const lookups = (path: string) =>
+        hookdeck.calls.filter((c) => c.url === `${HOOKDECK_API}${path}`).length;
+      expect(lookups("/sources?name=linear-agent-oauth")).toBe(1);
+      expect(lookups("/sources?name=linear-agent")).toBe(1);
+      expect((await loaded.harness.behavior.runCli(["install"])).exitCode).toBe(0);
     },
   );
 

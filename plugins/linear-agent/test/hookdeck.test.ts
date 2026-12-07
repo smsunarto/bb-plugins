@@ -152,7 +152,10 @@ describe("hookdeck listen tunnel", () => {
   test("creates its own CLI connection and listens on it alone", async () => {
     const hookdeck = fakeLinear({});
     const { harness, dir } = await running({}, { fetch: hookdeck.fetch });
-    const shown = await waitFor(() => status(harness), connected);
+    const shown = await waitFor(
+      () => status(harness),
+      (s) => connected(s) && s.oauth.listening,
+    );
     expect(shown.hookdeck).toMatchObject({
       source: "linear-agent",
       connection: "bb-linear-agent",
@@ -180,7 +183,8 @@ describe("hookdeck listen tunnel", () => {
     expect(api.every((c) => c.headers.authorization === `Bearer ${SECRETS.hookdeckApiKey}`)).toBe(
       true,
     );
-    const [call] = calls(dir);
+    // The first run starts on the webhook Source at once; the next adds the OAuth Source.
+    const call = calls(dir).at(-1);
     const port = shown.listener.state === "listening" ? shown.listener.port : 0;
     expect(call?.argv.slice(0, 4)).toEqual([
       "listen",
@@ -394,9 +398,15 @@ describe("hookdeck listen tunnel", () => {
       { hookdeckConnection: "mine" },
       { fetch: hookdeck.fetch },
     );
-    await waitFor(() => status(harness), connected);
+    await waitFor(
+      () => status(harness),
+      (s) => connected(s) && s.oauth.listening,
+    );
     expect(hookdeck.calls.filter((c) => c.method === "POST")).toEqual([]);
-    expect(calls(dir)[0]?.argv.slice(2, 4)).toEqual(["linear-agent,linear-agent-oauth", "mine"]);
+    expect(calls(dir).at(-1)?.argv.slice(2, 4)).toEqual([
+      "linear-agent,linear-agent-oauth",
+      "mine",
+    ]);
   });
 
   const refused = async (seed: Parameters<typeof createProject>[0], connection: string) => {
@@ -711,6 +721,7 @@ describe("hookdeck listen output", () => {
     sourceUrl: null,
     oauthSourceUrl: null,
     oauthError: null,
+    oauthListening: false,
     connection: null,
     lastError: null,
     lastForward: null,

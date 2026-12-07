@@ -49,7 +49,14 @@ const Destination = Schema.Struct({
     Schema.NullOr(Schema.Struct({ path: Schema.optional(Schema.NullOr(Schema.String)) })),
   ),
 });
-const Connection = Schema.Struct({ id: Schema.String, source: Source, destination: Destination });
+const Connection = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optional(Schema.NullOr(Schema.String)),
+  source: Source,
+  destination: Destination,
+  /** Set while the connection is paused: Hookdeck holds its events. */
+  paused_at: Schema.optional(Schema.NullOr(Schema.String)),
+});
 const list = <S extends Schema.Top>(model: S) => Schema.Struct({ models: Schema.Array(model) });
 const decodeMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ message: Schema.String })),
@@ -201,12 +208,55 @@ export interface OAuthSourceRequest {
 
 export type OAuthSourceResult = { ok: true; sourceUrl: string } | { ok: false; error: string };
 
+/** The checks an existing OAuth Source fails, or null. Fetches its detail when the list left out `config`. */
+async function sourceProblem(
+  call: Call,
+  source: typeof Source.Type,
+  name: string,
+): Promise<string | null> {
+  const fix = "set hookdeckOAuthSource to a new name";
+  // A Source's config is optional in Hookdeck's model; the detail says what the list may omit.
+  const config = source.config ?? (await call("GET", `/sources/${source.id}`, Source)).config;
+  // Unset means Hookdeck's default methods, which exclude GET.
+  if (!config?.allowed_http_methods?.includes("GET")) {
+    return `Hookdeck source ${name} does not accept GET, which Linear's redirect uses; ${fix}`;
+  }
+  if (source.authenticated === true) {
+    return `Hookdeck source ${name} verifies signatures, which Linear's redirect does not carry; ${fix}`;
+  }
+  return null;
+}
+
+/**
+ * Why the OAuth Source's connections are not just the plugin's one, active
+ * connection, or null. Hookdeck delivers a request to every connection of its
+ * Source, so any other connection would receive the redirect's code and state.
+ */
+function connectionsProblem(
+  connections: readonly (typeof Connection.Type)[],
+  name: string,
+  source: string,
+): string | null {
+  const [only] = connections;
+  if (connections.length > 1 || (only !== undefined && only.name !== name)) {
+    const names = connections.map((c) => c.name ?? c.id).join(", ");
+    return `Hookdeck source ${source} has the connections ${names}; the OAuth source must have only the plugin's connection ${name}, since Hookdeck delivers the install's code to each. Remove the others or set hookdeckOAuthSource to a new name`;
+  }
+  if (only === undefined) return null;
+  if (only.paused_at) {
+    return `Hookdeck connection ${name} on ${source} is paused, so the install redirect would not reach bb; resume it in Hookdeck`;
+  }
+  return mismatch(`connection ${name} on ${source}`, only.destination);
+}
+
 /**
  * Finds or creates the OAuth Source and its connection to the webhook
  * connection's CLI destination, and returns the Source URL: the OAuth
  * callback URL. A new Source accepts GET only and answers the browser with
  * OAUTH_SOURCE_RESPONSE. An existing Source is checked, never changed: it
- * must accept GET and verify no signature, which a redirect cannot carry.
+ * must accept GET, verify no signature, which a redirect cannot carry, and
+ * have no connection but the plugin's, active one. Re-run while the tunnel
+ * runs, so a connection paused or added later refuses installs.
  */
 export async function ensureOAuthSource(
   fetch: typeof globalThis.fetch,
@@ -215,32 +265,21 @@ export async function ensureOAuthSource(
 ): Promise<OAuthSourceResult> {
   const name = request.connection || DEFAULT_CONNECTION;
   const call = client(fetch, request.apiKey, signal);
-  const fix = "set hookdeckOAuthSource to a new name";
   try {
     const [source] = (await call("GET", `/sources${query({ name: request.source })}`, list(Source)))
       .models;
     if (source !== undefined) {
-      // Hookdeck may leave `config` out of a listed Source; only a list without GET refuses.
-      const methods = source.config?.allowed_http_methods;
-      if (methods && !methods.includes("GET")) {
-        return {
-          ok: false,
-          error: `Hookdeck source ${request.source} does not accept GET, which Linear's redirect uses; ${fix}`,
-        };
-      }
-      if (source.authenticated === true) {
-        return {
-          ok: false,
-          error: `Hookdeck source ${request.source} verifies signatures, which Linear's redirect does not carry; ${fix}`,
-        };
-      }
-      const [existing] = (
-        await call("GET", `/connections${query({ name, source_id: source.id })}`, list(Connection))
-      ).models;
-      if (existing !== undefined) {
-        const error = mismatch(`connection ${name} on ${request.source}`, existing.destination);
-        return error === null ? { ok: true, sourceUrl: source.url } : { ok: false, error };
-      }
+      const problem = await sourceProblem(call, source, request.source);
+      if (problem !== null) return { ok: false, error: problem };
+      // Every connection, whatever its name: each one receives the redirect.
+      const { models } = await call(
+        "GET",
+        `/connections${query({ source_id: source.id })}`,
+        list(Connection),
+      );
+      const error = connectionsProblem(models, name, request.source);
+      if (error !== null) return { ok: false, error };
+      if (models.length === 1) return { ok: true, sourceUrl: source.url };
     }
     const created = await call("POST", "/connections", Connection, {
       name,

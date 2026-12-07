@@ -264,7 +264,7 @@ type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
 /**
  * Runs the listener and the tunnel (the fake CLI, answered by the fake
  * Hookdeck API in `fetch`) as bb does, and waits until the tunnel is
- * connected. `cleanup` gets their stop. Returns the listener's port and the
+ * connected and the OAuth Source is either forwarded or failed. `cleanup` gets their stop. Returns the listener's port and the
  * CLI's directory, where `deliver-*.json` files queue requests for it.
  */
 export async function connectTunnel(
@@ -280,7 +280,13 @@ export async function connectTunnel(
   });
   for (let i = 0; i < 300; i += 1) {
     const shown = JSON.parse((await loaded.harness.behavior.runCli(["status", "--json"])).stdout);
-    if (shown.hookdeck.state.state === "connected" && shown.listener.state === "listening") {
+    // Settled: connected, and the OAuth Source either forwarded by this run or failed.
+    const oauthSettled = shown.oauth.listening || shown.oauth.error !== null;
+    if (
+      shown.hookdeck.state.state === "connected" &&
+      shown.listener.state === "listening" &&
+      oauthSettled
+    ) {
       return {
         port: shown.listener.port as number,
         dir: `${loaded.bb.storage.experimental_directory()}/hookdeck`,

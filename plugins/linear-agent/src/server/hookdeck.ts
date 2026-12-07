@@ -71,6 +71,8 @@ export interface TunnelStatus {
   oauthSourceUrl: string | null;
   /** Why the OAuth Source is not set up, so the CLI listens on the webhook Source alone. */
   oauthError: string | null;
+  /** Whether the running CLI listens on the OAuth Source too. */
+  oauthListening: boolean;
   /** The Source and connection ids the CLI listens on, once set up. */
   connection: { sourceId: string; connectionId: string } | null;
   lastError: string | null;
@@ -393,6 +395,7 @@ const runOnce = (
         tracker.set({
           ...tracker.get(),
           state: { state: "starting", pid: child.pid, since: deps.now() },
+          oauthListening: oauth,
           lastError: null,
         });
       }
@@ -440,48 +443,71 @@ const setUpOAuth = (deps: TunnelDeps, config: TunnelConfig, destinationId: strin
     ),
   );
 
+/** A ready OAuth Source is checked again this often, so a connection paused or added later refuses installs. */
+export const OAUTH_RECHECK_MS = 5 * 60_000;
+
 /**
- * While the CLI listens on the webhook Source alone, sets up the OAuth Source
- * again with backoff, and returns once it is ready, so the lifecycle restarts
- * the CLI on both Sources. Webhooks keep flowing meanwhile.
+ * The OAuth Source's own loop, beside the webhook tunnel and never in its
+ * way: sets the Source up, retrying with backoff, then checks it again every
+ * OAUTH_RECHECK_MS. `ready` holds whether it is usable; the status shows its
+ * URL or why not.
  */
-const retryOAuth = (
+const oauthLoop = (
   deps: TunnelDeps,
   tracker: Tracker,
   config: TunnelConfig,
   destinationId: string,
+  ready: SubscriptionRef.SubscriptionRef<boolean>,
 ) =>
   Effect.gen(function* () {
-    for (let attempt = 1; ; attempt += 1) {
-      yield* Effect.sleep(oauthRetryDelayMs(attempt));
+    let attempt = 1;
+    while (true) {
       const oauth = yield* setUpOAuth(deps, config, destinationId);
-      if (oauth.ok) return "oauth-ready" as const;
-      tracker.set({ ...tracker.get(), oauthError: oauth.error });
+      tracker.set({
+        ...tracker.get(),
+        oauthSourceUrl: oauth.ok ? oauth.sourceUrl : null,
+        oauthError: oauth.ok ? null : oauth.error,
+      });
+      yield* SubscriptionRef.set(ready, oauth.ok);
+      if (oauth.ok) {
+        attempt = 1;
+        yield* Effect.sleep(OAUTH_RECHECK_MS);
+        continue;
+      }
+      if (attempt === 1) yield* Effect.logError(oauth.error);
+      yield* Effect.sleep(oauthRetryDelayMs(attempt));
+      attempt += 1;
     }
   });
 
 /**
- * Runs the CLI until it exits. Without the OAuth Source it listens on the
- * webhook Source alone, and stops early with "oauth-ready" once a retry has
- * set the OAuth Source up.
+ * Runs the CLI until it exits. While the OAuth Source is not ready it listens
+ * on the webhook Source alone, and stops early with "oauth-ready" once the
+ * OAuth Source is, so the lifecycle restarts it on both Sources.
  */
-const listen = (deps: TunnelDeps, tracker: Tracker, config: TunnelConfig, prepared: Ready) => {
-  const run = runOnce(deps, tracker, config, prepared.command, prepared.oauth.ok);
-  return prepared.oauth.ok
-    ? run
-    : Effect.raceFirst(run, retryOAuth(deps, tracker, config, prepared.destinationId));
-};
+const listen = (
+  deps: TunnelDeps,
+  tracker: Tracker,
+  config: TunnelConfig,
+  command: string,
+  ready: SubscriptionRef.SubscriptionRef<boolean>,
+) =>
+  Effect.gen(function* () {
+    const withOAuth = yield* SubscriptionRef.get(ready);
+    const run = runOnce(deps, tracker, config, command, withOAuth);
+    if (withOAuth) return yield* run;
+    // `changes` replays the current value, so a flip just before this is not missed.
+    const oauthReady = SubscriptionRef.changes(ready).pipe(
+      Stream.filter((value) => value),
+      Stream.runHead,
+      Effect.as("oauth-ready" as const),
+    );
+    return yield* Effect.raceFirst(run, oauthReady);
+  });
 
-/** The status once `prepare` succeeded: both Source URLs, or why the OAuth Source is missing. */
-function ready(status: TunnelStatus, prepared: Ready): TunnelStatus {
-  const { oauth } = prepared;
-  return {
-    ...status,
-    sourceUrl: prepared.sourceUrl,
-    oauthSourceUrl: oauth.ok ? oauth.sourceUrl : null,
-    oauthError: oauth.ok ? null : oauth.error,
-    connection: prepared.connection,
-  };
+/** The status once `prepare` succeeded: the webhook Source's URL and connection. */
+function preparedStatus(status: TunnelStatus, prepared: Ready): TunnelStatus {
+  return { ...status, sourceUrl: prepared.sourceUrl, connection: prepared.connection };
 }
 
 type Ready = Extract<Prepared, { ok: true }>;
@@ -494,12 +520,13 @@ type Prepared =
       connection: { sourceId: string; connectionId: string };
       /** The webhook connection's CLI destination, which the OAuth connection reuses. */
       destinationId: string;
-      oauth: { ok: true; sourceUrl: string } | { ok: false; error: string };
     }
   | { ok: false; state: "not-installed" | "setup-failed"; error: string };
 
 /**
- * Finds a supported CLI and makes sure the plugin's connection exists. Interrupting it aborts the check in flight.
+ * Finds a supported CLI and makes sure the plugin's webhook connection
+ * exists; the OAuth Source is set up apart (oauthLoop), so it never delays
+ * webhooks. Interrupting it aborts the check in flight.
  */
 const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared> =>
   Effect.gen(function* () {
@@ -530,7 +557,6 @@ const prepare = (deps: TunnelDeps, config: TunnelConfig): Effect.Effect<Prepared
       sourceUrl: connection.sourceUrl,
       connection: { sourceId: connection.sourceId, connectionId: connection.connectionId },
       destinationId: connection.destinationId,
-      oauth: yield* setUpOAuth(deps, config, connection.destinationId),
     } as const;
   });
 
@@ -562,6 +588,7 @@ const STOPPED: TunnelStatus = {
   sourceUrl: null,
   oauthSourceUrl: null,
   oauthError: null,
+  oauthListening: false,
   connection: null,
   lastError: null,
   lastForward: null,
@@ -584,6 +611,7 @@ const lifecycle = (
       sourceUrl: null,
       oauthSourceUrl: null,
       oauthError: null,
+      oauthListening: false,
       connection: null,
       lastError: null,
       lastForward: null,
@@ -595,22 +623,33 @@ const lifecycle = (
       failures += 1;
       return restartDelayMs(failures);
     };
+    const ready = yield* SubscriptionRef.make(false);
+    let oauthStarted = false;
+    // Kept across an OAuth handover, so that restart repeats no setup.
+    let prepared: Ready | null = null;
     while (true) {
-      tracker.set({ ...tracker.get(), state: { state: "setting-up", since: deps.now() } });
-      const prepared = yield* prepare(deps, config);
-      if (!prepared.ok) {
-        const delay = backOff();
-        tracker.set(blocked(tracker.get(), prepared, config.command, deps.now() + delay));
-        if (failures === 1) yield* Effect.logError(prepared.error);
-        yield* Effect.sleep(delay);
-        continue;
+      if (prepared === null) {
+        tracker.set({ ...tracker.get(), state: { state: "setting-up", since: deps.now() } });
+        const result = yield* prepare(deps, config);
+        if (!result.ok) {
+          const delay = backOff();
+          tracker.set(blocked(tracker.get(), result, config.command, deps.now() + delay));
+          if (failures === 1) yield* Effect.logError(result.error);
+          yield* Effect.sleep(delay);
+          continue;
+        }
+        prepared = result;
+        tracker.set(preparedStatus(tracker.get(), prepared));
+        if (!oauthStarted) {
+          oauthStarted = true;
+          yield* Effect.forkChild(oauthLoop(deps, tracker, config, result.destinationId, ready));
+        }
       }
-      if (!prepared.oauth.ok && failures === 0) yield* Effect.logError(prepared.oauth.error);
-      tracker.set(ready(tracker.get(), prepared));
       const startedAt = deps.now();
-      const exit = yield* listen(deps, tracker, config, prepared);
-      // The OAuth Source is ready: the CLI stopped, and starts again on both Sources.
+      const exit = yield* listen(deps, tracker, config, prepared.command, ready);
+      // The OAuth Source is ready: the CLI stopped, and starts again on both Sources at once.
       if (exit === "oauth-ready") continue;
+      prepared = null;
       // A CLI that ran a while before exiting starts the backoff over.
       if (deps.now() - startedAt > 60_000) failures = 0;
       const delay = backOff();

@@ -1,5 +1,5 @@
 // A stand-in for the parts of Hookdeck's API the plugin calls: GET /sources,
-// GET /connections, GET /destinations and POST /connections, and for the
+// GET /sources/{id}, GET /connections, GET /destinations and POST /connections, and for the
 // replay of missed deliveries GET /requests, GET /requests/{id}/ignored_events
 // and POST /requests/{id}/retry, over one in-memory project. Tests answer the plugin's fetch with `createProject`
 // (see fixtures.ts); the plugin itself only ever calls Hookdeck's own API.
@@ -50,7 +50,7 @@ function requestRoute(requests, retries, retryAnswers, method, pathname, body) {
 /**
  * One Hookdeck project. `seed` adds resources that exist before the plugin
  * runs: `{sources: [{name, config?, authenticated?}], destinations: [{name, type, config}],
- * connections: [{name, source, destination}]}` with names for references.
+ * connections: [{name, source, destination, paused_at?}]}` with names for references.
  */
 export function createProject(seed = {}) {
   let next = 0;
@@ -81,10 +81,11 @@ export function createProject(seed = {}) {
   };
   for (const source of seed.sources ?? []) addSource(source);
   for (const destination of seed.destinations ?? []) addDestination(destination);
-  for (const { name, source, destination } of seed.connections ?? []) {
+  for (const { name, source, destination, paused_at = null } of seed.connections ?? []) {
     connections.push({
       id: id("web"),
       name,
+      paused_at,
       source: sources.find((s) => s.name === source) ?? addSource({ name: source }),
       destination: destinations.find((d) => d.name === destination),
     });
@@ -112,7 +113,7 @@ export function createProject(seed = {}) {
     const destination = body.destination_id
       ? destinations.find((d) => d.id === body.destination_id)
       : addDestination(body.destination);
-    const connection = { id: id("web"), name: body.name, source, destination };
+    const connection = { id: id("web"), name: body.name, source, destination, paused_at: null };
     connections.push(connection);
     return { status: 200, body: connection };
   }
@@ -121,10 +122,13 @@ export function createProject(seed = {}) {
     "GET /sources": (query) => models(sources.filter((s) => s.name === query.get("name"))),
     "GET /destinations": (query) =>
       models(destinations.filter((d) => d.name === query.get("name"))),
+    // `name` is optional: without it, every connection of the Source.
     "GET /connections": (query) =>
       models(
         connections.filter(
-          (c) => c.name === query.get("name") && c.source.id === query.get("source_id"),
+          (c) =>
+            (!query.has("name") || c.name === query.get("name")) &&
+            c.source.id === query.get("source_id"),
         ),
       ),
     "POST /connections": (_query, body) => createConnection(body),
@@ -140,6 +144,11 @@ export function createProject(seed = {}) {
     const { pathname, searchParams } = new URL(url, "http://fake");
     const route = routes[`${method} ${pathname}`];
     if (route) return route(searchParams, body);
+    const detail = method === "GET" && /^\/sources\/([^/]+)$/.exec(pathname);
+    if (detail) {
+      const source = sources.find((s) => s.id === decodeURIComponent(detail[1]));
+      if (source) return { status: 200, body: source };
+    }
     return (
       requestRoute(requests, retries, retryAnswers, method, pathname, body) ?? {
         status: 404,
