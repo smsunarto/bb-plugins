@@ -112,3 +112,18 @@ test("the sudo form's Show is an icon button too, with no Paste", () => {
   expect(glyph(show)).toBe("Eye");
   expect(slot.queryByRole("button", { name: /^Paste/u })).toBeNull();
 });
+
+test("the destination names the machine only when --host picked it", () => {
+  const plain = form(SECRET_REQUEST_RENDERER, secretPayload);
+  expect(plain.getByText(/Secrets will be written directly to/u).textContent).toBe(
+    "Secrets will be written directly to /tmp/x/.env",
+  );
+  cleanup();
+  const named = form(SECRET_REQUEST_RENDERER, {
+    ...secretPayload,
+    destination: { kind: "dotenv", path: "/srv/app/.env", machine: "bee", machineId: "host_bee" },
+  });
+  expect(named.getByText(/Secrets will be written directly to/u).textContent).toBe(
+    "Secrets will be written directly to bee (host_bee) at /srv/app/.env",
+  );
+});

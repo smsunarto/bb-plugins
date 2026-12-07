@@ -17,7 +17,22 @@ bb secret request OPENAI_API_KEY RESEND_API_KEY \
   --write-env .env.local
 ```
 
+For a thread with no execution environment (such as a bb harness thread), name the destination
+machine and an absolute path on that machine. The machine running the CLI is _not_ automatically
+the destination. Pass the machine id when several machines share a name (the CLI refuses an
+ambiguous name and lists the ids). A thread that has a host may name only that host, so leave
+`--host` off there:
+
+```bash
+bb secret request OPENAI_API_KEY --host dev-pc \
+  --purpose "Configure application credentials" \
+  --describe OPENAI_API_KEY "OpenAI API key used by the server" \
+  --write-env /home/me/my-app/.env.local
+```
+
 Always provide the exact `--write-env` destination, a concise purpose, and one short plain-language description per variable. Relative destinations resolve from the CLI working directory; absolute destinations may point anywhere on the thread's host. Never place secret values in argv, prompts, comments, logs, or follow-up messages.
+
+SDK callers can use `plugins.callRpc({ pluginId: "scott-secrets", method: "request", input: { threadId, names: ["OPENAI_API_KEY"], host: "dev-pc", writeEnv: "/absolute/path/.env.local" }, outputSchema })`; the RPC opens the same secure form and returns only metadata.
 
 The command blocks until the user submits or cancels the form. Secret values
 never appear in command arguments, model-visible output, or persisted

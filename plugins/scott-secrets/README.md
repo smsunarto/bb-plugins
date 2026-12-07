@@ -8,23 +8,58 @@ at `desktop-v0.49.0` (`7b26cae79ec978fafd0a5db0e8517e94f12eb8f4`, 2026-11-06;
 latest `plugins/secrets` commit in that release was `6d5597d2851d4cef6d2fa22301d828daa6fbf319`,
 2026-11-05).
 
-Last synced with upstream `main` at `b0ddaad731565d7e4de68d824120d802fc78f7d5`
-on 2026-11-26 (latest `plugins/secrets` commit `bce7015f188b8b150a65abb9c3e9d31cb756f4d1`,
-[#7875](https://github.com/get-bb/bb/pull/7875)).
+Last synced with upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
+on 2026-12-06 (latest `plugins/secrets` commit `70167bcd251d4e103f97ecfe68f6ded0bf8066b0`,
+[#8977](https://github.com/get-bb/bb/pull/8977)). bb `desktop-v0.51.0` ships no
+`plugins/secrets` change after the previous sync point (`b0ddaad7`, 2026-11-26).
 
 ## Local changes
 
-- Keeps `bb secret request` compatible with bb's built-in Secrets plugin.
+- Keeps `bb secret request` compatible with bb's built-in Secrets plugin, including
+  `--host`/`--machine` for threads without a host, with two stricter rules than upstream:
+  - `--host` resolves like bb's `resolveMachineId`, over every machine including ones still
+    being created: an exact machine ID first, then a name only one machine has. An ambiguous
+    name is refused with the matching IDs, a machine that is still being created or is
+    disconnected is refused as `machine_unavailable`, and the form shows the machine's name
+    and ID. Upstream takes the first connected machine whose ID or name matches.
+  - A thread with a host may name only that host; a different machine is refused
+    (`host_mismatch`). Upstream lets a hosted thread write to any machine, which would let a
+    request bound to one machine (such as a Captain secret step) write to another.
+- The `request` RPC needs a `cwd` only for a relative `writeEnv`. Upstream requires one
+  for every hosted-thread request without `host`.
+- The `request` RPC refuses expected failures with bb's refusal codes instead of a handler
+  error: `forbidden` for `host_mismatch`, `invalid` for bad input and routing
+  (`ambiguous_host`, `unknown_host`, `missing_host`, …), and `conflict` for
+  `machine_unavailable`, a cancelled form, or a repeated write conflict. The specific reason
+  is the refusal's one issue message.
+- Registers the `request` RPC under this plugin's ID: callers use
+  `plugins.callRpc({ pluginId: "scott-secrets", method: "request", … })`, not `"secrets"`.
 - Adds `bb secret sudo -- <argv>` to run commands through `/usr/bin/sudo -S`
   on the thread's host, showing an approval form on the first call in a thread
   and caching the password only in host-worker memory for a configurable window
-  (`sudoCacheMinutes`, default 15 minutes).
+  (`sudoCacheMinutes`, default 15 minutes). `--host` applies to `request` only.
 - Adds `bb secret forget-sudo` to drop the cached password for the current thread.
+- Tests run on `bun test`, not upstream's vitest.
 
-## Upstream changes held for a newer bb / Plugin SDK
+## Upstream changes skipped
 
-Live bb `0.50.1` runs `@get-bb/plugin-sdk` `0.6.157`. These upstream changes
-require a newer SDK and are held until live upgrades:
+- Dependency bumps in upstream's `package.json` (#8817, #8847, #8858, #8863, #8868):
+  this package does not depend on those packages; it uses its own dotenv parser and
+  `bun test`.
+- [#7882](https://github.com/get-bb/bb/pull/7882) vitest global setup and the
+  [#8910](https://github.com/get-bb/bb/pull/8910) test deletions: upstream's vitest
+  suite only.
+
+## Upstream changes deferred to a shared lockfile update
+
+- [#8820](https://github.com/get-bb/bb/pull/8820) (`bf0a4225`) bumps `@types/react` to
+  `^19.3.3`. This package declares `@types/react` too, but the root `bun.lock` resolves
+  it to `19.3.0` for every workspace, so the bump waits for a repository-wide update.
+
+## Upstream changes held for the workspace Plugin SDK
+
+Live bb `0.51.0` ships `@get-bb/plugin-sdk` `0.6.216`, but this repository pins
+`0.6.157` in the root `bun.lock`, and these changes need a newer SDK to build:
 
 - [#7796](https://github.com/get-bb/bb/pull/7796) (`343b5e83`): its
   `experimental_sliceUtf16Head` SDK import requires `bbPluginSdk >=0.6.161`;

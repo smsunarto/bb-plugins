@@ -326,6 +326,19 @@ function SecretRequestForm({ interaction, submit, cancel }: PluginPendingInterac
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 text-xs text-muted-foreground">
             Secrets will be written directly to{" "}
+            {request.destination.machine ? (
+              <>
+                <strong className="font-medium text-foreground [overflow-wrap:anywhere]">
+                  {request.destination.machine}
+                </strong>{" "}
+                {request.destination.machineId ? (
+                  <span translate="no" className="font-mono [overflow-wrap:anywhere]">
+                    ({request.destination.machineId}){" "}
+                  </span>
+                ) : null}
+                at{" "}
+              </>
+            ) : null}
             <code className="rounded bg-surface-raised px-1 font-mono text-foreground [overflow-wrap:anywhere]">
               {request.destination.path}
             </code>

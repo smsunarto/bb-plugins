@@ -1,12 +1,79 @@
-import { PluginCliError, cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  PluginCliError,
+  cliCommand,
+  defineCli,
+  defineRpcContract,
+  experimental_PluginRpcRefusal,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { hostContract } from "../shared/host-contract.ts";
-import { foldDescribePairs, parseRequest, runRequest } from "./request.ts";
+import { variableNameSchema } from "../shared/schema.ts";
+import {
+  foldDescribePairs,
+  parseRequest,
+  runRequest,
+  secretRequestResultSchema,
+} from "./request.ts";
 import type { ServerContext } from "./shared.ts";
 import { forgetSudo, parseSudo, runSudo } from "./sudo.ts";
 
 const CACHE_MINUTES_DEFAULT = 15;
 const CACHE_MINUTES_MAX = 24 * 60;
+
+/**
+ * `request` for SDK callers (`plugins.callRpc({ pluginId: "scott-secrets", method: "request" })`),
+ * the same masked form and dotenv write as `bb secret request`.
+ */
+export const secretsRpcContract = defineRpcContract({
+  request: {
+    input: z.strictObject({
+      threadId: z.string().min(1),
+      names: z.array(variableNameSchema).min(1),
+      host: z.string().min(1).optional(),
+      writeEnv: z.string().min(1),
+      cwd: z.string().min(1).optional(),
+      purpose: z.string().optional(),
+      describe: z.record(variableNameSchema, z.string().min(1)).optional(),
+    }),
+    output: secretRequestResultSchema,
+  },
+});
+
+/**
+ * Refusals an RPC caller can act on, by the CLI error code that raised them. bb accepts only
+ * these four refusal codes, so the specific reason travels as the refusal's one issue.
+ */
+const RPC_REFUSALS: Record<string, experimental_PluginRpcRefusal["code"]> = {
+  host_mismatch: "forbidden",
+  ambiguous_host: "invalid",
+  unknown_host: "invalid",
+  missing_host: "invalid",
+  invalid_host: "invalid",
+  missing_thread: "invalid",
+  missing_cwd: "invalid",
+  invalid_write_env: "invalid",
+  invalid_variable_name: "invalid",
+  duplicate_variable_name: "invalid",
+  invalid_describe: "invalid",
+  duplicate_describe: "invalid",
+  unrequested_describe: "invalid",
+  invalid_purpose: "invalid",
+  machine_unavailable: "conflict",
+  secret_request_cancelled: "conflict",
+  dotenv_write_conflict: "conflict",
+};
+
+function asRpcRefusal(error: unknown): unknown {
+  if (!(error instanceof PluginCliError)) return error;
+  const code = RPC_REFUSALS[error.code];
+  if (code === undefined) return error;
+  return new experimental_PluginRpcRefusal({
+    code,
+    message: error.message,
+    issues: [{ message: error.code }],
+  });
+}
 
 function asCliError(error: unknown): PluginCliError {
   if (error instanceof PluginCliError) return error;
@@ -39,6 +106,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
   };
 
+  bb.rpc.register(secretsRpcContract, {
+    request: async (input, context) => {
+      try {
+        const request = parseRequest({
+          names: input.names,
+          purpose: input.purpose,
+          describe: Object.entries(input.describe ?? {}).map(([name, text]) => `${name}=${text}`),
+          writeEnv: input.writeEnv,
+          host: input.host,
+        });
+        return await runRequest(ctx, request, {
+          threadId: input.threadId,
+          cwd: input.cwd,
+          signal: context.experimental_signal,
+        });
+      } catch (error) {
+        throw asRpcRefusal(error);
+      }
+    },
+  });
+
   const cli = defineCli({
     name: "secret",
     summary: "Securely request credentials and run approved sudo commands.",
@@ -48,7 +136,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       request: cliCommand({
         summary: "Request one or more secrets in a secure user form.",
         description:
-          "Batch every currently known variable into one request. Relative --write-env paths resolve from the CLI working directory; absolute paths may point anywhere on the thread's host.",
+          "Batch every currently known variable into one request. Relative --write-env paths resolve from the CLI working directory; absolute paths may point anywhere on the thread's host. For a thread without a host, pass --host <machine> and an absolute --write-env path; a thread with a host may name only its own machine.",
         positionals: [
           {
             name: "name",
@@ -59,6 +147,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
         ],
         options: {
+          host: {
+            type: "string",
+            placeholder: "MACHINE",
+            aliases: ["machine"],
+            description:
+              "Destination machine ID, or a name only one machine has (required for a thread without a host; a thread with a host may name only its own)",
+          },
           "write-env": {
             type: "string",
             required: true,
@@ -93,9 +188,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             purpose: input.options.purpose,
             describe: input.options.describe ?? [],
             writeEnv: input.options["write-env"],
+            host: input.options.host,
           });
           try {
-            return await runRequest(ctx, request, context);
+            const summary = await runRequest(ctx, request, context);
+            return { exitCode: 0, stdout: `${JSON.stringify(summary)}\n` };
           } catch (error) {
             throw asCliError(error);
           }
