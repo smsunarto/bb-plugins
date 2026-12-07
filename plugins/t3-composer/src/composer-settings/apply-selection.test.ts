@@ -9,6 +9,9 @@ describe("refusedSettingMessage", () => {
     expect(
       refusedSettingMessage({ reasoningLevel: "high" }, { reasoningLevel: "high" }),
     ).toBeNull();
+    expect(refusedSettingMessage({ projectId: "proj_web" }, { projectId: "proj_api" })).toBe(
+      "BB kept the current project for this composer.",
+    );
   });
 });
 

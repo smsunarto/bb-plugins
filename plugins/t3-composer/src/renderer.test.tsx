@@ -22,6 +22,7 @@ import {
   type StarredModelsChange,
 } from "./starred-models/contract";
 import { resetStarredModelsForTest } from "./starred-models/useStarredModels";
+import { resetMachineDataForTest } from "./machine-picker/machine-data";
 import * as catalogStore from "./model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
@@ -52,8 +53,12 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
 
 type SlotOptions = NonNullable<Parameters<typeof renderSlot>[2]>;
 
-// The catalog is one store per page; each test starts from a page that has read nothing.
-beforeEach(() => catalogStore.forgetCatalogs());
+// The catalog and the project and machine lists are one store per page; each test starts
+// from a page that has read nothing.
+beforeEach(() => {
+  catalogStore.forgetCatalogs();
+  resetMachineDataForTest();
+});
 
 const STAR_CACHE_KEY = "bb-plugin:t3-composer:model-favorites";
 
@@ -1337,17 +1342,79 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
   });
 });
 
+/** Lets the lists the composer reads on mount arrive, as they would before anyone types. */
+const listsLoad = () => act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+
+const hostList = [
+  { id: "host_pc", name: "dev-pc", type: "persistent", status: "connected" },
+  { id: "host_mac", name: "studio", type: "persistent", status: "disconnected" },
+];
+const listProviders = async () => [
+  {
+    id: "worktree",
+    displayName: "Worktree",
+    machineProviderId: null,
+    machineAvailability: {},
+    requires: {
+      gitCheckout: false,
+      gitRemote: false,
+      projectCheckout: false,
+      projectless: false,
+    },
+  },
+];
+/** BB's project and machine reads, each a spy, with the realtime events the test sends. */
+function bb(
+  overrides: {
+    projects?: () => Promise<unknown>;
+    hosts?: () => Promise<unknown>;
+    listProviders?: () => Promise<unknown>;
+  } = {},
+) {
+  const events = new Map<string, (event: unknown) => void>();
+  const projects = vi.fn(
+    overrides.projects ?? (async () => [{ id: "proj_web", name: "alpha-web", kind: "standard" }]),
+  );
+  const hosts = vi.fn(overrides.hosts ?? (async () => hostList));
+  return {
+    projects,
+    hosts,
+    emit: (name: string, event: unknown) => act(async () => events.get(name)?.(event)),
+    sdk: {
+      projects: {
+        list: projects,
+        get: async () => ({ kind: "standard", sources: [], gitRemoteUrl: null }),
+      },
+      hosts: { list: hosts },
+      environments: { listProviders: overrides.listProviders ?? listProviders },
+      subscribe: (input: { event: string; callback: (event: unknown) => void }) => {
+        events.set(input.event, input.callback);
+        return () => events.delete(input.event);
+      },
+    },
+  };
+}
+
+/** A read the test answers by hand. */
+function held<T>() {
+  let answer!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    answer = resolve;
+  });
+  return { read: vi.fn(() => promise), answer };
+}
+
 describe("setting keywords", () => {
   it("sets a starred model once its keyword is followed by a space, and removes the keyword", async () => {
-    // A device with no stars of its own: the keyword applies once the server's list arrives.
     freshDevice();
     const server = starServer([{ providerId: "codex", model: "gpt-6.1-sol" }]);
     const { slot } = await mountComposer({}, undefined, {
       ...pickerOptions(OPUS_HIGH),
-      text: "Fix #sol the bug",
       rpc: server.rpc,
     });
     try {
+      await listsLoad();
+      await slot.setComposerText("Fix #sol the bug");
       await waitFor(() =>
         expect(slot.composer.selections.at(-1)).toMatchObject({
           providerId: "codex",
@@ -1365,9 +1432,11 @@ describe("setting keywords", () => {
     const { slot } = await mountComposer(
       {},
       { kind: "thread", threadId: "t1" },
-      { ...pickerOptions(OPUS_HIGH), text: "#max #full fix it" },
+      pickerOptions(OPUS_HIGH),
     );
     try {
+      await listsLoad();
+      await slot.setComposerText("#max #full fix it");
       await waitFor(() => expect(slot.composer.selections).toHaveLength(2));
       expect(slot.composer.selections).toMatchObject([
         { reasoningLevel: "max" },
@@ -1379,18 +1448,660 @@ describe("setting keywords", () => {
     }
   });
 
-  it("leaves other # words and a keyword still being typed", async () => {
-    const { slot } = await mountComposer({}, undefined, {
-      ...pickerOptions(OPUS_HIGH),
-      text: "Fix #5 and #foo then #high",
-    });
+  it("applies a repeated keyword each time it was typed, so the last one wins", async () => {
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await listsLoad();
+      await slot.setComposerText("#auto #full #auto hello");
+      await waitFor(() => expect(slot.composer.selections).toHaveLength(3));
+      expect(slot.composer.selections).toMatchObject([
+        { permissionMode: "auto" },
+        { permissionMode: "full" },
+        { permissionMode: "auto" },
+      ]);
+      expect(slot.composer.draft.text).toBe("hello");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("leaves other # words and a keyword still being typed", async () => {
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      await listsLoad();
+      await slot.setComposerText("Fix #5 and #foo then #high");
+      await listsLoad();
       expect(slot.composer.selections).toEqual([]);
       expect(slot.composer.draft.text).toBe("Fix #5 and #foo then #high");
     } finally {
       slot.lifecycle.unmount();
     }
+  });
+
+  it("leaves the words of a draft the composer opens with", async () => {
+    const { slot } = await mountComposer({}, undefined, {
+      ...pickerOptions(OPUS_HIGH),
+      text: "#max hello",
+    });
+    try {
+      await listsLoad();
+      await slot.setComposerText("#max hello!");
+      await listsLoad();
+      expect(slot.composer.selections).toEqual([]);
+      expect(slot.composer.draft.text).toBe("#max hello!");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  describe("projects and machines", () => {
+    it("reads the projects and machines when the composer mounts, before any # is typed", async () => {
+      const server = bb();
+      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
+      try {
+        await waitFor(() => expect(server.projects).toHaveBeenCalledOnce());
+        expect(server.hosts).toHaveBeenCalledOnce();
+        expect(slot.composer.draft.text).not.toContain("#");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("sets a project and then a machine in the order typed, reading nothing more", async () => {
+      const server = bb();
+      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web #dev-pc ship it");
+        await waitFor(() => expect(slot.composer.selections).toHaveLength(2));
+        expect(slot.composer.selections).toMatchObject([
+          { projectId: "proj_web" },
+          {
+            environment: {
+              type: "provider",
+              environmentProviderId: "worktree",
+              machine: { type: "existing", hostId: "host_pc" },
+            },
+          },
+        ]);
+        await waitFor(() => expect(slot.composer.draft.text).toBe("ship it"));
+        expect(server.projects).toHaveBeenCalledOnce();
+        expect(server.hosts).toHaveBeenCalledOnce();
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("keeps a word typed before the lists load as text, even once they load", async () => {
+      const hosts = held<unknown>();
+      const server = bb({ hosts: hosts.read });
+      const { slot, renderer } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions(OPUS_HIGH, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web hello");
+        await act(async () => hosts.answer(hostList));
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#web hello");
+        expect(renderer.showError).not.toHaveBeenCalled();
+        // A word finished once the lists are in is decided.
+        await slot.setComposerText("#web hello #web ");
+        await waitFor(() =>
+          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
+        );
+        await waitFor(() => expect(slot.composer.draft.text).toBe("#web hello "));
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("leaves the word when the machines could not be read", async () => {
+      const server = bb({
+        hosts: async () => {
+          throw new Error("timeout");
+        },
+      });
+      const { slot, renderer } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions(OPUS_HIGH, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web hello");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#web hello");
+        expect(renderer.showError).not.toHaveBeenCalled();
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("leaves a word a project names when the stars could not be read", async () => {
+      freshDevice();
+      const server = bb({
+        projects: async () => [{ id: "proj_sol", name: "sol", kind: "standard" }],
+      });
+      const { slot } = await mountComposer({}, undefined, {
+        ...pickerOptions(OPUS_HIGH, server.sdk),
+        rpc: {
+          ...starServer().rpc,
+          starredModels: async () => {
+            throw new Error("read failed");
+          },
+        },
+      });
+      try {
+        await listsLoad();
+        await slot.setComposerText("#sol hello");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#sol hello");
+      } finally {
+        slot.lifecycle.unmount();
+        freshDevice();
+      }
+    });
+
+    it("lets no project claim a reasoning level while BB's providers are unreadable", async () => {
+      const server = bb({
+        projects: async () => [{ id: "proj_high", name: "high", kind: "standard" }],
+      });
+      const { slot } = await mountComposer({}, undefined, {
+        ...pickerOptions(OPUS_HIGH, server.sdk),
+        providers: { status: "error", providers: [] },
+      });
+      try {
+        await listsLoad();
+        await slot.setComposerText("#high hello");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#high hello");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("refuses a word that names a project and a machine, naming both", async () => {
+      const server = bb({
+        hosts: async () => [{ id: "h", name: "web", type: "persistent", status: "connected" }],
+      });
+      const { slot, renderer } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions(OPUS_HIGH, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web hello");
+        await waitFor(() =>
+          expect(renderer.showError).toHaveBeenCalledWith(
+            "#web names both a project and a machine: alpha-web, web.",
+          ),
+        );
+        expect(slot.composer.selections).toEqual([]);
+        // A project or machine word leaves the draft only once its setting has landed.
+        expect(slot.composer.draft.text).toBe("#web hello");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("refuses an offline machine", async () => {
+      const server = bb();
+      const { slot, renderer } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("#studio hello");
+        await waitFor(() => expect(renderer.showError).toHaveBeenCalledWith("studio is offline."));
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#studio hello");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("reads the projects again when BB announces a new one, and matches it", async () => {
+      let projects = [
+        { id: "proj_a", name: "Review-alpha", kind: "standard" },
+        { id: "proj_b", name: "Review-bravo", kind: "standard" },
+      ];
+      const server = bb({ projects: async () => projects });
+      const { slot, renderer } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions(OPUS_HIGH, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("Keep ticket #5 #bravo in the draft.");
+        await waitFor(() =>
+          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_b" }]),
+        );
+        projects = [...projects, { id: "proj_late", name: "Review-alpha-late", kind: "standard" }];
+        await server.emit("project:changed", {
+          entity: "project",
+          type: "changed",
+          changes: ["project-created"],
+        });
+        await waitFor(() => expect(server.projects).toHaveBeenCalledTimes(2));
+        await listsLoad();
+        await slot.setComposerText("Keep ticket #5 in the draft. #alpha ");
+        await waitFor(() =>
+          expect(renderer.showError).toHaveBeenCalledWith(
+            "#alpha matches more than one project: Review-alpha, Review-alpha-late.",
+          ),
+        );
+        expect(slot.composer.selections).toHaveLength(1);
+        expect(slot.composer.draft.text).toBe("Keep ticket #5 in the draft. #alpha ");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("applies a permission word and leaves an issue number, reading nothing", async () => {
+      const server = bb();
+      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
+      try {
+        await listsLoad();
+        await slot.setComposerText("#5 #full review");
+        await waitFor(() =>
+          expect(slot.composer.selections).toMatchObject([{ permissionMode: "full" }]),
+        );
+        expect(slot.composer.draft.text).toBe("#5 review");
+        expect(server.hosts).toHaveBeenCalledOnce();
+        expect(server.projects).toHaveBeenCalledOnce();
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("does no matching for typing that finishes no # word", async () => {
+      let nameReads = 0;
+      const server = bb({
+        projects: async () => [
+          {
+            id: "proj_web",
+            get name() {
+              nameReads += 1;
+              return "alpha-web";
+            },
+            kind: "standard",
+          },
+        ],
+      });
+      const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web hello");
+        await waitFor(() =>
+          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
+        );
+        const before = nameReads;
+        await slot.setComposerText("hello!");
+        await slot.setComposerText("hello! #5");
+        await listsLoad();
+        expect(nameReads).toBe(before);
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("sets nothing from a composer that went away while its machine was being placed", async () => {
+      const providers = held<unknown>();
+      const server = bb({ listProviders: providers.read });
+      const first = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      await listsLoad();
+      await first.slot.setComposerText("#dev-pc hello");
+      await waitFor(() => expect(providers.read).toHaveBeenCalled());
+      first.slot.lifecycle.unmount();
+      const second = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      try {
+        await act(async () => providers.answer(await listProviders()));
+        await listsLoad();
+        expect(first.slot.composer.selections).toEqual([]);
+        expect(second.slot.composer.selections).toEqual([]);
+      } finally {
+        second.slot.lifecycle.unmount();
+      }
+    });
+
+    it("reads no list again when another composer mounts soon after", async () => {
+      const server = bb();
+      const first = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
+      await listsLoad();
+      first.slot.lifecycle.unmount();
+      const { slot } = await mountComposer(
+        {},
+        { kind: "thread", threadId: "t1" },
+        pickerOptions(OPUS_HIGH, server.sdk),
+      );
+      try {
+        await listsLoad();
+        expect(server.projects).toHaveBeenCalledOnce();
+        expect(server.hosts).toHaveBeenCalledOnce();
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("keeps a machine word in the draft until its environment has landed", async () => {
+      const providers = held<unknown>();
+      const server = bb({ listProviders: providers.read });
+      const { slot } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("#dev-pc hello");
+        await waitFor(() => expect(providers.read).toHaveBeenCalled());
+        // Sent now, the message says which machine was meant instead of moving unseen.
+        expect(slot.composer.draft.text).toBe("#dev-pc hello");
+        await slot.setComposerText("#dev-pc hello there");
+        await act(async () => providers.answer(await listProviders()));
+        await waitFor(() =>
+          expect(slot.composer.selections.at(-1)).toMatchObject({
+            environment: { machine: { type: "existing", hostId: "host_pc" } },
+          }),
+        );
+        await waitFor(() => expect(slot.composer.draft.text).toBe("hello there"));
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("explains that a thread cannot move, and keeps the words", async () => {
+      const server = bb();
+      const { slot, renderer } = await mountComposer(
+        {},
+        { kind: "thread", threadId: "t1" },
+        pickerOptions(OPUS_HIGH, {
+          ...server.sdk,
+          // The thread's machine, whose providers vouch for the stars a word might name.
+          threads: { get: async () => ({ id: "t1", environmentId: "env-t1" }) },
+        }),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web #studio fix it");
+        await waitFor(() => expect(renderer.showError).toHaveBeenCalledTimes(2));
+        expect(renderer.showError).toHaveBeenNthCalledWith(
+          1,
+          "Only a new thread can change its project.",
+        );
+        expect(renderer.showError).toHaveBeenNthCalledWith(
+          2,
+          "Only a new thread can change its machine.",
+        );
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#web #studio fix it");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+  });
+
+  describe("project and machine lists kept current", () => {
+    it("removes only the occurrence it placed, not an older copy typed as text", async () => {
+      const firstHosts = held<unknown>();
+      let hostReads = 0;
+      const providers = held<unknown>();
+      const server = bb({
+        hosts: async () => {
+          hostReads += 1;
+          return hostReads === 1 ? firstHosts.read() : hostList;
+        },
+        listProviders: providers.read,
+      });
+      const { slot } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      try {
+        await listsLoad();
+        // Typed while the machines are unread: it stays as text, for good.
+        await slot.setComposerText("Discuss #dev-pc in the changelog. ");
+        await act(async () => firstHosts.answer(hostList));
+        await listsLoad();
+        await slot.setComposerText("Discuss #dev-pc in the changelog. #dev-pc ");
+        await waitFor(() => expect(providers.read).toHaveBeenCalled());
+        // The occurrence being placed is deleted before its machine lands.
+        await slot.setComposerText("Discuss #dev-pc in the changelog. ");
+        await act(async () => providers.answer(await listProviders()));
+        await waitFor(() =>
+          expect(slot.composer.selections.at(-1)).toMatchObject({
+            environment: { machine: { hostId: "host_pc" } },
+          }),
+        );
+        await listsLoad();
+        expect(slot.composer.draft.text).toBe("Discuss #dev-pc in the changelog. ");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("follows the placed occurrence when text is added before it", async () => {
+      const firstHosts = held<unknown>();
+      let hostReads = 0;
+      const providers = held<unknown>();
+      const server = bb({
+        hosts: async () => {
+          hostReads += 1;
+          return hostReads === 1 ? firstHosts.read() : hostList;
+        },
+        listProviders: providers.read,
+      });
+      const { slot } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await slot.setComposerText("Discuss #dev-pc now. ");
+        await act(async () => firstHosts.answer(hostList));
+        await listsLoad();
+        await slot.setComposerText("Discuss #dev-pc now. #dev-pc ");
+        await waitFor(() => expect(providers.read).toHaveBeenCalled());
+        // Enough text that the older copy now sits nearer the decided offset than the placed one.
+        await slot.setComposerText("A longer note goes first. Discuss #dev-pc now. #dev-pc ");
+        await act(async () => providers.answer(await listProviders()));
+        await waitFor(() =>
+          expect(slot.composer.draft.text).toBe("A longer note goes first. Discuss #dev-pc now. "),
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("matches nothing against the stars while they are read again", async () => {
+      freshDevice();
+      const reread = held<unknown>();
+      let starReads = 0;
+      const starredModels = vi.fn(async () => {
+        starReads += 1;
+        return starReads === 1 ? { models: [] } : reread.read();
+      });
+      const server = bb({
+        projects: async () => [{ id: "proj_sol", name: "sol", kind: "standard" }],
+      });
+      const { slot } = await mountComposer({}, undefined, {
+        ...pickerOptions(OPUS_HIGH, server.sdk),
+        rpc: { ...starServer().rpc, starredModels },
+      });
+      try {
+        await listsLoad();
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        await waitFor(() => expect(starredModels).toHaveBeenCalledTimes(2));
+        await slot.setComposerText("#sol ");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#sol ");
+        await act(async () =>
+          reread.answer({ models: [{ providerId: "codex", model: "gpt-6.1-sol" }] }),
+        );
+        await listsLoad();
+        await slot.setComposerText("#sol #sol ");
+        await waitFor(() =>
+          expect(slot.composer.selections.at(-1)).toMatchObject({ model: "gpt-6.1-sol" }),
+        );
+        expect(slot.composer.selections).not.toContainEqual(
+          expect.objectContaining({ projectId: "proj_sol" }),
+        );
+      } finally {
+        slot.lifecycle.unmount();
+        freshDevice();
+      }
+    });
+
+    it("matches nothing against a list BB has said changed until it is read again", async () => {
+      let projects = [{ id: "proj_a", name: "Review-alpha", kind: "standard" }];
+      const reread = held<unknown>();
+      let reads = 0;
+      const server = bb({
+        projects: async () => {
+          reads += 1;
+          return reads === 1 ? projects : reread.read();
+        },
+      });
+      const { slot, renderer } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions(OPUS_HIGH, server.sdk),
+      );
+      try {
+        await listsLoad();
+        projects = [...projects, { id: "proj_late", name: "Review-alpha-late", kind: "standard" }];
+        await server.emit("project:changed", {
+          entity: "project",
+          type: "changed",
+          changes: ["project-created"],
+        });
+        await slot.setComposerText("#alpha ");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#alpha ");
+        expect(renderer.showError).not.toHaveBeenCalled();
+        await act(async () => reread.answer(projects));
+        await slot.setComposerText("#alpha #alpha ");
+        await waitFor(() =>
+          expect(renderer.showError).toHaveBeenCalledWith(
+            "#alpha matches more than one project: Review-alpha, Review-alpha-late.",
+          ),
+        );
+        expect(slot.composer.selections).toEqual([]);
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("matches nothing against the machines while focus has them read again", async () => {
+      const reread = held<unknown>();
+      let reads = 0;
+      const server = bb({
+        hosts: async () => {
+          reads += 1;
+          return reads === 1 ? hostList : reread.read();
+        },
+      });
+      const { slot } = await mountComposer(
+        {},
+        undefined,
+        pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
+      );
+      try {
+        await listsLoad();
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        expect(server.hosts).toHaveBeenCalledTimes(2);
+        await slot.setComposerText("#web ");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        await act(async () => reread.answer(hostList));
+        await slot.setComposerText("#web #web ");
+        await waitFor(() =>
+          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("reads the stars again on focus after a failed first read, so project words work", async () => {
+      freshDevice();
+      let fail = true;
+      const starredModels = vi.fn(async () => {
+        if (fail) throw new Error("read failed");
+        return { models: [] };
+      });
+      const server = bb();
+      const { slot } = await mountComposer({}, undefined, {
+        ...pickerOptions(OPUS_HIGH, server.sdk),
+        rpc: { ...starServer().rpc, starredModels },
+      });
+      try {
+        await listsLoad();
+        await slot.setComposerText("#web ");
+        await listsLoad();
+        expect(slot.composer.selections).toEqual([]);
+        fail = false;
+        const before = starredModels.mock.calls.length;
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        await waitFor(() => expect(starredModels.mock.calls.length).toBeGreaterThan(before));
+        await listsLoad();
+        await slot.setComposerText("#web #web ");
+        await waitFor(() =>
+          expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
+        );
+      } finally {
+        slot.lifecycle.unmount();
+        freshDevice();
+      }
+    });
+
+    it("retries a failed first read of the stars on its own", async () => {
+      freshDevice();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let fail = true;
+      const starredModels = vi.fn(async () => {
+        if (fail) throw new Error("read failed");
+        return { models: [] };
+      });
+      const { slot } = await mountComposer({}, undefined, {
+        ...pickerOptions(OPUS_HIGH, bb().sdk),
+        rpc: { ...starServer().rpc, starredModels },
+      });
+      try {
+        await waitFor(() => expect(starredModels).toHaveBeenCalled());
+        fail = false;
+        const before = starredModels.mock.calls.length;
+        await act(async () => vi.advanceTimersByTimeAsync(6_000));
+        await waitFor(() => expect(starredModels.mock.calls.length).toBeGreaterThan(before));
+      } finally {
+        slot.lifecycle.unmount();
+        vi.useRealTimers();
+        freshDevice();
+      }
+    });
   });
 });
 

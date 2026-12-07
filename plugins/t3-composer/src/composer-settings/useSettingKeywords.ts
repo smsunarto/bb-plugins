@@ -1,99 +1,265 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   experimental_useComposerRenderer as useComposerRenderer,
   experimental_useProviders as useProviders,
+  useSdk,
+  type ComposerSelection,
+  type PluginBrowserBbSdk,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
+import { hiddenProjectIds } from "../captain-projects/hidden-projects";
 import { useComposerHandle } from "../composer-handle";
+import { currentPlaces, useHeldPlaces, type PlaceLists } from "../machine-picker/machine-data";
+import { pickableHosts } from "../machine-picker/machine-options";
 import { listedModelName, useListedProviders, type CatalogProvider } from "../model-picker/catalog";
 import type { StarredModel } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
+import { applyMachine } from "./apply-machine";
 import { applySelection } from "./apply-selection";
 import {
-  findKeywords,
+  completedKeywords,
+  followEdit,
   keywordSelection,
+  standsAt,
   withoutRanges,
+  type KeywordMatch,
+  type KeywordRequest,
   type KeywordSources,
 } from "./setting-keywords";
 
 type Providers = readonly CatalogProvider[];
 
+/** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */
+const STAR_RETRY_MS = 5_000;
+const STAR_RETRIES = 5;
+
 /**
- * Applies setting keywords typed in the draft: once `#high` or `#opus` is followed by a
- * space, the keyword is removed and its setting goes to the pickers through `setSelection`.
+ * Applies setting keywords typed in the draft. When a space finishes `#high`, `#opus`,
+ * `#bb-plugins` or `#dev-pc`, the word is decided at once against the lists that are current,
+ * which are read when the composer mounts and kept current. A model, reasoning or permission
+ * keyword is removed at once; a project or machine keyword stays in the draft until BB has
+ * applied it, so a message sent before then names it rather than switching unseen. A word no
+ * current list claims stays as typed, for good.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
+  const sdk = useSdk();
   const { showError } = useComposerRenderer();
   // Reasoning levels come from every ready provider, as before; a starred model only from the
   // providers bb's own picker offers, none disabled in Settings, null until the machine answers.
-  const { providers: directory } = useProviders();
+  const { status: directoryStatus, providers: directory } = useProviders();
   const offered = useListedProviders(composer);
-  // Settings apply in the order they were typed, each after the one before has settled.
+  // Read now, so they are in hand when a `#` word is finished, and again whenever the project
+  // and machine lists are, on focus or a reconnect.
+  const stars = useStarredModels();
+  useHeldPlaces(() => void stars.refetch());
+  // Settings apply in the order typed, each after the one before has settled.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const mounted = useRef(true);
+  // The text the last scan saw, and the text this hook's own removal of keywords leaves.
+  const seen = useRef<string | null>(null);
+  const removal = useRef<string | null>(null);
+  // The project and machine words waiting for their setting to land, each followed through
+  // every edit since it was decided, and null once an edit has touched it.
+  const waiting = useRef(new Set<Waiting>());
   const text = composer.draft.text;
-  // The server's stars are read once a `#` is typed; this device's last list serves until then.
-  const { models: starred } = useStarredModels({ enabled: text.includes("#") });
+
+  // Read when a batch starts applying, so it starts from what the batch before it applied.
+  const currentSelection = useEffectEvent(() => composer.selection ?? null);
+  const sources = useEffectEvent((): KeywordSources => ({
+    ...keywordSources(
+      directoryStatus === "ready" ? directory : null,
+      offered,
+      stars.current ? stars.models : null,
+    ),
+    ...placeSources(currentPlaces(), composer.scope.kind === "new-thread"),
+  }));
+
+  const scan = useEffectEvent(() => {
+    const previous = seen.current;
+    seen.current = text;
+    // A draft the composer opens with was typed before it; its words are not decided again.
+    if (previous === null || previous === text) return;
+    for (const entry of waiting.current) {
+      entry.at = entry.at && followEdit(entry.at, previous, text);
+    }
+    if (removal.current === text) {
+      removal.current = null;
+      return;
+    }
+    const finished = completedKeywords(previous, composer.draft);
+    if (finished.length === 0) return;
+    const known = sources();
+    const decided = finished.flatMap((match) => {
+      const request = keywordSelection(match.word, known);
+      return request ? [{ match, request }] : [];
+    });
+    if (decided.length === 0) return;
+    // A project or machine word waits in the draft for its setting to land.
+    removeKeywords(
+      composer,
+      decided.filter(({ request }) => !request.place).map(({ match }) => match),
+      removal,
+    );
+    const batch = decided.map(({ match, request }) => {
+      const entry: Waiting | null = request.place ? { at: match } : null;
+      if (entry) waiting.current.add(entry);
+      return { request, entry };
+    });
+    const context: ApplyContext = {
+      sdk,
+      composer,
+      showError,
+      live: () => mounted.current,
+      settled: (entry, landed) => {
+        waiting.current.delete(entry);
+        if (landed) removeLanded(composer, entry, seen.current, removal);
+      },
+    };
+    queue.current = queue.current.then(() => applyRequests(context, currentSelection(), batch));
+  });
+
+  // Scans per text change only: a list that loads later never decides a word already typed.
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- the text is the trigger; `scan` reads the lists as they are then.
+  useEffect(() => scan(), [text]);
+
+  // Until the server's stars are read, no project or machine word can be decided, so a failed
+  // first read is retried a few times, besides on focus and a reconnect.
+  const [starRetries, setStarRetries] = useState(0);
+  const retryStars = useEffectEvent(() => {
+    void stars.refetch().finally(() => {
+      if (mounted.current) setStarRetries((count) => count + 1);
+    });
+  });
+  const starsMissing = !stars.current && stars.failed;
+  useEffect(() => {
+    if (!starsMissing || starRetries >= STAR_RETRIES) return;
+    const timer = setTimeout(retryStars, STAR_RETRY_MS * 2 ** starRetries);
+    return () => clearTimeout(timer);
+  }, [starsMissing, starRetries]);
 
   useEffect(() => {
-    // Most keystrokes add no `#` word, so they skip the scan.
-    if (!text.includes("#")) return;
-    const sources = keywordSources(directory, offered ?? [], starred);
-    // A starred model's keyword waits for the machine's providers, and the keywords after it
-    // wait with it, so they apply in the order typed.
-    if (offered === null && hasPendingStar(composer.draft, directory, starred)) return;
-    const keywords = findKeywords(composer.draft, sources);
-    if (keywords.length === 0) return;
-    composer.replace((current) => {
-      const present = findKeywords(current, sources);
-      return present.length === 0 ? current : withoutRanges(current, present);
-    });
-    for (const { word } of keywords) {
-      const request = keywordSelection(word, sources);
-      queue.current = queue.current.then(() => applyKeyword(composer, showError, request));
-    }
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- runs per text change, and again when the stars or the machine's providers arrive, with the other inputs as they are then.
-  }, [text, starred, offered, directory]);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 }
 
-async function applyKeyword(
+/** Removes words just decided, where they were found, and notes the text that leaves. */
+function removeKeywords(
   composer: PluginComposerApi,
-  showError: (message: string) => void,
-  request: ReturnType<typeof keywordSelection>,
+  matches: readonly KeywordMatch[],
+  removal: { current: string | null },
 ) {
-  if (request === null) return;
-  if ("error" in request) {
-    showError(request.error);
-    return;
+  if (matches.length === 0) return;
+  composer.replace((current) => {
+    const present = matches.filter((match) => standsAt(current, match));
+    if (present.length === 0) return current;
+    const next = withoutRanges(current, present);
+    removal.current = next.text;
+    return next;
+  });
+}
+
+/** A decided project or machine word, where it is now, or null once an edit has touched it. */
+interface Waiting {
+  at: KeywordMatch | null;
+}
+
+/**
+ * Removes the very occurrence whose setting landed, followed through any edit made since the
+ * last scan; nothing when that occurrence was deleted or edited, whatever copies remain.
+ */
+function removeLanded(
+  composer: PluginComposerApi,
+  entry: Waiting,
+  scanned: string | null,
+  removal: { current: string | null },
+) {
+  composer.replace((current) => {
+    const at =
+      entry.at && scanned !== null ? followEdit(entry.at, scanned, current.text) : entry.at;
+    if (!at || !standsAt(current, at)) return current;
+    const next = withoutRanges(current, [at]);
+    removal.current = next.text;
+    return next;
+  });
+}
+
+interface ApplyContext {
+  sdk: Pick<PluginBrowserBbSdk, "environments" | "projects">;
+  composer: PluginComposerApi;
+  showError: (message: string) => void;
+  /** Whether the composer is still mounted; one that went applies nothing more. */
+  live: () => boolean;
+  /** A project or machine request is done: `landed` when BB applied it as asked. */
+  settled: (entry: Waiting, landed: boolean) => void;
+}
+
+/** Applies one scan's requests in the order typed, each from what the one before applied. */
+async function applyRequests(
+  context: ApplyContext,
+  start: ComposerSelection | null,
+  batch: readonly { request: KeywordRequest; entry: Waiting | null }[],
+) {
+  let current = start;
+  for (const { request, entry } of batch) {
+    if (!context.live()) return;
+    // oxlint-disable-next-line no-await-in-loop -- each setting applies after the one before has settled.
+    const { applied, error } = await applyRequest(context, current, request);
+    if (!context.live()) return;
+    if (error) context.showError(error);
+    if (entry) context.settled(entry, !error && applied !== null);
+    if (applied) current = applied;
   }
-  const { error } = await applySelection(composer, request.selection);
-  if (error) showError(error);
 }
 
-/** Whether the draft names a starred model of any provider, which the machine has yet to vouch for. */
-function hasPendingStar(
-  draft: Parameters<typeof findKeywords>[0],
-  directory: Providers,
-  starred: readonly StarredModel[],
-) {
-  const withStars = keywordSources(directory, directory, starred);
-  const withoutStars = { ...withStars, starredModels: [] };
-  return findKeywords(draft, withStars).some(({ word }) => !keywordSelection(word, withoutStars));
+function applyRequest(
+  { sdk, composer, live }: ApplyContext,
+  current: ComposerSelection | null,
+  request: KeywordRequest,
+): Promise<{ applied: ComposerSelection | null; error: string | null }> {
+  if ("error" in request) return Promise.resolve({ applied: null, error: request.error });
+  if ("machine" in request) return applyMachine(sdk, composer, current, request.machine, live);
+  return applySelection(composer, request.selection);
 }
 
+/** The projects and machines the new-thread pickers offer, Captains' projects left out. */
+function placeSources(places: PlaceLists, editable: boolean): Partial<KeywordSources> {
+  const hidden = new Set(hiddenProjectIds());
+  return {
+    placementEditable: editable,
+    projects: places.projects
+      ?.filter((project) => !hidden.has(project.id) && project.kind !== "personal")
+      .map(({ id, name }) => ({ id, name })),
+    machines:
+      places.hosts &&
+      pickableHosts(places.hosts).map((host) => ({
+        id: host.id,
+        name: host.name,
+        connected: host.status === "connected",
+      })),
+  };
+}
+
+/** Each list is null while it loads, which leaves it, and every list after it, undecided. */
 function keywordSources(
-  directory: Providers,
-  offered: Providers,
-  starred: readonly StarredModel[],
+  directory: Providers | null,
+  offered: Providers | null,
+  starred: readonly StarredModel[] | null,
 ): KeywordSources {
   const available = (providers: Providers) => providers.filter((provider) => provider.available);
+  if (!directory) return {};
+  const reasoningLevels = new Set(
+    available(directory).flatMap((provider) =>
+      (provider.reasoningLevels ?? []).map((level) => level.id),
+    ),
+  );
+  if (!offered || !starred) return { reasoningLevels };
   const providerIds = new Set(available(offered).map((provider) => provider.id));
   return {
-    reasoningLevels: new Set(
-      available(directory).flatMap((provider) =>
-        (provider.reasoningLevels ?? []).map((level) => level.id),
-      ),
-    ),
+    reasoningLevels,
     starredModels: starred
       .filter((entry) => providerIds.has(entry.providerId))
       .map((entry) => ({

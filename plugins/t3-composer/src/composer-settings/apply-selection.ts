@@ -5,6 +5,9 @@ export function refusedSettingMessage(
   requested: ComposerSelection,
   applied: ComposerSelection,
 ): string | null {
+  if (requested.projectId && applied.projectId !== requested.projectId) {
+    return "BB kept the current project for this composer.";
+  }
   if (requested.providerId && applied.providerId !== requested.providerId) {
     return "BB kept the current provider for this composer.";
   }
