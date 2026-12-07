@@ -85,7 +85,7 @@ const KIND: Record<string, string> = {
 
 /** Words that keep a question's text out of Linear. Conservative: a false match only hides the text. */
 const SENSITIVE =
-  /\b(pass(?:word|phrase|code)s?|secrets?|tokens?|api[ _-]?keys?|credentials?|sudo|otp|2fa|mfa|totp|one[- ]time|verification[- ]code|private[ _-]?keys?|ssh|log ?in|sign[ -]?in|auth\w*|cookies?|session[ _-]?ids?|approv\w*|permi\w*|allow\w*|deny|denied|accept|decline|grant\w*|consent)\b/i;
+  /\b(pass(?:word|phrase|code)s?|passwd|pwd|pins?|secrets?|tokens?|keys?|credentials?|sudo|otp|2fa|mfa|totp|one[- ]time|verification[- ]code|ssh|log ?in|sign[ -]?in|auth\w*|cookies?|session[ _-]?ids?|approv\w*|permi\w*|allow\w*|deny|denied|accept|decline|grant\w*|consent)\b/i;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -104,7 +104,8 @@ function safeQuestionText(payload: unknown): string | null {
     ),
   ]);
   // Identifiers count word by word: `npm_token`, `apiKey`.
-  const plain = (word: string) => word.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_.-]+/g, " ");
+  const plain = (word: string) =>
+    word.replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4").replace(/[_.-]+/g, " ");
   if (words.some((word) => SENSITIVE.test(plain(word)))) return null;
   return questions.flatMap((question) => strings(question, ["prompt"])).join("\n\n");
 }

@@ -262,11 +262,29 @@ export function sessionInbox(deps: InboxDeps) {
         );
         return true;
       };
+      // bb took it. One a stop overtook while bb took it is stopped too, and
+      // stays `sending` until it is, so a retry or a restart stops it again.
+      const landed = (delivery: string) =>
+        Effect.gen(function* () {
+          const stop = store.newestStop(session.sessionId);
+          if (stop === null || stop.linearAt < prompt.linearAt) return done(delivery);
+          const stopped = yield* dropQueued(threadId, stop).pipe(
+            Effect.andThen(Effect.tryPromise(() => sdk.threads.stop({ threadId }))),
+            Effect.result,
+          );
+          if (stopped._tag === "Failure")
+            return yield* retry(
+              { ...prompt, status: "sending" },
+              stopped.failure,
+              "stopping what a follow-up started after a stop",
+            );
+          return done("stopped");
+        });
       if (prompt.status === "sending") {
         const found = yield* alreadySent(threadId, prompt).pipe(Effect.result);
         if (found._tag === "Failure")
           return yield* retry(prompt, found.failure, "checking an earlier send");
-        if (found.success) return done("sent");
+        if (found.success) return yield* landed("sent");
       }
       // Written before the newest stop: never sent (a stop came while it was in flight).
       if (prompt.linearAt <= (store.newestStopAt(session.sessionId) ?? Number.NEGATIVE_INFINITY)) {
@@ -311,21 +329,7 @@ export function sessionInbox(deps: InboxDeps) {
       yield* Effect.logInfo(
         `Linear session ${session.sessionId}: follow-up ${prompt.activityId} ${sent.success.delivery}`,
       );
-      const stop = store.newestStop(session.sessionId);
-      if (stop !== null && stop.linearAt >= prompt.linearAt) {
-        // A stop came while bb took it: what it started is stopped too.
-        done("stopped");
-        yield* dropQueued(threadId, stop).pipe(
-          Effect.andThen(Effect.tryPromise(() => sdk.threads.stop({ threadId }))),
-          Effect.catch((error) =>
-            Effect.logWarning(
-              `Linear session ${session.sessionId}: stopping a follow-up that landed after a stop: ${errorText(error)}`,
-            ),
-          ),
-        );
-        return true;
-      }
-      return done(sent.success.delivery);
+      return yield* landed(sent.success.delivery);
     });
 
   /** Acts on one follow-up. Returns whether later ones may go (order is kept). */

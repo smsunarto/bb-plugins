@@ -775,6 +775,8 @@ describe("stop (done-means 2)", () => {
       (n) => n === 1,
     );
     expect(world.sends).toHaveLength(0);
+    // bb refuses the second stop once: it is retried, never only logged.
+    world.failCalls.set("stop", 1);
     release();
     // The follow-up landed after the stop: what it started is stopped too.
     await waitFor(
@@ -1339,6 +1341,9 @@ describe("rules", () => {
         ],
       }),
       plain("Grant write access to the repo?"),
+      plain("Paste the value here", { id: "OTPCode" }),
+      plain("Paste the value here", { id: "deployKey" }),
+      plain("Paste your PIN"),
       { kind: "approval", subject: { kind: "command", command: "rm -rf build" } },
       { kind: "plugin", title: "Which branch?" },
     ]) {
