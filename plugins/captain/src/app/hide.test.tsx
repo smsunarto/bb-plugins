@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { expect, test, vi } from "vitest";
-import { loadPluginApp } from "@get-bb/plugin-sdk/testing/app";
+import { act, waitFor } from "@testing-library/react";
+import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { HIDE_ICON, HIDE_LABEL, UNHIDE_ICON, UNHIDE_LABEL, type HideData } from "./hide.tsx";
-import { gtdSidebarDrawsList } from "./shelved-sidebar.ts";
+import { gtdSidebarEnabled, useShelvedSidebar } from "./shelved-sidebar.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const registration = app.threadActions.find((each) => each.id === "hide")!;
@@ -47,17 +49,73 @@ test("Hide hides a showing Captain; Unhide shows a hidden one", async () => {
   expect(hidden.setHidden).toHaveBeenCalledWith(CAPTAIN, false);
 });
 
-test("Hide shows only where GTD Sidebar's thread list draws the sidebar", () => {
-  const gtd = { id: "gtd-sidebar", enabled: true, status: "running" };
-  const list = { id: "thread-list", enabled: true, status: "running" };
-  expect(gtdSidebarDrawsList([gtd, list], "__automatic__")).toBe(true);
-  expect(gtdSidebarDrawsList([gtd, list], "gtd-sidebar/inbox")).toBe(true);
-  expect(gtdSidebarDrawsList([gtd, list], undefined)).toBe(true);
-  // A pin to another running plugin's list wins; a pin to a stopped one falls back.
-  expect(gtdSidebarDrawsList([gtd, list], "thread-list/list")).toBe(false);
-  expect(gtdSidebarDrawsList([gtd], "other/list")).toBe(true);
-  // GTD Sidebar disabled, failed or absent: bb's own list draws, with no Shelved group.
-  expect(gtdSidebarDrawsList([{ ...gtd, enabled: false }, list], "__automatic__")).toBe(false);
-  expect(gtdSidebarDrawsList([{ ...gtd, status: "failed" }], "gtd-sidebar/inbox")).toBe(false);
-  expect(gtdSidebarDrawsList([list], "__automatic__")).toBe(false);
+test("Hide shows while GTD Sidebar is installed and enabled", () => {
+  expect(gtdSidebarEnabled([{ id: "gtd-sidebar", enabled: true }])).toBe(true);
+  expect(gtdSidebarEnabled([{ id: "gtd-sidebar", enabled: false }])).toBe(false);
+  expect(gtdSidebarEnabled([{ id: "thread-list", enabled: true }])).toBe(false);
+});
+
+/** An SDK whose first plugin-list read fails, and whose events the test sends. */
+function flakySdk() {
+  let reads = 0;
+  const handlers = new Map<string, (event: unknown) => void>();
+  const sdk = {
+    plugins: {
+      list: async () => {
+        reads += 1;
+        if (reads === 1) throw new Error("offline");
+        return { plugins: [{ id: "gtd-sidebar", enabled: true, status: "running" }] };
+      },
+    },
+    subscribe: ({ event, callback }: { event: string; callback: (event: unknown) => void }) => {
+      handlers.set(event, callback);
+      return () => handlers.delete(event);
+    },
+  };
+  return {
+    sdk,
+    reads: () => reads,
+    emit: (event: string, payload: unknown) => handlers.get(event)?.(payload),
+  };
+}
+
+/** Shows the answer; each button press opens the menu on another thread. */
+function Probe() {
+  const [menuKey, setMenuKey] = useState("");
+  return (
+    <>
+      <output data-shown={String(useShelvedSidebar(menuKey))} />
+      <button type="button" onClick={() => setMenuKey((key) => `${key}x`)}>
+        open menu
+      </button>
+    </>
+  );
+}
+const openMenu = (slot: { container: HTMLElement }) =>
+  act(() => slot.container.querySelector("button")?.click());
+const shown = (slot: { container: HTMLElement }) =>
+  slot.container.querySelector("output")?.getAttribute("data-shown");
+
+test("a failed read is not kept: a realtime reconnect reads again", async () => {
+  const flaky = flakySdk();
+  const slot = renderSlot({ component: Probe }, {}, { sdk: flaky.sdk as never });
+  await waitFor(() => expect(flaky.reads()).toBe(1));
+  expect(shown(slot)).toBe("false");
+  act(() => flaky.emit("realtime:connection", { state: "disconnected" }));
+  act(() => flaky.emit("realtime:connection", { state: "connected", reconnected: true }));
+  await waitFor(() => expect(shown(slot)).toBe("true"));
+  expect(flaky.reads()).toBe(2);
+});
+
+test("a failed read is not kept: the next menu open reads again", async () => {
+  const flaky = flakySdk();
+  const slot = renderSlot({ component: Probe }, {}, { sdk: flaky.sdk as never });
+  await waitFor(() => expect(flaky.reads()).toBe(1));
+  expect(shown(slot)).toBe("false");
+  openMenu(slot);
+  await waitFor(() => expect(shown(slot)).toBe("true"));
+  expect(flaky.reads()).toBe(2);
+  // Once it has an answer, opening another menu reads nothing more.
+  openMenu(slot);
+  expect(flaky.reads()).toBe(2);
 });

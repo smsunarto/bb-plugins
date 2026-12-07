@@ -3,6 +3,7 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   type PluginThreadAction,
+  type PluginThreadActionDataInput,
   type PluginThreadActionItemInput,
 } from "@get-bb/plugin-sdk/app";
 import { captainContract } from "../contract/rpc.ts";
@@ -12,8 +13,9 @@ import { useShelvedSidebar } from "./shelved-sidebar.ts";
  * Hide and Unhide: a Captain's thread-menu action that moves it between the
  * sidebar's main Captains list and its Shelved group. Only the sidebar reads
  * the flag; the Captain's routines, crew, asks and banner never do. Only GTD
- * Sidebar draws that group, so the action shows only while its list is the
- * sidebar (see shelved-sidebar.ts); elsewhere Hide would change nothing seen.
+ * Sidebar draws that group, so the action shows only while GTD Sidebar is
+ * installed and enabled (see shelved-sidebar.ts); elsewhere Hide would change
+ * nothing seen.
  */
 
 export const HIDE_TITLE = "Hide or unhide Captain";
@@ -40,8 +42,9 @@ function useIdSet(ids: readonly string[] | undefined): ReadonlySet<string> | nul
 }
 
 /** Two shared reads, refreshed by a hide anywhere; nothing while the sidebar has no Shelved group. */
-export function useHideData(): HideData | null {
-  const shelvedSidebar = useShelvedSidebar();
+export function useHideData({ threadIds }: PluginThreadActionDataInput): HideData | null {
+  // A menu opening adds its thread here, which retries a failed plugin-list read.
+  const shelvedSidebar = useShelvedSidebar(threadIds.join(","));
   const captainsRead = useRpcQuery({
     contract: captainContract,
     method: "captains",
