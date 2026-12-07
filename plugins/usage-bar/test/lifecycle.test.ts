@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type CreateFakePluginHostOptions,
@@ -39,19 +39,33 @@ async function startMenu(
 }
 
 /**
- * Build the helper in a fresh process whose HOME has no cached binary and whose
- * PATH leads with the given shell `tools`, and report how the build failed.
+ * Build the helper in a fresh process whose HOME holds only the `cache` files
+ * (paths under ~/Library/Caches/bb-usage-bar) and whose PATH leads with the given
+ * shell `tools`, and report what the build left or how it failed.
  * Shadow xcode-select by default: the SDK can also discover system tools even
  * when a service's PATH is empty, including a real Xcode install on macOS.
  */
 async function buildWith(
   tools: Record<string, string>,
-  { options = {}, builds = 1 }: { options?: { swiftcTimeoutMs?: number }; builds?: number } = {},
+  {
+    options = {},
+    builds = 1,
+    cache = {},
+  }: {
+    options?: { swiftcTimeoutMs?: number };
+    builds?: number;
+    cache?: Record<string, string>;
+  } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "usage-bar-build-"));
   const bin = join(home, "bin");
   try {
     await mkdir(bin);
+    for (const [path, text] of Object.entries(cache)) {
+      const file = join(home, "Library/Caches/bb-usage-bar", path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, text);
+    }
     for (const [name, script] of Object.entries({ "xcode-select": "exit 1", ...tools })) {
       await writeFile(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
     }
@@ -61,13 +75,15 @@ async function buildWith(
       [
         "-e",
         `const { buildHelper } = await import(${JSON.stringify(helper)});
-        const { readdir } = await import("node:fs/promises");
-        const cache = () => readdir(process.env.HOME + "/Library/Caches/bb-usage-bar").catch(() => []);
+        const { readdir, readFile } = await import("node:fs/promises");
+        const cache = async () => (await readdir(process.env.HOME + "/Library/Caches/bb-usage-bar").catch(() => [])).sort();
         const build = () => buildHelper(new AbortController().signal, ${JSON.stringify(options)});
         try {
           const built = await Promise.all(Array.from({ length: ${builds} }, build));
           const files = (await readdir(built[0].dir)).sort();
-          console.log(JSON.stringify({ built: new Set(built.map((b) => b.binary)).size, files, cache: await cache() }));
+          const binary = await readFile(built[0].binary, "utf8");
+          const revision = await readFile(built[0].dir + "/revision", "utf8");
+          console.log(JSON.stringify({ built: [...new Set(built.map((b) => b.binary))], files, binary, revision, cache: await cache() }));
         } catch (error) {
           const { name, message, cause } = error;
           console.log(JSON.stringify({ name, message, stderr: cause?.stderr ?? null, cache: await cache() }));
@@ -128,22 +144,69 @@ test("a compiler that hangs past the timeout is killed and retried as a plain fa
 /** A fake swiftc that writes a binary to the path after `-o`. */
 const FAKE_SWIFTC = 'while [ "$1" != -o ]; do shift; done; printf bin > "$2"';
 
+type Built = {
+  built: string[];
+  files: string[];
+  binary: string;
+  revision: string;
+  cache: string[];
+};
+
 test("concurrent builds stage separately and leave one complete helper directory", async () => {
   const result = (await buildWith(
     { "xcode-select": "exit 0", swiftc: FAKE_SWIFTC },
     { builds: 3 },
-  )) as { built: number; files: string[]; cache: string[] };
-  expect(result.built).toBe(1);
+  )) as Built;
+  expect(result.built).toHaveLength(1);
+  expect(result.built[0]).toEndWith("/Library/Caches/bb-usage-bar/helper/UsageBar");
   expect(result.files).toEqual([
     "UsageBar",
     "UsageBar.swift",
     "antigravity.svg",
     "claude.svg",
     "codex.svg",
+    "revision",
   ]);
-  // Only the hash directory remains: every staging directory was removed.
-  expect(result.cache).toHaveLength(1);
-  expect(result.cache[0]).toMatch(/^[0-9a-f]{16}$/);
+  expect(result.revision).toMatch(/^[0-9a-f]{16}$/);
+  // Only the helper directory remains: every staging directory was removed.
+  expect(result.cache).toEqual(["helper"]);
+});
+
+test("a new revision rebuilds at the same path and removes per-revision builds", async () => {
+  const result = (await buildWith(
+    { "xcode-select": "exit 0", swiftc: FAKE_SWIFTC },
+    {
+      cache: {
+        "helper/UsageBar": "old",
+        "helper/revision": "0000000000000000",
+        "6d2f355fb1dcce96/UsageBar": "legacy",
+        "048886948b8af5b8/UsageBar": "legacy",
+        "menu-bar.lock": "",
+      },
+    },
+  )) as Built;
+  expect(result.built[0]).toEndWith("/Library/Caches/bb-usage-bar/helper/UsageBar");
+  expect(result.binary).toBe("bin");
+  expect(result.revision).not.toBe("0000000000000000");
+  // The running helper's lock stays; the legacy builds are gone.
+  expect(result.cache).toEqual(["helper", "menu-bar.lock"]);
+});
+
+test("a build at the current revision is reused without compiling", async () => {
+  const first = (await buildWith({ "xcode-select": "exit 0", swiftc: FAKE_SWIFTC })) as Built;
+  const reused = (await buildWith(
+    { "xcode-select": "exit 1", swiftc: "exit 1" },
+    {
+      cache: {
+        "helper/UsageBar": "cached",
+        "helper/revision": first.revision,
+        "6d2f355fb1dcce96/UsageBar": "legacy",
+      },
+    },
+  )) as Built;
+  expect(reused.binary).toBe("cached");
+  // A helper moved into place by hand still clears the build it came from.
+  expect(reused.cache).toEqual(["helper"]);
 });
 
 test("the service stops when the source RPC never resolves", async () => {

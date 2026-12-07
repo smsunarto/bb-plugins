@@ -37,7 +37,7 @@ CodexBar-style macOS menu bar meters for your Codex, Claude, and Antigravity acc
 ## How it works
 
 - The server reads quota and pushes the menu to every connected bb host. On each Mac, the plugin's host entry draws it. Other hosts decline. So the items appear on the Mac you use, even when the bb server runs on another machine.
-- A small AppKit helper, [`native/UsageBar.swift`](native/UsageBar.swift), draws the items. The host entry compiles it with `swiftc` on first start and caches the binary under `~/Library/Caches/bb-usage-bar/<source hash>/`.
+- A small AppKit helper, [`native/UsageBar.swift`](native/UsageBar.swift), draws the items. The host entry compiles it with `swiftc` on first start into `~/Library/Caches/bb-usage-bar/helper/`, and again when its source changes. The path never changes, so System Settings › Menu Bar keeps one UsageBar row across rebuilds. The first build at this path deletes the per-revision directories earlier versions left beside it.
 - The helper talks to the host entry over stdin and stdout and exits when bb stops.
 - One helper runs per Mac. When two bb servers reach the same Mac, the first helper keeps the menu bar and the second waits.
 - Dev bb instances (data directories under `~/.bb-dev`) do not draw items. Set `BB_USAGE_BAR_ANY_INSTANCE=1` on a dev server to draw from it anyway.
