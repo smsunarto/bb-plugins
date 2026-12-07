@@ -818,6 +818,39 @@ describe("stop (done-means 2)", () => {
     );
   });
 
+  test("closing (B3): a follow-up 31 minutes after a stop before the spawn still starts the work", async () => {
+    const world = threadWorld();
+    const clock = { now: Date.now() };
+    const started = await start({ world, clock, services: false });
+    started.run(["webhook-listener"]);
+    const at = clock.now;
+    await started.deliver(createdEvent(at));
+    await started.deliver(promptedEvent("act-late-stop", null, { stop: true, at }));
+    await waitFor(
+      () => started.loaded.store.pendingEvents(10).length,
+      (n) => n === 2,
+    );
+    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
+    await waitFor(
+      () => started.linear.of("session-1").filter((a) => a.content.type === "response"),
+      (r) =>
+        r.some((a) =>
+          String(a.content.body ?? "").startsWith("Stopped before bb started a thread"),
+        ),
+    );
+    expect(world.spawns).toHaveLength(0);
+    // Past the 30-minute horizon from the mention, but the follow-up is new.
+    clock.now = at + 31 * 60_000;
+    await started.deliver(promptedEvent("act-late-go", "Start now, please.", { at: clock.now }));
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 1,
+    );
+    expect(world.spawns).toHaveLength(1);
+    expect(world.sends[0]!.text).toContain("Start now, please.");
+    expect(sessionRow(started).state).toBe("running");
+  });
+
   test("review 5: a stop whose reply was lost is not repeated on a turn started since", async () => {
     const world = threadWorld();
     world.loseReplies.set("stop", 1);
@@ -881,16 +914,39 @@ describe("stop (done-means 2)", () => {
 });
 
 describe("questions (done-means 3)", () => {
-  test("round 2 (B6): a plain question shows its own words, redacted, with the bb link", async () => {
+  test("closing (B6): a question's own text never reaches Linear, only the fixed notice and the bb link", async () => {
     const world = threadWorld();
     const started = await running({ world });
-    await raise(started, question("pint_plain"));
+    await raise(
+      started,
+      question("pint_plain", {
+        payload: {
+          kind: "user_question",
+          questions: [
+            {
+              id: "free_words_q",
+              prompt: "Which of these 7 deploy targets, zebra-quartz included, should I use?",
+              shortLabel: "zebra-quartz label",
+              multiSelect: false,
+              allowFreeText: true,
+              options: [
+                { value: "zebra-quartz", label: "Zebra Quartz", description: "zebra-quartz box" },
+              ],
+            },
+          ],
+        },
+      }),
+    );
     const [ask] = await waitFor(
       () => started.linear.of("session-1").filter((a) => a.content.type === "elicitation"),
       (e) => e.length === 1,
     );
-    expect(ask!.content.body).toContain("Where should I deploy the fix?");
-    expect(ask!.content.body).toContain(`Answer it in bb: ${sessionRow(started).threadUrl!}`);
+    expect(ask!.content.body).toBe(
+      `bb's thread is waiting for an answer to a question. Answer it in bb: ${sessionRow(started).threadUrl!}. A reply here goes to the thread as a new message; it does not answer the question.`,
+    );
+    expect(JSON.stringify(started.linear.activities)).not.toMatch(
+      /zebra|quartz|free_words_q|7 deploy/i,
+    );
     expect(JSON.stringify(started.linear.activities)).not.toMatch(/signal/);
   });
 
@@ -1313,43 +1369,29 @@ describe("rules", () => {
     expect(decodePrompted(promptedEvent("c", "   "))).toBeNull();
   });
 
-  test("round 2 (B6): a question's words show only when nothing in it is sensitive", () => {
+  test("closing (B6): every interaction gets the fixed notice; no URL names the thread", () => {
     const body = (payload: unknown, url: string | null = "http://bb/t") =>
       (
-        JSON.parse(
-          questionNotice({ id: "q", threadId: "thr_9", payload } as never, url, ["s3cr3t-value"])
-            .body,
-        ) as { body: string }
+        JSON.parse(questionNotice({ id: "q", threadId: "thr_9", payload } as never, url).body) as {
+          body: string;
+        }
       ).body;
-    const plain = (prompt: string, extra: Record<string, unknown> = {}) => ({
+    const plain = (prompt: string) => ({
       kind: "user_question",
-      questions: [{ id: "q1", prompt, multiSelect: false, allowFreeText: true, ...extra }],
+      questions: [{ id: "q1", prompt, multiSelect: false, allowFreeText: true }],
     });
     expect(body(plain("Which branch should I base this on?"))).toBe(
-      "bb's thread asks:\n\nWhich branch should I base this on?\n\nAnswer it in bb: http://bb/t. A reply here goes to the thread as a new message; it does not answer the question.",
+      "bb's thread is waiting for an answer to a question. Answer it in bb: http://bb/t. A reply here goes to the thread as a new message; it does not answer the question.",
     );
-    // Redacted with the plugin's secrets.
-    expect(body(plain("Use s3cr3t-value as the base?"))).not.toContain("s3cr3t-value");
-    // No URL: still where to answer, by the thread's id.
     expect(body(plain("Which branch?"), null)).toContain("Answer it in bb: the bb thread thr_9.");
-    for (const sensitive of [
-      plain("Paste the value here", { id: "npm_token" }),
-      plain("Run the migration?", {
-        options: [
-          { value: "accept", label: "Accept" },
-          { value: "decline", label: "Decline" },
-        ],
-      }),
-      plain("Grant write access to the repo?"),
-      plain("Paste the value here", { id: "OTPCode" }),
-      plain("Paste the value here", { id: "deployKey" }),
-      plain("Paste your PIN"),
+    for (const payload of [
+      plain("Paste your npm token"),
       { kind: "approval", subject: { kind: "command", command: "rm -rf build" } },
       { kind: "plugin", title: "Which branch?" },
     ]) {
-      const text = body(sensitive);
+      const text = body(payload);
       expect(text).toMatch(/^bb's thread is waiting for an answer to /);
-      expect(text).not.toMatch(/Paste|migration|Grant|rm -rf|Which branch/);
+      expect(text).not.toMatch(/Paste|npm|rm -rf|Which branch/);
     }
   });
 });

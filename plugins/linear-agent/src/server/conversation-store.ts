@@ -321,17 +321,19 @@ export function conversationQueries(db: () => Database) {
     /**
      * A follow-up to a session a stop ended before its thread started starts
      * it again: back to `new`, acknowledged first if it never was, with the
-     * stop cleared so the new work is mirrored and sent without waiting.
+     * stop cleared so the new work is mirrored and sent without waiting. The
+     * stale horizon counts from the follow-up (`from`), not the first mention.
      */
-    restartStopped(sessionId: string, now: number): void {
+    restartStopped(sessionId: string, from: number, now: number): void {
       db()
         .prepare(
           `UPDATE agent_sessions SET state = 'new', stop_at = NULL,
+            webhook_timestamp = MAX(webhook_timestamp, ?),
             ack_due_at = CASE WHEN ack_at IS NULL THEN ? END,
             start_due_at = CASE WHEN ack_at IS NULL THEN NULL ELSE ? END, updated_at = ?
           WHERE session_id = ? AND state = 'stopped'`,
         )
-        .run(now, now, now, sessionId);
+        .run(from, now, now, now, sessionId);
     },
 
     /** Sets the acknowledgement lane's next deadline: the earliest owed. */

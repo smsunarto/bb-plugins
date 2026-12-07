@@ -337,7 +337,7 @@ export function sessionInbox(deps: InboxDeps) {
     Effect.gen(function* () {
       if (session.state === "stopped") {
         // Stopped before its thread started: a new message starts it.
-        store.restartStopped(session.sessionId, now());
+        store.restartStopped(session.sessionId, prompt.linearAt, now());
       }
       if (["new", "starting", "stopped"].includes(session.state)) {
         // Waits for the thread; `wakeInbox` brings it back once it runs or the session ends.

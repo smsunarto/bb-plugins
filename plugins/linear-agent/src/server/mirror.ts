@@ -159,7 +159,7 @@ export function threadMirror(deps: MirrorDeps) {
    */
   const recordQuestion = (session: SessionRow, interaction: PendingInteraction) => {
     if (session.stopAt !== null) return null;
-    const notice = questionNotice(interaction, session.threadUrl, deps.secrets());
+    const notice = questionNotice(interaction, session.threadUrl);
     if (!store.oweReply(session.sessionId, notice, now())) return null;
     // A step waiting to stream would land after the question and hide it.
     pendingStep.delete(session.sessionId);
