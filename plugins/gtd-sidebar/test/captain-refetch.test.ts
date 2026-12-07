@@ -78,11 +78,13 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
     captainRunning,
     captainIds,
     hiddenIds = [],
+    counts = 2,
   }: {
     threads: readonly PluginSidebarThread[];
     captainRunning: boolean;
     captainIds: readonly string[];
     hiddenIds?: readonly string[];
+    counts?: number;
   }) {
     let captainsCalls = 0;
     let needsYouCalls = 0;
@@ -99,6 +101,7 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
           "data-available": String(roster.available),
           "data-needs-you": JSON.stringify(roster.needsYou),
           "data-hidden": [...roster.hiddenIds].join(","),
+          "data-shelved": [...roster.shelvedIds].join(","),
         },
         [...roster.captainIds].join(","),
       );
@@ -125,7 +128,7 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
           hiddenCaptains: async () => ({ ids: [...hiddenIds] }),
           needsYou: async ({ keys }: { keys: string[] }) => {
             needsYouCalls += 1;
-            return Object.fromEntries(keys.map((key) => [key, 2]));
+            return Object.fromEntries(keys.map((key) => [key, counts]));
           },
         } as never,
       },
@@ -198,40 +201,77 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
   });
 
   describe("useCaptainRoster hidden Captains", () => {
-    const hiddenOf = (view: ReturnType<typeof mountRoster>) =>
-      view.slot.container.querySelector("output")?.getAttribute("data-hidden");
+    const attr = (view: ReturnType<typeof mountRoster>, name: string) =>
+      view.slot.container.querySelector("output")?.getAttribute(name);
+    const stored = () => JSON.parse(localStorage.getItem(HIDDEN_CAPTAINS_CACHE_KEY) ?? "null");
 
-    it("reads Captain's hidden ids and keeps a copy for the next first paint", async () => {
+    it("shelves a hidden Captain once its Needs you count is confirmed 0, and keeps a copy", async () => {
       const view = mountRoster({
         threads: [thread("thr_a", { originPluginId: "captain" })],
         captainRunning: true,
         captainIds: ["thr_a"],
         hiddenIds: ["thr_a"],
+        counts: 0,
       });
-      await waitFor(() => assert.equal(hiddenOf(view), "thr_a"));
-      assert.equal(localStorage.getItem(HIDDEN_CAPTAINS_CACHE_KEY), JSON.stringify(["thr_a"]));
+      await waitFor(() => assert.equal(attr(view, "data-shelved"), "thr_a"));
+      assert.equal(attr(view, "data-hidden"), "thr_a");
+      assert.deepEqual(stored(), { ids: ["thr_a"], counts: { thr_a: 0 } });
     });
 
-    it("draws the cached hidden ids before Captain answers, and Captain's answer replaces them", async () => {
-      localStorage.setItem(HIDDEN_CAPTAINS_CACHE_KEY, JSON.stringify(["thr_a", 7, "junk"]));
-      const offline = mountRoster({
+    it("keeps a hidden Captain with an open ask in the main list through a reload", async () => {
+      const first = mountRoster({
+        threads: [thread("thr_a", { originPluginId: "captain" })],
+        captainRunning: true,
+        captainIds: ["thr_a"],
+        hiddenIds: ["thr_a"],
+        counts: 1,
+      });
+      await waitFor(() => assert.deepEqual(stored(), { ids: ["thr_a"], counts: { thr_a: 1 } }));
+      assert.equal(attr(first, "data-shelved"), "");
+      cleanup();
+      disposeCaptainAvailability();
+
+      // Reload with Captain not answering: the copy keeps it out of Shelved.
+      const reloaded = mountRoster({
         threads: [thread("thr_a", { originPluginId: "captain" })],
         captainRunning: false,
         captainIds: [],
       });
-      assert.equal(hiddenOf(offline), "thr_a");
-      cleanup();
-      disposeCaptainAvailability();
+      assert.equal(attr(reloaded, "data-hidden"), "thr_a");
+      assert.equal(attr(reloaded, "data-shelved"), "");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      assert.equal(attr(reloaded, "data-shelved"), "");
+    });
 
+    it("draws the cached Shelved placement before Captain answers, and Captain's answer replaces it", async () => {
+      localStorage.setItem(
+        HIDDEN_CAPTAINS_CACHE_KEY,
+        JSON.stringify({ ids: ["thr_a", 7, "junk"], counts: { thr_a: 0, junk: 0, thr_b: -1 } }),
+      );
       const online = mountRoster({
         threads: [thread("thr_a", { originPluginId: "captain" })],
         captainRunning: true,
         captainIds: ["thr_a"],
         hiddenIds: [],
       });
-      assert.equal(hiddenOf(online), "thr_a");
-      await waitFor(() => assert.equal(hiddenOf(online), ""));
-      assert.equal(localStorage.getItem(HIDDEN_CAPTAINS_CACHE_KEY), "[]");
+      assert.equal(attr(online, "data-shelved"), "thr_a");
+      await waitFor(() => assert.equal(attr(online, "data-hidden"), ""));
+      assert.equal(attr(online, "data-shelved"), "");
+      assert.deepEqual(stored(), { ids: [], counts: {} });
+    });
+
+    it("reads the first build's plain-array copy as ids with no counts", () => {
+      localStorage.setItem(HIDDEN_CAPTAINS_CACHE_KEY, JSON.stringify(["thr_a"]));
+      const view = mountRoster({
+        threads: [thread("thr_a", { originPluginId: "captain" })],
+        captainRunning: false,
+        captainIds: [],
+      });
+      assert.equal(attr(view, "data-hidden"), "thr_a");
+      // No confirmed count yet, so it stays in the main list.
+      assert.equal(attr(view, "data-shelved"), "");
     });
   });
 }

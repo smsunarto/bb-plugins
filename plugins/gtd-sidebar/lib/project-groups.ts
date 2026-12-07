@@ -42,18 +42,39 @@ export function splitShelvedGroup(groups: readonly ProjectGroup[]): {
 }
 
 /**
- * The hidden Captains the Shelved group holds: every one but those with a
- * Needs you item, which stay in the main list, count shown, until it clears,
- * so hiding never buries something waiting on the user.
+ * The hidden Captains the Shelved group holds: those whose last confirmed
+ * Needs you count is 0. One with an item, or whose count is not known yet,
+ * stays in the main list, so hiding never buries something waiting on the
+ * user and an unanswered count never moves a row.
  */
 export function shelvedCaptainIds(
   hiddenIds: ReadonlySet<string>,
-  needsYou: Readonly<Record<string, number>>,
+  confirmedNeedsYou: Readonly<Record<string, number>>,
 ): ReadonlySet<string> {
   if (hiddenIds.size === 0) return hiddenIds;
-  const waiting = [...hiddenIds].filter((id) => (needsYou[id] ?? 0) > 0);
-  if (waiting.length === 0) return hiddenIds;
-  return new Set([...hiddenIds].filter((id) => !waiting.includes(id)));
+  const shelved = [...hiddenIds].filter((id) => confirmedNeedsYou[id] === 0);
+  return shelved.length === hiddenIds.size ? hiddenIds : new Set(shelved);
+}
+
+/**
+ * The confirmed Needs you count of each hidden Captain: Captain's answer
+ * where it has one, else the last confirmed count. Returns `previous` when
+ * nothing changed, so a render that changes no count keeps its identity.
+ */
+export function confirmNeedsYou(
+  previous: Readonly<Record<string, number>>,
+  answered: Readonly<Record<string, number>> | undefined,
+  hiddenIds: ReadonlySet<string>,
+): Readonly<Record<string, number>> {
+  const next: Record<string, number> = {};
+  for (const id of hiddenIds) {
+    const count = answered?.[id] ?? previous[id];
+    if (typeof count === "number") next[id] = count;
+  }
+  const keys = Object.keys(next);
+  const same =
+    keys.length === Object.keys(previous).length && keys.every((id) => previous[id] === next[id]);
+  return same ? previous : next;
 }
 
 /**
@@ -73,14 +94,14 @@ export function shelveHiddenFamilies(
     into.push(row);
   }
   if (hidden.length === 0) return { shown, shelved: null };
-  const [counted] = groupRowsByProject(hidden, [], undefined, () => true);
   return {
     shown,
     shelved: {
       projectId: SHELVED_GROUP_ID,
       rows: hidden,
-      families: counted?.families ?? 0,
-      attention: counted?.attention ?? 0,
+      families: hidden.filter((row) => row.depth === 0).length,
+      // Its header counts Captains: unread replies are not Needs you.
+      attention: 0,
       shelved: true,
     },
   };

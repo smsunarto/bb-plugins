@@ -228,7 +228,14 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
         host.calls.captainRefetch += 1;
       }, [host]);
       return useMemo(
-        () => ({ available, captainIds, hiddenIds: NO_HIDDEN, needsYou: EMPTY_NEEDS_YOU, refetch }),
+        () => ({
+          available,
+          captainIds,
+          hiddenIds: NO_HIDDEN,
+          shelvedIds: NO_HIDDEN,
+          needsYou: EMPTY_NEEDS_YOU,
+          refetch,
+        }),
         [available, captainIds, refetch],
       );
     },

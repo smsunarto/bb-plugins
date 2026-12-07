@@ -205,6 +205,11 @@ export const CAPTAINS_TAG = "captains";
 export const iconTag = (captainId: string) => `icon:${captainId}`;
 /** Any Captain's icon changed: the settings list reads every one. */
 export const ICONS_TAG = "icons";
+/**
+ * Which live Captains are hidden from the sidebar: a hide or unhide invalidates
+ * only this, so reads of the whole roster (adopt options, crew) stay put.
+ */
+export const HIDDEN_CAPTAINS_TAG = "hidden-captains";
 export const LADDERS_TAG = "ladders";
 
 /** The longest title a task made from a thread's title may have. */
@@ -520,11 +525,12 @@ export const captainContract = defineRpcContract({
   /**
    * The live Captains the user hid from the sidebar's main Captains list; gtd-sidebar
    * draws them in a Shelved group. Change its copy of this method when this one changes.
+   * `captains` refreshes it when a Captain starts or is archived; a hide refreshes only it.
    */
   hiddenCaptains: {
     input: noInput,
     output: z.object({ ids: z.array(threadId) }).strict(),
-    tags: () => [CAPTAINS_TAG],
+    tags: () => [CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG],
   },
   /** Hide a live Captain from the sidebar's main Captains list, or show it again. */
   setHidden: {

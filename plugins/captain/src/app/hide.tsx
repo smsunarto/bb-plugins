@@ -6,11 +6,14 @@ import {
   type PluginThreadActionItemInput,
 } from "@get-bb/plugin-sdk/app";
 import { captainContract } from "../contract/rpc.ts";
+import { useShelvedSidebar } from "./shelved-sidebar.ts";
 
 /**
  * Hide and Unhide: a Captain's thread-menu action that moves it between the
  * sidebar's main Captains list and its Shelved group. Only the sidebar reads
- * the flag; the Captain's routines, crew, asks and banner never do.
+ * the flag; the Captain's routines, crew, asks and banner never do. Only GTD
+ * Sidebar draws that group, so the action shows only while its list is the
+ * sidebar (see shelved-sidebar.ts); elsewhere Hide would change nothing seen.
  */
 
 export const HIDE_TITLE = "Hide or unhide Captain";
@@ -36,8 +39,9 @@ function useIdSet(ids: readonly string[] | undefined): ReadonlySet<string> | nul
   );
 }
 
-/** Two shared reads, both tagged `captains`, so a hide anywhere refreshes every menu. */
+/** Two shared reads, refreshed by a hide anywhere; nothing while the sidebar has no Shelved group. */
 export function useHideData(): HideData | null {
+  const shelvedSidebar = useShelvedSidebar();
   const captainsRead = useRpcQuery({
     contract: captainContract,
     method: "captains",
@@ -47,20 +51,21 @@ export function useHideData(): HideData | null {
     contract: captainContract,
     method: "hiddenCaptains",
     input: NO_INPUT,
+    enabled: shelvedSidebar,
   });
   const captains = useIdSet(captainsRead.data?.ids);
   const hidden = useIdSet(hiddenRead.data?.ids);
   const { mutate } = useRpcMutation({ contract: captainContract, method: "setHidden" });
   return useMemo(
     () =>
-      captains === null || hidden === null
+      !shelvedSidebar || captains === null || hidden === null
         ? null
         : {
             captains,
             hidden,
             setHidden: (captainId: string, next: boolean) => mutate({ captainId, hidden: next }),
           },
-    [captains, hidden, mutate],
+    [shelvedSidebar, captains, hidden, mutate],
   );
 }
 

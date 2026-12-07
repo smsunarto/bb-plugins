@@ -13,7 +13,7 @@ import {
   crewOfTag,
   crewTag,
   driveTag,
-  CAPTAINS_TAG,
+  HIDDEN_CAPTAINS_TAG,
   LADDERS_TAG,
   type RoutineDraft,
   type RoutineRow,
@@ -215,7 +215,7 @@ export function registerRpc(
         throw new Error(`${captainId} is not a live Captain`);
       }
       deps.store.setCaptainHidden(captainId, hidden ? deps.now() : null);
-      bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
+      bb.rpc.experimental_invalidate([HIDDEN_CAPTAINS_TAG]);
       return { hidden };
     },
     homeProjects: () => ({

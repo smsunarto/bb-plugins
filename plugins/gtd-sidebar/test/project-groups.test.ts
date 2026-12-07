@@ -17,6 +17,7 @@ import {
   settleProjectOrderOverride,
   shelveHiddenFamilies,
   shelvedCaptainIds,
+  confirmNeedsYou,
   SHELVED_GROUP_ID,
   shouldGroupByProject,
 } from "../lib/project-groups.ts";
@@ -368,11 +369,40 @@ describe("project groups", () => {
       );
     });
 
-    it("keeps a hidden Captain with a Needs you item out of the group until it clears", () => {
+    it("shelves a hidden Captain only on a confirmed Needs you count of 0", () => {
       const hidden = new Set(["cap_b", "cap_c"]);
-      assert.equal(shelvedCaptainIds(hidden, {}), hidden);
-      assert.equal(shelvedCaptainIds(hidden, { cap_b: 0, cap_a: 3 }), hidden);
-      assert.deepEqual([...shelvedCaptainIds(hidden, { cap_b: 2 })], ["cap_c"]);
+      assert.equal(shelvedCaptainIds(hidden, { cap_b: 0, cap_c: 0, cap_a: 3 }), hidden);
+      assert.deepEqual([...shelvedCaptainIds(hidden, { cap_b: 2, cap_c: 0 })], ["cap_c"]);
+      // An unknown count never shelves: it keeps the Captain where it is.
+      assert.deepEqual([...shelvedCaptainIds(hidden, { cap_c: 0 })], ["cap_c"]);
+      assert.equal(shelvedCaptainIds(new Set(), {}).size, 0);
+    });
+
+    it("keeps the last confirmed count while an answer is missing, through a reload", () => {
+      const hidden = new Set(["cap_b"]);
+      // An open ask is confirmed: the Captain stays in the main list.
+      let confirmed = confirmNeedsYou({}, { cap_b: 1 }, hidden);
+      assert.deepEqual([...shelvedCaptainIds(hidden, confirmed)], []);
+      // Reload: Captain has not answered yet (and the copy carried the 1).
+      const reloaded = confirmNeedsYou(confirmed, undefined, hidden);
+      assert.equal(reloaded, confirmed);
+      assert.deepEqual([...shelvedCaptainIds(hidden, reloaded)], []);
+      // A keyed answer without this Captain is still unknown.
+      assert.equal(confirmNeedsYou(reloaded, { cap_a: 0 }, hidden), reloaded);
+      // The answer lands with the ask still open, then cleared: only now shelved.
+      confirmed = confirmNeedsYou(reloaded, { cap_b: 1 }, hidden);
+      assert.equal(confirmed, reloaded);
+      confirmed = confirmNeedsYou(confirmed, { cap_b: 0 }, hidden);
+      assert.deepEqual([...shelvedCaptainIds(hidden, confirmed)], ["cap_b"]);
+      // A Captain no longer hidden drops out of the kept counts.
+      assert.deepEqual(confirmNeedsYou(confirmed, undefined, new Set()), {});
+    });
+
+    it("counts the Captains it holds, not their unread replies", () => {
+      const unread = [captain("cap_b", { isUnread: true })];
+      const { shelved } = shelveHiddenFamilies(captainRows(unread), new Set(["cap_b"]));
+      assert.equal(shelved?.families, 1);
+      assert.equal(shelved?.attention, 0);
     });
 
     it("draws no group when nothing on the shelf is hidden", () => {

@@ -22,7 +22,7 @@ export const captainContract = defineRpcContract({
   hiddenCaptains: {
     input: z.object({}).strict(),
     output: z.object({ ids: z.array(threadId) }).strict(),
-    tags: () => ["captains"],
+    tags: () => ["captains", "hidden-captains"],
   },
   needsYou: {
     input: z.object({ keys: z.array(z.string().min(1).max(200)).max(500) }).strict(),

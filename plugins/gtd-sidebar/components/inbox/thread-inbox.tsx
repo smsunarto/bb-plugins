@@ -83,7 +83,6 @@ import {
   groupCollapseKey,
   groupRowsByProject,
   shelveHiddenFamilies,
-  shelvedCaptainIds,
   splitShelvedGroup,
   groupStartsCollapsed,
   isProjectGroup,
@@ -240,7 +239,7 @@ function InboxList({
   const {
     available: captainAvailable,
     captainIds,
-    hiddenIds: hiddenCaptainIds,
+    shelvedIds,
     needsYou,
     refetch: refetchCaptain,
   } = useCaptainRoster(threads);
@@ -266,8 +265,7 @@ function InboxList({
     orderedProjectIds,
     personalProjectIds,
     captainProjectIds,
-    hiddenCaptainIds,
-    needsYou,
+    shelvedIds,
   );
   const { pinned, captains, nextAction, waiting, slopcop, automation } = groupedShelves;
   const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen } =
@@ -600,7 +598,6 @@ function renderShelvedGroup(
     <ShelvedGroup
       key={key}
       families={group.families}
-      attention={group.attention}
       expanded={!context.isGroupCollapsed(key)}
       onToggle={() => context.toggleGroup(key)}
       isCompactViewport={context.isCompactViewport}
@@ -1083,48 +1080,38 @@ function useGroupedShelves(
   orderedProjectIds: readonly string[],
   personalProjectIds: ReadonlySet<string>,
   captainProjectIds: ReadonlySet<string>,
-  hiddenCaptainIds: ReadonlySet<string>,
-  needsYou: Readonly<Record<string, number>>,
+  shelvedIds: ReadonlySet<string>,
 ) {
-  return useMemo(() => {
-    const groupsFor = (
-      shelf: InboxShelf,
-      rows: readonly VisibleInboxRow[] = shelves[shelf],
-    ): ProjectGroupRows[] =>
+  const groupsFor = useCallback(
+    (shelf: InboxShelf, rows: readonly VisibleInboxRow[]): ProjectGroupRows[] =>
       groupRowsByProject(
         rows,
         orderedProjectIds,
         (projectId) => personalProjectIds.has(projectId),
         (projectId) => shelf === "captains" || captainProjectIds.has(projectId),
-      );
-    // Hidden Captains trail their shelf in its Shelved group. One that needs
-    // the user has already risen to Next Action, so it is never shelved here.
-    // A hidden Captain with a Needs you item stays in the main list until it clears.
-    const captains = shelveHiddenFamilies(
-      shelves.captains,
-      shelvedCaptainIds(hiddenCaptainIds, needsYou),
-    );
-    return {
-      pinned: groupsFor("pinned"),
-      captains: [
-        ...groupsFor("captains", captains.shown),
-        ...(captains.shelved === null ? [] : [captains.shelved]),
-      ],
-      nextAction: groupsFor("nextAction"),
-      waiting: groupsFor("waiting"),
-      slopcop: groupsFor("slopcop"),
-      automation: groupsFor("automation"),
-      snoozed: groupsFor("snoozed"),
-      settled: groupsFor("settled"),
-    };
-  }, [
-    shelves,
-    orderedProjectIds,
-    personalProjectIds,
-    captainProjectIds,
-    hiddenCaptainIds,
-    needsYou,
-  ]);
+      ),
+    [orderedProjectIds, personalProjectIds, captainProjectIds],
+  );
+  // Only the Captains shelf reads placement, so a shelved change regroups it alone.
+  // `shelvedIds` holds hidden Captains with no Needs you item; one that raises a
+  // hand has already risen to Next Action.
+  const captains = useMemo(() => {
+    const { shown, shelved } = shelveHiddenFamilies(shelves.captains, shelvedIds);
+    return [...groupsFor("captains", shown), ...(shelved === null ? [] : [shelved])];
+  }, [groupsFor, shelves.captains, shelvedIds]);
+  const others = useMemo(
+    () => ({
+      pinned: groupsFor("pinned", shelves.pinned),
+      nextAction: groupsFor("nextAction", shelves.nextAction),
+      waiting: groupsFor("waiting", shelves.waiting),
+      slopcop: groupsFor("slopcop", shelves.slopcop),
+      automation: groupsFor("automation", shelves.automation),
+      snoozed: groupsFor("snoozed", shelves.snoozed),
+      settled: groupsFor("settled", shelves.settled),
+    }),
+    [groupsFor, shelves],
+  );
+  return useMemo(() => ({ ...others, captains }), [others, captains]);
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { CAPTAINS_TAG } from "../contract/rpc.ts";
+import { captainContract, CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG } from "../contract/rpc.ts";
 import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 type Ids = { ids: string[] };
@@ -27,12 +27,17 @@ async function hideHost() {
 }
 
 describe("hiding a Captain from the sidebar", () => {
-  test("Hide and Unhide flip hiddenCaptains and refresh every captains read", async () => {
+  test("Hide and Unhide flip hiddenCaptains and refresh only the hidden list", async () => {
     const { host, own, rpc, hidden } = await hideHost();
     expect(await hidden()).toEqual([]);
     const before = host.rpcInvalidations().flat().length;
     expect(await rpc("setHidden", { captainId: own, hidden: true })).toEqual({ hidden: true });
-    expect(host.rpcInvalidations().flat().slice(before)).toContain(CAPTAINS_TAG);
+    // Roster reads such as adopt options and crew stay put; only the hidden list refreshes.
+    expect(host.rpcInvalidations().flat().slice(before)).toEqual([HIDDEN_CAPTAINS_TAG]);
+    expect(captainContract.hiddenCaptains.tags?.({} as never, {} as never)).toEqual([
+      CAPTAINS_TAG,
+      HIDDEN_CAPTAINS_TAG,
+    ]);
     expect(await hidden()).toEqual([own]);
     // Hiding again is a no-op; Unhide shows it again.
     await rpc("setHidden", { captainId: own, hidden: true });
