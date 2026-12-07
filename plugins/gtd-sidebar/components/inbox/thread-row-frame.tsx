@@ -18,7 +18,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
 import { openMenuFromKeyboard } from "./menu-surface";
-import { LIST_HOVER_TRANSITION } from "./row-motion";
+import { LIST_HOVER_TRANSITION, ROW_HOVER, ROW_HOVER_FILL } from "./row-motion";
 import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
 import { useRowDescribedBy } from "./status-slot";
 import type { DispatchRowCommand } from "./thread-actions";
@@ -88,7 +88,7 @@ export function rowMenuFill(
   isCompactViewport: boolean,
 ): (string | false)[] {
   return [
-    menuState === "open" && !isActive && "bg-sidebar-accent",
+    menuState === "open" && !isActive && ROW_HOVER_FILL,
     menuState === "open" && isCompactViewport && "opacity-0",
   ];
 }
@@ -130,9 +130,18 @@ export function threadRowBaseClass({
     !isCompactViewport && "gtd-thread-row",
     touchRowClass(isCompactViewport, isEditing),
     LIST_HOVER_TRANSITION,
-    isActive ? "bg-state-active" : "hover:bg-sidebar-accent",
+    isActive ? "bg-surface-selected" : ROW_HOVER,
     ...rowMenuFill(menuState, isActive, isCompactViewport),
   );
+}
+
+/**
+ * The id of the panel holding a thread's children, which its disclosure
+ * names in `aria-controls`. A thread shows once in the list, so its id is
+ * unique.
+ */
+export function familyPanelId(threadId: string): string {
+  return `gtd-family-${threadId}`;
 }
 
 export function ThreadHierarchy({
@@ -179,6 +188,7 @@ export function ThreadHierarchy({
           className={cn("gtd-disclosure", mobile && "gtd-disclosure-touch")}
           aria-label={`${expanded ? "Collapse" : "Expand"} children of ${title}`}
           aria-expanded={expanded}
+          aria-controls={familyPanelId(threadId)}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();

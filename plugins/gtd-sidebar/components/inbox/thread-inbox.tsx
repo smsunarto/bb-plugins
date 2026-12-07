@@ -1,8 +1,10 @@
 import { SlidingDisclosure } from "./sliding-disclosure";
+import { familyPanelId } from "./thread-row-frame";
 import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -27,6 +29,7 @@ import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
 import { NeedsYouCount, ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
+import { Icon } from "../hugeicon";
 import {
   rowActionPlan,
   type ActiveThreadShelf,
@@ -108,6 +111,7 @@ import { MachineAppearanceProvider } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
+import { OverlayScrollbar } from "./overlay-scrollbar";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -546,7 +550,11 @@ function InboxList({
                 ) : null}
               </div>
             </RowMenuArea>
-            {isCompactViewport ? <NewThreadFab onPress={onNewThreadFab} /> : null}
+            {isCompactViewport ? (
+              <NewThreadFab onPress={onNewThreadFab} />
+            ) : (
+              <OverlayScrollbar scrollRef={scrollRef} />
+            )}
           </div>
           {captainAvailable ? (
             <NewCaptainDialog
@@ -935,7 +943,7 @@ function windowedRows(
               data-gtd-row={threadId}
               // The gap lives on the row, not the list, so a measured row
               // carries it and a placeholder can stand in for it exactly.
-              className={cn("list-none", (gapFirst || segment.offset > 0) && "mt-1")}
+              className={cn("list-none", (gapFirst || segment.offset > 0) && "mt-(--gtd-row-gap)")}
             >
               {renderRow(row)}
             </li>
@@ -945,6 +953,7 @@ function windowedRows(
           {segment.family === null ? null : (
             <li key="family" className="list-none">
               <SlidingDisclosure
+                id={familyPanelId(threadId)}
                 open={row.expanded}
                 appear={false}
                 animate={foldingThreads.has(threadId)}
@@ -1531,7 +1540,8 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
     <div role="status" aria-label="Loading threads" className="flex flex-col">
       <div
         aria-hidden
-        className={cn("flex items-center pl-2", isCompactViewport ? "h-11" : "h-6 pt-2")}
+        // The loaded plain header's height, so the rows land where they load.
+        className={cn("flex items-center pl-2", isCompactViewport ? "h-11" : "h-9 pt-2")}
       >
         <Skeleton className="h-2.5 w-16 motion-reduce:animate-none" />
       </div>
@@ -1540,7 +1550,12 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
           // oxlint-disable-next-line react/no-array-index-key -- a fixed list that never reorders
           key={index}
           aria-hidden
-          className={cn("mt-1 flex items-center pr-2 pl-7", isCompactViewport ? "h-11" : "h-8")}
+          // Loaded rows' height (app.css --gtd-thread-row-height), so the
+          // rows land where the placeholders stood.
+          className={cn(
+            "mt-(--gtd-row-gap) flex items-center pr-2 pl-7",
+            isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
+          )}
         >
           <Skeleton className={cn("h-3 motion-reduce:animate-none", width)} />
         </div>
@@ -1570,9 +1585,11 @@ function Shelf({
   children: React.ReactNode;
   isCompactViewport: boolean;
 } & HeaderMeasureProps) {
+  const panelId = useId();
   return (
     <section aria-label={label}>
       <ShelfHeader
+        panelId={panelId}
         label={label}
         count={count}
         attention={attention}
@@ -1584,7 +1601,9 @@ function Shelf({
       {fold === undefined ? (
         children
       ) : (
-        <SlidingDisclosure open={fold.expanded}>{children}</SlidingDisclosure>
+        <SlidingDisclosure id={panelId} open={fold.expanded}>
+          {children}
+        </SlidingDisclosure>
       )}
     </section>
   );
@@ -1597,6 +1616,7 @@ function Shelf({
  * carries its attention count so folding never hides them.
  */
 function ShelfHeader({
+  panelId,
   label,
   count,
   attention = 0,
@@ -1610,17 +1630,18 @@ function ShelfHeader({
   attention?: number;
   fold?: ShelfFold;
   isCompactViewport: boolean;
+  /** The folding panel's id, for the toggle's `aria-controls`. */
+  panelId: string;
 } & HeaderMeasureProps) {
   const folded = fold?.expanded === false;
   // The shelves are the plugin's core idea, so their names read at full muted
-  // tone and the group names' 11px, never the faintest text in the list.
+  // tone, never the faintest text in the list. 12px/500 is Linear's section
+  // label (BBP-310).
   const title = (
-    <span className="text-[11px] font-medium text-muted-foreground">
+    <span className="gtd-shelf-label text-xs font-medium text-muted-foreground">
       {folded ? `${label} (${count})` : label}
     </span>
   );
-  const rule = <span className="h-px flex-1 bg-sidebar-border" />;
-
   if (fold === undefined) {
     return (
       <h2
@@ -1628,11 +1649,10 @@ function ShelfHeader({
         data-index={measureIndex}
         className={cn(
           "gtd-shelf-header flex items-center gap-2 pr-2",
-          isCompactViewport ? "min-h-11" : "h-6 pt-2",
+          isCompactViewport ? "min-h-11" : "h-9 pt-2",
         )}
       >
         {title}
-        {rule}
       </h2>
     );
   }
@@ -1641,26 +1661,45 @@ function ShelfHeader({
   // inside it reaches back over the heading's left inset (app.css), so it
   // stays the whole hit target.
   return (
-    <h2 ref={measureRef} data-index={measureIndex} className="gtd-shelf-header group/shelf flex">
+    <h2
+      ref={measureRef}
+      data-index={measureIndex}
+      className={cn("gtd-shelf-header group/shelf flex", !isCompactViewport && "pt-2")}
+    >
       <button
         type="button"
         onClick={fold.onToggle}
         aria-expanded={fold.expanded}
+        aria-controls={panelId}
         aria-label={
           folded && attention > 0
             ? `${label} (${count}), ${attention} ${attention === 1 ? "needs" : "need"} you`
             : undefined
         }
-        // The folded count is the only sign of a fold; there is no chevron.
         // `cursor-pointer` is explicit because Tailwind v4's preflight gives a button `cursor: default`,
         // and the whole header is the hit target for collapsing the shelf.
         className={cn(
-          "flex cursor-pointer items-center gap-2 pr-2 text-left",
-          isCompactViewport ? "min-h-11" : "h-6 pt-2",
+          "gtd-shelf-toggle flex cursor-pointer items-center gap-2 pr-2 text-left",
+          isCompactViewport ? "min-h-11" : "h-7 pointer-coarse:h-11",
         )}
       >
-        {title}
-        {rule}
+        <span className="flex items-center gap-0.5">
+          {title}
+          {/* Linear's section disclosure: after the label, pointing down while
+              the shelf is open and turning right as it folds. */}
+          <Icon
+            name="ChevronDown"
+            aria-hidden
+            className={cn(
+              "gtd-chevron-motion gtd-shelf-chevron",
+              isCompactViewport ? "size-4" : "size-3",
+              folded && "-rotate-90",
+            )}
+          />
+        </span>
+        {/* No rule after the label (user feedback on BBP-310): an empty
+            spacer keeps a folded shelf's count at the right edge. */}
+        <span aria-hidden className="flex-1" />
         {folded ? <NeedsYouCount count={attention} /> : null}
       </button>
     </h2>

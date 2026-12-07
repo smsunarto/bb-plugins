@@ -8,7 +8,7 @@ import { groupCollapseKey, type ProjectGroup } from "./project-groups.ts";
  * the render must walk the same shelves, groups and rows in the same order.
  */
 export type InboxWindowItem =
-  | { kind: "shelf"; key: string }
+  | { kind: "shelf"; key: string; shelf: InboxShelf }
   | { kind: "group"; key: string }
   | { kind: "row"; key: string; row: VisibleInboxRow; shelf: InboxShelf };
 
@@ -83,7 +83,7 @@ export function buildInboxWindow(
   for (const { shelf, expanded, groups } of shelves) {
     if (groups.length === 0) continue;
     headerIndex.set(shelfKey(shelf), items.length);
-    items.push({ kind: "shelf", key: shelfKey(shelf) });
+    items.push({ kind: "shelf", key: shelfKey(shelf), shelf });
     if (!expanded) continue;
     for (const group of drawnGroups(groups, grouped)) pushGroup(shelf, group);
   }
@@ -197,10 +197,18 @@ export function pinnedRowIndexes(
 }
 
 /** The viewport facts an item's height depends on. */
+/**
+ * Whether a shelf's header folds it. Pinned and Next Action always show
+ * (thread-inbox.tsx useShelfWindow); every other shelf folds.
+ */
+export function shelfFolds(shelf: InboxShelf): boolean {
+  return shelf !== "pinned" && shelf !== "nextAction";
+}
+
 export interface InboxItemSizeContext {
   /** bb's compact (phone-width) sidebar layout. */
   isCompactViewport: boolean;
-  /** `(pointer: coarse)`: compact touch rows and project headers grow to 44px. */
+  /** `(pointer: coarse)`: rows, project headers and folding shelf toggles grow to 44px, at every width. */
   isCoarsePointer: boolean;
 }
 
@@ -213,20 +221,28 @@ export function estimateInboxItemSize(
   item: InboxWindowItem,
   { isCompactViewport, isCoarsePointer }: InboxItemSizeContext,
 ): number {
-  // Rows and project headers sit 4px below whatever precedes them.
-  const gap = 4;
+  // Rows and project headers sit --gtd-row-gap below whatever precedes them:
+  // app.css's 1px on desktop and 4px between touch rows.
+  const gap = isCompactViewport ? 4 : 1;
   // Compact cards are h-10, h-11 on a coarse pointer; the group header's
-  // new-thread button matches that height.
+  // new-thread button matches that height. In the desktop layout a fine
+  // pointer gets 35px thread rows (app.css --gtd-thread-row-height) under
+  // Linear's 28px headers; a coarse one grows both to 44px.
   const compactTarget = isCoarsePointer ? 44 : 40;
+  const desktopTarget = isCoarsePointer ? 44 : 28;
+  const desktopRow = isCoarsePointer ? 44 : 35;
   switch (item.kind) {
     case "shelf":
-      return isCompactViewport ? 44 : 24;
+      if (isCompactViewport) return 44;
+      // 8px above the section row: a folding shelf's toggle is a target, a
+      // plain label stays 28px.
+      return 8 + (shelfFolds(item.shelf) ? desktopTarget : 28);
     case "group":
-      return (isCompactViewport ? compactTarget : 32) + gap;
+      return (isCompactViewport ? compactTarget : desktopTarget) + gap;
     case "row": {
       const slim = item.shelf === "snoozed" || item.shelf === "settled";
       if (isCompactViewport) return (slim ? 44 : compactTarget) + gap;
-      return 32 + gap;
+      return desktopRow + gap;
     }
   }
 }

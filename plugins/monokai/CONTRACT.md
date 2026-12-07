@@ -514,12 +514,19 @@ and composes its surfaces differently, so the adapter maps the shared roles as f
   Capy's borderless inset panel. bb's own 8px frame lip keeps it off the
   window's edges and all four corners round at 12px. bb's card mask, inset
   edge, title-bar seam, and 1px border reservations are removed.
-- On desktop widths the outer sidebars move on Capy's timing, with its
-  ease-out-quint curve. The left sidebar opens over 200ms and closes over
-  150ms, and its contents fade and drift 16px behind it. The right panel takes
-  its width and ground at once, fades its contents in from 4px over
-  150ms, and closes instantly.
-  Reduced motion keeps only a 110ms fade of the left sidebar's contents.
+- On desktop widths, in Light and Dark, the left sidebar slides on Linear's
+  spring (BBP-310): about 300ms to settle, the same curve both ways, the panel
+  sliding whole while the page reflows in step, with no contents fade. The
+  right panel (Dark) takes its width and ground at once, fades its contents in
+  from 4px over 150ms, and closes instantly.
+  Reduced motion opens and closes the left sidebar at once.
+- The sidebar carries gtd-sidebar's Linear values as variables, in both
+  appearances: `--monokai-disclosure-duration` (170ms) and
+  `--monokai-disclosure-ease` (an exponential ease-out as `linear()`) time a
+  fold's height and fade together. Hover lightens: Light sets
+  `--monokai-sidebar-row-hover` to the page ground, lighter than the sidebar,
+  where bb's `--sidebar-accent` would darken it; Dark keeps `--sidebar-accent`.
+  The thread list's top and bottom fades are 44px bands.
 - bb's native `--primary` name maps to the shared accent `#88C0D0`, not to the
   primary-button fill. Links, mentions, file accents, and search matches use
   it; component selectors map filled buttons to their neutral control roles.

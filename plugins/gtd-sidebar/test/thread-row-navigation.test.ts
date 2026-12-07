@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, it, mock, spyOn } from "bun:test";
@@ -17,6 +18,8 @@ import type { PointerEvent, ReactNode } from "react";
 import { toast } from "sonner";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import { archiveCascade } from "../lib/optimistic-settles.ts";
+import { estimateInboxItemSize } from "../lib/inbox-window.ts";
+import { ROW_HOVER_FILL } from "../components/inbox/row-motion.ts";
 
 if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   it("thread row navigation passes the isolated React suite", () => {
@@ -971,6 +974,71 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.ok(view.slot.getByRole("link", { name: "a" }));
     });
 
+    it("sizes desktop placeholder rows from the loaded rows' height, at the same pitch", () => {
+      const host = hostState([thread("a")]);
+      const view = mount({ ...host, sidebar: { ...host.sidebar, status: "loading" } });
+      const rows = [
+        ...view.slot.getByRole("status", { name: "Loading threads" }).querySelectorAll("div"),
+      ].filter((element) => element.className.includes("mt-(--gtd-row-gap)"));
+      assert.ok(rows.length > 0);
+      // Each row takes its height from the variable, under a class app.css
+      // declares it on, as loaded rows do.
+      const css = readFileSync(new URL("../app.css", import.meta.url), "utf8").replace(
+        /\/\*[\s\S]*?\*\//g,
+        "",
+      );
+      const declaring = (height: string) =>
+        [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+          .filter(([, , body]) => body!.includes(`--gtd-thread-row-height: ${height}`))
+          .flatMap(([, selectors]) => selectors!.split(",").map((selector) => selector.trim()));
+      const fine = declaring("35px");
+      const coarse = declaring("44px");
+      for (const row of rows) {
+        assert.ok(row.classList.contains("h-(--gtd-thread-row-height)"), row.className);
+        assert.ok(
+          [...row.classList].some(
+            (name) => fine.includes(`.${name}`) && coarse.includes(`.${name}`),
+          ),
+          `no class on ${row.className} carries --gtd-thread-row-height`,
+        );
+      }
+      // The ghost portals to the body, outside every row: it names the
+      // variable itself, at a coarse pointer's 44px too.
+      assert.ok(fine.includes(".gtd-nest-ghost") && coarse.includes(".gtd-nest-ghost"));
+      // The 1px gap on top gives the virtualizer's 36px pitch for a loaded row.
+      const row = thread("a");
+      assert.equal(
+        estimateInboxItemSize(
+          {
+            kind: "row",
+            key: "a",
+            shelf: "nextAction",
+            row: { node: { thread: row, children: [] }, depth: 0 } as never,
+          },
+          { isCompactViewport: false, isCoarsePointer: false },
+        ),
+        35 + 1,
+      );
+    });
+
+    it("draws no divider after a shelf label, plain or folding", () => {
+      const host = hostState([thread("root"), thread("parked")]);
+      host.lifecycle = lifecycle(["parked"]);
+      const view = mount(host);
+      const headers = view.slot.container.querySelectorAll(".gtd-shelf-header");
+      // Next Action's plain label and Snoozed's fold toggle.
+      assert.ok(headers.length >= 2);
+      assert.ok([...headers].some((header) => header.querySelector(".gtd-shelf-toggle")));
+      assert.ok([...headers].some((header) => !header.querySelector(".gtd-shelf-toggle")));
+      for (const header of headers) {
+        assert.equal(
+          header.querySelector("[class*='bg-sidebar-border'], .h-px, hr"),
+          null,
+          header.textContent ?? "",
+        );
+      }
+    });
+
     it("offers Retry on a failed roster read, and shows the rows once it loads", () => {
       const host = hostState([thread("a")]);
       const view = mount({ ...host, sidebar: { ...host.sidebar, status: "error" } });
@@ -1027,12 +1095,19 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       "animate",
     );
     let completeAnimation = () => {};
+    // A reduced-motion fold is instant and keeps no exit copy; this test is
+    // about the copy, so it runs with motion. The fade's end finishes a fold.
+    const reducedMotion = dom.window.matchMedia;
+    dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
     Object.defineProperty(dom.window.Element.prototype, "animate", {
       configurable: true,
-      value: () => ({
-        finished: new Promise<void>((resolve) => {
-          completeAnimation = resolve;
-        }),
+      value: (keyframes: { opacity?: unknown }[]) => ({
+        finished:
+          keyframes[0]?.opacity === undefined
+            ? new Promise<void>(() => {})
+            : new Promise<void>((resolve) => {
+                completeAnimation = resolve;
+              }),
         cancel() {},
       }),
     });
@@ -1040,7 +1115,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     function Content({ open }: { open: boolean }) {
       return createElement(
         SlidingDisclosure,
-        { open },
+        { id: "panel", open },
         createElement(
           "button",
           {
@@ -1089,6 +1164,113 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(panel.childElementCount, 0, "the completed exit releases its copy");
     } finally {
       slot.lifecycle.unmount();
+      dom.window.matchMedia = reducedMotion;
+      if (previousAnimate)
+        Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
+    }
+  });
+
+  it("folds at once under reduced motion: no fade, slide, mask or exit copy", async () => {
+    const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
+    const previousAnimate = Object.getOwnPropertyDescriptor(
+      dom.window.Element.prototype,
+      "animate",
+    );
+    const animate = mock(() => ({ finished: new Promise<void>(() => {}), cancel() {} }));
+    Object.defineProperty(dom.window.Element.prototype, "animate", {
+      configurable: true,
+      value: animate,
+    });
+    function Content({ open }: { open: boolean }) {
+      return createElement(
+        SlidingDisclosure,
+        { id: "panel", open },
+        createElement("button", null, "Thread"),
+      );
+    }
+    // The suite already reduces motion.
+    const slot = renderSlot({ component: Content }, { open: true });
+    try {
+      const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
+      const cloneNode = spyOn(panel, "cloneNode");
+      slot.lifecycle.rerender(createElement(Content, { open: false }));
+      assert.equal(cloneNode.mock.calls.length, 0, "no exit snapshot is taken");
+      assert.equal(panel.childElementCount, 0, "no exit copy");
+      assert.equal(panel.style.maskImage, "none");
+      slot.lifecycle.rerender(createElement(Content, { open: true }));
+      assert.equal(panel.textContent, "Thread");
+      assert.equal(panel.style.maskImage, "none");
+      assert.equal(animate.mock.calls.length, 0, "nothing animates");
+    } finally {
+      slot.lifecycle.unmount();
+      if (previousAnimate)
+        Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
+    }
+  });
+
+  it("takes the fold's duration and curve from the theme, with Linear's as the fallback", async () => {
+    const { disclosureTiming, DEFAULT_DISCLOSURE_TIMING } =
+      await import("../lib/disclosure-motion");
+    const host = dom.window.document.createElement("div");
+    dom.window.document.body.append(host);
+    try {
+      assert.deepEqual(disclosureTiming(host), DEFAULT_DISCLOSURE_TIMING);
+      host.style.setProperty("--monokai-disclosure-duration", "0.25s");
+      host.style.setProperty("--monokai-disclosure-ease", "ease-out");
+      assert.deepEqual(disclosureTiming(host), { duration: 250, easing: "ease-out" });
+      host.style.setProperty("--monokai-disclosure-duration", "soon");
+      assert.equal(disclosureTiming(host).duration, 170);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("falls back to the default fold when Web Animations rejects the theme's easing", async () => {
+    const { SlidingDisclosure } = await import("../components/inbox/sliding-disclosure");
+    const { DEFAULT_DISCLOSURE_TIMING } = await import("../lib/disclosure-motion");
+    const previousAnimate = Object.getOwnPropertyDescriptor(
+      dom.window.Element.prototype,
+      "animate",
+    );
+    const runs: { easing: string; duration: number }[] = [];
+    // Like Chrome: a list such as `ease, ease-out` is valid CSS but no WAAPI easing.
+    Object.defineProperty(dom.window.Element.prototype, "animate", {
+      configurable: true,
+      value: (_frames: unknown, timing: { easing: string; duration: number }) => {
+        if (timing.easing === "ease, ease-out") {
+          throw new TypeError(`Invalid easing ${timing.easing}`);
+        }
+        runs.push(timing);
+        return { finished: new Promise<void>(() => {}), cancel() {} };
+      },
+    });
+    const reducedMotion = dom.window.matchMedia;
+    dom.window.matchMedia = (query) => ({ ...reducedMotion(query), matches: false });
+    function Content({ open }: { open: boolean }) {
+      return createElement(
+        SlidingDisclosure,
+        { id: "panel", open },
+        createElement("button", null, "Thread"),
+      );
+    }
+    const slot = renderSlot({ component: Content }, { open: true });
+    try {
+      const panel = slot.container.querySelector<HTMLDivElement>("[data-gtd-disclosure]")!;
+      panel.style.setProperty("--monokai-disclosure-ease", "ease, ease-out");
+      runs.length = 0;
+      slot.lifecycle.rerender(createElement(Content, { open: false }));
+      assert.ok(slot.container.querySelector("[data-gtd-disclosure]"), "the list stays up");
+      assert.deepEqual(
+        runs.map((run) => [run.duration, run.easing]),
+        [
+          [DEFAULT_DISCLOSURE_TIMING.duration, DEFAULT_DISCLOSURE_TIMING.easing],
+          [DEFAULT_DISCLOSURE_TIMING.duration, DEFAULT_DISCLOSURE_TIMING.easing],
+        ],
+        "the fade and the slide both run on the default fold",
+      );
+    } finally {
+      slot.lifecycle.unmount();
+      dom.window.matchMedia = reducedMotion;
       if (previousAnimate)
         Object.defineProperty(dom.window.Element.prototype, "animate", previousAnimate);
     }
@@ -1133,7 +1315,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           "div",
           { "data-list": "", style: { overflowY: "auto" } },
           createElement("h2", null, "Settled"),
-          createElement(SlidingDisclosure, { open }, createElement("p", null, "Rows")),
+          createElement(SlidingDisclosure, { id: "panel", open }, createElement("p", null, "Rows")),
         );
       }
       const slot = renderSlot({ component: Content }, { open: false });
@@ -1193,26 +1375,26 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       }
     });
 
-    it("opens quickly and closes a short group at the fold's pace", async () => {
+    it("slides and fades on one 170ms timing both ways, whatever the group's height", async () => {
       const list = await slideHarness();
       try {
-        // Only 184px of the 2000px group shows; it still slides as a tall one.
+        // Only 184px of the 2000px group shows; a tall group keeps the pace.
         list.place(432, 0);
         list.fold(true);
-        assert.equal(list.slides.at(-1)?.duration, 180);
-        assert.equal(list.fades.at(-1)?.duration, 200, "its rows read soon after the click");
+        assert.equal(list.slides.at(-1)?.duration, 170);
+        assert.equal(list.fades.at(-1)?.duration, 170, "the fade tracks the slide");
         list.place(432, 2000);
         list.fold(false);
-        assert.equal(list.slides.at(-1)?.duration, 180);
-        assert.equal(list.fades.at(-1)?.duration, 350);
+        assert.equal(list.slides.at(-1)?.duration, 170);
+        assert.equal(list.fades.at(-1)?.duration, 170);
         Object.defineProperty(list.panel, "scrollHeight", { configurable: true, value: 120 });
         list.place(432, 0);
         list.fold(true);
         assert.deepEqual(list.slides.at(-1)?.heights, ["0px", "120px"]);
-        assert.equal(list.slides.at(-1)?.duration, 200, "an open lands with its fade");
+        assert.equal(list.slides.at(-1)?.duration, 170);
         list.place(432, 120);
         list.fold(false);
-        assert.equal(list.slides.at(-1)?.duration, 350);
+        assert.equal(list.slides.at(-1)?.duration, 170);
       } finally {
         list.dispose();
       }
@@ -1458,8 +1640,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const view = mount(host, { isCompactViewport: true });
       fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
       const fill = (element: Element) =>
-        ["bg-sidebar-accent", "bg-state-hover", "bg-state-active"].filter((name) =>
-          element.classList.contains(name),
+        [ROW_HOVER_FILL, "bg-state-hover", "bg-state-active", "bg-surface-selected"].filter(
+          (name) => element.classList.contains(name),
         );
       // One finger, one row: the list runs a single recognizer for its rows.
       for (const id of ["card", "snoozed"]) {
@@ -1552,7 +1734,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const copy = document.body.querySelector<HTMLElement>(".gtd-sheet-lift > *");
         assert.ok(copy);
         // The copy keeps the row's fill while the row itself steps out.
-        const fill = ["bg-state-active", "bg-sidebar-accent", "opacity-0"].filter((name) =>
+        const fill = ["bg-surface-selected", ROW_HOVER_FILL, "opacity-0"].filter((name) =>
           copy.classList.contains(name),
         );
         const hidden = row(view.slot, id).parentElement!.classList.contains("opacity-0");
@@ -1563,7 +1745,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.equal(row(view.slot, id).parentElement!.classList.contains("opacity-0"), false);
         return [fill, hidden];
       };
-      const ACTIVE_LIFT = [["bg-state-active"], true];
+      const ACTIVE_LIFT = [["bg-surface-selected"], true];
       const RESTING_LIFT = [[], true];
       assert.deepEqual([await lifted("a"), await lifted("snoozed")], [ACTIVE_LIFT, RESTING_LIFT]);
       view.updateInbox({ activeThreadId: "snoozed" });
@@ -1780,6 +1962,24 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(rowIds(view.slot), ["root", "child", "grandchild", "sibling"]);
       assert.equal((host.actions.open as ReturnType<typeof actions>["open"]).mock.calls.length, 0);
     });
+
+    it("hands focus inside a closing family back to its parent's disclosure", () => {
+      const host = hostState([
+        thread("root"),
+        thread("child", { parentThreadId: "root" }),
+        thread("sibling", { parentThreadId: "root" }),
+      ]);
+      const view = mount(host);
+      act(() => row(view.slot, "child").focus());
+      // A click from the pointer leaves focus where it was, inside the panel.
+      fireEvent.click(rowButton(view.slot, "root", "Collapse children of root"));
+      assert.deepEqual(rowIds(view.slot), ["root"]);
+      assert.equal(
+        document.activeElement,
+        rowButton(view.slot, "root", "Expand children of root"),
+        "focus lands on the toggle that controls the panel, not the page",
+      );
+    });
   });
 
   describe("project groups", () => {
@@ -1863,17 +2063,23 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(two.textContent, "Two2 / 2");
     });
 
-    it("shows a folded group's chevron while its toggle has keyboard focus", () => {
+    it("keeps the project's icon and turns the chevron after its name as it folds", () => {
       const view = mount(hostState([thread("a"), thread("b", { projectId: "two" })]));
+      const glyphs = (name: string) =>
+        Array.from(view.slot.getByRole("button", { name }).querySelectorAll("svg"), (svg) => [
+          svg.getAttribute("data-icon"),
+          svg.classList.contains("-rotate-90"),
+        ]);
+      // Linear's team row: the icon leads, the fold triangle follows the name.
+      assert.deepEqual(glyphs("Two project"), [
+        ["Folder", false],
+        ["ChevronDown", false],
+      ]);
       fireEvent.click(view.slot.getByRole("button", { name: "Two project" }));
-      const toggle = view.slot.getByRole("button", { name: "Two project, 1 thread" });
-      const glyph = () => toggle.querySelector("svg");
-      assert.equal(glyph()?.getAttribute("data-icon"), "Folder");
-      act(() => toggle.focus());
-      assert.equal(glyph()?.getAttribute("data-icon"), "ChevronDown");
-      assert.ok(glyph()?.classList.contains("-rotate-90"));
-      act(() => toggle.blur());
-      assert.equal(glyph()?.getAttribute("data-icon"), "Folder");
+      assert.deepEqual(glyphs("Two project, 1 thread"), [
+        ["Folder", false],
+        ["ChevronDown", true],
+      ]);
     });
 
     it("keeps group order put when the open thread changes", () => {
@@ -2255,20 +2461,22 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ["Waiting", "Snoozed", "Settled"].map((label) => {
           const shelf = within(view.slot.getByRole("region", { name: label }));
           const button = within(shelf.getByRole("heading", { level: 2 })).getByRole("button");
-          // A shelf header draws no icon; its folded count marks the fold.
-          return [button.getAttribute("aria-expanded"), button.querySelector("svg")];
+          // Linear's section chevron follows the label: down while open,
+          // turned right once folded.
+          const chevron = button.querySelector("svg");
+          return [button.getAttribute("aria-expanded"), chevron?.classList.contains("-rotate-90")];
         });
       assert.deepEqual(toggles(), [
-        ["true", null],
-        ["false", null],
-        ["false", null],
+        ["true", false],
+        ["false", true],
+        ["false", true],
       ]);
       fireEvent.click(view.slot.getByRole("button", { name: "Waiting" }));
       fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
       assert.deepEqual(toggles(), [
-        ["false", null],
-        ["true", null],
-        ["false", null],
+        ["false", true],
+        ["true", false],
+        ["false", true],
       ]);
     });
   });
@@ -2806,7 +3014,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       );
       const marked = () =>
         ["a", "b", "c"].filter((id) =>
-          row(view.slot, id).parentElement!.classList.contains("bg-sidebar-accent"),
+          row(view.slot, id).parentElement!.classList.contains(ROW_HOVER_FILL),
         );
       for (const id of ["a", "b"]) {
         fireEvent.contextMenu(row(view.slot, id));
@@ -3185,7 +3393,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     it("mounts the rows in view and hands the rest to bb's next/previous keys", () => {
       const all = everyRow();
       layout.viewport = 200;
-      layout.rowHeight = 32;
+      layout.rowHeight = 36;
       const view = mount(hostState(threads));
       const mounted = rowIds(view.slot);
       assert.ok(mounted.length < 20, `mounted ${mounted.length} rows`);
@@ -3194,7 +3402,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const placeholder = view.slot.container.querySelector<HTMLElement>(
         "[data-sidebar-windowed-nav]",
       )!;
-      // Unmounted rows stand in at their estimated 32px plus the 4px gap.
+      // Unmounted rows stand in at their estimated 35px plus the 1px gap.
       assert.equal(placeholder.style.height, `${(40 - mounted.length) * 36}px`);
       assert.equal(placeholder.getAttribute("aria-hidden"), "true");
       assert.ok(
