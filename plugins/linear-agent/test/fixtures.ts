@@ -170,6 +170,7 @@ export async function loadPlugin(options: {
   fetch?: typeof globalThis.fetch;
   settings?: Record<string, string | number>;
   clock?: { now: number };
+  oauthRecheckMs?: number;
   sdk?: Parameters<typeof createFakePluginHost>[0] extends infer O
     ? O extends { sdk?: infer S }
       ? S
@@ -212,6 +213,7 @@ export async function loadPlugin(options: {
   await linearAgentPlugin({
     fetch: options.fetch ?? fakeLinear({}).fetch,
     now: () => clock.now,
+    ...(options.oauthRecheckMs === undefined ? {} : { oauthRecheckMs: options.oauthRecheckMs }),
   })(bb);
   const store = openStore(bb.storage);
   return { bb, harness, store, clock, settingsReads: () => settingsReads };

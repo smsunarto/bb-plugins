@@ -11,6 +11,7 @@ import {
   HOOKDECK_API,
   type HookdeckApi,
   identityReply,
+  killGroup,
   loadPlugin,
   oauthRedirect,
   SECRETS,
@@ -107,7 +108,7 @@ const listenRuns = (dir: string) =>
   readFileSync(join(dir, "calls.jsonl"), "utf8")
     .trim()
     .split("\n")
-    .map((line) => JSON.parse(line) as { argv: string[] });
+    .map((line) => JSON.parse(line) as { argv: string[]; pid: number });
 
 describe("bb linear install", () => {
   test(
@@ -409,6 +410,94 @@ describe("bb linear install", () => {
       expect((await loaded.harness.behavior.runCli(["install"])).exitCode).toBe(0);
     },
   );
+
+  test("install reads the OAuth Source's routing fresh each time, and refuses a change made since setup", async () => {
+    const project = createProject();
+    const hookdeck = fakeLinear({
+      token: () => tokenGrant(1),
+      graphql: () => identityReply,
+      hookdeck: project,
+    });
+    const { harness } = await connected({ fetch: hookdeck.fetch });
+    const reads = () =>
+      hookdeck.calls.filter((c) => c.url.startsWith(`${HOOKDECK_API}/connections?source_id=`))
+        .length;
+    const before = reads();
+    expect((await harness.behavior.runCli(["install"])).exitCode).toBe(0);
+    expect(reads()).toBe(before + 1);
+
+    // A connection added after setup would get the code too.
+    const oauthSource = project.sources.find((s) => s.name === "linear-agent-oauth");
+    const audit = { id: "des_audit", name: "audit", type: "HTTP", config: { url: "https://x" } };
+    project.connections.push({
+      id: "web_audit",
+      name: "audit",
+      paused_at: null,
+      source: oauthSource,
+      destination: audit,
+    });
+    const added = await harness.behavior.runCli(["install"]);
+    expect(added.exitCode).not.toBe(0);
+    expect(added.stderr).toContain("only the plugin's connection");
+    project.connections.pop();
+
+    // A connection paused since setup would hold the redirect.
+    const ours = project.connections.find((c) => c.source === oauthSource);
+    if (ours) ours.paused_at = "2026-12-04T12:00:00.000Z";
+    const paused = await harness.behavior.runCli(["install"]);
+    expect(paused.exitCode).not.toBe(0);
+    expect(paused.stderr).toContain("is paused");
+    if (ours) ours.paused_at = null;
+
+    // A read that fails refuses, with its reason.
+    project.outage.sources = 1;
+    const failed = await harness.behavior.runCli(["install"]);
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stderr).toContain("HTTP 503");
+    expect((await harness.behavior.runCli(["install"])).exitCode).toBe(0);
+  });
+
+  test(
+    "a recreated OAuth connection restarts the CLI on it, and install waits for that",
+    { timeout: 20_000 },
+    async () => {
+      const project = createProject();
+      const { harness, dir } = await connected({
+        fetch: fakeLinear({ hookdeck: project }).fetch,
+        oauthRecheckMs: 100,
+      });
+      const runs = listenRuns(dir).length;
+      const oauthSource = project.sources.find((s) => s.name === "linear-agent-oauth");
+      const old = project.connections.find((c) => c.source === oauthSource);
+      // Someone deletes the connection; the next check creates a new one.
+      project.connections.splice(project.connections.indexOf(old!), 1);
+      const rebound = await until(
+        () => readStatus(harness),
+        (s) => s.oauth.listening && listenRuns(dir).length > runs,
+        { attempts: 600 },
+      );
+      expect(rebound.hookdeck.state.state).not.toBe("exited");
+      const fresh = project.connections.find((c) => c.source === oauthSource);
+      expect(fresh?.id).not.toBe(old?.id);
+      expect(listenRuns(dir).at(-1)?.argv[2]).toBe("linear-agent,linear-agent-oauth");
+      await until(
+        () => readStatus(harness),
+        (s) => s.hookdeck.state.state === "connected",
+      );
+      expect((await harness.behavior.runCli(["install"])).exitCode).toBe(0);
+    },
+  );
+
+  test("a CLI that exits no longer counts as listening on the OAuth Source", async () => {
+    const { harness, dir } = await connected({});
+    const pid = listenRuns(dir).at(-1)?.pid ?? 0;
+    killGroup(pid);
+    const exited = await until(
+      () => readStatus(harness),
+      (s) => s.hookdeck.state.state === "exited",
+    );
+    expect(exited.oauth.listening).toBe(false);
+  });
 
   test("an OAuth Source that verifies signatures is not used", async () => {
     const project = createProject({

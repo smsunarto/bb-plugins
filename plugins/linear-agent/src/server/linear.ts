@@ -42,7 +42,7 @@ export interface LinearDeps {
    * The OAuth callback URL Linear redirects to (the OAuth Source's URL), or
    * why an install cannot be started now.
    */
-  redirectUri: () => { ok: true; url: string } | { ok: false; error: string };
+  redirectUri: () => Promise<{ ok: true; url: string } | { ok: false; error: string }>;
 }
 
 /**
@@ -272,7 +272,7 @@ export class Linear extends Context.Service<
                 "Set clientId and clientSecret first: `bb plugin config linear-agent set clientId <id>`.",
             });
           }
-          const redirect = deps.redirectUri();
+          const redirect = yield* Effect.promise(deps.redirectUri);
           if (!redirect.ok) return yield* new InstallError({ message: redirect.error });
           const redirectUri = redirect.url;
           const state = randomBytes(32).toString("base64url");

@@ -206,7 +206,62 @@ export interface OAuthSourceRequest {
   destinationId: string;
 }
 
-export type OAuthSourceResult = { ok: true; sourceUrl: string } | { ok: false; error: string };
+/** `connectionId` is the connection the CLI must bind to deliver the redirect. */
+export type OAuthSourceResult =
+  | { ok: true; sourceUrl: string; connectionId: string }
+  | { ok: false; error: string };
+
+type Inspection =
+  | { state: "ok"; sourceUrl: string; connectionId: string }
+  /** No Source of that name, or the Source with no connection yet: setup creates it. */
+  | { state: "missing"; sourceId: string | null }
+  | { state: "refused"; error: string };
+
+/** Reads the OAuth Source and its connections, and changes nothing. */
+async function inspectOAuthSource(
+  call: Call,
+  request: Pick<OAuthSourceRequest, "source" | "connection">,
+): Promise<Inspection> {
+  const name = request.connection || DEFAULT_CONNECTION;
+  const [source] = (await call("GET", `/sources${query({ name: request.source })}`, list(Source)))
+    .models;
+  if (source === undefined) return { state: "missing", sourceId: null };
+  const problem = await sourceProblem(call, source, request.source);
+  if (problem !== null) return { state: "refused", error: problem };
+  // Every connection, whatever its name: each one receives the redirect.
+  const { models } = await call(
+    "GET",
+    `/connections${query({ source_id: source.id })}`,
+    list(Connection),
+  );
+  const error = connectionsProblem(models, name, request.source);
+  if (error !== null) return { state: "refused", error };
+  const [only] = models;
+  return only === undefined
+    ? { state: "missing", sourceId: source.id }
+    : { state: "ok", sourceUrl: source.url, connectionId: only.id };
+}
+
+/**
+ * Checks, with a fresh read and no writes, that the OAuth Source routes the
+ * redirect to the plugin alone: GET allowed, exactly one active connection,
+ * the plugin's. `bb linear install` runs it before every URL it issues.
+ */
+export async function verifyOAuthSource(
+  fetch: typeof globalThis.fetch,
+  request: Pick<OAuthSourceRequest, "apiKey" | "source" | "connection">,
+  signal: AbortSignal,
+): Promise<OAuthSourceResult> {
+  try {
+    const found = await inspectOAuthSource(client(fetch, request.apiKey, signal), request);
+    if (found.state === "ok") return { ok: true, ...found };
+    if (found.state === "refused") return { ok: false, error: found.error };
+    return { ok: false, error: `Hookdeck source ${request.source} has no connection for bb yet` };
+  } catch (error) {
+    if (error instanceof ApiFailure) return { ok: false, error: error.message };
+    throw error;
+  }
+}
 
 /** The checks an existing OAuth Source fails, or null. Fetches its detail when the list left out `config`. */
 async function sourceProblem(
@@ -266,24 +321,12 @@ export async function ensureOAuthSource(
   const name = request.connection || DEFAULT_CONNECTION;
   const call = client(fetch, request.apiKey, signal);
   try {
-    const [source] = (await call("GET", `/sources${query({ name: request.source })}`, list(Source)))
-      .models;
-    if (source !== undefined) {
-      const problem = await sourceProblem(call, source, request.source);
-      if (problem !== null) return { ok: false, error: problem };
-      // Every connection, whatever its name: each one receives the redirect.
-      const { models } = await call(
-        "GET",
-        `/connections${query({ source_id: source.id })}`,
-        list(Connection),
-      );
-      const error = connectionsProblem(models, name, request.source);
-      if (error !== null) return { ok: false, error };
-      if (models.length === 1) return { ok: true, sourceUrl: source.url };
-    }
+    const found = await inspectOAuthSource(call, request);
+    if (found.state === "ok") return { ok: true, ...found };
+    if (found.state === "refused") return { ok: false, error: found.error };
     const created = await call("POST", "/connections", Connection, {
       name,
-      ...(source === undefined
+      ...(found.sourceId === null
         ? {
             source: {
               name: request.source,
@@ -294,11 +337,13 @@ export async function ensureOAuthSource(
               },
             },
           }
-        : { source_id: source.id }),
+        : { source_id: found.sourceId }),
       destination_id: request.destinationId,
     });
     const error = mismatch(`connection ${name} on ${request.source}`, created.destination);
-    return error === null ? { ok: true, sourceUrl: created.source.url } : { ok: false, error };
+    return error === null
+      ? { ok: true, sourceUrl: created.source.url, connectionId: created.id }
+      : { ok: false, error };
   } catch (error) {
     if (error instanceof ApiFailure) return { ok: false, error: error.message };
     throw error;

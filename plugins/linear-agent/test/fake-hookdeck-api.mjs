@@ -97,8 +97,8 @@ export function createProject(seed = {}) {
   const retries = [];
   /** Bodies the next retries answer with instead of their created events, in order. */
   const retryAnswers = [];
-  /** Answers this many GET /requests calls with HTTP 503 before serving them. */
-  const outage = { requests: 0 };
+  /** Answers this many GET /requests (or GET /sources) calls with HTTP 503 before serving them. */
+  const outage = { requests: 0, sources: 0 };
   const models = (items) => ({ status: 200, body: { count: items.length, models: items } });
   const conflict = { status: 409, body: { message: "Resource already exists" } };
 
@@ -119,7 +119,13 @@ export function createProject(seed = {}) {
   }
 
   const routes = {
-    "GET /sources": (query) => models(sources.filter((s) => s.name === query.get("name"))),
+    "GET /sources": (query) => {
+      if (outage.sources > 0) {
+        outage.sources -= 1;
+        return { status: 503, body: { message: "unavailable" } };
+      }
+      return models(sources.filter((s) => s.name === query.get("name")));
+    },
     "GET /destinations": (query) =>
       models(destinations.filter((d) => d.name === query.get("name"))),
     // `name` is optional: without it, every connection of the Source.

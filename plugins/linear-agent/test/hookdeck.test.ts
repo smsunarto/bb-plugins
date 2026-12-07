@@ -721,6 +721,8 @@ describe("hookdeck listen output", () => {
     sourceUrl: null,
     oauthSourceUrl: null,
     oauthError: null,
+    oauthConnectionId: null,
+    oauthBoundConnectionId: null,
     oauthListening: false,
     connection: null,
     lastError: null,
