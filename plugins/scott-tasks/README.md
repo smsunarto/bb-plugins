@@ -21,9 +21,12 @@ except the ones listed below.
 Covered by the fork's own code:
 
 - [#8979](https://github.com/get-bb/bb/pull/8979): the fork's CLI already
-  refuses file paths without a machine (`cli/shared.ts`). It still uses the
-  only enrolled machine when a hostless thread or an outside-thread call gives
-  no `--machine`, where upstream always refuses.
+  refuses file paths from a thread without an environment unless `--machine`
+  names one (`cli/shared.ts`). The fork differs in two ways. It is stricter
+  outside a thread, where upstream uses the server machine and the fork
+  refuses. It is looser on a one-machine fleet, where it uses that machine.
+- [#8817](https://github.com/get-bb/bb/pull/8817) bumps Hono and cron-parser,
+  which the fork does not depend on.
 - [#7882](https://github.com/get-bb/bb/pull/7882): the fork's tests already run
   in a temporary directory (`scripts/test-tmp-root.mjs`).
 - [#8910](https://github.com/get-bb/bb/pull/8910) only deletes upstream tests.
@@ -62,12 +65,11 @@ Held for a dependency bump in the repository's root `bun.lock`:
 - [#8861](https://github.com/get-bb/bb/pull/8861) (tiptap 3). It also needs
   `@bb-plugins/markdown-editor` on tiptap 3, since descriptions share its
   editor engine.
-- [#8868](https://github.com/get-bb/bb/pull/8868),
-  [#8847](https://github.com/get-bb/bb/pull/8847),
-  [#8863](https://github.com/get-bb/bb/pull/8863),
-  [#8820](https://github.com/get-bb/bb/pull/8820) and
-  [#8817](https://github.com/get-bb/bb/pull/8817): version bumps
-  (better-sqlite3 13, Hugeicons 4.4, Vitest 5, React types, Hono).
+- [#8868](https://github.com/get-bb/bb/pull/8868) (better-sqlite3 13) and
+  [#8863](https://github.com/get-bb/bb/pull/8863) (Vitest 5): major bumps.
+- [#8847](https://github.com/get-bb/bb/pull/8847) (Hugeicons 4.4) and
+  [#8820](https://github.com/get-bb/bb/pull/8820) (`@types/react` 19.3.3):
+  the fork's ranges allow them, but `bun.lock` resolves 4.3.5 and 19.3.0.
 - These need a newer `@get-bb/plugin-sdk` than the pinned `0.6.157`. Live bb
   `0.51.0` ships SDK `0.6.216`, so only the pin holds them back now:
   [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
