@@ -1,23 +1,13 @@
 import { Component, createRef, type ReactNode } from "react";
-import { blur } from "@animate-ui/react/utils/motion";
 import {
+  DEFAULT_DISCLOSURE_TIMING,
   DISCLOSURE_START_EVENT,
-  DISCLOSURE_TIMING,
-  OPEN_FADE_TIMING,
+  disclosureTiming,
+  type DisclosureTiming,
 } from "../../lib/disclosure-motion";
 
 /** The fade at a sliding panel's bottom edge. */
 const FADE = 16;
-
-/**
- * How long a close of a panel this tall slides. A short panel keeps the fold's
- * pace; a tall one lands sooner, so the rows below move up about as fast as
- * when it swept its whole height. An open never outlasts its quick fade.
- */
-function slideDuration(span: number): number {
-  const long = Math.min(1, Math.max(0, (span - 200) / 200));
-  return Math.round(DISCLOSURE_TIMING.duration + (180 - DISCLOSURE_TIMING.duration) * long);
-}
 
 /** Where the list's scroll viewport shows a panel. */
 interface PanelView {
@@ -50,6 +40,11 @@ function viewPanel(panel: HTMLElement): PanelView {
 }
 
 interface SlidingDisclosureProps {
+  /**
+   * The panel's id. The toggle that folds it names it in `aria-controls`,
+   * which is how a closing panel finds where to hand focus back.
+   */
+  id: string;
   open: boolean;
   /**
    * Slide open on mount (default). A windowed panel mounts as it scrolls
@@ -83,7 +78,7 @@ export class SlidingDisclosure extends Component<
   DisclosureSnapshot | null
 > {
   private panel = createRef<HTMLDivElement>();
-  /** The fade, then the slide when motion is allowed. */
+  /** The fade, then the slide; both run on one timing. */
   private animations: Animation[] = [];
   private releaseScroll: (() => void) | null = null;
   private reducedMotion: MediaQueryList | null = null;
@@ -103,10 +98,13 @@ export class SlidingDisclosure extends Component<
   override getSnapshotBeforeUpdate(previous: SlidingDisclosureProps): DisclosureSnapshot | null {
     const panel = this.panel.current;
     if (!panel || previous.open === this.props.open) return null;
-    if (this.props.animate === false) {
+    // A fold no click asked for, or any fold under reduced motion, flips at
+    // once: no snapshot, so no exit copy is cloned only to be dropped.
+    if (this.props.animate === false || this.reducedMotion?.matches) {
       this.stop();
       // An exit copy is ours to drop; React's own rows are left for its commit.
       if (!previous.open) panel.replaceChildren();
+      else this.returnFocus(panel);
       panel.style.overflow = "visible";
       panel.style.maskImage = "none";
       return null;
@@ -123,6 +121,7 @@ export class SlidingDisclosure extends Component<
     content.style.overflow = "visible";
     content.style.maskImage = "none";
     content.inert = true;
+    content.removeAttribute("id");
     for (const element of content.querySelectorAll("*")) {
       for (const attribute of element.getAttributeNames()) {
         if (
@@ -135,12 +134,15 @@ export class SlidingDisclosure extends Component<
         }
       }
     }
-    if (panel.contains(document.activeElement)) {
-      panel.previousElementSibling
-        ?.querySelector<HTMLButtonElement>("button[aria-expanded]")
-        ?.focus();
-    }
+    this.returnFocus(panel);
     return { height, opacity, content, view };
+  }
+
+  /** A closing panel hands keyboard focus back to the toggle that folds it. */
+  private returnFocus(panel: HTMLDivElement) {
+    if (!panel.contains(panel.ownerDocument.activeElement)) return;
+    const id = panel.id.replace(/["\\]/g, "\\$&");
+    panel.ownerDocument.querySelector<HTMLElement>(`[aria-controls="${id}"]`)?.focus();
   }
 
   override componentDidUpdate(
@@ -200,23 +202,20 @@ export class SlidingDisclosure extends Component<
     {
       from,
       destination,
-      height,
       scroller,
+      timing,
     }: {
       from: number;
       destination: number;
-      height: number;
       scroller: DisclosureSnapshot["view"]["scroller"];
+      timing: DisclosureTiming;
     },
   ) {
     const open = this.props.open;
-    const sliding = panel.animate([{ height: `${from}px` }, { height: `${destination}px` }], {
-      duration: Math.min(
-        slideDuration(Math.abs((open ? panel.scrollHeight : 0) - height)),
-        open ? OPEN_FADE_TIMING.duration : Infinity,
-      ),
-      easing: DISCLOSURE_TIMING.easing,
-    });
+    const sliding = panel.animate(
+      [{ height: `${from}px` }, { height: `${destination}px` }],
+      timing,
+    );
     this.animations.push(sliding);
     if (!open) return;
     const land = () => this.landSlide(sliding);
@@ -232,16 +231,20 @@ export class SlidingDisclosure extends Component<
   private play(snapshot: DisclosureSnapshot) {
     const panel = this.panel.current;
     if (!panel) return;
-    const { duration, easing } = DISCLOSURE_TIMING;
+    // Reduced motion opens a mounting panel at once (folds never get here).
+    if (this.reducedMotion?.matches) {
+      this.finish();
+      return;
+    }
     const open = this.props.open;
     const { scroller, scrollTop, hidden, shown } = snapshot.view;
-    const slide = !this.reducedMotion?.matches;
+    let timing = disclosureTiming(panel);
     // A tall group slid across its whole height would move hundreds of pixels
     // a frame. The slide spans only what the list shows, plus the fade, so
     // every fold moves at a shelf's pace and lands offscreen past the edge.
     // Closed from its pinned header, the part scrolled past drops at once
     // while the scroll moves up by as much, so the rows on screen hold still.
-    const dropped = slide && !open && scroller ? Math.min(hidden, snapshot.height) : 0;
+    const dropped = !open && scroller ? Math.min(hidden, snapshot.height) : 0;
     const reach = hidden - dropped + shown + FADE;
     const from = Math.min(snapshot.height - dropped, reach);
     const destination = open ? Math.min(panel.scrollHeight, reach) : 0;
@@ -251,19 +254,24 @@ export class SlidingDisclosure extends Component<
     }
     panel.style.overflow = "clip";
     panel.style.maskImage = `linear-gradient(to bottom, #000 calc(100% - ${FADE}px), transparent)`;
-    // An opening fold's rows read soon after the click; a close keeps the
-    // fold's pace.
-    const fade = panel.animate(
-      [
-        { opacity: snapshot.opacity, filter: open ? blur.disclosure : "blur(0px)" },
-        { opacity: open ? 1 : 0, filter: open ? "blur(0px)" : blur.disclosure },
-      ],
-      open ? OPEN_FADE_TIMING : { duration, easing },
-    );
+    // The fade shares the slide's timing, so the rows' opacity tracks how far
+    // the panel has opened, as in Linear.
+    const fadeFrames = [{ opacity: snapshot.opacity }, { opacity: open ? 1 : 0 }];
+    let fade: Animation;
+    try {
+      fade = panel.animate(fadeFrames, timing);
+    } catch {
+      // A theme easing Web Animations rejects, such as a list, falls back to
+      // the default fold rather than taking the list down.
+      timing = DEFAULT_DISCLOSURE_TIMING;
+      fade = panel.animate(fadeFrames, timing);
+    }
     this.animations = [fade];
-    if (slide) this.slide(panel, { from, destination, height: snapshot.height, scroller });
+    this.slide(panel, { from, destination, scroller, timing });
     if (dropped && scroller) scroller.scrollTop = scrollTop - dropped;
-    panel.dispatchEvent(new Event(DISCLOSURE_START_EVENT, { bubbles: true }));
+    panel.dispatchEvent(
+      new CustomEvent<DisclosureTiming>(DISCLOSURE_START_EVENT, { bubbles: true, detail: timing }),
+    );
     void fade.finished.then(
       () => {
         if (this.animations[0] === fade) this.finish();
@@ -277,6 +285,7 @@ export class SlidingDisclosure extends Component<
     return (
       <div
         ref={this.panel}
+        id={this.props.id}
         data-gtd-disclosure=""
         onFocusCapture={this.revealForFocus}
         inert={!this.props.open}

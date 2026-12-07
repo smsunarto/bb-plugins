@@ -82,7 +82,9 @@ const SlimRowBody = memo(function SlimRowBody({
     shelf === "snoozed" ? "wake-now" : "unsettle",
   );
   const rowClassName = cn(
-    "group/slim flex items-center gap-1 text-xs",
+    // Parked titles match the active shelves' 13px on desktop.
+    "group/slim flex items-center gap-1",
+    isCompactViewport ? "text-xs" : "text-[13px]",
     threadRowBaseClass({
       isCompactViewport,
       isActive,
@@ -90,7 +92,7 @@ const SlimRowBody = memo(function SlimRowBody({
       isEditing: rename.isEditing,
     }),
     !isCompactViewport && "gtd-parked-row",
-    isCompactViewport ? "h-11" : "h-8 rounded-md",
+    isCompactViewport ? "h-11" : "h-(--gtd-thread-row-height) rounded-lg",
   );
   const titleClassName = cn(
     "text-muted-foreground",
@@ -125,6 +127,7 @@ const SlimRowBody = memo(function SlimRowBody({
       command={command}
       actionCount={isCompactViewport ? 0 : 1}
       className={rowClassName}
+      anchorClassName={isCompactViewport ? undefined : "rounded-lg"}
       onSplitPointerDown={onSplitPointerDown}
     >
       <HostLead thread={thread} />

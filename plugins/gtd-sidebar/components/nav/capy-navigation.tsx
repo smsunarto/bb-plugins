@@ -9,7 +9,6 @@ import {
   type ExperimentalSidebarNavigationProps,
 } from "@get-bb/plugin-sdk/app";
 import { cn } from "@bb-plugins/ui/utils";
-import { Badge } from "@bb-plugins/ui/badge";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import {
   ContextMenu,
@@ -29,16 +28,25 @@ import { Icon } from "../hugeicon";
 import { MenuSurface } from "../inbox/menu-surface";
 import { useCaptainAvailable } from "../../hooks/use-captain";
 import { openNewCaptain, useHasSidebarActions } from "../../lib/sidebar-actions-bridge";
+import { ROW_HOVER } from "../inbox/row-motion";
 import { markScrolled, revealFocusedRow, useNavScroll } from "./nav-scroll";
 
+/**
+ * Linear's nav row (BBP-310): 28px, the rows' radius, a 6px icon gap, an
+ * instant hover fill that lifts the label, and a selected fill one step
+ * stronger than hover.
+ */
 const ROW_CLASS = cn(
-  "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-[6px] px-2",
-  "text-left text-[13px] leading-none font-medium tracking-[-0.01em] text-sidebar-foreground",
-  "outline-none select-none transition-colors duration-100",
-  "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-  "focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset",
+  "flex h-7 w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2",
+  // A coarse pointer keeps a 44px target at every width; the phone nav sets its own.
+  "pointer-coarse:h-11",
+  "text-left text-[13px] leading-none font-medium text-sidebar-foreground",
+  "outline-none select-none",
+  ROW_HOVER,
+  "hover:text-sidebar-accent-foreground",
+  "focus-visible:ring-1 focus-visible:ring-sidebar-ring focus-visible:ring-inset",
   "disabled:cursor-default disabled:opacity-50",
-  "aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground",
+  "aria-[current=page]:bg-surface-selected aria-[current=page]:text-sidebar-accent-foreground",
 );
 
 /** Vertical padding expands truncate's clip box for descenders without moving the baseline. */
@@ -69,11 +77,11 @@ export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigat
         <nav
           aria-label="Navigation"
           data-gtd-phone-nav={isPhone || undefined}
-          className={cn("flex shrink-0 flex-col px-2 py-1", !isPhone && "gap-1")}
+          className={cn("flex shrink-0 flex-col px-2 py-1", !isPhone && "gap-px")}
         >
           <div
             ref={scroller}
-            className={cn("relative flex min-h-0 flex-col", !isPhone && "gap-1")}
+            className={cn("relative flex min-h-0 flex-col", !isPhone && "gap-px")}
             data-gtd-nav-scroll=""
             onScroll={markScrolled}
             onFocus={revealFocusedRow}
@@ -166,9 +174,11 @@ const NavigationRow = memo(function NavigationRow({
           className="shrink-0"
         />
       ) : badge !== null ? (
-        <Badge variant="count" aria-hidden className="gtd-nav-badge ml-auto min-w-4 justify-center">
+        // Linear's count: a plain number in the row's own tone, no pill. The
+        // phone nav turns the same element into a dot (app.css).
+        <span aria-hidden className="gtd-nav-badge ml-auto shrink-0 text-xs tabular-nums">
           {badge.count === undefined ? (badge.text ?? "•") : badge.count > 99 ? "99+" : badge.count}
-        </Badge>
+        </span>
       ) : null}
     </button>
   );

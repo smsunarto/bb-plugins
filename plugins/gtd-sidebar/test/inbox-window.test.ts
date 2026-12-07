@@ -254,9 +254,33 @@ describe("estimateInboxItemSize", () => {
     expect(estimateInboxItemSize(slim, fine)).toBe(48);
   });
 
-  it("ignores the pointer on the desktop layout", () => {
-    const wide = { isCompactViewport: false, isCoarsePointer: true };
+  it("keeps the 36px row pitch and Linear's 28px headers, plus a 1px gap, for a fine pointer", () => {
+    const wide = { isCompactViewport: false, isCoarsePointer: false };
     expect(estimateInboxItemSize(card, wide)).toBe(36);
-    expect(estimateInboxItemSize(header, wide)).toBe(36);
+    expect(estimateInboxItemSize(header, wide)).toBe(29);
+    expect(estimateInboxItemSize(slim, wide)).toBe(36);
+    expect(
+      estimateInboxItemSize({ kind: "shelf", key: "shelf:waiting", shelf: "waiting" }, wide),
+    ).toBe(36);
+    expect(
+      estimateInboxItemSize({ kind: "shelf", key: "shelf:nextAction", shelf: "nextAction" }, wide),
+    ).toBe(36);
+  });
+
+  it("keeps 44px targets in the desktop layout on a coarse pointer", () => {
+    const wideTouch = { isCompactViewport: false, isCoarsePointer: true };
+    expect(estimateInboxItemSize(card, wideTouch)).toBe(45);
+    expect(estimateInboxItemSize(header, wideTouch)).toBe(45);
+    expect(estimateInboxItemSize(slim, wideTouch)).toBe(45);
+    // A folding shelf's toggle grows; Next Action's plain label does not.
+    expect(
+      estimateInboxItemSize({ kind: "shelf", key: "shelf:waiting", shelf: "waiting" }, wideTouch),
+    ).toBe(52);
+    expect(
+      estimateInboxItemSize(
+        { kind: "shelf", key: "shelf:nextAction", shelf: "nextAction" },
+        wideTouch,
+      ),
+    ).toBe(36);
   });
 });

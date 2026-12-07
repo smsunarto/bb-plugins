@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState, type RefObject } from "react";
-import { DISCLOSURE_START_EVENT, DISCLOSURE_TIMING } from "../lib/disclosure-motion";
+import {
+  DISCLOSURE_START_EVENT,
+  disclosureTiming,
+  type DisclosureTiming,
+} from "../lib/disclosure-motion";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
   pinnedRowIndexes,
@@ -115,6 +119,8 @@ function useDisclosureViewport(
     viewportKeys,
     retainedKeys: new Set<string>(),
     epoch: 0,
+    // How long to hold the old viewport: the last fold's timing.
+    duration: disclosureTiming(null).duration,
   }));
   if (previous.items !== items) {
     setPrevious({
@@ -122,6 +128,7 @@ function useDisclosureViewport(
       viewportKeys,
       retainedKeys: new Set([...previous.retainedKeys, ...previous.viewportKeys]),
       epoch: previous.retainedKeys.size === 0 ? previous.epoch + 1 : previous.epoch,
+      duration: previous.duration,
     });
   } else if (
     viewportKeys.length !== previous.viewportKeys.length ||
@@ -132,7 +139,9 @@ function useDisclosureViewport(
   useEffect(() => {
     const onStart = (event: Event) => {
       if (event.target instanceof Node && scrollRef.current?.contains(event.target)) {
-        setPrevious((current) => ({ ...current, epoch: current.epoch + 1 }));
+        // The panel's own timing, which the theme may set.
+        const { duration } = (event as CustomEvent<DisclosureTiming>).detail;
+        setPrevious((current) => ({ ...current, epoch: current.epoch + 1, duration }));
       }
     };
     document.addEventListener(DISCLOSURE_START_EVENT, onStart);
@@ -147,9 +156,9 @@ function useDisclosureViewport(
           ? current
           : { ...current, retainedKeys: new Set() },
       );
-    }, DISCLOSURE_TIMING.duration);
+    }, previous.duration);
     return () => clearTimeout(timer);
-  }, [previous.epoch]);
+  }, [previous.epoch, previous.duration]);
   return useMemo(() => {
     const indexes = new Set<number>();
     items.forEach((item, index) => {

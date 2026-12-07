@@ -1,5 +1,12 @@
 import { SlidingDisclosure } from "./sliding-disclosure";
-import { forwardRef, useCallback, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useId,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -84,10 +91,12 @@ export function ProjectGroup({
   // Snoozed and Settled hold threads the user put away: their headers carry
   // no attention color and no quick New thread, which belongs on live work.
   const parked = shelf === "snoozed" || shelf === "settled";
+  const panelId = useId();
 
   const header = (
     <ProjectGroupHeader
       headerRef={setHeaderRef}
+      panelId={panelId}
       measureIndex={measureIndex}
       name={name}
       families={families}
@@ -129,7 +138,7 @@ export function ProjectGroup({
           onMoveDown={onMoveDown}
         />
       ) : null}
-      <SlidingDisclosure open={expanded}>
+      <SlidingDisclosure id={panelId} open={expanded}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
     </div>
@@ -155,10 +164,12 @@ export function ShelvedGroup({
   measureIndex,
   children,
 }: ShelvedGroupProps) {
+  const panelId = useId();
   return (
     <div className="gtd-project-group" data-gtd-shelved-group="">
       <ProjectGroupHeader
         headerRef={measureRef}
+        panelId={panelId}
         measureIndex={measureIndex}
         name={SHELVED_LABEL}
         icon="Archive"
@@ -173,7 +184,7 @@ export function ShelvedGroup({
         hasReorderMenu={false}
         onToggle={onToggle}
       />
-      <SlidingDisclosure open={expanded}>
+      <SlidingDisclosure id={panelId} open={expanded}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
     </div>
@@ -191,8 +202,10 @@ export interface ShelvedGroupProps extends HeaderMeasureProps {
 interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   headerRef: (element: HTMLDivElement | null) => void;
   measureIndex: number | undefined;
+  /** The folding panel's id, for the toggle's `aria-controls`. */
+  panelId: string;
   name: string;
-  /** The resting glyph before the name; the chevron replaces it on hover. */
+  /** The glyph before the name, as Linear's team icon; the fold chevron follows the name. */
   icon?: IconName;
   /** What the toggle's accessible name calls the group, after its name. */
   noun?: string;
@@ -218,6 +231,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     {
       headerRef,
       measureIndex,
+      panelId,
       name,
       icon = "Folder",
       noun = "project",
@@ -242,10 +256,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     },
     forwardedRef,
   ) {
-    const [hovered, setHovered] = useState(false);
     const [newFocusVisible, setNewFocusVisible] = useState(false);
-    const [toggleFocusVisible, setToggleFocusVisible] = useState(false);
-    const showChevron = hovered || toggleFocusVisible;
     const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
     const toggleAriaLabel = `${name} ${noun}${expanded ? "" : `, ${spokenCount(families, attention, countNoun)}`}`;
     const setCombinedRef = useCallback(
@@ -270,18 +281,9 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         data-has-new={onNewThread === undefined ? undefined : ""}
         data-new-focus-visible={newFocusVisible}
         onContextMenu={onContextMenu}
-        onPointerEnter={(event) => {
-          onPointerEnter?.(event);
-          if (event.pointerType !== "touch") setHovered(true);
-        }}
-        onPointerLeave={(event) => {
-          onPointerLeave?.(event);
-          setHovered(false);
-        }}
-        onPointerCancel={(event) => {
-          onPointerCancel?.(event);
-          setHovered(false);
-        }}
+        onPointerEnter={onPointerEnter}
+        onPointerLeave={onPointerLeave}
+        onPointerCancel={onPointerCancel}
         // The pointer activator only: the sortable keeps keyboard reorder to the
         // context menu's Move up/down, and a bubbled Space on the toggle must
         // stay a toggle.
@@ -294,27 +296,28 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         <button
           type="button"
           onClick={onToggle}
-          onFocus={(event) => setToggleFocusVisible(event.currentTarget.matches(":focus-visible"))}
-          onBlur={() => setToggleFocusVisible(false)}
           onKeyDown={(event) => {
             if (!useTouchSheet && hasReorderMenu) openMenuFromKeyboard(event);
           }}
           aria-expanded={expanded}
+          aria-controls={panelId}
           aria-label={toggleAriaLabel}
           className="gtd-project-group-toggle"
         >
-          <span className="gtd-disclosure gtd-project-group-chevron">
-            <Icon
-              key={showChevron ? "chevron" : icon}
-              name={showChevron ? "ChevronDown" : icon}
-              className={cn(
-                "gtd-chevron-motion",
-                isCompactViewport ? "size-4" : "size-3",
-                showChevron && !expanded && "-rotate-90",
-              )}
-            />
+          <span className="gtd-disclosure gtd-project-group-icon">
+            <Icon name={icon} className={isCompactViewport ? "size-4" : "size-3"} />
           </span>
           <FadingText text={name} className="gtd-project-group-name" />
+          {/* Linear's team row: the fold triangle follows the name. */}
+          <Icon
+            name="ChevronDown"
+            aria-hidden
+            className={cn(
+              "gtd-chevron-motion gtd-project-group-fold",
+              isCompactViewport ? "size-4" : "size-3",
+              !expanded && "-rotate-90",
+            )}
+          />
           {expanded ? null : (
             <span
               className={cn("gtd-project-group-count", attention > 0 && "gtd-project-group-attn")}
