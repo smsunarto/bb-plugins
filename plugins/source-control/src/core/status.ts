@@ -359,8 +359,8 @@ export function statusLine(summary: ChangeSummary): string {
 // ── Thread header ──────────────────────────────────────────────────────
 
 /**
- * The thread header's button, which shows only text: the pull request's
- * number, then what the Change is waiting on, as the phone list words it.
+ * The thread header button's label: the pull request's number, then what
+ * the Change is waiting on, as the phone list words it.
  */
 export function headerLabel(summary: ChangeSummary): string {
   const pr = summary.pullRequest;

@@ -7,8 +7,8 @@ Source Control shows each thread's branch and pull request as one Change: checko
 Local checkout (a disposable git repo with a bare local remote drives these):
 
 - `sc-tab` opens the **Source Control** thread tab: heading `Workspace`, the repo name, and a `This thread` section with the branch, commit count, `Local` chip and notes.
-- `sc-header-button` shows the Change's status (for example `Local, not pushed`) as a thread header button that toggles the tab. Its label reads `View in Source Control` when the checkout has no status, and the button is absent while the checkout is detached.
-- `sc-header-icon` adds a git-branch icon to that header button.
+- `sc-header-button` shows the Change's status (for example `Unpushed`) as a thread header button that toggles the tab. Its label reads `View in Source Control` when the checkout has no status, and the button is absent while the checkout is detached.
+- `sc-header-icon`: bb draws that header button with exactly one icon, the action's `GitBranch`.
 - `sc-strip` shows the Change in one line above the composer, such as `Local branch · verify/feature · 2 uncommitted`.
 - `sc-uncommitted` lists `Uncommitted changes` with a count, and opens a file's diff in place.
 - `sc-commit` commits every listed uncommitted file through the `Commit uncommitted changes` form.
@@ -86,7 +86,7 @@ Other:
 
 ## How to get to it (user POV)
 
-- Open a thread whose project has a git checkout and whose environment exists. Choose the status button in the thread header (`Local, not pushed`, `Pushed`, …) to show or hide the right panel on the **Source Control** tab. The tab is also the fixed `Source Control` button (`Show source control panel`) in the right panel's toolbar; it is not in the **Open new tab** picker.
+- Open a thread whose project has a git checkout and whose environment exists. Choose the status button in the thread header (`Unpushed`, `Pushed`, …) to show or hide the right panel on the **Source Control** tab. The tab is also the fixed `Source Control` button (`Show source control panel`) in the right panel's toolbar; it is not in the **Open new tab** picker.
 - Read the strip above the composer. Message cards appear wherever an agent reply holds a directive.
 - Open **Source Control** in bb's nav rail, second under **New thread**, or go to `/plugins/source-control/source-control`. Choose a row in the `Changes` list.
 - From the tab, expand a commit, open a file, and choose `Open in Review`. From a card, choose `Open review`. Either opens the **Review · <branch>** side-panel tab. The **Open new tab** picker's `Review` button opens an empty Review tab.
@@ -132,9 +132,9 @@ Preconditions:
 
 - **Open the thread (`sc-tab`, `sc-header-button`, `sc-header-icon`).**
   - Run `agent-browser --session "$RUN" open "$URL/projects/<pid>/threads/<tid>"`, then `agent-browser --session "$RUN" wait --text "SC fixture" --timeout 15000`.
-  - The header button's accessible name is `Local, not pushed`. Run `agent-browser --session "$RUN" find role button click --name "Local, not pushed"`, then `agent-browser --session "$RUN" wait '[data-testid="sc-changes"]' --timeout 15000`.
+  - The header button's accessible name is `Unpushed`. Run `agent-browser --session "$RUN" find role button click --name "Unpushed"`, then `agent-browser --session "$RUN" wait '[data-testid="sc-changes"]' --timeout 15000`.
   - The tab shows heading `Workspace` beside `verify-sc` and a header `Pull` button, then region `This thread` with a `Local` chip, `verify/feature`, `verify/feature · 2 commits · 2 uncommitted`, a second `Local` chip in list `Needs attention`, and the note `No GitHub remote; this Change is local to its checkout. Not pushed.`
-  - `agent-browser --session "$RUN" eval 'document.querySelectorAll("[data-thread-header-workflow-actions] [data-sc-header-icon]").length'` returns `1`.
+  - `agent-browser --session "$RUN" eval '[...document.querySelectorAll("[data-thread-header-workflow-actions] button")].find((b) => b.textContent.trim() === "Unpushed").querySelectorAll("svg").length'` returns `1`: the Unpushed button itself draws exactly one icon.
   - Choosing the header button again hides the right panel: the toolbar button changes from `Hide right panel (Ctrl + \)` to `Show right panel (Ctrl + \)`. The tab's DOM stays mounted, so check the toolbar button, not `[data-testid="sc-changes"]`.
 - **Strip (`sc-strip`).** `agent-browser --session "$RUN" get text '[data-testid="sc-strip"]'` returns `Local branch`, `verify/feature`, `2 uncommitted`. After a push it reads `Pushed` and the branch; while the checkout is detached the strip is absent.
 - **Uncommitted files (`sc-uncommitted`).** Region `Uncommitted changes` has button `Uncommitted changes 2` and list `Changed files` with `README.md Modified` and `notes.txt Added`. Run `agent-browser --session "$RUN" find role button click --name "notes.txt Added"`: the row reports `expanded=true` and its diff (`1 draft`) appears under it.
@@ -237,7 +237,7 @@ Preconditions:
 - A non-GitHub remote means no forge read for the fixture. The chip reads `Local`, and no pull request, checks, Create PR, merge, or Other machines appear. These are not product gaps. The navigation inbox still lists the host's real GitHub pull requests when `gh` is signed in.
 - Buttons inside a confirmation share words with the card's own buttons (`Commit`, `Force push`, `Delete`, `Land`). Use `--exact` or a ref from a scoped snapshot.
 - Hover-only UI: the gutter `Comment on this line` button needs a hovered line. Headless Chrome reports `(hover: none)`, so say which path you drove.
-- The header button's name changes with the Change's state (`Local, not pushed`, `Pushed`, `#12 · Ready to merge`, …) and disappears while detached. Read it from a snapshot before choosing it.
+- The header button's name changes with the Change's state (`Unpushed`, `Pushed`, `#12 · Ready to merge`, …) and disappears while detached. Read it from a snapshot before choosing it.
 - `Read as plain git` appears only when the host reports `but` missing for a GitButler workspace. `but` is installed here, so that path is unreachable without changing the host.
 - The `::code-review` and `::code-review-landed` directive ids clash with the Code Review plugin. bb fails both registrations when it is enabled.
 - The thread tab is a resizable `thread-panel`. Check it at narrow and wide widths per AGENTS.md **Resizable thread side-panel tabs**. <!-- unverified: not resized in this run -->

@@ -67,7 +67,7 @@ These patterns slowed BB or were implicated in this repository's performance inv
 
 A DOM hack changes or restyles DOM that bb rendered, such as adding an icon to a button whose slot takes only a label, or hiding a bb control with CSS. Use one only after checking that no SDK slot, prop, or component covers the need. State the hack and the bb DOM it depends on in the handoff.
 
-- **Content script:** install it with `app.contentScripts.register`, never from a slot component, a `useData` hook, or module scope. bb mounts it once per window and keeps the plugin's stylesheet attached only while it runs. Read `plugins/source-control/src/app/header-icon.ts` for the reference layout.
+- **Content script:** install it with `app.contentScripts.register`, never from a slot component, a `useData` hook, or module scope. bb mounts it once per window and keeps the plugin's stylesheet attached only while it runs. Read `plugins/source-control/src/app/pr-links.ts` for the reference layout.
 - **Cleanup:** stop on the context's `signal` and return a disposer that disconnects observers and removes every node, attribute, and listener the script added.
 - **Selectors:** anchor on bb's `data-*` attributes or roles, not on generated class names. Mark injected nodes with a plugin-prefixed `data-*` attribute so a pass can find and remove them.
 - **Observer cost:** make at most one whole-document query, at mount. After that, inspect only each mutation record's target and added nodes, and observe the narrowest record types the hack needs. A timeline that streams text must not trigger document-wide work.

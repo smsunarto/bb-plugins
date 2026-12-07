@@ -7,3 +7,4 @@ Status: Phase 1 of the Source Control plan. It adds a thread **Changes** tab bes
 - **Local facet:** read on the thread's own checkout host with plain git.
 - **Forge facet:** read with `gh` on the bb server when it is signed in, otherwise on the checkout's host.
 - **Freshness:** the server reads a thread only while its tab is visible, keeps each facet's last good value, and labels it with when it was read and what is wrong now.
+- **Header icon:** the thread header button shows its git-branch icon on bb 0.51 and later; bb 0.50 draws its label only.
