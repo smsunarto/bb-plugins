@@ -5,8 +5,8 @@ import type {
   ComposerSelection,
 } from "@get-bb/plugin-sdk/app";
 
-// Typing an exact setting keyword such as `#opus`, `#high` or `#full` and then a space sets
-// that picker and removes the keyword. Other `#` words stay as typed.
+// Typing an exact setting keyword such as `#opus`, `#high`, `#full`, `#bb-plugins` or `#dev-pc`
+// and then a space sets that picker and removes the keyword. Other `#` words stay as typed.
 
 type PermissionMode = NonNullable<ComposerSelection["permissionMode"]>;
 
@@ -17,12 +17,42 @@ const PERMISSION_KEYWORDS: Record<string, PermissionMode> = {
   edits: "accept-edits",
 };
 
+/** A project or machine a `#` word can name. */
+export interface KeywordPlace {
+  id: string;
+  name: string;
+}
+
+export interface KeywordMachine extends KeywordPlace {
+  /** Whether the machine is connected; an offline one is named but refused. */
+  connected: boolean;
+}
+
+/**
+ * What a word is matched against. A list left undefined has not loaded, or its last read failed;
+ * a word that a list still unloaded could claim is no keyword yet, so it stays in the text.
+ */
 export interface KeywordSources {
   /** Reasoning level ids the listed providers offer, such as `low` or `xhigh`. */
-  reasoningLevels: ReadonlySet<string>;
+  reasoningLevels?: ReadonlySet<string>;
   /** Starred models, with their display names once BB has listed them. */
-  starredModels: readonly { providerId: string; model: string; label?: string }[];
+  starredModels?: readonly { providerId: string; model: string; label?: string }[];
+  /** The projects the new-thread project picker offers. */
+  projects?: readonly KeywordPlace[];
+  /** The machines the new-thread machine picker lists, offline ones included. */
+  machines?: readonly KeywordMachine[];
+  /** Whether this composer can change its project and machine: a new thread's can. */
+  placementEditable?: boolean;
 }
+
+/**
+ * What a keyword asks for: picker values, a machine to resolve to an environment, or an error.
+ * `place` marks a project or machine request, whose word stays in the draft until it lands.
+ */
+export type KeywordRequest =
+  | { selection: ComposerSelection; place?: true }
+  | { machine: KeywordMachine; place: true }
+  | { error: string; place?: true };
 
 export interface KeywordMatch {
   word: string;
@@ -38,11 +68,15 @@ function words(text: string): string[] {
     .filter(Boolean);
 }
 
+/** A number such as `#5` is an issue or a version, never a setting. */
+function hasLetter(word: string) {
+  return /\p{L}/u.test(word);
+}
+
 /** Starred models named by `word`: their full id, or one word of their id or display name. */
-function starredModelsNamed(word: string, sources: KeywordSources) {
-  // A number such as `#5` is an issue or a version, never a model.
-  if (!/\p{L}/u.test(word)) return [];
-  return sources.starredModels.filter(
+function starredModelsNamed(word: string, starred: NonNullable<KeywordSources["starredModels"]>) {
+  if (!hasLetter(word)) return [];
+  return starred.filter(
     (entry) =>
       entry.model.toLowerCase() === word ||
       words(entry.model).includes(word) ||
@@ -72,23 +106,79 @@ function baseModel<Model extends { model: string }>(models: readonly Model[]) {
 }
 
 /**
- * What a keyword sets, or null when it names no setting: a permission mode, then a reasoning
- * level, then a starred model. Several starred models may match when the others are all built
- * on one of them; that one is set.
+ * Projects or machines named by `word`: an exact id or name wins outright, so `#bb` picks a
+ * project named `bb` beside `bb-plugins`; otherwise every one with `word` as a word of its name.
  */
-export function keywordSelection(
+function placesNamed<Place extends KeywordPlace>(word: string, places: readonly Place[]) {
+  if (!hasLetter(word)) return [];
+  const exact = places.filter(
+    (place) => place.id.toLowerCase() === word || place.name.toLowerCase() === word,
+  );
+  return exact.length > 0 ? exact : places.filter((place) => words(place.name).includes(word));
+}
+
+/** At most three names, so an error stays one short line. */
+function someNames(places: readonly KeywordPlace[]) {
+  const names = places.slice(0, 3).map((place) => place.name);
+  return places.length > 3 ? `${names.join(", ")}, …` : names.join(", ");
+}
+
+/** What a project or machine keyword asks for, once neither kind is ambiguous. */
+function placeRequest(
   word: string,
-  sources: KeywordSources,
-): { selection: ComposerSelection } | { error: string } | null {
+  projects: readonly KeywordPlace[],
+  machines: readonly KeywordMachine[],
+  editable: boolean,
+): KeywordRequest | null {
+  if (projects.length > 0 && machines.length > 0) {
+    return {
+      error: `#${word} names both a project and a machine: ${someNames([...projects, ...machines])}.`,
+      place: true,
+    };
+  }
+  const kind = projects.length > 0 ? "project" : "machine";
+  const places = projects.length > 0 ? projects : machines;
+  if (places.length === 0) return null;
+  if (places.length > 1)
+    return { error: `#${word} matches more than one ${kind}: ${someNames(places)}.`, place: true };
+  if (!editable) return { error: `Only a new thread can change its ${kind}.`, place: true };
+  if (projects.length > 0) return { selection: { projectId: projects[0].id }, place: true };
+  const machine = machines[0];
+  return machine.connected
+    ? { machine, place: true }
+    : { error: `${machine.name} is offline.`, place: true };
+}
+
+/**
+ * What a keyword sets, or null when it names no setting: a permission mode, then a reasoning
+ * level, then a starred model, then a project or a machine. Several starred models may match
+ * when the others are all built on one of them; that one is set. A word is decided only once
+ * every list that comes before its match has loaded, so a list still loading never lets a
+ * later kind claim a word an earlier one would have, and a project or machine name never
+ * changes what an existing keyword does.
+ */
+export function keywordSelection(word: string, sources: KeywordSources): KeywordRequest | null {
   const keyword = word.toLowerCase();
   const permissionMode = PERMISSION_KEYWORDS[keyword];
   if (permissionMode) return { selection: { permissionMode } };
+  // A number such as `#5` is an issue or a version, never a setting.
+  if (!hasLetter(keyword)) return null;
+  if (!sources.reasoningLevels) return null;
   if (sources.reasoningLevels.has(keyword)) return { selection: { reasoningLevel: keyword } };
-  const models = starredModelsNamed(keyword, sources);
-  if (models.length === 0) return null;
-  const model = models.length === 1 ? models[0] : baseModel(models);
-  if (!model) return { error: `#${word} matches more than one starred model.` };
-  return { selection: { providerId: model.providerId, model: model.model } };
+  if (!sources.starredModels) return null;
+  const models = starredModelsNamed(keyword, sources.starredModels);
+  if (models.length > 0) {
+    const model = models.length === 1 ? models[0] : baseModel(models);
+    if (!model) return { error: `#${word} matches more than one starred model.` };
+    return { selection: { providerId: model.providerId, model: model.model } };
+  }
+  if (!sources.projects || !sources.machines) return null;
+  return placeRequest(
+    word,
+    placesNamed(keyword, sources.projects),
+    placesNamed(keyword, sources.machines),
+    sources.placementEditable ?? false,
+  );
 }
 
 /**
@@ -99,16 +189,113 @@ export function findKeywords(
   draft: ComposerDraftSnapshot,
   sources: KeywordSources,
 ): KeywordMatch[] {
-  const matches: KeywordMatch[] = [];
-  for (const match of draft.text.matchAll(/(^|\s)#([\p{L}\p{N}][\p{L}\p{N}._-]*)(?=\s)/gu)) {
-    const from = (match.index ?? 0) + match[1].length;
+  return keywordTokens(draft).filter(({ word }) => keywordSelection(word, sources) !== null);
+}
+
+/** Every finished `#word` token outside other mentions, whether or not it names a setting. */
+export function keywordTokens(
+  draft: ComposerDraftSnapshot,
+  window: { from: number; to: number } = { from: 0, to: draft.text.length },
+): KeywordMatch[] {
+  const tokens: KeywordMatch[] = [];
+  // `window.from` sits at the start of the text or just after whitespace, so `^` there is a
+  // word boundary as it is at the start of the draft.
+  const text = draft.text.slice(window.from, window.to);
+  for (const match of text.matchAll(/(^|\s)#([\p{L}\p{N}][\p{L}\p{N}._-]*)(?=\s)/gu)) {
+    const from = window.from + (match.index ?? 0) + match[1].length;
     const to = from + 1 + match[2].length;
     const insideMention = draft.mentions.some((mention) => from < mention.to && to > mention.from);
-    if (!insideMention && keywordSelection(match[2], sources) !== null) {
-      matches.push({ word: match[2], from, to });
-    }
+    if (!insideMention) tokens.push({ word: match[2], from, to });
   }
-  return matches;
+  return tokens;
+}
+
+/**
+ * The `#word` tokens this edit finished, in draft order: those the text changed inside, or
+ * whose closing whitespace it typed. Tokens the edit left alone, such as a word kept as text
+ * earlier, are not finished again by typing elsewhere.
+ */
+export function completedKeywords(previous: string, draft: ComposerDraftSnapshot): KeywordMatch[] {
+  const next = draft.text;
+  // Most drafts have no `#` at all, and nothing can finish in them.
+  if (previous === next || !next.includes("#")) return [];
+  const { start, end } = changedSpan(previous, next);
+  // A token has no whitespace in it, so only the words the span touches can have finished:
+  // tokenize from the whitespace before the span to the whitespace after it, not the draft.
+  let from = start;
+  while (from > 0 && !/\s/u.test(next[from - 1])) from -= 1;
+  let to = end;
+  while (to < next.length && !/\s/u.test(next[to])) to += 1;
+  return keywordTokens(draft, { from, to: Math.min(to + 1, next.length) }).filter((token) =>
+    start < end ? token.from < end && start <= token.to : token.from < start && start <= token.to,
+  );
+}
+
+/**
+ * Where `next` differs from `previous`: from `start`, up to `previousEnd` in `previous` and `end`
+ * in `next`; `start === end` when the edit only deleted. Typing at the end and deleting from
+ * it, the usual edits, compare natively.
+ */
+function changedSpan(previous: string, next: string) {
+  if (next.length > previous.length && next.startsWith(previous)) {
+    return { start: previous.length, previousEnd: previous.length, end: next.length };
+  }
+  if (previous.length > next.length && previous.startsWith(next)) {
+    return { start: next.length, previousEnd: previous.length, end: next.length };
+  }
+  const shortest = Math.min(previous.length, next.length);
+  let start = 0;
+  while (start < shortest && previous[start] === next[start]) start += 1;
+  let tail = 0;
+  while (tail < shortest - start && previous.at(-1 - tail) === next.at(-1 - tail)) tail += 1;
+  return { start, previousEnd: previous.length - tail, end: next.length - tail };
+}
+
+/**
+ * Where one occurrence of a token is after the edit from `previous` to `next`: moved along when
+ * the edit was before it, unchanged when after it, and null when the edit touched it. A pure
+ * insertion or deletion may line up in several places, as deleting `#web ` before `#dev-pc`
+ * also reads as deleting `web #`; it counts as before the occurrence if any of them is.
+ */
+export function followEdit(
+  occurrence: KeywordMatch,
+  previous: string,
+  next: string,
+): KeywordMatch | null {
+  if (previous === next) return occurrence;
+  const span = changedSpan(previous, next);
+  // The span as far right as it lines up: an edit wholly after the occurrence leaves it be.
+  if (span.start > occurrence.to) return occurrence;
+  let { start, previousEnd, end } = span;
+  // Slide a pure insertion or deletion left while it still lines up.
+  const deleted = start === end;
+  const inserted = start === previousEnd;
+  if (deleted || inserted) {
+    const text = deleted ? previous : next;
+    const last = deleted ? previousEnd : end;
+    let shift = 0;
+    while (start - shift > 0 && previousEnd - shift > occurrence.from) {
+      if (text[start - shift - 1] !== text[last - shift - 1]) break;
+      shift += 1;
+    }
+    start -= shift;
+    previousEnd -= shift;
+    end -= shift;
+  }
+  if (previousEnd > occurrence.from) return null;
+  const moved = end - previousEnd;
+  return { ...occurrence, from: occurrence.from + moved, to: occurrence.to + moved };
+}
+
+/** Whether `occurrence` is still that whole `#word` token in the draft, outside any mention. */
+export function standsAt(draft: ComposerDraftSnapshot, { word, from, to }: KeywordMatch) {
+  const { text } = draft;
+  return (
+    text.slice(from, to) === `#${word}` &&
+    (from === 0 || /\s/u.test(text[from - 1])) &&
+    (to === text.length || /\s/u.test(text[to])) &&
+    !draft.mentions.some((mention) => from < mention.to && to > mention.from)
+  );
 }
 
 /**

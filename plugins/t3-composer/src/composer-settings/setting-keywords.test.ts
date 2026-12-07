@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ComposerDraftSnapshot, ComposerMention } from "@get-bb/plugin-sdk/app";
 import {
+  completedKeywords,
   findKeywords,
+  followEdit,
+  standsAt,
   keywordSelection,
   withoutRanges,
   type KeywordSources,
@@ -47,8 +50,8 @@ describe("keywordSelection", () => {
 describe("keywordSelection with a starred model inside another's id", () => {
   const opus = { providerId: "claude-code", model: "claude-opus-5-5" };
   const fable = { providerId: "claude-code", model: "claude-fable-5-2" };
-  const stars: KeywordSources = {
-    reasoningLevels: new Set(),
+  const stars = {
+    reasoningLevels: new Set<string>(),
     starredModels: [
       { providerId: "codex", model: "gpt-6.1-sol" },
       { providerId: "codex", model: "gpt-6-astra" },
@@ -57,7 +60,7 @@ describe("keywordSelection with a starred model inside another's id", () => {
       { providerId: "devin", model: "fusion-claude-fable-5-2-medium-sidekick-swe-2-flash-max" },
       { providerId: "devin", model: "fusion-claude-opus-5-5-medium-sidekick-swe-2-flash-max" },
     ],
-  };
+  } satisfies KeywordSources;
   const labelled: KeywordSources = {
     ...stars,
     starredModels: stars.starredModels.map((entry) => ({
@@ -134,5 +137,248 @@ describe("withoutRanges", () => {
     expect(
       withoutRanges(draft("Fix #high the @t1abc bug", [thread]), [{ from: 4, to: 9 }]),
     ).toEqual({ text: "Fix the @t1abc bug", mentions: [{ ...thread, from: 8, to: 14 }] });
+  });
+});
+
+describe("keywordSelection with projects and machines", () => {
+  const web = { id: "proj_web", name: "alpha-web" };
+  const api = { id: "proj_api", name: "alpha-api" };
+  const bb = { id: "proj_bb", name: "bb" };
+  const plugins = { id: "proj_plugins", name: "bb-plugins" };
+  const highScores = { id: "proj_high", name: "high-scores" };
+  const devPc = { id: "host_pc", name: "dev-pc", connected: true };
+  const mac = { id: "host_mac", name: "Studio Mac", connected: false };
+  const places: KeywordSources = {
+    ...sources,
+    projects: [web, api, bb, plugins, highScores],
+    machines: [devPc, mac],
+    placementEditable: true,
+  };
+
+  it("names a project by its exact name or id, or a word of its name, in any case", () => {
+    expect(keywordSelection("alpha-web", places)).toEqual({
+      selection: { projectId: "proj_web" },
+      place: true,
+    });
+    expect(keywordSelection("Proj_API", places)).toEqual({
+      selection: { projectId: "proj_api" },
+      place: true,
+    });
+    expect(keywordSelection("WEB", places)).toEqual({
+      selection: { projectId: "proj_web" },
+      place: true,
+    });
+    expect(keywordSelection("scores", places)).toEqual({
+      selection: { projectId: "proj_high" },
+      place: true,
+    });
+  });
+
+  it("lets an exact name win over word matches", () => {
+    expect(keywordSelection("bb", places)).toEqual({
+      selection: { projectId: "proj_bb" },
+      place: true,
+    });
+    expect(keywordSelection("plugins", places)).toEqual({
+      selection: { projectId: "proj_plugins" },
+      place: true,
+    });
+  });
+
+  it("refuses an ambiguous project and lists the candidates", () => {
+    expect(keywordSelection("alpha", places)).toEqual({
+      error: "#alpha matches more than one project: alpha-web, alpha-api.",
+      place: true,
+    });
+  });
+
+  it("names a connected machine and refuses an offline one", () => {
+    expect(keywordSelection("dev-pc", places)).toEqual({ machine: devPc, place: true });
+    expect(keywordSelection("pc", places)).toEqual({ machine: devPc, place: true });
+    expect(keywordSelection("studio", places)).toEqual({
+      error: "Studio Mac is offline.",
+      place: true,
+    });
+  });
+
+  it("refuses a word that names both a project and a machine", () => {
+    const both: KeywordSources = {
+      ...places,
+      machines: [...(places.machines ?? []), { id: "host_web", name: "web-box", connected: true }],
+    };
+    expect(keywordSelection("web", both)).toEqual({
+      error: "#web names both a project and a machine: alpha-web, web-box.",
+      place: true,
+    });
+  });
+
+  it("keeps permission modes, reasoning levels and starred models ahead of projects", () => {
+    const shadowing: KeywordSources = {
+      ...places,
+      projects: [
+        ...(places.projects ?? []),
+        { id: "proj_full", name: "full-stack" },
+        { id: "proj_opus", name: "opus-site" },
+      ],
+    };
+    expect(keywordSelection("high", shadowing)).toEqual({ selection: { reasoningLevel: "high" } });
+    expect(keywordSelection("full", shadowing)).toEqual({ selection: { permissionMode: "full" } });
+    expect(keywordSelection("opus", shadowing)).toEqual({
+      selection: { providerId: "claude-code", model: "claude-opus-5-5" },
+    });
+    expect(keywordSelection("gpt", shadowing)).toEqual({
+      error: "#gpt matches more than one starred model.",
+    });
+  });
+
+  it("explains why a composer outside a new thread cannot change its project or machine", () => {
+    const thread: KeywordSources = { ...places, placementEditable: false };
+    expect(keywordSelection("web", thread)).toEqual({
+      error: "Only a new thread can change its project.",
+      place: true,
+    });
+    expect(keywordSelection("dev-pc", thread)).toEqual({
+      error: "Only a new thread can change its machine.",
+      place: true,
+    });
+  });
+
+  it("leaves numbers and unknown words alone", () => {
+    const numbered: KeywordSources = { ...places, projects: [{ id: "proj_5", name: "5" }] };
+    expect(keywordSelection("5", numbered)).toBeNull();
+    expect(keywordSelection("nothing", places)).toBeNull();
+  });
+
+  it("finds project and machine keywords in a draft", () => {
+    expect(
+      findKeywords(draft("ship it #web #dev-pc #5 #nothing now"), places).map((m) => m.word),
+    ).toEqual(["web", "dev-pc"]);
+  });
+
+  it("caps the candidate list in an ambiguity error", () => {
+    const many: KeywordSources = {
+      ...places,
+      projects: ["a", "b", "c", "d"].map((letter) => ({
+        id: `proj_${letter}`,
+        name: `shared-${letter}`,
+      })),
+    };
+    expect(keywordSelection("shared", many)).toEqual({
+      error: "#shared matches more than one project: shared-a, shared-b, shared-c, ….",
+      place: true,
+    });
+  });
+});
+
+describe("keywordSelection while lists load", () => {
+  const sol = { id: "proj_sol", name: "sol" };
+  const devPc = { id: "host_pc", name: "dev-pc", connected: true };
+  const loaded: KeywordSources = { ...sources, projects: [sol], machines: [devPc] };
+
+  it("applies a permission mode before anything has loaded", () => {
+    expect(keywordSelection("full", {})).toEqual({ selection: { permissionMode: "full" } });
+  });
+
+  it("leaves every other word as text until each list before its match has loaded", () => {
+    // No reasoning levels yet: `high` might be one, so no later list may claim it.
+    expect(keywordSelection("high", { ...loaded, reasoningLevels: undefined })).toBeNull();
+    // No stars yet: `sol` might be a starred model, so the project of that name waits.
+    expect(keywordSelection("sol", { ...loaded, starredModels: undefined })).toBeNull();
+    // A project needs the machines too, to tell a word that names both apart.
+    expect(keywordSelection("dev-pc", { ...loaded, projects: undefined })).toBeNull();
+    expect(keywordSelection("sol", { ...loaded, starredModels: [], machines: undefined })).toBe(
+      null,
+    );
+  });
+
+  it("decides once the lists have loaded", () => {
+    const noStars = { ...loaded, starredModels: [], placementEditable: true };
+    expect(keywordSelection("sol", noStars)).toEqual({
+      selection: { projectId: "proj_sol" },
+      place: true,
+    });
+    expect(keywordSelection("dev-pc", noStars)).toEqual({ machine: devPc, place: true });
+  });
+});
+
+describe("completedKeywords", () => {
+  const finished = (previous: string, next: string) =>
+    completedKeywords(previous, draft(next)).map(({ word }) => word);
+
+  it("finds the word a typed space finishes", () => {
+    expect(finished("ship #high", "ship #high ")).toEqual(["high"]);
+    expect(finished("#high", "#high")).toEqual([]);
+  });
+
+  it("finds every word in pasted text, repeats included, in draft order", () => {
+    expect(finished("", "#auto #full #auto hello")).toEqual(["auto", "full", "auto"]);
+  });
+
+  it("leaves words the edit did not touch", () => {
+    expect(finished("#foo bar", "#foo barr")).toEqual([]);
+    expect(finished("x #foo bar", "x #foo bar #high ")).toEqual(["high"]);
+    expect(finished("a #foo b", "az #foo b")).toEqual([]);
+  });
+
+  it("finds a word an edit split off or ended by deleting a character", () => {
+    expect(finished("#highfoo", "#high foo")).toEqual(["high"]);
+    expect(finished("#high, foo", "#high foo")).toEqual(["high"]);
+    expect(finished("#high xfoo", "#high foo")).toEqual([]);
+  });
+
+  it("looks only at the words around the edit, not the whole draft", () => {
+    const issues = "#5 ".repeat(2_000);
+    let mentionReads = 0;
+    const long = (text: string): ComposerDraftSnapshot => ({
+      text,
+      get mentions() {
+        mentionReads += 1;
+        return [];
+      },
+      attachments: [],
+    });
+    expect(completedKeywords(`${issues}fix`, long(`${issues}fix it`))).toEqual([]);
+    expect(completedKeywords(`${issues}fix #high`, long(`${issues}fix #high `))).toMatchObject([
+      { word: "high" },
+    ]);
+    // Each token checked against the mentions costs one read; the 2,000 issue numbers cost none.
+    expect(mentionReads).toBe(1);
+  });
+});
+
+describe("followEdit and standsAt", () => {
+  const devPc = { word: "dev-pc", from: 16, to: 23 };
+  const text = "Discuss #dev-pc #dev-pc now";
+
+  it("moves an occurrence along with text added before it and keeps it for edits after it", () => {
+    expect(followEdit(devPc, text, `Note: ${text}`)).toEqual({ ...devPc, from: 22, to: 29 });
+    expect(followEdit(devPc, text, `${text} please`)).toEqual(devPc);
+  });
+
+  it("keeps an occurrence when a deletion before it could also line up across its #", () => {
+    const placed = { word: "dev-pc", from: 5, to: 12 };
+    expect(followEdit(placed, "#web #dev-pc ship it", "#dev-pc ship it")).toEqual({
+      ...placed,
+      from: 0,
+      to: 7,
+    });
+  });
+
+  it("loses an occurrence the edit touched, even when a copy of it remains", () => {
+    expect(followEdit(devPc, text, "Discuss #dev-pc  now")).toBeNull();
+    expect(followEdit(devPc, text, "Discuss #dev-pc #dev-pcx now")).toBeNull();
+  });
+
+  it("confirms only the whole token still standing there", () => {
+    expect(standsAt(draft(text), devPc)).toBe(true);
+    expect(standsAt(draft("Discuss #dev-pc x#dev-pc now"), { ...devPc, from: 17, to: 24 })).toBe(
+      false,
+    );
+    expect(standsAt(draft("Discuss #dev-pc #dev-pcx now"), devPc)).toBe(false);
+  });
+
+  it("finds nothing in a long draft with no #", () => {
+    const prose = "a".repeat(500_000);
+    expect(completedKeywords(prose, draft(`${prose}b`))).toEqual([]);
   });
 });

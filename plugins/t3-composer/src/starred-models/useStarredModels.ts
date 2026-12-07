@@ -93,6 +93,19 @@ export interface StarredModels {
   /** In star order. Stable until the stars change. */
   models: readonly StarredModel[];
   toggle(providerId: string, model: string): void;
+  /**
+   * Whether `models` is the server's latest answer: read, and neither being read again nor
+   * failed since. While a read is pending after an invalidation, a focus or a reconnect, the
+   * stars may be out of date, so this is false until it returns.
+   */
+  current: boolean;
+  /** Whether the last read of the server's stars failed. */
+  failed: boolean;
+  /**
+   * Reads the server's stars again. BB does not re-read plugin queries on window focus, so a
+   * surface that needs fresh stars then, or a retry after a failure, asks for it.
+   */
+  refetch(): Promise<void>;
   /** Why the stars shown may differ from the server's, or null when they match it. */
   notice: string | null;
 }
@@ -174,6 +187,9 @@ export function useStarredModels(options: { enabled?: boolean } = {}): StarredMo
   return {
     keys: stars.keys,
     models: stars.models,
+    current: serverKeys !== undefined && !query.isFetching && query.error === null,
+    failed: query.error !== null,
+    refetch: query.refetch,
     toggle(providerId, model) {
       const entry = { providerId, model };
       const input: StarredModelsChange = stars.keys.has(starKey(providerId, model))
