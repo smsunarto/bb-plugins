@@ -1,33 +1,23 @@
 /**
  * Which bb project a new session's thread starts in, pure: the start lane
- * (sessions.ts) runs the rules in order and records the one that chose.
+ * (router.ts) runs the rules in order and records the one that chose.
  *
  * 1. `mapping`: the `projectMap` entry for the issue's team, or its team and
  *    one of its labels (settings.ts `mappedProject`).
  * 2. `suggestion`: Linear's `issueRepositorySuggestions` over the candidate
  *    projects' git remotes; its top suggestion when the confidence reaches
  *    `routingConfidence`.
- * 3. `select`: an `elicitation` with the `select` signal listing up to
- *    SELECT_OPTIONS candidates. The reply is the plugin's alone: it picks the
- *    project and never reaches bb.
- * 4. `default`: `defaultProject`, when nothing above chose, the question timed
- *    out, or the reply matched no option.
+ * 3. `default`: `defaultProject`, when neither picked one.
  *
  * Linear only ever sees a remote's host and `owner/repo`, never the URL bb
- * holds (it may carry credentials), and a project's name.
+ * holds (it may carry credentials).
  */
 
 /** The rule that chose a session's project. */
-export type RouteRule = "mapping" | "suggestion" | "select" | "default";
+export type RouteRule = "mapping" | "suggestion" | "default";
 
-/** How long bb waits for an answer to its project question before it uses the default. */
-export const SELECT_TIMEOUT_MS = 10 * 60_000;
-/** At most this many projects are offered (Linear accepts up to 100). */
-export const SELECT_OPTIONS = 10;
-/** Candidates sent to `issueRepositorySuggestions` at most. */
+/** Repositories sent to `issueRepositorySuggestions` at most. */
 export const MAX_SUGGESTION_CANDIDATES = 50;
-/** Linear caps an option's label and value at 256 characters. */
-const OPTION_MAX = 256;
 
 /** A repository as Linear names it: `github.com` and `owner/repo`. */
 export interface Repo {
@@ -40,13 +30,6 @@ export interface Candidate {
   projectId: string;
   name: string;
   repo: Repo | null;
-}
-
-/** One project offered in the `select` elicitation; stored on the session row. */
-export interface SelectOption {
-  projectId: string;
-  label: string;
-  value: string;
 }
 
 export interface Suggestion {
@@ -111,51 +94,55 @@ export function candidatesFrom(
     }));
 }
 
-/** The repositories to ask Linear about: one per remote, the first project holding it. */
-export function suggestionCandidates(candidates: readonly Candidate[]): Repo[] {
-  const seen = new Set<string>();
-  const repos: Repo[] = [];
-  for (const candidate of candidates) {
-    if (candidate.repo === null || seen.has(repoKey(candidate.repo))) continue;
-    seen.add(repoKey(candidate.repo));
-    repos.push(candidate.repo);
-  }
-  return repos.slice(0, MAX_SUGGESTION_CANDIDATES);
-}
-
-/** The candidate a suggestion names, matched on the repositories bb sent; never anything else. */
-function candidateFor(
-  suggestion: Suggestion,
+/**
+ * The repositories to ask Linear about, at most MAX_SUGGESTION_CANDIDATES:
+ * one per remote, each with the first project (in bb's order) that holds it.
+ */
+export function suggestionCandidates(
   candidates: readonly Candidate[],
-): Candidate | undefined {
-  const name = suggestion.repositoryFullName.toLowerCase();
-  const host = suggestion.hostname?.toLowerCase() ?? null;
-  return candidates.find(
-    (candidate) =>
-      candidate.repo !== null &&
-      candidate.repo.fullName.toLowerCase() === name &&
-      (host === null || candidate.repo.hostname === host),
-  );
+): Array<{ repo: Repo; candidate: Candidate }> {
+  const sent = new Map<string, { repo: Repo; candidate: Candidate }>();
+  for (const candidate of candidates) {
+    if (sent.size === MAX_SUGGESTION_CANDIDATES) break;
+    if (candidate.repo !== null && !sent.has(repoKey(candidate.repo))) {
+      sent.set(repoKey(candidate.repo), { repo: candidate.repo, candidate });
+    }
+  }
+  return [...sent.values()];
 }
 
 /**
- * Linear's suggestions that name a candidate, most confident first. Anything
- * Linear returns that bb did not send is ignored.
+ * The project a suggestion names, among the repositories bb sent; never
+ * anything else. A suggestion without a host counts only when one sent
+ * repository has that `owner/repo`.
  */
+function sentFor(
+  suggestion: Suggestion,
+  sent: ReadonlyArray<{ repo: Repo; candidate: Candidate }>,
+): Candidate | undefined {
+  const name = suggestion.repositoryFullName.toLowerCase();
+  const host = suggestion.hostname?.toLowerCase() ?? null;
+  const matches = sent.filter(
+    ({ repo }) => repo.fullName.toLowerCase() === name && (host === null || repo.hostname === host),
+  );
+  return matches.length === 1 ? matches[0]!.candidate : undefined;
+}
+
+/** Linear's suggestions that name a repository bb sent, most confident first. */
 export function rankSuggestions(
   suggestions: readonly Suggestion[],
-  candidates: readonly Candidate[],
+  sent: ReadonlyArray<{ repo: Repo; candidate: Candidate }>,
 ): Array<{ candidate: Candidate; confidence: number }> {
   return suggestions
     .filter((suggestion) => Number.isFinite(suggestion.confidence))
     .flatMap((suggestion) => {
-      const candidate = candidateFor(suggestion, candidates);
+      const candidate = sentFor(suggestion, sent);
       return candidate ? [{ candidate, confidence: suggestion.confidence }] : [];
     })
     .sort((a, b) => b.confidence - a.confidence);
 }
 
-/** The top suggestion when it is confident enough to start without asking, else null. */
+/** The top suggestion when it is confident enough, else null. */
 export function confidentSuggestion(
   ranked: ReadonlyArray<{ candidate: Candidate; confidence: number }>,
   threshold: number,
@@ -164,89 +151,9 @@ export function confidentSuggestion(
   return top !== undefined && top.confidence >= threshold ? top : null;
 }
 
-const clipOption = (text: string) =>
-  text.length <= OPTION_MAX ? text : `${text.slice(0, OPTION_MAX - 1)}…`;
-
-/**
- * The projects to offer, at most SELECT_OPTIONS: Linear's suggestions first
- * (most confident first), then the default project, then the rest in bb's
- * order. Each value is unique: the repository's URL when one project holds
- * it (Linear renders a GitHub URL richly), else the project's name, else its
- * name and id.
- */
-export function selectOptions(
-  candidates: readonly Candidate[],
-  ranked: ReadonlyArray<{ candidate: Candidate }>,
-  defaultProject: string | null,
-): SelectOption[] {
-  const ordered: Candidate[] = [];
-  const add = (candidate: Candidate | undefined) => {
-    if (candidate && !ordered.some((c) => c.projectId === candidate.projectId))
-      ordered.push(candidate);
-  };
-  for (const { candidate } of ranked) add(candidate);
-  add(candidates.find((candidate) => candidate.projectId === defaultProject));
-  for (const candidate of candidates) add(candidate);
-  const offered = ordered.slice(0, SELECT_OPTIONS);
-  const repoCount = (repo: Repo) =>
-    offered.filter((c) => c.repo !== null && repoKey(c.repo) === repoKey(repo)).length;
-  const nameCount = (name: string) => offered.filter((c) => c.name === name).length;
-  return offered.map((candidate) => {
-    const value =
-      candidate.repo !== null && repoCount(candidate.repo) === 1
-        ? `https://${candidate.repo.hostname}/${candidate.repo.fullName}`
-        : nameCount(candidate.name) === 1
-          ? candidate.name
-          : `${candidate.name} (${candidate.projectId})`;
-    return {
-      projectId: candidate.projectId,
-      label: clipOption(candidate.name),
-      value: clipOption(value),
-    };
-  });
-}
-
-const normal = (text: string) =>
-  text
-    .trim()
-    .toLowerCase()
-    .replace(/^<|>$/g, "")
-    .replace(/\.git$/, "")
-    .replace(/\/+$/, "");
-
-/** The names an option goes by: its value, its label, and the `owner/repo` of a URL value. */
-const namesOf = (option: SelectOption) => {
-  const names = [option.value, option.label].map(normal);
-  const repo = /^https?:\/\/[^/]+\/(.+)$/.exec(option.value)?.[1];
-  if (repo) names.push(normal(repo), normal(repo.split("/").pop() ?? ""));
-  return names.filter((name) => name !== "");
-};
-
-/** The option a reply names exactly (its value or label, without case), else null. */
-export function exactOption(body: string, options: readonly SelectOption[]): SelectOption | null {
-  const reply = normal(body);
-  const value = options.find((option) => normal(option.value) === reply);
-  return value ?? options.find((option) => normal(option.label) === reply) ?? null;
-}
-
-/**
- * The option a reply picks: Linear sends a picked option as a prompt with its
- * value (or label) as the body. A typed reply picks an option only when the
- * whole reply is one option's value, label, `owner/repo` or repository name;
- * a sentence that merely mentions a project picks nothing, so the default
- * applies rather than a guess. Only the stored options are matched, so a
- * reply never names a project bb did not offer.
- */
-export function matchReply(body: string, options: readonly SelectOption[]): SelectOption | null {
-  const exact = exactOption(body, options);
-  if (exact !== null) return exact;
-  const reply = normal(body);
-  const named = options.filter((option) => namesOf(option).includes(reply));
-  return named.length === 1 ? named[0]! : null;
-}
-
-/** The elicitation that asks which project to use. Names only the issue and the projects. */
-export function selectBody(identifier: string | null): string {
-  const what = identifier ? ` for ${identifier}` : "";
-  return `Which bb project should work on this${what}? Pick one below. With no answer in ${SELECT_TIMEOUT_MS / 60_000} minutes, bb uses its default project.`;
+/** What the session's first routing thought says chose the project. */
+export function routeText(rule: RouteRule, detail: string): string {
+  if (rule === "mapping") return `team mapping ${detail}`;
+  if (rule === "suggestion") return `Linear's repository suggestion ${detail}`;
+  return `the default project: ${detail}`;
 }

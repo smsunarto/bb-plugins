@@ -714,3 +714,7 @@ export const postedText = (linear: ReturnType<typeof agentLinear>) =>
 export function expectNoSecret(text: string, secrets: readonly string[]) {
   for (const secret of secrets) expect(text).not.toContain(secret);
 }
+
+/** Every activity but the routing thought, which each new session posts once after its acknowledgement. */
+export const notRouting = (activity: Activity) =>
+  !String(activity.content.body ?? "").startsWith("Working in the bb project");

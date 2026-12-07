@@ -9,7 +9,6 @@ import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
 import { isWorking, pendingWrites, type SessionRow } from "./session-store.ts";
 import type { OAuthCallbackOutcome } from "./oauth-callback.ts";
-import { SELECT_TIMEOUT_MS } from "./routing.ts";
 import { DEFAULT_CONNECTION, missingSettings, parseProjectMap, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
@@ -49,15 +48,15 @@ function sessionSummary(session: SessionRow, conversation: readonly string[]) {
     issue: session.issueIdentifier ?? session.issueId,
     projectId: session.projectId,
     /**
-     * The rule that chose the project (mapping, suggestion, select, default)
-     * and why; `waiting` while bb waits for an answer to its project question.
+     * The rule that chose the project (mapping, suggestion, default) and why;
+     * `unrecorded` for a project chosen before routing was recorded.
      */
     route:
-      session.routeState === "selecting"
-        ? { rule: "select", detail: "waiting for an answer", waiting: true }
-        : session.routeRule === null
-          ? null
-          : { rule: session.routeRule, detail: session.routeDetail, waiting: false },
+      session.routeRule !== null
+        ? { rule: session.routeRule, detail: session.routeDetail }
+        : session.projectId !== null
+          ? { rule: "unrecorded", detail: null }
+          : null,
     threadId: session.threadId,
     state: sessionStatus(session),
     lastActivity: session.lastActivityType,
@@ -170,7 +169,6 @@ function routingStatus(settings: Settings) {
       : [],
     projectMapError: parsed.ok ? null : parsed.error,
     suggestionConfidence: settings.routingConfidence,
-    selectTimeoutMinutes: SELECT_TIMEOUT_MS / 60_000,
     defaultProject: settings.defaultProject || null,
   };
 }
@@ -191,8 +189,7 @@ function routingLines(status: Status): string[] {
     "Routing (first rule that picks a project wins):",
     ...(routing.projectMapError ? [`  Team map INVALID: ${routing.projectMapError}`] : map),
     `  2. Linear repository suggestion at confidence ≥ ${routing.suggestionConfidence}`,
-    `  3. Ask in the session (select), up to ${routing.selectTimeoutMinutes} minutes`,
-    `  4. Default project: ${routing.defaultProject ?? "none"}`,
+    `  3. Default project: ${routing.defaultProject ?? "none"}`,
   ];
 }
 
@@ -302,7 +299,7 @@ function sessionLine(session: SessionStatus): string {
   const route =
     session.route === null
       ? ""
-      : `  project ${session.projectId ?? "-"} (${session.route.rule}: ${session.route.detail ?? ""})`;
+      : `  project ${session.projectId ?? "-"} (${session.route.rule}${session.route.detail ? `: ${session.route.detail}` : ""})`;
   const pr = session.prUrl ? `  PR ${session.prUrl}` : "";
   const pending = session.pending.length > 0 ? `  pending: ${session.pending.join(", ")}` : "";
   const error = session.error ? `  (${session.error.slice(0, 120)})` : "";

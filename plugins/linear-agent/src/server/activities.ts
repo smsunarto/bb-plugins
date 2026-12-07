@@ -465,11 +465,13 @@ export function readPage(
   };
   let cursorSeq = from.cursorSeq;
   let step: Step | null = null;
+  let plan: PlanRead | null = null;
   for (const event of events) {
     cursorSeq = Math.max(cursorSeq, Number(event.seq));
     const data = isRecord(event.data) ? event.data : {};
     const scoped = scopeTurn(event);
     const ofOtherTurn = scoped !== null && turn.turnId !== null && scoped !== turn.turnId;
+    plan = rootPlan(event, data, ofOtherTurn, known, plan);
     if (event.type === "turn/started") {
       if (!nestedMark(data)) turn = { turnId: scoped, turnState: "open", turnMessage: null };
     } else if (event.type === "turn/completed") {
@@ -477,13 +479,7 @@ export function readPage(
       const end = rootTurnEnd(event, data, turn, known);
       turn = end.turn;
       if (end.final !== null) {
-        return {
-          ...turn,
-          cursorSeq,
-          final: end.final,
-          step: null,
-          plan: newestPlan(events, cursorSeq, known),
-        };
+        return { ...turn, cursorSeq, final: end.final, step: null, plan };
       }
     } else if (isRecord(data.item)) {
       const item = data.item;
@@ -491,22 +487,23 @@ export function readPage(
       else if (rootMessage(event, data, item, ofOtherTurn)) turn = withMessage(turn, item, known);
     }
   }
-  return { ...turn, cursorSeq, final: null, step, plan: newestPlan(events, cursorSeq, known) };
+  return { ...turn, cursorSeq, final: null, step, plan };
 }
 
-/** The newest root plan among `events` up to `cursorSeq` (the read stops at a turn's end). */
-function newestPlan(
-  events: readonly EventRow[],
-  cursorSeq: number,
+/**
+ * The newest root plan once `event` is read: the plan it carries, else
+ * `newest`. A plan scoped to another turn (`ofOtherTurn`) or marked nested is
+ * not the session's.
+ */
+function rootPlan(
+  event: EventRow,
+  data: Record<string, unknown>,
+  ofOtherTurn: boolean,
   known: readonly string[],
+  newest: PlanRead | null,
 ): PlanRead | null {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]!;
-    if (Number(event.seq) > cursorSeq) continue;
-    const entries = planOf(event, isRecord(event.data) ? event.data : {}, known);
-    if (entries !== undefined) return { seq: Number(event.seq), entries };
-  }
-  return null;
+  const entries = ofOtherTurn ? undefined : planOf(event, data, known);
+  return entries === undefined ? newest : { seq: Number(event.seq), entries };
 }
 
 /** The error that answers a thread bb reports failed outside any turn the mirror read. */

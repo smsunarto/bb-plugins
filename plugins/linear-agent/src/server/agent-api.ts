@@ -18,9 +18,6 @@ export interface ActivityInput {
   ephemeral?: boolean;
   /** A stable key, so a retried post reuses its id (see `activityId`). */
   key: string;
-  /** `select` with an elicitation; its options go in `signalMetadata`. */
-  signal?: "select";
-  signalMetadata?: Record<string, unknown>;
 }
 
 /**
@@ -170,7 +167,6 @@ export const createActivity = (
           agentSessionId: input.sessionId,
           content: input.content,
           ...(input.ephemeral ? { ephemeral: true } : {}),
-          ...(input.signal ? { signal: input.signal, signalMetadata: input.signalMetadata } : {}),
         },
       },
     },

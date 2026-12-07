@@ -173,14 +173,14 @@ export const settingsDescriptors = {
     type: "project",
     label: "Default bb project",
     description:
-      "The bb project a Linear session starts its thread in when nothing else picks one: no team map entry, no confident repository suggestion, and no answer to bb's question in the session.",
+      "The bb project a Linear session starts its thread in when neither the team map nor a confident repository suggestion picks one.",
     default: "",
   },
   projectMap: {
     type: "string",
     label: "Linear team (and label) → bb project",
     description:
-      "One `TEAM=projectId` or `TEAM/label=projectId` per line (or comma-separated), e.g. `ENG=proj_abc123` or `ENG/Backend=proj_def456`. TEAM is the Linear team key; a label entry wins over its team's plain entry. A team with no entry is routed by Linear's repository suggestions, then by asking in the session, then to the default project.",
+      "One `TEAM=projectId` or `TEAM/label=projectId` per line (or comma-separated), e.g. `ENG=proj_abc123` or `ENG/Backend=proj_def456`. TEAM is the Linear team key; a label entry wins over its team's plain entry, and a later entry over an earlier one. A team with no entry is routed by Linear's repository suggestions, else to the default project.",
     experimental_multiline: true,
     experimental_schema: standard(projectMapSchema),
     default: "",
@@ -189,7 +189,7 @@ export const settingsDescriptors = {
     type: "number",
     label: "Repository suggestion confidence",
     description:
-      "For a team with no map entry, Linear's top repository suggestion picks the bb project when its confidence is at least this (0 to 1). Below it, bb asks in the session.",
+      "For a team with no map entry, Linear's top repository suggestion picks the bb project when its confidence is at least this (0 to 1). Below it, the default project is used.",
     experimental_schema: standard(confidence),
     default: DEFAULT_ROUTING_CONFIDENCE,
   },
@@ -282,9 +282,10 @@ export function parseProjectMap(
 }
 
 /**
- * The `projectMap` entry for an issue: the first entry for its team whose
- * label the issue carries, else the team's first plain entry; null when the
- * team has none. Labels compare without case.
+ * The `projectMap` entry for an issue: the last entry for its team whose
+ * label the issue carries, else the team's last plain entry (a later entry
+ * overrides an earlier one, as before labels existed); null when the team has
+ * none. Labels compare without case.
  */
 export function mappedProject(
   settings: Settings,
@@ -297,8 +298,8 @@ export function mappedProject(
   const names = new Set(labels.map((name) => name.trim().toLowerCase()));
   const ofTeam = parsed.entries.filter((entry) => entry.team === team);
   return (
-    ofTeam.find((entry) => entry.label !== null && names.has(entry.label.toLowerCase())) ??
-    ofTeam.find((entry) => entry.label === null) ??
+    ofTeam.findLast((entry) => entry.label !== null && names.has(entry.label.toLowerCase())) ??
+    ofTeam.findLast((entry) => entry.label === null) ??
     null
   );
 }

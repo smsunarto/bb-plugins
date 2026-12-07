@@ -19,6 +19,7 @@ import {
   threadWorld,
   turnEvents,
   waitFor,
+  notRouting,
 } from "./session-fixtures.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -191,7 +192,9 @@ describe("session start", () => {
     await sleep(300);
     expect(started.world.spawns).toHaveLength(1);
     expect(reloaded.store.session("session-1")?.threadId).toBe("thr_1");
-    expect(started.linear.activities.filter((a) => a.content.type === "thought")).toHaveLength(1);
+    expect(
+      started.linear.activities.filter((a) => a.content.type === "thought" && notRouting(a)),
+    ).toHaveLength(1);
   });
 
   test("a session first seen after Linear's 30-minute stale horizon gets an error, not a thread", async () => {

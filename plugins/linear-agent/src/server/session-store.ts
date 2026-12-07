@@ -89,14 +89,6 @@ export interface SessionRow {
   /** The routing rule that chose `projectId` (routing.ts), and why, once one has. */
   routeRule: RouteRule | null;
   routeDetail: string | null;
-  /** `selecting` while bb waits for an answer to its project question; null otherwise. */
-  routeState: "selecting" | null;
-  /** The options offered (routing.ts `SelectOption[]` as JSON), kept after the choice. */
-  routeOptions: string | null;
-  /** When the question was asked, by bb's clock; its timeout counts from here. */
-  routeSelectAt: number | null;
-  /** The reply to the question, consumed by the plugin and never sent to bb. */
-  routeReply: string | null;
   threadId: string | null;
   environmentId: string | null;
   threadUrl: string | null;
@@ -181,10 +173,6 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   projectId: "project_id",
   routeRule: "route_rule",
   routeDetail: "route_detail",
-  routeState: "route_state",
-  routeOptions: "route_options",
-  routeSelectAt: "route_select_at",
-  routeReply: "route_reply",
   threadId: "thread_id",
   environmentId: "environment_id",
   threadUrl: "thread_url",

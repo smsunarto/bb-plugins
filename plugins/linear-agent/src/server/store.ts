@@ -230,10 +230,9 @@ export const MIGRATIONS = [
       COALESCE(reply_owed_at, created_at)
     FROM session_interactions WHERE reply_key IS NOT NULL AND reply_body IS NOT NULL`,
   // Phase 4: routing. `issue_labels` is the issue's label names as JSON;
-  // `route_rule` and `route_detail` say which rule chose `project_id` and why;
-  // while bb asks which project to use, `route_state` is 'selecting' with the
-  // options offered (`route_options`, JSON), when they were offered, and the
-  // reply that came (`route_reply`).
+  // `route_rule` and `route_detail` say which rule chose `project_id` and why.
+  // `route_state`, `route_options`, `route_select_at` and `route_reply` served
+  // a project question that was removed before release; nothing reads them.
   `ALTER TABLE agent_sessions ADD COLUMN issue_labels TEXT`,
   `ALTER TABLE agent_sessions ADD COLUMN route_rule TEXT`,
   `ALTER TABLE agent_sessions ADD COLUMN route_detail TEXT`,

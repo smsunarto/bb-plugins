@@ -25,6 +25,7 @@ import {
   threadWorld,
   turnEvents,
   waitFor,
+  notRouting,
 } from "./session-fixtures.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -123,7 +124,12 @@ describe("BBP-299 review round 2", { timeout: 20_000 }, () => {
     const session = loaded.store.session("session-1");
     expect(session?.state).toBe("running");
     expect(world.spawns).toHaveLength(1);
-    expect(linear.of("session-1").map((a) => a.content.type)).toEqual(["thought"]);
+    expect(
+      linear
+        .of("session-1")
+        .filter(notRouting)
+        .map((a) => a.content.type),
+    ).toEqual(["thought"]);
   });
 
   test("r2 finding 3: with one token left, the issue read and its move are admitted together", async () => {

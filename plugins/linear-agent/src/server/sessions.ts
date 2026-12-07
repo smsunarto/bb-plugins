@@ -24,15 +24,16 @@ import { clip, sessionEndFinal } from "./activities.ts";
 import { decodePrompted, stopReply } from "./conversation.ts";
 import {
   addSessionUrls,
+  createActivity,
   postActivity,
   type IssueStart,
   issueStart,
   moveIssue,
   startStateFor,
 } from "./agent-api.ts";
-import type { Linear } from "./linear.ts";
 import { threadPrompt } from "./prompt.ts";
 import { projectRouter } from "./router.ts";
+import { type RouteRule, routeText } from "./routing.ts";
 import { hasThread, type NewSession, type PendingEvent, type SessionRow } from "./session-store.ts";
 import { bbBaseUrl, PLUGIN_ID, type Settings } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
@@ -200,12 +201,6 @@ export function sessionWorker(deps: SessionDeps) {
     }
     if (store.installation(prompted.organizationId) === null) {
       store.finishEvent(event.seq, "not-installed", now());
-      return;
-    }
-    // The answer to bb's project question is the plugin's: it never reaches bb.
-    const consumed = store.consumeSelectReply({ ...prompted, eventSeq: event.seq }, now());
-    if (consumed !== null) {
-      store.finishEvent(event.seq, consumed === "reply" ? "select-reply" : "select-late", now());
       return;
     }
     const inserted = store.insertPrompt({ ...prompted, eventSeq: event.seq }, now(), () =>
@@ -456,10 +451,40 @@ export function sessionWorker(deps: SessionDeps) {
         new StepFailed({ message: `building the prompt: ${errorText(error)}`, retry: false }),
     });
 
-  /** Spawns the thread, or adopts the one an interrupted spawn made; or says when to come back. */
-  const ensureThread = Effect.fnUntraced(function* (
-    initial: SessionRow,
-  ): Effect.fn.Return<SessionRow | null | { waitUntil: number }, StepFailed, Linear> {
+  /**
+   * Tells Linear which project routing chose and by which rule, so a wrong
+   * pick is visible and fixable with a mapping. Best effort, once: the first
+   * thought after the acknowledgement.
+   */
+  const announce = (session: SessionRow, projectId: string, rule: RouteRule, detail: string) =>
+    Effect.gen(function* () {
+      const name = yield* Effect.tryPromise(() => deps.sdk.projects.get({ projectId })).pipe(
+        Effect.map((project) => project.name || projectId),
+        Effect.orElseSucceed(() => projectId),
+      );
+      yield* createActivity(
+        session.organizationId,
+        {
+          sessionId: session.sessionId,
+          key: "route",
+          content: {
+            type: "thought",
+            body: `Working in the bb project ${name} (${routeText(rule, detail)}).`,
+          },
+        },
+        { stream: true },
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => store.recordActivity(session.sessionId, "thought", now())),
+        ),
+        Effect.catch((error) =>
+          Effect.logDebug(`Routing note for ${session.sessionId} dropped: ${error._tag}`),
+        ),
+      );
+    });
+
+  /** Spawns the thread, or adopts the one an interrupted spawn made. */
+  const ensureThread = Effect.fnUntraced(function* (initial: SessionRow) {
     let session = initial;
     if (session.state === "starting" && session.projectId !== null) {
       const found = yield* findSpawned(session, session.projectId);
@@ -475,7 +500,6 @@ export function sessionWorker(deps: SessionDeps) {
       return null;
     }
     const routed = yield* route(session);
-    if ("waitUntil" in routed) return routed;
     const { projectId } = routed;
     if (projectId === null) {
       yield* end(
@@ -484,6 +508,9 @@ export function sessionWorker(deps: SessionDeps) {
         `bb has no project for Linear team ${session.teamKey ?? "(none)"}. Set defaultProject or add the team to projectMap with \`bb plugin config linear-agent\`, then mention bb again.`,
       );
       return null;
+    }
+    if (routed.decided && routed.rule !== null) {
+      yield* announce(session, projectId, routed.rule, routed.detail ?? "");
     }
     session = store.session(session.sessionId) ?? session;
     const prompt = yield* promptFor(session);
@@ -541,13 +568,7 @@ export function sessionWorker(deps: SessionDeps) {
       let session: SessionRow | null = initial;
       if (session.state === "new" || session.state === "starting") {
         session = yield* readIssue(session);
-        const ensured = yield* ensureThread(session);
-        if (ensured !== null && "waitUntil" in ensured) {
-          // Waiting for the answer to the project question, or its timeout.
-          store.patchSession(initial.sessionId, { startDueAt: ensured.waitUntil }, now());
-          return;
-        }
-        session = ensured;
+        session = yield* ensureThread(session);
       }
       if (session === null || !hasThread(session)) {
         if (session !== null) store.patchSession(session.sessionId, { startDueAt: null }, now());

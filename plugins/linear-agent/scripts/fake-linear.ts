@@ -12,7 +12,7 @@
  *
  * FAKE_LINEAR_TEAM sets the issue's team key (default ENG), and
  * FAKE_LINEAR_CONFIDENCE the confidence of its one repository suggestion
- * (default 0.5, below the plugin's default threshold, so bb asks).
+ * (default 0.5, below the plugin's default threshold, so the default project applies).
  */
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -79,7 +79,7 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
       };
     case "IssueRepositorySuggestions": {
       // Every candidate at FAKE_LINEAR_CONFIDENCE (default 0.5: below the
-      // default threshold, so bb asks which project to use).
+      // default threshold, so the default project applies).
       const confidence = Number(process.env.FAKE_LINEAR_CONFIDENCE ?? 0.5);
       const candidates = (variables.candidates ?? []) as Array<{
         hostname: string;

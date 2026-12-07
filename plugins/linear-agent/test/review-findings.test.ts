@@ -36,6 +36,7 @@ import {
   threadWorld,
   turnEvents,
   waitFor,
+  notRouting,
 } from "./session-fixtures.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -501,7 +502,9 @@ describe("BBP-299 review round 1", () => {
       () => world.spawns.length,
       (n) => n === 1,
     );
-    expect(linear.of("session-1").filter((a) => a.content.type === "thought")).toHaveLength(1);
+    expect(
+      linear.of("session-1").filter((a) => a.content.type === "thought" && notRouting(a)),
+    ).toHaveLength(1);
   });
 
   test("finding 16: one session's slow event read does not hold another session's response", async () => {

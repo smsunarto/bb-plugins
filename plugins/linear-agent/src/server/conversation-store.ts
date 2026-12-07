@@ -13,7 +13,6 @@
  *   in one transaction (`slotReply`); the mirror posts it exactly once, as
  *   any other final.
  */
-import { exactOption, type SelectOption } from "./routing.ts";
 import type { FinalActivity, SessionState } from "./session-store.ts";
 import type { Database } from "./store.ts";
 
@@ -376,12 +375,9 @@ export function conversationQueries(db: () => Database) {
           .prepare(`SELECT activity_id AS id, dropped ${OPEN}`)
           .get(sessionId, "stop") as { id: string; dropped: number } | undefined;
         if (stop === undefined) return false;
-        // A question about the project ends with the session: a follow-up that
-        // starts it again routes afresh rather than being taken as the answer.
         const ended = conn
           .prepare(
             `UPDATE agent_sessions SET state = 'stopped', ack_due_at = NULL, start_due_at = NULL,
-              route_state = NULL, route_options = NULL, route_reply = NULL, route_select_at = NULL,
               updated_at = ? WHERE session_id = ? AND state = ?`,
           )
           .run(now, sessionId, from);
@@ -457,90 +453,12 @@ export function conversationQueries(db: () => Database) {
   };
 }
 
-/**
- * The replies the conversation owes Linear, and the answer to bb's project
- * question, which the plugin keeps from bb (router.ts).
- */
+/** The replies the conversation owes Linear, posted in turn through the final slot. */
 export function replyQueries(db: () => Database) {
   return {
     /** Owes `reply` once (by its key); the mirror posts it when the final slot is free. */
     oweReply: (sessionId: string, reply: FinalActivity, now: number) =>
       oweReply(db, sessionId, reply, now),
-
-    /**
-     * A follow-up that answers bb's project question, consumed here and never
-     * passed to bb, in one transaction with its prompt row (recorded done, with
-     * no acknowledgement, so a replay finds it):
-     *
-     * - `reply`: the session is waiting for the answer. Any message is the
-     *   answer; the start lane matches it against the stored options.
-     * - `late`: the session already chose (the question timed out, or posting
-     *   it seemed to fail), and the message is exactly one of the options
-     *   offered: a pick from the question's buttons, which must not reach bb.
-     *
-     * Null for anything else, which `insertPrompt` records as usual.
-     */
-    consumeSelectReply(prompt: NewPrompt, now: number): "reply" | "late" | null {
-      if (prompt.kind !== "message" || prompt.body === null) return null;
-      const conn = db();
-      return conn.transaction(() => {
-        const known = conn
-          .prepare(`SELECT 1 FROM session_prompts WHERE activity_id = ?`)
-          .get(prompt.activityId);
-        if (known !== undefined) return null;
-        const session = conn
-          .prepare(
-            `SELECT state, route_state AS routeState, route_options AS routeOptions,
-              route_reply AS routeReply FROM agent_sessions WHERE session_id = ?`,
-          )
-          .get(prompt.sessionId) as
-          | {
-              state: string;
-              routeState: string | null;
-              routeOptions: string | null;
-              routeReply: string | null;
-            }
-          | undefined;
-        if (session === undefined || session.routeOptions === null) return null;
-        const waiting =
-          session.state === "new" &&
-          session.routeState === "selecting" &&
-          session.routeReply === null;
-        const options = JSON.parse(session.routeOptions) as SelectOption[];
-        const outcome = waiting
-          ? ("reply" as const)
-          : exactOption(prompt.body!, options) !== null
-            ? ("late" as const)
-            : null;
-        if (outcome === null) return null;
-        conn
-          .prepare(
-            `INSERT INTO session_prompts (activity_id, session_id, event_seq, kind, body, author,
-              linear_at, status, outcome, created_at, updated_at)
-            VALUES (?, ?, ?, 'message', ?, ?, ?, 'done', ?, ?, ?)`,
-          )
-          .run(
-            prompt.activityId,
-            prompt.sessionId,
-            prompt.eventSeq,
-            prompt.body,
-            prompt.author,
-            prompt.linearAt,
-            outcome === "reply" ? "select-reply" : "select-late",
-            now,
-            now,
-          );
-        if (outcome === "reply") {
-          conn
-            .prepare(
-              `UPDATE agent_sessions SET route_reply = ?, start_due_at = ?, updated_at = ?
-              WHERE session_id = ?`,
-            )
-            .run(prompt.body, now, now, prompt.sessionId);
-        }
-        return outcome;
-      })();
-    },
 
     /**
      * Moves the session's oldest owed reply into its final slot when the slot

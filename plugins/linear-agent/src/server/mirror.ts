@@ -103,6 +103,78 @@ const PullRequestRows = z.record(
   ]),
 );
 
+/**
+ * The plan half of the mirror, per session and in memory only.
+ */
+function planMirror(now: () => number) {
+  /**
+   * Per session, in memory only: the newest plan not sent yet (with the tries
+   * it had), the seq of the last plan sent, and when one last went. A plan is
+   * only ever replaced by a newer one (a higher seq), and one session's plans
+   * go out one at a time from its own mirror step, so a stale plan never goes
+   * after a newer one.
+   */
+  const pendingPlan = new Map<string, PlanRead & { tries: number }>();
+  const sentPlanSeq = new Map<string, number>();
+  const lastPlanAt = new Map<string, number>();
+
+  /** Keeps `plan` to send if it is newer than anything pending or sent. */
+  const note = (sessionId: string, plan: PlanRead) => {
+    const newest = Math.max(pendingPlan.get(sessionId)?.seq ?? 0, sentPlanSeq.get(sessionId) ?? 0);
+    if (plan.seq > newest) pendingPlan.set(sessionId, { ...plan, tries: 0 });
+  };
+
+  /**
+   * Sends the session's newest plan when the throttle allows; returns when to
+   * try again, or null. Best effort, admitted as a streamed post: a failure is
+   * tried once more at the next slot (an unanswered update may not have
+   * landed), then dropped. Nothing goes while a stop holds the session silent.
+   */
+  const stream = (session: SessionRow) =>
+    Effect.gen(function* () {
+      const plan = pendingPlan.get(session.sessionId);
+      if (plan === undefined) return null;
+      if (session.state !== "running" || session.stopAt !== null) {
+        pendingPlan.delete(session.sessionId);
+        return null;
+      }
+      const next = (lastPlanAt.get(session.sessionId) ?? 0) + PLAN_INTERVAL_MS;
+      if (now() < next) return next;
+      lastPlanAt.set(session.sessionId, now());
+      const sent = yield* setPlan(session.organizationId, session.sessionId, plan.entries).pipe(
+        Effect.result,
+      );
+      // A newer plan read while this one was out replaces it; this one is done either way.
+      const current = pendingPlan.get(session.sessionId);
+      if (sent._tag === "Success") {
+        sentPlanSeq.set(
+          session.sessionId,
+          Math.max(sentPlanSeq.get(session.sessionId) ?? 0, plan.seq),
+        );
+        if (current?.seq === plan.seq) pendingPlan.delete(session.sessionId);
+        return pendingPlan.has(session.sessionId) ? now() + PLAN_INTERVAL_MS : null;
+      }
+      if (current?.seq === plan.seq) {
+        if (plan.tries + 1 >= PLAN_TRIES) pendingPlan.delete(session.sessionId);
+        else pendingPlan.set(session.sessionId, { ...plan, tries: plan.tries + 1 });
+      }
+      yield* Effect.logDebug(
+        `Plan update for Linear session ${session.sessionId} failed: ${sent.failure._tag}`,
+      );
+      return pendingPlan.has(session.sessionId) ? now() + PLAN_INTERVAL_MS : null;
+    });
+
+  return {
+    note,
+    stream,
+    /** The session ended: nothing of its plan is kept. */
+    forget(sessionId: string) {
+      for (const map of [pendingPlan, sentPlanSeq, lastPlanAt]) map.delete(sessionId);
+    },
+    held: () => [...pendingPlan.keys(), ...sentPlanSeq.keys(), ...lastPlanAt.keys()],
+  };
+}
+
 export function threadMirror(deps: MirrorDeps) {
   const { store, now } = deps;
   /** Sessions whose thread status was read since bb started. */
@@ -116,21 +188,16 @@ export function threadMirror(deps: MirrorDeps) {
   const catchingUp = new Set(store.runningSessionIds());
   /** A failed heartbeat's retry time, per session. */
   const beatRetryAt = new Map<string, number>();
-  /**
-   * Per session, in memory only: the newest plan not sent yet (with the tries
-   * it had), the seq of the last plan sent, and when one last went. A plan is
-   * only ever replaced by a newer one (a higher seq), and one session's plans
-   * go out one at a time from its own mirror step, so a stale plan never goes
-   * after a newer one.
-   */
-  const pendingPlan = new Map<string, PlanRead & { tries: number }>();
-  const sentPlanSeq = new Map<string, number>();
-  const lastPlanAt = new Map<string, number>();
+  const plans = planMirror(now);
 
-  /** Keeps `plan` to send if it is newer than anything pending or sent. */
-  const notePlan = (sessionId: string, plan: PlanRead) => {
-    const newest = Math.max(pendingPlan.get(sessionId)?.seq ?? 0, sentPlanSeq.get(sessionId) ?? 0);
-    if (plan.seq > newest) pendingPlan.set(sessionId, { ...plan, tries: 0 });
+  /** The session ended: its in-memory state goes, so ended sessions hold none. */
+  const forget = (sessionId: string) => {
+    for (const map of [pendingStep, lastStepAt, failures, beatRetryAt]) {
+      map.delete(sessionId);
+    }
+    statusRead.delete(sessionId);
+    catchingUp.delete(sessionId);
+    plans.forget(sessionId);
   };
 
   const readFailed = (what: string) => (error: unknown) =>
@@ -281,7 +348,7 @@ export function threadMirror(deps: MirrorDeps) {
         failures.delete(initial.sessionId);
         const read = readPage(events, from, deps.secrets());
         // History during catch-up too: the newest plan is the thread's current one.
-        if (read.plan !== null) notePlan(initial.sessionId, read.plan);
+        if (read.plan !== null) plans.note(initial.sessionId, read.plan);
         if (events.length > 0) {
           store.pumpPage(initial.sessionId, { ...read, clearFailed: false }, now());
         }
@@ -334,46 +401,6 @@ export function threadMirror(deps: MirrorDeps) {
         ),
       );
       return null;
-    });
-
-  /**
-   * Sends the session's newest plan when the throttle allows; returns when to
-   * try again, or null. Best effort, admitted as a streamed post: a failure is
-   * tried once more at the next slot (an unanswered update may not have
-   * landed), then dropped. Nothing goes while a stop holds the session silent.
-   */
-  const streamPlan = (session: SessionRow) =>
-    Effect.gen(function* () {
-      const plan = pendingPlan.get(session.sessionId);
-      if (plan === undefined) return null;
-      if (session.state !== "running" || session.stopAt !== null) {
-        pendingPlan.delete(session.sessionId);
-        return null;
-      }
-      const next = (lastPlanAt.get(session.sessionId) ?? 0) + PLAN_INTERVAL_MS;
-      if (now() < next) return next;
-      lastPlanAt.set(session.sessionId, now());
-      const sent = yield* setPlan(session.organizationId, session.sessionId, plan.entries).pipe(
-        Effect.result,
-      );
-      // A newer plan read while this one was out replaces it; this one is done either way.
-      const current = pendingPlan.get(session.sessionId);
-      if (sent._tag === "Success") {
-        sentPlanSeq.set(
-          session.sessionId,
-          Math.max(sentPlanSeq.get(session.sessionId) ?? 0, plan.seq),
-        );
-        if (current?.seq === plan.seq) pendingPlan.delete(session.sessionId);
-        return pendingPlan.has(session.sessionId) ? now() + PLAN_INTERVAL_MS : null;
-      }
-      if (current?.seq === plan.seq) {
-        if (plan.tries + 1 >= PLAN_TRIES) pendingPlan.delete(session.sessionId);
-        else pendingPlan.set(session.sessionId, { ...plan, tries: plan.tries + 1 });
-      }
-      yield* Effect.logDebug(
-        `Plan update for Linear session ${session.sessionId} failed: ${sent.failure._tag}`,
-      );
-      return pendingPlan.has(session.sessionId) ? now() + PLAN_INTERVAL_MS : null;
     });
 
   /**
@@ -506,9 +533,11 @@ export function threadMirror(deps: MirrorDeps) {
       ) {
         // Archived or deleted, and everything it said is posted.
         store.patchSession(session.sessionId, { state: "ended" }, now(), "running");
+        forget(session.sessionId);
+        return store.finishMirror(session.sessionId, null, now());
       }
       const stepAt = yield* streamStep(store.session(initial.sessionId) ?? session);
-      const planAt = yield* streamPlan(store.session(initial.sessionId) ?? session);
+      const planAt = yield* plans.stream(store.session(initial.sessionId) ?? session);
       const beatAt = yield* heartbeat(store.session(initial.sessionId) ?? session);
       const wants = [stepAt, planAt, beatAt].filter((at): at is number => at !== null);
       store.finishMirror(initial.sessionId, wants.length > 0 ? Math.min(...wants) : null, now());
@@ -522,8 +551,8 @@ export function threadMirror(deps: MirrorDeps) {
             session.threadId !== null &&
             (yield* confirmedDeleted(session.threadId))
           ) {
-            failures.delete(session.sessionId);
             store.patchSession(session.sessionId, { state: "ended" }, now(), "running");
+            forget(session.sessionId);
             store.finishMirror(session.sessionId, null, now());
             yield* Effect.logWarning(
               `Linear session ${session.sessionId} ended: its thread was deleted (${error.message})`,
@@ -614,6 +643,16 @@ export function threadMirror(deps: MirrorDeps) {
     step,
     pullRequests,
     recordQuestion,
+    /** Sessions whose state the mirror holds in memory (tests check ended ones hold none). */
+    held: () =>
+      new Set([
+        ...pendingStep.keys(),
+        ...lastStepAt.keys(),
+        ...failures.keys(),
+        ...beatRetryAt.keys(),
+        ...plans.held(),
+        ...statusRead,
+      ]).size,
     /** The thread has new events (or ended a turn, or failed): pump its session. */
     onThreadChange(
       session: SessionRow,
