@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { AccountSecret } from "./contracts.js";
-import type { ProviderAdapter } from "./provider-adapter.js";
+import type { ProviderAdapter, UsageRefreshResult } from "./provider-adapter.js";
 import {
+  failedUsageRefresh,
   fetchOAuthRefresh,
   filterRequestHeaders,
   mountedUpstreamUrl,
@@ -94,9 +95,9 @@ export function createClaudeAdapter(options: {
       return { secret: refreshed, refreshed: true };
     },
     async refreshUsage(context) {
-      if (context.account.kind !== "oauth") return;
+      if (context.account.kind !== "oauth") return { kind: "done" };
       const secret = await context.freshSecret();
-      if (secret.kind !== "oauth") return;
+      if (secret.kind !== "oauth") return { kind: "done" };
       const response = await context.fetch(options.usageUrl, {
         headers: {
           authorization: `Bearer ${secret.accessToken}`,
@@ -105,6 +106,7 @@ export function createClaudeAdapter(options: {
         },
         signal: AbortSignal.timeout(USAGE_REQUEST_TIMEOUT_MS),
       });
+      let result: UsageRefreshResult = { kind: "done" };
       if (response.ok) {
         const payload = await response.json().catch(() => null);
         if (typeof payload === "object" && payload !== null) {
@@ -115,11 +117,13 @@ export function createClaudeAdapter(options: {
             context.now(),
           );
           if (quota !== null) context.quotas.put(quota);
+        } else {
+          result = { kind: "failed" };
         }
       } else {
-        await response.body?.cancel();
+        result = await failedUsageRefresh(response, context.now());
       }
-      if (context.account.accountUuid !== null) return;
+      if (context.account.accountUuid !== null) return result;
       const profile = await context.fetch(options.profileUrl, {
         headers: {
           authorization: `Bearer ${secret.accessToken}`,
@@ -130,13 +134,14 @@ export function createClaudeAdapter(options: {
       });
       if (!profile.ok) {
         await profile.body?.cancel();
-        return;
+        return result;
       }
       const parsed = profileResponseSchema.safeParse(await profile.json().catch(() => null));
       const accountUuid = parsed.success ? (parsed.data.account?.uuid ?? null) : null;
       if (accountUuid !== null) {
         await context.accounts.setAccountUuid(context.account.id, accountUuid);
       }
+      return result;
     },
     errorResponse(status, message, headers) {
       const type =

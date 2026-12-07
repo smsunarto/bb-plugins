@@ -21,6 +21,7 @@ import {
   experimental_copyToClipboard,
   useBbNavigate,
   useRealtime,
+  useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -44,6 +45,14 @@ import {
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-plugins/ui/select";
+import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
@@ -56,6 +65,7 @@ import type {
   AccountSummary,
   AccountPoolConfig,
   AccountPoolConfigSetInput,
+  AccountSelection,
   FamilyQuota,
   LimitWindow,
   LimitWindowSlot,
@@ -68,6 +78,9 @@ import type { accountPoolRpcContract } from "./src/rpc.js";
 import type { OAuthLoginStart } from "./src/oauth-login.js";
 import type { CodexDeviceLoginStart } from "./src/codex-device-login.js";
 import {
+  accountPlan,
+  accountSelectionSchema,
+  accountSummarySchema,
   DEFAULT_ACCOUNT_POOL_CONFIG,
   limitWindowSlotSchema,
   modelFamilySchema,
@@ -101,7 +114,7 @@ type DialogState =
 
 const NEW_LOGIN: LoginTarget = { kind: "add", label: null, priority: 100 };
 
-type ConfigField = Exclude<keyof AccountPoolConfig, "parentMode">;
+type ConfigField = Exclude<keyof AccountPoolConfig, "parentMode" | "accountSelection">;
 
 const CONFIG_FIELDS: readonly ConfigField[] = [
   "anthropicUpstreamBaseUrl",
@@ -221,11 +234,20 @@ function resetLabel(timestamp: number | null): string {
 }
 const STATUS_CACHE_KEY = "account-pool-plus:status";
 
+// A cache written before account selection existed has no `active` field. Keep its rows and
+// treat the marker as unknown (no badge) until live status arrives.
+const cachedStatusSchema = statusSchema.extend({
+  accounts: accountSummarySchema
+    .extend({ active: accountSummarySchema.shape.active.optional() })
+    .transform((account) => ({ ...account, active: account.active ?? false }))
+    .array(),
+});
+
 function readCachedStatus(): PoolStatus | null {
   try {
     const raw = window.localStorage.getItem(STATUS_CACHE_KEY);
     if (raw === null) return null;
-    const parsed = statusSchema.safeParse(JSON.parse(raw));
+    const parsed = cachedStatusSchema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -238,6 +260,126 @@ function writeCachedStatus(status: PoolStatus): void {
   } catch {
     return;
   }
+}
+
+// One save announces itself through its own reply and through config and account events, so
+// refreshes requested this close together share one status read.
+const STATUS_REFRESH_COALESCE_MS = 150;
+// Time alone moves the Active account (a hold ends, a conversation goes idle), so an open, visible
+// page re-reads status this often.
+const STATUS_POLL_MS = 30_000;
+
+interface ScheduledRead {
+  timer: ReturnType<typeof setTimeout>;
+  done: Promise<void>;
+  settle: () => void;
+}
+
+/**
+ * Reads pool status for the page, one read at a time.
+ * - `read` starts a read now, or, while one is in flight, queues a single follow-up read after it.
+ * - `refresh` joins refreshes requested within a short window into one `read`.
+ * - Window focus and a 30-second poll read only while the page is visible and connected and no
+ *   read is in flight or queued, so a slow read is never superseded; a returning connection reads
+ *   once.
+ * - After the page closes, nothing starts a read and no reply touches the page or the saved copy.
+ */
+function useStatusReader(
+  readStatus: () => Promise<PoolStatus>,
+  apply: (next: PoolStatus) => void,
+  fail: (error: unknown) => void,
+): { read: () => Promise<void>; refresh: () => Promise<void> } {
+  const open = useRef(true);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const followUp = useRef<Promise<void> | null>(null);
+  const scheduled = useRef<ScheduledRead | null>(null);
+  const connection = useRealtimeConnectionState();
+  const connected = useRef(connection === "connected");
+  const reconnecting = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+      const pending = scheduled.current;
+      scheduled.current = null;
+      if (pending !== null) {
+        clearTimeout(pending.timer);
+        pending.settle();
+      }
+    };
+  }, []);
+  const readOnce = useCallback(async () => {
+    try {
+      const next = await readStatus();
+      if (!open.current) return;
+      writeCachedStatus(next);
+      apply(next);
+    } catch (error) {
+      if (open.current) fail(error);
+    }
+  }, [apply, fail, readStatus]);
+  const start = useCallback(() => {
+    const started = readOnce().finally(() => {
+      inFlight.current = null;
+    });
+    inFlight.current = started;
+    return started;
+  }, [readOnce]);
+  const read = useCallback((): Promise<void> => {
+    if (!open.current) return Promise.resolve();
+    if (followUp.current !== null) return followUp.current;
+    const current = inFlight.current;
+    if (current === null) return start();
+    const next = current.then(() => {
+      followUp.current = null;
+      return open.current ? start() : undefined;
+    });
+    followUp.current = next;
+    return next;
+  }, [start]);
+  const refresh = useCallback(() => {
+    if (!open.current) return Promise.resolve();
+    if (scheduled.current !== null) return scheduled.current.done;
+    let settle = (): void => undefined;
+    const done = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const timer = setTimeout(() => {
+      scheduled.current = null;
+      void read().then(settle);
+    }, STATUS_REFRESH_COALESCE_MS);
+    scheduled.current = { timer, done, settle };
+    return done;
+  }, [read]);
+  // The first connect is not a reconnect; only a return from `reconnecting` reads again.
+  useEffect(() => {
+    connected.current = connection === "connected";
+    if (connection === "reconnecting") reconnecting.current = true;
+    else if (connection === "connected" && reconnecting.current) {
+      reconnecting.current = false;
+      void refresh();
+    }
+  }, [connection, refresh]);
+  useEffect(() => {
+    const passive = () => {
+      const busy =
+        inFlight.current !== null || followUp.current !== null || scheduled.current !== null;
+      const reachable = connected.current && navigator.onLine;
+      if (!busy && reachable && document.visibilityState === "visible") void refresh();
+    };
+    const interval = setInterval(passive, STATUS_POLL_MS);
+    const onOnline = () => void refresh();
+    window.addEventListener("focus", passive);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", passive);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", passive);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", passive);
+    };
+  }, [refresh]);
+  return { read, refresh };
 }
 
 function statusPresentation(account: AccountSummary): {
@@ -261,7 +403,7 @@ function statusPresentation(account: AccountSummary): {
   return { label: "Ready", dot: "bg-success" };
 }
 function tier(account: AccountSummary): string {
-  return account.subscriptionType ?? (account.kind === "api-key" ? "API key" : "OAuth");
+  return accountPlan(account)?.label ?? (account.kind === "api-key" ? "API key" : "OAuth");
 }
 function secondaryEmail(account: AccountSummary): string | null {
   return account.email === null || account.email === account.label ? null : account.email;
@@ -272,6 +414,35 @@ function SettingsBadge({ children }: { children: ReactNode }) {
       {children}
     </Badge>
   );
+}
+// Marks the accounts new conversations start on, so a pool stuck on a fallback is visible.
+function ActiveBadge({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <Badge variant="default" size="sm">
+      Active
+    </Badge>
+  );
+}
+
+const ACCOUNT_SELECTION_TITLES: Record<AccountSelection, string> = {
+  stay: "Stay until limit",
+  first: "Back to first",
+  spread: "Spread load",
+  "expiring-first": "Expiring quota first",
+};
+
+function accountSelectionDescription(selection: AccountSelection): string {
+  switch (selection) {
+    case "stay":
+      return "Keep using the current account until it nears a limit or fails, then move down the list. Earlier accounts aren't used again when they recover.";
+    case "first":
+      return "Always start on the highest account in the list that has room, so the pool returns to it as soon as it recovers.";
+    case "spread":
+      return "Start on the account with the fewest active conversations, then the one with the most weekly quota to spare.";
+    case "expiring-first":
+      return "Start on the account whose weekly quota resets soonest, so it gets used before it's lost. Accounts with no known reset go last.";
+  }
 }
 
 // Re-renders the settings page each minute so "used 3 min ago" and "resets in 12m" stay true.
@@ -485,6 +656,7 @@ function AccountRow({
                 <span className="min-w-0 truncate text-xs text-muted-foreground">{email}</span>
               )}
               <SettingsBadge>{tier(account)}</SettingsBadge>
+              <ActiveBadge active={account.active} />
               {account.extraUsage?.status === "allowed" ? (
                 <SettingsBadge>Extra usage available</SettingsBadge>
               ) : null}
@@ -806,7 +978,8 @@ function DialogFrame({
 }) {
   const body = (
     <>
-      <div className="flex min-h-0 flex-col gap-5 overflow-y-auto">
+      {/* The 4px gutter keeps the kit's 2px outer focus rings inside the scroll box. */}
+      <div className="-m-1 flex min-h-0 flex-col gap-5 overflow-y-auto p-1">
         {children}
         {error === null ? null : (
           <p role="alert" className="text-sm text-destructive-text">
@@ -854,11 +1027,14 @@ function ConfigFieldRow({
   label,
   description,
   error,
+  compact = false,
   children,
 }: {
   label: string;
   description: string;
   error: string | null;
+  /** Size the control to its content, as for a select, instead of a fixed input column. */
+  compact?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -868,7 +1044,12 @@ function ConfigFieldRow({
           <div className="text-sm text-foreground">{label}</div>
           <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>
         </div>
-        <div className="w-full shrink-0 @min-[32rem]/config-row:w-80 @min-[32rem]/config-row:max-w-[50%]">
+        <div
+          className={cn(
+            "w-full shrink-0 @min-[32rem]/config-row:max-w-[50%]",
+            compact ? "@min-[32rem]/config-row:w-auto" : "@min-[32rem]/config-row:w-80",
+          )}
+        >
           {children}
           {error === null ? null : (
             <p className="mt-1 text-xs text-destructive-text" role="alert">
@@ -881,6 +1062,53 @@ function ConfigFieldRow({
   );
 }
 
+function AccountSelectionCard({
+  config,
+  saving,
+  error,
+  onSelect,
+}: {
+  config: AccountPoolConfig | null;
+  saving: boolean;
+  error: string | null;
+  onSelect: (next: AccountSelection) => void;
+}) {
+  const selection = config?.accountSelection ?? DEFAULT_ACCOUNT_POOL_CONFIG.accountSelection;
+  return (
+    <div className="rounded-lg border border-border px-4">
+      <ConfigFieldRow
+        label="Account selection"
+        description={`Which account new conversations start on. ${accountSelectionDescription(selection)}`}
+        error={error}
+        compact
+      >
+        <Select
+          value={selection}
+          disabled={config === null || saving}
+          onValueChange={(value) => onSelect(accountSelectionSchema.parse(value))}
+        >
+          <SelectTrigger
+            aria-label="Account selection"
+            className="w-full @min-[32rem]/config-row:w-auto"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {accountSelectionSchema.options.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {ACCOUNT_SELECTION_TITLES[option]}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </ConfigFieldRow>
+    </div>
+  );
+}
+
+// oxlint-disable-next-line complexity/complexity -- one settings page or dialog state machine; splitting it is a separate refactor
 export function AccountPoolSettings() {
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
@@ -906,7 +1134,10 @@ export function AccountPoolSettings() {
   const [codexPollNotice, setCodexPollNotice] = useState<string | null>(null);
   useMinuteTick();
   const [pending, setPending] = useState<ReadonlyMap<string, boolean | null>>(() => new Map());
-  const configSaving = CONFIG_FIELDS.some((field) => pending.has(`config-${field}`));
+  // One flag for every config control, so a field and the selection never save at once.
+  const configSaving =
+    pending.has("config-accountSelection") ||
+    CONFIG_FIELDS.some((field) => pending.has(`config-${field}`));
   const [optimisticOrder, setOptimisticOrder] = useState<{
     provider: PoolProvider;
     ids: string[];
@@ -926,22 +1157,40 @@ export function AccountPoolSettings() {
   const [countdown, setCountdown] = useState(0);
   const mounted = useRef(true);
   const threshold = config?.switchThreshold ?? DEFAULT_ACCOUNT_POOL_CONFIG.switchThreshold;
+  const [accountSelectionError, setAccountSelectionError] = useState<string | null>(null);
+  const appliedConfig = useRef<AccountPoolConfig | null>(null);
+  // Resets the draft and error of each field whose stored value changed, together, and leaves an
+  // unrelated field's in-progress draft and its error alone.
   const applyConfig = useCallback((next: AccountPoolConfig) => {
+    const previous = appliedConfig.current;
+    appliedConfig.current = next;
     setConfig(next);
-    setDrafts(configDrafts(next));
+    const changed = CONFIG_FIELDS.filter(
+      (field) => previous === null || previous[field] !== next[field],
+    );
+    if (changed.length === 0) return;
+    const fresh = configDrafts(next);
+    setDrafts((current) => {
+      const drafts = { ...current };
+      for (const field of changed) drafts[field] = fresh[field];
+      return drafts;
+    });
+    setConfigErrors((current) => {
+      const errors = { ...current };
+      for (const field of changed) errors[field] = null;
+      return errors;
+    });
   }, []);
-  const refresh = useCallback(async () => {
-    try {
-      const next = await rpc.call("status.get", null);
-      writeCachedStatus(next);
-      if (!mounted.current) return;
-      setStatus(next);
-      setStatusIsCached(false);
-      setStatusLoadError(null);
-    } catch (loadError) {
-      if (mounted.current) setStatusLoadError(errorText(loadError));
-    }
-  }, [rpc]);
+  const readStatus = useCallback(() => rpc.call("status.get", null), [rpc]);
+  const applyStatus = useCallback((next: PoolStatus) => {
+    setStatus(next);
+    setStatusIsCached(false);
+    setStatusLoadError(null);
+  }, []);
+  const failStatus = useCallback((loadError: unknown) => {
+    setStatusLoadError(errorText(loadError));
+  }, []);
+  const { read: readStatusNow, refresh } = useStatusReader(readStatus, applyStatus, failStatus);
   const refreshConfig = useCallback(async () => {
     try {
       const next = await rpc.call("config.get", null);
@@ -955,18 +1204,20 @@ export function AccountPoolSettings() {
   useEffect(() => {
     mounted.current = true;
     const loadInitial = async () => {
-      await Promise.all([refresh(), refreshConfig()]);
+      await Promise.all([readStatusNow(), refreshConfig()]);
     };
     void loadInitial();
     return () => {
       mounted.current = false;
     };
-  }, [refresh, refreshConfig]);
+  }, [readStatusNow, refreshConfig]);
   useRealtime(ACCOUNT_POOL_ACCOUNTS_CHANGED, () => {
     void refresh();
   });
   useRealtime(ACCOUNT_POOL_CONFIG_CHANGED, () => {
-    void refreshConfig();
+    // Active badges depend on the account selection, so a change made elsewhere (CLI, another
+    // window) re-reads status too.
+    void Promise.all([refreshConfig(), refresh()]);
   });
   useEffect(() => {
     if (codexStep === null || loginDone !== null) return;
@@ -1051,7 +1302,10 @@ export function AccountPoolSettings() {
     setSurfaceError(null);
     try {
       await action();
-      await refresh();
+      // An account action holds its control until the new status lands, so a switch never shows
+      // the old value; a sign-in step reads in the background and leaves the dialog free.
+      if (surface === "login") void refresh();
+      else await refresh();
     } catch (failure) {
       setSurfaceError(errorText(failure));
     } finally {
@@ -1067,6 +1321,23 @@ export function AccountPoolSettings() {
   function updateConfigDraft(field: ConfigField, value: string): void {
     setDrafts((current) => ({ ...current, [field]: value }));
     setConfigErrors((current) => ({ ...current, [field]: null }));
+  }
+  async function saveAccountSelection(next: AccountSelection): Promise<void> {
+    if (config === null || configSaving || next === config.accountSelection) return;
+    const previous = config;
+    setConfig({ ...config, accountSelection: next });
+    setAccountSelectionError(null);
+    markPending("config-accountSelection", null);
+    try {
+      applyConfig(await rpc.call("config.set", { accountSelection: next }));
+      // The Active pill depends on the selection, so re-read status with the new one.
+      await refresh();
+    } catch (saveError) {
+      setConfig(previous);
+      setAccountSelectionError(errorText(saveError));
+    } finally {
+      clearPending("config-accountSelection");
+    }
   }
   async function saveConfigField(field: ConfigField): Promise<void> {
     if (config === null || configSaving) return;
@@ -1308,6 +1579,12 @@ export function AccountPoolSettings() {
             </div>
           </div>
         ) : null}
+        <AccountSelectionCard
+          config={config}
+          saving={configSaving}
+          error={accountSelectionError}
+          onSelect={(next) => void saveAccountSelection(next)}
+        />
         {PROVIDERS.map((provider) => {
           const serverAccounts = accounts.filter((account) => account.provider === provider.id);
           const order = optimisticOrder?.provider === provider.id ? optimisticOrder.ids : null;
@@ -1396,7 +1673,7 @@ export function AccountPoolSettings() {
           );
         })}
         <Collapsible className="rounded-lg border border-border px-4">
-          <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium text-foreground">
+          <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-sm font-medium text-foreground max-md:pointer-coarse:min-h-11">
             <Icon
               name="ChevronRight"
               className="size-4 transition-transform [[data-state=open]>&]:rotate-90"
@@ -1445,7 +1722,7 @@ export function AccountPoolSettings() {
               </ConfigFieldRow>
               <ConfigFieldRow
                 label="Quota switch threshold"
-                description="Prefer accounts below this share of their quota. Accounts above it still serve while the provider accepts them."
+                description="How much of any usage limit an account can use before new conversations prefer other accounts. Past it, the account keeps serving its conversations until the provider refuses it."
                 error={configErrors.switchThreshold}
               >
                 <InputGroup>
@@ -1736,6 +2013,7 @@ function AccountDialog({
     >
       <div className="flex items-center gap-2">
         <SettingsBadge>{tier(account)}</SettingsBadge>
+        <ActiveBadge active={account.active} />
         <SettingsBadge>{statusPresentation(account).label}</SettingsBadge>
       </div>
       <div className="flex flex-col gap-4">
@@ -1815,6 +2093,7 @@ function LoginError({ message, restart }: { message: string; restart: () => void
   );
 }
 
+// oxlint-disable-next-line complexity/complexity -- one settings page or dialog state machine; splitting it is a separate refactor
 function LoginDialog({
   provider,
   relogin,

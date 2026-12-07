@@ -117,6 +117,7 @@ function usageWindow(
     : { slot, windowMinutes: CLAUDE_WINDOWS[slot].minutes, ...normalized };
 }
 
+// oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
 export function quotaFromUsage(
   accountId: string,
   payload: object,

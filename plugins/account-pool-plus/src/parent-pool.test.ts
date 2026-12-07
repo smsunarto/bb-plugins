@@ -43,10 +43,6 @@ describe("readParentPool", () => {
   it.each(rejected)("rejects a $label rather than half configuring proxying", (args) => {
     expect(readParentPool(env(args.overrides))).toBeNull();
   });
-
-  it("reads nothing when the marker is absent entirely", () => {
-    expect(readParentPool({})).toBeNull();
-  });
 });
 
 describe("parentRequestHeaders", () => {

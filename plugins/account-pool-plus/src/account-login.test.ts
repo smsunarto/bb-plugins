@@ -84,6 +84,7 @@ class FakeProviders {
     return this.grant(entry.identity);
   }
 
+  // oxlint-disable-next-line complexity/complexity -- one fake fetch serving every provider endpoint the login tests hit
   readonly fetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);

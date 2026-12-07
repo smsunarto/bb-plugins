@@ -71,6 +71,9 @@ const PROVIDER_ROUTING_ENV: Record<PoolProvider, readonly string[]> = {
   claude: [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
+    // A newer parent pool sends its hub token here; clear it whenever this instance does not route
+    // through that parent, so the token never reaches a provider directly.
+    "ANTHROPIC_CUSTOM_HEADERS",
     "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
     "BB_CLAUDE_MODELS_URL",
   ],
@@ -100,6 +103,7 @@ export function resolveAccountsSecretDir(
 }
 
 export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) {
+  // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
   return async function accountPoolPlugin(bb: BbPluginApi): Promise<void> {
     const storedConfig = z
       .record(z.string(), z.unknown())
@@ -112,18 +116,25 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
     if (hasRemovedSettings) {
       await bb.storage.kv.set("config", currentSettings);
     }
+    // Writes run one at a time, so each merges into the settings the previous one stored and two
+    // overlapping saves (say the threshold and the account selection) both persist.
+    let configWrites: Promise<unknown> = Promise.resolve();
     const config: AccountPoolConfigController = {
       get: () => currentSettings,
-      set: async (input) => {
-        const update = accountPoolConfigSetInputSchema.parse(input);
-        const next = accountPoolConfigSchema.parse({
-          ...currentSettings,
-          ...update,
+      set: (input) => {
+        const write = configWrites.then(async () => {
+          const update = accountPoolConfigSetInputSchema.parse(input);
+          const next = accountPoolConfigSchema.parse({
+            ...currentSettings,
+            ...update,
+          });
+          await bb.storage.kv.set("config", next);
+          currentSettings = next;
+          bb.realtime.publish(ACCOUNT_POOL_CONFIG_CHANGED, {});
+          return next;
         });
-        await bb.storage.kv.set("config", next);
-        currentSettings = next;
-        bb.realtime.publish(ACCOUNT_POOL_CONFIG_CHANGED, {});
-        return next;
+        configWrites = write.catch(() => undefined);
+        return write;
       },
     };
     const secretDir = resolveAccountsSecretDir(bb);
@@ -273,7 +284,7 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
         experimental_description: "Account Pooler+ retry availability for routed failed turns.",
       },
     );
-    registerUsageSource(bb, hub);
+    registerUsageSource(bb, hub, now);
     bb.rpc.register(
       accountPoolRpcContract,
       createRpcHandlers(operations, login, codexLogin, config),
@@ -324,6 +335,19 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
         }
         return parentPool === null ? [] : neutralized(provider);
       };
+    // A nested instance can inherit a newer parent pool's ANTHROPIC_CUSTOM_HEADERS, which carries
+    // the parent's hub token and would win over this hub's own bearer. Clear it; contribute no token.
+    const inheritedHeaderOverride = (): PoolEnvEntry[] =>
+      parentPool === null
+        ? []
+        : [
+            {
+              name: "ANTHROPIC_CUSTOM_HEADERS",
+              value: "",
+              reason:
+                "Clears a parent bb server's Account Pooler header so this hub authenticates the request",
+            },
+          ];
     const subscriptionCacheEntries = async (): Promise<PoolEnvEntry[]> =>
       proxyingParent() === null && (await operations.routesOnlyApiKeys("claude"))
         ? []
@@ -383,6 +407,7 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
             "Claude Code lists only its cached models behind a custom base URL; bb lists the pooled accounts' models from the hub",
         },
         ...(await subscriptionCacheEntries()),
+        ...inheritedHeaderOverride(),
       ]),
     );
     bb.providers.experimental_contributeEnvHealth("claude-code", () => proxiedHealth("claude"));

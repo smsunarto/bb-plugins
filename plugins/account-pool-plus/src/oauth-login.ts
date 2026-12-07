@@ -158,6 +158,7 @@ export class ClaudeOAuthLogin {
     return { sessionId, authorizeUrl: authorizeUrl.toString() };
   }
 
+  // oxlint-disable-next-line complexity/complexity -- upstream bb code kept as-is so syncs stay mechanical (README, Upstream sync)
   async complete(input: OAuthLoginComplete): Promise<Account> {
     const session = this.session;
     if (session === null || session.sessionId !== input.sessionId) {
