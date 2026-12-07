@@ -11,7 +11,14 @@ export const variableNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u);
 
 export const secretRequestPayloadSchema = z.object({
   purpose: z.string().min(1).nullable(),
-  destination: z.object({ kind: z.literal("dotenv"), path: z.string().min(1) }),
+  destination: z.object({
+    kind: z.literal("dotenv"),
+    path: z.string().min(1),
+    /** Named only when the caller picked the machine with --host. */
+    machine: z.string().min(1).optional(),
+    /** The picked machine's id, shown with its name because names need not be unique. */
+    machineId: z.string().min(1).optional(),
+  }),
   fields: z
     .array(z.object({ name: variableNameSchema, description: z.string().min(1).nullable() }))
     .min(1),

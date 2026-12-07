@@ -38,7 +38,7 @@ export function clamp(text: string, max: number): string {
   return text.length <= max ? text : `${sliceUtf16Head(text, max - 1)}…`;
 }
 
-const threadHostSchema = z.object({
+export const threadHostSchema = z.object({
   host: z.object({ id: z.string(), name: z.string().nullable().optional() }).nullable().optional(),
 });
 

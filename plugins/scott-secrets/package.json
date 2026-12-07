@@ -45,7 +45,8 @@
     "!src/**/*.test.ts",
     "skills/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "dependencies": {
     "@radix-ui/react-label": "^2.1.17",
