@@ -46,6 +46,7 @@ export type ListTasksResult = (
  * parents of active sub-tasks, and sub-tasks of those parents so progress pills
  * work without scanning unrelated projects.
  */
+// oxlint-disable-next-line complexity/complexity -- one hook merges the scoped and active list states; splitting it is a separate refactor.
 export function useListTasks(projectId: string | null, activeOnly: boolean): ListTasksResult {
   const active = useActiveTasks({ enabled: activeOnly });
   const activeTasks = activeOnly && active.phase === "ready" ? active.tasks : undefined;

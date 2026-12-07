@@ -174,6 +174,7 @@ export function useListScrollRestoration(
     el.scrollTop = clamped;
     lastApplied.current = clamped;
     if (clamped >= pending.current || !loading) pending.current = null;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- revision (the row count) retries the restore as rows load.
   }, [ref, scopeKey, revision, loading]);
 
   useEffect(() => {

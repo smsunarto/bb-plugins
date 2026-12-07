@@ -117,6 +117,7 @@ export function useRowWindowViewport(
 
   useLayoutEffect(() => {
     read();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- measureKey (the row groups) re-measures when rows change.
   }, [read, measureKey]);
 
   useEffect(() => {

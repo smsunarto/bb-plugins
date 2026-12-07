@@ -39,6 +39,7 @@ interface NewProjectDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
+// oxlint-disable-next-line complexity/complexity -- one form's field handlers; splitting it is a separate refactor.
 export function NewProjectDialog({ open, onOpenChange }: NewProjectDialogProps) {
   const rpc = useTasksRpc();
   const navigation = useTasksNavigation();
