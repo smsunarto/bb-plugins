@@ -1797,6 +1797,7 @@ describe("long-press drawers in the composer", () => {
   });
 });
 
+// oxlint-disable-next-line complexity/complexity -- a describe block of independent cases; nesting is the test layout, not logic.
 describe("providers the model picker offers", () => {
   type Listed = { id: string; available?: boolean }[];
   type Models = (args: { providerId?: string }) => Promise<Record<string, unknown>>;

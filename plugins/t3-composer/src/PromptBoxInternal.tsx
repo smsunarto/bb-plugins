@@ -371,6 +371,7 @@ function isIPadHardwareEnterCandidate(event: KeyboardEvent): boolean {
 
 const NO_ATTACHMENT_CONFIG: NonNullable<ExperimentalComposerInput["attachments"]> = {};
 
+// oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
 export function PromptBoxInternal({
   id,
   onEscape,

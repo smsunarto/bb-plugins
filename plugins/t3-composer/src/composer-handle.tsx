@@ -28,7 +28,7 @@ export function ComposerHandleProvider({ children }: { children: ReactNode }) {
 
   const pickerRevision = useMemo<HandleRevision>(
     () => ({ composer }),
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- the values are the trigger: a new holder tells the readers one of them changed.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps, react/memo-dependencies -- the values are the trigger: a new holder tells the readers one of them changed.
     [composer, key, scope, selection],
   );
   const draftRevision = useMemo<HandleRevision>(
@@ -36,6 +36,7 @@ export function ComposerHandleProvider({ children }: { children: ReactNode }) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- as above.
     [
       composer,
+      // oxlint-disable-next-line react/memo-dependencies -- as above.
       key,
       scope,
       selection,

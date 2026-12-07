@@ -14,6 +14,7 @@ import { isContextMention } from "../context-mentions";
 
 const EDITOR_MENTION_PILL_CLASS = "group selection:bg-transparent [&_*]:selection:bg-transparent";
 
+// oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
 export function PromptMentionPillNodeView({ node, decorations }: NodeViewProps) {
   const resolveLink = useContext(PromptMentionLinkContext);
   const attrs = parsePromptEditorMentionAttrs(node.attrs);

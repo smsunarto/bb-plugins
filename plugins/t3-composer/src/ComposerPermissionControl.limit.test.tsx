@@ -211,6 +211,7 @@ function reuseEnvironment(environmentId: string) {
   });
 }
 
+// oxlint-disable-next-line complexity/complexity -- a describe block of independent cases; nesting is the test layout, not logic.
 describe("ComposerPermissionControl's machine limit", () => {
   beforeEach(() => {
     resetFakeComposer();
