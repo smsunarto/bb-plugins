@@ -9,6 +9,10 @@
  * tokens) and the GraphQL operations the plugin sends, and appends every
  * request to <log.jsonl> as `{at, op, variables}`, so the activity sequence
  * Linear would have received can be read back. Never use real credentials.
+ *
+ * FAKE_LINEAR_TEAM sets the issue's team key (default ENG), and
+ * FAKE_LINEAR_CONFIDENCE the confidence of its one repository suggestion
+ * (default 0.5, below the plugin's default threshold, so bb asks).
  */
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -59,9 +63,10 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
             title: "Fix the login redirect",
             branchName: "e2e/eng-42-fix-login",
             state: issueState,
+            labels: { nodes: [] },
             team: {
               id: "team-eng",
-              key: "ENG",
+              key: process.env.FAKE_LINEAR_TEAM ?? "ENG",
               states: {
                 nodes: [
                   { id: "state-review", name: "In Review", position: 2 },
@@ -72,6 +77,26 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
           },
         },
       };
+    case "IssueRepositorySuggestions": {
+      // Every candidate at FAKE_LINEAR_CONFIDENCE (default 0.5: below the
+      // default threshold, so bb asks which project to use).
+      const confidence = Number(process.env.FAKE_LINEAR_CONFIDENCE ?? 0.5);
+      const candidates = (variables.candidates ?? []) as Array<{
+        hostname: string;
+        repositoryFullName: string;
+      }>;
+      return {
+        data: {
+          issueRepositorySuggestions: {
+            suggestions: candidates.slice(0, 1).map((repo) => ({
+              hostname: repo.hostname,
+              repositoryFullName: repo.repositoryFullName,
+              confidence,
+            })),
+          },
+        },
+      };
+    }
     case "IssueMove":
       issueState = { id: String(variables.stateId), type: "started" };
       return { data: { issueUpdate: { success: true } } };

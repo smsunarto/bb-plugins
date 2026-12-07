@@ -28,7 +28,8 @@ type Op =
   | "AgentActivity"
   | "AgentSessionUpdate"
   | "IssueStart"
-  | "IssueMove";
+  | "IssueMove"
+  | "IssueRepositorySuggestions";
 /**
  * A canned answer that replaces one call's success. `lost`: Linear does the
  * call, then the connection drops before its answer arrives.
@@ -46,10 +47,13 @@ export interface IssueModel {
   branchName: string;
   stateType: string;
   teamKey: string;
+  labels: string[];
 }
 
 export interface LinearScript {
   issue?: Partial<IssueModel>;
+  /** What `issueRepositorySuggestions` answers (none by default). */
+  suggestions?: Array<{ repositoryFullName: string; hostname?: string; confidence: number }>;
   /** Per operation, failures consumed in order before calls succeed. */
   fail?: Partial<Record<Op, Failure[]>>;
   /** Failures for one session's activities only, by session id. */
@@ -71,6 +75,7 @@ export function agentLinear(script: LinearScript = {}) {
     branchName: "scott/eng-42-fix-login",
     stateType: "backlog",
     teamKey: "ENG",
+    labels: [],
     ...script.issue,
   };
   const fail: Partial<Record<Op, Failure[]>> = { ...script.fail };
@@ -107,6 +112,7 @@ export function agentLinear(script: LinearScript = {}) {
         AgentSessionUpdate: "agentSessionUpdate",
         IssueStart: "issue",
         IssueMove: "issueUpdate",
+        IssueRepositorySuggestions: "issueRepositorySuggestions",
       }[op];
       const input = variables.input as Activity | undefined;
       const queued =
@@ -145,6 +151,7 @@ export function agentLinear(script: LinearScript = {}) {
                   title: issue.title,
                   branchName: issue.branchName,
                   state: { id: `state-${issue.stateType}`, type: issue.stateType },
+                  labels: { nodes: issue.labels.map((name) => ({ name })) },
                   team: {
                     id: "team-1",
                     key: issue.teamKey,
@@ -162,6 +169,12 @@ export function agentLinear(script: LinearScript = {}) {
         case "IssueMove":
           issue.stateType = "started";
           return { body: { data: { issueUpdate: { success: true } } } };
+        case "IssueRepositorySuggestions":
+          return {
+            body: {
+              data: { issueRepositorySuggestions: { suggestions: script.suggestions ?? [] } },
+            },
+          };
         default:
           return { status: 400, body: { errors: [{ message: `unexpected ${op}` }] } };
       }
@@ -244,6 +257,13 @@ export interface ThreadWorld {
   stopStatus: string;
   /** Called as each send is recorded, before it returns. */
   onSend?: (args: { threadId: string; text: string }) => void;
+  /** bb's projects for `projects.list`; without it the listing fails, as no fake had one. */
+  projects?: Array<{
+    id: string;
+    name: string;
+    gitRemoteUrl: string | null;
+    sources: Array<{ hostId: string }>;
+  }>;
 }
 
 export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
@@ -442,6 +462,10 @@ export function threadSdk(world: ThreadWorld) {
       }),
     },
     projects: {
+      list: async () => {
+        if (world.projects === undefined) throw new Error("projects.list is not faked");
+        return world.projects;
+      },
       get: async (args: { projectId: string }) => ({
         id: args.projectId,
         sources: [

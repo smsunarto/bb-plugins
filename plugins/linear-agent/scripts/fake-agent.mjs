@@ -10,6 +10,8 @@
 //   which bb shows as an approval; then answers with the decision.
 // - `[slow <seconds>]`: thinks, then waits that long before answering, so a
 //   test can steer or stop the turn. `session/cancel` ends it at once.
+// - `[plan]` anywhere in the prompt: reports a three-step plan, works 12 s,
+//   reports it again with progress, then answers.
 // - anything else: answers "Done: <the prompt's last line>".
 //
 // FAKE_AGENT_LOG, when set, receives every message as JSONL.
@@ -104,6 +106,27 @@ async function prompt(message) {
       ],
     });
     say(sessionId, `Permission: ${answer?.outcome?.optionId ?? answer?.outcome?.outcome}.`);
+    return finish("end_turn");
+  }
+  if (text.includes("[plan]")) {
+    const plan = (statuses) =>
+      update(sessionId, {
+        sessionUpdate: "plan",
+        entries: ["Read the issue", "Fix the redirect", "Run the tests"].map((content, i) => ({
+          content,
+          priority: "medium",
+          status: statuses[i],
+        })),
+      });
+    plan(["completed", "in_progress", "pending"]);
+    const stop = await Promise.race([
+      cancelled.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 12_000)),
+    ]);
+    if (stop) return finish("cancelled");
+    plan(["completed", "completed", "in_progress"]);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    say(sessionId, "Planned and worked through the fix.");
     return finish("end_turn");
   }
   const slow = /^\[slow (\d+)\]$/.exec(last);

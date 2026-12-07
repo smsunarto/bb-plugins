@@ -64,11 +64,10 @@ const body = JSON.stringify({
       identifier: "ENG-42",
       title: "Fix the login redirect",
       url: "https://linear.app/test/issue/ENG-42",
-      team: { id: "team-eng", key: "ENG", name: "Engineering" },
+      team: { id: "team-eng", key: process.env.LINEAR_TEAM_KEY ?? "ENG", name: "Engineering" },
     },
   },
-  promptContext:
-    '<issue identifier="ENG-42"><title>Fix the login redirect</title><description>Simulated delivery.</description><team name="Engineering"/></issue>',
+  promptContext: `<issue identifier="ENG-42"><title>Fix the login redirect</title><description>${process.env.LINEAR_ISSUE_DESCRIPTION ?? "Simulated delivery."}</description><team name="Engineering"/></issue>`,
   guidance: [{ body: "Open pull requests as drafts.", origin: { type: "Organization" } }],
 });
 const signature = createHmac("sha256", secret).update(body).digest("hex");
