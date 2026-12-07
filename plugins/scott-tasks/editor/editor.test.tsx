@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
+import { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { createEditorExtensions } from "./extensions.js";
 import { TasksEditor } from "./tasks-editor.js";
@@ -144,6 +145,217 @@ describe("markdown round-trip", () => {
     expect(screen.getByRole("table").closest(".tableWrapper")).toBeTruthy();
     expect(screen.getAllByRole("columnheader")).toHaveLength(2);
     expect(screen.getAllByRole("cell")).toHaveLength(2);
+  });
+});
+
+describe("markdown save and reopen", () => {
+  function withEditor<T>(markdown: string, run: (editor: Editor) => T): T {
+    const editor = new Editor({ extensions: createEditorExtensions(), content: markdown });
+    try {
+      return run(editor);
+    } finally {
+      editor.destroy();
+    }
+  }
+
+  function textEnd(editor: Editor, text: string): number {
+    let position = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (position < 0 && node.isText && node.text === text) position = pos + text.length;
+    });
+    return position;
+  }
+
+  /** Appends `content` after `after`: a string is parsed as Markdown, a text node is literal. */
+  function appendAndSave(
+    markdown: string,
+    after: string,
+    content: string | { type: "text"; text: string },
+  ): string {
+    return withEditor(markdown, (editor) => {
+      editor.chain().setTextSelection(textEnd(editor, after)).insertContent(content).run();
+      return editor.storage.markdown.getMarkdown() as string;
+    });
+  }
+
+  it("keeps a lone tilde as written", () => {
+    const markdown = "- all ~1,300 records\n\nAbout ~2 runs";
+
+    expect(roundTrip(markdown)).toBe(markdown);
+  });
+
+  /** Opens `markdown`, types `prefix` at its start, and returns the saved Markdown. */
+  function prependAndSave(markdown: string, prefix: string): string {
+    return withEditor(markdown, (editor) => {
+      editor.chain().setTextSelection(1).insertContent({ type: "text", text: prefix }).run();
+      return editor.storage.markdown.getMarkdown() as string;
+    });
+  }
+
+  /** Each link's text and href, in document order, after opening `markdown`. */
+  function linksIn(markdown: string): { text: string; href: unknown }[] {
+    return withEditor(markdown, (editor) => {
+      const links: { text: string; href: unknown }[] = [];
+      editor.state.doc.descendants((node) => {
+        const link = node.marks.find((mark) => mark.type.name === "link");
+        if (link) links.push({ text: node.text ?? "", href: link.attrs.href });
+      });
+      return links;
+    });
+  }
+
+  /** The node right after each link run, after opening `markdown`: its text, or its type and attrs. */
+  function afterEachLink(markdown: string): unknown[] {
+    return withEditor(markdown, (editor) => {
+      const after: unknown[] = [];
+      editor.state.doc.descendants((node) => {
+        node.forEach((child, _offset, index) => {
+          const isLink = child.marks.some((mark) => mark.type.name === "link");
+          const next = node.maybeChild(index + 1);
+          if (!isLink || next?.marks.some((mark) => mark.type.name === "link")) return;
+          after.push(
+            next === null ? null : next.isText ? next.text : { [next.type.name]: next.attrs },
+          );
+        });
+        return false;
+      });
+      return after;
+    });
+  }
+
+  // Bare-URL saving from #8711 is held: these link boundaries broke on round-trip with it.
+  it.each([
+    ["a bracketed URL", "See [https://example.com/docs]", ["]"]],
+    [
+      "a bracketed URL after the same URL as plain text",
+      "See [https\\://example.com/docs] and [https://example.com/docs]",
+      ["] and [", "]"],
+    ],
+    [
+      "a URL with text running on after the same URL as plain text",
+      "Compare https\\://example.com/docs to <https://example.com/docs>/more",
+      [" to ", "/more"],
+    ],
+    [
+      "a URL next to a task mention",
+      "See <https://example.com/docs>[RMT-1](bbtask://RMT-1)",
+      [{ taskMention: expect.objectContaining({ key: "RMT-1" }) }],
+    ],
+    [
+      "a URL before a colon",
+      "Read <https://example.com/docs>: release notes.",
+      [": release notes."],
+    ],
+    ["a URL before mixed punctuation", "Really <https://example.com/docs>?! yes", ["?! yes"]],
+  ])("keeps the href of %s after an edit and save", (_name, source, after) => {
+    const before = linksIn(source);
+    const markdown = prependAndSave(source, "Edited: ");
+
+    expect(before.length).toBeGreaterThan(0);
+    expect(linksIn(markdown)).toEqual(expect.arrayContaining(before));
+    expect(markdown).toContain("<https://example.com/docs>");
+    expect(afterEachLink(markdown)).toEqual(after);
+  });
+
+  it.each([
+    "https://example.com/docs",
+    "https://example.com/search?q=one&amp;lang=en",
+    "https://example.com/search?q=&copy;x",
+    "https://example.com/~user/a_b?x=1",
+  ])("keeps the href of %s typed without a final space", (url) => {
+    const markdown = appendAndSave("Visit", "Visit", { type: "text", text: ` ${url}` });
+
+    expect(markdown).toBe(`Visit ${url}`);
+    expect(linksIn(markdown)).toEqual([{ text: url, href: url }]);
+  });
+
+  it("keeps a literal entity in the URL-like label of a link to another target", () => {
+    const source = "[https://example.com/search?q=&amp;copy;test](https://example.org/target)";
+    const markdown = appendAndSave(`${source}\n\nOther`, "Other", {
+      type: "text",
+      text: " edited",
+    });
+
+    expect(markdown).toBe(`${source}\n\nOther edited`);
+    expect(linksIn(markdown)).toEqual([
+      { text: "https://example.com/search?q=&copy;test", href: "https://example.org/target" },
+    ]);
+  });
+
+  it("still escapes entity text in prose beside an unlinked URL", () => {
+    const markdown = appendAndSave("Visit", "Visit", {
+      type: "text",
+      text: " https://example.com/a?b=1&amp;c=2 &copy; sign",
+    });
+
+    expect(markdown).toBe("Visit https://example.com/a?b=1&amp;c=2 &amp;copy; sign");
+  });
+
+  it.each(["&#128;", "&#0;", "&#x110000;"])(
+    "saves the invalid numeric reference %s as literal text",
+    (reference) => {
+      const markdown = appendAndSave("Note", "Note", { type: "text", text: ` ${reference} sign` });
+
+      expect(withEditor(markdown, (editor) => editor.getText())).toBe(`Note ${reference} sign`);
+    },
+  );
+
+  it("restores the serializer's own escape after each text node", () => {
+    // A wrapper left on the state makes the next text node wrap the wrapper: serializing
+    // grows quadratic (15,000 paragraphs took ~310 ms instead of ~50 ms).
+    const states = new Set<MarkdownSerializerState>();
+    const original = MarkdownSerializerState.prototype.esc;
+    const esc = vi.spyOn(MarkdownSerializerState.prototype, "esc");
+    esc.mockImplementation(function (this: MarkdownSerializerState, ...args) {
+      states.add(this);
+      return original.apply(this, args);
+    });
+    try {
+      withEditor("one **two** three **four** five", (editor) =>
+        editor.storage.markdown.getMarkdown(),
+      );
+    } finally {
+      esc.mockRestore();
+    }
+
+    expect(states.size).toBeGreaterThan(0);
+    for (const state of states) expect(Object.hasOwn(state, "esc")).toBe(false);
+  });
+
+  it("still escapes tildes that would read as strikethrough", () => {
+    expect(appendAndSave("Note", "Note", { type: "text", text: " ~~not struck~~" })).toBe(
+      "Note \\~\\~not struck\\~\\~",
+    );
+  });
+
+  it("escapes literal entity text so it reopens unchanged", () => {
+    const markdown = appendAndSave("Note", "Note", { type: "text", text: " &copy; sign" });
+
+    expect(markdown).toBe("Note &amp;copy; sign");
+    expect(withEditor(markdown, (editor) => editor.getText())).toBe("Note &copy; sign");
+  });
+
+  it("saves an edited description block without escapes and stays in rich mode", async () => {
+    const value = "Intro\n\nEdit here";
+    const onChange = vi.fn();
+    let editor: Editor | null = null;
+    const screen = renderEditor(
+      <TasksEditor value={value} onChange={onChange} onEditorReady={(ready) => (editor = ready)} />,
+    );
+
+    editor!
+      .chain()
+      .focus("end")
+      .insertContent({ type: "text", text: " ~1,300 &copy; &#128;" })
+      .run();
+    const saved = "Intro\n\nEdit here ~1,300 &amp;copy; &amp;#128;";
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(saved));
+    screen.unmount();
+
+    const reopened = renderEditor(<TasksEditor value={saved} onChange={() => undefined} />);
+    const surface = reopened.container.querySelector(".bb-tasks-editor-surface");
+    expect(surface?.hasAttribute("hidden")).toBe(false);
+    expect(surface?.textContent).toContain("~1,300 &copy; &#128;");
   });
 });
 

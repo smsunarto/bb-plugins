@@ -1,7 +1,10 @@
 # Third-party notices
 
 This plugin is forked from the built-in BB Tasks plugin, last synced with
-upstream `main` at `80a98370e98c4a1e58ee9eabd49c759eb842a99c`.
+upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
+(2026-12-06). `README.md` lists the upstream changes the fork skipped, including
+#8711's bare URLs (link-boundary round-trip issues; upstream has the same
+patterns) and `<br>` hard breaks.
 
 ## BB Tasks
 

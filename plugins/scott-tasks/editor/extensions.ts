@@ -1,5 +1,4 @@
 import { Extension, getHTMLFromFragment, InputRule, Node, type Extensions } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
 import { Link } from "@tiptap/extension-link";
 import { Image } from "@tiptap/extension-image";
 import { TaskList } from "@tiptap/extension-task-list";
@@ -16,6 +15,7 @@ import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
 import type { IconSvgElement } from "@hugeicons/react";
 import BubbleChatIcon from "@hugeicons/core-free-icons/BubbleChatIcon";
 import { isAllowedEditorLink } from "./links.js";
+import { MarkdownStarterKit } from "./markdown-serializers.js";
 import { imageUrlSize } from "../shared/attachments.js";
 
 export type MentionItem =
@@ -374,7 +374,7 @@ export function createEditorExtensions(options?: {
   mentionHandle?: MentionSuggestionHandle;
 }): Extensions {
   return [
-    StarterKit,
+    MarkdownStarterKit,
     SafeLink.configure({
       openOnClick: false,
       autolink: true,
