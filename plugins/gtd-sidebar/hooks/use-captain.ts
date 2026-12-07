@@ -7,7 +7,7 @@
 // Captain navigation row and Captain RPCs, via one per-SDK cached read raced
 // against `AbortSignal.timeout` and refreshed on `plugins-changed` and real
 // realtime reconnects.
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcQuery as useRpcQuery,
@@ -15,6 +15,7 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { CAPTAIN_PLUGIN_ID, captainContract } from "../lib/captain-contract";
+import { useRetained } from "./use-retained";
 import { isLongLivedThread } from "../lib/long-lived";
 
 const NO_INPUT = {};
@@ -24,6 +25,38 @@ const NO_COUNTS: Readonly<Record<string, number>> = {};
 /** Statuses in which Captain's server answers its RPCs. */
 const SERVING = new Set(["running", "degraded"]);
 const AVAILABILITY_TIMEOUT_MS = 5_000;
+/**
+ * The last `hiddenCaptains` answer, kept in this browser so hidden Captains
+ * draw in the Shelved group at first paint rather than flashing in the main
+ * list until Captain answers. Only Captain's answer replaces it.
+ */
+export const HIDDEN_CAPTAINS_CACHE_KEY = "gtd-sidebar:hidden-captains";
+
+function readHiddenCache(): string {
+  try {
+    const parsed: unknown = JSON.parse(
+      globalThis.localStorage?.getItem(HIDDEN_CAPTAINS_CACHE_KEY) ?? "[]",
+    );
+    return Array.isArray(parsed)
+      ? parsed
+          .filter((id): id is string => typeof id === "string" && id.startsWith("thr_"))
+          .join(",")
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function writeHiddenCache(joined: string): void {
+  try {
+    globalThis.localStorage?.setItem(
+      HIDDEN_CAPTAINS_CACHE_KEY,
+      JSON.stringify(joined === "" ? [] : joined.split(",")),
+    );
+  } catch {
+    // Private mode or a full quota: the next load waits for Captain's answer instead.
+  }
+}
 
 interface CaptainAvailabilityCache {
   available: boolean;
@@ -167,6 +200,11 @@ export interface CaptainRoster {
   available: boolean;
   /** Captain thread ids: Captain-origin threads unioned with `captains` RPC ids. */
   captainIds: ReadonlySet<string>;
+  /**
+   * Captains the user hid into the shelf's Shelved group: Captain's answer, or
+   * this browser's copy of the last one until it lands.
+   */
+  hiddenIds: ReadonlySet<string>;
   /** Each listed Captain's Needs you count, by thread id; empty when unavailable. */
   needsYou: Readonly<Record<string, number>>;
   /** Forces a fresh Captain roster and Needs-you read when Captain is serving. */
@@ -179,6 +217,8 @@ export interface CaptainRoster {
  *   threads always land on the Captains shelf from first paint, unioned with
  *   Captain's `captains` RPC ids when that answer exists (the RPC only adds).
  * - Needs-you counts batch-read only while Captain is confirmed serving.
+ * - Hidden Captains (the Shelved group) come from Captain's `hiddenCaptains`,
+ *   drawn from this browser's copy of the last answer until it lands.
  */
 export function useCaptainRoster(threads: readonly PluginSidebarThread[]): CaptainRoster {
   const available = useCaptainAvailable();
@@ -190,6 +230,24 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
     enabled: available,
   });
   const rpcIds = captains.data?.ids;
+  const hidden = useRpcQuery({
+    contract: captainContract,
+    pluginId: CAPTAIN_PLUGIN_ID,
+    method: "hiddenCaptains",
+    input: NO_INPUT,
+    enabled: available,
+  });
+  const [cachedHidden] = useState(readHiddenCache);
+  // The last answer holds while Captain is away, such as during a reload.
+  const answeredHidden = useRetained(hidden.data?.ids.join(","));
+  useEffect(() => {
+    if (answeredHidden !== undefined) writeHiddenCache(answeredHidden);
+  }, [answeredHidden]);
+  const joinedHidden = answeredHidden ?? cachedHidden;
+  const hiddenIds = useMemo<ReadonlySet<string>>(
+    () => (joinedHidden === "" ? NO_IDS : new Set(joinedHidden.split(","))),
+    [joinedHidden],
+  );
 
   // Joined, so an unchanged Captain roster keeps the same Set identity.
   const joinedIds = useMemo(() => {
@@ -230,18 +288,20 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
   const needsYou = (available && counts.data) || NO_COUNTS;
 
   const refetchCaptains = captains.refetch;
+  const refetchHidden = hidden.refetch;
   const refetchCounts = counts.refetch;
   const hasNeedsYouKeys = keys.length > 0;
   const refetch = useCallback(async () => {
     if (!available) return;
     await Promise.allSettled([
       refetchCaptains(),
+      refetchHidden(),
       hasNeedsYouKeys ? refetchCounts() : Promise.resolve(),
     ]);
-  }, [available, hasNeedsYouKeys, refetchCaptains, refetchCounts]);
+  }, [available, hasNeedsYouKeys, refetchCaptains, refetchHidden, refetchCounts]);
 
   return useMemo(
-    () => ({ available, captainIds, needsYou, refetch }),
-    [available, captainIds, needsYou, refetch],
+    () => ({ available, captainIds, hiddenIds, needsYou, refetch }),
+    [available, captainIds, hiddenIds, needsYou, refetch],
   );
 }

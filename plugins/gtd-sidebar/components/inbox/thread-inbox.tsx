@@ -82,7 +82,11 @@ import {
   applyProjectMove,
   groupCollapseKey,
   groupRowsByProject,
+  shelveHiddenFamilies,
+  shelvedCaptainIds,
+  splitShelvedGroup,
   groupStartsCollapsed,
+  isProjectGroup,
   projectDropReorderArgs,
   projectReorderArgs,
   overriddenProjectOrder,
@@ -91,7 +95,7 @@ import {
   type ProjectGroup as ProjectGroupRows,
   type ProjectOrderOverride,
 } from "../../lib/project-groups";
-import { ProjectGroup, SortableProjectGroup } from "./project-group";
+import { ProjectGroup, ShelvedGroup, SortableProjectGroup } from "./project-group";
 import { isShelvedThread } from "../../lib/settled-threads";
 import { isLongLivedThread, stayOpenReason } from "../../lib/long-lived";
 import { useStableThreads } from "../../hooks/use-stable-threads";
@@ -236,6 +240,7 @@ function InboxList({
   const {
     available: captainAvailable,
     captainIds,
+    hiddenIds: hiddenCaptainIds,
     needsYou,
     refetch: refetchCaptain,
   } = useCaptainRoster(threads);
@@ -261,6 +266,8 @@ function InboxList({
     orderedProjectIds,
     personalProjectIds,
     captainProjectIds,
+    hiddenCaptainIds,
+    needsYou,
   );
   const { pinned, captains, nextAction, waiting, slopcop, automation } = groupedShelves;
   const { shelfViews, windowLayout, captainsOpen, waitingOpen, slopcopOpen, automationOpen } =
@@ -379,19 +386,30 @@ function InboxList({
         );
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
+    const shelvedContext: ShelvedGroupContext = {
+      isGroupCollapsed,
+      toggleGroup,
+      isCompactViewport,
+      measureRef: inboxWindow.measureRef,
+      headerIndex: windowLayout.headerIndex,
+      renderRows,
+    };
     if (!grouped) {
+      const { flat, shelved: shelvedGroup } = splitShelvedGroup(groups);
       return (
-        <ul className="flex flex-col">
-          {renderRows(
-            shelf,
-            shelfKey(shelf),
-            groups.flatMap((group) => group.rows),
-            false,
-          )}
-        </ul>
+        <>
+          {/* Beside a Shelved header, phone leaf rows take the header name's
+              column, as every row does once the list groups by project. */}
+          <ul
+            className={cn("flex flex-col", shelvedGroup !== undefined && "gtd-project-group-rows")}
+          >
+            {renderRows(shelf, shelfKey(shelf), flat, false)}
+          </ul>
+          {renderShelvedGroup(shelf, shelvedGroup, shelvedContext)}
+        </>
       );
     }
-    const groupIds = groups.filter((group) => !group.ungrouped).map((group) => group.projectId);
+    const groupIds = groups.filter(isProjectGroup).map((group) => group.projectId);
     // The shelf's sortable list is its groups that bb can reorder, in
     // rendered order: the personal project and any stale id are out — never
     // draggable, never a landing spot — while staying put where they render.
@@ -399,6 +417,7 @@ function InboxList({
       ? []
       : groupIds.filter((projectId) => orderedProjectIds.includes(projectId));
     const renderGroup = (group: ProjectGroupRows) => {
+      if (group.shelved === true) return renderShelvedGroup(shelf, group, shelvedContext);
       if (group.ungrouped) {
         // Carry `.gtd-project-group-rows` so phone leaf rows share the exact
         // left column with neighbouring grouped shelves.
@@ -552,6 +571,44 @@ function InboxList({
         </DndContext>
       </SettleWaitsContext.Provider>
     </MachineAppearanceProvider>
+  );
+}
+
+interface ShelvedGroupContext {
+  isGroupCollapsed: (key: string) => boolean;
+  toggleGroup: (key: string) => void;
+  isCompactViewport: boolean;
+  measureRef: (element: Element | null) => void;
+  headerIndex: ReadonlyMap<string, number>;
+  renderRows: (
+    shelf: InboxShelf,
+    key: string,
+    rows: readonly VisibleInboxRow[],
+    gapFirst: boolean,
+  ) => React.ReactNode;
+}
+
+/** A shelf's Shelved group, under its own folding header; nothing when the shelf has none. */
+function renderShelvedGroup(
+  shelf: InboxShelf,
+  group: ProjectGroupRows | undefined,
+  context: ShelvedGroupContext,
+) {
+  if (group === undefined) return null;
+  const key = groupCollapseKey(shelf, group.projectId);
+  return (
+    <ShelvedGroup
+      key={key}
+      families={group.families}
+      attention={group.attention}
+      expanded={!context.isGroupCollapsed(key)}
+      onToggle={() => context.toggleGroup(key)}
+      isCompactViewport={context.isCompactViewport}
+      measureRef={context.measureRef}
+      measureIndex={context.headerIndex.get(key)}
+    >
+      {context.renderRows(shelf, key, group.rows, true)}
+    </ShelvedGroup>
   );
 }
 
@@ -1026,18 +1083,33 @@ function useGroupedShelves(
   orderedProjectIds: readonly string[],
   personalProjectIds: ReadonlySet<string>,
   captainProjectIds: ReadonlySet<string>,
+  hiddenCaptainIds: ReadonlySet<string>,
+  needsYou: Readonly<Record<string, number>>,
 ) {
   return useMemo(() => {
-    const groupsFor = (shelf: InboxShelf): ProjectGroupRows[] =>
+    const groupsFor = (
+      shelf: InboxShelf,
+      rows: readonly VisibleInboxRow[] = shelves[shelf],
+    ): ProjectGroupRows[] =>
       groupRowsByProject(
-        shelves[shelf],
+        rows,
         orderedProjectIds,
         (projectId) => personalProjectIds.has(projectId),
         (projectId) => shelf === "captains" || captainProjectIds.has(projectId),
       );
+    // Hidden Captains trail their shelf in its Shelved group. One that needs
+    // the user has already risen to Next Action, so it is never shelved here.
+    // A hidden Captain with a Needs you item stays in the main list until it clears.
+    const captains = shelveHiddenFamilies(
+      shelves.captains,
+      shelvedCaptainIds(hiddenCaptainIds, needsYou),
+    );
     return {
       pinned: groupsFor("pinned"),
-      captains: groupsFor("captains"),
+      captains: [
+        ...groupsFor("captains", captains.shown),
+        ...(captains.shelved === null ? [] : [captains.shelved]),
+      ],
       nextAction: groupsFor("nextAction"),
       waiting: groupsFor("waiting"),
       slopcop: groupsFor("slopcop"),
@@ -1045,7 +1117,14 @@ function useGroupedShelves(
       snoozed: groupsFor("snoozed"),
       settled: groupsFor("settled"),
     };
-  }, [shelves, orderedProjectIds, personalProjectIds, captainProjectIds]);
+  }, [
+    shelves,
+    orderedProjectIds,
+    personalProjectIds,
+    captainProjectIds,
+    hiddenCaptainIds,
+    needsYou,
+  ]);
 }
 
 /**
@@ -1060,7 +1139,8 @@ function collectVisibleActiveRows(
 ) {
   return entries.flatMap(([shelf, groups]) =>
     groups.flatMap((group) =>
-      grouped && !group.ungrouped && isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
+      (group.shelved === true || (grouped && !group.ungrouped)) &&
+      isGroupCollapsed(groupCollapseKey(shelf, group.projectId))
         ? []
         : group.rows.map((row) => ({ shelf, row })),
     ),

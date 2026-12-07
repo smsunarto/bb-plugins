@@ -2,6 +2,7 @@ import { definePluginApp, experimental_THREAD_ACTION_GROUPS } from "@get-bb/plug
 import { ADOPT_ICON, ADOPT_LABEL, AdoptOverlay, adoptItem, useAdoptData } from "./adopt.tsx";
 import { CAPTAIN_OVERVIEW_TAB, NeedsYouBanner } from "./banner.tsx";
 import { CAPTAIN_HEADER_ROW_ORDER, CaptainHeaderRow } from "./header-row.tsx";
+import { HIDE_ICON, HIDE_TITLE, hideItem, useHideData } from "./hide.tsx";
 import { CaptainIconSettings } from "./icon-settings.tsx";
 // workaround:captain/panel-new-tab-intent begin
 import { watchNewTabClicks } from "./overview-default.ts";
@@ -12,6 +13,7 @@ import { CrewModelsSettings } from "./settings.tsx";
 /**
  * Registers the Needs you banner, the Overview tab, the crew model ladders and
  * Captain icons in Captain's settings, and Adopt into Captain in every thread menu.
+ * Each Captain's own menu also gets Hide or Unhide for the sidebar's Shelved group.
  */
 export default definePluginApp((app) => {
   // workaround:captain/panel-new-tab-intent begin
@@ -64,6 +66,17 @@ export default definePluginApp((app) => {
     order: 90,
     useData: useAdoptData,
     item: adoptItem,
+  });
+  // A Captain's own menu, the sidebar's right-click menu included: Hide moves
+  // it into the sidebar's Shelved group, Unhide brings it back.
+  app.slots.experimental_threadAction({
+    id: "hide",
+    title: HIDE_TITLE,
+    icon: HIDE_ICON,
+    group: experimental_THREAD_ACTION_GROUPS.organize,
+    order: 91,
+    useData: useHideData,
+    item: hideItem,
   });
   // The dialog that action opens; it outlives the menu and reads nothing until opened.
   app.slots.experimental_appOverlay({ id: "adopt", component: AdoptOverlay });

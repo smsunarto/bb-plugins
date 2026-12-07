@@ -139,6 +139,8 @@ describe("Captain storage migration histories", () => {
       "captains",
       "captain_repos",
       "captain_repos",
+      // A Captain hidden into the sidebar's Shelved group (BBP-309): hidden_at.
+      "captains",
     ]);
     expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
       askHead,

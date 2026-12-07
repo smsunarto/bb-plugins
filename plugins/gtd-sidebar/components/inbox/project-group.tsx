@@ -136,10 +136,64 @@ export function ProjectGroup({
   );
 }
 
+export const SHELVED_LABEL = "Shelved";
+
+/**
+ * The Captains shelf's Shelved group: the Captains the user hid, behind a
+ * header drawn like a project's. Folded by default; it carries no New thread,
+ * reorder menu, drag or drop, since it is no project.
+ */
+export function ShelvedGroup({
+  families,
+  attention,
+  expanded,
+  onToggle,
+  isCompactViewport,
+  measureRef,
+  measureIndex,
+  children,
+}: ShelvedGroupProps) {
+  return (
+    <div className="gtd-project-group" data-gtd-shelved-group="">
+      <ProjectGroupHeader
+        headerRef={measureRef}
+        measureIndex={measureIndex}
+        name={SHELVED_LABEL}
+        icon="Archive"
+        noun="Captains"
+        families={families}
+        attention={attention}
+        expanded={expanded}
+        isCompactViewport={isCompactViewport}
+        useTouchSheet={false}
+        isDropOver={false}
+        hasReorderMenu={false}
+        onToggle={onToggle}
+      />
+      <SlidingDisclosure open={expanded}>
+        <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
+      </SlidingDisclosure>
+    </div>
+  );
+}
+
+export interface ShelvedGroupProps extends HeaderMeasureProps {
+  families: number;
+  attention: number;
+  expanded: boolean;
+  onToggle: () => void;
+  isCompactViewport: boolean;
+  children: ReactNode;
+}
+
 interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   headerRef: (element: HTMLDivElement | null) => void;
   measureIndex: number | undefined;
   name: string;
+  /** The resting glyph before the name; the chevron replaces it on hover. */
+  icon?: IconName;
+  /** What the toggle's accessible name calls the group, after its name. */
+  noun?: string;
   families: number;
   attention: number;
   expanded: boolean;
@@ -151,7 +205,8 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Absent on parked shelves, which draw no New thread button. */
   onNewThread?: () => void;
   onSortablePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
-  longPressProps: ReturnType<typeof useIosLongPress<HTMLElement>>;
+  /** Absent on a header with no long-press sheet. */
+  longPressProps?: ReturnType<typeof useIosLongPress<HTMLElement>>;
 }
 
 const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
@@ -160,6 +215,8 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       headerRef,
       measureIndex,
       name,
+      icon = "Folder",
+      noun = "project",
       families,
       attention,
       expanded,
@@ -185,7 +242,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     const [toggleFocusVisible, setToggleFocusVisible] = useState(false);
     const showChevron = hovered || toggleFocusVisible;
     const count = attention > 0 ? `${attention} / ${families}` : `${families}`;
-    const toggleAriaLabel = `${name} project${expanded ? "" : `, ${spokenCount(families, attention)}`}`;
+    const toggleAriaLabel = `${name} ${noun}${expanded ? "" : `, ${spokenCount(families, attention)}`}`;
     const setCombinedRef = useCallback(
       (element: HTMLDivElement | null) => {
         headerRef(element);
@@ -242,8 +299,8 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
         >
           <span className="gtd-disclosure gtd-project-group-chevron">
             <Icon
-              key={showChevron ? "chevron" : "folder"}
-              name={showChevron ? "ChevronDown" : "Folder"}
+              key={showChevron ? "chevron" : icon}
+              name={showChevron ? "ChevronDown" : icon}
               className={cn(
                 "gtd-chevron-motion",
                 isCompactViewport ? "size-4" : "size-3",

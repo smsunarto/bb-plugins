@@ -2,6 +2,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   AlarmClockIcon,
   AnchorIcon,
+  Archive02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -25,6 +26,7 @@ import { cn } from "@bb-plugins/ui/utils";
 const ICON_MAP = {
   AlarmClock: AlarmClockIcon,
   Anchor: AnchorIcon,
+  Archive: Archive02Icon,
   ArrowTurnBackward: ArrowTurnBackwardIcon,
   Bot: BotIcon,
   Check: Tick02Icon,

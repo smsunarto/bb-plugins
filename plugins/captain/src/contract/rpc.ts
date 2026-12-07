@@ -518,6 +518,22 @@ export const captainContract = defineRpcContract({
     tags: () => [CAPTAINS_TAG],
   },
   /**
+   * The live Captains the user hid from the sidebar's main Captains list; gtd-sidebar
+   * draws them in a Shelved group. Change its copy of this method when this one changes.
+   */
+  hiddenCaptains: {
+    input: noInput,
+    output: z.object({ ids: z.array(threadId) }).strict(),
+    tags: () => [CAPTAINS_TAG],
+  },
+  /** Hide a live Captain from the sidebar's main Captains list, or show it again. */
+  setHidden: {
+    experimental_description:
+      "Hide a live Captain from the sidebar's main Captains list into its Shelved group, or show it again; nothing else about the Captain changes.",
+    input: z.object({ captainId: threadId, hidden: z.boolean() }).strict(),
+    output: z.object({ hidden: z.boolean() }).strict(),
+  },
+  /**
    * The bb projects the live Captains live in. t3-composer reads it to keep them out of
    * new-thread project choices; change its copy of this method when this one changes.
    */

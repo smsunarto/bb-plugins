@@ -105,6 +105,26 @@ export function captainsTables(db: Database) {
         for (const repo of captain.repos) putRepoRow(db, captain.threadId, repo);
       })();
     },
+    /** Live Captains the user hid into the sidebar's Shelved group, oldest first. */
+    hiddenCaptainIds(): string[] {
+      return db
+        .prepare<[], { thread_id: string }>(
+          `SELECT thread_id FROM captains WHERE archived_at IS NULL AND hidden_at IS NOT NULL
+           ORDER BY created_at, thread_id`,
+        )
+        .all()
+        .map((row) => row.thread_id);
+    },
+    /** Hide a live Captain at `at`, or show it again with null; an existing hide keeps its time. */
+    setCaptainHidden(threadId: string, at: number | null): void {
+      if (at === null) {
+        db.prepare("UPDATE captains SET hidden_at = NULL WHERE thread_id = ?").run(threadId);
+        return;
+      }
+      db.prepare(
+        "UPDATE captains SET hidden_at = COALESCE(hidden_at, ?) WHERE thread_id = ? AND archived_at IS NULL",
+      ).run(at, threadId);
+    },
     /** Archive a Captain; its icon goes with it, since only live Captains draw one. */
     archiveCaptain(threadId: string, at: number): void {
       db.transaction(() => {

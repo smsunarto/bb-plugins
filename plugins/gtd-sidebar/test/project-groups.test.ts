@@ -15,6 +15,9 @@ import {
   projectReorderArgs,
   settleProjectOrderDrop,
   settleProjectOrderOverride,
+  shelveHiddenFamilies,
+  shelvedCaptainIds,
+  SHELVED_GROUP_ID,
   shouldGroupByProject,
 } from "../lib/project-groups.ts";
 
@@ -320,10 +323,64 @@ describe("project groups", () => {
     assert.equal(groupCollapseKey("waiting", "one"), groupCollapseKey("waiting", "one"));
   });
 
-  it("starts only Settled groups folded", () => {
+  it("starts only Settled groups and the Captains shelf's Shelved group folded", () => {
     assert.equal(groupStartsCollapsed(groupCollapseKey("settled", "one")), true);
     assert.equal(groupStartsCollapsed(groupCollapseKey("snoozed", "one")), false);
     assert.equal(groupStartsCollapsed(groupCollapseKey("nextAction", "settled")), false);
+    assert.equal(groupStartsCollapsed(groupCollapseKey("captains", SHELVED_GROUP_ID)), true);
+    assert.equal(groupStartsCollapsed(groupCollapseKey("nextAction", SHELVED_GROUP_ID)), false);
+  });
+
+  describe("the Captains shelf's Shelved group", () => {
+    const captain = (id: string, overrides: Partial<PluginSidebarThread> = {}) =>
+      thread(id, { originPluginId: "captain", projectId: `proj_${id}`, ...overrides });
+    const crew = (id: string, parent: string) =>
+      thread(id, { originPluginId: "captain", parentThreadId: parent, projectId: "proj_work" });
+    const captainIds = new Set(["cap_a", "cap_b", "cap_c"]);
+    const captainRows = (threads: PluginSidebarThread[]) => {
+      const tree = buildInboxTree(threads, () => "active", { captainIds }).filter(
+        (node) => node.shelf === "captains",
+      );
+      return visibleInboxRows(tree, new Set());
+    };
+    const threads = [
+      captain("cap_a", { latestAttentionAt: 300 }),
+      crew("crew_a", "cap_a"),
+      captain("cap_b", { latestAttentionAt: 200 }),
+      crew("crew_b", "cap_b"),
+      captain("cap_c", { latestAttentionAt: 100 }),
+    ];
+
+    it("moves each hidden Captain with its crew into one trailing group", () => {
+      const all = captainRows(threads);
+      const { shown, shelved } = shelveHiddenFamilies(all, new Set(["cap_b", "cap_c"]));
+      assert.deepEqual(
+        shown.map((row) => row.node.thread.id),
+        all.map((row) => row.node.thread.id).filter((id) => ["cap_a", "crew_a"].includes(id)),
+      );
+      assert.ok(shelved !== null);
+      assert.equal(shelved.projectId, SHELVED_GROUP_ID);
+      assert.equal(shelved.shelved, true);
+      assert.equal(shelved.families, 2);
+      assert.deepEqual(
+        ids(shelved).filter((id) => id.startsWith("cap_")),
+        ["cap_b", "cap_c"],
+      );
+    });
+
+    it("keeps a hidden Captain with a Needs you item out of the group until it clears", () => {
+      const hidden = new Set(["cap_b", "cap_c"]);
+      assert.equal(shelvedCaptainIds(hidden, {}), hidden);
+      assert.equal(shelvedCaptainIds(hidden, { cap_b: 0, cap_a: 3 }), hidden);
+      assert.deepEqual([...shelvedCaptainIds(hidden, { cap_b: 2 })], ["cap_c"]);
+    });
+
+    it("draws no group when nothing on the shelf is hidden", () => {
+      const all = captainRows(threads);
+      const { shown, shelved } = shelveHiddenFamilies(all, new Set(["thr_elsewhere"]));
+      assert.equal(shelved, null);
+      assert.equal(shown.length, all.length);
+    });
   });
 
   it("treats every raised-hand status as needing the user", () => {

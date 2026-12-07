@@ -36,11 +36,13 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
   const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
   installTestPluginRuntime();
   const { createElement, useLayoutEffect } = await import("react");
-  const { disposeCaptainAvailability, useCaptainRoster } = await import("../hooks/use-captain.ts");
+  const { disposeCaptainAvailability, HIDDEN_CAPTAINS_CACHE_KEY, useCaptainRoster } =
+    await import("../hooks/use-captain.ts");
 
   afterEach(() => {
     cleanup();
     disposeCaptainAvailability();
+    localStorage.clear();
   });
 
   function thread(id: string, overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
@@ -75,10 +77,12 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
     threads,
     captainRunning,
     captainIds,
+    hiddenIds = [],
   }: {
     threads: readonly PluginSidebarThread[];
     captainRunning: boolean;
     captainIds: readonly string[];
+    hiddenIds?: readonly string[];
   }) {
     let captainsCalls = 0;
     let needsYouCalls = 0;
@@ -94,6 +98,7 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
         {
           "data-available": String(roster.available),
           "data-needs-you": JSON.stringify(roster.needsYou),
+          "data-hidden": [...roster.hiddenIds].join(","),
         },
         [...roster.captainIds].join(","),
       );
@@ -117,6 +122,7 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
             captainsCalls += 1;
             return { ids: [...captainIds] };
           },
+          hiddenCaptains: async () => ({ ids: [...hiddenIds] }),
           needsYou: async ({ keys }: { keys: string[] }) => {
             needsYouCalls += 1;
             return Object.fromEntries(keys.map((key) => [key, 2]));
@@ -188,6 +194,44 @@ if (process.env.GTD_CAPTAIN_REFETCH_TEST_CHILD !== "1") {
         assert.equal(view.captainsCalls, 2);
         assert.equal(view.needsYouCalls, 2);
       });
+    });
+  });
+
+  describe("useCaptainRoster hidden Captains", () => {
+    const hiddenOf = (view: ReturnType<typeof mountRoster>) =>
+      view.slot.container.querySelector("output")?.getAttribute("data-hidden");
+
+    it("reads Captain's hidden ids and keeps a copy for the next first paint", async () => {
+      const view = mountRoster({
+        threads: [thread("thr_a", { originPluginId: "captain" })],
+        captainRunning: true,
+        captainIds: ["thr_a"],
+        hiddenIds: ["thr_a"],
+      });
+      await waitFor(() => assert.equal(hiddenOf(view), "thr_a"));
+      assert.equal(localStorage.getItem(HIDDEN_CAPTAINS_CACHE_KEY), JSON.stringify(["thr_a"]));
+    });
+
+    it("draws the cached hidden ids before Captain answers, and Captain's answer replaces them", async () => {
+      localStorage.setItem(HIDDEN_CAPTAINS_CACHE_KEY, JSON.stringify(["thr_a", 7, "junk"]));
+      const offline = mountRoster({
+        threads: [thread("thr_a", { originPluginId: "captain" })],
+        captainRunning: false,
+        captainIds: [],
+      });
+      assert.equal(hiddenOf(offline), "thr_a");
+      cleanup();
+      disposeCaptainAvailability();
+
+      const online = mountRoster({
+        threads: [thread("thr_a", { originPluginId: "captain" })],
+        captainRunning: true,
+        captainIds: ["thr_a"],
+        hiddenIds: [],
+      });
+      assert.equal(hiddenOf(online), "thr_a");
+      await waitFor(() => assert.equal(hiddenOf(online), ""));
+      assert.equal(localStorage.getItem(HIDDEN_CAPTAINS_CACHE_KEY), "[]");
     });
   });
 }
