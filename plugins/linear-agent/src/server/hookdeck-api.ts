@@ -78,6 +78,10 @@ export type ConnectionResult =
 
 class ApiFailure extends Error {}
 
+/** `text` with every copy of `apiKey` replaced; an empty key leaves it whole. */
+const redact = (text: string, apiKey: string) =>
+  apiKey ? text.split(apiKey).join("[redacted]") : text;
+
 /** The CLI destination the plugin needs, or why `destination` is not it. */
 function mismatch(connection: string, destination: typeof Destination.Type): string | null {
   const path = destination.config?.path ?? null;
@@ -110,7 +114,7 @@ function client(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSig
       });
       text = await response.text();
     } catch (error) {
-      throw new ApiFailure(`Hookdeck API unreachable: ${(error as Error).message}`);
+      throw new ApiFailure(`Hookdeck API unreachable: ${redact((error as Error).message, apiKey)}`);
     }
     if (response.status === 401 || response.status === 403) {
       throw new ApiFailure(`Hookdeck rejected the API key (HTTP ${response.status})`);
@@ -118,7 +122,8 @@ function client(fetch: typeof globalThis.fetch, apiKey: string, signal: AbortSig
     if (!response.ok) {
       const message = Option.match(decodeMessage(text), {
         onNone: () => "",
-        onSome: (parsed) => `: ${parsed.message.slice(0, 300)}`,
+        // Redacted whole before the cut, so no part of an echoed key survives it.
+        onSome: (parsed) => `: ${redact(parsed.message, apiKey).slice(0, 300)}`,
       });
       throw new ApiFailure(
         `Hookdeck ${method} ${path.split("?")[0]} failed (HTTP ${response.status})${message}`,
@@ -253,10 +258,7 @@ export async function verifyOAuthSource(
   signal: AbortSignal,
 ): Promise<OAuthSourceResult> {
   // As the tunnel's own setup does, no error shows the key, whatever Hookdeck echoes.
-  const refuse = (error: string) => ({
-    ok: false as const,
-    error: request.apiKey ? error.split(request.apiKey).join("[redacted]") : error,
-  });
+  const refuse = (error: string) => ({ ok: false as const, error: redact(error, request.apiKey) });
   try {
     const found = await inspectOAuthSource(client(fetch, request.apiKey, signal), request);
     if (found.state === "ok") return { ok: true, ...found };

@@ -915,4 +915,26 @@ describe("bb linear install while Hookdeck changes under it", () => {
     expect(refused.stderr).toContain("[redacted]");
     expect(refused.stderr + refused.stdout).not.toContain(SECRETS.hookdeckApiKey);
   });
+
+  test("a key Hookdeck echoes across the message cutoff leaves no prefix", async () => {
+    const project = createProject();
+    let fail = false;
+    // The key starts 10 characters before the 300th, where the message is cut.
+    const message = `${"x".repeat(290)}${SECRETS.hookdeckApiKey} and more`;
+    const echoing: HookdeckApi = {
+      handle: (method, url, body) => {
+        if (fail && method === "GET" && url.startsWith("/sources?")) {
+          fail = false;
+          return { status: 503, body: { message } };
+        }
+        return project.handle(method, url, body);
+      },
+    };
+    const { harness } = await connected({ fetch: fakeLinear({ hookdeck: echoing }).fetch });
+    fail = true;
+    const refused = await harness.behavior.runCli(["install"]);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("HTTP 503");
+    expect(refused.stderr + refused.stdout).not.toContain(SECRETS.hookdeckApiKey.slice(0, 8));
+  });
 });
