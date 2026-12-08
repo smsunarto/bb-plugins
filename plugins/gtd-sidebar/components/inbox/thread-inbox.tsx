@@ -1611,9 +1611,10 @@ function Shelf({
 
 /**
  * One header for every shelf, collapsible or not, so a folded Waiting reads
- * exactly like a folded Snoozed. The count only shows while the shelf is
- * closed, where it is the shelf's whole footprint; a folded shelf with asks
- * carries its attention count so folding never hides them.
+ * exactly like a folded Snoozed. The label is the shelf's name alone (user
+ * feedback on BBP-326); a folded shelf's thread count stays in its accessible
+ * name, and a folded shelf with asks carries its visible attention count so
+ * folding never hides them.
  */
 function ShelfHeader({
   panelId,
@@ -1638,8 +1639,11 @@ function ShelfHeader({
   // tone, never the faintest text in the list. 12px/500 is Linear's section
   // label (BBP-310).
   const title = (
-    <span className="gtd-shelf-label text-xs font-medium text-muted-foreground">
-      {folded ? `${label} (${count})` : label}
+    <span
+      title={label}
+      className="gtd-shelf-label min-w-0 truncate text-xs font-medium text-muted-foreground"
+    >
+      {label}
     </span>
   );
   if (fold === undefined) {
@@ -1672,18 +1676,20 @@ function ShelfHeader({
         aria-expanded={fold.expanded}
         aria-controls={panelId}
         aria-label={
-          folded && attention > 0
-            ? `${label} (${count}), ${attention} ${attention === 1 ? "needs" : "need"} you`
+          folded
+            ? attention > 0
+              ? `${label} (${count}), ${attention} ${attention === 1 ? "needs" : "need"} you`
+              : `${label} (${count})`
             : undefined
         }
         // `cursor-pointer` is explicit because Tailwind v4's preflight gives a button `cursor: default`,
         // and the whole header is the hit target for collapsing the shelf.
         className={cn(
-          "gtd-shelf-toggle flex cursor-pointer items-center gap-2 pr-2 text-left",
+          "gtd-shelf-toggle flex min-w-0 cursor-pointer items-center gap-2 pr-2 text-left",
           isCompactViewport ? "min-h-11" : "h-7 pointer-coarse:h-11",
         )}
       >
-        <span className="flex items-center gap-0.5">
+        <span className="flex min-w-0 items-center gap-0.5">
           {title}
           {/* Linear's section disclosure: after the label, pointing down while
               the shelf is open and turning right as it folds. */}
@@ -1691,7 +1697,7 @@ function ShelfHeader({
             name="ChevronDown"
             aria-hidden
             className={cn(
-              "gtd-chevron-motion gtd-shelf-chevron",
+              "gtd-chevron-motion gtd-shelf-chevron shrink-0",
               isCompactViewport ? "size-4" : "size-3",
               folded && "-rotate-90",
             )}

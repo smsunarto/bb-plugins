@@ -26,7 +26,7 @@ the agent works. Every section shows the most recently updated thread first.
 
 You clear the list with two email verbs: **snooze** a thread until a wake time, or
 **settle** it when you are done. Settle archives the thread in bb, and bb's Undo toast
-brings it back. The Snoozed and Settled shelves collapse to one counted header each.
+brings it back. The Snoozed and Settled shelves collapse to one header each, named without a count.
 
 ## Install
 

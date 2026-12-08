@@ -20,6 +20,11 @@
 
 ### Patch Changes
 
+- A folded shelf's header shows only its name, such as `SlopCop` instead
+  of `SlopCop (13)`. Screen readers still hear the count, and a folded
+  shelf with asks keeps its needs-you badge. A shelf name too long for the
+  sidebar ends in an ellipsis instead of wrapping.
+
 - Renaming a thread in place no longer saves or cancels on the Enter or
   Escape that confirms a Chinese, Japanese or Korean input-method candidate
   in Safari, which sends that key after composition ends. Ported from bb
