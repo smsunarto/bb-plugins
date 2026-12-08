@@ -2455,7 +2455,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const view = mount(host);
       assert.deepEqual(
         view.slot.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-        ["Pinned", "Next Action", "Waiting", "Snoozed (1)", "Settled (1)"],
+        ["Pinned", "Next Action", "Waiting", "Snoozed", "Settled"],
       );
       const toggles = () =>
         ["Waiting", "Snoozed", "Settled"].map((label) => {
@@ -3567,7 +3567,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     function settledCount(slot: RenderedSlot): number {
       const header = slot.queryByRole("button", { name: /^Settled/ });
       if (header === null) return 0;
-      return Number(/\((\d+)\)/.exec(header.textContent ?? "")?.[1] ?? 0);
+      // The visible label is the bare name; the folded count lives in the
+      // toggle's accessible name.
+      return Number(/\((\d+)\)/.exec(header.getAttribute("aria-label") ?? "")?.[1] ?? 0);
     }
     /** Row ids on a shelf, in order. */
     function shelfIds(slot: RenderedSlot, shelf: string): string[] {
@@ -4266,13 +4268,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ),
         ["Pinned", "Captains", "Next Action", "Waiting", "Settled"],
       );
-      // Folding the Captains shelf shows its count AND the reused NeedsYouCount cue (3 + 1 = 4).
+      // Folding the Captains shelf keeps its label bare, names its count to
+      // screen readers, and shows the reused NeedsYouCount cue (3 + 1 = 4).
       const toggle = within(captainsRegion).getByRole("button", { name: "Captains" });
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(toggle.querySelector("[data-gtd-needs-you]"), null);
       fireEvent.click(toggle);
       assert.equal(toggle.getAttribute("aria-expanded"), "false");
       assert.equal(toggle.getAttribute("aria-label"), "Captains (3), 4 need you");
+      assert.equal(toggle.querySelector(".gtd-shelf-label")?.textContent, "Captains");
       assert.equal(toggle.querySelector("[data-gtd-needs-you]")?.textContent, "4");
       fireEvent.click(toggle);
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
