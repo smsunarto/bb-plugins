@@ -1982,3 +1982,56 @@ export function clearRoutines(host: CaptainHost, captainId: string): void {
   }
   host.automations.calls.length = 0;
 }
+
+export type CliJson = {
+  ok: boolean;
+  results: Record<string, unknown>[];
+  blockers: { reason: string; fix: string }[];
+};
+
+export function parseCliJson<T = CliJson>(stdout: string): T {
+  return JSON.parse(stdout) as T;
+}
+
+export type SessionTaskSpec = string | ({ key: string } & Partial<Omit<FakeTask, "key">>);
+
+/**
+ * Start a fake Captain host, spawn a Captain, optionally seed tasks/clear
+ * default routines, and return bound CLI/RPC/dispatch shortcuts.
+ */
+export async function captainSession(
+  options: FakeOptions & {
+    captainArgs?: string[];
+    tasks?: SessionTaskSpec[];
+    clearRoutines?: boolean;
+  } = {},
+) {
+  const { captainArgs, tasks, clearRoutines: dropRoutines, ...hostOptions } = options;
+  const host = await captainHost(hostOptions);
+  const captainId = await newCaptain(host, captainArgs);
+  if (dropRoutines) clearRoutines(host, captainId);
+  for (const task of tasks ?? []) {
+    if (typeof task === "string") host.addTask(task);
+    else {
+      const { key, ...overrides } = task;
+      host.addTask(key, overrides);
+    }
+  }
+  const run = (argv: string[], threadId?: string, cwd?: string) =>
+    host.harness.behavior.runCli(argv, {
+      ...(threadId !== undefined ? { threadId } : {}),
+      ...(cwd !== undefined ? { cwd } : {}),
+    });
+  const as = (argv: string[]) => run(argv, captainId);
+  const rpc = <T = unknown>(method: string, input: unknown = {}) =>
+    host.harness.behavior.callRpc(method, input) as Promise<T>;
+  const dispatch = async (key: string, role = "Implement", extra: string[] = []) => {
+    const result = await as(["dispatch", key, "--role", role, ...extra, "--json"]);
+    if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}${result.stderr}`);
+    const thread = String(parseCliJson(result.stdout).results[0]?.["thread"] ?? "");
+    if (!thread) throw new Error(`dispatch returned no thread: ${result.stdout}`);
+    return thread;
+  };
+  const invalidations = () => host.harness.inspection.experimental_rpcInvalidations.flat();
+  return { host, captainId, run, as, rpc, dispatch, invalidations };
+}

@@ -18,7 +18,7 @@ import {
   type ShipDataProvider,
   type ShipRepoInfo,
 } from "./ship-data.ts";
-import { captainHost, newCaptain } from "../../test/test-host.ts";
+import { captainHost, captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 function runCli(host: Awaited<ReturnType<typeof captainHost>>, args: string[], threadId: string) {
   return host.harness.behavior.runCli(args, { threadId });
@@ -1018,229 +1018,144 @@ describe("fail-closed verdict --ship classification", () => {
     });
   });
 
-  // One fresh captainHost per case: as a single test, these 13 hosts overran the 5s default under machine load.
   describe("fails closed on every error path without mutating Tasks or opening an ask", () => {
     const head = "e".repeat(40);
+    type FailCase = {
+      name: string;
+      key: string;
+      repoFile?: string | null;
+      description?: string;
+      provider?: Partial<ShipDataProvider> & { repoInfo?: ShipRepoInfo | Error };
+      setup?: (host: CaptainHost, captainId: string, taskId: string) => void;
+      expectedErr: string;
+    };
 
-    // 1. listTaskPullRequests throws
-    test("1. listTaskPullRequests throws", async () => {
-      const host = await captainHost({ shipData: makeProvider() });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      host.addTask("BBPLUGINS-30", { description: "Remote: direct ship\n" });
-      host.tasks.listTaskPullRequestsFails = true;
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-30", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("could not read pull requests");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 2. unavailableThreadIds names the Implement thread
-    test("2. unavailableThreadIds names the Implement thread", async () => {
-      const host = await captainHost({ shipData: makeProvider() });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask("BBPLUGINS-31", { description: "Remote: direct ship\n" });
-      attachImplement(host, captainId, task.id, "thr_asleep01", "crew/asleep");
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_asleep01"]);
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-31", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("pull request lookup unavailable for thr_asleep01");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 3. findPullRequestForHead throws
-    test("3. findPullRequestForHead throws", async () => {
-      const host = await captainHost({
-        shipData: makeProvider({
+    const cases: FailCase[] = [
+      {
+        name: "1. listTaskPullRequests throws",
+        key: "BBPLUGINS-30",
+        setup: (host) => {
+          host.tasks.listTaskPullRequestsFails = true;
+        },
+        expectedErr: "could not read pull requests",
+      },
+      {
+        name: "2. unavailableThreadIds names the Implement thread",
+        key: "BBPLUGINS-31",
+        setup: (host, captainId, taskId) => {
+          attachImplement(host, captainId, taskId, "thr_asleep01", "crew/asleep");
+          host.tasks.unavailablePullRequestThreads.set(taskId, ["thr_asleep01"]);
+        },
+        expectedErr: "pull request lookup unavailable for thr_asleep01",
+      },
+      {
+        name: "3. findPullRequestForHead throws",
+        key: "BBPLUGINS-32",
+        provider: {
           findPullRequestForHead: async () => {
             throw new Error("gh rate limited");
           },
-        }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      host.addTask("BBPLUGINS-32", { description: "Remote: direct ship\n" });
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-32", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("gh pr list on smsunarto/bb-plugins failed");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 4. Attached PR belongs to a different repo than prRepo
-    test("4. attached PR belongs to a different repo than prRepo", async () => {
-      const host = await captainHost({ shipData: makeProvider() });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask("BBPLUGINS-33", { description: "Remote: direct ship\n" });
-      host.tasks.pullRequests.set(task.id, [
-        {
-          url: "https://github.com/other/repo/pull/5",
-          number: 5,
-          title: "Wrong repo",
-          state: "open",
-          threadIds: [],
         },
-      ]);
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-33", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("belongs to other/repo, not smsunarto/bb-plugins");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 5. gh pr view fails on an attached PR -> refuses (never trusts Tasks PR)
-    test("5. gh pr view fails on an attached PR", async () => {
-      const host = await captainHost({
-        shipData: makeProvider({
+        expectedErr: "gh pr list on smsunarto/bb-plugins failed",
+      },
+      {
+        name: "4. attached PR belongs to a different repo than prRepo",
+        key: "BBPLUGINS-33",
+        setup: (host, _captainId, taskId) => {
+          host.tasks.pullRequests.set(taskId, [
+            { url: "https://github.com/other/repo/pull/5", number: 5, title: "Wrong repo", state: "open", threadIds: [] },
+          ]);
+        },
+        expectedErr: "belongs to other/repo, not smsunarto/bb-plugins",
+      },
+      {
+        name: "5. gh pr view fails on an attached PR",
+        key: "BBPLUGINS-34",
+        description: "",
+        provider: {
           readPullRequest: async () => {
             throw new Error("gh pr view 500");
           },
-        }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask("BBPLUGINS-34", {});
-      host.tasks.pullRequests.set(task.id, [
-        {
-          url: "https://github.com/smsunarto/bb-plugins/pull/12",
-          number: 12,
-          title: "Unverified",
-          state: "open",
-          threadIds: [],
         },
-      ]);
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-34", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("gh pr view #12 on smsunarto/bb-plugins failed");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 6. Snapshot capture (readCompare) fails -> refuses cleanly
-    test("6. snapshot capture (readCompare) fails", async () => {
-      const host = await captainHost({
-        shipData: makeProvider({
+        setup: (host, _captainId, taskId) => {
+          host.tasks.pullRequests.set(taskId, [
+            { url: "https://github.com/smsunarto/bb-plugins/pull/12", number: 12, title: "Unverified", state: "open", threadIds: [] },
+          ]);
+        },
+        expectedErr: "gh pr view #12 on smsunarto/bb-plugins failed",
+      },
+      {
+        name: "6. snapshot capture (readCompare) fails",
+        key: "BBPLUGINS-35",
+        provider: {
           readBranchHead: async () => head,
           readCompare: async () => {
             throw new Error("404 commit not found on remote");
           },
-        }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask("BBPLUGINS-35", { description: "Remote: direct ship\n" });
-      attachImplement(host, captainId, task.id, "thr_impl_cmp_fail", "crew/cmp-fail");
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-35", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("cannot capture ship snapshot");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
+        },
+        setup: (host, captainId, taskId) => attachImplement(host, captainId, taskId, "thr_impl_cmp_fail", "crew/cmp-fail"),
+        expectedErr: "cannot capture ship snapshot",
+      },
+      {
+        name: "7a. M1: crewSnapshot fails",
+        key: "BBPLUGINS-351",
+        provider: { readBranchHead: async () => head },
+        setup: (host, captainId, taskId) => {
+          attachImplement(host, captainId, taskId, "thr_impl_m1", "crew/x");
+          host.tasks.failing.add("crewSnapshot");
+        },
+        expectedErr: "could not read crew threads",
+      },
+      {
+        name: "7b. M1: no Implement crew branch",
+        key: "BBPLUGINS-352",
+        provider: { readBranchHead: async () => head },
+        expectedErr: "has no Implement crew branch",
+      },
+      {
+        name: "8. BBPLUGINS-36 negated Remote: line",
+        key: "BBPLUGINS-36",
+        description: "Remote: no direct ship\n",
+        expectedErr: 'brief Remote: line does not affirm "direct ship"',
+      },
+      {
+        name: "8. BBPLUGINS-361 negated Remote: line",
+        key: "BBPLUGINS-361",
+        description: "Remote: direct ship not allowed\n",
+        expectedErr: 'brief Remote: line does not affirm "direct ship"',
+      },
+      {
+        name: "8. BBPLUGINS-362 negated Remote: line",
+        key: "BBPLUGINS-362",
+        description: "Remote: direct ship? no, open a PR\n",
+        expectedErr: 'brief Remote: line does not affirm "direct ship"',
+      },
+      {
+        name: "9. BBPLUGINS-37 missing repo file",
+        key: "BBPLUGINS-37",
+        repoFile: null,
+        expectedErr: "has no Repo: <owner>/<repo> line",
+      },
+      {
+        name: "9. BBPLUGINS-38 multiple Repo: lines",
+        key: "BBPLUGINS-38",
+        repoFile: "Repo: smsunarto/a\nRepo: smsunarto/b\n",
+        expectedErr: "has 2 Repo: lines",
+      },
+      {
+        name: "9. BBPLUGINS-39 gh repo view error",
+        key: "BBPLUGINS-39",
+        provider: { repoInfo: new Error("gh auth failed") },
+        expectedErr: "gh repo view",
+      },
+    ];
 
-    // 7. M1: direct ship refuses when crewSnapshot fails or no Implement branch exists
-    test("7a. M1: crewSnapshot fails", async () => {
-      const host = await captainHost({
-        shipData: makeProvider({ readBranchHead: async () => head }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask("BBPLUGINS-351", { description: "Remote: direct ship\n" });
-      attachImplement(host, captainId, task.id, "thr_impl_m1", "crew/x");
-      host.tasks.failing.add("crewSnapshot");
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-351", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("could not read crew threads");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-    test("7b. M1: no Implement crew branch", async () => {
-      const host = await captainHost({
-        shipData: makeProvider({ readBranchHead: async () => head }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      host.addTask("BBPLUGINS-352", { description: "Remote: direct ship\n" });
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-352", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain("has no Implement crew branch");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 8. Negated or trailing-negation Remote: lines refuse without open PR
-    test.each([
-      ["BBPLUGINS-36", "Remote: no direct ship\n"],
-      ["BBPLUGINS-361", "Remote: direct ship not allowed\n"],
-      ["BBPLUGINS-362", "Remote: direct ship? no, open a PR\n"],
-    ] as const)("8. %s negated Remote: line", async (key, remote) => {
-      const host = await captainHost({ shipData: makeProvider() });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      host.addTask(key, { description: remote });
-      const res = await runCli(
-        host,
-        ["verdict", key, "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-      expect(res.exitCode, key).toBe(1);
-      expect(res.stderr, key).toContain('brief Remote: line does not affirm "direct ship"');
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    // 9. Missing repos/<KEY>.md & multiple Repo: lines & gh repo view error
-    test.each([
-      ["BBPLUGINS-37", null, undefined, "has no Repo: <owner>/<repo> line"],
-      ["BBPLUGINS-38", "Repo: smsunarto/a\nRepo: smsunarto/b\n", undefined, "has 2 Repo: lines"],
-      ["BBPLUGINS-39", "Repo: smsunarto/bb-plugins\n", new Error("gh auth failed"), "gh repo view"],
-    ] as const)("9. %s repo file or gh repo view", async (key, content, repoInfo, expectedErr) => {
-      const host = await captainHost({
-        shipData: makeProvider(repoInfo instanceof Error ? { repoInfo } : {}),
-      });
-      const captainId = await newCaptain(host);
-      if (content !== null) writeRepoFile(host, captainId, "BBPLUGINS", content);
-      host.addTask(key, { description: "Remote: direct ship\n" });
-      const res = await runCli(
-        host,
-        ["verdict", key, "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
+    test.each(cases)("$name", async ({ key, repoFile = "Repo: smsunarto/bb-plugins\n", description = "Remote: direct ship\n", provider, setup, expectedErr }) => {
+      const { host, captainId, as } = await captainSession({ shipData: makeProvider(provider) });
+      if (repoFile !== null) writeRepoFile(host, captainId, "BBPLUGINS", repoFile);
+      const task = host.addTask(key, description ? { description } : {});
+      setup?.(host, captainId, task.id);
+      const res = await as(["verdict", key, "review", "passed", "--head", head, "--ship"]);
       expect(res.exitCode, key).toBe(1);
       expect(res.stderr, key).toContain(expectedErr);
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
