@@ -1587,7 +1587,7 @@ function Shelf({
 } & HeaderMeasureProps) {
   const panelId = useId();
   return (
-    <section aria-label={label}>
+    <section aria-label={label} className="gtd-shelf">
       <ShelfHeader
         panelId={panelId}
         label={label}

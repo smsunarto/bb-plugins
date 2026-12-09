@@ -1189,13 +1189,6 @@
   initial-value: 0px;
 }
 
-/* Rows that a sticky header covers start fading at its lower edge. */
-@property --monokai-fade-top-inset {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-
 @supports (animation-timeline: scroll()) {
   .dark .overflow-auto,
   .dark .overflow-scroll,
@@ -1209,9 +1202,8 @@
       var(--monokai-fade-gate)
       linear-gradient(
         to bottom,
-        black var(--monokai-fade-top-inset),
-        transparent var(--monokai-fade-top-inset),
-        black calc(var(--monokai-fade-top-inset) + var(--monokai-fade-top)),
+        transparent,
+        black var(--monokai-fade-top),
         black calc(100% - var(--monokai-fade-bottom)),
         transparent
       ),
@@ -1255,29 +1247,22 @@
     animation: revert-layer;
   }
 
-  /* gtd-sidebar's shelf header pins over the top 36px of its list. Its fades
-   * take Linear's 44px bands: the top one grows over the first 44px of
-   * scroll, under the header, and the bottom one masks the last 44px. */
+  /* gtd-sidebar's list fades only at the bottom, over Linear's 44px band.
+   * Its top edge is the pinned shelf header, opaque in the sidebar's ground,
+   * so rows slide under it with no fade; a header the next shelf pushes out
+   * fades its own label (gtd-sidebar app.css). A top fade here cut through
+   * whatever the header left uncovered during that push (BBP-328). */
   .dark [data-gtd-sidebar-thread-list] > .overflow-y-auto {
-    --monokai-fade-top-inset: 36px;
     animation-name:
-      monokai-fade-gate, monokai-fade-gate, monokai-fade-top-band, monokai-fade-bottom-band,
-      monokai-fade-left, monokai-fade-right;
+      monokai-fade-gate, monokai-fade-gate, none, monokai-fade-bottom-band, monokai-fade-left,
+      monokai-fade-right;
     animation-range:
       normal,
       normal,
-      0 44px,
+      normal,
       calc(100% - 44px) 100%,
       0 24px,
       calc(100% - 24px) 100%;
-  }
-
-  /* A coarse pointer grows a folding shelf's pinned header to 52px (8px plus
-   * its 44px toggle), so the fade starts below it. */
-  @media (pointer: coarse) {
-    .dark [data-gtd-sidebar-thread-list] > .overflow-y-auto {
-      --monokai-fade-top-inset: 52px;
-    }
   }
 
   /* bb's composer is sticky at the bottom of the thread, so rows already
@@ -1308,15 +1293,6 @@
     }
     to {
       --monokai-fade-top: 24px;
-    }
-  }
-
-  @keyframes monokai-fade-top-band {
-    from {
-      --monokai-fade-top: 0px;
-    }
-    to {
-      --monokai-fade-top: 44px;
     }
   }
 
