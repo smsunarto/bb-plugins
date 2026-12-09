@@ -2114,7 +2114,7 @@ test("the row's PR link takes the banner's text-action press and hover, and the 
   expect(pr.classList.contains("shrink-0")).toBe(true);
   const title = slot.getByText("BBP-333 waits on ship");
   expect(title.classList.contains("truncate")).toBe(true);
-  // How much of the title stays on a narrow row is measured in Chromium: in-progress-layout.test.tsx.
+  // How much of the title stays on a narrow row is measured in Chromium: oneline-layout.test.tsx.
 });
 
 test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link and keep their click", async () => {
@@ -2671,7 +2671,7 @@ test("each in-progress row is one line: key beside title, a short status, full w
     `GAMESTUDIO-37${long}`,
     "GAMESTUDIO-13Agents can obtain a provider key without the user pasting it",
   ]);
-  // Whether they fit on one line is measured in Chromium: in-progress-layout.test.tsx.
+  // Whether they fit on one line is measured in Chromium: oneline-layout.test.tsx.
   // Each control's name starts with its visible label; the full wording is its tooltip.
   const ship = within(list).getByRole("button", {
     name: "Ready: open GAMESTUDIO-37's Implement thread",

@@ -13,7 +13,6 @@ import {
   CAPTAIN,
   EMPTY_DRIVE,
   EMPTY_TASKS,
-  createRpcRecorder,
   loadCaptainSlots,
   makeAsk,
   makeNote,
@@ -66,29 +65,25 @@ const results = (count: number) =>
     }),
   );
 
-function rpcFor(
-  asks: QueueItem[],
-  notes: NoteItem[],
-  log: ReturnType<typeof createRpcRecorder>["log"],
-) {
+function rpcFor(asks: QueueItem[], notes: NoteItem[]) {
   return {
-    captains: log("captains", () => ({ ids: [CAPTAIN] })),
-    asks: log("asks", () => ({ items: asks })),
-    crew: log("crew", () => ({ items: [] })),
-    notes: log("notes", () => ({ items: notes })),
-    activeTasks: log("activeTasks", () => EMPTY_TASKS),
-    tasks: log("tasks", () => EMPTY_TASKS),
-    routines: log("routines", () => ({ routines: [] })),
-    drive: log("drive", () => EMPTY_DRIVE),
-    dismissNote: log("dismissNote", ({ noteId }: { noteId: string }) => {
+    captains: () => ({ ids: [CAPTAIN] }),
+    asks: () => ({ items: asks }),
+    crew: () => ({ items: [] }),
+    notes: () => ({ items: notes }),
+    activeTasks: () => EMPTY_TASKS,
+    tasks: () => EMPTY_TASKS,
+    routines: () => ({ routines: [] }),
+    drive: () => EMPTY_DRIVE,
+    dismissNote: ({ noteId }: { noteId: string }) => {
       const index = notes.findIndex((each) => each.id === noteId);
       if (index !== -1) notes.splice(index, 1);
       return { dismissedAt: NOW };
-    }),
-    seeNote: log("seeNote", () => ({ seenAt: NOW })),
-    defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-    resolveAsk: log("resolveAsk", () => ({ state: "answered", warnings: [] })),
-    shipReview: log("shipReview", () => ({ summary: null, unavailableReason: "none" })),
+    },
+    seeNote: () => ({ seenAt: NOW }),
+    defer: () => ({ snoozedUntil: null, skipOrder: null }),
+    resolveAsk: () => ({ state: "answered", warnings: [] }),
+    shipReview: () => ({ summary: null, unavailableReason: "none" }),
   };
 }
 
@@ -338,11 +333,10 @@ test("an expired answer is not shown", async () => {
 });
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
-  const { log, inputsOf } = createRpcRecorder();
   const slot = renderSlot(overview as never, { threadId: CAPTAIN, environment: null } as never, {
     experimental_rpcContract: captainContract,
     pluginId: "captain",
-    rpc: rpcFor([decision], [answer, blocker], log) as never,
+    rpc: rpcFor([decision], [answer, blocker]) as never,
   });
   const section = await slot.findByTestId("captain-overview");
   await waitFor(() => expect(section.textContent).toContain("Dev Mac is offline"));
@@ -351,7 +345,11 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   act(() => slot.getByRole("button", { name: /Dev Mac is offline/u }).click());
   act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() =>
-    expect(inputsOf("dismissNote")).toEqual([{ captainId: CAPTAIN, noteId: "n3" }]),
+    expect(
+      slot.inspection.rpcCalls
+        .filter((call) => call.method === "dismissNote")
+        .map((call) => call.input),
+    ).toEqual([{ captainId: CAPTAIN, noteId: "n3" }]),
   );
 });
 

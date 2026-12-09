@@ -26,8 +26,6 @@ import {
   makeTaskItem,
 } from "./app-fixtures.ts";
 
-export { emptyTasks, HEAD };
-
 export const CAPTAIN = "thr_oneline_captain";
 export const NOW = Date.now();
 export const MINUTE = 60_000;

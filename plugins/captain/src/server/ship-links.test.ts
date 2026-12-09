@@ -252,19 +252,19 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       }),
     ).toBe("gh:smsunarto/bb-plugins:contributor-fork:fix/issue-1");
 
-    const invalidCases: [string, Partial<ShipPullRequest>][] = [
-      ["basecamp/omarchy", { headOwner: undefined }],
-      ["basecamp/omarchy", { headOwner: null }],
-      ["basecamp/omarchy", { headOwner: "   " }],
-      ["smsunarto/bb-plugins", { headBranch: undefined }],
-      ["smsunarto/bb-plugins", { headBranch: null }],
-      ["smsunarto/bb-plugins", { headBranch: "" }],
-      ["owner/repo/../../settings", {}],
-      ["smsunarto/bb-plugins", { headBranch: "bad:branch" }],
-      ["smsunarto/bb-plugins", { headOwner: "bad:owner" }],
+    const invalidCases: [string, string, Partial<ShipPullRequest>][] = [
+      ["missing headOwner", "basecamp/omarchy", { headOwner: undefined }],
+      ["null headOwner", "basecamp/omarchy", { headOwner: null }],
+      ["blank headOwner", "basecamp/omarchy", { headOwner: "   " }],
+      ["missing headBranch", "smsunarto/bb-plugins", { headBranch: undefined }],
+      ["null headBranch", "smsunarto/bb-plugins", { headBranch: null }],
+      ["empty headBranch", "smsunarto/bb-plugins", { headBranch: "" }],
+      ["traversal repo", "owner/repo/../../settings", {}],
+      ["colon in headBranch", "smsunarto/bb-plugins", { headBranch: "bad:branch" }],
+      ["colon in headOwner", "smsunarto/bb-plugins", { headOwner: "bad:owner" }],
     ];
-    for (const [repo, prPatch] of invalidCases) {
-      expect(derivePrChangeKey({ repo, pr: { ...sameRepo, ...prPatch } })).toBeNull();
+    for (const [label, repo, prPatch] of invalidCases) {
+      expect(derivePrChangeKey({ repo, pr: { ...sameRepo, ...prPatch } }), label).toBeNull();
     }
   });
 
@@ -344,13 +344,13 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     expect(githubCompareUrl("smsunarto/bb-plugins", "release/1.0", HEAD)).toBe(
       `https://github.com/smsunarto/bb-plugins/compare/release%2F1.0...${HEAD}`,
     );
-    for (const [repo, base, head] of [
-      ["owner/repo/../../settings", "main", HEAD],
-      ["owner/..", "main", HEAD],
-      ["smsunarto/bb-plugins", "", HEAD],
-      ["smsunarto/bb-plugins", "main", ""],
+    for (const [label, repo, base, head] of [
+      ["traversal repo", "owner/repo/../../settings", "main", HEAD],
+      ["dotdot repo", "owner/..", "main", HEAD],
+      ["empty base", "smsunarto/bb-plugins", "", HEAD],
+      ["empty head", "smsunarto/bb-plugins", "main", ""],
     ] as const) {
-      expect(githubCompareUrl(repo, base, head)).toBeNull();
+      expect(githubCompareUrl(repo, base, head), label).toBeNull();
     }
     expect(isSafeRepo("smsunarto/bb-plugins")).toBe(true);
     expect(isSafeRepo("owner/repo/../../settings")).toBe(false);
@@ -427,9 +427,9 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       label: "PR #300",
     });
 
-    for (const [repo, patch] of [
-      ["basecamp/omarchy", { headOwner: null }],
-      ["smsunarto/bb-plugins", { headBranch: null }],
+    for (const [label, repo, patch] of [
+      ["null headOwner", "basecamp/omarchy", { headOwner: null }],
+      ["null headBranch", "smsunarto/bb-plugins", { headBranch: null }],
     ] as const) {
       expect(
         buildSourceControlLink({
@@ -440,6 +440,7 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
           pr: { ...pr, ...patch },
           sourceControlKey: null,
         }),
+        label,
       ).toEqual({ kind: "external", href: pr.url, label: "PR #300" });
     }
 
@@ -536,32 +537,41 @@ describe("timeline-based message resolution", () => {
   });
 
   test("mutation check: subagent and suppress filters reject subagent-only and suppressed-only matches", () => {
-    const cases: TimelineSnapshotLike[] = [
-      {
-        rows: [
-          turnRow("turn_1", 10, 12, 900, 1_200),
-          assistantRow("turn_1", 13, 1_100, "Subagent report for BBP-185", {
-            parentToolCallId: "tc_sub",
-          }),
-        ],
-      },
-      {
-        rows: [
-          turnRow("turn_1", 10, 12, 900, 1_200, {
-            children: [assistantRow("turn_sub", 11, 1_050, "Subagent report for BBP-185")],
-          }),
-          assistantRow("turn_1", 14, 1_150, "All clear."),
-        ],
-      },
-      {
-        rows: [
-          turnRow("turn_1", 10, 12, 900, 1_200),
-          assistantRow("turn_1", 13, 1_150, "Suppressed BBP-185 message", { suppress: true }),
-        ],
-      },
+    const cases: [string, TimelineSnapshotLike][] = [
+      [
+        "subagent parentToolCallId",
+        {
+          rows: [
+            turnRow("turn_1", 10, 12, 900, 1_200),
+            assistantRow("turn_1", 13, 1_100, "Subagent report for BBP-185", {
+              parentToolCallId: "tc_sub",
+            }),
+          ],
+        },
+      ],
+      [
+        "nested subagent children",
+        {
+          rows: [
+            turnRow("turn_1", 10, 12, 900, 1_200, {
+              children: [assistantRow("turn_sub", 11, 1_050, "Subagent report for BBP-185")],
+            }),
+            assistantRow("turn_1", 14, 1_150, "All clear."),
+          ],
+        },
+      ],
+      [
+        "suppressed assistant row",
+        {
+          rows: [
+            turnRow("turn_1", 10, 12, 900, 1_200),
+            assistantRow("turn_1", 13, 1_150, "Suppressed BBP-185 message", { suppress: true }),
+          ],
+        },
+      ],
     ];
-    for (const timeline of cases) {
-      expect(resolveShipAskMessageFromTimeline(timeline, ask)).toBe(MESSAGE_SEQ_NONE);
+    for (const [label, timeline] of cases) {
+      expect(resolveShipAskMessageFromTimeline(timeline, ask), label).toBe(MESSAGE_SEQ_NONE);
     }
   });
 
@@ -602,8 +612,12 @@ describe("timeline-based message resolution", () => {
       ],
     };
     expect(extractCompletedTimelineTurns(failed)).toEqual([]);
-    for (const timeline of [failed, interrupted, pending]) {
-      expect(resolveShipAskMessageFromTimeline(timeline, ask)).toBeNull();
+    for (const [label, timeline] of [
+      ["failed turn", failed],
+      ["interrupted turn", interrupted],
+      ["pending turn", pending],
+    ] as const) {
+      expect(resolveShipAskMessageFromTimeline(timeline, ask), label).toBeNull();
     }
 
     const recovered: TimelineSnapshotLike = {

@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
@@ -1047,6 +1047,8 @@ describe("in-progress phone row layout", () => {
 // Ship ask loading placeholder heights (folded from ship-ask-heights.test.tsx)
 // ---------------------------------------------------------------------------
 describe("ship ask placeholders reserve the loaded height", () => {
+  afterEach(() => cleanup());
+
   const heightSummary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
     makeShipSummary({
       commits: [

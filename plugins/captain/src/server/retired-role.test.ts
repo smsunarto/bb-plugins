@@ -111,9 +111,9 @@ describe("a retired Plan role in stored data", () => {
   });
 
   test.each([
-    { label: "a plan crew row's session", deleteRow: false },
-    { label: "an old Plan child with no crew row, only its Plan attachment,", deleteRow: true },
-  ])("$label gets no role contract, even while a dispatch is pending", async ({ deleteRow }) => {
+    { label: "plan crew row", deleteRow: false },
+    { label: "plan attachment without row", deleteRow: true },
+  ])("$label: gets no role contract while dispatch is pending", async ({ deleteRow }) => {
     const ctx = await retiredHost();
     const { host, captainId, as, db } = ctx;
     const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");

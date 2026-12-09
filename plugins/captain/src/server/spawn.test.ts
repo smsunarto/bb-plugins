@@ -7,6 +7,7 @@ import {
   captainHost,
   captainSession,
   crewSpawns,
+  lastCrew,
   MAC_HOST,
   newCaptain,
   parseCliJson,
@@ -545,9 +546,6 @@ const AGY_RUNG = { providerId: "acp-antigravity", model: "gemini-4-neon", reason
 const CODEX_RUNG = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" };
 const TWO_RUNGS = { role: "implement" as const, rungs: [CLAUDE_RUNG, CODEX_RUNG] };
 const THREE_RUNGS = { role: "implement" as const, rungs: [CLAUDE_RUNG, AGY_RUNG, CODEX_RUNG] };
-
-const lastCrew = (host: CaptainHost) =>
-  [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
 
 const isAttached = (host: CaptainHost, taskId: string, threadId: string) =>
   host.tasks.taskThreads.some((row) => row.taskId === taskId && row.threadId === threadId);

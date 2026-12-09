@@ -1983,7 +1983,7 @@ export function clearRoutines(host: CaptainHost, captainId: string): void {
   host.automations.calls.length = 0;
 }
 
-export type CliJson = {
+type CliJson = {
   ok: boolean;
   results: Record<string, unknown>[];
   blockers: { reason: string; fix: string }[];
@@ -1993,7 +1993,7 @@ export function parseCliJson<T = CliJson>(stdout: string): T {
   return JSON.parse(stdout) as T;
 }
 
-export type SessionTaskSpec = string | ({ key: string } & Partial<Omit<FakeTask, "key">>);
+type SessionTaskSpec = string | ({ key: string } & Partial<Omit<FakeTask, "key">>);
 
 /**
  * Start a fake Captain host, spawn a Captain, optionally seed tasks/clear

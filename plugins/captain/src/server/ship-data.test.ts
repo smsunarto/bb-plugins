@@ -1040,7 +1040,7 @@ describe("fail-closed verdict --ship classification", () => {
         expectedErr: "could not read pull requests",
       },
       {
-        name: "2. unavailableThreadIds names the Implement thread",
+        name: "2. unavailableThreadIds names thread",
         key: "BBPLUGINS-31",
         setup: (host, captainId, taskId) => {
           attachImplement(host, captainId, taskId, "thr_asleep01", "crew/asleep");
@@ -1059,7 +1059,7 @@ describe("fail-closed verdict --ship classification", () => {
         expectedErr: "gh pr list on smsunarto/bb-plugins failed",
       },
       {
-        name: "4. attached PR belongs to a different repo than prRepo",
+        name: "4. attached PR wrong repo",
         key: "BBPLUGINS-33",
         setup: (host, _captainId, taskId) => {
           host.tasks.pullRequests.set(taskId, [
@@ -1075,7 +1075,7 @@ describe("fail-closed verdict --ship classification", () => {
         expectedErr: "belongs to other/repo, not smsunarto/bb-plugins",
       },
       {
-        name: "5. gh pr view fails on an attached PR",
+        name: "5. gh pr view fails on attached PR",
         key: "BBPLUGINS-34",
         description: "",
         provider: {
@@ -1097,7 +1097,7 @@ describe("fail-closed verdict --ship classification", () => {
         expectedErr: "gh pr view #12 on smsunarto/bb-plugins failed",
       },
       {
-        name: "6. snapshot capture (readCompare) fails",
+        name: "6. readCompare snapshot fails",
         key: "BBPLUGINS-35",
         provider: {
           readBranchHead: async () => head,
@@ -1110,7 +1110,7 @@ describe("fail-closed verdict --ship classification", () => {
         expectedErr: "cannot capture ship snapshot",
       },
       {
-        name: "7a. M1: crewSnapshot fails",
+        name: "7a. M1 crewSnapshot fails",
         key: "BBPLUGINS-351",
         provider: { readBranchHead: async () => head },
         setup: (host, captainId, taskId) => {
@@ -1120,43 +1120,43 @@ describe("fail-closed verdict --ship classification", () => {
         expectedErr: "could not read crew threads",
       },
       {
-        name: "7b. M1: no Implement crew branch",
+        name: "7b. M1 no Implement crew branch",
         key: "BBPLUGINS-352",
         provider: { readBranchHead: async () => head },
         expectedErr: "has no Implement crew branch",
       },
       {
-        name: "8. BBPLUGINS-36 negated Remote: line",
+        name: "8a. BBPLUGINS-36 negated Remote",
         key: "BBPLUGINS-36",
         description: "Remote: no direct ship\n",
         expectedErr: 'brief Remote: line does not affirm "direct ship"',
       },
       {
-        name: "8. BBPLUGINS-361 negated Remote: line",
+        name: "8b. BBPLUGINS-361 negated Remote",
         key: "BBPLUGINS-361",
         description: "Remote: direct ship not allowed\n",
         expectedErr: 'brief Remote: line does not affirm "direct ship"',
       },
       {
-        name: "8. BBPLUGINS-362 negated Remote: line",
+        name: "8c. BBPLUGINS-362 negated Remote",
         key: "BBPLUGINS-362",
         description: "Remote: direct ship? no, open a PR\n",
         expectedErr: 'brief Remote: line does not affirm "direct ship"',
       },
       {
-        name: "9. BBPLUGINS-37 missing repo file",
+        name: "9a. BBPLUGINS-37 missing Repo",
         key: "BBPLUGINS-37",
         repoFile: null,
         expectedErr: "has no Repo: <owner>/<repo> line",
       },
       {
-        name: "9. BBPLUGINS-38 multiple Repo: lines",
+        name: "9b. BBPLUGINS-38 multiple Repo",
         key: "BBPLUGINS-38",
         repoFile: "Repo: smsunarto/a\nRepo: smsunarto/b\n",
         expectedErr: "has 2 Repo: lines",
       },
       {
-        name: "9. BBPLUGINS-39 gh repo view error",
+        name: "9c. BBPLUGINS-39 gh repo view fail",
         key: "BBPLUGINS-39",
         provider: { repoInfo: new Error("gh auth failed") },
         expectedErr: "gh repo view",

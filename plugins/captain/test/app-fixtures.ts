@@ -19,7 +19,7 @@ import { resetDraftCache } from "../src/app/other-drafts.ts";
 
 export const CAPTAIN = "thr_captain";
 export const SHIP_HEAD = "a".repeat(40);
-export const SHIP_MERGE_BASE = "b".repeat(40);
+const SHIP_MERGE_BASE = "b".repeat(40);
 
 export const EMPTY_TASKS = {
   tasks: [] as CaptainTaskItem[],
@@ -35,21 +35,6 @@ export const EMPTY_DRIVE = {
   files: [] as DriveFileItem[],
   folder: null as string | null,
 };
-
-export type RpcCall = { method: string; input: unknown };
-
-export function createRpcRecorder() {
-  const calls: RpcCall[] = [];
-  const log =
-    <T>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const of = (method: string) => calls.filter((call) => call.method === method);
-  const inputsOf = (method: string) => of(method).map((call) => call.input);
-  return { calls, log, of, inputsOf };
-}
 
 export function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
   const id = overrides.id ?? "a1";
@@ -254,7 +239,7 @@ export async function loadCaptainSlots() {
   };
 }
 
-export type CaptainSlots = Awaited<ReturnType<typeof loadCaptainSlots>>;
+type CaptainSlots = Awaited<ReturnType<typeof loadCaptainSlots>>;
 
 export function cleanupBannerTest(): void {
   stopFormPoll();
@@ -265,7 +250,7 @@ export function cleanupBannerTest(): void {
   resetDraftCache();
 }
 
-export type RenderBannerOptions = {
+type RenderBannerOptions = {
   threadId?: string;
   captains?: string[];
   asks?: QueueItem[] | (() => QueueItem[]);
@@ -284,16 +269,13 @@ export type RenderBannerOptions = {
 const readList = <T>(source?: T[] | (() => T[])): T[] =>
   typeof source === "function" ? source() : (source ?? []);
 
-function buildBannerRpc(
-  log: ReturnType<typeof createRpcRecorder>["log"],
-  options: RenderBannerOptions,
-) {
-  const rpc: Record<string, (...args: never[]) => unknown> = {
-    captains: log("captains", () => ({ ids: options.captains ?? [CAPTAIN] })),
-    asks: log("asks", () => ({ items: readList(options.asks) })),
-    crew: log("crew", () => ({ items: readList(options.crew) })),
-    notes: log("notes", () => ({ items: readList(options.notes) })),
-    activeTasks: log("activeTasks", () => {
+function buildBannerRpc(options: RenderBannerOptions) {
+  return {
+    captains: () => ({ ids: options.captains ?? [CAPTAIN] }),
+    asks: () => ({ items: readList(options.asks) }),
+    crew: () => ({ items: readList(options.crew) }),
+    notes: () => ({ items: readList(options.notes) }),
+    activeTasks: () => {
       const list = readList(options.tasks);
       return {
         tasks: list,
@@ -302,32 +284,28 @@ function buildBannerRpc(
         crewError: null,
         unavailable: [],
       };
-    }),
-    resolveAsk: log("resolveAsk", () => ({ state: "answered", warnings: [] })),
-    defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-    dismiss: log("dismiss", () => ({ dismissedAt: Date.now() })),
-    seeNote: log("seeNote", () => ({ seenAt: Date.now() })),
-    dismissNote: log("dismissNote", () => ({ dismissedAt: Date.now() })),
-    reopenBrowser: log("reopenBrowser", () => ({ state: "sent" })),
-    shipReview: log("shipReview", () => ({ summary: null, unavailableReason: "no test fixture" })),
-    shipDiff: log("shipDiff", () => ({
+    },
+    resolveAsk: () => ({ state: "answered", warnings: [] }),
+    defer: () => ({ snoozedUntil: null, skipOrder: null }),
+    dismiss: () => ({ dismissedAt: Date.now() }),
+    seeNote: () => ({ seenAt: Date.now() }),
+    dismissNote: () => ({ dismissedAt: Date.now() }),
+    reopenBrowser: () => ({ state: "sent" }),
+    shipReview: () => ({ summary: null, unavailableReason: "no test fixture" }),
+    shipDiff: () => ({
       head: null,
       files: [],
       truncated: false,
       unavailableReason: "no diff fixture",
-    })),
+    }),
+    ...options.rpc,
   };
-  for (const [method, handler] of Object.entries(options.rpc ?? {})) {
-    rpc[method] = log(method, handler);
-  }
-  return rpc;
 }
 
 export function renderCaptainBanner(
   banner: CaptainSlots["banner"],
   options: RenderBannerOptions = {},
 ) {
-  const recorder = createRpcRecorder();
   const extra: Record<string, unknown> = {};
   if (options.pluginId !== undefined) extra["pluginId"] = options.pluginId;
   if (options.context !== undefined) extra["context"] = options.context;
@@ -341,10 +319,13 @@ export function renderCaptainBanner(
     composer: { scope: { kind: "thread", threadId: options.threadId ?? CAPTAIN } },
     experimental_panel: { openTab: () => true },
     openUrl: options.openUrl ?? (() => true),
-    rpc: buildBannerRpc(recorder.log, options) as never,
+    rpc: buildBannerRpc(options) as never,
     ...extra,
   });
-  return { slot, ...recorder };
+  const calls = slot.inspection.rpcCalls;
+  const of = (method: string) => calls.filter((call) => call.method === method);
+  const inputsOf = (method: string) => of(method).map((call) => call.input);
+  return { slot, calls, of, inputsOf };
 }
 
 export function deferred<T = void>() {

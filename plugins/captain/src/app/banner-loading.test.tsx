@@ -19,6 +19,7 @@ import {
   loadCaptainSlots,
   makeAsk,
   makeNote,
+  renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 
 const { banner, crewModels, captainIcons } = await loadCaptainSlots();
@@ -38,24 +39,8 @@ const sampleNote: NoteItem = makeNote({
 
 const restores: (() => void)[] = [];
 
-function mountBanner(threadId: string, rpc: Record<string, unknown>, bare = false) {
-  return renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    pluginId: "captain",
-    composer: { scope: { kind: "thread", threadId } },
-    experimental_panel: { openTab: () => true },
-    rpc: (bare
-      ? rpc
-      : {
-          captains: () => ({ ids: [CAPTAIN] }),
-          asks: () => ({ items: [] }),
-          crew: () => ({ items: [] }),
-          notes: () => ({ items: [] }),
-          activeTasks: () => EMPTY_TASKS,
-          ...rpc,
-        }) as never,
-  });
-}
+const mount = (threadId: string, rpc: Record<string, (...args: never[]) => unknown> = {}) =>
+  renderCaptainBanner(banner, { threadId, pluginId: "captain", rpc }).slot;
 
 function installResizeObserver(heightFor: (target: Element) => number) {
   const original = globalThis.ResizeObserver;
@@ -174,7 +159,7 @@ function mountDeferredAll() {
       called.add(name);
       return p;
     };
-  const slot = mountBanner(CAPTAIN, {
+  const slot = mount(CAPTAIN, {
     asks: track("asks", asks.promise),
     crew: track("crew", crew.promise),
     notes: track("notes", notes.promise),
@@ -200,7 +185,7 @@ test("cold visit reserves a non-zero loading row and smoothly transitions into t
           : 0,
     observerHeight: (el) => (isLoading(el) ? effectiveReservedHeight(el as HTMLElement) : 130),
   });
-  const slot = mountBanner(CAPTAIN, { asks: () => asks.promise });
+  const slot = mount(CAPTAIN, { asks: () => asks.promise });
   const placeholder = await slot.findByTestId("captain-banner-loading");
   expect(effectiveReservedHeight(placeholder)).toBeGreaterThanOrEqual(32);
   expect(placeholder.getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
@@ -225,7 +210,7 @@ test("cold visit skips the height transition under prefers-reduced-motion: reduc
       isLoading(el) ? 32 : el.getAttribute("data-testid") === "captain-needs-you" ? 130 : 0,
     observerHeight: (el) => (isLoading(el) ? 32 : 130),
   });
-  const slot = mountBanner(CAPTAIN, { asks: () => asks.promise });
+  const slot = mount(CAPTAIN, { asks: () => asks.promise });
   await slot.findByTestId("captain-banner-loading");
   await act(async () => asks.resolve({ items: [decision] }));
   await slot.findByTestId("captain-needs-you");
@@ -238,7 +223,7 @@ test("warm visit with a tall 423px card restores its measured height verbatim wi
       isLoading(el) || el.getAttribute("data-testid") === "captain-needs-you" ? 423 : 0,
     observerHeight: () => 423,
   });
-  const first = mountBanner(CAPTAIN, { asks: () => ({ items: [decision] }) });
+  const first = mount(CAPTAIN, { asks: () => ({ items: [decision] }) });
   await first.findByTestId("captain-needs-you");
   await waitFor(() => {
     const saved = window.localStorage.getItem(layoutKey());
@@ -249,7 +234,7 @@ test("warm visit with a tall 423px card restores its measured height verbatim wi
 
   const captains = deferred<{ ids: string[] }>();
   const asks = deferred<{ items: QueueItem[] }>();
-  const reload = mountBanner(CAPTAIN, {
+  const reload = mount(CAPTAIN, {
     captains: () => captains.promise,
     asks: () => asks.promise,
   });
@@ -306,7 +291,7 @@ test("leaving a loading Captain and switching to an already-loaded Captain does 
           : 0,
     observerHeight: (el) => (isLoading(el) ? effectiveReservedHeight(el as HTMLElement) : 114),
   });
-  const slot = mountBanner(captainB, {
+  const slot = mount(captainB, {
     captains: () => ({ ids: [captainA, captainB] }),
     asks: ({ captainId }: { captainId: string }) =>
       captainId === captainA ? asksA.promise : { items: [decision] },
@@ -355,7 +340,7 @@ test("waits for notes to load before showing All clear or persisting an empty la
 test("shows no busy placeholder when the captains RPC fails, and clears cache when archived", async () => {
   seedLayout({ askCount: 1, height: 148, hasHeader: true });
   const captains = deferred<{ ids: string[] }>();
-  const failed = mountBanner(CAPTAIN, { captains: () => captains.promise }, true);
+  const failed = mount(CAPTAIN, { captains: () => captains.promise });
   expect(failed.getByTestId("captain-banner-loading").style.minHeight).toBe("148px");
 
   await act(async () => {
@@ -370,7 +355,7 @@ test("shows no busy placeholder when the captains RPC fails, and clears cache wh
   expect(window.localStorage.getItem(layoutKey())).not.toBeNull();
   cleanup();
 
-  const archived = mountBanner(CAPTAIN, { captains: () => ({ ids: [] }) }, true);
+  const archived = mount(CAPTAIN, { captains: () => ({ ids: [] }) });
   await waitFor(() => {
     expect(archived.queryByTestId("captain-banner-loading")).toBeNull();
     expect(window.localStorage.getItem(layoutKey())).toBeNull();
@@ -379,7 +364,7 @@ test("shows no busy placeholder when the captains RPC fails, and clears cache wh
 
 test("idle placeholder restores its saved measured height (e.g. 44px on touch)", async () => {
   installResizeObserver(() => 44);
-  const first = mountBanner(CAPTAIN, {});
+  const first = mount(CAPTAIN);
   await first.findByText("All clear");
   await waitFor(() => {
     const saved = window.localStorage.getItem(layoutKey());
@@ -389,7 +374,7 @@ test("idle placeholder restores its saved measured height (e.g. 44px on touch)",
   cleanup();
 
   const asks = deferred<{ items: QueueItem[] }>();
-  const reload = mountBanner(CAPTAIN, { asks: () => asks.promise });
+  const reload = mount(CAPTAIN, { asks: () => asks.promise });
   const placeholder = await reload.findByTestId("captain-banner-loading");
   expect(placeholder.getAttribute("data-reserved-asks")).toBe("0");
   expect(placeholder.style.minHeight).toBe("44px");
@@ -409,7 +394,7 @@ test("makes zero localStorage reads on a non-Captain thread even when storage ha
 
   // 1. Non-Captain thread with non-empty localStorage: zero getItem calls while captains loads and after.
   const captains = deferred<{ ids: string[] }>();
-  const ordinary = mountBanner("thr_ordinary", { captains: () => captains.promise }, true);
+  const ordinary = mount("thr_ordinary", { captains: () => captains.promise });
   expect(getItem).not.toHaveBeenCalled();
 
   await act(async () => captains.resolve({ ids: [CAPTAIN] }));
@@ -423,7 +408,7 @@ test("makes zero localStorage reads on a non-Captain thread even when storage ha
   seedLayout({ askCount: 1, height: 130, hasHeader: true });
   getItem.mockClear();
   const captainsPending = deferred<{ ids: string[] }>();
-  const cachedAsk = mountBanner(CAPTAIN, { captains: () => captainsPending.promise }, true);
+  const cachedAsk = mount(CAPTAIN, { captains: () => captainsPending.promise });
   expect(cachedAsk.getByTestId("captain-banner-loading").style.minHeight).toBe("130px");
   expect(getItem.mock.calls.filter(([key]) => String(key).includes("banner-in-progress"))).toEqual(
     [],

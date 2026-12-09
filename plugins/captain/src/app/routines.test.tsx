@@ -49,8 +49,7 @@ const refusedSave = (reason: string, fix = "x", stale = false): SaveRoutineResul
 });
 
 async function openNewRoutine(section: HTMLElement) {
-  const buttons = await within(section).findAllByRole("button", { name: "New routine" });
-  fireEvent.click(buttons[0]!);
+  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
   return within(section).findByRole("form", { name: "New routine" });
 }
 
@@ -566,7 +565,8 @@ test("a save that finishes after its draft was replaced leaves the new draft alo
   const section = await routinesSection();
   let form = await submitNewRoutine(section, "Draft A", "A");
   fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
-  form = await openNewRoutine(section);
+  fireEvent.click(within(section).getAllByRole("button", { name: "New routine" })[0]!);
+  form = await within(section).findByRole("form", { name: "New routine" });
   fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Draft B" } });
   pending.resolve({ ok: true, routine: saved({ id: "r9", name: "Draft A" }) });
   await new Promise((settle) => setTimeout(settle, 50));

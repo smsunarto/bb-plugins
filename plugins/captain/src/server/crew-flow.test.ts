@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { captainSession, parseCliJson, type CliJson } from "../../test/test-host.ts";
+import { captainSession, parseCliJson } from "../../test/test-host.ts";
 
 type StatusJson = {
   ok: boolean;
@@ -45,7 +45,7 @@ describe("crew flow end to end", () => {
         host.sent.length = 0;
         const res = await run(["report", taskKey, "--body", body, "--json"], threadId);
         expect(res.exitCode, res.stderr).toBe(0);
-        expect(parseCliJson<CliJson>(res.stdout).results[0]).toMatchObject({
+        expect(parseCliJson(res.stdout).results[0]).toMatchObject({
           id: taskKey,
           ok: true,
           state: "reported",
@@ -75,7 +75,7 @@ describe("crew flow end to end", () => {
         "--json",
       ]);
       expect(created.exitCode).toBe(0);
-      const createdBody = parseCliJson<CliJson>(created.stdout);
+      const createdBody = parseCliJson(created.stdout);
       expect(createdBody.ok).toBe(true);
       const taskKey = String(createdBody.results[0]?.["id"] ?? "");
       expect(taskKey).toMatch(/^BBPLUGINS-\d+$/u);
@@ -100,7 +100,7 @@ describe("crew flow end to end", () => {
       host.setNow(10_000);
       const implDispatch = await as(["dispatch", taskKey, "--role", "Implement", "--json"]);
       expect(implDispatch.exitCode).toBe(0);
-      const implBody = parseCliJson<CliJson>(implDispatch.stdout);
+      const implBody = parseCliJson(implDispatch.stdout);
       const implThreadId = String(implBody.results[0]?.["thread"] ?? "");
       expect(implThreadId).toMatch(/^thr_/u);
       expect(implBody.results[0]).toMatchObject({
@@ -161,7 +161,7 @@ describe("crew flow end to end", () => {
       host.setNow(30_000);
       const reviewDispatch = await as(["dispatch", taskKey, "--role", "Review", "--json"]);
       expect(reviewDispatch.exitCode).toBe(0);
-      const reviewBody = parseCliJson<CliJson>(reviewDispatch.stdout);
+      const reviewBody = parseCliJson(reviewDispatch.stdout);
       const reviewThreadId = String(reviewBody.results[0]?.["thread"] ?? "");
       expect(reviewThreadId).toMatch(/^thr_/u);
       expect(reviewThreadId).not.toBe(implThreadId);
@@ -205,7 +205,7 @@ describe("crew flow end to end", () => {
         "--json",
       ]);
       expect(verdict.exitCode).toBe(0);
-      expect(parseCliJson<CliJson>(verdict.stdout).results[0]).toMatchObject({
+      expect(parseCliJson(verdict.stdout).results[0]).toMatchObject({
         id: taskKey,
         ok: true,
         state: "recorded",
