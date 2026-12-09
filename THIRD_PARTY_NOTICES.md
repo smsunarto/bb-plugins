@@ -106,8 +106,7 @@ Source: <https://github.com/steipete/CodexBar>
 `plugins/agentation` bundles `agentation` into `dist/app.js`, from a **modified
 copy** kept at `plugins/agentation/vendor/agentation`. The changes are recorded
 in `plugins/agentation/vendor/agentation.patch` and explained in that
-directory's README; upstream's own `LICENSE` and `README.md` travel with the
-copy unchanged.
+directory's README; upstream's own `LICENSE` travels with the copy unchanged.
 
 That package uses the [**PolyForm Shield License 1.0.0**](https://polyformproject.org/licenses/shield/1.0.0/),
 not MIT. It permits use, modification, and redistribution, but not use in a
