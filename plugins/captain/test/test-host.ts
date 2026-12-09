@@ -1811,7 +1811,7 @@ export async function captainHost(options: FakeOptions = {}) {
     /** Call an RPC on the current plugin instance, the reloaded one after `reload`. */
     callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),
     /** Run a CLI command on the current plugin instance, the reloaded one after `reload`. */
-    runCli: (argv: string[], options: { threadId?: string } = {}) =>
+    runCli: (argv: string[], options: { threadId?: string; cwd?: string } = {}) =>
       current.harness.behavior.runCli(argv, options),
     /** Add a thread to the fake bb, such as a crew child of a Captain. */
     addThread: (overrides: Partial<Thread> & { id: string }) => addFakeThread(state, overrides),
@@ -2018,13 +2018,13 @@ export async function captainSession(
     }
   }
   const run = (argv: string[], threadId?: string, cwd?: string) =>
-    host.harness.behavior.runCli(argv, {
+    host.runCli(argv, {
       ...(threadId !== undefined ? { threadId } : {}),
       ...(cwd !== undefined ? { cwd } : {}),
     });
   const as = (argv: string[]) => run(argv, captainId);
   const rpc = <T = unknown>(method: string, input: unknown = {}) =>
-    host.harness.behavior.callRpc(method, input) as Promise<T>;
+    host.callRpc(method, input) as Promise<T>;
   const dispatch = async (key: string, role = "Implement", extra: string[] = []) => {
     const result = await as(["dispatch", key, "--role", role, ...extra, "--json"]);
     if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}${result.stderr}`);
@@ -2032,7 +2032,7 @@ export async function captainSession(
     if (!thread) throw new Error(`dispatch returned no thread: ${result.stdout}`);
     return thread;
   };
-  const invalidations = () => host.harness.inspection.experimental_rpcInvalidations.flat();
+  const invalidations = () => host.rpcInvalidations().flat();
   return { host, captainId, run, as, rpc, dispatch, invalidations };
 }
 

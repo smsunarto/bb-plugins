@@ -7,10 +7,11 @@ import { Refusal } from "./output.ts";
 import type { RoutineOwner } from "./routines.ts";
 import {
   captainHost,
-  clearRoutines,
+  captainSession,
   deferred,
   newCaptain,
   type CaptainHost,
+  type FakeOptions,
 } from "../../test/test-host.ts";
 
 const SWEEP = {
@@ -19,13 +20,8 @@ const SWEEP = {
   schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
 };
 
-async function routineHost() {
-  return ownerOf(await captainHost());
-}
-
-async function ownerOf(host: CaptainHost) {
-  const captainId = await newCaptain(host);
-  clearRoutines(host, captainId);
+async function routineHost(options: FakeOptions = {}) {
+  const { host, captainId } = await captainSession({ ...options, clearRoutines: true });
   const row = host.server.store.captain(captainId);
   if (row === null) throw new Error("no Captain row");
   const owner: RoutineOwner = {
@@ -34,6 +30,34 @@ async function ownerOf(host: CaptainHost) {
     homeProjectId: row.homeProjectId,
   };
   return { host, captainId, owner, routines: host.server.routines };
+}
+
+function seedCaptain(
+  host: CaptainHost,
+  threadId: string,
+  name: string,
+  options: {
+    archivedAt?: number;
+    addThread?: boolean;
+    repos?: { bbProjectId: string; tasksProjectKey: string }[];
+  } = {},
+): RoutineOwner {
+  if (options.addThread !== false) {
+    host.addThread({
+      id: threadId,
+      projectId: "proj_captains",
+      title: name,
+      ...(options.archivedAt !== undefined ? { archivedAt: options.archivedAt } : {}),
+    });
+  }
+  host.server.store.putCaptain({
+    threadId,
+    name,
+    homeProjectId: "proj_captains",
+    createdAt: host.now(),
+    repos: options.repos ?? [],
+  });
+  return { threadId, name, homeProjectId: "proj_captains" };
 }
 
 const routineSends = (host: CaptainHost, captainId: string) =>
@@ -464,14 +488,11 @@ describe("durability", () => {
 
 describe("deletes, names and maintenance limits", () => {
   const gate = (host: CaptainHost, methods: string[]) => {
-    let release = () => {};
-    const until = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    host.automations.gate = { until, methods: new Set(methods) };
+    const held = deferred();
+    host.automations.gate = { until: held.promise, methods: new Set(methods) };
     return () => {
       host.automations.gate = null;
-      release();
+      held.resolve();
     };
   };
   const creates = (host: CaptainHost) =>
@@ -572,21 +593,18 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a send past fire's deadline keeps its guard and records its outcome", async () => {
-    const host = await captainHost({ threadDeadlineMs: 20 });
-    const { captainId, owner, routines } = await ownerOf(host);
+    const { host, captainId, owner, routines } = await routineHost({ threadDeadlineMs: 20 });
     const created = await routines.create(owner, SWEEP);
     const call = { automationId: created.automationId as string, runId: null };
     host.busy.add(captainId);
-    let release = () => {};
-    host.threadHolds.send = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = deferred();
+    host.threadHolds.send = held.promise;
     await expect(routines.fire(created.id, call)).rejects.toThrow(/no answer yet/);
     // The queue is still empty: only the guard stops a second message.
     host.setNow(host.now() + 1_000);
     expect((await routines.fire(created.id, call)).state).toBe("skipped");
     host.threadHolds.send = null;
-    release();
+    held.resolve();
     await waitFor(() => host.server.store.routineRuns(created.id).length === 2);
     expect(routineSends(host, captainId)).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
@@ -600,8 +618,7 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a reload preserves an outstanding send and records it on the current plugin", async () => {
-    const host = await captainHost({ threadDeadlineMs: 20 });
-    const { captainId, owner, routines } = await ownerOf(host);
+    const { host, captainId, owner, routines } = await routineHost({ threadDeadlineMs: 20 });
     const created = await routines.create(owner, SWEEP);
     const call = { automationId: created.automationId!, runId: null };
     host.busy.add(captainId);
@@ -622,8 +639,7 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a send that settles between plugin generations is recorded once on startup", async () => {
-    const host = await captainHost({ threadDeadlineMs: 20 });
-    const { captainId, owner, routines } = await ownerOf(host);
+    const { host, captainId, owner, routines } = await routineHost({ threadDeadlineMs: 20 });
     const created = await routines.create(owner, SWEEP);
     host.busy.add(captainId);
     const held = deferred();
@@ -650,8 +666,7 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a disposed lookup cannot clear a replacement generation's send guard", async () => {
-    const host = await captainHost({ threadDeadlineMs: 1_000 });
-    const { captainId, owner, routines } = await ownerOf(host);
+    const { host, captainId, owner, routines } = await routineHost({ threadDeadlineMs: 1_000 });
     const created = await routines.create(owner, SWEEP);
     const call = { automationId: created.automationId!, runId: null };
     host.busy.add(captainId);
@@ -694,8 +709,7 @@ describe("deletes, names and maintenance limits", () => {
   test.each(["delete", "reschedule"] as const)(
     "settling a late send after %s cannot change the current routine's completion",
     async (mutation) => {
-      const host = await captainHost({ threadDeadlineMs: 20 });
-      const { captainId, owner, routines } = await ownerOf(host);
+      const { host, captainId, owner, routines } = await routineHost({ threadDeadlineMs: 20 });
       const created = await routines.create(owner, SWEEP);
       const gate = deferred();
       host.threadHolds.send = gate.promise;
@@ -755,22 +769,19 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a Captain lookup that times out is recorded, so a spent one-shot shows missed", async () => {
-    const host = await captainHost({ threadDeadlineMs: 20 });
-    const { owner, routines } = await ownerOf(host);
+    const { host, owner, routines } = await routineHost({ threadDeadlineMs: 20 });
     const created = await routines.create(owner, {
       ...SWEEP,
       schedule: { at: host.now() + 60_000 },
     });
     host.setNow(host.now() + 120_000);
-    let release = () => {};
-    host.threadHolds.get = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = deferred();
+    host.threadHolds.get = held.promise;
     await expect(
       routines.fire(created.id, { automationId: created.automationId as string, runId: null }),
     ).rejects.toThrow(/did not answer/);
     host.threadHolds.get = null;
-    release();
+    held.resolve();
     // Automations disables a once automation after its run.
     const row = host.automations.rows.get(created.automationId as string);
     if (row !== undefined) row.enabled = false;
@@ -819,8 +830,7 @@ describe("deletes, names and maintenance limits", () => {
   });
 
   test("a slow maintenance item keeps its worker slot past the deadline", async () => {
-    const host = await captainHost({ maintenanceDeadlineMs: 5 });
-    const { owner, routines } = await ownerOf(host);
+    const { host, owner, routines } = await routineHost({ maintenanceDeadlineMs: 5 });
     for (let i = 0; i < 6; i++) await routines.create(owner, { ...SWEEP, name: `R${i}` });
     host.automations.rows.clear();
     const open = gate(host, ["automations_create"]);
@@ -856,19 +866,9 @@ describe("deletes, names and maintenance limits", () => {
 describe("default daily routines", () => {
   test("seedDefaults seeds all four defaults, skips existing names and removed defaults, and stops cleanly at the 20-routine cap", async () => {
     const host = await captainHost({ defaultTimezone: "America/Los_Angeles" });
-    host.addThread({ id: "thr_existing", projectId: "proj_captains", title: "Existing" });
-    host.server.store.putCaptain({
-      threadId: "thr_existing",
-      name: "Existing",
-      homeProjectId: "proj_captains",
-      createdAt: host.now(),
+    const owner = seedCaptain(host, "thr_existing", "Existing", {
       repos: [{ bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" }],
     });
-    const owner: RoutineOwner = {
-      threadId: "thr_existing",
-      name: "Existing",
-      homeProjectId: "proj_captains",
-    };
     const custom = await host.server.routines.create(owner, {
       name: "backlog grooming",
       instruction: "My custom grooming routine.",
@@ -897,19 +897,7 @@ describe("default daily routines", () => {
     expect(host.server.store.findRoutine("thr_existing", "Drive sweep")).toBeNull();
 
     // At the 20-routine cap, remaining unseeded defaults warn and mark seeded.
-    host.addThread({ id: "thr_full", projectId: "proj_captains", title: "Full" });
-    host.server.store.putCaptain({
-      threadId: "thr_full",
-      name: "Full",
-      homeProjectId: "proj_captains",
-      createdAt: host.now(),
-      repos: [],
-    });
-    const fullOwner: RoutineOwner = {
-      threadId: "thr_full",
-      name: "Full",
-      homeProjectId: "proj_captains",
-    };
+    const fullOwner = seedCaptain(host, "thr_full", "Full");
     for (let i = 0; i < ROUTINES_PER_CAPTAIN; i += 1) {
       await host.server.routines.create(fullOwner, { ...SWEEP, name: `Custom ${i}` });
     }
@@ -921,35 +909,10 @@ describe("default daily routines", () => {
 
   test("maintain retries failed partial default seeding until complete and skips archived or deleted Captains", async () => {
     const host = await captainHost({ defaultTimezone: "UTC" });
-    host.addThread({ id: "thr_partial", projectId: "proj_captains", title: "Partial" });
-    host.server.store.putCaptain({
-      threadId: "thr_partial",
-      name: "Partial",
-      homeProjectId: "proj_captains",
-      createdAt: host.now(),
-      repos: [],
-    });
+    seedCaptain(host, "thr_partial", "Partial");
     // Deleted Captain (in store, absent in bb) and archived Captain.
-    host.server.store.putCaptain({
-      threadId: "thr_gone",
-      name: "Gone",
-      homeProjectId: "proj_captains",
-      createdAt: host.now(),
-      repos: [],
-    });
-    host.addThread({
-      id: "thr_archived",
-      projectId: "proj_captains",
-      title: "Archived",
-      archivedAt: 1_000,
-    });
-    host.server.store.putCaptain({
-      threadId: "thr_archived",
-      name: "Archived",
-      homeProjectId: "proj_captains",
-      createdAt: host.now(),
-      repos: [],
-    });
+    seedCaptain(host, "thr_gone", "Gone", { addThread: false });
+    seedCaptain(host, "thr_archived", "Archived", { archivedAt: 1_000 });
 
     let creates = 0;
     const origCall = host.automations.call;

@@ -1,16 +1,16 @@
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test, vi } from "vitest";
 import { fingerprint, unifiedDiff } from "./served.ts";
-import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, type CaptainHost } from "../../test/test-host.ts";
 
 type Overrides = Parameters<typeof makePluginAgentConfigurationContext>[0];
 
 const LEAD = "[captain] Captain changed your instructions after this session started";
 
 async function setup() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
+  const { host, captainId, dispatch } = await captainSession({
+    tasks: [{ key: "BBPLUGINS-1", title: "Render PR images" }],
+  });
   const captain: Overrides = {
     thread: { id: captainId },
     pluginMetadata: { captain: { name: "Plugins" } },
@@ -19,13 +19,7 @@ async function setup() {
   const configure = (overrides: Overrides) =>
     host.harness.behavior.resolveAgentConfiguration(makePluginAgentConfigurationContext(overrides));
   async function crew(): Promise<{ id: string; context: Overrides }> {
-    const result = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
-    if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}`);
-    const id = (JSON.parse(result.stdout) as { results: { thread: string }[] }).results[0]?.thread;
-    if (id === undefined) throw new Error("dispatch printed no thread");
+    const id = await dispatch("BBPLUGINS-1");
     host.updateThread(id, { status: "idle" });
     return {
       id,

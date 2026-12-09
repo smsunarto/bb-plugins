@@ -47,7 +47,10 @@ const DIRECT: Partial<ShipSummary> = { path: "direct", pr: null };
 
 function renderShip(
   data: ShipSummary,
-  review: () => ShipReviewResult | Promise<ShipReviewResult>,
+  review: () => ShipReviewResult | Promise<ShipReviewResult> = () => ({
+    summary: data,
+    unavailableReason: null,
+  }),
   text = `Ship ${TASK}: Ship ask banner layout`,
   taskTitle?: string,
   options: {
@@ -129,18 +132,11 @@ function nestedSurfaces(ask: HTMLElement): string[] {
 }
 
 describe("ship ask layout", () => {
-  const cases: [string, ShipSummary, () => ShipReviewResult | Promise<ShipReviewResult>][] = [
-    ["PR, CI passing", summary(), () => ({ summary: summary(), unavailableReason: null })],
+  const cases: [string, ShipSummary, (() => ShipReviewResult | Promise<ShipReviewResult>)?][] = [
+    ["PR, CI passing", summary()],
     [
       "direct, no CI checks",
       summary({ ...DIRECT, checks: { ...summary().checks, status: "none", total: 0, items: [] } }),
-      () => ({
-        summary: summary({
-          ...DIRECT,
-          checks: { ...summary().checks, status: "none", total: 0, items: [] },
-        }),
-        unavailableReason: null,
-      }),
     ],
     [
       "CI failing, head moved",
@@ -157,23 +153,6 @@ describe("ship ask layout", () => {
           ],
         },
         headMoved: { currentHead: "e".repeat(40), source: "pr" },
-      }),
-      () => ({
-        summary: summary({
-          checks: {
-            status: "failed",
-            passed: 1,
-            pending: 0,
-            failed: 2,
-            total: 3,
-            items: [
-              { name: "lint", state: "failed", url: null },
-              { name: "test", state: "failed", url: null },
-            ],
-          },
-          headMoved: { currentHead: "e".repeat(40), source: "pr" },
-        }),
-        unavailableReason: null,
       }),
     ],
     ["review loading", summary(), () => new Promise<never>(() => {})],
@@ -204,7 +183,7 @@ describe("ship ask layout", () => {
   });
 
   test("the PR title is one line with its whole text in its tooltip, and the facts all stay", async () => {
-    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const slot = renderShip(summary());
     const title = await slot.findByTestId("ship-pr-title");
     expect(title.textContent).toBe("fix(captain): clean up the ship ask banner");
     // A label, so one line (BBP-286); the layout test checks it in Chromium.
@@ -228,7 +207,7 @@ describe("ship ask layout", () => {
   });
 
   test("the path line carries no icon: the Source Control link's is the one git glyph", async () => {
-    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const slot = renderShip(summary());
     const pathLine = await slot.findByTestId("ship-path-line");
     expect(pathLine.querySelector("[data-icon]")).toBeNull();
     const link = await slot.findByTestId("ship-source-control-link");
@@ -236,7 +215,7 @@ describe("ship ask layout", () => {
   });
 
   test("the links trail the action row as a quiet group, after Ship, Don't ship and Later", async () => {
-    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const slot = renderShip(summary());
     const later = await slot.findByRole("button", { name: "Remind me later" });
     const footer = later.closest("[data-captain-ship-footer]")!;
     const order = [...footer.querySelectorAll("a, button")].map(
@@ -256,7 +235,7 @@ describe("ship ask layout", () => {
   });
 
   test("the links stay, unremounted, while the Don't ship answer box is open", async () => {
-    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const slot = renderShip(summary());
     const group = (await slot.findByTestId("ship-source-control-link")).closest(
       "[data-captain-ship-links]",
     )!;
@@ -273,13 +252,7 @@ describe("ship ask layout", () => {
   });
 
   test("the links stay while an answered ask shows Sending…", async () => {
-    const slot = renderShip(
-      summary(),
-      () => ({ summary: summary(), unavailableReason: null }),
-      undefined,
-      undefined,
-      { answer: "Hold" },
-    );
+    const slot = renderShip(summary(), undefined, undefined, undefined, { answer: "Hold" });
     const status = await slot.findByText(/Sending/u);
     expect(slot.queryByRole("button", { name: "Ship Recommended" })).toBeNull();
     const footer = status.closest("[data-captain-ship-footer]")!;
@@ -289,7 +262,7 @@ describe("ship ask layout", () => {
   });
 
   test("Remind me later is the ship row's quiet Later, after Ship and Don't ship, then Dismiss", async () => {
-    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const slot = renderShip(summary());
     const later = await slot.findByRole("button", { name: "Remind me later" });
     expect(later.textContent).toBe("Later");
     expect(later.getAttribute("data-variant")).not.toBe("outline");
@@ -302,12 +275,7 @@ describe("ship ask layout", () => {
 
   test("a clipped ship title shows the task's whole title when the task read has it", async () => {
     const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
-    const slot = renderShip(
-      summary(),
-      () => ({ summary: summary(), unavailableReason: null }),
-      clipped,
-      LONG_TITLE,
-    );
+    const slot = renderShip(summary(), undefined, clipped, LONG_TITLE);
     await waitFor(() =>
       expect(slot.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
     );
@@ -338,8 +306,58 @@ describe("shipAskTitle", () => {
 });
 
 describe("ship ask layout, round 1", () => {
+  function withMockTitleWidth(
+    getSizes: () => { scrollWidth: number; clientWidth: number },
+    run: (notify: () => void) => Promise<void>,
+  ) {
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    const previous = globalThis.ResizeObserver;
+    const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? getSizes().scrollWidth : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return isTitle(this) ? getSizes().clientWidth : 0;
+      },
+    });
+    globalThis.ResizeObserver = class {
+      readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+        this.entry.callback([{ target } as ResizeObserverEntry], this as never);
+      }
+      unobserve() {}
+      disconnect() {
+        observers.splice(observers.indexOf(this.entry), 1);
+      }
+    } as unknown as typeof ResizeObserver;
+    const notify = () =>
+      act(() => {
+        for (const each of observers) {
+          each.callback(
+            each.targets.map((target) => ({ target }) as ResizeObserverEntry),
+            {} as ResizeObserver,
+          );
+        }
+      });
+    return run(notify).finally(() => {
+      globalThis.ResizeObserver = previous;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    });
+  }
+
   test("a surface drawn on the ask's own wrapper fails the contract", async () => {
-    const slot = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const slot = renderShip(summary());
     const ask = await slot.findByTestId("captain-ship-ask");
     await slot.findByText("feat(captain): flatten the ship ask");
     expect(nestedSurfaces(ask)).toEqual([]);
@@ -360,10 +378,9 @@ describe("ship ask layout, round 1", () => {
   test("a task outside activeTasks gets its whole title from stored ship.taskTitle without a read, and older asks fall back to shipTaskTitle", async () => {
     titleReads = 0;
     const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
-    const withTitle = { ...summary(), taskTitle: LONG_TITLE };
     const stored = renderShip(
-      withTitle,
-      () => ({ summary: withTitle, unavailableReason: null }),
+      { ...summary(), taskTitle: LONG_TITLE },
+      undefined,
       clipped,
       undefined,
       { readTitle: LONG_TITLE },
@@ -374,13 +391,7 @@ describe("ship ask layout, round 1", () => {
     expect(titleReads).toBe(0);
     cleanup();
 
-    const legacy = renderShip(
-      summary(),
-      () => ({ summary: summary(), unavailableReason: null }),
-      clipped,
-      undefined,
-      { readTitle: LONG_TITLE },
-    );
+    const legacy = renderShip(summary(), undefined, clipped, undefined, { readTitle: LONG_TITLE });
     await waitFor(() =>
       expect(legacy.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
     );
@@ -390,137 +401,54 @@ describe("ship ask layout, round 1", () => {
   test("a whole title in activeTasks needs no read, and an uncut title reads nothing", async () => {
     titleReads = 0;
     const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
-    const active = renderShip(
-      summary(),
-      () => ({ summary: summary(), unavailableReason: null }),
-      clipped,
-      LONG_TITLE,
-    );
+    const active = renderShip(summary(), undefined, clipped, LONG_TITLE);
     await waitFor(() =>
       expect(active.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
     );
     cleanup();
-    const short = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
+    const short = renderShip(summary());
     await short.findByText("feat(captain): flatten the ship ask");
     expect(titleReads).toBe(0);
   });
 
   test("a pre-rename Merge ask gets its whole title back under its own verb", async () => {
     const clipped = `Merge ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
-    const slot = renderShip(
-      summary(),
-      () => ({ summary: summary(), unavailableReason: null }),
-      clipped,
-      LONG_TITLE,
-    );
+    const slot = renderShip(summary(), undefined, clipped, LONG_TITLE);
     await waitFor(() =>
       expect(slot.getByTestId("ship-title").textContent).toBe(`Merge ${TASK}: ${LONG_TITLE}`),
     );
   });
 
   test("when a resize makes More go while it has focus, focus moves to the banner", async () => {
-    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
     let clipped = true;
-    const previous = globalThis.ResizeObserver;
-    const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
-    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return isTitle(this) ? (clipped ? 640 : 320) : 0;
+    await withMockTitleWidth(
+      () => ({ scrollWidth: clipped ? 640 : 320, clientWidth: 320 }),
+      async (notify) => {
+        const slot = renderShip(summary(), undefined, `Ship ${TASK}: ${LONG_TITLE}`);
+        const card = await slot.findByTestId("captain-needs-you");
+        const more = await slot.findByRole("button", { name: "More" });
+        expect(more.hidden).toBe(false);
+        act(() => more.focus());
+        expect(document.activeElement).toBe(more);
+        // The banner widens: one line now holds the whole title.
+        clipped = false;
+        notify();
+        expect(more.hidden).toBe(true);
+        expect(document.activeElement).toBe(card);
       },
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return isTitle(this) ? 320 : 0;
-      },
-    });
-    globalThis.ResizeObserver = class {
-      readonly entry: { callback: ResizeObserverCallback; targets: Element[] };
-      constructor(callback: ResizeObserverCallback) {
-        this.entry = { callback, targets: [] };
-        observers.push(this.entry);
-      }
-      observe(target: Element) {
-        this.entry.targets.push(target);
-        this.entry.callback([{ target } as ResizeObserverEntry], this as never);
-      }
-      unobserve() {}
-      disconnect() {
-        observers.splice(observers.indexOf(this.entry), 1);
-      }
-    } as unknown as typeof ResizeObserver;
-    try {
-      const slot = renderShip(
-        summary(),
-        () => ({ summary: summary(), unavailableReason: null }),
-        `Ship ${TASK}: ${LONG_TITLE}`,
-      );
-      const card = await slot.findByTestId("captain-needs-you");
-      const more = await slot.findByRole("button", { name: "More" });
-      expect(more.hidden).toBe(false);
-      act(() => more.focus());
-      expect(document.activeElement).toBe(more);
-      // The banner widens: one line now holds the whole title.
-      clipped = false;
-      act(() => {
-        for (const each of observers) {
-          each.callback(
-            each.targets.map((target) => ({ target }) as ResizeObserverEntry),
-            {} as ResizeObserver,
-          );
-        }
-      });
-      expect(more.hidden).toBe(true);
-      expect(document.activeElement).toBe(card);
-    } finally {
-      globalThis.ResizeObserver = previous;
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
-    }
+    );
   });
 
   test("More shows when the title overflows by a single pixel", async () => {
     // Chromium measured the reviewer's title at 319px in a 318px line.
-    const isTitle = (node: HTMLElement) => node.getAttribute("data-testid") === "ship-title";
-    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return isTitle(this) ? 319 : 0;
+    await withMockTitleWidth(
+      () => ({ scrollWidth: 319, clientWidth: 318 }),
+      async () => {
+        const slot = renderShip(summary(), undefined, `Ship ${TASK}: update release plan audit`);
+        const more = await slot.findByRole("button", { name: "More", hidden: true });
+        await waitFor(() => expect(more.hidden).toBe(false));
       },
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return isTitle(this) ? 318 : 0;
-      },
-    });
-    const previous = globalThis.ResizeObserver;
-    // Measures once, on observe, as a first layout does.
-    globalThis.ResizeObserver = class {
-      readonly callback: ResizeObserverCallback;
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-      observe(target: Element) {
-        this.callback([{ target } as ResizeObserverEntry], this as never);
-      }
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-    try {
-      const slot = renderShip(
-        summary(),
-        () => ({ summary: summary(), unavailableReason: null }),
-        `Ship ${TASK}: update release plan audit`,
-      );
-      const more = await slot.findByRole("button", { name: "More", hidden: true });
-      await waitFor(() => expect(more.hidden).toBe(false));
-    } finally {
-      globalThis.ResizeObserver = previous;
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
-      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
-    }
+    );
   });
 
   test("an ask without a cached preview reserves its touch rows while it loads", async () => {
