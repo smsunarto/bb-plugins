@@ -89,7 +89,10 @@ export function useWidth(ref: RefObject<HTMLElement | null>, measured = false): 
     let watched: HTMLElement | null = null;
     const resize = new ResizeObserver((entries) => {
       const entry = entries.at(-1);
-      if (entry && entry.target === watched) setWidth(Math.round(entry.contentRect.width));
+      if (!entry || entry.target !== watched) return;
+      const next = Math.round(entry.contentRect.width);
+      // Ignore hidden (`display: none`) 0px entries so tab switches never thrash Desktop ↔ Phone layout.
+      if (next > 0) setWidth(next);
     });
     watch.current = (element) => {
       if (watched === element) return;
@@ -110,8 +113,12 @@ export function useWidth(ref: RefObject<HTMLElement | null>, measured = false): 
   return width;
 }
 
-/** Wide enough for the rail beside the diffs. */
+/** Wide enough for the right rail beside the diffs. */
 export const WIDE = 1024;
+/** Wide enough for both the left tree/outline and the right rail beside a readable diff column. */
+export const THREE_PANE = 1280;
+/** Narrower than this, diff lines wrap so long lines stay readable without horizontal scrolling. */
+export const DIFF_WRAP = 560;
 /** Narrower than this, the page is the phone list. */
 export const PHONE = 640;
 

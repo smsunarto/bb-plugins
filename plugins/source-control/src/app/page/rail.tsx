@@ -243,6 +243,8 @@ function FixButton({ count, onFix }: { count: number; onFix: () => void }) {
   );
 }
 
+const NO_EXCLUDED: ReadonlySet<string> = new Set();
+
 function CheckList({
   changeKey,
   value,
@@ -256,20 +258,25 @@ function CheckList({
 }) {
   const [expanded, setExpanded] = useState(false);
   // Every failure starts selected, including ones that fail later, so the reader's choice is what they left out.
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  // Keyed by `value.head` so pushing a new head resets excluded check selections automatically.
+  const [excludedState, setExcludedState] = useState<{
+    head: string;
+    ids: ReadonlySet<string>;
+  }>(() => ({ head: value.head, ids: NO_EXCLUDED }));
+  const excluded = excludedState.head === value.head ? excludedState.ids : NO_EXCLUDED;
   const [fix, setFix] = useState<FixTarget | null>(null);
   if (value.rows.length === 0) return <RailNote message="No checks on this head." />;
   const attention = value.rows.filter((row) => !settled(row));
   const passed = value.rows.filter(settled);
-  const shown = expanded ? [...attention, ...passed] : attention;
   const failing = value.rows.filter((row) => row.outcome === "failed");
   const chosen = failing.filter((row) => !excluded.has(checkId(row)));
   const onSelect = (id: string, include: boolean) =>
-    setExcluded((current) => {
-      const next = new Set(current);
+    setExcludedState((current) => {
+      const base = current.head === value.head ? current.ids : NO_EXCLUDED;
+      const next = new Set(base);
       if (include) next.delete(id);
       else next.add(id);
-      return next;
+      return { head: value.head, ids: next };
     });
   return (
     <>
@@ -282,7 +289,7 @@ function CheckList({
       ) : null}
       {fix ? <FixDialog target={fix} onClose={() => setFix(null)} /> : null}
       <ul className="m-0 flex list-none flex-col p-0" data-testid="sc-rail-checks">
-        {shown.map((check) => (
+        {attention.map((check) => (
           <CheckLine
             key={checkId(check)}
             check={check}
@@ -291,22 +298,39 @@ function CheckList({
             onSelect={onSelect}
           />
         ))}
-        {!expanded && passed.length > 0 ? (
+        {passed.length > 0 ? (
           <li>
             <Button
               variant="ghost"
-              aria-expanded={false}
-              onClick={() => setExpanded(true)}
+              aria-expanded={expanded}
+              data-testid="sc-checks-toggle-passed"
+              onClick={() => setExpanded((open) => !open)}
               className="h-auto w-full min-w-0 justify-start gap-2 px-2 py-1 text-start font-normal"
             >
               <CheckIcon outcome="passed" />
               <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground">
-                {passedLine(passed)}
+                {expanded ? "Hide passed" : passedLine(passed)}
               </span>
-              <Chevron />
+              <Chevron
+                className={cx(
+                  "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                  expanded && "rotate-180",
+                )}
+              />
             </Button>
           </li>
         ) : null}
+        {expanded
+          ? passed.map((check) => (
+              <CheckLine
+                key={checkId(check)}
+                check={check}
+                now={now}
+                selected={null}
+                onSelect={onSelect}
+              />
+            ))
+          : null}
         {problem ? (
           <li className="px-2 pt-1 text-[12px] leading-4 text-muted-foreground">
             {describeProblem(problem)} These are the last checks bb read.

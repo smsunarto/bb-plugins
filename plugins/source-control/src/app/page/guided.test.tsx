@@ -17,6 +17,7 @@ import { FindingsCard } from "../findings-card.tsx";
 import { resetPendingViewed } from "../guide-data.ts";
 import { resetPendingWrites } from "../review-data.ts";
 import { ReviewPanel } from "../review-entry.tsx";
+import { resetComposerDrafts } from "./composer-drafts.ts";
 import { resetNavStores } from "./sources.ts";
 import { resetPatchStores } from "./patches.ts";
 
@@ -267,6 +268,7 @@ beforeEach(() => {
   resetPendingWrites();
   resetPendingViewed();
   resetPatchStores();
+  resetComposerDrafts();
 });
 afterEach(() => {
   cleanup();
@@ -701,6 +703,7 @@ test("a guide for an earlier head whose files are all unchanged still offers Reg
 });
 
 test("pressing an outline section lists its files under it, and a file there opens it in the column", async () => {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
   const state = server({
     guide: {
       ...EMPTY_GUIDE_VIEW,
@@ -750,6 +753,104 @@ test("pressing an outline section lists its files under it, and a file there ope
   // Pressing the open section folds its files away.
   fireEvent.click(await row("rest"));
   expect(listed()).toEqual([]);
+});
+
+test("staged breakpoints show the right rail + compact jump at 1024px and all 3 panes at 1280px", async () => {
+  const state = server({
+    guide: {
+      ...EMPTY_GUIDE_VIEW,
+      state: "done",
+      phase: "done",
+      revision: HEAD,
+      guide: guideFor(HEAD),
+    },
+  });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+  const twoPane = render(state);
+  expect(await twoPane.findByTestId("sc-guide-jump")).toBeTruthy();
+  expect(twoPane.queryByTestId("sc-guide-outline")).toBeNull();
+  expect(twoPane.getByLabelText("Stack, checks and review")).toBeTruthy();
+  twoPane.unmount();
+
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+  const threePane = render(state);
+  expect(await threePane.findByTestId("sc-guide-outline")).toBeTruthy();
+  expect(threePane.queryByTestId("sc-guide-jump")).toBeNull();
+  expect(threePane.getByLabelText("Stack, checks and review")).toBeTruthy();
+});
+
+test("already-viewed files start collapsed with a review count badge and expand on click", async () => {
+  const state = server({
+    items: [comment("src/a.ts")],
+    guide: {
+      ...EMPTY_GUIDE_VIEW,
+      state: "done",
+      phase: "done",
+      revision: HEAD,
+      guide: guideFor(HEAD),
+      viewed: [{ path: "src/a.ts", blob: blob(1) }],
+    },
+  });
+  const slot = render(state);
+  const cards = await slot.findByTestId("sc-guided-cards");
+  await waitFor(() => expect(card(cards, "src/a.ts").getAttribute("data-open")).toBe("false"));
+  expect(card(cards, "src/b.ts").getAttribute("data-open")).toBe("true");
+  expect(within(card(cards, "src/a.ts")).getByTestId("sc-file-collapsed-counts").textContent).toBe(
+    "1 comment",
+  );
+  // Clicking the header toggles an already-viewed collapsed file open.
+  fireEvent.click(within(card(cards, "src/a.ts")).getByRole("button", { expanded: false }));
+  expect(card(cards, "src/a.ts").getAttribute("data-open")).toBe("true");
+  expect(within(card(cards, "src/a.ts")).queryByTestId("sc-file-collapsed-counts")).toBeNull();
+});
+
+test("binary files and 0-change renames skip changePatches and render empty text without skeleton", async () => {
+  const requested: string[] = [];
+  const state = server({
+    files: [
+      {
+        path: "assets/logo.png",
+        kind: "added",
+        previousPath: null,
+        additions: 0,
+        deletions: 0,
+        binary: true,
+        blob: blob(8),
+      },
+      {
+        path: "src/moved.ts",
+        kind: "renamed",
+        previousPath: "src/old.ts",
+        additions: 0,
+        deletions: 0,
+        binary: false,
+        blob: blob(9),
+      },
+    ],
+  });
+  const slot = renderSlot(
+    { component: ReviewPanel },
+    { subPath: reviewPath({ key: KEY, tab: "files" }) },
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: {
+        ...handlers(state),
+        changePatches: ({ paths }) => {
+          requested.push(...paths);
+          return { ok: true as const, value: { files: [] } };
+        },
+      } as Handlers,
+    },
+  );
+  const empties = await slot.findAllByTestId("sc-patch-empty");
+  expect(empties).toHaveLength(2);
+  expect(slot.queryByTestId("sc-patch-loading")).toBeNull();
+  expect(requested).toEqual([]);
+  expect(empties.map((el) => el.textContent)).toEqual([
+    "No text to show. The file is binary or its contents did not change.",
+    "Renamed from src/old.ts.",
+  ]);
 });
 
 const heading = (slot: ReturnType<typeof render>) =>

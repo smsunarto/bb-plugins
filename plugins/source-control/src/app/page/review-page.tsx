@@ -23,6 +23,7 @@ import {
   type RefObject,
 } from "react";
 import { describeProblem, readAgo, type ForgeAction, type ForgeResult } from "../../core/change.ts";
+import { readingOrder } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   parseReviewPath,
@@ -57,10 +58,20 @@ import { PrImagesContext } from "../pr-markdown.tsx";
 import { FilesView, WrapContext } from "./files-view.tsx";
 import { GuidedView, ViewedProgress } from "./guided-view.tsx";
 import { ReviewBar, ReviewScroller } from "./review-bar.tsx";
-import { PANEL_PATH, PHONE, WIDE, useGo, useIsPage, useNow, useWidth, type Go } from "./hooks.ts";
+import {
+  DIFF_WRAP,
+  PANEL_PATH,
+  PHONE,
+  THREE_PANE,
+  WIDE,
+  useGo,
+  useIsPage,
+  useNow,
+  useWidth,
+  type Go,
+} from "./hooks.ts";
 import { AskHost, BotIcon, useAskAgent } from "./ask-panel.tsx";
 import { ArrowRight, Chevron, StackIcon, StateIcon } from "./icons.tsx";
-import { revisionId } from "./patches.ts";
 import { RailSections } from "./rail.tsx";
 import { FocusContext, ReviewFocus } from "./review-focus.ts";
 import { ReviewSection } from "./review-section.tsx";
@@ -446,10 +457,9 @@ function ReviewTabs({
     >
       <TabsList
         aria-label="Review"
-        // The list overlaps the row's border by a pixel so the active underline sits on it. Under
-        // 24rem, where the four tabs no longer fit, it scrolls sideways rather than clipping one,
-        // and its end fades: over a tab while more lies beyond, over its own padding at the end.
-        className="-mb-px h-auto max-w-full justify-start gap-6 rounded-none bg-transparent p-0 [scrollbar-width:none] @max-sm:overflow-x-auto @max-sm:pe-6 @max-sm:[mask-image:linear-gradient(to_right,currentColor_calc(100%-1.5rem),transparent)] @max-xs:gap-4"
+        // The list overlaps the row's border by a pixel so the active underline sits on it.
+        // Horizontal scroll is always enabled so 390-410px phones never clip or overflow the row.
+        className="-mb-px h-auto max-w-full justify-start gap-6 overflow-x-auto rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @max-md:pe-6 @max-md:[mask-image:linear-gradient(to_right,currentColor_calc(100%-1.5rem),transparent)] @max-xs:gap-4"
       >
         {tabs.map((tab) => (
           <TabsTrigger
@@ -585,7 +595,7 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
         >
           {row.title}
         </h1>
-        <span className="flex shrink-0 items-center gap-2">
+        <span className="flex shrink-0 items-center gap-2 max-md:pointer-coarse:gap-4">
           <PageMerge detail={detail} compact />
           <HeaderGitHubLink row={row} compact />
           <AskButton compact />
@@ -638,7 +648,7 @@ function TabBody({
   location,
   detail,
   lead,
-  wide,
+  showNav,
   phone,
   now,
   bar,
@@ -648,7 +658,8 @@ function TabBody({
   location: Here;
   detail: Ready;
   lead: ReactNode;
-  wide: boolean;
+  /** Wide enough to show the left tree, outline, or commit list alongside the diff column. */
+  showNav: boolean;
   phone: boolean;
   now: number;
   /** The phone's bottom-bar send controls, or null. */
@@ -681,7 +692,7 @@ function TabBody({
     return (
       <ReviewScroller
         bar={floatingBar}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         contentClassName="flex flex-col gap-4 px-4 pt-4 @3xl:px-6"
       >
         {lead}
@@ -710,7 +721,7 @@ function TabBody({
         // Board E opens on the guide: the rail's sections stay on the other tabs.
         lead={phone ? null : lead}
         description={description}
-        wide={wide}
+        wide={showNav}
         phone={phone}
         bar={bar}
       />
@@ -727,14 +738,13 @@ function TabBody({
         now={now}
         lead={lead}
         bar={floatingBar}
-        wide={wide}
+        wide={showNav}
         onCommit={onCommit}
         onPath={onPath}
       />
     );
   return (
     <FilesView
-      key={revisionId(key, revision)}
       changeKey={key}
       revision={revision}
       path={location.path}
@@ -742,7 +752,7 @@ function TabBody({
       onPath={onPath}
       lead={lead}
       bar={floatingBar}
-      showTree={wide}
+      showTree={showNav}
       annotate
     />
   );
@@ -813,7 +823,8 @@ function OrderedBar({
   });
   const files = query.data?.ok ? query.data.files : null;
   const order = useMemo(
-    () => (files ? new Map(files.map((file, index) => [file.path, index])) : NO_ORDER),
+    () =>
+      files ? new Map(readingOrder(files).map((file, index) => [file.path, index])) : NO_ORDER,
     [files],
   );
   return (
@@ -839,8 +850,11 @@ function ReviewReady({
   const { key } = location;
   const go = useGo();
   const now = useNow();
-  const wide = width >= WIDE;
+  const showRail = width >= WIDE;
+  const showNav = width >= THREE_PANE;
   const phone = width < PHONE;
+  // Estimate the diff column's width as the fallback before DiffColumn's own ResizeObserver reports.
+  const estimatedDiffWidth = width - (showRail ? 336 : 0) - (showNav ? 272 : 0);
   const onPath = useCallback(
     (path: string) =>
       go({ key, tab: location.tab, commit: location.commit, path }, { replace: true }),
@@ -858,7 +872,7 @@ function ReviewReady({
       />
     </>
   );
-  const lead = wide ? null : (
+  const lead = showRail ? null : (
     <div className="flex flex-col gap-4 border-b border-solid border-border-hairline pb-4">
       {rail}
     </div>
@@ -872,7 +886,7 @@ function ReviewReady({
   );
   return (
     <FocusContext.Provider value={focus}>
-      <WrapContext.Provider value={phone}>
+      <WrapContext.Provider value={estimatedDiffWidth < DIFF_WRAP}>
         {phone ? (
           <PhoneHeader detail={detail} now={now} />
         ) : (
@@ -892,7 +906,7 @@ function ReviewReady({
               location={location}
               detail={detail}
               lead={lead}
-              wide={wide}
+              showNav={showNav}
               phone={phone}
               now={now}
               bar={phone ? send : null}
@@ -900,10 +914,10 @@ function ReviewReady({
               onCommit={onCommit}
             />
           </PrImagesContext>
-          {wide ? (
+          {showRail ? (
             <aside
               aria-label="Stack, checks and review"
-              className="flex w-84 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-s border-solid border-border-hairline py-4 ps-5 pe-8"
+              className="flex w-84 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-s border-solid border-border-hairline py-4 ps-5 pe-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {rail}
             </aside>

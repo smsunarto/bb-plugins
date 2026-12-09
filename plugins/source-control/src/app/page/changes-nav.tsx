@@ -33,7 +33,7 @@ import { Input } from "@bb-plugins/ui/input";
 import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
-import { RETRY_ROW_CLASS, RetryButton, TEXT_LINK } from "../ui.tsx";
+import { INLINE_HIT_CLASS, RETRY_ROW_CLASS, RetryButton, TEXT_LINK } from "../ui.tsx";
 import { useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
@@ -261,7 +261,10 @@ const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
         className={cx("flex h-full items-center gap-2 px-2 pb-1", item.first ? "pt-2" : "pt-4")}
         role="presentation"
       >
-        <h3 className="m-0 shrink-0 truncate text-[11px] leading-4 font-medium text-(--tertiary-foreground)">
+        <h3
+          title={item.repo}
+          className="m-0 min-w-0 truncate text-[11px] leading-4 font-medium text-(--tertiary-foreground)"
+        >
           {item.repo}
         </h3>
         <Separator className="min-w-4 flex-1" />
@@ -514,7 +517,7 @@ function SourceLine({
       <Item
         asChild
         size="row"
-        className="min-w-0"
+        className={cx("min-w-0", RETRY_ROW_CLASS)}
         data-testid="sc-source-pending"
         data-source={state.id}
       >
@@ -528,7 +531,7 @@ function SourceLine({
               variant="link"
               size="sm"
               onClick={() => stopHost(state.id)}
-              className={TEXT_LINK}
+              className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
             >
               Stop
             </Button>
@@ -610,7 +613,7 @@ function SourcesFooter({
         <SourceLine key={`${state.kind}:${state.id}`} state={state} now={now} sources={sources} />
       ))}
       {sources.stopped.map((host) => (
-        <Item asChild size="row" className="min-w-0" key={host.hostId}>
+        <Item asChild size="row" className={cx("min-w-0", RETRY_ROW_CLASS)} key={host.hostId}>
           <li>
             <span
               aria-hidden
@@ -623,7 +626,7 @@ function SourcesFooter({
               variant="link"
               size="sm"
               onClick={() => resumeHost(host.hostId)}
-              className={TEXT_LINK}
+              className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
             >
               Read again
             </Button>
@@ -771,7 +774,8 @@ function filterShelves(shelves: readonly RepoShelf[], needle: string): readonly 
 function scrollAreaClass(phone: boolean, drawer: boolean, footer: boolean): string {
   return cx(
     "min-h-0 flex-1",
-    (phone || drawer) && "overflow-y-auto overscroll-contain",
+    (phone || drawer) &&
+      "overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
     phone &&
       !footer &&
       "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]",

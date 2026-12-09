@@ -139,14 +139,25 @@ function statusOf(read: { at: number } | null | undefined, troubled: boolean): S
 const accountStatus = (source: SourceRows | undefined) => statusOf(source?.read, !!source?.problem);
 const hostStatus = (source: HostRows | undefined) =>
   statusOf(source?.read, !!source?.problem || (source?.checkouts.length ?? 0) > 0);
-/** The same array as last time when every element is the same: rows keep their identity. */
+class ArrayInterner<T> {
+  private kept: readonly T[] = [];
+
+  intern(next: readonly T[]): readonly T[] {
+    if (
+      this.kept.length === next.length &&
+      this.kept.every((value, index) => value === next[index])
+    ) {
+      return this.kept;
+    }
+    this.kept = next;
+    return next;
+  }
+}
+
+/** The same array as last time when every element is the same: rows keep their identity without an extra render. */
 function useSameArray<T>(next: readonly T[]): readonly T[] {
-  const [kept, setKept] = useState(next);
-  const same = kept.length === next.length && kept.every((value, index) => value === next[index]);
-  if (same) return kept;
-  // Derived state from the last render, as React documents it: no effect, no ref.
-  setKept(next);
-  return next;
+  const [interner] = useState(() => new ArrayInterner<T>());
+  return interner.intern(next);
 }
 
 export type ChangeSources = {
@@ -292,9 +303,13 @@ class RowInterner {
     return entry.row;
   }
 
-  end(): void {
-    // Keep entries a filter hides, so switching back reuses them too.
-    for (const [key, entry] of this.rows) if (!this.next.has(key)) this.next.set(key, entry);
+  end(liveKeys?: ReadonlySet<ChangeKey>): void {
+    // Keep entries a filter hides while they still exist in rowSets; evict removed rows.
+    for (const [key, entry] of this.rows) {
+      if (!this.next.has(key) && (!liveKeys || liveKeys.has(key))) {
+        this.next.set(key, entry);
+      }
+    }
     this.rows = this.next;
   }
 }
@@ -303,6 +318,8 @@ export function useMergedChanges(rowSets: readonly (readonly ChangeRow[])[], fil
   const [interner] = useState(() => new RowInterner());
   return useMemo(() => {
     const merged = mergeChanges(rowSets, filter);
+    const liveKeys = new Set<ChangeKey>();
+    for (const set of rowSets) for (const row of set) liveKeys.add(row.key);
     interner.begin();
     const stable = (row: NavRow) => interner.stable(row);
     const shelves = merged.shelves.map((shelf) => ({
@@ -312,7 +329,7 @@ export function useMergedChanges(rowSets: readonly (readonly ChangeRow[])[], fil
       ),
     }));
     const order = merged.order.map(stable);
-    interner.end();
+    interner.end(liveKeys);
     return { shelves, counts: merged.counts, order };
   }, [rowSets, filter, interner]);
 }

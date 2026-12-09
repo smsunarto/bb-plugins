@@ -10,7 +10,7 @@ import {
   experimental_Icon as Icon,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { describeProblem, readAgo, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { Description, TimelineItem } from "../../core/items.ts";
@@ -51,10 +51,10 @@ export function subject(message: string): string {
 }
 
 /** How long ago, with the full date and time on hover. */
-function Timestamp({ iso }: { iso: string }) {
+function Timestamp({ iso, now }: { iso: string; now?: number }) {
   return (
     <time dateTime={iso} title={absoluteTime(iso)}>
-      {relativeTime(iso)}
+      {relativeTime(iso, now)}
     </time>
   );
 }
@@ -89,8 +89,8 @@ const REVIEW_VERB: Record<ReviewState, string> = {
 
 // ── The timeline ───────────────────────────────────────────────────────
 
-function When({ at, href }: { at: string; href?: string }) {
-  const time = <Timestamp iso={at} />;
+function When({ at, href, now }: { at: string; href?: string; now?: number }) {
+  const time = <Timestamp iso={at} now={now} />;
   return href ? (
     <UrlLink href={href} className="text-subtle-foreground hover:text-foreground hover:underline">
       {time}
@@ -112,7 +112,7 @@ function Who({ login, avatarUrl }: { login: string; avatarUrl: string | null }) 
 const GHOST = { login: "ghost", avatarUrl: null };
 
 /** A comment or review is a card with its body. Commits and events are one quiet line each. */
-function TimelineEntry({ item }: { item: TimelineItem }) {
+function TimelineEntry({ item, now }: { item: TimelineItem; now: number }) {
   switch (item.kind) {
     case "comment":
       return (
@@ -121,12 +121,12 @@ function TimelineEntry({ item }: { item: TimelineItem }) {
             <Who {...(item.author ?? GHOST)} />
             commented
             <span className="ms-auto">
-              <When at={item.createdAt} href={item.url} />
+              <When at={item.createdAt} href={item.url} now={now} />
             </span>
           </header>
           <PrMarkdown
             content={item.body}
-            className="min-w-0 px-3 py-2 text-xs [overflow-wrap:anywhere]"
+            className="min-w-0 overflow-x-auto px-3 py-2 text-xs [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           />
         </article>
       );
@@ -149,13 +149,13 @@ function TimelineEntry({ item }: { item: TimelineItem }) {
             ) : null}
             <span className="ms-auto flex items-center gap-1">
               <ReviewStateBadge state={item.state} />
-              <When at={item.createdAt} href={item.url} />
+              <When at={item.createdAt} href={item.url} now={now} />
             </span>
           </header>
           {body ? (
             <PrMarkdown
               content={body}
-              className="min-w-0 px-3 py-2 text-xs [overflow-wrap:anywhere]"
+              className="min-w-0 overflow-x-auto px-3 py-2 text-xs [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             />
           ) : null}
         </article>
@@ -168,6 +168,7 @@ function TimelineEntry({ item }: { item: TimelineItem }) {
           message={item.message}
           author={item.author?.login ?? null}
           createdAt={item.createdAt}
+          now={now}
         />
       );
     case "event":
@@ -179,7 +180,7 @@ function TimelineEntry({ item }: { item: TimelineItem }) {
           ) : null}
           {item.text}
           <span className="ms-auto shrink-0">
-            <When at={item.createdAt} />
+            <When at={item.createdAt} now={now} />
           </span>
         </p>
       );
@@ -192,11 +193,13 @@ export function CommitLine({
   message,
   author,
   createdAt,
+  now,
 }: {
   oid: string;
   message: string;
   author: string | null;
   createdAt: string;
+  now?: number;
 }) {
   return (
     <p className="m-0 flex min-w-0 items-center gap-1 px-1 text-muted-foreground">
@@ -213,17 +216,18 @@ export function CommitLine({
         </span>
       ) : null}
       <span className="ms-auto shrink-0">
-        <When at={createdAt} />
+        <When at={createdAt} now={now} />
       </span>
     </p>
   );
 }
 
-function Activity({ items }: { items: readonly TimelineItem[] }) {
+function Activity({ items, now }: { items: readonly TimelineItem[]; now: number }) {
+  const headingId = useId();
   return (
-    <section aria-labelledby="sc-activity" className="min-w-0" data-testid="sc-conversation">
+    <section aria-labelledby={headingId} className="min-w-0" data-testid="sc-conversation">
       <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <h2 id="sc-activity" className="m-0 text-xs font-semibold text-foreground">
+        <h2 id={headingId} className="m-0 text-xs font-semibold text-foreground">
           Activity
         </h2>
       </div>
@@ -233,7 +237,7 @@ function Activity({ items }: { items: readonly TimelineItem[] }) {
         <ol className="m-0 flex list-none flex-col gap-2 p-0">
           {items.map((item) => (
             <li key={item.id} className="min-w-0">
-              <TimelineEntry item={item} />
+              <TimelineEntry item={item} now={now} />
             </li>
           ))}
         </ol>
@@ -268,7 +272,9 @@ function StaleNote({ stale, readAt }: { stale: Problem; readAt: number }) {
 const SECTION_LABEL =
   "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
 
-/** Past this many characters a description starts clipped, so the guide stays in view. */
+/** Height ceiling (`max-h-64` = 256px) past which a description starts clipped so the guide stays in view. */
+const DESCRIPTION_MAX_HEIGHT = 256;
+/** Fallback character estimate used before ResizeObserver delivers a real layout measurement. */
 const LONG_DESCRIPTION = 800;
 
 /**
@@ -295,9 +301,28 @@ const DESCRIPTION_TYPOGRAPHY = [
 
 /** The pull request's description as GitHub's opening post: its author, when, and the body. */
 function DescriptionCard({ description }: { description: Description }) {
+  const now = useNow();
   const body = description.body.trim();
-  const long = body.length > LONG_DESCRIPTION;
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [measured, setMeasured] = useState<{ body: string; overflow: boolean } | null>(null);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    const element = contentRef.current;
+    if (!body || !element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries.at(-1);
+      const height = Math.max(
+        element.scrollHeight,
+        entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect.height ?? 0,
+      );
+      if (height > 0) setMeasured({ body, overflow: height > DESCRIPTION_MAX_HEIGHT });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [body]);
+
+  const long = measured?.body === body ? measured.overflow : body.length > LONG_DESCRIPTION;
   const clipped = long && !expanded;
   const author = description.author ?? GHOST;
   return (
@@ -314,18 +339,18 @@ function DescriptionCard({ description }: { description: Description }) {
             {author.login}
           </span>
           <span aria-hidden>·</span>
-          <When at={description.createdAt} href={description.url} />
+          <When at={description.createdAt} href={description.url} now={now} />
         </span>
       </header>
       {body ? (
         <>
           <div className={cx("relative", clipped && "max-h-64 overflow-hidden")}>
-            <div className="px-4 pt-2 pb-3">
-              {/* bb widens a table to its nearest clipping ancestor; clipping here keeps it inside the padding. */}
+            <div ref={contentRef} className="px-4 pt-2 pb-3">
+              {/* Allow wide tables and fenced code blocks to scroll horizontally inside the card padding. */}
               <PrMarkdown
                 content={body}
                 className={cx(
-                  "min-w-0 overflow-x-clip [overflow-wrap:anywhere]",
+                  "min-w-0 overflow-x-auto [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
                   DESCRIPTION_TYPOGRAPHY,
                 )}
               />
@@ -398,6 +423,7 @@ export function PullRequestDescription({ changeKey }: { changeKey: ChangeKey }) 
 // ── The tab ────────────────────────────────────────────────────────────
 
 function Timeline({ changeKey }: { changeKey: ChangeKey }) {
+  const now = useNow();
   const query = useConversation(changeKey);
   const answer = query.data;
   if (answer === undefined)
@@ -423,7 +449,7 @@ function Timeline({ changeKey }: { changeKey: ChangeKey }) {
   return (
     <>
       {answer.stale ? <StaleNote stale={answer.stale} readAt={answer.readAt} /> : null}
-      <Activity items={answer.items} />
+      <Activity items={answer.items} now={now} />
     </>
   );
 }
@@ -443,7 +469,7 @@ export function ConversationView({
   return (
     <ReviewScroller
       bar={bar}
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-[12px] leading-4 @3xl:px-6"
     >
       {lead}

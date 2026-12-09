@@ -15,6 +15,7 @@ import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
+import { scrollParent } from "./use-window.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Card } from "@bb-plugins/ui/card";
 
@@ -49,7 +50,7 @@ const CommitRow = memo(function CommitRow({
         onClick={() => onSelect(commit.id)}
         title={commit.subject || "No commit message"}
         className={cx(
-          "group relative flex w-full min-w-0 cursor-pointer items-stretch border-0 text-start text-[13px] leading-5 focus-visible:-outline-offset-2",
+          "group relative flex w-full min-w-0 max-md:pointer-coarse:min-h-11 cursor-pointer items-stretch border-0 text-start text-[13px] leading-5 focus-visible:-outline-offset-2",
           // The theme's selection fill: the recessed card's raised hover alone barely shows the pick.
           selected ? "bg-state-active" : "bg-transparent hover:bg-surface-raised",
         )}
@@ -230,10 +231,15 @@ export function CommitsView({
   );
   const elsewhere = selected && !at ? <OnGitHub url={url} commit={selected} /> : null;
   // A narrow column puts the picked commit's files (or its GitHub link) under the whole list, out
-  // of sight on a phone: bring them up once the reader picks one. Reads layout only on that pick.
+  // of sight on a phone: scroll only this column's own scroller so bb's outer shell never shifts.
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!wide && selected) detail.current?.scrollIntoView({ block: "start" });
+    if (wide || !selected) return;
+    const target = detail.current;
+    const box = target ? scrollParent(target) : null;
+    if (!target || !box) return;
+    const offset = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    box.scrollTo({ top: Math.max(0, box.scrollTop + offset - 8) });
   }, [wide, selected]);
   const marker = wide ? null : <div ref={detail} aria-hidden className="scroll-mt-2" />;
 
@@ -241,7 +247,7 @@ export function CommitsView({
     return (
       <div className={cx("flex min-h-0 min-w-0 flex-1", !wide && "flex-col")}>
         {wide ? (
-          <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline p-4">
+          <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline p-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {card}
           </aside>
         ) : null}
@@ -271,7 +277,7 @@ export function CommitsView({
   return (
     <ReviewScroller
       bar={bar}
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 @3xl:px-6"
     >
       {lead}

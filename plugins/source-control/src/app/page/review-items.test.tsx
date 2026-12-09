@@ -28,6 +28,7 @@ import { ReviewPanel } from "../review-entry.tsx";
 import { patchLines } from "../review-model.ts";
 import { annotationProbe } from "./annotations.tsx";
 import { ReviewHostContext } from "./hooks.ts";
+import { resetComposerDrafts } from "./composer-drafts.ts";
 import { resetNavStores } from "./sources.ts";
 import { resetPatchStores } from "./patches.ts";
 
@@ -276,6 +277,7 @@ beforeEach(() => {
   resetNavStores();
   resetPendingWrites();
   resetPatchStores();
+  resetComposerDrafts();
   annotationProbe.onRender = null;
 });
 const width = window.innerWidth;

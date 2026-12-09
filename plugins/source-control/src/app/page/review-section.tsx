@@ -60,7 +60,7 @@ const NOTE = "m-0 px-2 text-[12px] leading-4 text-muted-foreground";
 
 // ── bb's run ───────────────────────────────────────────────────────────
 
-type Started = { text: string; tone: "quiet" | "warning" } | null;
+type Started = { runKey: string | null; text: string; tone: "quiet" | "warning" } | null;
 
 /**
  * Why no review can start here, if none can, and what the run's line says
@@ -100,17 +100,25 @@ function RunStatus({
   const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
   const { unavailable, idle } = runBlock(changeKey, handedOver, useGuide(changeKey).view?.problem);
+  const runKey = run ? `${run.threadId}:${run.state}:${run.findings}` : null;
+  // Clear stale start feedback automatically once a newer run arrives.
+  const activeStarted = started && started.runKey === runKey ? started : null;
   const onStart = () => {
     setStarted(null);
     start.mutate({ key: changeKey }).then(
       (result) =>
         setStarted(
           result.ok
-            ? { text: result.reused ? "Already reviewing" : "Review started", tone: "quiet" }
-            : { text: result.message, tone: "warning" },
+            ? {
+                runKey,
+                text: result.reused ? "Already reviewing" : "Review started",
+                tone: "quiet",
+              }
+            : { runKey, text: result.message, tone: "warning" },
         ),
       (error: unknown) =>
         setStarted({
+          runKey,
           text: error instanceof Error ? error.message : "Couldn't start the review.",
           tone: "warning",
         }),
@@ -121,7 +129,7 @@ function RunStatus({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "text-[11px] font-medium")}
+        className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
         disabled={start.isPending || unavailable !== null}
         data-testid="sc-review-start"
         onClick={onStart}
@@ -134,25 +142,25 @@ function RunStatus({
     <Button
       variant="link"
       size="sm"
-      className={cx(TEXT_LINK, "text-[11px] font-medium")}
+      className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
       onClick={() => navigate.toThread(run.threadId, { split: true })}
     >
       Open
     </Button>
   ) : null;
   let status;
-  if (!run || (started && started.tone === "warning"))
+  if (!run)
     status = (
       <>
         <span
           className={cx(
             "min-w-0 truncate text-[11px] leading-4",
-            started?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
+            activeStarted?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
           )}
         >
-          {started?.text ?? idle}
+          {activeStarted?.text ?? idle}
         </span>
-        {action(run ? "Run again" : "Review with bb")}
+        {action("Review with bb")}
         {unavailable ? <span className="sr-only">{unavailable}</span> : null}
       </>
     );
@@ -186,9 +194,22 @@ function RunStatus({
         {action("Run again")}
       </>
     );
+  const inlineWarning = run && activeStarted?.tone === "warning" ? activeStarted.text : null;
   return (
-    <span className="flex min-w-0 items-center gap-2" data-testid="sc-review-run">
+    <span
+      className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 max-md:pointer-coarse:gap-x-4"
+      data-testid="sc-review-run"
+    >
       {status}
+      {inlineWarning ? (
+        <span
+          role="alert"
+          data-testid="sc-review-start-warning"
+          className="basis-full text-end text-[11px] leading-4 text-warning"
+        >
+          {inlineWarning}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -236,7 +257,7 @@ function SlopCopStatus({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "text-[11px] font-medium")}
+        className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
         disabled={!state.canRunAgain || again.isPending}
         data-testid="sc-slopcop-run"
         onClick={onRun}
@@ -490,6 +511,10 @@ function ItemGroups({
   onOpen: (spot: Spot) => void;
 }) {
   const byId = useMemo(() => new Map(stable.items.map((item) => [item.id, item])), [stable.items]);
+  const draftSpots = useMemo(
+    () => new Map(stable.drafts.map((draft) => [draft.id, draftSpot(draft, byId)])),
+    [stable.drafts, byId],
+  );
   return groups.map(({ group, items }) => {
     const drafts = group.id === YOU_GROUP.id ? stable.drafts : [];
     return (
@@ -503,7 +528,12 @@ function ItemGroups({
         </GroupHeader>
         <ul className="m-0 flex list-none flex-col p-0">
           {drafts.map((draft) => (
-            <DraftRow key={draft.id} draft={draft} spot={draftSpot(draft, byId)} onOpen={onOpen} />
+            <DraftRow
+              key={draft.id}
+              draft={draft}
+              spot={draftSpots.get(draft.id)!}
+              onOpen={onOpen}
+            />
           ))}
           {items.map((item) => (
             <ItemRow
