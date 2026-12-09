@@ -2035,3 +2035,18 @@ export async function captainSession(
   const invalidations = () => host.harness.inspection.experimental_rpcInvalidations.flat();
   return { host, captainId, run, as, rpc, dispatch, invalidations };
 }
+
+/** The crew thread Captain spawned last. */
+export const lastCrew = (host: CaptainHost) =>
+  [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+
+/** A pending plugin interaction row for `host.interactions.set(...)`. */
+export function pendingInteraction(threadId: string, id: string, title = "Approve") {
+  return {
+    id,
+    threadId,
+    status: "pending",
+    createdAt: 1_000,
+    payload: { kind: "plugin", title, data: null },
+  };
+}
