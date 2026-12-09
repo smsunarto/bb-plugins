@@ -1247,11 +1247,12 @@
     animation: revert-layer;
   }
 
-  /* gtd-sidebar's list fades only at the bottom, over Linear's 44px band.
-   * Its top edge is the pinned shelf header, opaque in the sidebar's ground,
-   * so rows slide under it with no fade; a header the next shelf pushes out
-   * fades its own label (gtd-sidebar app.css). A top fade here cut through
-   * whatever the header left uncovered during that push (BBP-328). */
+  /* gtd-sidebar's list fades only at the bottom here, over Linear's 44px
+   * band. Its top edge is the pinned shelf header, and gtd-sidebar's app.css
+   * draws the top fade itself: a veil under the pinned header that rows
+   * dissolve into, and a fade on a header the next shelf pushes out. A top
+   * fade here cut through whatever the header left uncovered during that
+   * push (BBP-328). */
   .dark [data-gtd-sidebar-thread-list] > .overflow-y-auto {
     animation-name:
       monokai-fade-gate, monokai-fade-gate, none, monokai-fade-bottom-band, monokai-fade-left,

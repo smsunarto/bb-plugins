@@ -354,9 +354,12 @@
    shelf's view timeline ends when its bottom edge reaches the list's top:
    the push starts one header height before that, and the label goes over
    the next 14px, about where a 36px header's text begins. A faded toggle
-   ends hidden, so it takes no click. Desktop only: the compact drawer keeps
-   its plain sticky push. */
+   stops taking pointer hits but stays in the tab order, and shows again
+   while it holds keyboard focus. Desktop only: the compact drawer keeps its
+   plain sticky push. The shelf clips its own block overflow, so the veil
+   below never lengthens the list past its last shelf. */
 [data-gtd-thread-scroll="desktop"] .gtd-shelf {
+  overflow-y: clip;
   view-timeline: --gtd-shelf block;
 }
 [data-gtd-thread-scroll="desktop"] .gtd-shelf-header {
@@ -375,11 +378,17 @@
     animation-range: cover calc(100% - var(--gtd-shelf-header-height)) cover
       calc(100% - var(--gtd-shelf-header-height) + 14px);
   }
+  [data-gtd-thread-scroll="desktop"] .gtd-shelf-header > .gtd-shelf-toggle:focus-visible {
+    animation: none;
+  }
 }
 @keyframes gtd-shelf-leave {
+  99% {
+    pointer-events: auto;
+  }
   to {
-    visibility: hidden;
     opacity: 0;
+    pointer-events: none;
   }
 }
 /* While a header is pinned, rows coming out from under it dissolve over a
