@@ -274,7 +274,11 @@ export function routinesTables(db: Database) {
     /** Change a routine's fields or automation; refuses a name another routine uses. */
     updateRoutine(
       id: string,
-      patch: Partial<RoutineFields> & { automationId?: string | null; seededHash?: string | null },
+      patch: Partial<RoutineFields> & {
+        automationId?: string | null;
+        defaultKey?: string | null;
+        seededHash?: string | null;
+      },
       at: number,
     ): Routine {
       return db.transaction(() => {
@@ -288,12 +292,14 @@ export function routinesTables(db: Database) {
           if (blockers.length > 0) throw new Refusal(blockers);
         }
         const next = { ...current, ...patch };
-        // A default refresh updates `seededHash` alongside `instruction`; a user body edit clears default tracking.
+        // A default refresh updates `seededHash` (and `defaultKey` when adopting) alongside `instruction`;
+        // a user body edit clears default tracking.
         const bodyEdited =
           patch.instruction !== undefined &&
           patch.instruction.trim() !== current.instruction.trim() &&
           patch.seededHash === undefined;
-        const defaultKey = bodyEdited ? null : row.default_key;
+        const defaultKey =
+          patch.defaultKey !== undefined ? patch.defaultKey : bodyEdited ? null : row.default_key;
         const seededHash =
           patch.seededHash !== undefined ? patch.seededHash : bodyEdited ? null : row.seeded_hash;
         db.prepare(

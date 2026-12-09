@@ -78,7 +78,7 @@ export type FireResult = { state: "sent" | "queued" | "skipped"; run: RoutineRun
 export type Routines = ReturnType<typeof createRoutines>;
 
 type RoutinePatch = Partial<z.input<typeof routineFieldsSchema>>;
-type InternalRoutinePatch = RoutinePatch & { seededHash?: string };
+type InternalRoutinePatch = RoutinePatch & { defaultKey?: string; seededHash?: string };
 
 export class StaleRoutine extends Refusal {
   constructor() {
@@ -524,6 +524,7 @@ async function writeRoutineUpdate<T>(
         {
           ...fields,
           automationId,
+          ...(patch.defaultKey === undefined ? {} : { defaultKey: patch.defaultKey }),
           ...(patch.seededHash === undefined ? {} : { seededHash: patch.seededHash }),
         },
         Math.max(ctx.deps.now(), before.updatedAt + 1),
@@ -1034,8 +1035,8 @@ function buildSeedDeps(ctx: RoutinesCtx) {
     createRoutine: (
       captain: RoutineOwner,
       fields: RoutineFields,
-      defaultSeed: RoutineDefaultSeed,
-    ) => createRoutineOp(ctx, captain, fields, { defaultSeed }),
+      defaultSeed?: RoutineDefaultSeed,
+    ) => createRoutineOp(ctx, captain, fields, defaultSeed === undefined ? {} : { defaultSeed }),
   };
 }
 
@@ -1153,7 +1154,7 @@ async function refreshStaleDefault(
     await writeRoutineUpdate(
       ctx,
       routine,
-      { instruction: body, seededHash: hash },
+      { instruction: body, defaultKey: spec.key, seededHash: hash },
       routine.updatedAt,
       () => {},
     );

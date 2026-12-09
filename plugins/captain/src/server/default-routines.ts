@@ -24,6 +24,14 @@ export type DefaultRoutineSpec = {
   readonly name: string;
   readonly cron: string;
   readonly instructionFile: string;
+  /**
+   * SHA-256 (`bodyHash`) of every released body of this default, oldest first;
+   * the last is the released file on disk. A default refreshes only when the
+   * on-disk file matches the newest entry (so in-place Plugin prompts edits or
+   * uncommitted checkout edits never overwrite Captains' routines). Append the
+   * new hash here when changing `instructions/routines/<key>.md`.
+   */
+  readonly released: readonly string[];
 };
 
 /** Staggered by 30 minutes in the bb server's time zone so no two defaults land in one turn. */
@@ -33,24 +41,50 @@ export const DEFAULT_ROUTINES: readonly DefaultRoutineSpec[] = [
     name: "Backlog grooming",
     cron: "0 9 * * *",
     instructionFile: "routines/backlog-grooming",
+    released: [
+      "f62c49b5aebac93960f548cdc4371a842d927e5c1966e2a9c8b30a0abe54de42",
+      "29110f8b1a61489b4e70372e3b061f01db8a2f0ba1f2885f4587a21718ae0a50",
+      "ebec11ff15fd6cfc578bf29bf325c54ff6f7130b6e3093b94221c70595159164",
+      "b6a62639f6f63287b24ab5654009a2426dd1072ec05520c4095a0ddcaa80e068",
+      "61e2a152a43d75ac2c3225631db2beef70bb04b86aaba6aba37a54bb57103246",
+      "a2f9ab964a9c8e4ecdf41826c87ff7af8fbbd122f1ba4bfa5408aa6e8c2f3e15",
+      "4e707d4540b6b904390e9c11bdf52783509f7beaab3a147f87fea3dcae23e4a4",
+    ],
   },
   {
     key: "drive-sweep",
     name: "Drive sweep",
     cron: "30 9 * * *",
     instructionFile: "routines/drive-sweep",
+    released: [
+      "5f420ed0c5198d601edeb1e48908eca1c100b9bd1788c9673159f4ef938a8219",
+      "ddcee2b8663f7b77ec1f87614051ba44d225b0e558c680b20148789c34ca3faf",
+      "a73c0bc93abe55fa129e4433b5162415333dabe2d64a3eda99170f1c8961a143",
+    ],
   },
   {
     key: "rebase-crew-work",
     name: "Rebase crew work",
     cron: "0 10 * * *",
     instructionFile: "routines/rebase-crew-work",
+    released: [
+      "018fec2ac472e24d6f53972f8193cfc0614b092281fc2e6a80f49fd567cb5b17",
+      "6d7f0b8bc958910846fbd57125531e677280924dc1ebbf503591491c6529c519",
+      "a8172a2f2494ff809494be1afb4eeb2851e4935a81a95d1e0c48bed969d90b61",
+      "885cf09778de14e5db9eafdf0f762d6d24f4a76911f60983bc21019fb0c37ba7",
+    ],
   },
   {
     key: "stuck-crew-cleanup",
     name: "Stuck crew cleanup",
     cron: "30 10 * * *",
     instructionFile: "routines/stuck-crew-cleanup",
+    released: [
+      "7ba66959ed3b2a237c246815346a063c640fed00431a0ccd07bf0d5e0b8eef49",
+      "8b8d535b0cdb17ec2ee5584ab560aecd8728eb27d1089fb5fab8311a99e408be",
+      "8b03f359c3060f1f7dc0d5206b0520b3ee6393b499a604a59497f3e4c9cbac83",
+      "db9e72230646486f8160b48447b6244504242108414dfee94dc5cef840a796bb",
+    ],
   },
 ];
 
@@ -125,7 +159,7 @@ export type SeedDeps = {
   createRoutine: (
     captain: RoutineOwner,
     fields: RoutineFields,
-    defaultSeed: RoutineDefaultSeed,
+    defaultSeed?: RoutineDefaultSeed,
   ) => Promise<RoutineView>;
 };
 
@@ -212,10 +246,15 @@ async function seedOne(
   }
   try {
     const instruction = deps.files.read(spec.instructionFile);
+    const hash = bodyHash(instruction);
+    // Track only released bodies so an in-place prompt edit is not overwritten on the next release.
+    const defaultSeed = spec.released.includes(hash)
+      ? { defaultKey: spec.key, seededHash: hash }
+      : undefined;
     await deps.createRoutine(
       captain,
       { name: spec.name, instruction, schedule: { cron: spec.cron, timezone: deps.timezone } },
-      { defaultKey: spec.key, seededHash: bodyHash(instruction) },
+      defaultSeed,
     );
     if (!deps.isDisposed()) {
       deps.store.markDefaultRoutineSeeded(captain.threadId, spec.key, deps.now());
@@ -283,35 +322,53 @@ export type RefreshWork = {
   refresh: { routine: Routine; spec: DefaultRoutineSpec; body: string; hash: string }[];
 };
 
+type EligibleTarget = { spec: DefaultRoutineSpec; body: string; hash: string };
+
+/** Defaults whose file on disk matches their newest released hash. */
+function eligibleTargets(
+  files: Pick<InstructionFiles, "read">,
+  specs: readonly DefaultRoutineSpec[],
+) {
+  const byKey = new Map<string, EligibleTarget>();
+  const byReleasedHash = new Map<string, EligibleTarget>();
+  for (const spec of specs) {
+    const body = files.read(spec.instructionFile);
+    const hash = bodyHash(body);
+    if (spec.released.at(-1) !== hash) continue;
+    const target: EligibleTarget = { spec, body, hash };
+    byKey.set(spec.key, target);
+    for (const releasedHash of spec.released) byReleasedHash.set(releasedHash, target);
+  }
+  return { byKey, byReleasedHash };
+}
+
 /**
- * Decide which of a Captain's routines to adopt (pre-existing un-stamped rows
- * already carrying a current default body) and which to refresh (tracked
- * default rows still carrying their seeded body when the default file changed).
+ * Decide which of a Captain's routines to adopt (untracked rows carrying the
+ * current released body) and which to refresh (tracked unedited rows or
+ * untracked rows on an earlier released body) when the on-disk file matches
+ * its newest entry in `released`.
  */
 export function planDefaultRefresh(
   files: Pick<InstructionFiles, "read">,
   rows: readonly RoutineSeedRow[],
+  specs: readonly DefaultRoutineSpec[] = DEFAULT_ROUTINES,
 ): RefreshWork {
-  const byKey = new Map<string, { spec: DefaultRoutineSpec; body: string; hash: string }>();
-  const byHash = new Map<string, { spec: DefaultRoutineSpec; hash: string }>();
-  for (const spec of DEFAULT_ROUTINES) {
-    const body = files.read(spec.instructionFile);
-    const hash = bodyHash(body);
-    byKey.set(spec.key, { spec, body, hash });
-    byHash.set(hash, { spec, hash });
-  }
+  const { byKey, byReleasedHash } = eligibleTargets(files, specs);
   const adopt: RefreshWork["adopt"] = [];
   const refresh: RefreshWork["refresh"] = [];
   for (const { routine, defaultKey, seededHash } of rows) {
     const currentHash = bodyHash(routine.instruction);
     if (defaultKey === null) {
-      const matched = byHash.get(currentHash);
-      if (matched !== undefined) {
+      const matched = byReleasedHash.get(currentHash);
+      if (matched === undefined) continue;
+      if (currentHash === matched.hash) {
         adopt.push({
           routineId: routine.id,
           defaultKey: matched.spec.key,
           seededHash: matched.hash,
         });
+      } else {
+        refresh.push({ routine, spec: matched.spec, body: matched.body, hash: matched.hash });
       }
       continue;
     }

@@ -1025,53 +1025,96 @@ describe("default routine refresh", () => {
     return { host, captainId, grooming, sweep, rebase, cleanup };
   }
 
-  test("planDefaultRefresh adopts pre-existing matching defaults, refreshes unedited tracked ones, and ignores edits", async () => {
+  /** Exact released BBP-128 body of `routines/drive-sweep.md` (first entry in `released`). */
+  const EARLIER_DRIVE_SWEEP = [
+    "In a background subagent, tidy this Captain's Drive and finished crew threads.",
+    "",
+    "- Bring `NOTES.md` up to the current plan and drop what is done.",
+    "- Move briefs, findings, and attachments of `done` or `canceled` tasks into `archive/` in the Drive.",
+    "- Read anything new under `crew/` and act on or fold in what matters.",
+    "- Archive crew threads whose task is `done` or `canceled` and whose final report you have read, using `bb thread archive <id>`.",
+    "- Never edit `CAPTAIN.md`. If you spot a rule in `CAPTAIN.md` that contradicts another rule, report the contradiction in one line instead of changing the file.",
+    "",
+    "Reply with one line summarizing what changed, or `Drive clean` if nothing changed.",
+  ].join("\n");
+
+  test("each default's file on disk matches its newest released hash", async () => {
+    const host = await captainHost({ defaultTimezone: "UTC" });
+    for (const spec of DEFAULT_ROUTINES) {
+      const hash = bodyHash(host.server.files.read(spec.instructionFile));
+      expect(
+        spec.released.at(-1),
+        `instructions/${spec.instructionFile}.md changed: append "${hash}" to \`released\` in default-routines.ts`,
+      ).toBe(hash);
+    }
+  });
+
+  test("a default whose file was edited in place is not a target", async () => {
+    const host = await captainHost({ defaultTimezone: "UTC" });
+    const captainId = await newCaptain(host);
+    const store = host.server.store;
+    const sweep = store.findRoutine(captainId, "Drive sweep")!;
+    // Tracked Backlog grooming stays on its seeded body; sweep is untracked on an earlier released body.
+    store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
+    store.setRoutineDefaultSeed(sweep.id, null, null);
+    const rows = store.routineSeedsOf(captainId);
+
+    const editedInPlace = {
+      read: (name: string) =>
+        name === "routines/backlog-grooming" || name === "routines/drive-sweep"
+          ? "Local in-place edit via Plugin prompts."
+          : host.server.files.read(name),
+    };
+    const plan = planDefaultRefresh(editedInPlace, rows);
+    expect(plan.adopt).toEqual([]);
+    expect(plan.refresh).toEqual([]);
+  });
+
+  test("an untracked routine on a current released body is adopted with no Automation write; one on an earlier released body refreshes and gets tracked", async () => {
     const host = await captainHost({ defaultTimezone: "UTC" });
     const captainId = await newCaptain(host);
     const store = host.server.store;
     const grooming = store.findRoutine(captainId, "Backlog grooming")!;
     const sweep = store.findRoutine(captainId, "Drive sweep")!;
-    // Simulate pre-column live DB rows: defaultKey/seededHash are null.
+    const rebase = store.findRoutine(captainId, "Rebase crew work")!;
+    // Simulate pre-column DB rows: current released body, earlier released body, and custom edit.
     store.setRoutineDefaultSeed(grooming.id, null, null);
-    store.updateRoutine(sweep.id, { instruction: "Custom sweep." }, host.now());
+    store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
+    store.setRoutineDefaultSeed(sweep.id, null, null);
+    store.updateRoutine(rebase.id, { instruction: "Custom rebase." }, host.now());
     const callsBefore = host.automations.calls.length;
 
     expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
-    // Adoption writes only SQLite metadata, zero Automations calls.
-    expect(host.automations.calls.length).toBe(callsBefore);
+    // Only the stale earlier-released sweep touched Automations (1 get); grooming was adopted in SQLite only.
+    expect(host.automations.calls.length).toBe(callsBefore + 1);
     const rows = store.routineSeedsOf(captainId);
     expect(rows.find((row) => row.routine.id === grooming.id)).toMatchObject({
       defaultKey: "backlog-grooming",
       seededHash: bodyHash(current(host, "backlog-grooming")),
     });
     expect(rows.find((row) => row.routine.id === sweep.id)).toMatchObject({
+      defaultKey: "drive-sweep",
+      seededHash: bodyHash(current(host, "drive-sweep")),
+      routine: expect.objectContaining({ instruction: current(host, "drive-sweep") }),
+    });
+    expect(rows.find((row) => row.routine.id === rebase.id)).toMatchObject({
       defaultKey: null,
       seededHash: null,
+      routine: expect.objectContaining({ instruction: "Custom rebase." }),
     });
 
-    // When the file on disk changes later, the adopted default plans a refresh; edited/custom stay out.
-    const nextFiles = {
-      read: (name: string) =>
-        name === "routines/backlog-grooming"
-          ? "Updated backlog grooming body."
-          : host.server.files.read(name),
-    };
-    const plan = planDefaultRefresh(nextFiles, rows);
-    expect(plan.adopt).toEqual([]);
-    expect(plan.refresh.map((item) => item.routine.id)).toEqual([grooming.id]);
-    // One-byte edit on a tracked row is never refreshed; trailing whitespace still matches.
-    const groomingRow = rows.find((row) => row.routine.id === grooming.id)!;
-    const withBody = (instruction: string) => [
-      { ...groomingRow, routine: { ...groomingRow.routine, instruction } },
+    // A one-byte edit of an earlier released body is left alone; trailing whitespace still refreshes.
+    const untracked = (instruction: string) => [
+      { routine: { ...sweep, instruction }, defaultKey: null, seededHash: null },
     ];
     expect(
-      planDefaultRefresh(nextFiles, withBody(`${groomingRow.routine.instruction}.`)).refresh,
+      planDefaultRefresh(host.server.files, untracked(`${EARLIER_DRIVE_SWEEP}.`)).refresh,
     ).toEqual([]);
     expect(
-      planDefaultRefresh(nextFiles, withBody(`${groomingRow.routine.instruction}\n`)).refresh.map(
+      planDefaultRefresh(host.server.files, untracked(`${EARLIER_DRIVE_SWEEP}\n`)).refresh.map(
         (item) => item.routine.id,
       ),
-    ).toEqual([grooming.id]);
+    ).toEqual([sweep.id]);
   });
 
   test("a reload moves unedited earlier defaults to the current body, keeping id, name, schedule, pause and runs", async () => {
