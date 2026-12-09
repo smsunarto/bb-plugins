@@ -1,9 +1,12 @@
 # Vendored `agentation`
 
 `agentation/` is npm `agentation@3.1.2` with `agentation.patch` applied to
-the runtime bundles and their type declarations. Source maps are dropped; its
-`LICENSE` (PolyForm Shield 1.0.0) travels with
-the copy, as that licence requires of a modified redistribution.
+the ESM runtime bundle (`dist/index.mjs`) and its type declaration
+(`dist/index.d.mts`). Source maps, the unused CommonJS build (`dist/index.js`,
+`dist/index.d.ts`), and the upstream `README.md` are dropped, and
+`package.json` is trimmed to the ESM entrypoint; its `LICENSE` (PolyForm Shield
+1.0.0) travels with the copy, as that licence requires of a modified
+redistribution.
 
 ## Why it is vendored rather than patched
 
@@ -35,18 +38,27 @@ classes: after re-vendoring, check that each one still exists in `dist/`.
 Bun applies `patchedDependencies` in this workspace only. bb builds a `git:`
 install itself, after an `npm install` that knows nothing about that field — so
 a registry dependency would ship unpatched, and the toolbar would silently lose
-component detection for everyone who installs from a release tag. A `file:`
-dependency is the one form both package managers resolve the same way.
+component detection for everyone who installs from a release tag. Importing
+`../vendor/agentation/dist/index.mjs` by relative path is the one form both
+package managers resolve the same way.
 
 ## Re-vendoring a new upstream release
 
 ```sh
 npm pack agentation@<version>            # or fetch the tarball another way
 tar xf agentation-<version>.tgz
-cd package && git apply ../agentation.patch   # rewrite the hunks if they moved
-rm -f dist/*.map
+cd package && patch -p1 < ../agentation.patch  # rewrite the hunks if they moved
+rm -f dist/*.map dist/index.js dist/index.d.ts README.md
+bun -e '
+  const p = await Bun.file("package.json").json();
+  p.main = "./dist/index.mjs";
+  p.types = "./dist/index.d.mts";
+  p.exports = { ".": { import: { types: "./dist/index.d.mts", default: "./dist/index.mjs" } } };
+  await Bun.write("package.json", JSON.stringify(p, null, 2));
+'
 ```
 
-Copy `package.json`, `LICENSE`, `README.md`, and `dist/` over `agentation/`,
-refresh `agentation.patch` from the diff you actually applied, and run
+Copy `package.json`, `LICENSE`, and `dist/` over `agentation/` (removing any
+leftover CJS files or upstream `README.md` from an earlier copy), refresh
+`agentation.patch` from the diff you actually applied, and run
 `bun run --filter '@smsunarto/bb-plugin-agentation' build` before committing.
