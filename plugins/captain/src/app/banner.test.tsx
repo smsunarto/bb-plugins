@@ -27,7 +27,9 @@ import {
   cleanupBannerTest,
   loadCaptainSlots,
   makeAsk,
+  makeBlocked,
   makeShipSummary,
+  makeTaskItem,
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 
@@ -58,7 +60,12 @@ function snoozeWith(trigger: HTMLElement, preset: string): void {
   fireEvent.click(item);
 }
 
-afterEach(cleanupBannerTest);
+const layoutCleanups: (() => void)[] = [];
+
+afterEach(() => {
+  while (layoutCleanups.length > 0) layoutCleanups.pop()!();
+  cleanupBannerTest();
+});
 
 const NOW = Date.now();
 const decision: QueueItem = makeAsk({ options: ["Redis", "SQLite", "No cache"], since: NOW - 40 * 60_000 });
@@ -617,37 +624,35 @@ function layOut(layout: { lines: number; content: number; horizontalOverflow?: b
   };
 }
 
+function autoLayOut(initial: Parameters<typeof layOut>[0]) {
+  const layout = layOut(initial);
+  layoutCleanups.push(() => layout.restore());
+  return layout;
+}
+
 test("More shows only when the two-line box cuts the detail off, and follows new content", async () => {
-  const layout = layOut({ lines: 2, content: 2 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    // The detail shows collapsed, with nothing to open.
-    expect(card.textContent).toContain("Builds re-download deps.");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    // Content grows under a box that stays two lines tall.
-    layout.relayout({ lines: 2, content: 4 });
-    const more = slot.getByRole("button", { name: "More" });
-    act(() => more.click());
-    expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
-    expect(card.textContent).toContain("Redis is shared.");
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 2, content: 2 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  // The detail shows collapsed, with nothing to open.
+  expect(card.textContent).toContain("Builds re-download deps.");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // Content grows under a box that stays two lines tall.
+  layout.relayout({ lines: 2, content: 4 });
+  const more = slot.getByRole("button", { name: "More" });
+  act(() => more.click());
+  expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
+  expect(card.textContent).toContain("Redis is shared.");
 });
 
 test("More shows in the same paint as the clipped text: the measure itself shows it", async () => {
-  const layout = layOut({ lines: 0, content: 0 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    // bb's renderer fills the box after the first commit; the browser measures before it paints.
-    layout.measure({ lines: 2, content: 4 });
-    expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 0, content: 0 });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // bb's renderer fills the box after the first commit; the browser measures before it paints.
+  layout.measure({ lines: 2, content: 4 });
+  expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
 });
 
 test("with nothing to measure the detail by, More stays hidden", async () => {
@@ -687,108 +692,88 @@ test("a code block, diagram, table or image in two lines that fit still offers M
 });
 
 test("new detail text under a box that keeps its size is measured afresh", async () => {
-  const layout = layOut({ lines: 2, content: 2 });
+  const layout = autoLayOut({ lines: 2, content: 2 });
   let detail = decision.detail;
-  try {
-    const { slot } = render(CAPTAIN, () => [{ ...decision, detail } as QueueItem]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    // A refetch brings a longer detail for the same ask; the two-line box stays two lines tall.
-    detail =
-      "Builds re-download deps. Redis is shared. SQLite is per runner, and it needs no network.";
-    layout.resize({ lines: 2, content: 4 });
-    await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-    await waitFor(() => expect(card.textContent).toContain("needs no network"));
-    expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
-  } finally {
-    layout.restore();
-  }
+  const { slot } = render(CAPTAIN, () => [{ ...decision, detail } as QueueItem]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // A refetch brings a longer detail for the same ask; the two-line box stays two lines tall.
+  detail =
+    "Builds re-download deps. Redis is shared. SQLite is per runner, and it needs no network.";
+  layout.resize({ lines: 2, content: 4 });
+  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+  await waitFor(() => expect(card.textContent).toContain("needs no network"));
+  expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
 });
 
 test("scrolling the open detail keeps its place", async () => {
-  const layout = layOut({ lines: 2, content: 12 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
-    let scrollTop = 0;
-    Object.defineProperty(box, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = value;
-      },
-    });
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    scrollTop = 48;
-    fireEvent.scroll(box);
-    expect(scrollTop).toBe(48);
-    expect(slot.getByRole("button", { name: "Less" })).not.toBeNull();
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 12 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
+  let scrollTop = 0;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  scrollTop = 48;
+  fireEvent.scroll(box);
+  expect(scrollTop).toBe(48);
+  expect(slot.getByRole("button", { name: "Less" })).not.toBeNull();
 });
 
 test("Less keeps focus: the open detail fits its box, yet the toggle stays and reads More", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    // Open, the box holds every line, as it does in a browser.
-    layout.relayout({ lines: 2, content: 4 });
-    const less = slot.getByRole("button", { name: "Less" });
-    act(() => less.focus());
-    act(() => less.click());
-    expect(document.activeElement).toBe(less);
-    expect(less.textContent).toBe("More");
-    expect(less.getAttribute("aria-expanded")).toBe("false");
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  // Open, the box holds every line, as it does in a browser.
+  layout.relayout({ lines: 2, content: 4 });
+  const less = slot.getByRole("button", { name: "Less" });
+  act(() => less.focus());
+  act(() => less.click());
+  expect(document.activeElement).toBe(less);
+  expect(less.textContent).toBe("More");
+  expect(less.getAttribute("aria-expanded")).toBe("false");
 });
 
 test("More is a plain text disclosure at the text's start: hover lightens, a press dims and never fills", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    const more = slot.getByRole("button", { name: "More" });
-    const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
-    for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
-    // Not the old centred, full-width row.
-    expect(more.classList.contains("w-full")).toBe(false);
-    expect(more.textContent).toBe("More");
-    const box = document.getElementById(more.getAttribute("aria-controls")!);
-    expect(box?.hasAttribute("data-detail-box")).toBe(true);
-    act(() => more.click());
-    expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(more.textContent).toBe("Less");
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  const more = slot.getByRole("button", { name: "More" });
+  const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
+  for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
+  // Not the old centred, full-width row.
+  expect(more.classList.contains("w-full")).toBe(false);
+  expect(more.textContent).toBe("More");
+  const box = document.getElementById(more.getAttribute("aria-controls")!);
+  expect(box?.hasAttribute("data-detail-box")).toBe(true);
+  act(() => more.click());
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  expect(more.textContent).toBe("Less");
 });
 
 test("when Less finds the preview now fits, More goes and focus moves to the banner", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot, of } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    // Wider while open, or shorter after a refetch: two lines now hold it all.
-    layout.relayout({ lines: 4, content: 4 });
-    const less = slot.getByRole("button", { name: "Less" });
-    act(() => less.focus());
-    act(() => less.click());
-    expect(slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
-    expect(document.activeElement).toBe(card);
-    // The next Enter was meant for the toggle: it answers nothing.
-    fireEvent.keyDown(card, { key: "Enter" });
-    await new Promise((settle) => setTimeout(settle, 30));
-    expect(of("resolveAsk")).toEqual([]);
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 2, content: 4 });
+  const { slot, of } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  // Wider while open, or shorter after a refetch: two lines now hold it all.
+  layout.relayout({ lines: 4, content: 4 });
+  const less = slot.getByRole("button", { name: "Less" });
+  act(() => less.focus());
+  act(() => less.click());
+  expect(slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
+  expect(document.activeElement).toBe(card);
+  // The next Enter was meant for the toggle: it answers nothing.
+  fireEvent.keyDown(card, { key: "Enter" });
+  await new Promise((settle) => setTimeout(settle, 30));
+  expect(of("resolveAsk")).toEqual([]);
 });
 
 test("a held Enter that repeats onto the banner answers nothing", async () => {
@@ -801,18 +786,14 @@ test("a held Enter that repeats onto the banner answers nothing", async () => {
 });
 
 test("the next item starts collapsed, whatever the last one showed", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision, access]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(card.textContent).toContain("Grant the crew a deploy key");
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    act(() => slot.getByRole("tab", { name: /Pick the cache backend/u }).click());
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision, access]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(card.textContent).toContain("Grant the crew a deploy key");
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  act(() => slot.getByRole("tab", { name: /Pick the cache backend/u }).click());
+  await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
+  expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
 });
 
 test("a collapsed detail shows its first lines again, however the open one was scrolled", async () => {
@@ -1052,18 +1033,11 @@ test("unavailable crew does not report All clear", async () => {
 });
 
 test("a blocked crew row opens its thread", async () => {
-  const blocked: QueueItem = {
-    kind: "blocked",
-    key: "blocked:int_1",
-    threadId: "thr_crew",
+  const blocked = makeBlocked({
     title: "secrets request: UNITY_TOKEN",
     interactionKind: "plugin",
-    task: "PLUG-19",
-    role: "Implement",
     since: NOW,
-    snoozedUntil: null,
-    skipOrder: null,
-  };
+  });
   const { slot } = render(CAPTAIN, [decision], { crew: [blocked] });
   await slot.findByRole("button", { name: "Open thread" });
   act(() => slot.getByRole("button", { name: /Open thread/u }).click());
@@ -1119,23 +1093,18 @@ test("an errored Captain thread's Retry re-submits its failed turn", async () =>
   await waitFor(() => expect(retried).toEqual([{ threadId: CAPTAIN }]));
 });
 
-const infoOpen = {
-  open: true,
-  selectedKey: "info",
-  tabs: [{ key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } }],
-};
-
-test("a Captain's panel already open at mount keeps its tab: that open was before the banner", async () => {
-  const { slot, of } = render(CAPTAIN, [decision], { panelTabs: infoOpen });
-  await waitFor(() => expect(of("asks").length).toBeGreaterThan(0));
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(slot.inspection.experimental_panelCalls).toEqual([]);
-});
-
-test("a Captain's closed panel is never opened by the banner", async () => {
-  const { slot, of } = render(CAPTAIN, [decision], {
-    panelTabs: { open: false, selectedKey: null, tabs: [] },
-  });
+test.each([
+  [
+    "already open at mount keeps its tab",
+    {
+      open: true,
+      selectedKey: "info",
+      tabs: [{ key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } }],
+    },
+  ],
+  ["closed is never opened", { open: false, selectedKey: null, tabs: [] }],
+])("a Captain's panel %s", async (_label, panelTabs) => {
+  const { slot, of } = render(CAPTAIN, [decision], { panelTabs });
   await waitFor(() => expect(of("asks").length).toBeGreaterThan(0));
   await new Promise((settle) => setTimeout(settle, 30));
   expect(slot.inspection.experimental_panelCalls).toEqual([]);
@@ -1947,38 +1916,34 @@ test("useNow gates its 30s interval on document.visibilityState and active flag"
 });
 
 const activeTasksFixture: CaptainTaskItem[] = [
-  {
+  makeTaskItem({
     key: "BBP-155",
     title: "Direct-ship script follow-ups",
     status: "in_review",
     ready: true,
     crew: null,
     updatedAt: NOW - 10_000,
-  },
-  {
+  }),
+  makeTaskItem({
     key: "BBP-158",
     title: "Ship asks show reviewable work",
     status: "in_review",
-    ready: false,
     crew: { threadId: "thr_review_158", role: "Review", state: "working" },
     updatedAt: NOW - 20_000,
-  },
-  {
+  }),
+  makeTaskItem({
     key: "BBP-162",
     title: "Captain banner mobile layout",
-    status: "in_progress",
-    ready: false,
     crew: { threadId: "thr_impl_162", role: "Implement", state: "working" },
     updatedAt: NOW - 30_000,
-  },
-  {
+  }),
+  makeTaskItem({
     key: "BBP-170",
     title: "Backlog item stays out of banner",
     status: "todo",
-    ready: false,
     crew: null,
     updatedAt: NOW - 40_000,
-  },
+  }),
 ];
 
 test("with no open ask and only todo/backlog tasks, the banner still reads All clear", async () => {
@@ -2393,46 +2358,38 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
 
 test("active tasks preserve server order and label errored, needs-input, ship, and working states", async () => {
   const orderedFromServer: CaptainTaskItem[] = [
-    {
+    makeTaskItem({
       key: "BBP-205",
       title: "Errored crew run",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_err", role: "Implement", state: "errored" },
       updatedAt: NOW - 5_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-204",
       title: "Needs user input",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_ni", role: "Implement", state: "needs-input" },
       updatedAt: NOW - 4_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-203",
       title: "Ready to ship",
       status: "in_review",
       ready: true,
       crew: null,
       updatedAt: NOW - 3_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-202",
       title: "Implement running",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_w", role: "Implement", state: "working" },
       updatedAt: NOW - 2_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-201",
       title: "Plain in progress",
-      status: "in_progress",
-      ready: false,
       crew: null,
       updatedAt: NOW - 1_000,
-    },
+    }),
   ];
   const { slot } = render(CAPTAIN, [], { tasks: orderedFromServer });
   const list = await slot.findByTestId("captain-in-progress-list");
@@ -2565,18 +2522,14 @@ test("a focused task row unmounting returns focus to the banner frame", async ()
 });
 
 test("blocked crew item exposes Open thread and Remind me later without Other", async () => {
-  const blocked: QueueItem = {
-    kind: "blocked",
+  const blocked = makeBlocked({
     key: "blocked:int_mobile",
     threadId: "thr_crew_m",
     title: "secrets request: API_KEY",
     interactionKind: "secret",
     task: "BBP-162",
-    role: "Implement",
     since: NOW - 10_000,
-    snoozedUntil: null,
-    skipOrder: null,
-  };
+  });
   const { slot, calls } = render(CAPTAIN, [], { crew: [blocked] });
   await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
