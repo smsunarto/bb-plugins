@@ -45,9 +45,10 @@ export async function runButWrite(
   }
   if (action.kind === "commit") {
     // Named by path, not CLI id: ids are reassigned on every `but` invocation.
+    // Joined to its flag, so a message starting with a dash is not read as one.
     await runButAction(
       cwd,
-      ["commit", "--message", action.message, "--branch", action.branch],
+      ["commit", `--message=${action.message}`, "--branch", action.branch],
       signal,
       action.paths,
     );

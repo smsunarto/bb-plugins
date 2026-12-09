@@ -298,6 +298,24 @@ describe("attention chips", () => {
     ["mergeable not computed yet is not ready", MERGEABLE_UNKNOWN, ["Passed"]],
     ["local", LOCAL, ["Unpushed"]],
     ["merged", MERGED, ["Merged"]],
+    [
+      "closed short-circuits stale check/conflict chips",
+      summary({
+        conflicted: true,
+        pullRequest: pr({
+          state: "closed",
+          mergeable: "conflicting",
+          reviewDecision: "changes-requested",
+          checks: { passed: 1, failed: 2, pending: 1 },
+        }),
+      }),
+      ["Closed"],
+    ],
+    [
+      "unknown branch status counts as unpushed",
+      summary({ branch: branch({ status: "unknown" }), pullRequest: null, uncommitted: 0 }),
+      ["Unpushed"],
+    ],
     ["pushed, no pull request", PUSHED_NO_PR, []],
   ])("%s", (_name, input, expected) => {
     expect(attentionChips(input).map((chip) => chip.label)).toEqual(expected);
@@ -326,6 +344,11 @@ describe("phone status line", () => {
     ["changes requested", CHANGES, "Changes requested"],
     ["waiting on review", REVIEW, "Review requested"],
     ["pushed, no pull request", PUSHED_NO_PR, "Pushed, no pull request"],
+    [
+      "unknown branch status reads as Unpushed",
+      summary({ branch: branch({ status: "unknown" }), pullRequest: null, uncommitted: 0 }),
+      "Unpushed",
+    ],
     ["pushed, GitHub not read yet", summary({ pullRequest: undefined, uncommitted: 0 }), "Pushed"],
     ["merged", MERGED, "Merged"],
     ["conflicted", CONFLICTED, "Conflicted"],
@@ -351,6 +374,11 @@ describe("thread header label", () => {
     ["local: no pull request to number", LOCAL, "Unpushed"],
     ["only uncommitted work", NOT_COMMITTED, "3 uncommitted"],
     ["pushed, no pull request", PUSHED_NO_PR, "Pushed, no pull request"],
+    [
+      "unknown branch status reads as Unpushed",
+      summary({ branch: branch({ status: "unknown" }), pullRequest: null, uncommitted: 0 }),
+      "Unpushed",
+    ],
     ["pushed, GitHub not read yet", summary({ pullRequest: undefined, uncommitted: 0 }), "Pushed"],
   ])("%s", (_name, input, expected) => {
     expect(headerLabel(input)).toBe(expected);

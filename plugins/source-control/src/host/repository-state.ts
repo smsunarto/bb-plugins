@@ -25,6 +25,7 @@ import type {
 import { WATCH_LEASE_MS, type sourceControlHostSignals } from "../contract/host.ts";
 import { runGitCommand } from "./cli.ts";
 import { forget } from "./memo.ts";
+import { runLimited } from "./pool.ts";
 
 type Signals = typeof sourceControlHostSignals;
 type WatchContext = Pick<
@@ -41,17 +42,37 @@ const IGNORED = ["objects", "logs", "lfs", "hooks", "rr-cache", "modules", "work
 const DEBOUNCE_MS = 300;
 const MAX_WAIT_MS = 3_000;
 const MAX_REF_DIRECTORIES = 4_096;
+const REF_DIR_CONCURRENCY = 16;
 /** Ignored directories handed to the native watcher, so it never descends into them. */
 const MAX_IGNORED_DIRECTORIES = 1_000;
 /** Most paths one working-tree event is checked against `git check-ignore` for. */
 const MAX_CHECKED_PATHS = 1_000;
 const MAX_SIGNAL_PATHS = 1_000;
+/** How long resolved realpaths are cached before re-checking symlink targets. */
+const REALPATH_TTL_MS = 30_000;
+/** Cooldown before retrying a failed/timed-out `treeIgnores` scan for the same checkout. */
+const TREE_IGNORE_RETRY_MS = 60_000;
 /**
  * Build output and dependency directories at the top of a working tree,
  * which the watcher skips even before git says they are ignored, unless git
  * tracks files in them.
  */
-const BUILD_DIRECTORIES = ["dist", "target", "node_modules", ".next", ".turbo", "build"];
+const BUILD_DIRECTORIES = [
+  "dist",
+  "target",
+  "node_modules",
+  ".next",
+  ".turbo",
+  "build",
+  "Library",
+  "Temp",
+  "Obj",
+  "Logs",
+  "Builds",
+  ".venv",
+  ".build",
+  "DerivedData",
+];
 /** How long disposal waits for one watch to stop, so a stuck one cannot hold the host. */
 const DISPOSE_TIMEOUT_MS = 5_000;
 
@@ -67,6 +88,8 @@ type Watch = {
   seen: Snapshot;
   /** Checks run one at a time, so an event never compares against half a baseline. */
   queue: Promise<void>;
+  /** A queued, not yet started, check so bursts coalesce into one follow-up snapshot. */
+  checking: Promise<void> | null;
   /** A queued, not yet started, taking of our own processes' writes as seen. */
   absorbing: Promise<void> | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -77,6 +100,9 @@ type Watch = {
 type Tree = {
   subscription: Promise<ExperimentalHostWatchSubscription>;
   queue: Promise<void>;
+  pendingRescan: boolean;
+  pendingPaths: Set<string>;
+  flushing: Promise<void> | null;
   context: WatchContext;
   /** The `ignoredPaths` the live subscription was started with. */
   ignored: readonly string[];
@@ -84,6 +110,8 @@ type Tree = {
 
 const watches = new Map<string, Watch>();
 const trees = new Map<string, Tree>();
+const treeIgnoreRetryAfter = new Map<string, number>();
+const backgroundWatches = new Set<Promise<void>>();
 
 /**
  * Written by reads as well as writes: `git status` refreshes the index and
@@ -95,32 +123,61 @@ function volatile(key: string): boolean {
 }
 
 /**
- * Where our own `git` and `but` processes run, by working directory. One
- * stays here after it exits until its writes are taken as seen, so an event
- * they cause always finds it.
+ * Where our own `git` and `but` processes run, by working directory and by
+ * shared `commonDir`. One stays here after it exits until its writes are
+ * taken as seen, so an event they cause always finds it.
  */
 const ours = new Map<string, number>();
-const realPaths = new Map<string, Promise<string | null>>();
+const oursCommonDirs = new Map<string, number>();
+const realPaths = new Map<string, { value: Promise<string | null>; at: number }>();
+const commonDirs = new Map<string, string>();
+
+/** Records a checkout/working-directory's `commonDir` for scoped process and memo tracking. */
+export function rememberCommonDir(path: string, commonDir: string): void {
+  if (commonDirs.size >= 2_048) commonDirs.clear();
+  commonDirs.set(path, commonDir);
+}
+
+/** Returns the last known `commonDir` for `path`, if any. */
+export function knownCommonDir(path: string): string | undefined {
+  return commonDirs.get(path);
+}
 
 /**
  * `cwd`'s real path, or null when it cannot be resolved. Only answers are
- * kept: a failure, such as a directory not created yet or briefly missing,
- * is asked again next time.
+ * kept (with a short TTL so repointed symlinks refresh): a failure, such as
+ * a directory not created yet or briefly missing, is asked again next time.
  */
 export function realPathOf(cwd: string): Promise<string | null> {
+  const now = Date.now();
   const known = realPaths.get(cwd);
-  if (known) return known;
+  if (known && now - known.at < REALPATH_TTL_MS) return known.value;
   if (realPaths.size >= 2_048) realPaths.clear();
   const found: Promise<string | null> = realpath(cwd).catch(() => {
-    if (realPaths.get(cwd) === found) realPaths.delete(cwd);
+    if (realPaths.get(cwd)?.value === found) realPaths.delete(cwd);
     return null;
   });
-  realPaths.set(cwd, found);
+  realPaths.set(cwd, { value: found, at: now });
   return found;
 }
 
-function inside(root: string, path: string): boolean {
-  return path === root || path.startsWith(`${root}${sep}`);
+function stripDarwinPrivate(path: string, platform: NodeJS.Platform): string {
+  return platform === "darwin" ? path.replace(/^\/private(?=\/)/, "") : path;
+}
+
+function normalizeForCompare(path: string, platform: NodeJS.Platform): string {
+  const stripped = stripDarwinPrivate(path, platform);
+  return platform === "darwin" ? stripped.toLowerCase() : stripped;
+}
+
+export function inside(
+  root: string,
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const normRoot = normalizeForCompare(root, platform);
+  const normPath = normalizeForCompare(path, platform);
+  return normPath === normRoot || normPath.startsWith(`${normRoot}${sep}`);
 }
 
 /** The viewed checkouts a process in `path` runs in. */
@@ -128,35 +185,57 @@ function viewersAt(watch: Watch, path: string): string[] {
   return [...watch.viewers].filter(([, viewer]) => inside(viewer.real, path)).map(([name]) => name);
 }
 
-/** The viewed checkouts one of our processes runs in, or has not yet settled. */
-async function busyViewers(watch: Watch): Promise<Set<string>> {
+/** The viewed checkouts one of our processes runs in, and whether shared repo state is busy. */
+async function busyState(
+  commonDir: string,
+  watch: Watch,
+): Promise<{ viewers: Set<string>; shared: boolean }> {
   const paths = await Promise.all([...ours.keys()].map(realPathOf));
-  const busy = new Set<string>();
+  const viewers = new Set<string>();
+  let shared = (oursCommonDirs.get(commonDir) ?? 0) > 0;
   for (const path of paths) {
-    if (path !== null) for (const name of viewersAt(watch, path)) busy.add(name);
+    if (path === null) continue;
+    for (const name of viewersAt(watch, path)) viewers.add(name);
+    if (!shared && (knownCommonDir(path) === commonDir || inside(commonDir, path))) {
+      shared = true;
+    }
   }
-  return busy;
+  if (viewers.size > 0) shared = true;
+  return { viewers, shared };
 }
 
 /**
  * Marks a `git` or `but` process of ours running in `cwd`. The returned
  * function, called once it exits, takes what it wrote as seen.
  */
-export function ownProcess(cwd: string): () => Promise<void> {
+export function ownProcess(cwd: string, commonDir?: string): () => Promise<void> {
   ours.set(cwd, (ours.get(cwd) ?? 0) + 1);
+  const trackedCommon = commonDir ?? knownCommonDir(cwd);
+  if (trackedCommon !== undefined) {
+    oursCommonDirs.set(trackedCommon, (oursCommonDirs.get(trackedCommon) ?? 0) + 1);
+  }
   return async () => {
     try {
       const path = await realPathOf(cwd);
-      if (path === null) return;
+      const effectiveCommon =
+        trackedCommon ?? knownCommonDir(cwd) ?? (path !== null ? knownCommonDir(path) : undefined);
       const settling: Promise<void>[] = [];
-      for (const [commonDir, watch] of watches) {
-        if (viewersAt(watch, path).length > 0) settling.push(absorb(commonDir, watch));
+      for (const [dir, watch] of watches) {
+        const matchesCommon = effectiveCommon !== undefined && dir === effectiveCommon;
+        const matchesPath =
+          path !== null && (viewersAt(watch, path).length > 0 || inside(dir, path));
+        if (matchesCommon || matchesPath) settling.push(absorb(dir, watch));
       }
       await Promise.all(settling);
     } finally {
       const left = (ours.get(cwd) ?? 1) - 1;
       if (left > 0) ours.set(cwd, left);
       else ours.delete(cwd);
+      if (trackedCommon !== undefined) {
+        const commonLeft = (oursCommonDirs.get(trackedCommon) ?? 1) - 1;
+        if (commonLeft > 0) oursCommonDirs.set(trackedCommon, commonLeft);
+        else oursCommonDirs.delete(trackedCommon);
+      }
     }
   };
 }
@@ -185,16 +264,23 @@ async function fileState(path: string): Promise<string> {
 
 /** Every directory under refs/, by mtime: Git renames each ref into place, which touches its directory. */
 async function refDirectories(commonDir: string, into: Snapshot): Promise<void> {
-  const pending = [join(commonDir, "refs")];
+  let level = [join(commonDir, "refs")];
   let seen = 0;
-  while (pending.length > 0 && seen < MAX_REF_DIRECTORIES) {
-    const directory = pending.pop()!;
-    seen += 1;
-    into.set(relative(commonDir, directory), await fileState(directory));
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (entry.isDirectory()) pending.push(join(directory, entry.name));
-    }
+  while (level.length > 0 && seen < MAX_REF_DIRECTORIES) {
+    const batch = level.slice(0, MAX_REF_DIRECTORIES - seen);
+    seen += batch.length;
+    const next: string[] = [];
+    await runLimited(batch, REF_DIR_CONCURRENCY, async (directory) => {
+      const [state, entries] = await Promise.all([
+        fileState(directory),
+        readdir(directory, { withFileTypes: true }).catch(() => []),
+      ]);
+      into.set(relative(commonDir, directory), state);
+      for (const entry of entries) {
+        if (entry.isDirectory()) next.push(join(directory, entry.name));
+      }
+    });
+    level = next;
   }
 }
 
@@ -205,28 +291,43 @@ async function volatileFiles(
   state: Snapshot = new Map(),
 ): Promise<Snapshot> {
   const gitbutler = join(commonDir, "gitbutler");
-  for (const name of await readdir(gitbutler).catch(() => [])) {
+  const names = (await readdir(gitbutler).catch(() => [])).filter(
     // SQLite readers write the -shm index, and lock files come and go.
-    if (name.endsWith("-shm") || name.endsWith(".lock")) continue;
-    state.set(join("gitbutler", name), await fileState(join(gitbutler, name)));
+    (name) => !name.endsWith("-shm") && !name.endsWith(".lock"),
+  );
+  const viewerEntries = [...viewers];
+  const [gbStates, indexStates] = await Promise.all([
+    Promise.all(names.map((name) => fileState(join(gitbutler, name)))),
+    Promise.all(viewerEntries.map(([, { gitDir }]) => fileState(join(gitDir, "index")))),
+  ]);
+  for (let i = 0; i < names.length; i++) {
+    state.set(join("gitbutler", names[i]!), gbStates[i]!);
   }
-  for (const [name, { gitDir }] of viewers) {
-    state.set(`${name}\0index`, await fileState(join(gitDir, "index")));
+  for (let i = 0; i < viewerEntries.length; i++) {
+    state.set(`${viewerEntries[i]![0]}\0index`, indexStates[i]!);
   }
   return state;
 }
 
 async function snapshot(commonDir: string, viewers: Watch["viewers"]): Promise<Snapshot> {
   const state: Snapshot = new Map();
-  await refDirectories(commonDir, state);
-  for (const name of ["packed-refs", "FETCH_HEAD", join("reftable", "tables.list")]) {
-    state.set(name, await fileState(join(commonDir, name)));
+  const topFiles = ["packed-refs", "FETCH_HEAD", join("reftable", "tables.list")];
+  const viewerEntries = [...viewers];
+  const [, topStates, heads] = await Promise.all([
+    refDirectories(commonDir, state),
+    Promise.all(topFiles.map((name) => fileState(join(commonDir, name)))),
+    Promise.all(
+      viewerEntries.map(([, { gitDir }]) =>
+        readFile(join(gitDir, "HEAD"), "utf8").catch(() => "-"),
+      ),
+    ),
+    volatileFiles(commonDir, viewers, state),
+  ]);
+  for (let i = 0; i < topFiles.length; i++) state.set(topFiles[i]!, topStates[i]!);
+  for (let i = 0; i < viewerEntries.length; i++) {
+    state.set(`${viewerEntries[i]![0]}\0HEAD`, heads[i]!.trim());
   }
-  for (const [name, { gitDir }] of viewers) {
-    const head = await readFile(join(gitDir, "HEAD"), "utf8").catch(() => "-");
-    state.set(`${name}\0HEAD`, head.trim());
-  }
-  return volatileFiles(commonDir, viewers, state);
+  return state;
 }
 
 function enqueue(watch: { queue: Promise<void> }, task: () => Promise<void>): Promise<void> {
@@ -250,6 +351,7 @@ function halt(commonDir: string, watch: Watch): Promise<void> {
   if (watches.get(commonDir) !== watch) return Promise.resolve();
   watches.delete(commonDir);
   if (watch.timer) clearTimeout(watch.timer);
+  for (const name of watch.viewers.keys()) realPaths.delete(name);
   return dispose(watch.subscription);
 }
 
@@ -262,6 +364,7 @@ function stop(commonDir: string, watch: Watch): void {
 function stopTree(real: string, tree: Tree): Promise<void> {
   if (trees.get(real) !== tree) return Promise.resolve();
   trees.delete(real);
+  treeIgnoreRetryAfter.delete(real);
   return dispose(tree.subscription);
 }
 
@@ -286,9 +389,13 @@ function expire(commonDir: string, watch: Watch, now = Date.now()): void {
   watch.timer.unref?.();
 }
 
-async function emit(context: WatchContext, names: readonly string[]): Promise<void> {
+async function emit(
+  context: WatchContext,
+  names: readonly string[],
+  commonDir?: string,
+): Promise<void> {
   if (names.length === 0) return;
-  forget();
+  forget(commonDir);
   await context.experimental_emitSignal("checkoutChanged", {
     paths: [...new Set(names)].slice(0, MAX_SIGNAL_PATHS),
   });
@@ -297,20 +404,35 @@ async function emit(context: WatchContext, names: readonly string[]): Promise<vo
 /** Compares the repository with the last baseline, and names the viewed checkouts it changed. */
 async function check(commonDir: string, watch: Watch): Promise<void> {
   const now = await snapshot(commonDir, watch.viewers);
-  const busy = await busyViewers(watch);
+  // First event arrived before keepWatching's initial baseline completed: establish it silently.
+  if (watch.seen.size === 0) {
+    watch.seen = now;
+    return;
+  }
+  const busy = await busyState(commonDir, watch);
   const touched = new Set<string>();
   let shared = false;
   for (const [key, value] of now) {
     if (watch.seen.get(key) === value) continue;
     const owner = key.split("\0");
     // Our own process wrote it: the baseline takes it below.
-    if (volatile(key) && (owner.length === 2 ? busy.has(owner[0]!) : busy.size > 0)) continue;
+    if (volatile(key) && (owner.length === 2 ? busy.viewers.has(owner[0]!) : busy.shared)) continue;
     // A checkout first seen here is a viewer whose own read has not yet taken its baseline.
     if (owner.length === 2 && watch.seen.has(key)) touched.add(owner[0]!);
     else if (owner.length !== 2) shared = true;
   }
   watch.seen = now;
-  await emit(watch.context, shared ? [...watch.viewers.keys()] : [...touched]);
+  await emit(watch.context, shared ? [...watch.viewers.keys()] : [...touched], commonDir);
+}
+
+/** Coalesces burst watch events so at most one follow-up snapshot waits in `watch.queue`. */
+function scheduleCheck(commonDir: string, watch: Watch): Promise<void> {
+  watch.checking ??= enqueue(watch, async () => {
+    watch.checking = null;
+    if (watches.get(commonDir) !== watch) return;
+    await check(commonDir, watch);
+  });
+  return watch.checking;
 }
 
 /**
@@ -320,10 +442,10 @@ async function check(commonDir: string, watch: Watch): Promise<void> {
  */
 export function changed(commonDir: string, context: WatchContext, also: string): Promise<void> {
   const watch = watches.get(commonDir);
-  if (!watch) return emit(context, [also]);
+  if (!watch) return emit(context, [also], commonDir);
   return enqueue(watch, async () => {
     watch.seen = await snapshot(commonDir, watch.viewers);
-    await emit(context, [also, ...watch.viewers.keys()]);
+    await emit(context, [also, ...watch.viewers.keys()], commonDir);
   });
 }
 
@@ -333,25 +455,48 @@ function listen(commonDir: string, watch: Watch) {
     // A broken watch goes, and the next read arms a new one.
     if (event.kind === "watch-error") return stop(commonDir, watch);
     // A rescan means events were dropped, which the snapshot does not need.
-    return enqueue(watch, () => check(commonDir, watch));
+    return scheduleCheck(commonDir, watch);
   };
 }
 
-/** The names of live viewers whose checkout is the working tree at `real`. */
-function namesAt(real: string): string[] {
+/** The names of live viewers whose checkout is the working tree at `real`, and its commonDir. */
+function targetAt(real: string): { names: string[]; commonDir: string | undefined } {
   const now = Date.now();
-  return [...watches.values()].flatMap((watch) =>
-    [...watch.viewers]
-      .filter(([, viewer]) => viewer.real === real && viewer.until > now)
-      .map(([name]) => name),
-  );
+  const names: string[] = [];
+  let commonDir: string | undefined;
+  for (const [dir, watch] of watches) {
+    for (const [name, viewer] of watch.viewers) {
+      if (viewer.real === real && viewer.until > now) {
+        names.push(name);
+        commonDir ??= dir;
+      }
+    }
+  }
+  return { names, commonDir };
+}
+
+function relativeToRoot(root: string, target: string, platform: NodeJS.Platform): string {
+  if (platform !== "darwin") return relative(root, target);
+  const cleanRoot = stripDarwinPrivate(root, platform).replace(/\/+$/, "");
+  const cleanTarget = stripDarwinPrivate(target, platform);
+  const lowerRoot = cleanRoot.toLowerCase();
+  const lowerTarget = cleanTarget.toLowerCase();
+  if (lowerTarget === lowerRoot) return "";
+  if (lowerTarget.startsWith(`${lowerRoot}/`)) return cleanTarget.slice(cleanRoot.length + 1);
+  return relative(cleanRoot, cleanTarget);
 }
 
 /** Changed paths as the tree's own relative paths, without the Git directory's. */
-function treePaths(real: string, event: Extract<ExperimentalHostWatchEvent, { kind: "changed" }>) {
+export function treePaths(
+  real: string,
+  event: Extract<ExperimentalHostWatchEvent, { kind: "changed" }>,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   const paths = new Set<string>();
   for (const change of event.changes) {
-    const path = isAbsolute(change.path) ? relative(real, change.path) : change.path;
+    const path = isAbsolute(change.path)
+      ? relativeToRoot(real, change.path, platform)
+      : change.path;
     const slashed = path.split(sep).join("/");
     if (slashed === "" || slashed.startsWith("../") || slashed === "..") continue;
     if (slashed === ".git" || slashed.startsWith(".git/")) continue;
@@ -374,19 +519,28 @@ async function ignoredOf(
   return new Set(result.stdout.split("\0").filter((path) => path !== ""));
 }
 
-/** Ignored directories at the top of the tree, which the watcher need not descend into. */
-async function ignoredDirectories(real: string, signal: AbortSignal): Promise<string[]> {
+function pathDepth(path: string): number {
+  let depth = 0;
+  for (let i = 0; i < path.length; i++) {
+    if (path.charCodeAt(i) === 47) depth += 1;
+  }
+  return depth;
+}
+
+/** Ignored directories at the top of the tree, shallowest first, or null on failure/timeout. */
+async function ignoredDirectories(real: string, signal: AbortSignal): Promise<string[] | null> {
   const result = await runGitCommand(
     real,
     ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
     signal,
     { own: false },
   ).catch(() => null);
-  if (result?.code !== 0) return [];
+  if (result?.code !== 0) return null;
   return result.stdout
     .split("\0")
     .filter((entry) => entry.endsWith("/"))
     .map((entry) => entry.slice(0, -1))
+    .sort((a, b) => pathDepth(a) - pathDepth(b) || (a < b ? -1 : a > b ? 1 : 0))
     .slice(0, MAX_IGNORED_DIRECTORIES);
 }
 
@@ -405,12 +559,14 @@ async function trackedBuildDirectories(
   return new Set(result.stdout.split("\0").map((path) => path.split("/")[0]!));
 }
 
-/** What the working-tree watch skips: the Git directory, build output, and ignored directories. */
-async function treeIgnores(real: string, signal: AbortSignal): Promise<string[]> {
+/** What the working-tree watch skips: the Git directory, build output, and ignored directories. Null on scan failure. */
+export async function treeIgnores(real: string, signal: AbortSignal): Promise<string[] | null> {
   const [ignored, tracked] = await Promise.all([
     ignoredDirectories(real, signal),
     trackedBuildDirectories(real, signal),
   ]);
+  // Without git's ignored directories, a recursive watch could descend into huge trees like Library/.
+  if (ignored === null) return null;
   // Without knowing what git tracks, skipping build directories could hide a real edit.
   const builds = tracked === null ? [] : BUILD_DIRECTORIES.filter((name) => !tracked.has(name));
   // A linked worktree's `.git` is a file naming its Git directory; the main one's is the directory.
@@ -436,7 +592,7 @@ function subscribeTree(real: string, tree: Tree): Promise<ExperimentalHostWatchS
  */
 async function refreshIgnores(real: string, tree: Tree): Promise<void> {
   const ignored = await treeIgnores(real, AbortSignal.timeout(10_000));
-  if (trees.get(real) !== tree) return;
+  if (ignored === null || trees.get(real) !== tree) return;
   if (
     ignored.length === tree.ignored.length &&
     ignored.every((path, i) => tree.ignored[i] === path)
@@ -457,35 +613,73 @@ async function refreshIgnores(real: string, tree: Tree): Promise<void> {
   void dispose(previous);
 }
 
+/** Coalesces burst working-tree events so pending paths are checked together in one pass. */
+function flushTree(real: string, tree: Tree): Promise<void> {
+  tree.flushing ??= enqueue(tree, async () => {
+    tree.flushing = null;
+    if (trees.get(real) !== tree) return;
+    const rescan = tree.pendingRescan;
+    const paths = [...tree.pendingPaths].slice(0, MAX_CHECKED_PATHS);
+    tree.pendingRescan = false;
+    tree.pendingPaths.clear();
+    if (rescan) {
+      await refreshIgnores(real, tree);
+      if (trees.get(real) !== tree) return;
+      const { names, commonDir } = targetAt(real);
+      await emit(tree.context, names, commonDir);
+      return;
+    }
+    if (paths.length === 0) return;
+    const ignored = await ignoredOf(real, paths, AbortSignal.timeout(10_000));
+    if (trees.get(real) !== tree) return;
+    if (paths.every((path) => ignored.has(path))) return;
+    const { names, commonDir } = targetAt(real);
+    await emit(tree.context, names, commonDir);
+  });
+  return tree.flushing;
+}
+
 function listenTree(real: string, tree: Tree) {
   return (event: ExperimentalHostWatchEvent) => {
     if (trees.get(real) !== tree) return;
     if (event.kind === "watch-error") return void stopTree(real, tree);
-    return enqueue(tree, async () => {
-      if (event.kind === "rescan-required") await refreshIgnores(real, tree);
-      if (event.kind === "changed") {
-        const paths = treePaths(real, event);
-        if (paths.length === 0) return;
-        const ignored = await ignoredOf(real, paths, AbortSignal.timeout(10_000));
-        if (paths.every((path) => ignored.has(path))) return;
-      }
-      // A rescan dropped events, so something may have changed.
-      await emit(tree.context, namesAt(real));
-    });
+    if (event.kind === "rescan-required") {
+      tree.pendingRescan = true;
+      return flushTree(real, tree);
+    }
+    const paths = treePaths(real, event);
+    if (paths.length === 0) return;
+    for (const path of paths) {
+      if (tree.pendingPaths.size >= MAX_CHECKED_PATHS) break;
+      tree.pendingPaths.add(path);
+    }
+    return flushTree(real, tree);
   };
 }
 
 async function watchTree(real: string, context: WatchContext): Promise<void> {
   if (trees.has(real)) return;
+  const retryAt = treeIgnoreRetryAfter.get(real);
+  if (retryAt !== undefined && Date.now() < retryAt) return;
   const tree: Tree = {
     subscription: Promise.resolve({ dispose: async () => undefined }),
     queue: Promise.resolve(),
+    pendingRescan: false,
+    pendingPaths: new Set(),
+    flushing: null,
     context,
     ignored: [".git"],
   };
   trees.set(real, tree);
   const ignored = await treeIgnores(real, AbortSignal.timeout(10_000));
   if (trees.get(real) !== tree) return;
+  if (ignored === null) {
+    // Skip recursive tree watching when ignores failed; rely on .git watch + server poll until retry.
+    trees.delete(real);
+    treeIgnoreRetryAfter.set(real, Date.now() + TREE_IGNORE_RETRY_MS);
+    return;
+  }
+  treeIgnoreRetryAfter.delete(real);
   tree.ignored = ignored;
   try {
     tree.subscription = subscribeTree(real, tree);
@@ -509,6 +703,8 @@ export type Watched = { name: string; real: string; gitDir: string; commonDir: s
  */
 export async function keepWatching(checkout: Watched, context: WatchContext): Promise<void> {
   const { name, real, gitDir, commonDir } = checkout;
+  rememberCommonDir(name, commonDir);
+  rememberCommonDir(real, commonDir);
   let watch = watches.get(commonDir);
   if (!watch) {
     const created: Watch = {
@@ -516,6 +712,7 @@ export async function keepWatching(checkout: Watched, context: WatchContext): Pr
       viewers: new Map(),
       seen: new Map(),
       queue: Promise.resolve(),
+      checking: null,
       absorbing: null,
       timer: null,
       context,
@@ -557,6 +754,41 @@ export async function keepWatching(checkout: Watched, context: WatchContext): Pr
   ]);
 }
 
+/**
+ * Ensures the checkout is watched without blocking the caller's critical path:
+ * renews synchronously when already watched, otherwise starts watching in the background.
+ */
+export function watchInBackground(checkout: Watched, context: WatchContext): void {
+  const watch = watches.get(checkout.commonDir);
+  const viewer = watch?.viewers.get(checkout.name);
+  const treeActive =
+    trees.has(checkout.real) || (treeIgnoreRetryAfter.get(checkout.real) ?? 0) > Date.now();
+  if (
+    watch &&
+    viewer &&
+    viewer.real === checkout.real &&
+    viewer.gitDir === checkout.gitDir &&
+    treeActive
+  ) {
+    viewer.until = Date.now() + WATCH_LEASE_MS;
+    expire(checkout.commonDir, watch);
+    return;
+  }
+  const started = keepWatching(checkout, context)
+    .catch(() => undefined)
+    .finally(() => {
+      backgroundWatches.delete(started);
+    });
+  backgroundWatches.add(started);
+}
+
+/** Waits for any background watches kicked off by `watchInBackground` to finish arming (for tests). */
+export async function flushWatches(): Promise<void> {
+  while (backgroundWatches.size > 0) {
+    await Promise.allSettled(backgroundWatches);
+  }
+}
+
 /** Renews the lease of a checkout already watched under `name`; false when none is. */
 export function renew(name: string): boolean {
   for (const [commonDir, watch] of watches) {
@@ -574,5 +806,8 @@ export async function stopAll(): Promise<void> {
   const stopping: Promise<void>[] = [];
   for (const [commonDir, watch] of watches) stopping.push(halt(commonDir, watch));
   for (const [real, tree] of trees) stopping.push(stopTree(real, tree));
+  realPaths.clear();
+  commonDirs.clear();
+  treeIgnoreRetryAfter.clear();
   await Promise.allSettled(stopping);
 }

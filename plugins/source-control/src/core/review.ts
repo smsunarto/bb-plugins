@@ -13,6 +13,7 @@ import {
   shipStepSchema,
   changeStateSchema,
   sortKey,
+  STATE_WORDS,
   statusLine,
   type ChangeSummary,
 } from "./status.ts";
@@ -257,7 +258,7 @@ export function workspaceRows(input: {
         branch,
         onGitHub: workspace.github !== null,
         uncommitted: entry.uncommitted,
-        conflicted: branch.status === "conflicted",
+        conflicted: workspace.conflicted.length > 0 || branch.status === "conflicted",
         pullRequest: pr,
         findings: 0,
       };
@@ -320,27 +321,94 @@ export type MergedChanges = {
   order: NavRow[];
 };
 
-const STATE_RANK: Record<RowState, number> = { local: 0, draft: 1, open: 2, merged: 3, closed: 4 };
+// Closed beats local (so a closed PR hides a stale branch), but active draft/open/merged PRs beat closed.
+const STATE_RANK: Record<RowState, number> = { local: 0, closed: 1, draft: 2, open: 3, merged: 4 };
+
+function comparePrimary(a: ChangeRow, b: ChangeRow): number {
+  const rank = STATE_RANK[a.state] - STATE_RANK[b.state];
+  if (rank !== 0) return rank;
+  const numA = a.number ?? -1;
+  const numB = b.number ?? -1;
+  if (numA !== numB) return numA - numB;
+  // More urgent (lower sort) wins among equal states with the same PR presence.
+  if (a.sort !== b.sort) return b.sort - a.sort;
+  const time = (a.updatedAt ?? "").localeCompare(b.updatedAt ?? "");
+  if (time !== 0) return time;
+  const auth = Number(a.author !== null) - Number(b.author !== null);
+  if (auth !== 0) return auth;
+  return (a.hostId ?? "").localeCompare(b.hostId ?? "") || a.line.localeCompare(b.line);
+}
+
+function pickLocal(a: ChangeRow, b: ChangeRow): ChangeRow {
+  if (a.hostId === null) return b;
+  if (b.hostId === null) return a;
+  const stackA = a.stack?.size ?? 0;
+  const stackB = b.stack?.size ?? 0;
+  if (stackA !== stackB) return stackA > stackB ? a : b;
+  return a.hostId <= b.hostId ? a : b;
+}
+
+function maxTimestamp(a: string | null, b: string | null): string | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return a >= b ? a : b;
+}
+
+function mergeLocalAlerts(
+  primary: ChangeRow,
+  secondary: ChangeRow,
+): { line: string; chips: ChangeRow["chips"]; sort: number } {
+  let line = primary.line;
+  let chips = primary.chips;
+  let sort = primary.sort;
+  if (primary.state === "merged" || primary.state === "closed") {
+    return { line, chips, sort };
+  }
+  const findChip = (id: string) =>
+    primary.chips.find((chip) => chip.id === id) ?? secondary.chips.find((chip) => chip.id === id);
+  const conflictedChip = findChip("conflicted");
+  if (conflictedChip) {
+    if (!chips.some((chip) => chip.id === "conflicted")) {
+      const at = chips.findIndex((chip) => chip.id !== "findings");
+      chips = chips.toSpliced(at === -1 ? chips.length : at, 0, conflictedChip).slice(0, 8);
+    }
+    line = STATE_WORDS.conflicted;
+    sort = Math.min(sort, 0);
+  }
+  const unpushedChip = findChip("local");
+  if (unpushedChip) {
+    if (!chips.some((chip) => chip.id === "local")) {
+      chips = [...chips, unpushedChip].slice(0, 8);
+    }
+    sort = Math.min(sort, 2);
+  }
+  return { line, chips, sort };
+}
 
 /**
- * One row from two: the forge knows the pull request, a checkout knows the
- * stack and the host. Fields one source lacks come from the other.
+ * One row from two, order-independently: the higher-precedence forge/state row
+ * owns PR fields, a checkout row supplies stack and host, and local conflicted /
+ * unpushed alerts and the latest `updatedAt` are preserved.
  */
 function combine(a: NavRow, b: ChangeRow): NavRow {
-  const forge = a.number !== null ? a : b.number !== null ? b : a;
-  const local = a.hostId !== null ? a : b.hostId !== null ? b : a;
-  const hosts = b.hostId !== null && !a.hosts.includes(b.hostId) ? [...a.hosts, b.hostId] : a.hosts;
+  const [primary, secondary] = comparePrimary(a, b) >= 0 ? [a, b] : [b, a];
+  const local = pickLocal(a, b);
+  const hostSet = new Set(a.hosts);
+  if (b.hostId !== null) hostSet.add(b.hostId);
+  const hosts = [...hostSet].sort();
+  const alerts = mergeLocalAlerts(primary, secondary);
+
   return {
-    ...forge,
+    ...primary,
+    author: primary.author ?? secondary.author,
+    baseRef: primary.baseRef ?? secondary.baseRef,
     mine: a.mine || b.mine,
     asked: a.asked || b.asked,
-    stack: local.stack ?? forge.stack,
+    stack: local.stack ?? primary.stack,
     hostId: local.hostId,
     hosts,
-    // The row that says more about where the Change is wins the status.
-    ...(STATE_RANK[b.state] > STATE_RANK[a.state] || (a.number === null && b.number !== null)
-      ? { state: b.state, line: b.line, chips: b.chips, sort: b.sort }
-      : {}),
+    ...alerts,
+    updatedAt: maxTimestamp(a.updatedAt, b.updatedAt),
   };
 }
 
@@ -427,9 +495,16 @@ export function mergeChanges(
       else singles.push(row);
     }
     const groups: { group: StackGroup | NavRow; first: NavRow }[] = [
-      ...[...stacks].map(([id, members]) => {
+      ...[...stacks].flatMap(([id, members]) => {
+        // Unwrap 1-row orphan stacks left after merging/filtering out their siblings.
+        if (members.length === 1) {
+          singles.push(members[0]!);
+          return [];
+        }
         const ordered = members.toSorted((a, b) => b.stack!.position - a.stack!.position);
-        return { group: { id, rows: ordered }, first: members.toSorted(byShipping)[0]! };
+        return [
+          { group: { id, rows: ordered } as StackGroup, first: members.toSorted(byShipping)[0]! },
+        ];
       }),
       ...singles.map((row) => ({ group: row, first: row })),
     ];

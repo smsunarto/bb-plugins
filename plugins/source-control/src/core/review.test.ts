@@ -258,7 +258,130 @@ describe("workspaceRows", () => {
     expect(rows(plain("main", target), true)).toEqual([]);
     // No origin/HEAD: main and master still count as the default.
     expect(rows(plain("master", null), true)).toEqual([]);
+    // A target ref with no `/` (such as `"target"` fallback) still treats main/master as default, not `"target"`.
+    const fallbackTarget = {
+      ref: "target",
+      head: "aaa111",
+      behind: 0,
+      base: null,
+      lastFetched: null,
+    };
+    expect(rows(plain("main", fallbackTarget), true)).toEqual([]);
+    expect(rows(plain("target", fallbackTarget), true).map((row) => row.branch)).toEqual([
+      "target",
+    ]);
     expect(rows(plain("feature", target), true).map((row) => row.branch)).toEqual(["feature"]);
     expect(rows(plain("main", target), false).map((row) => row.branch)).toEqual(["main"]);
+  });
+
+  test("GitButler working-tree conflicts mark rows conflicted just like status.ts", () => {
+    const workspace: WorkspaceValue = {
+      ...gitbutler([branch("feat", 1)]),
+      conflicted: ["src/a.ts"],
+    };
+    const listed = rows(workspace, true);
+    expect(listed[0]!.line).toBe("Conflicted");
+    expect(listed[0]!.chips.some((chip) => chip.id === "conflicted")).toBe(true);
+  });
+});
+
+describe("mergeChanges reliability", () => {
+  const K = key("gh:smsunarto/bb-plugins:smsunarto:feat");
+  const S1 = key("gh:smsunarto/bb-plugins:smsunarto:s-top");
+  const S2 = key("gh:smsunarto/bb-plugins:smsunarto:s-bot");
+
+  test("stale closed PR does not hide an active open PR, regardless of source order", () => {
+    const closed = row({
+      key: K,
+      number: 10,
+      state: "closed",
+      title: "Old attempt",
+      line: "Closed",
+      sort: 9,
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    const open = row({
+      key: K,
+      number: 20,
+      state: "open",
+      title: "Active PR",
+      line: "Review requested",
+      sort: 6,
+      updatedAt: "2026-02-01T00:00:00Z",
+    });
+    const forward = mergeChanges([[closed], [open]], "all");
+    const reverse = mergeChanges([[open], [closed]], "all");
+    expect(forward.order).toHaveLength(1);
+    expect(forward.order[0]).toMatchObject({ number: 20, state: "open", title: "Active PR" });
+    expect(reverse).toEqual(forward);
+  });
+
+  test("combine is commutative and preserves local conflicted/unpushed alerts and max updatedAt", () => {
+    const conflictedChip = {
+      id: "conflicted",
+      label: "Conflicted",
+      tone: "error",
+      icon: "cross",
+    } as const;
+    const unpushedChip = { id: "local", label: "Unpushed", tone: "neutral", icon: null } as const;
+    const localRow = row({
+      key: K,
+      hostId: "h1",
+      state: "local",
+      line: "Conflicted",
+      chips: [conflictedChip, unpushedChip],
+      sort: 0,
+      updatedAt: "2026-03-02T00:00:00Z",
+    });
+    const inbox = row({
+      key: K,
+      number: 42,
+      state: "open",
+      author: "scott",
+      title: "My PR",
+      line: "Review requested",
+      chips: [{ id: "passed", label: "Passed", tone: "success", icon: "check" }],
+      sort: 6,
+      updatedAt: "2026-03-01T00:00:00Z",
+    });
+    const ab = mergeChanges([[localRow], [inbox]], "all");
+    const ba = mergeChanges([[inbox], [localRow]], "all");
+    expect(ab).toEqual(ba);
+    expect(ab.order[0]).toMatchObject({
+      number: 42,
+      state: "open",
+      author: "scott",
+      hostId: "h1",
+      hosts: ["h1"],
+      line: "Conflicted",
+      sort: 0,
+      updatedAt: "2026-03-02T00:00:00Z",
+    });
+    expect(ab.order[0]!.chips.map((c) => c.id)).toEqual(["conflicted", "passed", "local"]);
+  });
+
+  test("1-row orphan stack left after filtering is unwrapped to a single row", () => {
+    const stack = (position: number) => ({ id: "stack-1", position, size: 2 });
+    const mergedTop = row({
+      key: S1,
+      hostId: "h1",
+      stack: stack(2),
+      number: 1,
+      state: "merged",
+      sort: 9,
+    });
+    const activeBot = row({
+      key: S2,
+      hostId: "h1",
+      stack: stack(1),
+      number: 2,
+      state: "open",
+      sort: 3,
+    });
+    const merged = mergeChanges([[mergedTop, activeBot]], "all");
+    expect(merged.shelves).toHaveLength(1);
+    const group = merged.shelves[0]!.groups[0]!;
+    expect("rows" in group).toBe(false);
+    expect("key" in group && group.key).toBe(S2);
   });
 });

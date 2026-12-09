@@ -688,3 +688,73 @@ test("status parsing keeps rename destinations and unmerged paths", () => {
     untracked: ["new\nfile"],
   });
 });
+
+test("modern SQLite GitButler directory without virtual_branches.toml does not block plain worktree writes", async () => {
+  const storage = join(main, ".git", "gitbutler");
+  await mkdir(storage, { recursive: true });
+  await writeFile(join(storage, "but.sqlite"), "sqlite");
+  expect(await push()).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(tip);
+});
+
+test("readCheckout surfaces bad .git/config errors instead of reporting not-git, and supports a single non-origin GitHub remote", async () => {
+  const solo = join(scratch, "solo-gh");
+  await mkdir(solo);
+  git(solo, "init", "--quiet", "--initial-branch=main", ".");
+  await commit(solo, "a.txt", "a\n", "init");
+  git(solo, "remote", "add", "gh", "https://github.com/acme/solo.git");
+  const co = await readCheckout(solo, signal);
+  expect(co?.remotes.single).toBe("https://github.com/acme/solo.git");
+  const ws = await readGitWorkspace(co!, signal);
+  expect(ws.github).toEqual({ repo: { owner: "acme", name: "solo" }, headOwner: "acme" });
+
+  // Corrupt .git/config must throw CommandFailedError instead of silently returning null.
+  await writeFile(join(solo, ".git", "config"), "[broken\n");
+  await expect(readCheckout(solo, signal)).rejects.toThrow();
+});
+
+test("readGitWorkspace falls back to origin/main when origin/HEAD is unset", async () => {
+  git(main, "symbolic-ref", "-d", "refs/remotes/origin/HEAD");
+  const value = await workspace();
+  expect(value.target).toMatchObject({ ref: "origin/main", head: base });
+});
+
+test("readGitPatches handles bracket filenames and skips non-regular untracked files safely", async () => {
+  const { symlink } = await import("node:fs/promises");
+  await writeFile(join(isolated, "[id].tsx"), "initial\n");
+  git(isolated, "--literal-pathspecs", "add", "[id].tsx");
+  git(isolated, "commit", "--quiet", "-m", "add bracket file");
+  await writeFile(join(isolated, "[id].tsx"), "updated\n");
+  await symlink(join(isolated, "does-not-exist"), join(isolated, "dangling-link"));
+  const patches = await readGitPatches(await checkout(), { kind: "uncommitted" }, signal);
+  expect(patches.files.map((f) => f.path)).toEqual(["[id].tsx"]);
+  expect(patches.files[0]!.patch).toContain("+updated");
+});
+
+test("single-branch clone pushes cleanly even when remote tip commit was not fetched by default", async () => {
+  // First publish the branch from isolated so remote has refs/heads/<name>.
+  await push();
+  // Clone with --single-branch on main so `git fetch origin` only fetches main.
+  const single = join(scratch, "single-clone");
+  git(scratch, "clone", "--quiet", "--single-branch", "--branch", "main", remote, single);
+  git(single, "fetch", "--quiet", "origin", `refs/heads/${name}:refs/heads/${name}`);
+  git(single, "switch", "--quiet", name);
+  const next = await commit(single, "extra.txt", "extra\n", "feat: extra");
+  // Add a second commit on remote from isolated so single-clone does NOT have remote's new tip locally.
+  const remoteOnly = await commit(isolated, "remote-only.txt", "r\n", "feat: remote");
+  git(isolated, "push", "--quiet", "origin", name);
+  // Force push from single-clone must fetch remote's tip before checking ancestry and ask for confirmation.
+  const res = await runGitWrite(
+    single,
+    { kind: "push", branch: name, force: true, acceptedLoss: [] },
+    signal,
+  );
+  expect(res).toEqual({ status: "confirm", risk: null, loss: [remoteOnly] });
+  const forced = await runGitWrite(
+    single,
+    { kind: "push", branch: name, force: true, acceptedLoss: [remoteOnly] },
+    signal,
+  );
+  expect(forced).toEqual({ status: "done" });
+  expect(ref(remote, `refs/heads/${name}`)).toBe(next);
+});

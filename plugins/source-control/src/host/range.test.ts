@@ -4,7 +4,15 @@ import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
-import { parseRawBlobs, rangeCommits, rangeFiles, rangePatches, resolveBase } from "./range.ts";
+import {
+  parseNumstat,
+  parseRawAndNumstat,
+  parseRawBlobs,
+  rangeCommits,
+  rangeFiles,
+  rangePatches,
+  resolveBase,
+} from "./range.ts";
 
 const env = await isolate("source-control-range");
 const signal = new AbortController().signal;
@@ -127,4 +135,51 @@ test("raw records give each head path its blob: none for a deletion, the new pat
     ["new.ts", b],
     ["added.ts", b],
   ]);
+});
+
+test("parseNumstat and parseRawAndNumstat preserve filenames containing literal tabs", () => {
+  const blob = "c".repeat(40);
+  const numstat = "3\t1\tdir/with\ttab.ts\0-\t-\tbin\tfile.dat\0";
+  expect([...parseNumstat(numstat)]).toEqual([
+    ["dir/with\ttab.ts", { additions: 3, deletions: 1, binary: false }],
+    ["bin\tfile.dat", { additions: 0, deletions: 0, binary: true }],
+  ]);
+  const combined = [
+    `:100644 100644 ${"a".repeat(40)} ${blob} M`,
+    "dir/with\ttab.ts",
+    `3\t1\tdir/with\ttab.ts`,
+    "",
+  ].join("\0");
+  expect(parseRawAndNumstat(combined)).toEqual([
+    {
+      kind: "modified",
+      path: "dir/with\ttab.ts",
+      previousPath: null,
+      additions: 3,
+      deletions: 1,
+      binary: false,
+      blob,
+    },
+  ]);
+});
+
+test("rangePatches handles literal pathspecs with brackets and globs", async () => {
+  const globRepo = await mkdtemp(join(env.root, "glob-"));
+  try {
+    git(globRepo, "init", "--quiet", "-b", "main");
+    await writeFile(join(globRepo, "[id].tsx"), "one\n");
+    git(globRepo, "add", ".");
+    git(globRepo, "commit", "--quiet", "-m", "base");
+    const first = git(globRepo, "rev-parse", "HEAD").trim();
+    await writeFile(join(globRepo, "[id].tsx"), "two\n");
+    git(globRepo, "add", ".");
+    git(globRepo, "commit", "--quiet", "-m", "edit");
+    const second = git(globRepo, "rev-parse", "HEAD").trim();
+    const { files } = await rangePatches(globRepo, first, second, ["[id].tsx"], signal);
+    expect(files).toHaveLength(1);
+    expect(files[0]!.path).toBe("[id].tsx");
+    expect(files[0]!.patch).toContain("+two");
+  } finally {
+    await rm(globRepo, { recursive: true, force: true });
+  }
 });

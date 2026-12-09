@@ -4,7 +4,10 @@
  * `isGitButlerHead` in `plugins/gitbutler/src/host/git-workspace.ts`.
  */
 import { realpath } from "node:fs/promises";
+import { githubRepo } from "../core/ids.ts";
 import { CommandFailedError, optionalGit, runGitCommand } from "./cli.ts";
+import { configValues, REMOTE_URLS, remotesOf } from "./config.ts";
+import { rememberCommonDir } from "./repository-state.ts";
 
 export type Checkout = {
   /** The working tree's top level, real path. */
@@ -19,8 +22,8 @@ export type Checkout = {
   branch: string | null;
   /** HEAD's commit, or null on an unborn branch. */
   head: string | null;
-  /** `remote.origin.url` and `remote.upstream.url`, as configured. */
-  remotes: { origin: string | null; upstream: string | null };
+  /** `remote.origin.url` and `remote.upstream.url` (plus a single non-origin GitHub remote when `origin` is absent). */
+  remotes: { origin: string | null; upstream: string | null; single?: string | null };
   /** HEAD is one of GitButler's own, so `but` owns the workspace. */
   gitbutler: boolean;
 };
@@ -28,6 +31,18 @@ export type Checkout = {
 /** Workspace, edit, and other internal heads belong to GitButler's lifecycle. */
 export function isGitButlerHead(ref: string | null): boolean {
   return ref?.startsWith("refs/heads/gitbutler/") ?? false;
+}
+
+const NOT_A_WORKTREE =
+  /not a git repository|must be run in a work tree|unable to read current working directory/i;
+
+function firstLine(text: string): string {
+  return (
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "") ?? ""
+  );
 }
 
 /** The checkout at `cwd`, or null when it is no Git working tree (or no longer exists). */
@@ -39,13 +54,21 @@ export async function readCheckout(cwd: string, signal: AbortSignal): Promise<Ch
     ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
     signal,
   );
-  // Not a repository, or a bare one with no working tree.
-  if (located.code !== 0) return null;
+  if (located.code !== 0) {
+    // Only non-repos, bare repos, and missing working dirs read as `not-git`; real errors surface.
+    if (NOT_A_WORKTREE.test(located.stderr)) return null;
+    throw new CommandFailedError(
+      firstLine(located.stderr) || "Git could not read this repository.",
+    );
+  }
   const [top, gitDir, commonDir] = located.stdout.split("\n");
   if (!top || !gitDir || !commonDir) return null;
   const [path, own, common] = await Promise.all(
     [top, gitDir, commonDir].map((dir) => realpath(dir)),
   );
+  rememberCommonDir(cwd, common!);
+  rememberCommonDir(start, common!);
+  rememberCommonDir(path!, common!);
   const [ref, head, remotes] = await Promise.all([
     optionalGit(path!, ["symbolic-ref", "-q", "HEAD"], signal),
     optionalGit(path!, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], signal),
@@ -64,19 +87,14 @@ export async function readCheckout(cwd: string, signal: AbortSignal): Promise<Ch
 }
 
 async function readRemotes(path: string, signal: AbortSignal) {
-  const settings =
-    (await optionalGit(
-      path,
-      ["config", "--get-regexp", "^remote\\.(origin|upstream)\\.url$"],
-      signal,
-    )) ?? "";
-  const url = (name: string) =>
-    settings
-      .split("\n")
-      .find((line) => line.startsWith(`remote.${name}.url `))
-      ?.slice(`remote.${name}.url `.length)
-      .trim() || null;
-  return { origin: url("origin"), upstream: url("upstream") };
+  const values = await configValues(path, `^${REMOTE_URLS}$`, signal);
+  const all = remotesOf(values);
+  const origin = all.get("origin") || null;
+  const upstream = all.get("upstream") || null;
+  if (origin !== null) return { origin, upstream };
+  const githubUrls = [...all.values()].filter((url) => githubRepo(url) !== null);
+  const single = githubUrls.length === 1 ? githubUrls[0]! : null;
+  return single !== null ? { origin, upstream, single } : { origin, upstream };
 }
 
 /**
@@ -94,6 +112,7 @@ export async function unchanged(
     current.ref !== before.ref ||
     current.head !== before.head ||
     current.remotes.origin !== before.remotes.origin ||
+    current.remotes.single !== before.remotes.single ||
     current.commonDir !== before.commonDir
   ) {
     throw new CommandFailedError(

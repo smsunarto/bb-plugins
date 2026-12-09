@@ -899,4 +899,52 @@ describe("review round 6", () => {
     ].join("\n");
     expect(readPatchFile(newRename).ok).toBe(false);
   });
+
+  test("allows clean merge commits without diff --git in git log -p", () => {
+    const logWithMerge = [
+      "commit 2222222222222222222222222222222222222222",
+      "Merge: 1111111 3333333",
+      "Author: Alice <a@example.com>",
+      "Date:   Mon Jan 1 00:00:00 2024 +0000",
+      "",
+      "    Merge branch 'feature'",
+      "",
+      "commit 1111111111111111111111111111111111111111",
+      "Author: Alice <a@example.com>",
+      "Date:   Mon Jan 1 00:00:00 2024 +0000",
+      "",
+      "    feat: add file",
+      "",
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ].join("\n");
+    const result = parsed(logWithMerge);
+    expect(result.commits).toHaveLength(1);
+    expect(result.commits[0]!.id).toBe("1111111111111111111111111111111111111111");
+    expect(result.files).toBe(1);
+  });
+
+  test("handles CRLF \\r-only blank context lines in LF-headed diffs", () => {
+    const crlfContext = [
+      "diff --git a/Player.cs b/Player.cs",
+      "--- a/Player.cs",
+      "+++ b/Player.cs",
+      "@@ -1,3 +1,3 @@",
+      " line1\r",
+      "\r",
+      "-old\r",
+      "+new\r",
+    ].join("\n");
+    const result = parsed(crlfContext);
+    expect(result.files).toBe(1);
+    expect(result.commits[0]!.files[0]!.file).toMatchObject({
+      path: "Player.cs",
+      additions: 1,
+      deletions: 1,
+    });
+  });
 });

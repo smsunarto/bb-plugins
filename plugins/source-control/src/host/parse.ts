@@ -412,7 +412,7 @@ function escapeChar(char: string): string {
  * a backslash, or a control character. Bare, a newline in a file name would
  * end the header line and the rest of the name would read as patch lines.
  */
-function quotePath(path: string): string {
+export function quotePath(path: string): string {
   const special = (char: string) => char === '"' || char === "\\" || char < " " || char === "\x7f";
   if (![...path].some(special)) return path;
   return `"${[...path].map((char) => (special(char) ? escapeChar(char) : char)).join("")}"`;
@@ -440,19 +440,67 @@ function patchHeader(path: string, previousPath: string, kind: ChangeKind): stri
   return lines.join("\n");
 }
 
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
+
+/**
+ * Slices a single oversized hunk to fit `maxChars` and rewrites its `@@` line
+ * counts to match the kept lines so the resulting patch stays valid. Returns
+ * `""` when even one body line cannot fit.
+ */
+function truncateSingleHunk(hunk: string, maxChars: number): string {
+  const newline = hunk.indexOf("\n");
+  if (newline === -1) return "";
+  const headerMatch = HUNK_HEADER.exec(hunk.slice(0, newline));
+  if (!headerMatch) return "";
+  const oldStart = headerMatch[1]!;
+  const newStart = headerMatch[2]!;
+  const suffix = headerMatch[3]!;
+  // Reserve enough room for the rewritten header (its counts never exceed the original hunk's length).
+  const maxHeaderLen = `@@ -${oldStart},${hunk.length} +${newStart},${hunk.length} @@${suffix}\n`
+    .length;
+  if (maxChars <= maxHeaderLen) return "";
+  const kept: string[] = [];
+  let keptBytes = maxHeaderLen;
+  let oldCount = 0;
+  let newCount = 0;
+  let offset = newline + 1;
+  while (offset < hunk.length) {
+    const nextNewline = hunk.indexOf("\n", offset);
+    if (nextNewline === -1) break;
+    const line = hunk.slice(offset, nextNewline + 1);
+    if (keptBytes + line.length > maxChars) break;
+    if (line.startsWith(" ")) {
+      oldCount += 1;
+      newCount += 1;
+    } else if (line.startsWith("-")) {
+      oldCount += 1;
+    } else if (line.startsWith("+")) {
+      newCount += 1;
+    } else if (!line.startsWith("\\")) {
+      break;
+    }
+    kept.push(line);
+    keptBytes += line.length;
+    offset = nextNewline + 1;
+  }
+  if (oldCount === 0 && newCount === 0) return "";
+  return `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${suffix}\n${kept.join("")}`;
+}
+
 /**
  * Hunk bodies up to a character budget. The cut lands on a hunk boundary so
  * what Pierre receives is still a patch it can parse; a single hunk larger
- * than the whole budget falls back to the last line boundary inside it.
+ * than the whole budget is sliced on a line boundary with a rewritten `@@`
+ * header so its line counts stay valid.
  */
-function patchBody(hunks: readonly string[], maxChars: number) {
+export function patchBody(hunks: readonly string[], maxChars: number) {
   let body = "";
   for (const hunk of hunks) {
     if (body.length + hunk.length <= maxChars) {
       body += hunk;
       continue;
     }
-    const cut = body === "" ? hunk.slice(0, hunk.lastIndexOf("\n", maxChars) + 1) : body;
+    const cut = body === "" ? truncateSingleHunk(hunk, maxChars) : body;
     return { body: cut, truncated: true };
   }
   return { body, truncated: false };

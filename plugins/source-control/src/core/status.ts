@@ -69,6 +69,8 @@ const commitCount = (branch: Branch | null) =>
   branch ? branch.commits.length + branch.moreCommits : 0;
 const UNPUSHED = new Set(["unpushed", "ahead", "diverged"]);
 const unpushed = (branch: Branch | null) => !!branch && UNPUSHED.has(branch.status);
+const branchUnpublished = (branch: Branch | null) =>
+  !branch || unpushed(branch) || !branch.remote || branch.status === "unknown";
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
@@ -277,6 +279,12 @@ export type AttentionChip = {
   icon: "dot" | "cross" | "check" | null;
 };
 
+function terminalChip(pr: PullRequest | null | undefined): AttentionChip | null {
+  if (pr?.state === "merged") return { id: "merged", label: "Merged", tone: "merged", icon: null };
+  if (pr?.state === "closed") return { id: "closed", label: "Closed", tone: "neutral", icon: null };
+  return null;
+}
+
 /** What asks for attention, most urgent first. */
 export function attentionChips(summary: ChangeSummary): AttentionChip[] {
   const pr = summary.pullRequest;
@@ -290,8 +298,9 @@ export function attentionChips(summary: ChangeSummary): AttentionChip[] {
       tone: "neutral",
       icon: null,
     });
-  if (pr?.state === "merged") {
-    add({ id: "merged", label: "Merged", tone: "merged", icon: null });
+  const terminal = terminalChip(pr);
+  if (terminal) {
+    add(terminal);
     return chips;
   }
   if (summary.conflicted)
@@ -317,7 +326,7 @@ export function attentionChips(summary: ChangeSummary): AttentionChip[] {
   if (readyToMerge(pr)) add({ id: "ready", label: "Ready to merge", tone: "success", icon: null });
   if (pr && failed === 0 && pending === 0 && passed > 0)
     add({ id: "passed", label: "Passed", tone: "success", icon: "check" });
-  if (!pr && summary.branch && (unpushed(summary.branch) || !summary.branch.remote))
+  if (!pr && summary.branch && branchUnpublished(summary.branch))
     add({ id: "local", label: STATE_WORDS.unpushed, tone: "neutral", icon: null });
   return chips;
 }
@@ -330,7 +339,7 @@ function unpublishedLine(summary: ChangeSummary): string {
     return summary.uncommitted > 0
       ? STATE_WORDS.uncommitted(summary.uncommitted)
       : "No commits yet";
-  if (unpushed(summary.branch) || !summary.branch?.remote) return STATE_WORDS.unpushed;
+  if (branchUnpublished(summary.branch)) return STATE_WORDS.unpushed;
   return summary.pullRequest === null ? "Pushed, no pull request" : STATE_WORDS.pushed;
 }
 

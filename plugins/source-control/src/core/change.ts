@@ -210,8 +210,11 @@ export function findBranch(workspace: WorkspaceValue, name: string | null): Bran
  */
 export function isDefaultBranch(workspace: WorkspaceValue, name: string): boolean {
   const target = workspace.target?.ref;
-  if (!target) return name === "main" || name === "master";
-  return name === target.slice(target.indexOf("/") + 1);
+  const slash = target ? target.indexOf("/") : -1;
+  if (!target || slash < 1 || slash === target.length - 1) {
+    return name === "main" || name === "master";
+  }
+  return name === target.slice(slash + 1);
 }
 
 /**
@@ -296,12 +299,43 @@ export const actionRiskSchema = z
   .strict();
 export type ActionRisk = z.infer<typeof actionRiskSchema>;
 
+function hasInvalidRefChar(name: string): boolean {
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+    const ch = name[i]!;
+    if (
+      ch === "~" ||
+      ch === "^" ||
+      ch === ":" ||
+      ch === "?" ||
+      ch === "*" ||
+      ch === "[" ||
+      ch === "\\"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const branchNameSchema = z
   .string()
   .min(1)
   .max(255)
-  .regex(/^[^\s-]\S*$/)
-  .refine((name) => !name.startsWith("refs/"));
+  .regex(/^[^\s/-]\S*$/)
+  .refine(
+    (name) =>
+      name !== "@" &&
+      !name.startsWith("refs/") &&
+      !name.endsWith("/") &&
+      !name.endsWith(".") &&
+      !name.endsWith(".lock") &&
+      !name.includes("..") &&
+      !name.includes("//") &&
+      !name.includes("@{") &&
+      !hasInvalidRefChar(name),
+  );
 
 /** The panel's writes. Each names its branch; none is retried automatically. */
 export const vcsActionSchema = z.discriminatedUnion("kind", [

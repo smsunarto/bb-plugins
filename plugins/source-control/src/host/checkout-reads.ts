@@ -4,8 +4,7 @@
  * uncommitted work, its branch, or one commit. Untracked files count as
  * added, as git status shows them.
  */
-import { access, open } from "node:fs/promises";
-import { join } from "node:path";
+import { access } from "node:fs/promises";
 import {
   MAX_CHECKOUT_COMMITS,
   MAX_CHECKOUT_FILES,
@@ -19,20 +18,33 @@ import {
 } from "../core/checkout-reads.ts";
 import type { FilePatch } from "../core/change.ts";
 import { readCheckout, type Checkout } from "./checkout.ts";
-import { CommandFailedError, optionalGit, runGit, runGitCommand } from "./cli.ts";
+import { CommandFailedError, optionalGit, runGit } from "./cli.ts";
 import { DIFF_OPTIONS, MAX_PATCH_CHARS } from "./git-workspace.ts";
 import { patchesFromGit } from "./parse.ts";
-import { compareRemote, parseNameStatus, parseNumstat } from "./range.ts";
+import { mapLimited } from "./pool.ts";
+import { compareRemote, parseRawAndNumstat } from "./range.ts";
+import { countUntrackedFile, untrackedFilePatch } from "./untracked.ts";
 
 /** Untracked files larger than this are listed without counting their lines. */
 const MAX_COUNTED_BYTES = 4 * 1024 * 1024;
-/** Bytes git checks for a NUL to call a file binary. */
-const BINARY_PROBE = 8000;
+/** Maximum concurrent untracked file probes. */
+const UNTRACKED_CONCURRENCY = 16;
 /** Most files, and changed lines, whose patches a files read includes. */
 const INLINE_FILES = 50;
 const INLINE_LINES = 3000;
 
-const NAME_ARGS = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-M", "-z"];
+const DIFF_STAT_ARGS = [
+  "-c",
+  "core.quotePath=false",
+  "diff",
+  "--no-color",
+  "--no-ext-diff",
+  "-M",
+  "-z",
+  "--raw",
+  "--numstat",
+  "--no-abbrev",
+];
 
 async function emptyTree(cwd: string, signal: AbortSignal): Promise<string> {
   return (
@@ -48,29 +60,44 @@ export async function branchCommit(
   cwd: string,
   name: string,
   signal: AbortSignal,
+  remote?: string | null,
 ): Promise<string | null> {
-  const remote = await compareRemote(cwd, signal);
+  const resolvedRemote = remote === undefined ? await compareRemote(cwd, signal) : remote;
   return (
-    (remote ? await commitOf(cwd, `refs/remotes/${remote}/${name}`, signal) : null) ??
-    (await commitOf(cwd, `refs/heads/${name}`, signal))
+    (resolvedRemote
+      ? await commitOf(cwd, `refs/remotes/${resolvedRemote}/${name}`, signal)
+      : null) ?? (await commitOf(cwd, `refs/heads/${name}`, signal))
   );
 }
 
-/** The remote's default branch, else `main` or `master` where one exists. */
-export async function defaultBranch(cwd: string, signal: AbortSignal): Promise<string | null> {
-  const remote = await compareRemote(cwd, signal);
+async function resolveDefaultBranch(
+  cwd: string,
+  remote: string | null,
+  signal: AbortSignal,
+): Promise<{ name: string; sha: string | null } | null> {
   if (remote) {
     const head = await optionalGit(
       cwd,
       ["symbolic-ref", "-q", "--short", `refs/remotes/${remote}/HEAD`],
       signal,
     );
-    if (head?.startsWith(`${remote}/`)) return head.slice(remote.length + 1);
+    if (head?.startsWith(`${remote}/`)) {
+      const name = head.slice(remote.length + 1);
+      const sha = await branchCommit(cwd, name, signal, remote);
+      return { name, sha };
+    }
   }
   for (const name of ["main", "master"]) {
-    if (await branchCommit(cwd, name, signal)) return name;
+    const sha = await branchCommit(cwd, name, signal, remote);
+    if (sha) return { name, sha };
   }
   return null;
+}
+
+/** The remote's default branch, else `main` or `master` where one exists. */
+export async function defaultBranch(cwd: string, signal: AbortSignal): Promise<string | null> {
+  const remote = await compareRemote(cwd, signal);
+  return (await resolveDefaultBranch(cwd, remote, signal))?.name ?? null;
 }
 
 function headOf(checkout: Checkout): CheckoutHead {
@@ -117,51 +144,39 @@ async function untrackedPaths(cwd: string, signal: AbortSignal): Promise<string[
 
 /** An untracked file's lines, read from disk; binary when its start holds a NUL, as git judges. */
 async function untrackedFile(cwd: string, path: string): Promise<CheckoutFile> {
-  const file: CheckoutFile = {
+  const { additions, binary } = await countUntrackedFile(cwd, path, MAX_COUNTED_BYTES);
+  return {
     path,
     previousPath: null,
     kind: "added",
-    additions: 0,
+    additions,
     deletions: 0,
-    binary: false,
+    binary,
     untracked: true,
   };
-  const handle = await open(join(cwd, path), "r").catch(() => null);
-  if (!handle) return file;
-  try {
-    const info = await handle.stat();
-    const size = info.size;
-    if (!info.isFile() || size > MAX_COUNTED_BYTES) return file;
-    const bytes = Buffer.alloc(size);
-    await handle.read(bytes, 0, size, 0);
-    if (bytes.subarray(0, BINARY_PROBE).includes(0)) return { ...file, binary: true };
-    let lines = 0;
-    for (const byte of bytes) if (byte === 10) lines++;
-    // A last line without a newline still counts.
-    if (size > 0 && bytes[size - 1] !== 10) lines++;
-    return { ...file, additions: lines };
-  } finally {
-    await handle.close();
-  }
 }
 
 /** Tracked changes between the ends, then untracked files, each listed once. */
 async function changedFiles(cwd: string, ends: Ends, signal: AbortSignal) {
-  const [names, numstat, untracked] = await Promise.all([
-    runGit(cwd, [...NAME_ARGS, "--name-status", ...ends.revs, "--"], signal),
-    runGit(cwd, [...NAME_ARGS, "--numstat", ...ends.revs, "--"], signal),
+  const [diffOutput, untracked] = await Promise.all([
+    runGit(cwd, [...DIFF_STAT_ARGS, ...ends.revs, "--"], signal),
     ends.untracked ? untrackedPaths(cwd, signal) : [],
   ]);
-  const sizes = parseNumstat(numstat);
-  const tracked: CheckoutFile[] = parseNameStatus(names).map((file) =>
-    Object.assign(file, sizes.get(file.path) ?? { additions: 0, deletions: 0, binary: false }, {
-      untracked: false,
-    }),
-  );
+  const tracked: CheckoutFile[] = parseRawAndNumstat(diffOutput).map((file) => ({
+    path: file.path,
+    previousPath: file.previousPath,
+    kind: file.kind,
+    additions: file.additions,
+    deletions: file.deletions,
+    binary: file.binary,
+    untracked: false,
+  }));
   const listed = new Set(tracked.map((file) => file.path));
   const fresh = untracked.filter((path) => !listed.has(path));
   const room = Math.max(0, MAX_CHECKOUT_FILES - tracked.length);
-  const counted = await Promise.all(fresh.slice(0, room).map((path) => untrackedFile(cwd, path)));
+  const counted = await mapLimited(fresh.slice(0, room), UNTRACKED_CONCURRENCY, (path) =>
+    untrackedFile(cwd, path),
+  );
   const files = [...tracked, ...counted].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
@@ -179,22 +194,25 @@ async function patchesOf(
   const paths = tracked.flatMap((file) =>
     file.previousPath ? [file.previousPath, file.path] : [file.path],
   );
-  let output = paths.length
+  const output = paths.length
     ? await runGit(cwd, [...DIFF_OPTIONS, ...ends.revs, "--", ...paths], signal)
     : "";
-  for (const file of files) {
-    if (!file.untracked || output.length > MAX_PATCH_CHARS) continue;
-    const diff = await runGitCommand(
-      cwd,
-      [...DIFF_OPTIONS, "--no-index", "--", "/dev/null", file.path],
-      signal,
-    );
-    if (diff.code !== 0 && diff.code !== 1)
-      throw new CommandFailedError(diff.stderr.trim() || "The untracked file could not be read.");
-    output += diff.stdout;
-  }
   const wanted = new Set(files.map((file) => file.path));
-  return patchesFromGit(output, MAX_PATCH_CHARS).files.filter((patch) => wanted.has(patch.path));
+  const result = patchesFromGit(output, MAX_PATCH_CHARS).files.filter((patch) =>
+    wanted.has(patch.path),
+  );
+  let budget = Math.max(
+    0,
+    MAX_PATCH_CHARS - result.reduce((sum, patch) => sum + patch.patch.length, 0),
+  );
+  for (const file of files) {
+    if (!file.untracked || signal.aborted) continue;
+    const patch = await untrackedFilePatch(cwd, file.path, budget, MAX_PATCH_CHARS);
+    if (!patch) continue;
+    budget = Math.max(0, budget - patch.patch.length);
+    result.push(patch);
+  }
+  return result;
 }
 
 /** The first files whose patches fit one read. */
@@ -272,8 +290,16 @@ function parseLog(output: string): CheckoutCommit[] {
   return commits;
 }
 
-async function mergeBaseOf(cwd: string, head: string, base: string, signal: AbortSignal) {
-  const baseHead = await branchCommit(cwd, base, signal);
+async function mergeBaseOf(
+  cwd: string,
+  head: string,
+  base: string,
+  signal: AbortSignal,
+  remote: string | null,
+  knownBaseSha?: string | null,
+) {
+  const baseHead =
+    knownBaseSha !== undefined ? knownBaseSha : await branchCommit(cwd, base, signal, remote);
   if (!baseHead) return null;
   const from = await optionalGit(cwd, ["merge-base", head, baseHead], signal);
   if (!from) return null;
@@ -306,17 +332,22 @@ export async function readCheckoutStatus(
   if (!checkout) return (await exists(path)) ? { state: "not-git" } : { state: "missing" };
   const cwd = checkout.path;
   const ends: Ends = { revs: [checkout.head ?? (await emptyTree(cwd, signal))], untracked: true };
-  const [fallback, changed] = await Promise.all([
-    defaultBranch(cwd, signal),
+  const [remote, changed] = await Promise.all([
+    compareRemote(cwd, signal),
     changedFiles(cwd, ends, signal),
   ]);
-  const compared = base ?? fallback;
+  const fallback = await resolveDefaultBranch(cwd, remote, signal);
+  const compared = base ?? fallback?.name ?? null;
+  const knownSha =
+    compared !== null && fallback !== null && compared === fallback.name ? fallback.sha : undefined;
   const mergeBase =
-    checkout.head && compared ? await mergeBaseOf(cwd, checkout.head, compared, signal) : null;
+    checkout.head && compared
+      ? await mergeBaseOf(cwd, checkout.head, compared, signal, remote, knownSha)
+      : null;
   return {
     state: "read",
     head: headOf(checkout),
-    defaultBranch: fallback,
+    defaultBranch: fallback?.name ?? null,
     base: compared,
     uncommitted: {
       files: changed.total,

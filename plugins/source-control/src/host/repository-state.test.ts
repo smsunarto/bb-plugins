@@ -17,7 +17,7 @@ import { fakeBut } from "../../test/fake-but.ts";
 import { isolate } from "../../test/isolate.ts";
 import { buildRepos, git, type Repos } from "../../test/repos.ts";
 import hostEntry from "./host.ts";
-import { realPathOf } from "./repository-state.ts";
+import { flushWatches, inside, realPathOf, treeIgnores, treePaths } from "./repository-state.ts";
 
 const env = await isolate("source-control-watch");
 let repos: Repos;
@@ -89,6 +89,8 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
       readAs: "auto",
     });
     expect(read.ok && read.value.state).toBe("workspace");
+    // `workspace()` arms watches off the critical path; wait for background setup before asserting.
+    await flushWatches();
     return watched;
   }
 
@@ -232,6 +234,7 @@ describe.each(cases)("$provider provider", ({ provider, path }) => {
     // Its viewers go with it, so their working tree's watch goes too.
     expect(disposed()).toBe(2);
     await host.experimental_call("workspace", { path: named(), readAs: "auto" });
+    await flushWatches();
     expect(watches).toHaveLength(4);
   });
 });
@@ -321,7 +324,7 @@ test("disposing the host waits until every watch has stopped", async () => {
   });
   const read = await host.experimental_call("workspace", { path: repos.plain, readAs: "auto" });
   expect(read.ok).toBe(true);
-  await settled();
+  await flushWatches();
   await host.experimental_dispose();
   // The Git directory's watch and the working tree's.
   expect(stopped).toBe(2);
@@ -332,9 +335,25 @@ test("the working tree watch skips build directories git does not track", async 
   const { host, watches } = watchedHost();
   hosts.push(host);
   await host.experimental_call("workspace", { path: repo, readAs: "auto" });
+  await flushWatches();
   const tree = watches.find(({ options }) => options.rootPath === repo)!;
   expect(tree.options.ignoredPaths).toEqual(
-    expect.arrayContaining([".git", "node_modules", "target", ".next", ".turbo", "build"]),
+    expect.arrayContaining([
+      ".git",
+      "node_modules",
+      "target",
+      ".next",
+      ".turbo",
+      "build",
+      "Library",
+      "Temp",
+      "Obj",
+      "Logs",
+      "Builds",
+      ".venv",
+      ".build",
+      "DerivedData",
+    ]),
   );
   // Tracked files live there, so its edits must still be seen.
   expect(tree.options.ignoredPaths).not.toContain("dist");
@@ -345,6 +364,7 @@ test("a rescan reads ignored directories again and restarts the tree watch with 
   const { host, watches, at, disposed } = watchedHost();
   hosts.push(host);
   await host.experimental_call("workspace", { path: repo, readAs: "auto" });
+  await flushWatches();
   const before = watches.filter(({ options }) => options.rootPath === repo);
   expect(before).toHaveLength(1);
   expect(before[0]!.options.ignoredPaths).not.toContain("generated");
@@ -375,4 +395,40 @@ test("a real path that failed to resolve is asked again", async () => {
   expect(await realPathOf(later)).toBeNull();
   await mkdir(later);
   expect(await realPathOf(later)).toBe(later);
+});
+
+test("darwin path matching normalizes /private prefix and folds root case while keeping filename case", () => {
+  expect(inside("/private/var/folders/Repo", "/var/folders/repo/src/App.tsx", "darwin")).toBe(true);
+  expect(inside("/Users/Scott/Repo", "/Users/scott/repo-other/a.ts", "darwin")).toBe(false);
+  expect(
+    treePaths(
+      "/private/var/folders/Repo",
+      {
+        kind: "changed",
+        changes: [
+          { path: "/var/folders/repo/src/App.tsx", type: "update" },
+          { path: "/var/folders/repo/.git/index", type: "update" },
+          { path: "/var/folders/repo-other/nope.ts", type: "update" },
+        ],
+      },
+      "darwin",
+    ),
+  ).toEqual(["src/App.tsx"]);
+});
+
+test("treeIgnores returns null on failure/abort and sorts ignored directories shallowest-first", async () => {
+  const repo = await freshRepo("shallow-ignores", { "one.txt": "one\n" });
+  await writeFile(join(repo, ".gitignore"), "Library/\nAssets/Deep/Nested/Cache/\n");
+  await mkdir(join(repo, "Library"), { recursive: true });
+  await writeFile(join(repo, "Library", "a.bin"), "x");
+  await mkdir(join(repo, "Assets", "Deep", "Nested", "Cache"), { recursive: true });
+  await writeFile(join(repo, "Assets", "Deep", "Nested", "Cache", "b.bin"), "y");
+  const ignores = await treeIgnores(repo, new AbortController().signal);
+  expect(ignores).not.toBeNull();
+  const libIdx = ignores!.indexOf("Library");
+  const deepIdx = ignores!.indexOf("Assets/Deep/Nested/Cache");
+  expect(libIdx).toBeGreaterThan(-1);
+  expect(deepIdx).toBeGreaterThan(libIdx);
+  // Aborted / failed scan returns null so recursive watch is skipped rather than armed with only [".git"].
+  expect(await treeIgnores(repo, AbortSignal.abort())).toBeNull();
 });
