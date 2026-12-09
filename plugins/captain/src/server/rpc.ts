@@ -20,7 +20,7 @@ import {
   type SaveRoutineResult,
 } from "../contract/rpc.ts";
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
-import { routinePresets } from "./routine-presets.ts";
+import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { createIdleLinker } from "./idle-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
@@ -29,7 +29,6 @@ import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
-import type { OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
@@ -52,9 +51,7 @@ import {
   crewRoster,
   deferItem,
   dismissRow,
-  markSeen,
   needsYouCount,
-  sinceYouLeft,
   type CrewReads,
   type CrewSnapshot,
 } from "./queue.ts";
@@ -174,7 +171,6 @@ function noteHandlers(deps: CommandDeps) {
  */
 export function registerRpc(
   deps: CommandDeps,
-  owners: OwnerBackfill,
   crewPollMs: number = CREW_POLL_MS,
   driveScanMs?: number,
   tasksPollMs: number = TASKS_POLL_MS,
@@ -198,7 +194,7 @@ export function registerRpc(
     defaults: [...DEFAULT_LADDERS[role]],
   });
   const routines = routineHandlers(deps, live);
-  const taskReads = taskHandlers(deps, live, readCrew, owners, crewUnavailable, crewRecovered);
+  const taskReads = taskHandlers(deps, live, readCrew, crewUnavailable, crewRecovered);
   bb.rpc.register(captainContract, {
     ...routines,
     ...taskReads,
@@ -241,10 +237,6 @@ export function registerRpc(
       live(captainId);
       return driveFiles(deps, primaryHost, captainId);
     },
-    sinceYouLeft: ({ captainId }) => {
-      live(captainId);
-      return sinceYouLeft(deps, captainId);
-    },
     resolveAsk: async ({ askId, answer, feedback }, { experimental_caller: caller }) => {
       try {
         // The banner is a bb client, the user's; another plugin never answers for them.
@@ -278,10 +270,6 @@ export function registerRpc(
     defer: ({ captainId, key, action, until }) => {
       live(captainId);
       return deferItem(deps, captainId, key, action, until);
-    },
-    markSeen: ({ captainId, client }) => {
-      live(captainId);
-      return markSeen(deps, captainId, client);
     },
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
@@ -335,10 +323,15 @@ export function registerRpc(
     shipTaskTitle: async ({ captainId, askId }) => {
       live(captainId);
       const ask = deps.store.ask(askId);
-      if (ask === null || ask.captainId !== captainId || ask.kind !== "ship")
+      if (
+        ask === null ||
+        ask.captainId !== captainId ||
+        ask.kind !== "ship" ||
+        ask.taskKey === null
+      ) {
         return { title: null };
-      if (ask.taskKey === null) return { title: null };
-      const task = await deps.tracker.getTaskByKey(ask.taskKey).catch(() => null);
+      }
+      const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
       return { title: task?.title ?? null };
     },
     shipDiff: async ({ captainId, askId, path }) => {
@@ -354,7 +347,7 @@ export function registerRpc(
           unavailableReason: `no ask ${askId} on ${captainId}`,
         };
       }
-      return deps.ship.diff(deps, captain, ask, path);
+      return deps.ship.diff(ask, path);
     },
   });
 
@@ -368,7 +361,7 @@ export function registerRpc(
     captainOf,
     within,
     createCrewWatch(deps, crewPollMs, crewReads.changed, lifetime),
-    { crewReads, crewUnavailable, crewRecovered, owners, tasksPollMs },
+    { crewReads, crewUnavailable, crewRecovered, tasksPollMs },
   );
   registerDriveScan(deps, captainOf, within, driveScanMs);
 
@@ -379,7 +372,6 @@ function taskHandlers(
   deps: CommandDeps,
   live: (captainId: string) => void,
   readCrew: (captainId: string) => CrewSnapshot,
-  owners: OwnerBackfill,
   crewUnavailable: Set<string>,
   crewRecovered: (captainId: string) => void,
 ) {
@@ -390,13 +382,13 @@ function taskHandlers(
   return {
     tasks: async ({ captainId }: { captainId: string }) => {
       live(captainId);
-      const listing = await captainTasks(deps, readCrew, captainId, owners);
+      const listing = await captainTasks(deps, readCrew, captainId);
       trackCrew(captainId, listing.crewError);
       return listing;
     },
     activeTasks: async ({ captainId }: { captainId: string }) => {
       live(captainId);
-      const listing = await captainActiveTasks(deps, readCrew, captainId, owners);
+      const listing = await captainActiveTasks(deps, readCrew, captainId);
       trackCrew(captainId, listing.crewError);
       return listing;
     },
@@ -418,7 +410,6 @@ function registerCrewWatch(
     crewReads: CrewReads;
     crewUnavailable: ReadonlySet<string>;
     crewRecovered: (id: string) => void;
-    owners: Pick<OwnerBackfill, "ensure">;
     tasksPollMs: number;
   },
 ): void {
@@ -470,16 +461,14 @@ async function watchTasks(
     crewReads,
     crewUnavailable,
     crewRecovered,
-    owners,
     signature,
     tag,
   }: {
     crewReads: CrewReads;
     crewUnavailable: ReadonlySet<string>;
     crewRecovered: (id: string) => void;
-    owners: Pick<OwnerBackfill, "ensure">;
     signature: (
-      deps: Pick<CommandDeps, "registry" | "store" | "tracker">,
+      deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
       captainId: string,
     ) => Promise<string>;
     tag: (captainId: string) => string;
@@ -489,9 +478,6 @@ async function watchTasks(
   let last: { ok: true; signature: string } | { ok: false } | null = null;
   let recovery: CrewSnapshot | undefined;
   while (!signal.aborted) {
-    // A pending or failed owner or issue backfill is retried while watched; each end refreshes the read.
-    void owners.ensure();
-    void deps.issues.ensure();
     // Keep one recovery probe in flight while task signatures continue to publish.
     if (recovery === undefined && crewUnavailable.has(captainId)) {
       recovery = crewReads.read(captainId);

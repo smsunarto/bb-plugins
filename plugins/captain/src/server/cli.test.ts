@@ -5,7 +5,6 @@ import { describe, expect, test } from "vitest";
 import { captainCli } from "./cli.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { parseDuration } from "./commands/routine.ts";
-import type { Owners } from "./overview.ts";
 import { DEFAULT_ROUTINES } from "./default-routines.ts";
 import {
   captainHost,
@@ -140,19 +139,6 @@ describe("bb captain new", () => {
     expect(host.metadata.get(`${captainId} genui`)).toEqual({ audience: "person" });
     expect(host.released).toHaveLength(1);
     expect(host.queued.get(captainId)).toHaveLength(1);
-  });
-
-  test("a reload marks Captains started before the mark, and skips a deleted Captain quietly", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
-    const goneId = await newCaptain(host, ["--name", "Rampage", "--repo", "rampage"]);
-    host.threads.delete(goneId);
-    host.metadata.clear();
-
-    await host.reload();
-
-    expect([...host.metadata]).toEqual([[`${captainId} genui`, { audience: "person" }]]);
-    expect(host.logs().filter((entry) => entry.message.includes(goneId))).toEqual([]);
   });
 
   test("a refused GenUI mark is a warning, not a failure, and the first message still goes", async () => {
@@ -903,9 +889,7 @@ describe("bb captain routine", () => {
   });
 
   test("fire is hidden from help", async () => {
-    const names = (captainCli({} as CommandDeps, {} as Owners).commands ?? []).map(
-      (command) => command.name,
-    );
+    const names = (captainCli({} as CommandDeps).commands ?? []).map((command) => command.name);
     expect(names).toContain("routine-run");
     expect(names.some((name) => name.includes("fire"))).toBe(false);
     const host = await captainHost();

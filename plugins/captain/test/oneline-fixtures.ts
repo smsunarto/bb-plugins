@@ -326,7 +326,6 @@ export const emptyTasks = {
   truncated: false,
   crewError: null,
   unavailable: [],
-  owners: "ready" as const,
 };
 
 /** Every read the banner and the Overview make, over the given queue. */

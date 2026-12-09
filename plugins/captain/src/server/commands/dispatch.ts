@@ -1,9 +1,16 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
-import { crewOnTask, readCrew, resolveTask, tasksBlocker, type CrewThread } from "../crew.ts";
+import {
+  crewOnTask,
+  readCrew,
+  resolveTask,
+  tasksBlocker,
+  type CrewThread,
+  recordDispatched,
+} from "../crew.ts";
 import { guard, refuse, render, type Blocker, type Item } from "../output.ts";
-import { rungLabel, type LadderRole, type Rung } from "../../contract/ladder.ts";
+import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
   readPool,
@@ -12,7 +19,6 @@ import {
   type PoolView,
   type RungChoice,
 } from "../ladder.ts";
-import { recordDispatched } from "../owners.ts";
 import type { Captain } from "../registry.ts";
 import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
@@ -25,13 +31,17 @@ import {
   spawnCrew,
   SpawnError,
 } from "../spawn.ts";
-import { TasksError, type TasksPreset } from "../tasks-client.ts";
-import { TrackerError, type TrackerProject, type TrackerTask } from "../tracker.ts";
+import {
+  TasksError,
+  type TasksPreset,
+  type TasksProject,
+  type TasksTask,
+} from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
-  task: TrackerTask;
+  task: TasksTask;
   role: Role;
   /** The ladder rung it starts on. */
   choice: RungChoice | null;
@@ -50,7 +60,7 @@ type Plan = {
   /** Memoized host/project reader shared by rung checks and spawns. */
   reader: CheckReader;
   /** Memoized Tasks project list shared across units in one dispatch. */
-  listProjects: () => Promise<TrackerProject[]>;
+  listProjects: () => Promise<TasksProject[]>;
 };
 
 type Flags = {
@@ -209,7 +219,7 @@ function validateDispatchInputs(
 
   const forced = rung ?? undefined;
   for (const role of roles) {
-    const { rungs } = roleLadder(deps.store, role as LadderRole);
+    const { rungs } = roleLadder(deps.store, role);
     if (forced !== undefined && forced > rungs.length) {
       blockers.push({
         reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
@@ -248,7 +258,7 @@ async function planUnitRung(
   forced: number | undefined,
   now: number,
 ): Promise<void> {
-  const role = unit.role as LadderRole;
+  const { role } = unit;
   const bbProjectId =
     captain.repos.find((repo) => unit.task.key.startsWith(`${repo.tasksProjectKey}-`))
       ?.bbProjectId ?? null;
@@ -296,7 +306,7 @@ async function validateDispatch(
   const readsPool = forced === undefined;
   let presets: TasksPreset[];
   let crew: CrewThread[];
-  let resolved: ({ task: TrackerTask } | { blocker: Blocker })[];
+  let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
   let pool: PoolView | null = null;
   try {
     [presets, crew, resolved, pool] = await Promise.all([
@@ -306,8 +316,7 @@ async function validateDispatch(
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
   } catch (error) {
-    if (error instanceof TrackerError || error instanceof TasksError)
-      return { blockers: [tasksBlocker(error)] };
+    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
     throw error;
   }
   // A bad key refuses the whole command: nothing names the unit.
@@ -318,8 +327,8 @@ async function validateDispatch(
   const units: Unit[] = [];
   // One reader per call: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
-  let trackerProjects: Promise<TrackerProject[]> | undefined;
-  const listProjects = () => (trackerProjects ??= deps.tracker.listProjects());
+  let trackerProjects: Promise<TasksProject[]> | undefined;
+  const listProjects = () => (trackerProjects ??= deps.tasks.listProjects());
   const tasks = resolved.flatMap((entry) => ("task" in entry ? [entry.task] : []));
 
   for (const task of tasks) {
@@ -370,7 +379,7 @@ function rungDetail(choice: RungChoice): string {
  * The `bug` triage gate on Implement arrives with Triage in Phase 5.
  */
 function requires(
-  task: TrackerTask,
+  task: TasksTask,
   role: Role,
   crew: readonly CrewThread[],
   baseBranch: string | undefined,
@@ -420,8 +429,7 @@ function unitItem(
     data: {
       thread: extra.thread ?? null,
       role: label,
-      preset:
-        unit.choice === null ? label : rungPresetName(unit.role as LadderRole, unit.choice.rung),
+      preset: unit.choice === null ? label : rungPresetName(unit.role, unit.choice.rung),
       rung: unit.choice?.rung ?? null,
       providerId: unit.choice?.spec.providerId ?? null,
       model: unit.choice?.spec.model ?? null,
@@ -443,7 +451,7 @@ function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) 
       notes,
     };
   }
-  if (error instanceof TasksError || error instanceof TrackerError) {
+  if (error instanceof TasksError) {
     return {
       item: unitItem(unit, "failed", {
         detail: error.message,
@@ -529,7 +537,7 @@ async function dispatchUnit(
   if (choice === null) {
     return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
   }
-  const role = unit.role as LadderRole;
+  const { role } = unit;
   const presetName = rungPresetName(role, choice.rung);
   const defaults = resolveRoleDefaults(role, plan.presets, presetName);
   if (flags.dryRun) {

@@ -1,14 +1,17 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { crewTag, sinceTag } from "../../contract/rpc.ts";
+import { crewTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
 import { actingFor } from "../caller.ts";
-import { resolveTask, tasksOrRefuse } from "../crew.ts";
-import { type Owners, ownedTasks } from "../overview.ts";
+import { firstLine, resolveTask, tasksOrRefuse } from "../crew.ts";
+import { ownedTasks } from "../overview.ts";
 import { guard, Refusal, render } from "../output.ts";
-import { firstLine } from "../owners.ts";
-import { OPEN_STATUSES } from "../tasks-client.ts";
+import {
+  OPEN_STATUSES,
+  TasksError,
+  type TasksComment,
+  type TasksTaskPullRequests,
+} from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
-import { TrackerError, type TrackerComment, type TrackerTaskPullRequests } from "../tracker.ts";
 import { oneLine, PRIORITIES } from "./create.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
@@ -17,7 +20,7 @@ const SETTABLE = ["done", "canceled"] as const;
 type Settable = (typeof SETTABLE)[number];
 
 /** A comment as `bb tasks show --json` prints it, with `source` nested. */
-function commentJson(comment: TrackerComment) {
+function commentJson(comment: TasksComment) {
   return {
     id: comment.id,
     body: comment.body,
@@ -47,7 +50,7 @@ function reportJson(report: CrewReport) {
 function withFirstLines(
   deps: CommandDeps,
   reports: readonly CrewReport[],
-  comments: readonly TrackerComment[],
+  comments: readonly TasksComment[],
 ): CrewReport[] {
   const bodies = new Map(comments.map((comment) => [comment.id, comment.body]));
   return reports.map((report) => {
@@ -92,11 +95,11 @@ function parseStatuses(option: string | undefined): string[] {
   ]);
 }
 
-export function taskListCommand(deps: CommandDeps, owners: Owners) {
+export function taskListCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "List this Captain's own open tasks: key, status, priority and title",
     description:
-      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt, plus owners (pending until older tasks are placed with their Captains).",
+      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt.",
     options: {
       status: {
         type: "string",
@@ -111,9 +114,7 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
       return guard("captain task list", json, async () => {
         const statuses = parseStatuses(input.options.status);
         const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
-        const read = await tasksOrRefuse(() =>
-          ownedTasks(deps, captain.threadId, statuses, owners),
-        );
+        const read = await tasksOrRefuse(() => ownedTasks(deps, captain.threadId, statuses));
         const tasks = read.tasks
           .map((task) => ({
             key: task.key,
@@ -128,21 +129,14 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
               rankOf(PRIORITIES, a.priority) - rankOf(PRIORITIES, b.priority) ||
               (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
           );
-        const stderr =
-          read.owners === "ready"
-            ? {}
-            : {
-                stderr: `warning: older tasks not yet placed with their Captains (${read.owners})\n`,
-              };
         if (json) {
           return {
             exitCode: 0,
             stdout: `${JSON.stringify({
               ok: true,
               tasks,
-              owners: read.owners,
+              owners: "ready",
             })}\n`,
-            ...stderr,
           };
         }
         const lines =
@@ -151,13 +145,13 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
             : tasks.map(
                 (task) => `${task.key}  ${task.status}  ${task.priority}  ${oneLine(task.title)}`,
               );
-        return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...stderr };
+        return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
       });
     },
   });
 }
 
-const NO_PULL_REQUESTS: TrackerTaskPullRequests = { pullRequests: [], unavailableThreadIds: [] };
+const NO_PULL_REQUESTS: TasksTaskPullRequests = { pullRequests: [], unavailableThreadIds: [] };
 
 export function taskShowCommand(deps: CommandDeps) {
   return cliCommand({
@@ -182,10 +176,10 @@ export function taskShowCommand(deps: CommandDeps) {
         const notes: string[] = [];
         const [comments, attachments, prs] = await tasksOrRefuse(() =>
           Promise.all([
-            deps.tracker.listComments(task.id),
-            deps.tracker.listAttachments(task.id),
-            deps.tracker.listTaskPullRequests(task.id).catch((error: unknown) => {
-              if (!(error instanceof TrackerError)) throw error;
+            deps.tasks.listComments(task.id),
+            deps.tasks.listAttachments(task.id),
+            deps.tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
+              if (!(error instanceof TasksError)) throw error;
               notes.push(`warning: pull requests not read: ${error.message}`);
               return NO_PULL_REQUESTS;
             }),
@@ -196,7 +190,7 @@ export function taskShowCommand(deps: CommandDeps) {
               .taskThreads(task.id)
               .then((threads) => deps.issues.carryCrew(threads.map((thread) => thread.threadId)))
               .catch((error: unknown) => {
-                if (!(error instanceof TrackerError)) throw error;
+                if (!(error instanceof TasksError)) throw error;
                 notes.push(`warning: reports not synced: ${error.message}`);
               }),
           ]),
@@ -294,7 +288,7 @@ export function taskStatusCommand(deps: CommandDeps) {
         if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
         const { task } = resolved;
         const updated = await tasksOrRefuse(() =>
-          deps.tracker.updateTaskStatus({
+          deps.tasks.updateTaskStatus({
             taskId: task.id,
             status: status as Settable,
             authorName: `${captain.name} Captain`,
@@ -309,11 +303,7 @@ export function taskStatusCommand(deps: CommandDeps) {
         }
         // A closed task has nothing left to ship.
         notes.push(...(await supersedeShipAsksOnClose(deps, captain, task, status)));
-        deps.bb.rpc.experimental_invalidate(
-          status === "done"
-            ? [crewTag(captain.threadId), sinceTag(captain.threadId)]
-            : [crewTag(captain.threadId)],
-        );
+        deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
         return render(
           [
             {

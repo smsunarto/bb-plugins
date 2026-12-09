@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { crewTag, sinceTag } from "../contract/rpc.ts";
+import { crewTag } from "../contract/rpc.ts";
 import { REPORT_BACKOFF_MS, REPORT_MAX_ATTEMPTS, retryReports } from "./reports.ts";
 import {
   captainHost,
@@ -773,7 +773,6 @@ describe("bb captain task (round 1)", () => {
     ).toEqual([]);
     const tags = host.rpcInvalidations().slice(before).flat();
     expect(tags).toContain(crewTag(captainId));
-    expect(tags).toContain(sinceTag(captainId));
   });
 });
 

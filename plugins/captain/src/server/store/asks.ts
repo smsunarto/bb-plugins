@@ -24,8 +24,6 @@ export const NOTICE = {
   stall: (threadId: string, dueSince: number) => `stall:${threadId}:${dueSince}`,
   /** The first pass that saw a crew thread idle with only background commands running. */
   command: (threadId: string, dueSince: number) => `command:${threadId}:${dueSince}`,
-  /** A crew thread seen in `error`, for Since you left. */
-  failed: (threadId: string) => `failed:${threadId}`,
   /** The Captain's wake line for one fallback, claimed before it is sent. */
   fallbackWake: (threadId: string) => `fallback:${threadId}`,
   /** A crew failure read and judged not to need a fallback, at the thread's last update. */
@@ -33,8 +31,6 @@ export const NOTICE = {
   askPush: (askId: string) => `push:ask:${askId}`,
   answerPush: (askId: string) => `push:answer:${askId}`,
   undeliverablePush: (commentId: string) => `push:undeliverable:${commentId}`,
-  /** A Captain's title checked once for the retired " Captain" suffix. */
-  titleSuffix: (threadId: string) => `title-suffix:${threadId}`,
   /** Later and Skip on a banner row that has no ask: the row's own key. */
   blocked: (interactionId: string) => `blocked:${interactionId}`,
   /** The banner asked a crew thread to reopen this ended browser session. */
@@ -42,10 +38,6 @@ export const NOTICE = {
   captainHealth: (captainId: string, since: number) => `health:${captainId}:${since}`,
   reportHealth: (commentId: string) => `health:report:${commentId}`,
   answerHealth: (askId: string) => `health:answer:${askId}`,
-  /** The one-time backfill of `task_owners`, marked sent once it ran to the end. */
-  ownerBackfill: "owner-backfill",
-  /** The one-time backfill of `issue_threads`, `issue_verdicts` and `crew_reports` from Tasks. */
-  issueBackfill: "issue-backfill",
   /** One built-in daily routine seeded once for a Captain; a removed default never comes back. */
   defaultRoutine: (threadId: string, key: string) => `default-routine:${threadId}:${key}`,
 } as const;
@@ -449,14 +441,6 @@ export function asksTables(db: Database) {
         }
       }
       throw new Error(`the progress of ${id} kept changing; try again`);
-    },
-    /** Persist a captured ship-review snapshot for a ship ask if none is stored yet; true when it wrote. */
-    setAskShipData(id: string, shipData: string): boolean {
-      return (
-        db
-          .prepare("UPDATE asks SET ship_data = ? WHERE id = ? AND ship_data IS NULL")
-          .run(shipData, id).changes > 0
-      );
     },
     /**
      * Persist the Captain thread message seq for an ask once; returns true only

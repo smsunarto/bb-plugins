@@ -1,22 +1,17 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { activeTasksTag } from "../contract/rpc.ts";
 import { isShipCaution, type ShipChecks, type ShipPullRequest } from "../contract/ship.ts";
 import {
   briefRemoteSaysDirectShip,
   countReviewRounds,
   EMPTY_CHECKS,
-  extractShipNote,
   isDirectShipRepo,
   isSafeRef,
   isSafeRepo,
   parseBriefTargetBranch,
   parseExactHeadPullRequest,
-  parsePrNumberFromText,
-  parseRepoFromDrive,
   parseRepoFromPrUrl,
-  parseTargetBranchFromText,
   splitUnifiedDiffByPath,
   summarizeChecks,
   type CompareData,
@@ -48,8 +43,8 @@ function attachImplement(
   });
 }
 
-function expectTasksUntouched(host: Awaited<ReturnType<typeof captainHost>>) {
-  expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(0);
+function expectVerdictUntouched(host: Awaited<ReturnType<typeof captainHost>>) {
+  expect(host.server.store.verdictsOf(host.tasks.tasks.map((task) => task.id)).size).toBe(0);
 }
 
 function writeRepoFile(
@@ -113,17 +108,6 @@ describe("ship-data pure parsers & validators", () => {
     expect(parseRepoFromPrUrl("http://github.com/smsunarto/bb-plugins/pull/285")).toBeNull();
     expect(parseRepoFromPrUrl("https://github.com/org/repo/pull/12/files")).toBeNull();
     expect(parseRepoFromPrUrl("https://example.com/pull/12")).toBeNull();
-
-    expect(parseRepoFromDrive("Repo: smsunarto/bb-plugins\n\n# Rules")).toBe(
-      "smsunarto/bb-plugins",
-    );
-    expect(parseRepoFromDrive("Repo: a/b\nRepo: c/d")).toBeNull();
-    expect(parseRepoFromDrive("# No repo line")).toBeNull();
-
-    expect(parsePrNumberFromText("Ships PR #285 into main.")).toBe(285);
-    expect(parsePrNumberFromText("Direct ship to main.")).toBeNull();
-    expect(parseTargetBranchFromText("Ships PR #285 into release/v2.")).toBe("release/v2");
-    expect(parseTargetBranchFromText("Ships directly to main, no PR.")).toBe("main");
   });
 
   test("classifies direct-ship repos and canonical brief Remote: lines", () => {
@@ -158,28 +142,6 @@ describe("ship-data pure parsers & validators", () => {
 
     expect(parseBriefTargetBranch("Target branch: main. Review diffs against it.")).toBe("main");
     expect(parseBriefTargetBranch("Target branch: `release/v2`\n")).toBe("release/v2");
-  });
-
-  test("strips boilerplate ship prose while keeping skip reasons and custom notes", () => {
-    const sha = "a".repeat(40);
-    expect(
-      extractShipNote(
-        `Review passed at ${sha}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
-        "passed",
-      ),
-    ).toBeNull();
-    expect(
-      extractShipNote(
-        `Review passed at ${sha}. Ships directly to main, no PR. Ship lets the Captain ship it at that head. Hold keeps it open.`,
-        "passed",
-      ),
-    ).toBeNull();
-    expect(
-      extractShipNote(
-        `Review skipped at ${sha}. Docs text only. Ship lets the Captain ship it at that head. Hold keeps it open.`,
-        "skipped",
-      ),
-    ).toBe("Docs text only.");
   });
 
   test("counts review rounds from Review threads' Final comments or Captain Verdict comments", () => {
@@ -411,17 +373,10 @@ describe("snapshot-only shipReview and shipDiff", () => {
       commitCount: 1,
       fileCount: 1,
       reviewRounds: 2,
+      taskTitle: "Ship ask review",
     });
     expect(asks.items[0]?.ship).not.toHaveProperty("commits");
     expect(asks.items[0]?.ship).not.toHaveProperty("files");
-
-    // A cut ship title's whole task title, read for this Captain's own ship ask only (BBP-282).
-    expect(await host.callRpc("shipTaskTitle", { captainId, askId: "a1" })).toEqual({
-      title: "Ship ask review",
-    });
-    expect(await host.callRpc("shipTaskTitle", { captainId, askId: "a99" })).toEqual({
-      title: null,
-    });
 
     // Even if PR moves to head2 and task's Drive/PR state mutates, review() never re-runs compare!
     livePrHead = head2;
@@ -791,34 +746,11 @@ describe("fail-closed verdict --ship classification", () => {
     expect(stored.reviewRounds).toBe(2);
   });
 
-  test("M5/L3: legacy backfill returns unavailable on transient PR error without permanently storing bad data, and caches unavailable for TTL", async () => {
+  test("a ship ask without stored ship_data reports unavailable without mutating the store", async () => {
     const head = "f".repeat(40);
-    let prShouldFail = true;
-    let prReadCalls = 0;
-    const pr285: ShipPullRequest = {
-      number: 285,
-      title: "Legacy PR",
-      url: "https://github.com/smsunarto/bb-plugins/pull/285",
-      state: "open",
-      baseBranch: "release",
-      headSha: head,
-    };
-    const host = await captainHost({
-      shipData: makeProvider({
-        readPullRequest: async (_repo, num) => {
-          prReadCalls += 1;
-          if (prShouldFail) throw new Error("gh temporary 503");
-          return num === 285 ? pr285 : null;
-        },
-      }),
-    });
+    const host = await captainHost({ shipData: makeProvider() });
     const captainId = await newCaptain(host);
-    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-    host.addTask("BBPLUGINS-50", { title: "Legacy PR task" });
-    host.addTask("BBPLUGINS-51", { title: "Legacy unknown branch task" });
-
-    // Legacy row with ["Merge", "Hold"], no ship_data, naming PR #285 into release.
-    const legacyPrAsk = host.server.store.openAsk({
+    const ask = host.server.store.openAsk({
       captainId,
       kind: "ship",
       taskKey: "BBPLUGINS-50",
@@ -826,123 +758,23 @@ describe("fail-closed verdict --ship classification", () => {
       verdict: "passed",
       shipPath: null,
       shipData: null,
-      text: "Merge BBPLUGINS-50: Legacy PR task",
-      detail: `Review passed at ${head}. Merges PR #285 into release.`,
-      options: ["Merge", "Hold"],
-      askedAt: host.now(),
-    });
-
-    // 1. Transient readPullRequest error -> unavailable, stores NOTHING, cached for TTL across review & diff.
-    const first = (await host.callRpc("shipReview", {
-      captainId,
-      askId: legacyPrAsk.id,
-    })) as { summary: unknown; unavailableReason: string | null };
-    expect(first.summary).toBeNull();
-    expect(first.unavailableReason).toBeTruthy();
-    expect(host.server.store.ask(legacyPrAsk.id)?.shipData).toBeNull();
-
-    // L3: 2 more shipReview calls + 1 shipDiff at the same clock must hit the TTL cache (still 1 PR read total).
-    await host.callRpc("shipReview", { captainId, askId: legacyPrAsk.id });
-    await host.callRpc("shipReview", { captainId, askId: legacyPrAsk.id });
-    const diffRes = (await host.callRpc("shipDiff", {
-      captainId,
-      askId: legacyPrAsk.id,
-      path: null,
-    })) as { files: unknown[]; unavailableReason: string | null };
-    expect(diffRes.files).toEqual([]);
-    expect(diffRes.unavailableReason).toBeTruthy();
-    expect(prReadCalls).toBe(1);
-
-    // 2. Recover gh and advance past TTL -> backfill succeeds and pins PR #285 + release.
-    prShouldFail = false;
-    host.setNow(host.now() + 20_000);
-    const recovered = (await host.callRpc("shipReview", {
-      captainId,
-      askId: legacyPrAsk.id,
-    })) as {
-      summary: { path: string | null; targetBranch: string; pr: { number: number } | null };
-    };
-    // 1 (initial failed backfill) + 1 (recovered backfill) + 1 (live head-moved refresh).
-    expect(prReadCalls).toBe(3);
-    expect(recovered.summary.path).toBe("pr");
-    expect(recovered.summary.targetBranch).toBe("release");
-    expect(recovered.summary.pr?.number).toBe(285);
-    expect(host.server.store.ask(legacyPrAsk.id)?.shipData).not.toBeNull();
-
-    // 3. Legacy row whose detail names no PR and no target branch -> unavailable, does NOT guess "main".
-    const legacyUnknownAsk = host.server.store.openAsk({
-      captainId,
-      kind: "ship",
-      taskKey: "BBPLUGINS-51",
-      head,
-      verdict: "passed",
-      shipPath: null,
-      shipData: null,
-      text: "Merge BBPLUGINS-51: Legacy unknown branch",
+      text: "Merge BBPLUGINS-50: Missing snapshot",
       detail: `Review passed at ${head}.`,
       options: ["Merge", "Hold"],
       askedAt: host.now(),
     });
-    const unknownRes = (await host.callRpc("shipReview", {
-      captainId,
-      askId: legacyUnknownAsk.id,
-    })) as { summary: unknown; unavailableReason: string | null };
-    expect(unknownRes.summary).toBeNull();
-    expect(host.server.store.ask(legacyUnknownAsk.id)?.shipData).toBeNull();
-  });
-
-  test("a legacy backfill refreshes the banner's active tasks only when it stored a snapshot", async () => {
-    const head = "e".repeat(40);
-    const host = await captainHost({
-      shipData: makeProvider({
-        readPullRequest: async (_repo, num) =>
-          num === 286
-            ? {
-                number: 286,
-                title: "Legacy PR",
-                url: "https://github.com/smsunarto/bb-plugins/pull/286",
-                state: "open",
-                baseBranch: "main",
-                headSha: head,
-              }
-            : null,
-      }),
-    });
-    const captainId = await newCaptain(host);
-    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-    host.addTask("BBPLUGINS-52", { title: "Legacy PR task" });
-    host.addTask("BBPLUGINS-53", { title: "Unreadable snapshot task" });
-    const legacy = (taskKey: string, shipData: string | null) =>
-      host.server.store.openAsk({
-        captainId,
-        kind: "ship",
-        taskKey,
-        head,
-        verdict: "passed",
-        shipPath: null,
-        shipData,
-        text: `Merge ${taskKey}: Legacy`,
-        detail: `Review passed at ${head}. Merges PR #286 into main.`,
-        options: ["Merge", "Hold"],
-        askedAt: host.now(),
-      });
-    const refreshed = () =>
-      host.harness.inspection.experimental_rpcInvalidations
-        .flat()
-        .filter((tag) => tag === activeTasksTag(captainId)).length;
-
-    const stored = legacy("BBPLUGINS-52", null);
-    const before = refreshed();
-    await host.callRpc("shipReview", { captainId, askId: stored.id });
-    expect(host.server.store.ask(stored.id)?.shipData).not.toBeNull();
-    expect(refreshed()).toBe(before + 1);
-
-    // An unreadable stored snapshot is backfilled, but the guarded write changes nothing.
-    const unreadable = legacy("BBPLUGINS-53", "{}");
-    const beforeUnreadable = refreshed();
-    await host.callRpc("shipReview", { captainId, askId: unreadable.id });
-    expect(host.server.store.ask(unreadable.id)?.shipData).toBe("{}");
-    expect(refreshed()).toBe(beforeUnreadable);
+    const review = (await host.callRpc("shipReview", { captainId, askId: ask.id })) as {
+      summary: unknown;
+      unavailableReason: string | null;
+    };
+    expect(review.summary).toBeNull();
+    expect(review.unavailableReason).toBeTruthy();
+    const diff = (await host.callRpc("shipDiff", { captainId, askId: ask.id, path: null })) as {
+      files: unknown[];
+      unavailableReason: string | null;
+    };
+    expect(diff.files).toEqual([]);
+    expect(diff.unavailableReason).toBeTruthy();
   });
 
   test("fork owned by smsunarto ships by PR to parent and refuses without an open PR", async () => {
@@ -980,7 +812,7 @@ describe("fail-closed verdict --ship classification", () => {
     );
     expect(refused.exitCode).toBe(1);
     expect(refused.stderr).toContain("is a fork (ships by PR to get-bb/bb)");
-    expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(0);
+    expectVerdictUntouched(host);
 
     host.tasks.pullRequests.set(task.id, [
       { url: pr.url, number: 77, title: pr.title, state: "open", threadIds: [] },
@@ -1106,7 +938,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).not.toContain("thr_old_review");
       expect(res.stderr).not.toContain("retry");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     test("a Review thread a Captain released is ignored by its crew role or its attachment", async () => {
@@ -1205,7 +1037,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("could not read pull requests");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 2. unavailableThreadIds names the Implement thread
@@ -1224,7 +1056,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("pull request lookup unavailable for thr_asleep01");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 3. findPullRequestForHead throws
@@ -1247,7 +1079,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("gh pr list on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 4. Attached PR belongs to a different repo than prRepo
@@ -1273,7 +1105,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("belongs to other/repo, not smsunarto/bb-plugins");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 5. gh pr view fails on an attached PR -> refuses (never trusts Tasks PR)
@@ -1305,7 +1137,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("gh pr view #12 on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 6. Snapshot capture (readCompare) fails -> refuses cleanly
@@ -1330,7 +1162,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("cannot capture ship snapshot");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 7. M1: direct ship refuses when crewSnapshot fails or no Implement branch exists
@@ -1351,7 +1183,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("could not read crew threads");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
     test("7b. M1: no Implement crew branch", async () => {
       const host = await captainHost({
@@ -1368,7 +1200,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("has no Implement crew branch");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 8. Negated or trailing-negation Remote: lines refuse without open PR
@@ -1389,7 +1221,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode, key).toBe(1);
       expect(res.stderr, key).toContain('brief Remote: line does not affirm "direct ship"');
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 9. Missing repos/<KEY>.md & multiple Repo: lines & gh repo view error
@@ -1412,7 +1244,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode, key).toBe(1);
       expect(res.stderr, key).toContain(expectedErr);
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
   });
 });

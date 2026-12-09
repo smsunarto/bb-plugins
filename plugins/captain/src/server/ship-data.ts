@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
-  buildShipLinks,
   derivePrChangeKey,
   FULL_SHA_RE,
   isSafeRepo,
@@ -30,15 +29,14 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { activeTasksTag } from "../contract/rpc.ts";
 import { isNotFound } from "./audience.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { crewOnTask, readCrew, taskPrefix, type CrewThread } from "./crew.ts";
 import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset, type ShipVerdict } from "./roles.ts";
-import { visibleMessageSeq, type Ask } from "./store.ts";
-import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
+import type { Ask } from "./store.ts";
+import type { TasksTask, TasksTaskPullRequests } from "./tasks-client.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -183,12 +181,6 @@ export function parseRepoLinesFromDrive(markdown: string | null): string[] {
   return matches;
 }
 
-/** Matches the canonical single `Repo: <owner>/<repo>` line in `repos/<KEY>.md`. */
-export function parseRepoFromDrive(markdown: string | null): string | null {
-  const matches = parseRepoLinesFromDrive(markdown);
-  return matches.length === 1 ? (matches[0] ?? null) : null;
-}
-
 /** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
 function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
   if (!description) return null;
@@ -243,41 +235,6 @@ export function parseBriefTargetBranch(description: string | null | undefined): 
     ?.replace(/^`+|`+$/gu, "")
     .replace(/[.,;:!?)]+$/u, "");
   return firstToken && isSafeRef(firstToken) ? firstToken : null;
-}
-
-/** Extracts `PR #123` from a detail string for legacy ship asks without stored `ship_data`. */
-export function parsePrNumberFromText(text: string): number | null {
-  const match = /\bPR\s+#(\d+)\b/iu.exec(text);
-  if (!match?.[1]) return null;
-  const number = Number.parseInt(match[1], 10);
-  return Number.isSafeInteger(number) && number > 0 ? number : null;
-}
-
-/** Extracts a target branch from legacy ship detail text. */
-export function parseTargetBranchFromText(text: string): string | null {
-  const match =
-    /\b(?:ships?\s+directly\s+to|direct[- ]ship(?:s|ping)?\s+to|(?:ships?|merges?)\s+(?:PR\s+#\d+\s+)?into|fast[- ]forwards?\s+)\s*`?([A-Za-z0-9._/-]+)`?/iu.exec(
-      text,
-    );
-  const raw = match?.[1]?.replace(/[.,;:!?)]+$/u, "") ?? "";
-  return raw !== "" && isSafeRef(raw) ? raw : null;
-}
-
-/** Strips Captain's generic ship-ask boilerplate so only custom notes / skip reasons remain. */
-export function extractShipNote(detail: string, verdict: ShipVerdict | null): string | null {
-  let text = detail.trim();
-  if (text === "") return null;
-  text = text.replace(/^Review\s+(?:passed|skipped)\s+at\s+[0-9a-f]{40}\.\s*/iu, "");
-  text = text.replace(/\s*(?:Ship|Merge) lets the Captain ship it at that head[^]*$/iu, "");
-  text = text.replace(/\s*Hold keeps it open\.?\s*$/iu, "");
-  if (verdict !== "skipped") {
-    text = text.replace(
-      /^(?:(?:Ships?|Merges?)\s+PR\s+#\d+\s+into\s+[^\s.]+(?:\s*\([^)]*\))?\.?\s*|Ships?\s+directly\s+to\s+[^\s.,]+(?:,\s*no\s+PR)?\.?\s*|Direct[- ]ship\s+to\s+[^\s.]+\.?\s*)/iu,
-      "",
-    );
-  }
-  const cleaned = text.trim();
-  return cleaned === "" ? null : cleaned;
 }
 
 /**
@@ -449,45 +406,6 @@ export function parseStoredShipSummary(
     if (!parsed.success) return null;
     if (expectedHead !== null && parsed.data.head !== expectedHead.toLowerCase()) return null;
     return parsed.data;
-  } catch {
-    return null;
-  }
-}
-
-/** The fields of a stored snapshot that `buildSourceControlLink` reads. */
-const shipLinkSourceSchema = shipSummarySchema.pick({
-  path: true,
-  head: true,
-  targetBranch: true,
-  pr: true,
-  repo: true,
-  sourceControlKey: true,
-});
-export type ShipLinkSource = z.infer<typeof shipLinkSourceSchema>;
-
-/**
- * Parse only the link fields of a stored `asks.ship_data` snapshot at
- * `expectedHead` (lowercase full sha); null when absent, invalid, or for
- * another head. Cheaper than `parseStoredShipSummary` for a read that needs
- * only where the change is reviewed.
- */
-export function parseStoredShipLinkSource(
-  raw: string | null,
-  expectedHead: string,
-): ShipLinkSource | null {
-  if (raw === null) return null;
-  try {
-    const stored = JSON.parse(raw) as Record<string, unknown> | null;
-    if (stored === null || typeof stored !== "object") return null;
-    const parsed = shipLinkSourceSchema.safeParse({
-      path: stored.path,
-      head: stored.head,
-      targetBranch: stored.targetBranch,
-      pr: stored.pr,
-      repo: stored.repo,
-      sourceControlKey: stored.sourceControlKey,
-    });
-    return parsed.success && parsed.data.head === expectedHead ? parsed.data : null;
   } catch {
     return null;
   }
@@ -873,7 +791,7 @@ function createByteBoundedPatchCache(maxBytes: number) {
 
 type ShipDeps = Pick<
   CommandDeps,
-  "bb" | "drive" | "registry" | "store" | "tracker" | "issues" | "tasks" | "now"
+  "bb" | "drive" | "registry" | "store" | "tasks" | "issues" | "now"
 >;
 
 async function readDriveRepoLines(
@@ -963,7 +881,7 @@ async function offCrewReviewThreads(
 async function unreadOwners(
   deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
   crew: readonly CrewThread[],
-  task: Pick<TrackerTask, "id" | "key">,
+  task: Pick<TasksTask, "id" | "key">,
   threadIds: readonly string[],
   signal: AbortSignal,
 ): Promise<UnreadOwner[]> {
@@ -1012,7 +930,7 @@ async function unreadOwners(
 async function refuseUnreadOwners(
   deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
   captainId: string,
-  task: Pick<TrackerTask, "id" | "key">,
+  task: Pick<TasksTask, "id" | "key">,
   unavailableThreadIds: readonly string[],
   signal: AbortSignal,
 ): Promise<
@@ -1225,7 +1143,7 @@ export function createShipService(provider: ShipDataProvider) {
   async function classifyShipPath(
     deps: ShipDeps,
     captain: Pick<Captain, "threadId">,
-    input: { task: TrackerTask; head: string },
+    input: { task: TasksTask; head: string },
     signal: AbortSignal,
   ): Promise<ShipClassification> {
     const head = input.head.toLowerCase();
@@ -1255,9 +1173,9 @@ export function createShipService(provider: ShipDataProvider) {
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
 
-    let prResult: TrackerTaskPullRequests;
+    let prResult: TasksTaskPullRequests;
     try {
-      prResult = await deps.tracker.listTaskPullRequests(input.task.id);
+      prResult = await deps.tasks.listTaskPullRequests(input.task.id);
     } catch (error) {
       return failBlockers(
         `cannot classify ship path: could not read pull requests for ${input.task.key} (${(error as Error).message})`,
@@ -1358,7 +1276,7 @@ export function createShipService(provider: ShipDataProvider) {
   async function captureSnapshot(
     deps: ShipDeps,
     input: {
-      task: TrackerTask;
+      task: TasksTask;
       head: string;
       verdict: ShipVerdict;
       classified: Extract<ShipClassification, { ok: true }>;
@@ -1400,7 +1318,7 @@ export function createShipService(provider: ShipDataProvider) {
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
-      deps.tracker.listComments(input.task.id).catch(() => []),
+      deps.tasks.listComments(input.task.id).catch(() => []),
     ]);
     const sourceControlKey =
       classified.path === "pr"
@@ -1436,87 +1354,9 @@ export function createShipService(provider: ShipDataProvider) {
         unavailableReason: null,
         diffAvailable: true,
         ...(sourceControlKey === null ? {} : { sourceControlKey }),
+        taskTitle: input.task.title,
       },
     };
-  }
-
-  async function resolveLegacyTarget(
-    repo: string,
-    ask: Ask,
-    signal: AbortSignal,
-  ): Promise<{ pr: ShipPullRequest | null; targetBranch: string } | null> {
-    const isDirect = ask.shipPath === "direct";
-    const prNumber = isDirect ? null : parsePrNumberFromText(ask.detail);
-    if (!isDirect && prNumber !== null) {
-      try {
-        const pr = await provider.readPullRequest(repo, prNumber, signal);
-        return pr === null ? null : { pr, targetBranch: pr.baseBranch };
-      } catch {
-        return null;
-      }
-    }
-    const targetBranch = parseTargetBranchFromText(ask.detail);
-    return targetBranch === null ? null : { pr: null, targetBranch };
-  }
-
-  /** One-time backfill for legacy ship rows opened before `ship_data` existed. Stores nothing on transient failures or unknown target branch. */
-  async function backfillLegacySnapshot(
-    deps: ShipDeps,
-    captain: Pick<Captain, "threadId">,
-    ask: Ask,
-    signal: AbortSignal,
-  ): Promise<ShipSummary | null> {
-    if (ask.head === null || !FULL_SHA_RE.test(ask.head) || ask.taskKey === null) return null;
-    const head = ask.head.toLowerCase();
-    const { lines } = await readDriveRepoLines(deps, captain.threadId, ask.taskKey);
-    const repo = lines.length === 1 ? (lines[0] ?? null) : null;
-    if (repo === null) return null;
-
-    const resolved = await resolveLegacyTarget(repo, ask, signal);
-    if (resolved === null) return null;
-
-    const crewInfo = await readTaskCrewInfo(deps, captain.threadId, ask.taskKey).catch(() => null);
-    if (crewInfo === null || (ask.shipPath === "direct" && crewInfo.crewBranch === null)) {
-      return null;
-    }
-
-    const compare = await provider
-      .readCompare(repo, resolved.targetBranch, head, signal)
-      .catch(() => null);
-    if (compare === null) return null;
-    const checks = await provider.readChecks(repo, head, signal).catch(() => UNAVAILABLE_CHECKS);
-    const sourceControlKey =
-      resolved.pr !== null ? derivePrChangeKey({ repo, pr: resolved.pr }) : null;
-    const summary: ShipSummary = {
-      path: ask.shipPath ?? (resolved.pr !== null ? "pr" : null),
-      head,
-      mergeBase: compare.mergeBase,
-      targetBranch: resolved.targetBranch,
-      repo,
-      crewBranch: crewInfo.crewBranch,
-      pr: resolved.pr,
-      verdict: ask.verdict,
-      reviewRounds: null,
-      note: null,
-      commits: compare.commits,
-      commitsTruncated: compare.commitsTruncated,
-      files: compare.files,
-      filesTruncated: compare.filesTruncated,
-      totalAdditions: compare.totalAdditions,
-      totalDeletions: compare.totalDeletions,
-      checks,
-      checksCapturedAt: checks.status === "unavailable" ? null : deps.now(),
-      checksStale: false,
-      headMoved: null,
-      unavailableReason: null,
-      diffAvailable: true,
-      ...(sourceControlKey === null ? {} : { sourceControlKey }),
-    };
-    // The banner's waiting-on-ship row reads its link from this snapshot.
-    if (deps.store.setAskShipData(ask.id, JSON.stringify(summary))) {
-      deps.bb.rpc.experimental_invalidate([activeTasksTag(captain.threadId)]);
-    }
-    return summary;
   }
 
   /** Refreshes ONLY live head-moved status and CI checks against the immutable snapshot. */
@@ -1587,7 +1427,7 @@ export function createShipService(provider: ShipDataProvider) {
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       input: {
-        task: TrackerTask;
+        task: TasksTask;
         head: string;
         verdict: ShipVerdict;
         reason: string | null;
@@ -1643,30 +1483,14 @@ export function createShipService(provider: ShipDataProvider) {
       const running = inFlightReview.get(cacheKey);
       if (running !== undefined) return running;
 
-      const captainProjectId =
-        captain.homeProjectId ?? deps.store.captain(captain.threadId)?.homeProjectId ?? null;
-      const linksFor = (summary: ShipSummary | null) => {
-        const current = deps.store.ask(ask.id) ?? ask;
-        return buildShipLinks({
-          captainId: current.captainId,
-          captainProjectId,
-          messageSeq: visibleMessageSeq(current.messageSeq),
-          taskKey: current.taskKey,
-          summary,
-        });
-      };
-
       const gen = generationOf(ask.id);
       const promise = (async (): Promise<ShipReviewResult> => {
         const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
-        const stored =
-          parseStoredShipSummary(ask.shipData, ask.head) ??
-          (await backfillLegacySnapshot(deps, captain, ask, signal));
+        const stored = parseStoredShipSummary(ask.shipData, ask.head);
         if (stored === null) {
           const unavailable: ShipReviewResult = {
             summary: null,
             unavailableReason: "ship snapshot unavailable for this ask",
-            links: linksFor(null),
           };
           if (generationOf(ask.id) === gen) {
             reviewCache.set(cacheKey, { at: deps.now(), result: unavailable });
@@ -1677,7 +1501,6 @@ export function createShipService(provider: ShipDataProvider) {
         const result: ShipReviewResult = {
           summary,
           unavailableReason: summary.unavailableReason,
-          links: linksFor(summary),
         };
         if (generationOf(ask.id) === gen) {
           reviewCache.set(cacheKey, { at: deps.now(), result });
@@ -1700,7 +1523,6 @@ export function createShipService(provider: ShipDataProvider) {
           return {
             summary: staleSummary,
             unavailableReason: (error as Error).message,
-            links: linksFor(staleSummary),
           };
         })
         .finally(() => {
@@ -1713,12 +1535,7 @@ export function createShipService(provider: ShipDataProvider) {
     },
 
     /** Unified file patch(es) for one ship ask, pinned to `snapshot.mergeBase..snapshot.head`. */
-    async diff(
-      deps: ShipDeps,
-      captain: Pick<Captain, "threadId">,
-      ask: Ask,
-      path: string | null,
-    ): Promise<ShipDiffResult> {
+    async diff(ask: Ask, path: string | null): Promise<ShipDiffResult> {
       if (ask.kind !== "ship" || ask.head === null || !FULL_SHA_RE.test(ask.head)) {
         return {
           head: ask.head,
@@ -1728,28 +1545,8 @@ export function createShipService(provider: ShipDataProvider) {
         };
       }
       const head = ask.head.toLowerCase();
-      const now = deps.now();
-      pruneReviewCache(now);
-      const cacheKey = `${ask.id}:${head}`;
-      const cached = reviewCache.get(cacheKey);
       const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
-      let snapshot = parseStoredShipSummary(ask.shipData, head);
-      if (snapshot === null) {
-        if (cached !== undefined && now - cached.at < REVIEW_TTL_MS) {
-          snapshot = cached.result.summary;
-        } else {
-          snapshot = await backfillLegacySnapshot(deps, captain, ask, signal);
-          if (snapshot === null) {
-            reviewCache.set(cacheKey, {
-              at: deps.now(),
-              result: {
-                summary: null,
-                unavailableReason: "ship snapshot unavailable for this ask",
-              },
-            });
-          }
-        }
-      }
+      const snapshot = parseStoredShipSummary(ask.shipData, head);
       if (snapshot === null) {
         return {
           head,

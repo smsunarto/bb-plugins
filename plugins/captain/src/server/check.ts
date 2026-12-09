@@ -1,5 +1,4 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { sinceTag } from "../contract/rpc.ts";
 import { ANSWER_MAX_ATTEMPTS, deliverAnswer } from "./asks.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -10,6 +9,7 @@ import {
   steer,
   type CrewMetadata,
   type ListedThread,
+  recordCrewTasks,
 } from "./crew.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
@@ -22,7 +22,6 @@ import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import { recordCrewTasks } from "./owners.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
 /**
@@ -66,7 +65,7 @@ const SEND_DEADLINE_MS = 20_000;
 
 export type CheckDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tracker" | "tasks" | "issues" | "files" | "now" | "taskGuard"
+  "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now" | "taskGuard"
 >;
 
 export type PassResult = {
@@ -155,21 +154,11 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
     signal?.throwIfAborted();
-    // Verdict copies Tasks missed, then the text of reports carried from Tasks; a few per pass.
-    await deps.issues.mirrorPending(signal);
-    signal?.throwIfAborted();
-    // Owned tasks' verdicts from before Captain kept them, read once per task.
-    await deps.issues.carryPending();
-    signal?.throwIfAborted();
-    await deps.issues.fillFirstLines(signal);
-    signal?.throwIfAborted();
     const busy =
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
-      deps.store.owesReports() ||
-      deps.issues.owesMirrors() ||
-      deps.issues.owesCarries();
+      deps.store.owesReports();
     return { busy, skipped };
   }
 
@@ -406,13 +395,6 @@ async function checkCaptain(
   signal.throwIfAborted();
   await releaseFallbackHolds(deps, threads, signal, fallbackOptions);
   signal.throwIfAborted();
-  for (const thread of threads) {
-    if (thread.status !== "error") continue;
-    // A failure first seen now is a Since you left transition.
-    if (deps.store.noticeFirstSeen(NOTICE.failed(thread.id), now) === now) {
-      deps.bb.rpc.experimental_invalidate([sinceTag(captain.threadId)]);
-    }
-  }
   const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
   signal.throwIfAborted();
 

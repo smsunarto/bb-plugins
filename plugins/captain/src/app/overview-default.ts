@@ -221,15 +221,19 @@ function settle(
   return { selectedKey: next.selectedKey, sure: true, at: started };
 }
 
+function selectedKind(tabs: ExperimentalPanelTabs): string | null {
+  return tabs.tabs.find((tab) => tab.key === tabs.selectedKey)?.detail.kind ?? null;
+}
+
 function isFallback(tabs: ExperimentalPanelTabs): boolean {
-  const selected = tabs.tabs.find((tab) => tab.key === tabs.selectedKey);
-  return selected === undefined || FALLBACK_KINDS.has(selected.detail.kind);
+  const kind = selectedKind(tabs);
+  return kind === null || FALLBACK_KINDS.has(kind);
 }
 
 /** bb's New tab page, or no tab: where bb moves a toggled-open panel after showing its last tab. */
 function isNewTab(tabs: ExperimentalPanelTabs): boolean {
-  const selected = tabs.tabs.find((tab) => tab.key === tabs.selectedKey);
-  return selected === undefined || selected.detail.kind === "new-tab";
+  const kind = selectedKind(tabs);
+  return kind === null || kind === "new-tab";
 }
 
 function isOverview(pluginId: string, tab: ExperimentalPanelTab): boolean {

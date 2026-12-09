@@ -587,14 +587,6 @@ describe("bb captain dispatch --thread", () => {
 });
 
 describe("bb captain verdict", () => {
-  test("the owned fields are defined at startup", async () => {
-    const { host } = await crewHost();
-    expect([...host.tasks.fieldDefinitions]).toEqual([
-      ["review", ["findings", "passed", "skipped"]],
-      ["triage", ["reproduced", "not-reproduced", "needs-info", "duplicate", "skipped"]],
-    ]);
-  });
-
   test("writes the field with the head it judged and moves a ship-ready task to in_review", async () => {
     const { host, as } = await crewHost();
 
@@ -602,12 +594,15 @@ describe("bb captain verdict", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("BBPLUGINS-1  recorded  review passed @abc123\n");
-    expect(host.tasks.calls.find((call) => call.method === "setField")?.input).toEqual({
-      taskId: host.tasks.tasks[0]?.id,
-      key: "review",
-      value: "passed",
-      head: "abc123",
-    });
+    const taskId = host.tasks.tasks[0]!.id;
+    expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual([
+      expect.objectContaining({
+        taskId,
+        field: "review",
+        value: "passed",
+        head: "abc123",
+      }),
+    ]);
     expect(host.tasks.tasks[0]?.status).toBe("in_review");
   });
 
@@ -655,8 +650,11 @@ describe("bb captain verdict", () => {
       text: "Ship BBPLUGINS-1: Render PR images",
       options: ["Ship", "Hold"],
     });
-    // The refused call wrote nothing; the second wrote one field.
-    expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(1);
+    // The refused call wrote nothing; the second recorded the passed verdict.
+    const taskId = host.tasks.tasks[0]!.id;
+    expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual([
+      expect.objectContaining({ field: "review", value: "passed", head: "a".repeat(40) }),
+    ]);
     expect(host.tasks.comments[0]?.body).toMatch(
       /^Asked: Ship BBPLUGINS-1: Render PR images \(a1\)/u,
     );
@@ -827,10 +825,8 @@ describe("bb captain verdict", () => {
     expect(plain.exitCode).toBe(0);
     expect(withShip.exitCode).toBe(0);
     expect(plain.stdout).toBe(`BBPLUGINS-1  recorded  review passed @${lower}\n`);
-    const heads = host.tasks.calls
-      .filter((call) => call.method === "setField")
-      .map((call) => (call.input as { head: string | null }).head);
-    expect(heads).toEqual([lower, lower]);
+    const taskId = host.tasks.tasks[0]!.id;
+    expect(host.server.store.verdictsOf([taskId]).get(taskId)?.[0]?.head).toBe(lower);
     expect(host.server.store.ask("a1")?.head).toBe(lower);
     for (const refused of [triageBare, triageShort]) {
       expect(refused.exitCode).toBe(1);
@@ -1464,8 +1460,8 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     const { host, captainId, as } = await crewHost();
     await as(verdictArgs);
     const crew = await dispatched(as, "BBPLUGINS-2", "Implement");
-    const setFields = () => host.tasks.calls.filter((call) => call.method === "setField").length;
-    const before = setFields();
+    const taskId = host.tasks.tasks[0]!.id;
+    const before = host.server.store.verdictsOf([taskId]).get(taskId);
 
     for (const extra of [[], ["--captain", captainId], ["--captain", "Plugins"]]) {
       for (const argv of [verdictArgs, askArgs]) {
@@ -1475,7 +1471,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
       }
     }
 
-    expect(setFields()).toBe(before);
+    expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual(before);
     expect(host.server.store.asksOf(captainId).map((ask) => [ask.id, ask.answer])).toEqual([
       ["a1", null],
     ]);

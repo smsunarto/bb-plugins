@@ -22,8 +22,7 @@ export const DEFAULT_LADDERS: Readonly<Record<LadderRole, readonly Rung[]>> = {
 };
 
 function defaultLadder(role: LadderRole, codexReasoning: string): Rung[] {
-  const preset = ROLE_SPECS[role].preset;
-  if (preset === null) throw new Error(`${role} has no preset`);
+  const { preset } = ROLE_SPECS[role];
   return [
     { providerId: preset.providerId, model: preset.modelId, reasoningLevel: preset.reasoningLevel },
     { providerId: "codex", model: "gpt-6-astra", reasoningLevel: codexReasoning },

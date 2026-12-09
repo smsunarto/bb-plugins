@@ -82,8 +82,6 @@ type State = {
   crewError?: string | null;
   /** Repos whose tasks could not be read. */
   unavailable?: string[];
-  /** The owner backfill's state; ready when unset. */
-  owners?: "ready" | "pending" | "failed";
   files: DriveFileItem[];
   /** Every file in the Drive, when more than the cards. */
   total?: number;
@@ -131,7 +129,6 @@ function render(
             truncated: state.tasksTruncated ?? false,
             crewError: state.crewError ?? null,
             unavailable: state.unavailable ?? [],
-            owners: state.owners ?? "ready",
           };
         },
         routines: () => {
@@ -497,19 +494,6 @@ test("Tasks counts every open task, and says how many the rows leave out", async
   expect(tasks.textContent).toContain("Tasks140");
 });
 
-test("an owner backfill still running is said above the tasks", async () => {
-  const { slot } = render({ ...seeded, owners: "pending" });
-  const tasks = await section(slot, "Tasks");
-  await within(tasks).findByText("Matching older tasks to this Captain · some may be missing");
-  expect(within(tasks).getByText("Fix the sidebar")).not.toBeNull();
-});
-
-test("an owner backfill waiting to retry is said, not shown as an empty list alone", async () => {
-  const { slot } = render({ ...seeded, tasks: [], owners: "failed" });
-  const tasks = await section(slot, "Tasks");
-  await within(tasks).findByText("Couldn't match older tasks to this Captain yet · retrying");
-});
-
 test("a repo that could not be read is named above the others' tasks", async () => {
   const { slot } = render({ ...seeded, unavailable: ["rampage"] });
   const tasks = await section(slot, "Tasks");
@@ -589,7 +573,6 @@ function answering(rpc: { asks: () => QueueItem[]; resolveAsk: (input: unknown) 
         truncated: false,
         crewError: null,
         unavailable: [],
-        owners: "ready",
       }),
       drive: () => ({ total: 0, truncated: false, files: [], folder: null }),
       resolveAsk: rpc.resolveAsk,
@@ -713,7 +696,7 @@ test("a hidden tab reads nothing", async () => {
       asks: () => (calls.push("asks"), { items: [] }),
       tasks: () => (
         calls.push("tasks"),
-        { tasks: [], total: 0, truncated: false, crewError: null, unavailable: [], owners: "ready" }
+        { tasks: [], total: 0, truncated: false, crewError: null, unavailable: [] }
       ),
       drive: () => (calls.push("drive"), { total: 0, truncated: false, files: [], folder: null }),
       routines: () => (calls.push("routines"), { routines: [], serverTimezone: "UTC" }),
@@ -846,7 +829,7 @@ test("the banner's Other… draft shows in the Overview's Other…, live", async
       asks: () => ({ items: [decision] }),
       crew: () => ({ items: [] }),
       notes: () => ({ items: [] }),
-      activeTasks: () => ({ tasks: [], crewError: null, unavailable: [], owners: "ready" }),
+      activeTasks: () => ({ tasks: [], crewError: null, unavailable: [] }),
     } as never,
   });
   await bar.findByTestId("captain-needs-you");

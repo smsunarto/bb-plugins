@@ -1,5 +1,4 @@
 import { captainIconSchema, type CaptainIcon, type IconChoice } from "../../contract/icon.ts";
-import { NOTICE } from "./asks.ts";
 import type { Database } from "./migrations.ts";
 
 export const TASK_OWNER_SOURCES = ["created", "dispatched", "claimed", "inferred"] as const;
@@ -159,23 +158,6 @@ export function captainsTables(db: Database) {
         bbProjectId,
       );
     },
-    /** Record that a client last had this Captain open at `at`. */
-    setLastSeen(captainId: string, client: string, at: number): void {
-      db.prepare(
-        `INSERT INTO last_seen (captain_id, client, at) VALUES (?, ?, ?)
-         ON CONFLICT (captain_id, client) DO UPDATE SET at = MAX(last_seen.at, excluded.at)`,
-      ).run(captainId, client, at);
-    },
-    /** The newest time any client last had this Captain open, or null before the first. */
-    lastSeen(captainId: string): number | null {
-      return (
-        db
-          .prepare<[string], { at: number | null }>(
-            "SELECT MAX(at) AS at FROM last_seen WHERE captain_id = ?",
-          )
-          .get(captainId)?.at ?? null
-      );
-    },
     /** A role's saved ladder as stored JSON, or null for the default. */
     ladderJson(role: string): string | null {
       return (
@@ -220,14 +202,7 @@ export function captainsTables(db: Database) {
   };
 }
 
-export function taskOwnersTables(
-  db: Database,
-  notices: {
-    noticeSentAt(key: string): number | null;
-    markNoticeSent(key: string, at: number): void;
-  },
-  oweVerdictCarry: (taskId: string, taskKey: string) => void,
-) {
+export function taskOwnersTables(db: Database) {
   return {
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
     recordTaskOwner(owner: {
@@ -241,8 +216,6 @@ export function taskOwnersTables(
         `INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at)
          VALUES (?, ?, ?, ?, ?) ON CONFLICT (captain_id, task_id) DO NOTHING`,
       ).run(owner.captainId, owner.taskId, owner.taskKey, owner.source, owner.at);
-      // A task Captain comes to own may hold verdicts from before; it owes a read of them.
-      oweVerdictCarry(owner.taskId, owner.taskKey);
     },
     /** The ids of the tasks a Captain owns. */
     ownedTaskIds(captainId: string): Set<string> {
@@ -254,22 +227,6 @@ export function taskOwnersTables(
           .all(captainId)
           .map((row) => row.task_id),
       );
-    },
-    /** Every recorded owner, for the backfill's own inference. */
-    allTaskOwners(): { captainId: string; taskId: string; taskKey: string }[] {
-      return db
-        .prepare<[], { captain_id: string; task_id: string; task_key: string }>(
-          "SELECT captain_id, task_id, task_key FROM task_owners ORDER BY rowid",
-        )
-        .all()
-        .map((row) => ({ captainId: row.captain_id, taskId: row.task_id, taskKey: row.task_key }));
-    },
-    /** Whether the one-time owner backfill has run to the end: a `notices` marker. */
-    taskOwnerBackfilled(): boolean {
-      return notices.noticeSentAt(NOTICE.ownerBackfill) !== null;
-    },
-    setTaskOwnerBackfilled(at: number): void {
-      notices.markNoticeSent(NOTICE.ownerBackfill, at);
     },
     /** Drop a Captain's ownership of a task; false when it had none. */
     releaseTaskOwner(captainId: string, taskId: string): boolean {

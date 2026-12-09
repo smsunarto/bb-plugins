@@ -2,7 +2,7 @@ import { ROUTINES_PER_CAPTAIN, routinesTag } from "../contract/routines.ts";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test } from "vitest";
 import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
-import { DEFAULT_ROUTINES } from "./default-routines.ts";
+import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
 import type { RoutineOwner } from "./routines.ts";
 import {
@@ -12,7 +12,6 @@ import {
   newCaptain,
   type CaptainHost,
 } from "../../test/test-host.ts";
-import { routineFixture as fixture } from "../../test/routine-fixtures.ts";
 
 const SWEEP = {
   name: "Stalled crew sweep",
@@ -854,196 +853,17 @@ describe("deletes, names and maintenance limits", () => {
     expect(host.automations.rows.size).toBe(4);
   });
 });
-
 describe("default daily routines", () => {
-  function seedPreexistingCaptain(host: CaptainHost, threadId: string, name: string) {
-    host.addThread({ id: threadId, projectId: "proj_captains", title: name });
+  test("seedDefaults seeds all four defaults, skips existing names and removed defaults, and stops cleanly at the 20-routine cap", async () => {
+    const host = await captainHost({ defaultTimezone: "America/Los_Angeles" });
+    host.addThread({ id: "thr_existing", projectId: "proj_captains", title: "Existing" });
     host.server.store.putCaptain({
-      threadId,
-      name,
+      threadId: "thr_existing",
+      name: "Existing",
       homeProjectId: "proj_captains",
       createdAt: host.now(),
       repos: [{ bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" }],
     });
-  }
-
-  function allSeeded(host: CaptainHost, captainId: string): boolean {
-    return DEFAULT_ROUTINES.every((spec) =>
-      host.server.store.defaultRoutineSeeded(captainId, spec.key),
-    );
-  }
-
-  test("backfill seeds all four daily defaults on an existing Captain with no routines", async () => {
-    const host = await captainHost({ defaultTimezone: "America/Los_Angeles" });
-    seedPreexistingCaptain(host, "thr_existing", "Existing");
-
-    expect(allSeeded(host, "thr_existing")).toBe(false);
-    const result = await host.server.routines.backfillDefaults();
-    expect(result).toEqual({ complete: true, warnings: [] });
-    expect(allSeeded(host, "thr_existing")).toBe(true);
-
-    const routines = host.server.store.routinesOf("thr_existing");
-    expect(routines.map((r) => ({ name: r.name, schedule: r.schedule }))).toEqual([
-      {
-        name: "Backlog grooming",
-        schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" },
-      },
-      { name: "Drive sweep", schedule: { cron: "30 9 * * *", timezone: "America/Los_Angeles" } },
-      {
-        name: "Rebase crew work",
-        schedule: { cron: "0 10 * * *", timezone: "America/Los_Angeles" },
-      },
-      {
-        name: "Stuck crew cleanup",
-        schedule: { cron: "30 10 * * *", timezone: "America/Los_Angeles" },
-      },
-    ]);
-    for (const spec of DEFAULT_ROUTINES) {
-      const stored = routines.find((r) => r.name === spec.name);
-      expect(stored?.instruction).toBe(host.server.files.read(spec.instructionFile));
-    }
-    expect(host.automations.rows.size).toBe(4);
-    for (const routine of routines) {
-      expect(routine.automationId).not.toBeNull();
-      expect(host.automations.rows.get(routine.automationId as string)?.enabled).toBe(true);
-    }
-  });
-
-  test("backfill runs on plugin start/reload for existing Captains", async () => {
-    const host = await captainHost({ defaultTimezone: "Europe/Berlin" });
-    seedPreexistingCaptain(host, "thr_legacy", "Legacy");
-
-    await host.reload();
-
-    const routines = host.server.store.routinesOf("thr_legacy");
-    expect(routines.map((r) => [r.name, r.schedule])).toEqual([
-      ["Backlog grooming", { cron: "0 9 * * *", timezone: "Europe/Berlin" }],
-      ["Drive sweep", { cron: "30 9 * * *", timezone: "Europe/Berlin" }],
-      ["Rebase crew work", { cron: "0 10 * * *", timezone: "Europe/Berlin" }],
-      ["Stuck crew cleanup", { cron: "30 10 * * *", timezone: "Europe/Berlin" }],
-    ]);
-    for (const spec of DEFAULT_ROUTINES) {
-      const stored = routines.find((r) => r.name === spec.name);
-      expect(stored?.instruction).toBe(host.server.files.read(spec.instructionFile));
-    }
-    expect(allSeeded(host, "thr_legacy")).toBe(true);
-  });
-
-  function defaultSpec(key: string) {
-    const spec = DEFAULT_ROUTINES.find((entry) => entry.key === key);
-    if (spec === undefined) throw new Error(`missing default routine spec ${key}`);
-    return spec;
-  }
-
-  test("backfill adds the two new defaults to a Captain already seeded with the first two", async () => {
-    const host = await captainHost({ defaultTimezone: "America/New_York" });
-    seedPreexistingCaptain(host, "thr_seeded_two", "SeededTwo");
-    const owner: RoutineOwner = {
-      threadId: "thr_seeded_two",
-      name: "SeededTwo",
-      homeProjectId: "proj_captains",
-    };
-    for (const key of ["backlog-grooming", "drive-sweep"]) {
-      const spec = defaultSpec(key);
-      await host.server.routines.create(owner, {
-        name: spec.name,
-        instruction: host.server.files.read(spec.instructionFile),
-        schedule: { cron: spec.cron, timezone: "America/New_York" },
-      });
-      host.server.store.markDefaultRoutineSeeded("thr_seeded_two", spec.key, host.now());
-    }
-
-    const createsBefore = host.automations.calls.filter(
-      (call) => call.method === "automations_create",
-    ).length;
-    const first = await host.server.routines.backfillDefaults();
-    expect(first).toEqual({ complete: true, warnings: [] });
-    expect(allSeeded(host, "thr_seeded_two")).toBe(true);
-    expect(
-      host.automations.calls.filter((call) => call.method === "automations_create").length -
-        createsBefore,
-    ).toBe(2);
-    const routines = host.server.store.routinesOf("thr_seeded_two");
-    expect(routines.map((r) => ({ name: r.name, schedule: r.schedule }))).toEqual([
-      { name: "Backlog grooming", schedule: { cron: "0 9 * * *", timezone: "America/New_York" } },
-      { name: "Drive sweep", schedule: { cron: "30 9 * * *", timezone: "America/New_York" } },
-      { name: "Rebase crew work", schedule: { cron: "0 10 * * *", timezone: "America/New_York" } },
-      {
-        name: "Stuck crew cleanup",
-        schedule: { cron: "30 10 * * *", timezone: "America/New_York" },
-      },
-    ]);
-    for (const key of ["rebase-crew-work", "stuck-crew-cleanup"]) {
-      const spec = defaultSpec(key);
-      expect(routines.find((r) => r.name === spec.name)?.instruction).toBe(
-        host.server.files.read(spec.instructionFile),
-      );
-    }
-    expect(host.automations.rows.size).toBe(4);
-
-    const callsBeforeSecond = host.automations.calls.length;
-    const second = await host.server.routines.backfillDefaults();
-    expect(second).toEqual({ complete: true, warnings: [] });
-    expect(host.server.store.routinesOf("thr_seeded_two")).toHaveLength(4);
-    expect(host.automations.calls.length).toBe(callsBeforeSecond);
-  });
-
-  test("backfill adds only the two new defaults when the user removed an earlier default, and running again adds nothing", async () => {
-    const host = await captainHost({ defaultTimezone: "America/Los_Angeles" });
-    seedPreexistingCaptain(host, "thr_removed_one", "RemovedOne");
-    const owner: RoutineOwner = {
-      threadId: "thr_removed_one",
-      name: "RemovedOne",
-      homeProjectId: "proj_captains",
-    };
-    // Both BBP-128 defaults were seeded, then the user removed Backlog grooming.
-    const driveSweep = defaultSpec("drive-sweep");
-    await host.server.routines.create(owner, {
-      name: driveSweep.name,
-      instruction: host.server.files.read(driveSweep.instructionFile),
-      schedule: { cron: driveSweep.cron, timezone: "America/Los_Angeles" },
-    });
-    host.server.store.markDefaultRoutineSeeded("thr_removed_one", "backlog-grooming", host.now());
-    host.server.store.markDefaultRoutineSeeded("thr_removed_one", "drive-sweep", host.now());
-
-    const createsBefore = host.automations.calls.filter(
-      (call) => call.method === "automations_create",
-    ).length;
-    const first = await host.server.routines.backfillDefaults();
-    expect(first).toEqual({ complete: true, warnings: [] });
-    expect(allSeeded(host, "thr_removed_one")).toBe(true);
-    expect(
-      host.automations.calls.filter((call) => call.method === "automations_create").length -
-        createsBefore,
-    ).toBe(2);
-    expect(
-      host.server.store
-        .routinesOf("thr_removed_one")
-        .map((r) => ({ name: r.name, schedule: r.schedule })),
-    ).toEqual([
-      { name: "Drive sweep", schedule: { cron: "30 9 * * *", timezone: "America/Los_Angeles" } },
-      {
-        name: "Rebase crew work",
-        schedule: { cron: "0 10 * * *", timezone: "America/Los_Angeles" },
-      },
-      {
-        name: "Stuck crew cleanup",
-        schedule: { cron: "30 10 * * *", timezone: "America/Los_Angeles" },
-      },
-    ]);
-    expect(host.server.store.findRoutine("thr_removed_one", "Backlog grooming")).toBeNull();
-    expect(host.automations.rows.size).toBe(3);
-
-    const callsBeforeSecond = host.automations.calls.length;
-    const second = await host.server.routines.backfillDefaults();
-    expect(second).toEqual({ complete: true, warnings: [] });
-    expect(host.server.store.routinesOf("thr_removed_one")).toHaveLength(3);
-    expect(host.automations.calls.length).toBe(callsBeforeSecond);
-  });
-
-  test("backfill skips a default whose name already exists and running twice adds nothing", async () => {
-    const host = await captainHost({ defaultTimezone: "UTC" });
-    seedPreexistingCaptain(host, "thr_existing", "Existing");
     const owner: RoutineOwner = {
       threadId: "thr_existing",
       name: "Existing",
@@ -1055,64 +875,82 @@ describe("default daily routines", () => {
       schedule: { cron: "0 11 * * 1", timezone: "Europe/London" },
     });
 
-    const first = await host.server.routines.backfillDefaults();
+    const first = await host.server.routines.seedDefaults(owner);
     expect(first).toEqual({ complete: true, warnings: [] });
-
-    const afterFirst = host.server.store.routinesOf("thr_existing");
-    expect(afterFirst).toHaveLength(4);
-    expect(afterFirst.find((r) => r.id === custom.id)).toMatchObject({
-      name: "backlog grooming",
-      instruction: "My custom grooming routine.",
-      schedule: { cron: "0 11 * * 1", timezone: "Europe/London" },
-    });
-    expect(afterFirst.find((r) => r.name === "Drive sweep")).toMatchObject({
-      schedule: { cron: "30 9 * * *", timezone: "UTC" },
-      instruction: host.server.files.read("routines/drive-sweep"),
-    });
-    expect(afterFirst.find((r) => r.name === "Rebase crew work")).toMatchObject({
-      schedule: { cron: "0 10 * * *", timezone: "UTC" },
-      instruction: host.server.files.read("routines/rebase-crew-work"),
-    });
-    expect(afterFirst.find((r) => r.name === "Stuck crew cleanup")).toMatchObject({
-      schedule: { cron: "30 10 * * *", timezone: "UTC" },
-      instruction: host.server.files.read("routines/stuck-crew-cleanup"),
+    const routines = host.server.store.routinesOf("thr_existing");
+    expect(routines).toHaveLength(4);
+    expect(routines.find((r) => r.id === custom.id)?.instruction).toBe(
+      "My custom grooming routine.",
+    );
+    expect(routines.find((r) => r.name === "Drive sweep")?.schedule).toEqual({
+      cron: "30 9 * * *",
+      timezone: "America/Los_Angeles",
     });
 
-    const callsBeforeSecond = host.automations.calls.length;
-    const second = await host.server.routines.backfillDefaults();
-    expect(second).toEqual({ complete: true, warnings: [] });
-    expect(host.server.store.routinesOf("thr_existing")).toHaveLength(4);
-    expect(host.automations.calls.length).toBe(callsBeforeSecond);
+    // Removing a default and rerunning seedDefaults keeps it removed.
+    const drive = host.server.store.findRoutine("thr_existing", "Drive sweep")!;
+    await host.server.routines.act(drive, "delete");
+    expect(await host.server.routines.seedDefaults(owner)).toEqual({
+      complete: true,
+      warnings: [],
+    });
+    expect(host.server.store.findRoutine("thr_existing", "Drive sweep")).toBeNull();
+
+    // At the 20-routine cap, remaining unseeded defaults warn and mark seeded.
+    host.addThread({ id: "thr_full", projectId: "proj_captains", title: "Full" });
+    host.server.store.putCaptain({
+      threadId: "thr_full",
+      name: "Full",
+      homeProjectId: "proj_captains",
+      createdAt: host.now(),
+      repos: [],
+    });
+    const fullOwner: RoutineOwner = {
+      threadId: "thr_full",
+      name: "Full",
+      homeProjectId: "proj_captains",
+    };
+    for (let i = 0; i < ROUTINES_PER_CAPTAIN; i += 1) {
+      await host.server.routines.create(fullOwner, { ...SWEEP, name: `Custom ${i}` });
+    }
+    const fullResult = await host.server.routines.seedDefaults(fullOwner);
+    expect(fullResult.complete).toBe(true);
+    expect(fullResult.warnings).toHaveLength(DEFAULT_ROUTINES.length);
+    expect(host.server.store.routinesOf("thr_full")).toHaveLength(ROUTINES_PER_CAPTAIN);
   });
 
-  test("a removed default is not recreated by a later backfill or plugin reload", async () => {
+  test("maintain retries failed partial default seeding until complete and skips archived or deleted Captains", async () => {
     const host = await captainHost({ defaultTimezone: "UTC" });
-    const captainId = await newCaptain(host);
-    const grooming = host.server.store.findRoutine(captainId, "Backlog grooming");
-    expect(grooming).not.toBeNull();
+    host.addThread({ id: "thr_partial", projectId: "proj_captains", title: "Partial" });
+    host.server.store.putCaptain({
+      threadId: "thr_partial",
+      name: "Partial",
+      homeProjectId: "proj_captains",
+      createdAt: host.now(),
+      repos: [],
+    });
+    // Deleted Captain (in store, absent in bb) and archived Captain.
+    host.server.store.putCaptain({
+      threadId: "thr_gone",
+      name: "Gone",
+      homeProjectId: "proj_captains",
+      createdAt: host.now(),
+      repos: [],
+    });
+    host.addThread({
+      id: "thr_archived",
+      projectId: "proj_captains",
+      title: "Archived",
+      archivedAt: 1_000,
+    });
+    host.server.store.putCaptain({
+      threadId: "thr_archived",
+      name: "Archived",
+      homeProjectId: "proj_captains",
+      createdAt: host.now(),
+      repos: [],
+    });
 
-    await host.server.routines.act(grooming!, "delete");
-    expect(host.server.store.routinesOf(captainId).map((r) => r.name)).toEqual([
-      "Drive sweep",
-      "Rebase crew work",
-      "Stuck crew cleanup",
-    ]);
-
-    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
-    await host.reload();
-    await host.server.routines.maintain();
-
-    expect(host.server.store.routinesOf(captainId).map((r) => r.name)).toEqual([
-      "Drive sweep",
-      "Rebase crew work",
-      "Stuck crew cleanup",
-    ]);
-    expect(host.server.store.findRoutine(captainId, "Backlog grooming")).toBeNull();
-  });
-
-  test("partial failure marks the created default seeded so removing it before retry never brings it back", async () => {
-    const host = await captainHost({ defaultTimezone: "UTC" });
-    seedPreexistingCaptain(host, "thr_existing", "Existing");
     let creates = 0;
     const origCall = host.automations.call;
     host.automations.call = async (method, input) => {
@@ -1122,165 +960,162 @@ describe("default daily routines", () => {
       return origCall(method, input);
     };
 
-    const first = await host.server.routines.backfillDefaults();
-    expect(first.complete).toBe(false);
-    expect(first.warnings).toHaveLength(1);
-    expect(host.server.store.defaultRoutineSeeded("thr_existing", "backlog-grooming")).toBe(true);
-    expect(host.server.store.defaultRoutineSeeded("thr_existing", "drive-sweep")).toBe(false);
-    expect(host.server.store.defaultRoutineSeeded("thr_existing", "rebase-crew-work")).toBe(false);
-    expect(host.server.store.defaultRoutineSeeded("thr_existing", "stuck-crew-cleanup")).toBe(
-      false,
-    );
-    const grooming = host.server.store.findRoutine("thr_existing", "Backlog grooming");
-    expect(grooming).not.toBeNull();
-
-    // User deletes the first default while the remaining defaults are still waiting to retry.
-    host.automations.call = origCall;
-    await host.server.routines.act(grooming!, "delete");
-    expect(host.server.store.routinesOf("thr_existing")).toEqual([]);
-
-    const maintenance = await host.server.routines.maintain();
-    expect(maintenance.pending).toBe(false);
-    expect(allSeeded(host, "thr_existing")).toBe(true);
-    expect(host.server.store.routinesOf("thr_existing").map((r) => r.name)).toEqual([
-      "Drive sweep",
-      "Rebase crew work",
-      "Stuck crew cleanup",
-    ]);
-    expect(host.automations.rows.size).toBe(3);
-  });
-
-  test("seeding stops at the first transient failure, coalesces concurrent backfills, and dedupes warnings", async () => {
-    const host = await captainHost({ defaultTimezone: "UTC" });
-    seedPreexistingCaptain(host, "thr_existing", "Existing");
-    host.automations.down = true;
-
-    const held = deferred();
-    host.automations.gate = { until: held.promise, methods: new Set(["automations_create"]) };
-    const first = host.server.routines.backfillDefaults();
-    const second = host.server.routines.backfillDefaults();
-    await waitFor(() => host.automations.inFlight === 1);
-    host.automations.gate = null;
-    held.resolve();
-
-    const [r1, r2] = await Promise.all([first, second]);
-    expect(r1).toEqual(r2);
-    expect(r1.complete).toBe(false);
-    // Stopped at the first transient failure instead of attempting the remaining defaults too.
-    expect(r1.warnings).toHaveLength(1);
-    expect(
-      host.automations.calls.filter((call) => call.method === "automations_create"),
-    ).toHaveLength(1);
-
-    // A follow-up retry while still down logs no duplicate warning.
-    const warningsAfterFirst = host.logs().filter((entry) => entry.level === "warn").length;
-    expect(warningsAfterFirst).toBe(1);
-    const third = await host.server.routines.backfillDefaults();
-    expect(third.complete).toBe(false);
-    expect(host.logs().filter((entry) => entry.level === "warn")).toHaveLength(warningsAfterFirst);
-  });
-
-  test("backfill caches archived Captains to skip later reads and seeds once unarchived", async () => {
-    const host = await captainHost({ defaultTimezone: "UTC" });
-    seedPreexistingCaptain(host, "thr_archived", "Archived");
-    host.updateThread("thr_archived", { archivedAt: 5_000 });
-
-    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
+    const first = await host.server.routines.maintain();
+    expect(first.pending).toBe(true);
+    expect(host.server.store.defaultRoutineSeeded("thr_partial", "backlog-grooming")).toBe(true);
+    expect(host.server.store.defaultRoutineSeeded("thr_partial", "drive-sweep")).toBe(false);
+    expect(host.server.store.routinesOf("thr_gone")).toEqual([]);
+    expect(host.server.store.defaultRoutineSeeded("thr_gone", "backlog-grooming")).toBe(true);
     expect(host.server.store.routinesOf("thr_archived")).toEqual([]);
-    expect(allSeeded(host, "thr_archived")).toBe(false);
 
-    // Second pass skips the archived Captain without calling threads.get again.
-    const readsBefore = host.harness.inspection.sdk.callsTo("threads.get").length;
-    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
-    expect(host.harness.inspection.sdk.callsTo("threads.get").length).toBe(readsBefore);
+    host.automations.call = origCall;
+    expect(await host.server.routines.maintain()).toEqual({ pending: false });
+    expect(host.server.store.routinesOf("thr_partial")).toHaveLength(4);
+    expect(host.server.store.routinesOf("thr_archived")).toEqual([]);
 
-    // Once unarchived, the next backfill seeds all four defaults.
+    // Unarchiving lets the next maintenance pass seed it.
     host.updateThread("thr_archived", { archivedAt: null });
     await host.harness.behavior.emitThreadEvent("thread.unarchived", {
       thread: makeThreadResponse({ id: "thr_archived", archivedAt: null }),
     });
-    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
-    expect(host.server.store.routinesOf("thr_archived").map((r) => r.name)).toEqual([
-      "Backlog grooming",
-      "Drive sweep",
-      "Rebase crew work",
-      "Stuck crew cleanup",
-    ]);
-  });
-
-  test("backfill skips a deleted Captain quietly and stops cleanly at the 20-routine cap", async () => {
-    const host = await captainHost({ defaultTimezone: "UTC" });
-    // Deleted thread: exists in store, absent in bb.
-    host.server.store.putCaptain({
-      threadId: "thr_gone",
-      name: "Gone",
-      homeProjectId: "proj_captains",
-      createdAt: host.now(),
-      repos: [],
-    });
-    // Full Captain: already has 20 custom routines.
-    seedPreexistingCaptain(host, "thr_full", "Full");
-    const fullOwner: RoutineOwner = {
-      threadId: "thr_full",
-      name: "Full",
-      homeProjectId: "proj_captains",
-    };
-    for (let i = 0; i < ROUTINES_PER_CAPTAIN; i += 1) {
-      await host.server.routines.create(fullOwner, { ...SWEEP, name: `Custom ${i}` });
-    }
-
-    const result = await host.server.routines.backfillDefaults();
-    expect(result.complete).toBe(true);
-    expect(result.warnings).toHaveLength(DEFAULT_ROUTINES.length);
-    expect(allSeeded(host, "thr_gone")).toBe(true);
-    expect(allSeeded(host, "thr_full")).toBe(true);
-    expect(host.server.store.routinesOf("thr_gone")).toEqual([]);
-    expect(host.server.store.routinesOf("thr_full")).toHaveLength(ROUTINES_PER_CAPTAIN);
+    expect(await host.server.routines.maintain()).toEqual({ pending: false });
+    expect(host.server.store.routinesOf("thr_archived").map((r) => r.name)).toEqual(
+      DEFAULT_ROUTINES.map((spec) => spec.name),
+    );
   });
 });
 
-function queued(text: string) {
-  return {
-    id: `qm_${text.length}`,
-    text,
-    state: "queued",
-    content: [{ type: "text" as const, text, mentions: [] as [] }],
-    waitingOn: { kind: "turn" },
-  };
-}
-
-async function waitFor(check: () => boolean, ms = 1_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
 describe("default routine refresh", () => {
-  /** A Captain whose defaults were seeded by an older release: r14's and r34's bodies, r18's and r30's edits. */
+  const OLD_GROOMING = "Earlier shipped backlog grooming prompt.";
+  const OLD_CLEANUP = "Earlier shipped stuck crew cleanup prompt.";
+  const current = (host: CaptainHost, file: string) => host.server.files.read(`routines/${file}`);
+  const refreshLogs = (host: CaptainHost) =>
+    host.logs().filter((entry) => JSON.stringify(entry).includes("moved to the current"));
+
+  /** A Captain with two unedited earlier defaults (grooming, cleanup) and two user-edited ones (sweep, rebase). */
   async function olderCaptain() {
     const host = await captainHost({ defaultTimezone: "UTC" });
     const captainId = await newCaptain(host);
     const store = host.server.store;
-    const carry = (name: string, fixtureId: string) => {
+    const find = (name: string) => {
       const routine = store.findRoutine(captainId, name);
       if (routine === null) throw new Error(`no ${name}`);
-      return store.updateRoutine(routine.id, { instruction: fixture(fixtureId) }, host.now());
+      return routine;
     };
-    return {
-      host,
-      captainId,
-      grooming: carry("Backlog grooming", "r14"),
-      sweep: carry("Drive sweep", "r18"),
-      rebase: carry("Rebase crew work", "r30"),
-      cleanup: carry("Stuck crew cleanup", "r34"),
-    };
+    const grooming = store.updateRoutine(
+      find("Backlog grooming").id,
+      { instruction: OLD_GROOMING, seededHash: bodyHash(OLD_GROOMING) },
+      host.now(),
+    );
+    const cleanup = store.updateRoutine(
+      find("Stuck crew cleanup").id,
+      { instruction: OLD_CLEANUP, seededHash: bodyHash(OLD_CLEANUP) },
+      host.now(),
+    );
+    const sweep = store.updateRoutine(
+      find("Drive sweep").id,
+      { instruction: "User-edited drive sweep." },
+      host.now(),
+    );
+    const rebase = store.updateRoutine(
+      find("Rebase crew work").id,
+      { instruction: "User-edited rebase work." },
+      host.now(),
+    );
+    return { host, captainId, grooming, sweep, rebase, cleanup };
   }
 
-  const current = (host: CaptainHost, file: string) => host.server.files.read(`routines/${file}`);
-  const refreshLogs = (host: CaptainHost) =>
-    host.logs().filter((entry) => JSON.stringify(entry).includes("to the current one"));
+  /** Exact released BBP-128 body of `routines/drive-sweep.md` (first entry in `released`). */
+  const EARLIER_DRIVE_SWEEP = [
+    "In a background subagent, tidy this Captain's Drive and finished crew threads.",
+    "",
+    "- Bring `NOTES.md` up to the current plan and drop what is done.",
+    "- Move briefs, findings, and attachments of `done` or `canceled` tasks into `archive/` in the Drive.",
+    "- Read anything new under `crew/` and act on or fold in what matters.",
+    "- Archive crew threads whose task is `done` or `canceled` and whose final report you have read, using `bb thread archive <id>`.",
+    "- Never edit `CAPTAIN.md`. If you spot a rule in `CAPTAIN.md` that contradicts another rule, report the contradiction in one line instead of changing the file.",
+    "",
+    "Reply with one line summarizing what changed, or `Drive clean` if nothing changed.",
+  ].join("\n");
+
+  test("each default's file on disk matches its newest released hash", async () => {
+    const host = await captainHost({ defaultTimezone: "UTC" });
+    for (const spec of DEFAULT_ROUTINES) {
+      const hash = bodyHash(host.server.files.read(spec.instructionFile));
+      expect(
+        spec.released.at(-1),
+        `instructions/${spec.instructionFile}.md changed: append "${hash}" to \`released\` in default-routines.ts`,
+      ).toBe(hash);
+    }
+  });
+
+  test("a default whose file was edited in place is not a target", async () => {
+    const host = await captainHost({ defaultTimezone: "UTC" });
+    const captainId = await newCaptain(host);
+    const store = host.server.store;
+    const sweep = store.findRoutine(captainId, "Drive sweep")!;
+    // Tracked Backlog grooming stays on its seeded body; sweep is untracked on an earlier released body.
+    store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
+    store.setRoutineDefaultSeed(sweep.id, null, null);
+    const rows = store.routineSeedsOf(captainId);
+
+    const editedInPlace = {
+      read: (name: string) =>
+        name === "routines/backlog-grooming" || name === "routines/drive-sweep"
+          ? "Local in-place edit via Plugin prompts."
+          : host.server.files.read(name),
+    };
+    const plan = planDefaultRefresh(editedInPlace, rows);
+    expect(plan.adopt).toEqual([]);
+    expect(plan.refresh).toEqual([]);
+  });
+
+  test("an untracked routine on a current released body is adopted with no Automation write; one on an earlier released body refreshes and gets tracked", async () => {
+    const host = await captainHost({ defaultTimezone: "UTC" });
+    const captainId = await newCaptain(host);
+    const store = host.server.store;
+    const grooming = store.findRoutine(captainId, "Backlog grooming")!;
+    const sweep = store.findRoutine(captainId, "Drive sweep")!;
+    const rebase = store.findRoutine(captainId, "Rebase crew work")!;
+    // Simulate pre-column DB rows: current released body, earlier released body, and custom edit.
+    store.setRoutineDefaultSeed(grooming.id, null, null);
+    store.updateRoutine(sweep.id, { instruction: EARLIER_DRIVE_SWEEP }, host.now());
+    store.setRoutineDefaultSeed(sweep.id, null, null);
+    store.updateRoutine(rebase.id, { instruction: "Custom rebase." }, host.now());
+    const callsBefore = host.automations.calls.length;
+
+    expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
+    // Only the stale earlier-released sweep touched Automations (1 get); grooming was adopted in SQLite only.
+    expect(host.automations.calls.length).toBe(callsBefore + 1);
+    const rows = store.routineSeedsOf(captainId);
+    expect(rows.find((row) => row.routine.id === grooming.id)).toMatchObject({
+      defaultKey: "backlog-grooming",
+      seededHash: bodyHash(current(host, "backlog-grooming")),
+    });
+    expect(rows.find((row) => row.routine.id === sweep.id)).toMatchObject({
+      defaultKey: "drive-sweep",
+      seededHash: bodyHash(current(host, "drive-sweep")),
+      routine: expect.objectContaining({ instruction: current(host, "drive-sweep") }),
+    });
+    expect(rows.find((row) => row.routine.id === rebase.id)).toMatchObject({
+      defaultKey: null,
+      seededHash: null,
+      routine: expect.objectContaining({ instruction: "Custom rebase." }),
+    });
+
+    // A one-byte edit of an earlier released body is left alone; trailing whitespace still refreshes.
+    const untracked = (instruction: string) => [
+      { routine: { ...sweep, instruction }, defaultKey: null, seededHash: null },
+    ];
+    expect(
+      planDefaultRefresh(host.server.files, untracked(`${EARLIER_DRIVE_SWEEP}.`)).refresh,
+    ).toEqual([]);
+    expect(
+      planDefaultRefresh(host.server.files, untracked(`${EARLIER_DRIVE_SWEEP}\n`)).refresh.map(
+        (item) => item.routine.id,
+      ),
+    ).toEqual([sweep.id]);
+  });
 
   test("a reload moves unedited earlier defaults to the current body, keeping id, name, schedule, pause and runs", async () => {
     const { host, captainId, grooming, sweep, rebase, cleanup } = await olderCaptain();
@@ -1297,8 +1132,7 @@ describe("default routine refresh", () => {
     await host.reload();
 
     const store = host.server.store;
-    const after = store.routine(grooming.id);
-    expect(after).toMatchObject({
+    expect(store.routine(grooming.id)).toMatchObject({
       id: grooming.id,
       name: "Backlog grooming",
       schedule: grooming.schedule,
@@ -1314,18 +1148,8 @@ describe("default routine refresh", () => {
     expect(store.routine(sweep.id)).toEqual(sweep);
     expect(store.routine(rebase.id)).toEqual(rebase);
     expect(host.sent.length).toBe(sentBefore);
-    expect(refreshLogs(host)).toEqual([
-      {
-        level: "info",
-        message: `routine ${grooming.id} of Captain Plugins (${captainId}) moved from the "Backlog grooming" default of BBP-128 hardening to the current one`,
-      },
-      {
-        level: "info",
-        message: `routine ${cleanup.id} of Captain Plugins (${captainId}) moved from the "Stuck crew cleanup" default of BBP-138 to the current one`,
-      },
-    ]);
+    expect(refreshLogs(host)).toHaveLength(2);
 
-    // The automation runs the fixed script; the next fire sends the new body.
     await host.server.routines.fire(grooming.id, {
       automationId: grooming.automationId as string,
       runId: null,
@@ -1333,22 +1157,16 @@ describe("default routine refresh", () => {
     expect(routineSends(host, captainId).at(-1)?.text).toContain(current(host, "backlog-grooming"));
   });
 
-  test("a renamed but unedited default is moved; a current one is left; a second pass changes nothing", async () => {
-    const { host, grooming, cleanup } = await olderCaptain();
+  test("a renamed but unedited default is moved; a second pass changes nothing", async () => {
+    const { host, grooming } = await olderCaptain();
     const renamed = await host.server.routines.update(grooming, { name: "Morning grooming" });
     const store = host.server.store;
-    const currentCleanup = store.updateRoutine(
-      cleanup.id,
-      { instruction: current(host, "stuck-crew-cleanup") },
-      host.now() + 1,
-    );
 
     expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
     expect(store.routine(renamed.id)).toMatchObject({
       name: "Morning grooming",
       instruction: current(host, "backlog-grooming"),
     });
-    expect(store.routine(cleanup.id)).toEqual(currentCleanup);
 
     const snapshot = store.routinesOf(renamed.captainId);
     const calls = host.automations.calls.length;
@@ -1359,12 +1177,11 @@ describe("default routine refresh", () => {
     expect(refreshLogs(host)).toHaveLength(logs);
   });
 
-  test("an edit landing between the pass's read and its write wins, and the routine is left alone", async () => {
+  test("an edit landing between read and write wins, and the routine is left alone", async () => {
     const { host, grooming, cleanup } = await olderCaptain();
     const routines = host.server.routines;
     const hold = deferred();
     host.threadHolds.get = hold.promise;
-    // The pass has read the routines and waits on its Captain thread check.
     const pass = routines.backfillDefaults();
     await new Promise((resolve) => setTimeout(resolve, 0));
     await routines.update(grooming, { instruction: "Groom only the todo column." });
@@ -1389,12 +1206,11 @@ describe("default routine refresh", () => {
 
     await host.reload();
     expect(await host.server.routines.backfillDefaults()).toEqual({ complete: true, warnings: [] });
-
     expect(host.server.store.routine(grooming.id)).toEqual(grooming);
     expect(refreshLogs(host)).toEqual([]);
   });
 
-  test("a routine that fails twice stops holding maintenance at the 60 s retry", async () => {
+  test("a routine that fails twice stops holding maintenance at the 60 s retry, then recovers", async () => {
     const { host, grooming } = await olderCaptain();
     const routines = host.server.routines;
     host.automations.down = true;
@@ -1417,3 +1233,21 @@ describe("default routine refresh", () => {
     );
   });
 });
+
+function queued(text: string) {
+  return {
+    id: `qm_${text.length}`,
+    text,
+    state: "queued",
+    content: [{ type: "text" as const, text, mentions: [] as [] }],
+    waitingOn: { kind: "turn" },
+  };
+}
+
+async function waitFor(check: () => boolean, ms = 1_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("condition not met in time");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}

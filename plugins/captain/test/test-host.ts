@@ -60,7 +60,6 @@ export type FakeTask = {
   description?: string;
   priority?: string;
   parentTaskId?: string | null;
-  fields: Map<string, { value: string; head: string | null; writtenAt: string }>;
   /** Keys the task had before a move; Tasks still answers them with the new key. */
   formerKeys?: string[];
 };
@@ -494,7 +493,6 @@ function createFakeHostState(options: FakeOptions, root: string) {
     listTaskPullRequestsFails: false,
     attachments: new Map<string, { id: string; fileName: string }[]>(),
     comments: [] as FakeComment[],
-    fieldDefinitions: new Map<string, string[]>(),
     attachMode: "ok" as AttachMode,
     /** Runs after a comment is stored, before `createComment` returns. */
     onComment: undefined as ((body: string) => Promise<void> | void) | undefined,
@@ -786,20 +784,10 @@ function addFakeTask(
     title: `Task ${key}`,
     status: "todo",
     updatedAt: state.iso(),
-    fields: new Map(),
     ...overrides,
   };
   state.tasks.tasks.push(task);
   return task;
-}
-
-function serializeTaskFields(task: FakeTask) {
-  return [...task.fields].map(([key, { value, head, writtenAt }]) => ({
-    key,
-    value,
-    head,
-    writtenAt,
-  }));
 }
 
 type TasksRpcHandler = (
@@ -889,14 +877,6 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     task.updatedAt = state.iso();
     return { ok: true, task: snapshotFakeTask(state, task) };
   },
-  taskFields: (state, input) => {
-    const ids = input["taskIds"] as string[];
-    return {
-      tasks: state.tasks.tasks
-        .filter((task) => ids.includes(task.id))
-        .map((task) => ({ taskId: task.id, fields: serializeTaskFields(task) })),
-    };
-  },
   taskThreadsAttach: async (state, input, signal) => {
     if (state.tasks.attachMode !== "hang-unattached") {
       attachTaskThread(
@@ -938,7 +918,6 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
           updatedAt: row.updatedAt,
           task: snapshotFakeTask(state, task),
           parentTask: null,
-          fields: serializeTaskFields(task),
           lastNotifyingComment:
             report === undefined
               ? null
@@ -947,25 +926,6 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
       });
     if (state.crewSnapshotHold.afterCapture !== null) await state.crewSnapshotHold.afterCapture;
     return { rows };
-  },
-  defineField: (state, input) => {
-    state.tasks.fieldDefinitions.set(String(input["key"]), input["values"] as string[]);
-    return { field: { key: input["key"] } };
-  },
-  setField: (state, input) => {
-    const task = taskById(state, input["taskId"]);
-    const key = String(input["key"]);
-    const values = state.tasks.fieldDefinitions.get(key);
-    if (values === undefined) throw new Error(`field_not_found: ${key}`);
-    if (!values.includes(String(input["value"]))) throw new Error("field_value_not_allowed");
-    const field = {
-      value: String(input["value"]),
-      head: (input["head"] as string | null) ?? null,
-      writtenAt: state.iso(),
-    };
-    task.fields.set(key, field);
-    task.updatedAt = state.iso();
-    return { field: { key, ...field }, taskUpdatedAt: task.updatedAt };
   },
   createComment: async (state, input) => {
     const comment: FakeComment = {
@@ -1761,11 +1721,7 @@ export async function captainHost(options: FakeOptions = {}) {
   let server = await start(host.bb, startOptions);
   state.serverRef.current = server;
   await server.ready;
-  await server.fieldsReady;
-  await server.audienceReady;
   await server.defaultsReady;
-  await server.issuesReady;
-  await server.ownersReady;
 
   /**
    * Reload the plugin as `bb plugin reload` does: same data.db, new instance.
@@ -1782,7 +1738,6 @@ export async function captainHost(options: FakeOptions = {}) {
       server = await start(bb, startOptions);
       state.serverRef.current = server;
       await server.ready;
-      await server.audienceReady;
       await server.defaultsReady;
     });
   }

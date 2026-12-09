@@ -110,12 +110,9 @@ export function shipTitleClipped(node: HTMLElement): boolean {
 
 /**
  * The ship ask's title, on one line; a longer one truncates and shows More,
- * which opens it in full. A cut title takes the task's whole title from the
- * banner's `activeTasks` read, or, for a task outside it, from one
- * `shipTaskTitle` read. The ResizeObserver measures after layout and sets the
- * toggle's `hidden` before paint, as the banner's Detail does, so More paints
- * with the text it belongs to; should More go while it holds focus, as when
- * the banner widens, `onToggleGone` first keeps focus in the banner.
+ * which opens it in full. A cut title takes the task's whole title from
+ * `activeTitle` (`activeTasks` or the snapshot's stored `taskTitle`), or falls
+ * back to one `shipTaskTitle` read for older asks stored without `taskTitle`.
  */
 export function ShipTitle({
   captainId,
@@ -130,7 +127,7 @@ export function ShipTitle({
   askId: string;
   text: string;
   taskKey: string | null;
-  /** The task's title from the banner's `activeTasks` read, when it is there. */
+  /** The task's whole title from `activeTasks` or the stored ship snapshot, when known. */
   activeTitle: string | undefined;
   onToggleGone: () => void;
   /**
@@ -139,8 +136,8 @@ export function ShipTitle({
    */
   keyAfter?: string | null;
 }) {
-  const fromActive = shipAskTitle(text, taskKey, activeTitle);
-  const needsRead = fromActive === text && taskKey !== null && text.endsWith("…");
+  const fromKnown = shipAskTitle(text, taskKey, activeTitle);
+  const needsRead = fromKnown === text && taskKey !== null && text.endsWith("…");
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
   const read = useRpcQuery({
     contract: captainContract,
@@ -148,7 +145,7 @@ export function ShipTitle({
     input,
     enabled: needsRead,
   });
-  const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromActive;
+  const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromKnown;
   const [open, setOpen] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);

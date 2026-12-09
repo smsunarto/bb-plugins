@@ -12,16 +12,15 @@ import {
   steerCrew,
   tasksBlocker,
   type CrewThread,
+  recordDispatched,
 } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
-import { recordDispatched } from "./owners.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
-import { TasksError } from "./tasks-client.ts";
-import { TrackerError, type TrackerProject, type TrackerTask } from "./tracker.ts";
+import { TasksError, type TasksProject, type TasksTask } from "./tasks-client.ts";
 
 /**
  * Thread adoption: both `bb captain dispatch --thread` and the thread menu's
@@ -43,7 +42,7 @@ export type AdoptFlags = {
    * Runs once every refusal has passed and before anything is written, such
    * as a move detaching the thread from its old task. A throw stops the adopt.
    */
-  beforeWrite?: (task: TrackerTask) => Promise<void>;
+  beforeWrite?: (task: TasksTask) => Promise<void>;
 };
 
 type Adoptee = Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>;
@@ -188,7 +187,7 @@ function validateAdoptionInputs(
   }
   const forced = flags.rung ?? undefined;
   for (const role of roles) {
-    const { rungs } = roleLadder(deps.store, role as LadderRole);
+    const { rungs } = roleLadder(deps.store, role);
     if (forced !== undefined && forced > rungs.length) {
       blockers.push({
         reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
@@ -207,7 +206,7 @@ async function validateAdoption(
   flags: AdoptFlags,
   pendingTask = false,
 ): Promise<
-  { crew: CrewThread[]; task: TrackerTask | undefined; role: Role } | { blockers: Blocker[] }
+  { crew: CrewThread[]; task: TasksTask | undefined; role: Role } | { blockers: Blocker[] }
 > {
   const { uniqueKeys, role, blockers } = validateAdoptionInputs(
     deps,
@@ -219,15 +218,14 @@ async function validateAdoption(
   if (blockers.length > 0) return { blockers };
 
   let crew: CrewThread[];
-  let resolved: ({ task: TrackerTask } | { blocker: Blocker })[];
+  let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
   try {
     [crew, resolved] = await Promise.all([
       readCrew(deps, captain.threadId),
       Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
     ]);
   } catch (error) {
-    if (error instanceof TrackerError || error instanceof TasksError)
-      return { blockers: [tasksBlocker(error)] };
+    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
     throw error;
   }
   const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));
@@ -285,7 +283,7 @@ async function writeAdoptionMetadata(
   deps: CommandDeps,
   captainId: string,
   threadId: string,
-  task: TrackerTask,
+  task: TasksTask,
   role: Role,
 ): Promise<{ ok: true; previous: PreviousCrew } | { ok: false; detail: string }> {
   try {
@@ -340,7 +338,7 @@ async function restoreAdoptionMetadata(
 async function attachAndRecordAdoption(
   deps: CommandDeps,
   captain: Captain,
-  task: TrackerTask,
+  task: TasksTask,
   role: Role,
   threadId: string,
 ): Promise<{ item: Item; notes: string[] } | null> {
@@ -430,7 +428,7 @@ async function adopt(
   deps: CommandDeps,
   captain: Captain,
   crew: readonly CrewThread[],
-  task: TrackerTask,
+  task: TasksTask,
   role: Role,
   threadId: string,
   flags: AdoptFlags,
@@ -530,7 +528,7 @@ async function liveTasks(
       live.set(row.threadId, tasks.set(row.task.id, row.task.key));
     }
   } catch (error) {
-    if (!(error instanceof TrackerError)) throw error;
+    if (!(error instanceof TasksError)) throw error;
   }
   return live;
 }
@@ -543,7 +541,7 @@ async function pendingTaskId(
   const pending = deps.store.pendingAdoption(threadId, captainId);
   if (pending === null) return null;
   // A marker written before task IDs were stored can still resolve through a former key.
-  return pending.taskId ?? (await deps.tracker.getTaskByKey(pending.taskKey))?.id ?? null;
+  return pending.taskId ?? (await deps.tasks.getTaskByKey(pending.taskKey))?.id ?? null;
 }
 
 /**
@@ -574,7 +572,7 @@ export async function crewOf(
       const captain = deps.registry.get(parent);
       if (captain === null) return;
       const pending = await pendingTaskId(deps, id, captain.threadId).catch((error) => {
-        if (!(error instanceof TrackerError)) throw error;
+        if (!(error instanceof TasksError)) throw error;
         return null;
       });
       if (pending !== null && tasks.size === 1 && tasks.has(pending)) return;
@@ -628,11 +626,11 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
   const tasksRead =
     <T>(fallback: T) =>
     (error: unknown): T => {
-      if (!(error instanceof TrackerError)) throw error;
+      if (!(error instanceof TasksError)) throw error;
       errors.push(error.message);
       return fallback;
     };
-  const projects = await deps.tracker.listProjects().catch(tasksRead<TrackerProject[]>([]));
+  const projects = await deps.tasks.listProjects().catch(tasksRead<TasksProject[]>([]));
   const byPrefix = new Map(projects.map((project) => [project.prefix, project]));
   const captains = await Promise.all(
     deps.store.liveCaptains().map(async (captain) => {
@@ -641,10 +639,10 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
           captain.repos.map((repo) => {
             const project = byPrefix.get(repo.tasksProjectKey);
             if (project === undefined) return [];
-            return deps.tracker
+            return deps.tasks
               .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
               .then((page) => page.tasks)
-              .catch(tasksRead<TrackerTask[]>([]));
+              .catch(tasksRead<TasksTask[]>([]));
           }),
         ),
         readCrew(deps, captain.threadId).catch(tasksRead<CrewThread[]>([])),
@@ -726,7 +724,7 @@ export async function adoptFromMenu(
       async (live) => {
         if (task.kind === "new") return (await marked()).earlier?.id ?? null;
         for (const [id, key] of live) if (key === task.key.toUpperCase()) return id;
-        return (await deps.tracker.getTaskByKey(task.key))?.id ?? null;
+        return (await deps.tasks.getTaskByKey(task.key))?.id ?? null;
       },
       from?.threadId,
     );
@@ -759,7 +757,7 @@ export async function adoptFromMenu(
           ? {}
           : {
               moveFrom: from.threadId,
-              beforeWrite: (target: TrackerTask) => detachFrom(deps, thread.id, leaving, target),
+              beforeWrite: (target: TasksTask) => detachFrom(deps, thread.id, leaving, target),
             }),
       }),
     );
@@ -807,7 +805,7 @@ async function detachFrom(
   deps: CommandDeps,
   threadId: string,
   leaving: ReadonlyMap<string, string>,
-  target: TrackerTask,
+  target: TasksTask,
 ): Promise<void> {
   for (const [taskId, key] of leaving) {
     if (taskId === target.id) continue;
@@ -853,13 +851,13 @@ function moveSource(
 const adoptMarker = (threadId: string) => `captain-adopt:${threadId}`;
 const ownedAdoptMarker = (threadId: string, captainId: string) =>
   `${adoptMarker(threadId)}:${captainId}`;
-const hasAdoptMarker = (task: TrackerTask, marker: string) =>
+const hasAdoptMarker = (task: TasksTask, marker: string) =>
   task.description?.includes(`<!-- ${marker} -->`) === true;
 
-type Marked = { project: TrackerProject; earlier: TrackerTask | null };
+type Marked = { project: TasksProject; earlier: TasksTask | null };
 
 function canReuseMarkedCandidate(
-  task: TrackerTask,
+  task: TasksTask,
   threadId: string,
   captainId: string,
   isPending: boolean,
@@ -873,15 +871,15 @@ function canReuseMarkedCandidate(
 async function findEarlierMarkedTask(
   deps: CommandDeps,
   captainId: string,
-  marked: readonly TrackerTask[],
+  marked: readonly TasksTask[],
   pendingId: string | null,
   title: string,
   threadId: string,
-): Promise<TrackerTask | null> {
+): Promise<TasksTask | null> {
   const pending =
     pendingId === null
       ? null
-      : (marked.find((task) => task.id === pendingId) ?? (await deps.tracker.getTask(pendingId)));
+      : (marked.find((task) => task.id === pendingId) ?? (await deps.tasks.getTask(pendingId)));
   const candidates =
     pending === null ? marked : [pending, ...marked.filter((task) => task.id !== pendingId)];
   const priorCaptainId = deps.store.crewRole(threadId)?.captainId ?? null;
@@ -923,11 +921,11 @@ async function markedTask(
     ]);
   }
   return await tasksRefusal(async () => {
-    const project = (await deps.tracker.listProjects()).find((each) => each.prefix === projectKey);
+    const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
     if (project === undefined) {
       throw new Refusal([{ reason: `Tasks has no ${projectKey} project`, fix: "bb tasks list" }]);
     }
-    const { tasks: marked } = await deps.tracker.listOpenTasks({
+    const { tasks: marked } = await deps.tasks.listOpenTasks({
       projectId: project.id,
       limit: RESUME_CANDIDATES,
       search: adoptMarker(threadId),
@@ -955,7 +953,7 @@ async function taskFromTitle(
 ): Promise<{ key: string; created: boolean }> {
   if (earlier !== null) return { key: earlier.key, created: false };
   const task = await tasksRefusal(() =>
-    deps.tracker.createTask({
+    deps.tasks.createTask({
       projectId: project.id,
       title,
       description: `Brought in from thread ${threadId} through Adopt into Captain.\n\n<!-- ${ownedAdoptMarker(threadId, captainId)} -->`,
@@ -972,7 +970,7 @@ async function tasksRefusal<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof TrackerError) throw new Refusal([tasksBlocker(error)]);
+    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
     throw error;
   }
 }

@@ -2,9 +2,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { steer } from "./crew.ts";
+import { steer, firstLine } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
-import { firstLine } from "./owners.ts";
 import { sendPush } from "./push.ts";
 import { NOTICE, type CrewReport, type OwnedReport, type ReportDelivery } from "./store.ts";
 

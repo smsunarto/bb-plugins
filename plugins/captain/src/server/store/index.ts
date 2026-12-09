@@ -44,7 +44,7 @@ export {
 } from "./issues.ts";
 export { MIGRATIONS } from "./migrations.ts";
 export { type OwnedReport, type PostedReportInput } from "./reports.ts";
-export { type Cleanup } from "./routines.ts";
+export { type Cleanup, type RoutineDefaultSeed } from "./routines.ts";
 
 export type Store = ReturnType<typeof openStore>;
 
@@ -54,18 +54,17 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   ensureUnnumberedTables(db);
 
   const notices = noticesTables(db);
-  const { oweVerdictCarry, ...issues } = issuesTables(db, notices);
   return {
     ...reportsTables(db),
     ...captainsTables(db),
-    ...taskOwnersTables(db, notices, oweVerdictCarry),
+    ...taskOwnersTables(db),
     ...crewTables(db),
     ...crewRulesTables(db),
     ...fallbacksAndServedTables(db),
     ...asksTables(db),
     ...askDismissTables(db),
     ...notices,
-    ...issues,
+    ...issuesTables(db),
     ...routinesTables(db),
     ...routineMaintenanceTables(db),
   };

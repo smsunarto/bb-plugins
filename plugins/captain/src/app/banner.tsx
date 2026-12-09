@@ -255,7 +255,6 @@ function buildActiveTasksRead(
           refreshError: data !== undefined && error !== null ? error.message : null,
           crewError: data?.crewError ?? null,
           unavailable: data?.unavailable ?? NO_UNAVAILABLE,
-          owners: data?.owners ?? "ready",
           isFetching: tasks.isFetching,
           onRetry: () => void tasks.refetch(),
         };
@@ -1535,7 +1534,6 @@ function ShipFooterFrame({
         captainId={captainId}
         item={item}
         preview={model.shipReview.data?.summary ?? item.ship ?? null}
-        liveLinks={model.shipReview.data?.links}
       />
     </div>
   );
@@ -2476,7 +2474,7 @@ function Heading({
           askId={item.id}
           text={item.text}
           taskKey={item.task}
-          activeTitle={ship.activeTitle}
+          activeTitle={ship.activeTitle ?? item.ship?.taskTitle}
           onToggleGone={ship.onToggleGone}
           keyAfter={taskKey}
         />

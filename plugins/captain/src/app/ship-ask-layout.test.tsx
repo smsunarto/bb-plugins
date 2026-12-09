@@ -89,7 +89,7 @@ function renderShip(
   options: {
     /** An ask from before previews were cached: no `ship` on the queue item. */
     legacy?: boolean;
-    /** What the one-time `shipTaskTitle` read returns. */
+    /** What the fallback `shipTaskTitle` read returns for older asks without stored `taskTitle`. */
     readTitle?: string | null;
     /** An answer already given, so the row shows Sending…. */
     answer?: string;
@@ -141,7 +141,6 @@ function renderShip(
         truncated: false,
         crewError: null,
         unavailable: [],
-        owners: "ready",
       }),
       shipReview: review,
       shipTaskTitle: () => {
@@ -417,10 +416,24 @@ describe("ship ask layout, round 1", () => {
     expect(nestedSurfaces(ask)).toEqual(["div.border", "div.border-t"]);
   });
 
-  test("a task outside activeTasks gets its whole title from one shipTaskTitle read", async () => {
+  test("a task outside activeTasks gets its whole title from stored ship.taskTitle without a read, and older asks fall back to shipTaskTitle", async () => {
     titleReads = 0;
     const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
-    const slot = renderShip(
+    const withTitle = { ...summary(), taskTitle: LONG_TITLE };
+    const stored = renderShip(
+      withTitle,
+      () => ({ summary: withTitle, unavailableReason: null }),
+      clipped,
+      undefined,
+      { readTitle: LONG_TITLE },
+    );
+    await waitFor(() =>
+      expect(stored.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
+    );
+    expect(titleReads).toBe(0);
+    cleanup();
+
+    const legacy = renderShip(
       summary(),
       () => ({ summary: summary(), unavailableReason: null }),
       clipped,
@@ -428,7 +441,7 @@ describe("ship ask layout, round 1", () => {
       { readTitle: LONG_TITLE },
     );
     await waitFor(() =>
-      expect(slot.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
+      expect(legacy.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
     );
     expect(titleReads).toBe(1);
   });

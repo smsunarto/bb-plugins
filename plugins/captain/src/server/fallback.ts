@@ -1,4 +1,4 @@
-import { LADDER_ROLES, rungLabel, type LadderRole } from "../contract/ladder.ts";
+import { rungLabel, type LadderRole } from "../contract/ladder.ts";
 import type { CheckDeps } from "./check.ts";
 import {
   crewOnTask,
@@ -40,8 +40,7 @@ import {
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import type { TasksPreset } from "./tasks-client.ts";
-import type { TrackerProject, TrackerTask } from "./tracker.ts";
+import type { TasksPreset, TasksProject, TasksTask } from "./tasks-client.ts";
 
 /**
  * The rate-limit fallback, one step of the background check. A crew thread
@@ -225,7 +224,7 @@ type Reads = {
   /** Tasks' presets; rejects when Tasks does not answer. */
   presets: () => Promise<TasksPreset[]>;
   /** Tasks' projects; rejects when Tasks does not answer. */
-  projects: () => Promise<TrackerProject[]>;
+  projects: () => Promise<TasksProject[]>;
   /** Machines, projects and provider lists, shared by every failed thread in the pass. */
   checks: CheckReader;
 };
@@ -233,11 +232,11 @@ type Reads = {
 function passReads(deps: CheckDeps, signal?: AbortSignal, options?: FallbackOptions): Reads {
   let pool: Promise<PoolView | null> | undefined;
   let presets: Promise<TasksPreset[]> | undefined;
-  let projects: Promise<TrackerProject[]> | undefined;
+  let projects: Promise<TasksProject[]> | undefined;
   return {
     pool: () => (pool ??= readPool(deps.bb)),
     presets: () => (presets ??= deps.tasks.listPresets()),
-    projects: () => (projects ??= deps.tracker.listProjects()),
+    projects: () => (projects ??= deps.tasks.listProjects()),
     checks: createCheckReader(deps.bb, {
       signal,
       totalBudgetMs: options?.totalBudgetMs ?? FALLBACK_CHECK_BUDGET_MS,
@@ -290,16 +289,9 @@ function isCandidate(
   }
   const role = deps.store.crewRole(thread.id);
   if (role !== null) {
-    return (
-      role.captainId === captain.threadId &&
-      (LADDER_ROLES as readonly string[]).includes(role.role) &&
-      role.reportDueSince !== null
-    );
+    return role.captainId === captain.threadId && role.reportDueSince !== null;
   }
-  if (deps.store.hasCrewRow(thread.id) || meta === null || meta.captainId !== captain.threadId) {
-    return false;
-  }
-  return (LADDER_ROLES as readonly string[]).includes(meta.role);
+  return !deps.store.hasCrewRow(thread.id) && meta !== null && meta.captainId === captain.threadId;
 }
 
 /**
@@ -515,8 +507,7 @@ type CandidateBinding = {
 
 function candidateBinding(member: CrewThread): CandidateBinding | null {
   const role = member.crewRole?.role ?? member.meta?.role ?? null;
-  if (role === null || !(LADDER_ROLES as readonly string[]).includes(role)) return null;
-  const ladderRole = role as LadderRole;
+  if (role === null) return null;
   const row = member.rows[0];
   const taskId = row?.task.id ?? member.meta?.taskId;
   const taskKey = row?.task.key ?? member.meta?.taskKey;
@@ -530,13 +521,13 @@ function candidateBinding(member: CrewThread): CandidateBinding | null {
   const baseBranch =
     member.crewRole !== null ? member.crewRole.baseBranch : (member.meta?.baseBranch ?? null);
   return {
-    role: ladderRole,
+    role,
     taskId,
     taskKey,
     projectId: row?.task.projectId,
     from,
     baseBranch,
-    fromPresetName: row?.presetName ?? rungPresetName(ladderRole, from),
+    fromPresetName: row?.presetName ?? rungPresetName(role, from),
   };
 }
 
@@ -560,9 +551,9 @@ async function resolveUnattachedTask(
     );
     return { kind: "stop" };
   }
-  let task: TrackerTask | null;
+  let task: TasksTask | null;
   try {
-    task = await deps.tracker.getTask(binding.taskId);
+    task = await deps.tasks.getTask(binding.taskId);
   } catch (error) {
     if (signal?.aborted) throw error;
     deps.bb.log.warn(

@@ -24,7 +24,6 @@ export type ActiveTasksNotices = {
   refreshError: string | null;
   crewError: string | null;
   unavailable: readonly string[];
-  owners: "ready" | "pending" | "failed";
   isFetching: boolean;
   onRetry: () => void;
 };
@@ -60,21 +59,6 @@ export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): 
   if (notices.unavailable.length > 0) {
     const label = `Couldn’t load ${notices.unavailable.join(", ")}`;
     items.push({ text: label, title: label, retryable: true, destructive: false });
-  }
-  if (notices.owners === "pending") {
-    items.push({
-      text: "Matching older tasks…",
-      title: "Matching older tasks to this Captain · some may be missing",
-      retryable: false,
-      destructive: false,
-    });
-  } else if (notices.owners === "failed") {
-    items.push({
-      text: "Couldn’t match older tasks yet",
-      title: "Couldn’t match older tasks to this Captain yet · retrying",
-      retryable: true,
-      destructive: false,
-    });
   }
   return items;
 }

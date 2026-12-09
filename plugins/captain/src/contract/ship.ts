@@ -370,6 +370,8 @@ export const shipSummarySchema = z
     diffAvailable: z.boolean(),
     /** Deterministic Source Control `ChangeKey` for a PR ship ask, when derivable. */
     sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
+    /** Whole task title captured at `verdict --ship` time for truncated ship titles. */
+    taskTitle: z.string().optional(),
   })
   .strict();
 export type ShipSummary = z.infer<typeof shipSummarySchema>;
@@ -398,6 +400,7 @@ export const shipPreviewSchema = z
     repo: safeRepoSchema.nullable().optional(),
     crewBranch: z.string().nullable().optional(),
     sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
+    taskTitle: z.string().optional(),
   })
   .strict();
 export type ShipPreview = z.infer<typeof shipPreviewSchema>;
@@ -425,6 +428,7 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
     ...(summary.repo === null ? {} : { repo: summary.repo }),
     ...(summary.crewBranch === null ? {} : { crewBranch: summary.crewBranch }),
     ...(summary.sourceControlKey == null ? {} : { sourceControlKey: summary.sourceControlKey }),
+    ...(summary.taskTitle === undefined ? {} : { taskTitle: summary.taskTitle }),
   };
 }
 
@@ -465,7 +469,6 @@ export const shipReviewResultSchema = z
   .object({
     summary: shipSummarySchema.nullable(),
     unavailableReason: z.string().nullable(),
-    links: shipLinksSchema.optional(),
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;

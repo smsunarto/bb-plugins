@@ -11,7 +11,7 @@ import {
   wakeLine,
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
-import { TrackerError, type TrackerTask } from "../tracker.ts";
+import { TasksError, type TasksTask } from "../tasks-client.ts";
 import { textOption } from "./ask.ts";
 import { JSON_OPTION, type CommandDeps } from "./deps.ts";
 
@@ -29,7 +29,7 @@ async function boundCrew(
   ctx: PluginCliContext,
   address: string,
   kind: Kind,
-): Promise<{ threadId: string; captain: Captain; task: TrackerTask; presetName: string | null }> {
+): Promise<{ threadId: string; captain: Captain; task: TasksTask; presetName: string | null }> {
   const key = address.trim().toUpperCase();
   const fix = `run this from a crew thread bound to ${key}`;
   const refuse = (reason: string) => new Refusal([{ reason, fix }]);
@@ -72,12 +72,12 @@ async function boundCrew(
 /** Post the body to the task as the crew thread, as `bb tasks comment` does from it. */
 async function postComment(
   deps: CommandDeps,
-  task: TrackerTask,
+  task: TasksTask,
   threadId: string,
   body: string,
 ): Promise<string> {
   try {
-    const { id } = await deps.tracker.createComment({
+    const { id } = await deps.tasks.createComment({
       taskId: task.id,
       body,
       author: `agent (${threadId})`,
@@ -85,7 +85,7 @@ async function postComment(
     });
     return id;
   } catch (error) {
-    if (!(error instanceof TrackerError)) throw error;
+    if (!(error instanceof TasksError)) throw error;
     throw new Refusal([
       { reason: `not posted to ${task.key}: ${error.message}`, fix: "rerun the same command" },
     ]);

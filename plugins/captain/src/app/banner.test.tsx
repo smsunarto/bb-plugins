@@ -97,7 +97,6 @@ type ActiveTasksListing = {
   truncated: boolean;
   crewError: string | null;
   unavailable: string[];
-  owners: "ready" | "pending" | "failed";
 };
 
 function render(
@@ -159,7 +158,6 @@ function render(
           truncated: false,
           crewError: null,
           unavailable: [],
-          owners: "ready" as const,
         };
       }),
       resolveAsk: log(
@@ -2436,7 +2434,6 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
     truncated: false,
     crewError: null,
     unavailable: [],
-    owners: "ready",
   });
   await loadingView.slot.findByText("All clear");
   cleanup();
@@ -2459,30 +2456,7 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
         total: 0,
         truncated: false,
         crewError: null,
-        unavailable: [],
-        owners: "pending",
-      },
-      "Matching older tasks…",
-    ],
-    [
-      {
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-        owners: "failed",
-      },
-      "Couldn’t match older tasks yet",
-    ],
-    [
-      {
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
         unavailable: ["WebApp"],
-        owners: "ready",
       },
       "Couldn’t load WebApp",
     ],
@@ -2493,7 +2467,6 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
         truncated: false,
         crewError: "crew snapshot timed out",
         unavailable: [],
-        owners: "ready",
       },
       "Crew unavailable",
     ],
@@ -2513,7 +2486,6 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
       truncated: false,
       crewError: "bb threads offline",
       unavailable: [],
-      owners: "ready",
     }),
   });
   const list = await partialView.slot.findByTestId("captain-in-progress-list");

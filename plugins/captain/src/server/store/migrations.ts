@@ -531,7 +531,15 @@ function addDismissColumns(db: Database, askColumns: readonly { name: string }[]
       ON asks (captain_id, kind, task_key, dismissed_at) WHERE dismissed_at IS NOT NULL`);
   }
   const noticeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(notices)").all();
-  if (noticeColumns.length === 0) return;
-  const names = new Set(noticeColumns.map(({ name }) => name));
-  if (!names.has("dismissed_at")) db.exec("ALTER TABLE notices ADD COLUMN dismissed_at INTEGER");
+  if (noticeColumns.length > 0 && !noticeColumns.some(({ name }) => name === "dismissed_at")) {
+    db.exec("ALTER TABLE notices ADD COLUMN dismissed_at INTEGER");
+  }
+  const routineColumns = db.prepare<[], { name: string }>("PRAGMA table_info(routines)").all();
+  if (routineColumns.length > 0) {
+    const routineNames = new Set(routineColumns.map(({ name }) => name));
+    if (!routineNames.has("default_key"))
+      db.exec("ALTER TABLE routines ADD COLUMN default_key TEXT");
+    if (!routineNames.has("seeded_hash"))
+      db.exec("ALTER TABLE routines ADD COLUMN seeded_hash TEXT");
+  }
 }

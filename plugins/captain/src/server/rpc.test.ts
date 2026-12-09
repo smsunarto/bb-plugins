@@ -5,7 +5,6 @@ import {
   captainContract,
   CAPTAINS_TAG,
   crewTag,
-  sinceTag,
   type RoutineRow,
 } from "../contract/rpc.ts";
 import { routinesTag } from "../contract/routines.ts";
@@ -535,39 +534,6 @@ describe("Later and Skip", () => {
     await expect(
       rpc("defer", { captainId, key: "stall:thr_x:1", action: "later" }),
     ).rejects.toThrow();
-  });
-});
-
-describe("Since you left", () => {
-  test("nothing before the first visit; then transitions after the cutoff, not current state", async () => {
-    const { host, captainId, as, rpc, invalidations } = await bannerHost();
-    const crew = await dispatched(as, "BBPLUGINS-1");
-    const since = () => rpc("sinceYouLeft", { captainId });
-    expect(await since()).toEqual({ cutoff: null, done: [], ready: [], failed: [] });
-
-    host.setNow(10_000);
-    const before = invalidations().length;
-    expect(await rpc("markSeen", { captainId, client: "c_desk" })).toEqual({ at: 10_000 });
-    expect(invalidations().slice(before)).toContain(sinceTag(captainId));
-
-    // After leaving: the task is done, BBPLUGINS-2's review passes, and the crew thread fails.
-    host.setNow(20_000);
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    if (task === undefined) throw new Error("fixture");
-    task.status = "done";
-    task.updatedAt = new Date(20_000).toISOString();
-    host.server.store.noticeFirstSeen(NOTICE.failed(crew), 20_000);
-    expect(await since()).toEqual({
-      cutoff: 10_000,
-      done: [{ task: "BBPLUGINS-1", title: "Render PR images", threadId: null }],
-      ready: [],
-      failed: [{ task: "BBPLUGINS-1", title: "Render PR images", threadId: crew }],
-    });
-
-    // Mark seen moves the cutoff past them.
-    host.setNow(30_000);
-    await rpc("markSeen", { captainId, client: "c_desk" });
-    expect(await since()).toMatchObject({ cutoff: 30_000, done: [], failed: [] });
   });
 });
 

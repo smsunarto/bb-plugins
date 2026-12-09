@@ -10,7 +10,6 @@ import {
   newCaptain,
   SERVER_HOST,
 } from "../../test/test-host.ts";
-import { TasksTrackerBackend } from "./tracker.ts";
 import { displayWidth, truncateToWidth } from "./width.ts";
 
 describe("crew seed prompt and title", () => {
@@ -777,14 +776,12 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     };
 
     const tasks = createTasksClient(host.bb);
-    const tracker = new TasksTrackerBackend(tasks);
     await expect(
       spawnCrew(
         {
           bb: host.bb,
           store: host.server.store,
           registry: host.server.registry,
-          tracker,
           tasks,
           issues: host.server.issues,
           files: host.server.files,
