@@ -354,10 +354,10 @@
    shelf's view timeline ends when its bottom edge reaches the list's top:
    the push starts one header height before that, and the label goes over
    the next 14px, about where a 36px header's text begins. A faded toggle
-   stops taking pointer hits but stays in the tab order; focus scrolls its
-   header back into view (ShelfHeader's onFocus). Desktop only: the
-   compact drawer keeps its plain sticky push. The shelf clips its own block
-   overflow, so the veil below never lengthens the list past its last
+   stops taking pointer hits but stays in the tab order; keyboard focus
+   scrolls its header back into view (ShelfHeader's onFocus). Desktop only:
+   the compact drawer keeps its plain sticky push. The shelf clips its own
+   block overflow, so the veil below never lengthens the list past its last
    shelf. */
 [data-gtd-thread-scroll="desktop"] .gtd-shelf {
   overflow-y: clip;
