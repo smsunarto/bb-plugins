@@ -201,3 +201,54 @@ describe("claim", () => {
     expect(again.stdout).toMatch(/^BBPLUGINS-4 {2}not owned/u);
   });
 });
+
+describe("crew attached outside dispatch", () => {
+  test("a child the check adopts as crew makes its task the Captain's", async () => {
+    const { host, first, listed } = await twoCaptains();
+    const task = host.addTask("BBPLUGINS-77", { status: "in_progress" });
+    host.addThread({ id: "thr_lost", parentThreadId: first, status: "idle", createdAt: 500 });
+    host.attach(task.id, "thr_lost", "Review");
+    await host.server.check.pass();
+    expect(host.server.store.crewRole("thr_lost")).toMatchObject({ role: "review" });
+    expect(await listed(first)).toEqual(["BBPLUGINS-77"]);
+  });
+
+  test("a child mid-adoption is left to the adoption, which records its task itself", async () => {
+    const { host, first, listed } = await twoCaptains();
+    const task = host.addTask("BBPLUGINS-78", { status: "in_progress" });
+    host.addThread({ id: "thr_adopting", parentThreadId: first, status: "idle", createdAt: 500 });
+    host.attach(task.id, "thr_adopting", "Review");
+    host.server.store.beginAdoption("thr_adopting", first, task);
+    await host.server.check.pass();
+    expect(host.server.store.crewRole("thr_adopting")).toBeNull();
+    expect(await listed(first)).toEqual([]);
+  });
+
+  test("telling a child attached outside dispatch backfills its role and makes its task the Captain's", async () => {
+    const { host, first, as, listed } = await twoCaptains();
+    const task = host.addTask("BBPLUGINS-79", { status: "in_progress" });
+    host.addThread({ id: "thr_told", parentThreadId: first, status: "idle", createdAt: 500 });
+    host.attach(task.id, "thr_told", "Implement");
+    const told = await as(first)(["tell", "BBPLUGINS-79", "--message", "Please report status."]);
+    expect(told.exitCode, told.stderr).toBe(0);
+    expect(host.server.store.crewRole("thr_told")).toMatchObject({ role: "implement" });
+    expect(await listed(first)).toEqual(["BBPLUGINS-79"]);
+  });
+
+  test("telling a child mid-adoption does not prematurely backfill its role or record task ownership", async () => {
+    const { host, first, as, listed } = await twoCaptains();
+    const task = host.addTask("BBPLUGINS-80", { status: "in_progress" });
+    host.addThread({
+      id: "thr_told_adopting",
+      parentThreadId: first,
+      status: "idle",
+      createdAt: 500,
+    });
+    host.attach(task.id, "thr_told_adopting", "Implement");
+    host.server.store.beginAdoption("thr_told_adopting", first, task);
+    const told = await as(first)(["tell", "BBPLUGINS-80", "--message", "Hold on."]);
+    expect(told.exitCode, told.stderr).toBe(0);
+    expect(host.server.store.crewRole("thr_told_adopting")).toBeNull();
+    expect(await listed(first)).toEqual([]);
+  });
+});

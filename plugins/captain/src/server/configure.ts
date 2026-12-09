@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseCrewMetadata } from "./crew.ts";
 import type { Drive } from "./drive.ts";
 import type { Captain, Registry } from "./registry.ts";
-import type { Role } from "./roles.ts";
+import { UNDISPATCHED_ROLES, type Role } from "./roles.ts";
 import { recordServed, renderFixed, type InstructionSpec } from "./served.ts";
 import type { Store } from "./store.ts";
 
@@ -39,6 +39,12 @@ export function identify(
   const name = captainName(meta["captain"]);
   if (name !== null) return { kind: "captain", captainId: context.thread.id, name };
   const parent = deps.registry.get(context.thread.parentThreadId);
+  if (
+    typeof meta["role"] === "string" &&
+    Object.hasOwn(UNDISPATCHED_ROLES, meta["role"].trim().toLowerCase())
+  ) {
+    return { kind: "crew", captain: parent, role: null };
+  }
   if (parent === null) return { kind: "none" };
   const recorded = deps.store.crewRole(context.thread.id);
   const crewMeta = parseCrewMetadata(meta);

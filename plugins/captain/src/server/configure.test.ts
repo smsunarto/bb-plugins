@@ -115,6 +115,28 @@ describe("configure", () => {
     expect(resolved.instructions).toContain("# Role: Review");
   });
 
+  test("a Ship (or legacy merge) thread's metadata role wins over any other role record", async () => {
+    const { host, captainId } = await withCaptain();
+    driveFile(host, captainId, "CREW.md", "Never force-push.");
+    host.server.store.putCrewRole({
+      threadId: "thr_merge",
+      captainId,
+      role: "review",
+      reportDueSince: null,
+      contractSent: true,
+    });
+
+    const resolved = await resolve(host, {
+      ...crewOf(captainId, "thr_merge"),
+      pluginMetadata: { role: "merge" },
+    });
+
+    expect(resolved.instructions).toContain('You are crew for the "Plugins" Captain');
+    expect(resolved.instructions).toContain("Never force-push.");
+    expect(resolved.instructions).not.toContain("# Role: Review");
+    expect(resolved.skills).toEqual([]);
+  });
+
   test("a thread that is neither a Captain nor crew gets nothing", async () => {
     const { host } = await withCaptain();
     host.addThread({ id: "thr_parent" });

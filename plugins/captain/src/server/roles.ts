@@ -159,9 +159,8 @@ export function roleOfPreset(presetName: string): Role | null {
 }
 
 /**
- * The owned verdict fields Captain defines in Tasks, one per verdict-writing
- * role. `defineField` at startup and `bb captain verdict` both read this table.
- * Triage is a field before it is a dispatchable role (Phase 5).
+ * The verdict fields Captain records locally per verdict-writing role.
+ * Triage is a field before it is a dispatchable role.
  */
 export const VERDICT_FIELDS = {
   review: ["findings", "passed", "skipped"],
@@ -182,6 +181,13 @@ export function isShipVerdict(value: string): value is ShipVerdict {
   return SHIP_READY_REVIEWS.has(value);
 }
 
+/** Roles recognized on legacy `pluginMetadata.role` threads and refused clearly on dispatch. */
+export const UNDISPATCHED_ROLES: Readonly<Record<string, string>> = {
+  ship: "Ship",
+  merge: "Ship",
+  dream: "Dream",
+};
+
 /** Parse a role name from the CLI or metadata, case-insensitively. */
 export function parseRole(value: unknown): Role | null {
   if (typeof value !== "string") return null;
@@ -197,16 +203,23 @@ export function parseDispatchRoles(roleNames: readonly string[]): {
   const roles: Role[] = [];
   const blockers: { reason: string; fix: string }[] = [];
   for (const name of roleNames) {
+    const lower = name.trim().toLowerCase();
     const role = parseRole(name);
-    if (name.trim().toLowerCase() === "plan") {
+    if (lower === "plan") {
       // Plan was retired: Implement plans its own work before building.
       blockers.push({
         reason: "the Plan role is gone; Implement plans before it builds",
         fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
       });
     } else if (role === null) {
+      const undispatched = Object.hasOwn(UNDISPATCHED_ROLES, lower)
+        ? UNDISPATCHED_ROLES[lower]
+        : undefined;
       blockers.push({
-        reason: `no role ${JSON.stringify(name.trim())}`,
+        reason:
+          undispatched === undefined
+            ? `no role ${JSON.stringify(name.trim())}`
+            : `${undispatched} is not started through dispatch in this version`,
         fix: "pass --role Implement or Review",
       });
     } else if (!roles.includes(role)) {

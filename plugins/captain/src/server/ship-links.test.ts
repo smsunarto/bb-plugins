@@ -985,7 +985,22 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     const ask = host.server.store.ask("a1")!;
     expect(ask.messageSeq).toBeNull();
 
-    // Before Captain finishes replying, links fall back to task detail page with 0 timeline reads.
+    // Before Captain finishes replying, banner item + shipReview fall back to task detail page with 0 timeline reads.
+    const asksBefore = (await host.callRpc("asks", { captainId })) as {
+      items: {
+        id: string;
+        task: string | null;
+        messageSeq?: number | null;
+        captainProjectId?: string | null;
+      }[];
+    };
+    const itemBefore = asksBefore.items[0]!;
+    expect(itemBefore).toMatchObject({
+      id: "a1",
+      task: "BBPLUGINS-10",
+      captainProjectId: captainHomeProject,
+    });
+    expect(itemBefore.messageSeq).toBeUndefined();
     const beforeIdle = (await host.callRpc("shipReview", {
       captainId,
       askId: "a1",
@@ -994,9 +1009,9 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(
       buildShipLinks({
         captainId,
-        captainProjectId: captainHomeProject,
-        messageSeq: null,
-        taskKey: "BBPLUGINS-10",
+        captainProjectId: itemBefore.captainProjectId,
+        messageSeq: itemBefore.messageSeq,
+        taskKey: itemBefore.task,
         summary: beforeIdle.summary,
       }),
     ).toEqual({
@@ -1068,12 +1083,32 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(host.timelineCalls[0]?.signal).toBeInstanceOf(AbortSignal);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(12);
 
-    // Queue item exposes messageSeq and captainProjectId so the client links to the message.
+    // Queue item exposes messageSeq and captainProjectId so the banner links to the message.
     const asks = (await host.callRpc("asks", { captainId })) as {
-      items: { id: string; messageSeq?: number | null; captainProjectId?: string | null }[];
+      items: {
+        id: string;
+        task: string | null;
+        messageSeq?: number | null;
+        captainProjectId?: string | null;
+      }[];
     };
-    expect(asks.items[0]?.messageSeq).toBe(12);
-    expect(asks.items[0]?.captainProjectId).toBe(captainHomeProject);
+    const itemAfter = asks.items[0]!;
+    expect(itemAfter.messageSeq).toBe(12);
+    expect(itemAfter.captainProjectId).toBe(captainHomeProject);
+    expect(
+      buildShipLinks({
+        captainId,
+        captainProjectId: itemAfter.captainProjectId,
+        messageSeq: itemAfter.messageSeq,
+        taskKey: itemAfter.task,
+        summary: beforeIdle.summary,
+      }).review,
+    ).toEqual({
+      kind: "message",
+      projectId: captainHomeProject,
+      threadId: captainId,
+      seq: 12,
+    });
 
     // Subsequent unrelated thread.idle NEVER rescans or overwrites seq 12.
     host.timelines.get(captainId)!.rows.push(
@@ -1292,6 +1327,15 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     );
     expect(verdict.exitCode).toBe(0);
 
+    const asks = (await host.callRpc("asks", { captainId })) as {
+      items: {
+        id: string;
+        task: string | null;
+        messageSeq?: number | null;
+        captainProjectId?: string | null;
+      }[];
+    };
+    const item = asks.items[0]!;
     const review = (await host.callRpc("shipReview", {
       captainId,
       askId: "a1",
@@ -1299,9 +1343,9 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(
       buildShipLinks({
         captainId,
-        captainProjectId: null,
-        messageSeq: null,
-        taskKey: "BBPLUGINS-11",
+        captainProjectId: item.captainProjectId,
+        messageSeq: item.messageSeq,
+        taskKey: item.task,
         summary: review.summary,
       }),
     ).toEqual({
