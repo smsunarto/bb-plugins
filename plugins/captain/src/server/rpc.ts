@@ -29,7 +29,6 @@ import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
-import type { OwnerBackfill } from "./owners.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { Refusal } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
@@ -174,7 +173,6 @@ function noteHandlers(deps: CommandDeps) {
  */
 export function registerRpc(
   deps: CommandDeps,
-  owners: OwnerBackfill,
   crewPollMs: number = CREW_POLL_MS,
   driveScanMs?: number,
   tasksPollMs: number = TASKS_POLL_MS,
@@ -198,7 +196,7 @@ export function registerRpc(
     defaults: [...DEFAULT_LADDERS[role]],
   });
   const routines = routineHandlers(deps, live);
-  const taskReads = taskHandlers(deps, live, readCrew, owners, crewUnavailable, crewRecovered);
+  const taskReads = taskHandlers(deps, live, readCrew, crewUnavailable, crewRecovered);
   bb.rpc.register(captainContract, {
     ...routines,
     ...taskReads,
@@ -368,7 +366,7 @@ export function registerRpc(
     captainOf,
     within,
     createCrewWatch(deps, crewPollMs, crewReads.changed, lifetime),
-    { crewReads, crewUnavailable, crewRecovered, owners, tasksPollMs },
+    { crewReads, crewUnavailable, crewRecovered, tasksPollMs },
   );
   registerDriveScan(deps, captainOf, within, driveScanMs);
 
@@ -379,7 +377,6 @@ function taskHandlers(
   deps: CommandDeps,
   live: (captainId: string) => void,
   readCrew: (captainId: string) => CrewSnapshot,
-  owners: OwnerBackfill,
   crewUnavailable: Set<string>,
   crewRecovered: (captainId: string) => void,
 ) {
@@ -390,13 +387,13 @@ function taskHandlers(
   return {
     tasks: async ({ captainId }: { captainId: string }) => {
       live(captainId);
-      const listing = await captainTasks(deps, readCrew, captainId, owners);
+      const listing = await captainTasks(deps, readCrew, captainId);
       trackCrew(captainId, listing.crewError);
       return listing;
     },
     activeTasks: async ({ captainId }: { captainId: string }) => {
       live(captainId);
-      const listing = await captainActiveTasks(deps, readCrew, captainId, owners);
+      const listing = await captainActiveTasks(deps, readCrew, captainId);
       trackCrew(captainId, listing.crewError);
       return listing;
     },
@@ -418,7 +415,6 @@ function registerCrewWatch(
     crewReads: CrewReads;
     crewUnavailable: ReadonlySet<string>;
     crewRecovered: (id: string) => void;
-    owners: Pick<OwnerBackfill, "ensure">;
     tasksPollMs: number;
   },
 ): void {
@@ -470,14 +466,12 @@ async function watchTasks(
     crewReads,
     crewUnavailable,
     crewRecovered,
-    owners,
     signature,
     tag,
   }: {
     crewReads: CrewReads;
     crewUnavailable: ReadonlySet<string>;
     crewRecovered: (id: string) => void;
-    owners: Pick<OwnerBackfill, "ensure">;
     signature: (
       deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
       captainId: string,
@@ -489,8 +483,6 @@ async function watchTasks(
   let last: { ok: true; signature: string } | { ok: false } | null = null;
   let recovery: CrewSnapshot | undefined;
   while (!signal.aborted) {
-    // A pending or failed owner backfill is retried while watched; its end refreshes the read.
-    void owners.ensure();
     // Keep one recovery probe in flight while task signatures continue to publish.
     if (recovery === undefined && crewUnavailable.has(captainId)) {
       recovery = crewReads.read(captainId);

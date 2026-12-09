@@ -19,7 +19,7 @@ import type { CrewRule } from "../store.ts";
 import { adoptionContract } from "../adopt.ts";
 import { textOption } from "./ask.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
-import { recordCrewTasks } from "../owners.ts";
+import { recordCrewTasks } from "../crew.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
 

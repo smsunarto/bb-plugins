@@ -57,7 +57,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   return {
     ...reportsTables(db),
     ...captainsTables(db),
-    ...taskOwnersTables(db, notices),
+    ...taskOwnersTables(db),
     ...crewTables(db),
     ...crewRulesTables(db),
     ...fallbacksAndServedTables(db),

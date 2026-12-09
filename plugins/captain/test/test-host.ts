@@ -1763,7 +1763,6 @@ export async function captainHost(options: FakeOptions = {}) {
   await server.ready;
   await server.audienceReady;
   await server.defaultsReady;
-  await server.ownersReady;
 
   /**
    * Reload the plugin as `bb plugin reload` does: same data.db, new instance.

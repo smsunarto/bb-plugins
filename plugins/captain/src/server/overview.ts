@@ -12,7 +12,6 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, isActive, joinCrew, taskPrefix } from "./crew.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
-import type { OwnerBackfill, OwnersState } from "./owners.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipLinkSource } from "./ship-data.ts";
@@ -57,58 +56,38 @@ export type CaptainTasks = {
   truncated: boolean;
   crewError: string | null;
   unavailable: string[];
-  /** Whether older tasks have been placed with their Captains yet (`owners.ts`). */
-  owners: OwnersState;
+  owners: "ready";
 };
-
-/** How long a tasks read waits on a running owner backfill before it answers as pending. */
-export const OWNERS_WAIT_MS = 5_000;
-
-/** The backfill as a tasks read sees it; with none, every owner is already recorded. */
-export type Owners = Pick<OwnerBackfill, "ensure" | "state">;
-const NO_BACKFILL: Owners = { ensure: () => Promise.resolve(), state: () => "ready" };
 
 /**
  * The open tasks the Captain owns in its repos (done and canceled left out),
- * with the crew thread on each. A Captain owns the tasks it created through
- * `bb captain create` or dispatched crew on (`owners.ts`); another Captain's
- * tasks in a shared project are left out. The read waits up to
- * `OWNERS_WAIT_MS` for the backfill that places tasks from before that record,
- * and says in `owners` whether it has finished. Ready to ship, then in review, in progress, todo and
- * backlog; the most recently updated first within each. The whole set is
- * ranked, then its top rows returned. A repo whose list fails is named and
- * the others listed; Tasks failing for every repo fails the read. A crew
- * failure keeps the tasks without their crew.
+ * with the crew thread on each. Ready to ship, then in review, in progress,
+ * todo and backlog; the most recently updated first within each.
  */
 export function captainTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
-  owners: Owners = NO_BACKFILL,
 ): Promise<CaptainTasks> {
-  return readCaptainTasks(deps, readCrew, captainId, owners, "open");
+  return readCaptainTasks(deps, readCrew, captainId, "open");
 }
 
 /**
  * The banner's narrow tasks read: only `in_progress` and `in_review` tasks
- * owned by this Captain, ranked with errored and needs-input rows first. Never
- * waits on owner backfill so the banner renders immediately and refreshes once
- * backfill finishes.
+ * owned by this Captain, ranked with errored and needs-input rows first.
  */
 export function captainActiveTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
-  owners: Owners = NO_BACKFILL,
 ): Promise<CaptainTasks> {
-  return readCaptainTasks(deps, readCrew, captainId, owners, "active");
+  return readCaptainTasks(deps, readCrew, captainId, "active");
 }
 
 async function readCaptainTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
-  owners: Owners,
   scope: TaskScope,
 ): Promise<CaptainTasks> {
   const crewRead = readCrew(captainId);
@@ -117,12 +96,7 @@ async function readCaptainTasks(
     ([threads, rows, error]) => ({ crew: joinCrew(deps, threads, rows), error }),
     (error: unknown) => ({ crew: [] as CrewThread[], error: (error as Error).message }),
   );
-  const [read] = await Promise.all([
-    readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]),
-    scope === "open"
-      ? settledWithin(owners.ensure(), OWNERS_WAIT_MS)
-      : (void owners.ensure().catch(() => undefined), Promise.resolve()),
-  ]);
+  const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
   const mine = ownedOf(deps, captainId, read.tasks);
   const fields = deps.issues.verdicts(mine);
   const joined = await crew;
@@ -152,7 +126,7 @@ async function readCaptainTasks(
     truncated: read.truncated,
     crewError: joined.error,
     unavailable: read.unavailable,
-    owners: owners.state(),
+    owners: "ready",
   };
 }
 
@@ -195,24 +169,19 @@ function withSourceControl(
 
 export type OwnedTasks = {
   tasks: TasksTask[];
-  /** Whether older tasks have been placed with their Captains yet (`owners.ts`). */
-  owners: OwnersState;
+  owners: "ready";
 };
 
 /**
- * Every task the Captain owns (`owners.ts`) in `statuses`, read from Tasks by
- * its recorded ids, so no project size can hide one. Kept to the Captain's
- * repos, as the Overview is. Waits up to `OWNERS_WAIT_MS` for the owner
- * backfill before reading the ids, and says in `owners` whether it finished.
- * Rejects when any read fails, so a partial list never looks complete.
+ * Every task the Captain owns in `statuses`, read from Tasks by its recorded
+ * ids, so no project size can hide one. Kept to the Captain's repos, as the
+ * Overview is. Rejects when any read fails, so a partial list never looks complete.
  */
 export async function ownedTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
   captainId: string,
   statuses: readonly string[],
-  owners: Owners = NO_BACKFILL,
 ): Promise<OwnedTasks> {
-  await settledWithin(owners.ensure(), OWNERS_WAIT_MS);
   const prefixes = new Set(
     (deps.registry.get(captainId)?.repos ?? []).map((repo) => repo.tasksProjectKey),
   );
@@ -232,7 +201,7 @@ export async function ownedTasks(
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
   }
-  return { tasks, owners: owners.state() };
+  return { tasks, owners: "ready" };
 }
 
 /** The tasks of a read the Captain owns, in the read's order. */
@@ -243,18 +212,6 @@ function ownedOf(
 ): TasksTask[] {
   const owned = deps.store.ownedTaskIds(captainId);
   return tasks.filter((task) => owned.has(task.id));
-}
-
-/** Wait for `promise` at most `ms`; never rejects. */
-async function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    promise.catch(() => undefined),
-    new Promise((resolve) => {
-      timer = setTimeout(resolve, ms);
-    }),
-  ]);
-  clearTimeout(timer);
 }
 
 type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: string[] };

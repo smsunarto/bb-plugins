@@ -534,9 +534,7 @@ describe("issue tables", () => {
     const store = openStore(bb);
     expect(tables()).toEqual(["crew_reports", "issue_threads", "issue_verdicts"]);
     expect(store.crewRole("thr_crew")).toMatchObject({ role: "implement", reportDueSince: 10 });
-    expect(store.allTaskOwners()).toEqual([
-      { captainId: "thr_captain", taskId: "task_1", taskKey: "BBP-1" },
-    ]);
+    expect(store.ownedTaskIds("thr_captain")).toEqual(new Set(["task_1"]));
     expect(store.issueThreadsOf(["thr_crew"])).toEqual([]);
     expect(store.verdictsOf(["task_1"])).toEqual(new Map());
     expect(store.latestReports(["thr_crew"])).toEqual([]);

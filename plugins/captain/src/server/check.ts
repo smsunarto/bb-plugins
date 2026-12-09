@@ -22,7 +22,7 @@ import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import { recordCrewTasks } from "./owners.ts";
+import { recordCrewTasks } from "./crew.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
 /**

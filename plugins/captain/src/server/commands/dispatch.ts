@@ -12,7 +12,7 @@ import {
   type PoolView,
   type RungChoice,
 } from "../ladder.ts";
-import { recordDispatched } from "../owners.ts";
+import { recordDispatched } from "../crew.ts";
 import type { Captain } from "../registry.ts";
 import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";

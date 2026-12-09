@@ -10,7 +10,7 @@ import {
 } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
-import { recordDispatched } from "./owners.ts";
+import { recordDispatched } from "./crew.ts";
 import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";

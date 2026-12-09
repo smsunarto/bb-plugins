@@ -16,7 +16,7 @@ import {
 import { withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
-import { recordDispatched } from "./owners.ts";
+import { recordDispatched } from "./crew.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";

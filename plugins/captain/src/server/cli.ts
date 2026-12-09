@@ -25,10 +25,9 @@ import { statusCommand } from "./commands/status.ts";
 import { taskListCommand, taskShowCommand, taskStatusCommand } from "./commands/task.ts";
 import { tellCommand } from "./commands/tell.ts";
 import { verdictCommand } from "./commands/verdict.ts";
-import type { Owners } from "./overview.ts";
 
 /** `bb captain …`: text output ids first by default, one compact object with `--json`. */
-export function captainCli(deps: CommandDeps, owners: Owners) {
+export function captainCli(deps: CommandDeps) {
   return defineCli({
     name: "captain",
     summary: "Run a Captain thread that directs crew threads across repos",
@@ -46,7 +45,7 @@ export function captainCli(deps: CommandDeps, owners: Owners) {
       verdict: verdictCommand(deps),
       report: reportCommand(deps),
       milestone: milestoneCommand(deps),
-      "task list": taskListCommand(deps, owners),
+      "task list": taskListCommand(deps),
       "task show": taskShowCommand(deps),
       "task status": taskStatusCommand(deps),
       tell: tellCommand(deps),

@@ -42,8 +42,6 @@ export const NOTICE = {
   captainHealth: (captainId: string, since: number) => `health:${captainId}:${since}`,
   reportHealth: (commentId: string) => `health:report:${commentId}`,
   answerHealth: (askId: string) => `health:answer:${askId}`,
-  /** The one-time backfill of `task_owners`, marked sent once it ran to the end. */
-  ownerBackfill: "owner-backfill",
   /** One built-in daily routine seeded once for a Captain; a removed default never comes back. */
   defaultRoutine: (threadId: string, key: string) => `default-routine:${threadId}:${key}`,
 } as const;

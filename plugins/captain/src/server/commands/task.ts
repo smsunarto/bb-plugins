@@ -2,10 +2,9 @@ import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag, sinceTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
 import { actingFor } from "../caller.ts";
-import { resolveTask, tasksOrRefuse } from "../crew.ts";
-import { type Owners, ownedTasks } from "../overview.ts";
+import { firstLine, resolveTask, tasksOrRefuse } from "../crew.ts";
+import { ownedTasks } from "../overview.ts";
 import { guard, Refusal, render } from "../output.ts";
-import { firstLine } from "../owners.ts";
 import { OPEN_STATUSES } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
 import { TasksError, type TasksComment, type TasksTaskPullRequests } from "../tasks-client.ts";
@@ -92,11 +91,11 @@ function parseStatuses(option: string | undefined): string[] {
   ]);
 }
 
-export function taskListCommand(deps: CommandDeps, owners: Owners) {
+export function taskListCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "List this Captain's own open tasks: key, status, priority and title",
     description:
-      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt, plus owners (pending until older tasks are placed with their Captains).",
+      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt, plus owners.",
     options: {
       status: {
         type: "string",
@@ -111,9 +110,7 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
       return guard("captain task list", json, async () => {
         const statuses = parseStatuses(input.options.status);
         const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
-        const read = await tasksOrRefuse(() =>
-          ownedTasks(deps, captain.threadId, statuses, owners),
-        );
+        const read = await tasksOrRefuse(() => ownedTasks(deps, captain.threadId, statuses));
         const tasks = read.tasks
           .map((task) => ({
             key: task.key,
