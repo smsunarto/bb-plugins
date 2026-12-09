@@ -297,7 +297,11 @@ class Parser {
     const commit = emptyCommit();
     commit.id = match[1]!;
     this.at++;
-    if (this.now()?.startsWith("Merge: ")) this.at++;
+    let isMerge = false;
+    if (this.now()?.startsWith("Merge: ")) {
+      isMerge = true;
+      this.at++;
+    }
     commit.author = this.expectLogField("Author");
     commit.authorName = nameOf(commit.author);
     commit.date = this.expectLogField("Date");
@@ -308,21 +312,33 @@ class Parser {
       this.at++;
     }
     if (this.now() === "") this.at++;
-    // git show's notes: a Notes: or Notes (ref): line, its text indented, then a blank line.
-    while (/^Notes(?: \(.+\))?:$/.test(this.now() ?? "")) {
-      this.at++;
-      while (this.now()?.startsWith("    ")) this.at++;
-      if (this.now() === "") this.at++;
-    }
+    this.skipLogNotes();
     if (/^diff --(?:cc|combined) /.test(this.now() ?? ""))
       this.fail("is part of a combined merge diff, which the diff view can't show");
-    if (!this.now()?.startsWith("diff --git "))
+    if (!this.now()?.startsWith("diff --git ")) {
+      if (isMerge && this.skipCleanMerge()) return;
       this.fail("starts a commit with no files, which the diff view can't show", start);
+    }
     this.commit = commit;
     // A commit ends at a blank line before the next commit line.
     this.readGitSections(() => this.now() === "" && LOG_START.test(this.lines[this.at + 1] ?? ""));
     if (this.now() === "") this.at++;
     this.pushCommit();
+  }
+
+  /** git show's notes: a Notes: or Notes (ref): line, its text indented, then a blank line. */
+  private skipLogNotes(): void {
+    while (/^Notes(?: \(.+\))?:$/.test(this.now() ?? "")) {
+      this.at++;
+      while (this.now()?.startsWith("    ")) this.at++;
+      if (this.now() === "") this.at++;
+    }
+  }
+
+  /** Clean merge commits in `git log -p` omit diffs entirely; advance to the next commit or EOF. */
+  private skipCleanMerge(): boolean {
+    while (this.now() === "") this.at++;
+    return this.atEnd() || LOG_START.test(this.now() ?? "");
   }
 
   private expectLogField(name: "Author" | "Date"): string {
@@ -706,9 +722,10 @@ class Parser {
     draft: Draft,
     header: number,
   ): void {
-    if (line === "" || line.startsWith(" ")) {
+    if (line === "" || line === "\r" || line.startsWith(" ")) {
       // Drawn as the context line it stands for, so the drawn lines match the header's counts.
       if (line === "") this.lines[this.at] = " ";
+      else if (line === "\r") this.lines[this.at] = " \r";
       left.old--;
       left.next--;
     } else if (line.startsWith("-")) {

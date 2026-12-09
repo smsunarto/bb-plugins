@@ -7,14 +7,21 @@
  * since history under a commit never changes.
  */
 import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { describeProblem, type Target } from "../core/change.ts";
 import { BASE_HISTORY_MAX, BASE_HISTORY_PAGE, type BaseCommit } from "../core/history.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { absoluteTime, cx, shortAge, shortId } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { COARSE_ROW_CLASS, DISCLOSURE, DisclosureChevron } from "./ui.tsx";
+import {
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  DISCLOSURE,
+  DisclosureChevron,
+  RelativeAge,
+} from "./ui.tsx";
+import { useActive } from "./surface-active.ts";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -31,7 +38,7 @@ function useHistoryWindow(from: string) {
   return { limit, grow };
 }
 
-function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
+function CommitRow({ commit }: { commit: BaseCommit }) {
   return (
     <li
       className="min-w-0 border-t border-border-hairline px-1 first:border-t-0"
@@ -39,7 +46,7 @@ function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
     >
       <Item size="row" className="min-w-0">
         <span
-          className="min-w-0 flex-1 truncate text-[12px] leading-4 text-foreground"
+          className="min-w-0 flex-1 truncate text-xs leading-4 text-foreground"
           title={commit.subject}
         >
           {commit.subject || "(no message)"}
@@ -55,19 +62,95 @@ function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
           dateTime={commit.createdAt}
           title={absoluteTime(commit.createdAt)}
         >
-          {shortAge(commit.createdAt, now)}
+          <RelativeAge every={30_000} render={(now) => shortAge(commit.createdAt, now)} />
         </time>
       </Item>
     </li>
   );
 }
 
-function History({ threadId, from, now }: { threadId: string; from: string; now: number }) {
+function HistoryProblem({
+  message,
+  fetching = false,
+  onRetry,
+  bordered = false,
+}: {
+  message: string;
+  fetching?: boolean;
+  onRetry: () => void;
+  bordered?: boolean;
+}) {
+  return (
+    <div
+      className={cx(
+        "flex min-w-0 flex-wrap items-center gap-2 px-3 py-2",
+        bordered && "border-t border-border-hairline",
+      )}
+    >
+      <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground">{message}</p>
+      <CompactButton
+        size="sm"
+        variant="outline"
+        className={COARSE_TARGET_CLASS}
+        disabled={fetching}
+        onClick={onRetry}
+      >
+        {fetching ? "Trying…" : "Try again"}
+      </CompactButton>
+    </div>
+  );
+}
+
+function HistoryFooter({
+  pageError,
+  more,
+  loadingMore,
+  fetching,
+  onRetry,
+  onGrow,
+}: {
+  pageError: string | null;
+  more: boolean;
+  loadingMore: boolean;
+  fetching: boolean;
+  onRetry: () => void;
+  onGrow: () => void;
+}) {
+  if (pageError) {
+    return (
+      <HistoryProblem
+        message={`Couldn't load earlier commits. ${pageError}`}
+        fetching={fetching}
+        onRetry={onRetry}
+        bordered
+      />
+    );
+  }
+  if (!more && !loadingMore) return null;
+  return (
+    <div className="border-t border-border-hairline px-3 py-2">
+      <CompactButton
+        size="sm"
+        variant="outline"
+        className={COARSE_TARGET_CLASS}
+        disabled={loadingMore}
+        aria-busy={loadingMore}
+        onClick={onGrow}
+      >
+        Show earlier commits
+      </CompactButton>
+    </div>
+  );
+}
+
+function History({ threadId, from }: { threadId: string; from: string }) {
+  const active = useActive();
   const { limit, grow } = useHistoryWindow(from);
   const query = useRpcQuery({
     contract: sourceControlContract,
     method: "baseHistory",
     input: { threadId, from, limit },
+    enabled: active,
   });
   // A longer page is a new read: the shorter list stays until it lands.
   const [shown, setShown] = useState<{ from: string; commits: BaseCommit[] } | null>(null);
@@ -76,27 +159,21 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
   if (fresh && (shown?.from !== from || shown.commits !== fresh))
     setShown({ from, commits: fresh });
   const commits = fresh ?? (shown?.from === from ? shown.commits : null);
-  if (answer && !answer.ok)
+  const onRetry = () => void query.refetch();
+  if (answer && !answer.ok) {
     return (
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
-        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
-          History unavailable. {describeProblem(answer.problem)}
-        </p>
-        <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
-          Try again
-        </CompactButton>
-      </div>
+      <HistoryProblem
+        message={`History unavailable. ${describeProblem(answer.problem)}`}
+        onRetry={onRetry}
+      />
     );
-  if (!commits)
+  }
+  if (!commits) {
     return query.error ? (
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
-        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
-          History failed to load. {query.error.message}
-        </p>
-        <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
-          Try again
-        </CompactButton>
-      </div>
+      <HistoryProblem
+        message={`History failed to load. ${query.error.message}`}
+        onRetry={onRetry}
+      />
     ) : (
       <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true" aria-label="Loading history">
         <Skeleton className="h-3 w-64 max-w-full" />
@@ -104,7 +181,10 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
         <Skeleton className="h-3 w-60 max-w-full" />
       </div>
     );
+  }
   const more = answer?.ok === true && answer.value.hasMore && limit < BASE_HISTORY_MAX;
+  const pageError = fresh === null && query.error ? query.error.message : null;
+  const loadingMore = fresh === null && !pageError && commits.length > 0;
   return (
     <>
       {commits.length === 0 ? (
@@ -112,37 +192,30 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
       ) : (
         <ul className="m-0 list-none p-0" aria-label="Before the common base">
           {commits.map((commit) => (
-            <CommitRow key={commit.id} commit={commit} now={now} />
+            <CommitRow key={commit.id} commit={commit} />
           ))}
         </ul>
       )}
-      {more || (fresh === null && commits.length > 0) ? (
-        <div className="border-t border-border-hairline px-3 py-2">
-          <CompactButton
-            size="sm"
-            variant="outline"
-            disabled={fresh === null}
-            aria-busy={fresh === null}
-            onClick={grow}
-          >
-            Show earlier commits
-          </CompactButton>
-        </div>
-      ) : null}
+      <HistoryFooter
+        pageError={pageError}
+        more={more}
+        loadingMore={loadingMore}
+        fetching={query.isFetching}
+        onRetry={onRetry}
+        onGrow={grow}
+      />
     </>
   );
 }
 
 /** A folded card under the branches: the common base, and the target's history on request. */
-export function BaseCard({
+export const BaseCard = memo(function BaseCard({
   threadId,
   target,
-  now,
   className,
 }: {
   threadId: string;
   target: Target & { base: NonNullable<Target["base"]> };
-  now: number;
   className: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -161,11 +234,21 @@ export function BaseCard({
                 <span className="min-w-0 truncate" title={base.subject}>
                   {base.subject || "(no message)"}
                 </span>
-                <code className="shrink-0 font-mono" translate="no">
+                <code
+                  className="min-w-0 truncate font-mono"
+                  translate="no"
+                  title={`${shortId(base.id)} on ${target.ref}`}
+                >
                   · {shortId(base.id)} on {target.ref}
                 </code>
                 {target.lastFetched ? (
-                  <span className="shrink-0">· fetched {shortAge(target.lastFetched, now)}</span>
+                  <span className="shrink-0 whitespace-nowrap">
+                    · fetched{" "}
+                    <RelativeAge
+                      every={30_000}
+                      render={(now) => shortAge(target.lastFetched!, now)}
+                    />
+                  </span>
                 ) : null}
               </span>
             </span>
@@ -175,9 +258,9 @@ export function BaseCard({
           <p className="m-0 px-3 pt-2 pb-1 text-[11px] leading-4 font-medium text-muted-foreground">
             Before the common base
           </p>
-          <History threadId={threadId} from={base.id} now={now} />
+          <History threadId={threadId} from={base.id} />
         </CollapsibleContent>
       </section>
     </Collapsible>
   );
-}
+});

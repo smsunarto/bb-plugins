@@ -16,8 +16,9 @@ import {
 } from "../core/change.ts";
 import { githubHome } from "../core/ids.ts";
 import type { Checkout } from "./checkout.ts";
-import { CommandFailedError, optionalGit, runBut, runGit } from "./cli.ts";
-import { byPath, MAX_PATCH_CHARS, showCommit } from "./git-workspace.ts";
+import { CommandFailedError, optionalGit, runBut } from "./cli.ts";
+import { defaultRemote } from "./config.ts";
+import { byPath, countCommits, lastFetched, MAX_PATCH_CHARS, showCommit } from "./git-workspace.ts";
 import {
   isoTime,
   parseWorkspace,
@@ -29,7 +30,14 @@ import {
   type ButCommit,
   type PatchSet,
 } from "./parse.ts";
-import { compareWithRemotes, splitRemoteRef, trackingRefs } from "./upstream.ts";
+import {
+  compareBranches,
+  projectRemotes,
+  splitRemoteRef,
+  trackingRefDetails,
+  type ProjectRemotes,
+  type TrackingRefInfo,
+} from "./upstream.ts";
 
 function commitOf(commit: ButCommit): Commit {
   return {
@@ -44,22 +52,6 @@ function commitOf(commit: ButCommit): Commit {
 function remoteOf(ref: string | undefined): Branch["remote"] {
   const split = splitRemoteRef(ref);
   return split ? { ref: `${split.remote}/${split.name}`, name: split.name } : null;
-}
-
-/** Commits on each side of `branch...remote`, which `but status` does not count. */
-async function aheadBehind(
-  cwd: string,
-  name: string,
-  remote: string,
-  signal: AbortSignal,
-): Promise<[number, number]> {
-  const output = await runGit(
-    cwd,
-    ["rev-list", "--left-right", "--count", `refs/heads/${name}...${remote}`, "--"],
-    signal,
-  ).catch(() => null);
-  const [ahead = 0, behind = 0] = output?.trim().split(/\s+/).map(Number) ?? [];
-  return [ahead, behind];
 }
 
 function branchOf(branch: ButBranch, remote: string | undefined, counts: [number, number]): Branch {
@@ -80,49 +72,89 @@ function branchOf(branch: ButBranch, remote: string | undefined, counts: [number
 }
 
 /**
- * The target's name. `but` 0.23 records it as `refs/heads/<name>` on the
- * push remote, older versions as `refs/remotes/<remote>/<name>`; without
- * either, it is `origin`'s default branch.
+ * The target's name, reusing already-read `projectRemotes` config (last-value-wins).
+ * `but` 0.23 records it as `refs/heads/<name>` on the push remote, older versions as
+ * `refs/remotes/<remote>/<name>`; without either, it falls back to the default remote's
+ * `HEAD`, `main`, or `master`.
  */
-async function targetRef(cwd: string, signal: AbortSignal): Promise<string> {
-  const settings =
-    (await optionalGit(
-      cwd,
-      ["config", "--get-regexp", "^gitbutler\\.project\\.(targetref|pushremote)$"],
-      signal,
-    )) ?? "";
-  const setting = (key: string) =>
-    settings
-      .split("\n")
-      .find((line) => line.startsWith(`${key} `))
-      ?.slice(key.length + 1)
-      .trim() ?? "";
-  const configured = setting("gitbutler.project.targetref");
-  if (configured.startsWith("refs/remotes/")) return configured.slice("refs/remotes/".length);
-  if (configured.startsWith("refs/heads/")) {
-    const remote = setting("gitbutler.project.pushremote") || "origin";
-    return `${remote}/${configured.slice("refs/heads/".length)}`;
+async function targetRef(
+  cwd: string,
+  project: ProjectRemotes,
+  signal: AbortSignal,
+): Promise<{ ref: string; fullRef: string | null }> {
+  const configured = project.targetRef;
+  if (configured.startsWith("refs/remotes/")) {
+    return { ref: configured.slice("refs/remotes/".length), fullRef: configured };
   }
-  const fallback = await optionalGit(
+  if (configured.startsWith("refs/heads/")) {
+    const remote =
+      project.configuredPushRemote ||
+      project.targetRemote ||
+      defaultRemote(project.remotes.keys()) ||
+      "origin";
+    const branch = configured.slice("refs/heads/".length);
+    return { ref: `${remote}/${branch}`, fullRef: `refs/remotes/${remote}/${branch}` };
+  }
+  const home = defaultRemote(project.remotes.keys()) ?? "origin";
+  const head = await optionalGit(cwd, ["symbolic-ref", "-q", `refs/remotes/${home}/HEAD`], signal);
+  if (head?.startsWith("refs/remotes/")) {
+    return { ref: head.slice("refs/remotes/".length), fullRef: head };
+  }
+  for (const name of ["main", "master"]) {
+    const candidate = `refs/remotes/${home}/${name}`;
+    const sha = await optionalGit(
+      cwd,
+      ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`],
+      signal,
+    );
+    if (sha) return { ref: `${home}/${name}`, fullRef: candidate };
+  }
+  return { ref: "target", fullRef: null };
+}
+
+async function targetOf(
+  checkout: Checkout,
+  board: ButBoard,
+  upstreamPresent: boolean,
+  project: ProjectRemotes,
+  signal: AbortSignal,
+): Promise<Target | null> {
+  const cwd = checkout.path;
+  const base = board.base
+    ? { id: board.base.commitId, subject: subjectOf(board.base.message) }
+    : null;
+  if (board.upstream) {
+    const { ref } = await targetRef(cwd, project, signal);
+    return {
+      ref,
+      head: board.upstream.latest?.commitId ?? null,
+      behind: board.upstream.behind,
+      base,
+      lastFetched: isoTime(board.upstream.lastFetched),
+    };
+  }
+  // `upstreamState: null` explicitly says there is no target; only compute via git when omitted.
+  if (upstreamPresent) return null;
+  const { ref, fullRef } = await targetRef(cwd, project, signal);
+  if (!fullRef) return null;
+  const head = await optionalGit(
     cwd,
-    ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+    ["rev-parse", "--verify", "--quiet", `${fullRef}^{commit}`],
     signal,
   );
-  return fallback?.replace(/^refs\/remotes\//, "") ?? "target";
+  if (!head) return null;
+  const [behind, fetched] = await Promise.all([
+    board.base
+      ? countCommits(cwd, `${board.base.commitId}..${head}`, signal, {
+          commonDir: checkout.commonDir,
+        })
+      : 0,
+    lastFetched(checkout.commonDir),
+  ]);
+  return { ref, head, behind, base, lastFetched: fetched };
 }
 
-async function targetOf(cwd: string, board: ButBoard, signal: AbortSignal): Promise<Target | null> {
-  if (!board.upstream) return null;
-  return {
-    ref: await targetRef(cwd, signal),
-    head: board.upstream.latest?.commitId ?? null,
-    behind: board.upstream.behind,
-    base: board.base ? { id: board.base.commitId, subject: subjectOf(board.base.message) } : null,
-    lastFetched: isoTime(board.upstream.lastFetched),
-  };
-}
-
-/** The workspace `payload` (`but status -u --json`) describes, with git's comparison added. */
+/** The workspace `payload` (`but status --json`) describes, with git's comparison added. */
 export async function workspaceFromStatus(
   checkout: Checkout,
   payload: unknown,
@@ -130,27 +162,19 @@ export async function workspaceFromStatus(
 ): Promise<WorkspaceValue> {
   const cwd = checkout.path;
   const parsed = parseWorkspace(payload);
+  const upstreamPresent = hasUpstreamState(payload);
   const names = parsed.stacks.flatMap((stack) => stack.branches.map((branch) => branch.name));
-  const tracking = await trackingRefs(cwd, names, signal).catch((error: unknown) => {
+  const project = await projectRemotes(cwd, signal);
+  const tracking = await trackingRefDetails(cwd, names, signal, project).catch((error: unknown) => {
     if (signal.aborted) throw error;
-    return new Map<string, string>();
+    return new Map<string, TrackingRefInfo>();
   });
-  const [board, counts, target] = await Promise.all([
-    // Without the comparison the branches keep GitButler's own labels.
-    compareWithRemotes(cwd, parsed, signal, tracking).catch((error: unknown) => {
+  const [{ board, counts }, target] = await Promise.all([
+    compareBranches(cwd, checkout.commonDir, parsed, signal, tracking).catch((error: unknown) => {
       if (signal.aborted) throw error;
-      return parsed;
+      return { board: parsed, counts: new Map<string, [number, number]>() };
     }),
-    Promise.all(
-      names.map(async (name) => {
-        const remote = tracking.get(name);
-        const counts: [number, number] = remote
-          ? await aheadBehind(cwd, name, remote, signal)
-          : [0, 0];
-        return [name, counts] as const;
-      }),
-    ).then((entries) => new Map(entries)),
-    targetOf(cwd, parsed, signal),
+    targetOf(checkout, parsed, upstreamPresent, project, signal),
   ]);
   const unassigned = byPath(board.unassignedChanges);
   const assigned = board.stacks.map((stack) => byPath(stack.assignedChanges));
@@ -170,7 +194,7 @@ export async function workspaceFromStatus(
     stacks: board.stacks.map((stack, index) => ({
       key: stack.key,
       branches: stack.branches.map((branch) =>
-        branchOf(branch, tracking.get(branch.name), counts.get(branch.name) ?? [0, 0]),
+        branchOf(branch, tracking.get(branch.name)?.ref, counts.get(branch.name) ?? [0, 0]),
       ),
       assigned: assigned[index]!.slice(0, MAX_UNCOMMITTED),
     })),
@@ -179,17 +203,15 @@ export async function workspaceFromStatus(
 }
 
 /**
- * One call carries the whole workspace. `but` 0.23 reports the target's
- * `upstreamState` in plain `status`; `-u` adds only a per-branch merge
- * simulation nothing here reads, which took 23 s on a large Unity checkout and
- * pushed the read past the host deadline. Older versions without it get `-u`.
+ * One call carries the whole workspace. Never falls back to `but status -u`
+ * (which simulates per-branch merges and took 23 s on large repos); if an
+ * older `but` omits `upstreamState`, `targetOf` computes it with cheap git calls.
  */
 export async function readButWorkspace(
   checkout: Checkout,
   signal: AbortSignal,
 ): Promise<WorkspaceValue> {
-  let payload = await runBut(checkout.path, ["status"], signal);
-  if (!hasUpstreamState(payload)) payload = await runBut(checkout.path, ["status", "-u"], signal);
+  const payload = await runBut(checkout.path, ["status"], signal);
   return workspaceFromStatus(checkout, payload, signal);
 }
 

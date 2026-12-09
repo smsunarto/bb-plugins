@@ -43,19 +43,27 @@ type Phase =
   | { at: "failed"; problem: string }
   | { at: "elsewhere"; number: number };
 
-export function PullRequestTab({ threadId, pr }: { threadId: string; pr: PrRef }) {
+export function PullRequestTab({
+  threadId,
+  pr,
+  visible = true,
+}: {
+  threadId: string;
+  pr: PrRef;
+  visible?: boolean;
+}) {
   const lookup = prLookup(pr);
   const rpc = useRpc<typeof sourceControlContract>();
   const [state, setPhase] = useState<Phase>(() => start(lookup, threadId));
   const key = state.at === "looking" ? state.key : null;
-  const needsLookup = state.at === "looking" && key === null;
+  const needsLookup = visible && state.at === "looking" && key === null;
 
   const keys = useMemo(() => (key ? [key] : []), [key]);
   const { data, error, isFetching, refetch } = useRpcQuery({
     contract: sourceControlContract,
     method: "changeDetail",
     input: { keys, prNumber: pr.number, threadId },
-    enabled: key !== null,
+    enabled: visible && key !== null,
   });
   const [validatedKey, setValidatedKey] = useState<ChangeKey | null>(null);
   // Validate by PR number, and wait for the request before using any cached verdict.
@@ -68,10 +76,10 @@ export function PullRequestTab({ threadId, pr }: { threadId: string; pr: PrRef }
   }, [reviewProblem, detail, pr.number]);
   const phase = state.at === "opened" || verdict?.at === "opened" ? state : (verdict ?? state);
 
-  // On enable the SDK normally fetches. Force a read only if it kept a cached answer idle.
-  const needsRefetch = useEffectEvent(() => data !== undefined && !isFetching);
+  // On enable the SDK normally fetches. Force a read if it kept a cached answer or prior error idle.
+  const needsRefetch = useEffectEvent(() => (data !== undefined || error !== null) && !isFetching);
   useEffect(() => {
-    if (!key) return;
+    if (!visible || !key) return;
     let live = true;
     void (async () => {
       await (needsRefetch() ? refetch() : undefined);
@@ -80,10 +88,10 @@ export function PullRequestTab({ threadId, pr }: { threadId: string; pr: PrRef }
     return () => {
       live = false;
     };
-  }, [key, refetch]);
+  }, [visible, key, refetch]);
 
   // Give the GitHub lookup and the first Change read their own deadlines.
-  const looking = phase.at === "looking";
+  const looking = visible && phase.at === "looking";
   useEffect(() => {
     if (!looking) return;
     const timer = setTimeout(
@@ -175,7 +183,7 @@ function PullRequestTabView({
       data-bb-plugin="source-control"
       data-testid="sc-pull-request-tab"
       // Safe centring: a short panel scrolls the content instead of clipping its top.
-      className="h-full justify-center-safe overflow-auto"
+      className="h-full justify-center-safe overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <EmptyHeader className="w-full">
         <EmptyTitle className="w-full" translate="no">

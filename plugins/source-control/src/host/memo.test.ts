@@ -92,3 +92,72 @@ test("a background read begun after a Retry answered runs its own read, not one 
   old.answer("pre-Retry");
   expect(await next).toBe("current");
 });
+
+test("scoped forget(commonDir) evicts only that repository and preserves unrelated in-flight reads", async () => {
+  vi.useFakeTimers();
+  const repoA = slowRead();
+  const repoB = slowRead();
+  const aLeft = new AbortController();
+  const bLeft = new AbortController();
+  share("k-repo-a", aLeft.signal, repoA.load, undefined, "/repo-a/.git").catch(() => undefined);
+  share("k-repo-b", bLeft.signal, repoB.load, undefined, "/repo-b/.git").catch(() => undefined);
+  aLeft.abort();
+  bLeft.abort();
+
+  // Forgetting repo A aborts repo A's lingering read, leaving repo B's untouched for its resend.
+  forget("/repo-a/.git");
+  expect(repoA.started[0]!.aborted).toBe(true);
+  expect(repoB.started[0]!.aborted).toBe(false);
+
+  const resendB = share(
+    "k-repo-b",
+    new AbortController().signal,
+    repoB.load,
+    undefined,
+    "/repo-b/.git",
+  );
+  repoB.answer("b-result");
+  await expect(resendB).resolves.toBe("b-result");
+  expect(repoB.started).toHaveLength(1);
+});
+
+test("scoped forget catches reads whose scope is tagged after forget ran", async () => {
+  vi.useFakeTimers();
+  let tagScope: (dir: string) => void = () => {};
+  const controller = new AbortController();
+  let aborted = false;
+  const first = share("k-late-scope", controller.signal, (signal, setScope) => {
+    tagScope = setScope;
+    signal.addEventListener("abort", () => {
+      aborted = true;
+    });
+    return new Promise<string>(() => {});
+  });
+  first.catch(() => undefined);
+
+  forget("/repo-late/.git");
+  // Now resolveCheckout finishes and tags the scope after forget already happened.
+  tagScope("/repo-late/.git");
+  // Next caller starts a fresh read rather than joining the stale one.
+  const next = share("k-late-scope", new AbortController().signal, async () => "fresh");
+  expect(await next).toBe("fresh");
+  // Once the stale caller leaves, the evicted read aborts immediately without lingering.
+  controller.abort();
+  expect(aborted).toBe(true);
+});
+
+test("fresh read replacing a lingering read aborts the old one immediately", () => {
+  vi.useFakeTimers();
+  const old = slowRead();
+  const caller = new AbortController();
+  share("k-replace-linger", caller.signal, old.load).catch(() => undefined);
+  caller.abort();
+  expect(old.started[0]!.aborted).toBe(false);
+
+  const fresh = slowRead();
+  share("k-replace-linger", new AbortController().signal, fresh.load, "retry-2").catch(
+    () => undefined,
+  );
+  expect(old.started[0]!.aborted).toBe(true);
+  expect(fresh.started[0]!.aborted).toBe(false);
+});

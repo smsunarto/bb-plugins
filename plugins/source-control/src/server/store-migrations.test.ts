@@ -153,3 +153,54 @@ test.each([BEFORE_BRANCH_INDEX, BEFORE_NULL_BRANCH_BACKFILL])(
     expect(store.lastChange("observed")).toMatchObject({ key, inferred: false });
   },
 );
+
+test("upgrading adds the batch_by_thread expression index and uses it for thread lookups", () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS.slice(0, MIGRATIONS.length - 1));
+  const key = "gh:acme/api:acme:feat" as ChangeKey;
+  db.prepare(
+    `INSERT INTO batch (id, change_key, created_at, json, payload) VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    "b-1",
+    key,
+    1,
+    JSON.stringify({
+      id: "b-1",
+      destination: "agent",
+      target: { kind: "thread", threadId: "thr-batch" },
+      head: "abc1234",
+      itemIds: [],
+      draftIds: [],
+      state: "sent",
+      problem: null,
+      createdAt: 1,
+      sentAt: 2,
+      threadId: "thr-batch",
+      url: null,
+    }),
+    "null",
+  );
+  const prepare = vi.spyOn(db, "prepare");
+  onTestFinished(() => {
+    prepare.mockRestore();
+  });
+  const store = openStore(bb);
+  expect(store.hasBatchForThread("thr-batch")).toBe(true);
+  expect(store.hasBatchForThread("thr-other")).toBe(false);
+  expect(store.changesSentTo("thr-batch")).toEqual([key]);
+  expect(store.changesSentTo("thr-other")).toEqual([]);
+
+  const query = prepare.mock.calls
+    .map(([sql]) => sql)
+    .find((sql) => sql.includes("SELECT DISTINCT change_key FROM batch"));
+  expect(query).toBeDefined();
+  if (!query) return;
+  const plan = db
+    .prepare<[string], { detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+    .all("thr-batch");
+  expect(plan.map((step) => step.detail).join("\n")).toMatch(
+    /SEARCH batch USING INDEX batch_by_thread/,
+  );
+});

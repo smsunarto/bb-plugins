@@ -18,8 +18,10 @@ import {
   type PluginSidebarThread,
   type PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { PullRequestLink } from "./open-pull-request.tsx";
+import { useSeen } from "./chat-card.tsx";
+import { useSurfaceActive } from "./surface-active.ts";
 import {
   canStillLand,
   commitKey,
@@ -35,11 +37,18 @@ import {
   type PrRef,
 } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Item } from "@bb-plugins/ui/item";
 import { cx } from "./format.ts";
-import { COARSE_TARGET_CLASS } from "./ui.tsx";
+import {
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  Pending,
+  RETRY_ROW_CLASS,
+  RetryButton,
+  SourceControlTooltips,
+} from "./ui.tsx";
 
 /** bb's own Archive, which the sidebar calls Settle. */
 const ARCHIVE_KEYS = ["bb--core/archive"];
@@ -73,12 +82,16 @@ export function LandedDirective({ attributes, source, message }: PluginMessageDi
       <code
         data-bb-plugin="source-control"
         data-testid="sc-landed-invalid"
-        className="font-mono text-[12px] leading-4 break-all text-muted-foreground"
+        className="font-mono text-xs leading-4 break-all text-muted-foreground"
       >
         {source}
       </code>
     );
-  return <LandedCard target={target} threadId={message.threadId} />;
+  return (
+    <SourceControlTooltips>
+      <LandedCard target={target} threadId={message.threadId} />
+    </SourceControlTooltips>
+  );
 }
 
 type Read =
@@ -87,18 +100,26 @@ type Read =
   | { state: "failed"; message: string };
 
 /** GitHub's read of the card's list, again each minute while something can still land. */
-function useLanded(target: LandedListed, threadId: string) {
+function useLanded(target: LandedListed, threadId: string, active: boolean) {
   const rpc = useRpc<typeof sourceControlContract>();
   const [read, setRead] = useState<Read>({ state: "loading" });
+  const [retrying, setRetrying] = useState(false);
   // A hand-written card names no account: the server reads it as the thread's own host can.
   const input = JSON.stringify(target.account === null ? { ...target, threadId } : target);
   const [attempt, setAttempt] = useState(0);
   // A retry is a new request for the same target, so the effect reruns on it.
   const request = useMemo(() => ({ input, attempt }), [input, attempt]);
+  const settledRef = useRef<{ input: string; settled: boolean }>({ input, settled: false });
   useEffect(() => {
+    if (settledRef.current.input !== request.input) {
+      settledRef.current = { input: request.input, settled: false };
+    }
+    if (!active) return;
+    if (settledRef.current.settled && request.attempt === 0) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
+      setRetrying(true);
       try {
         const answer = await rpc.call(
           "landedCard",
@@ -107,7 +128,9 @@ function useLanded(target: LandedListed, threadId: string) {
         if (!live) return;
         if (answer.ok) {
           setRead({ state: "ready", landed: answer.landed });
-          if (canStillLand(answer.landed)) timer = setTimeout(load, POLL_MS);
+          const still = canStillLand(answer.landed);
+          settledRef.current = { input: request.input, settled: !still };
+          if (still) timer = setTimeout(load, POLL_MS);
           return;
         }
         setRead((before) =>
@@ -116,10 +139,16 @@ function useLanded(target: LandedListed, threadId: string) {
         if (answer.away) timer = setTimeout(load, POLL_MS);
       } catch (error) {
         if (live)
-          setRead({
-            state: "failed",
-            message: error instanceof Error ? error.message : String(error),
-          });
+          setRead((before) =>
+            before.state === "ready"
+              ? before
+              : {
+                  state: "failed",
+                  message: error instanceof Error ? error.message : String(error),
+                },
+          );
+      } finally {
+        if (live) setRetrying(false);
       }
     };
     void load();
@@ -127,33 +156,40 @@ function useLanded(target: LandedListed, threadId: string) {
       live = false;
       clearTimeout(timer);
     };
-  }, [rpc, request]);
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { read, retry };
+  }, [rpc, request, active]);
+  const retry = useCallback(() => {
+    settledRef.current = { input, settled: false };
+    setAttempt((n) => n + 1);
+  }, [input]);
+  return { read, retrying, retry };
 }
 
 function LandedCard({ target, threadId }: { target: LandedListed; threadId: string }) {
-  const { read, retry } = useLanded(target, threadId);
+  const root = useRef<HTMLElement>(null);
+  const visible = useSeen(root);
+  const active = useSurfaceActive(visible);
+  const { read, retrying, retry } = useLanded(target, threadId, active);
   const data = read.state === "ready" ? read.landed : undefined;
   const failed = read.state === "failed";
   const look = landedLook(read, target.prs.length + target.commits.length);
   return (
     <section
+      ref={root}
       data-bb-plugin="source-control"
       data-testid="sc-landed-card"
       aria-label="Landed work"
-      className="my-3 w-full max-w-[576px] overflow-hidden rounded-[8px] border border-solid border-border bg-background text-[12px] leading-4 text-foreground"
+      className="my-3 w-full max-w-[576px] overflow-hidden rounded-lg border border-solid border-border bg-background text-xs leading-4 text-foreground"
     >
       <div className="flex items-start gap-2 p-3 pb-2">
         <Icon name={look.icon} className={cx("size-4 shrink-0", look.iconTone)} aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span>Source Control</span>
-            <span aria-live="polite" className={look.textTone}>
+            <span className="whitespace-nowrap">Source Control</span>
+            <span aria-live="polite" className={cx("whitespace-nowrap", look.textTone)}>
               {look.status}
             </span>
           </div>
-          <h3 className="m-0 mt-1 text-[12px] font-medium">
+          <h3 className="m-0 mt-1 truncate text-xs font-medium">
             {[counted(target.prs.length, "pull request"), counted(target.commits.length, "commit")]
               .filter(Boolean)
               .join(" · ")}
@@ -179,17 +215,9 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
       </ul>
       {read.state === "failed" ? (
         <Alert variant="warning" className="mx-3 my-2 w-auto">
-          <AlertDescription>
-            {failedText(read.message)}{" "}
-            <Button
-              variant="link"
-              size="sm"
-              // A 44px target under a finger, around the inline link.
-              className="relative h-auto p-0 text-[12px] underline max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:-inset-x-2 max-md:pointer-coarse:after:-inset-y-2.5"
-              onClick={retry}
-            >
-              Retry
-            </Button>
+          <AlertDescription className={cx("flex min-w-0 items-center gap-2", RETRY_ROW_CLASS)}>
+            <span className="min-w-0 flex-1">{failedText(read.message)}</span>
+            <RetryButton pending={retrying} onClick={retry} name="Retry checking landed work" />
           </AlertDescription>
         </Alert>
       ) : null}
@@ -252,7 +280,7 @@ function PrRow({
   const label = read?.title ?? prKey(refValue);
   return (
     <li>
-      <Item asChild size="row" className="min-w-0 no-underline">
+      <Item asChild size="row" className={cx("min-w-0 no-underline", COARSE_ROW_CLASS)}>
         <PullRequestLink threadId={threadId} href={read?.url ?? prUrl(refValue)}>
           <Icon
             name={read ? PR_ICONS[read.state] : "GitPullRequest"}
@@ -275,7 +303,7 @@ function CommitRow({ refValue, read }: { refValue: CommitRef; read?: Landed["com
   const label = read?.headline ?? commitKey(refValue);
   return (
     <li>
-      <Item asChild size="row" className="min-w-0 no-underline">
+      <Item asChild size="row" className={cx("min-w-0 no-underline", COARSE_ROW_CLASS)}>
         <UrlLink
           href={
             read?.url ??
@@ -308,7 +336,13 @@ type StoredThread = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["get"]>>;
  * cleanup and Undo toast all apply. The sidebar's live list answers for an
  * active thread; a thread missing from it is read from bb.
  */
-function SettleButton({ threadId, unverified }: { threadId: string; unverified: boolean }) {
+const SettleButton = memo(function SettleButton({
+  threadId,
+  unverified,
+}: {
+  threadId: string;
+  unverified: boolean;
+}) {
   const sidebar = useSidebarThreads();
   const row = sidebar.threads.find((each) => each.id === threadId);
   const sdk = useSdk();
@@ -362,7 +396,7 @@ function SettleButton({ threadId, unverified }: { threadId: string; unverified: 
       {settled ? <Icon name="Check" className="size-3" aria-hidden /> : null}
     </CompactButton>
   );
-}
+});
 
 /** A Captain thread stays open: Settle shows, disabled, with the reason under it. */
 function StaysOpenButton() {
@@ -419,7 +453,7 @@ function ArchiveButton({
       }}
     >
       {unverified ? "Settle anyway" : "Settle thread"}
-      <Icon name="Check" className="size-3" aria-hidden />
+      <Pending pending={running} icon="Check" />
     </CompactButton>
   );
 }

@@ -35,20 +35,33 @@ const policyAnswer = z.object({
   }),
 });
 
+/** A merge may take GitHub longer than a read; past this its outcome is unknown. */
+const MERGE_TIMEOUT_MS = 60_000;
+
 /** Fresh repository policy and the acting account's merge permission for one pull request. */
 export async function readMergePolicy(
   exec: Exec,
   target: { repo: Repo; number: number },
   signal?: AbortSignal,
 ): Promise<MergePolicy> {
-  const { repository } = policyAnswer.parse(
-    await graphql(
-      exec,
-      POLICY_QUERY,
-      { owner: target.repo.owner, name: target.repo.name, number: target.number },
-      signal,
-    ),
+  const raw = await graphql<{ repository?: { pullRequest?: unknown } | null }>(
+    exec,
+    POLICY_QUERY,
+    { owner: target.repo.owner, name: target.repo.name, number: target.number },
+    signal,
+    { hasData: (data) => data.repository?.pullRequest != null },
   );
+  if (!raw.repository?.pullRequest) {
+    throw new GhError(
+      "not-found",
+      `GitHub has no pull request ${target.repo.owner}/${target.repo.name}#${target.number}.`,
+    );
+  }
+  const parsed = policyAnswer.safeParse(raw);
+  if (!parsed.success) {
+    throw new GhError("failed", "GitHub answered the merge policy in a way not understood.");
+  }
+  const { repository } = parsed.data;
   const methods: MergeMethod[] = [];
   if (repository.mergeCommitAllowed) methods.push("merge");
   if (repository.squashMergeAllowed) methods.push("squash");
@@ -123,12 +136,17 @@ export async function mergeAt(
   const path = `repos/${write.repo.owner}/${write.repo.name}/pulls/${write.number}/merge`;
   const result = await exec(["api", "--method", "PUT", path, "--input", "-"], {
     stdin: JSON.stringify({ sha: write.expectedHead, merge_method: write.method }),
+    timeoutMs: MERGE_TIMEOUT_MS,
     ...(signal ? { signal } : {}),
   });
   if (result.code !== 0 || result.failure) throw classifyFailure(result);
-  const answer = z
-    .object({ merged: z.boolean(), message: z.string() })
-    .safeParse(JSON.parse(result.stdout || "{}"));
+  let body: unknown;
+  try {
+    body = JSON.parse(result.stdout || "{}");
+  } catch {
+    throw new GhError("failed", "GitHub answered the merge in a way not understood.");
+  }
+  const answer = z.object({ merged: z.boolean(), message: z.string() }).safeParse(body);
   if (!answer.success)
     throw new GhError("failed", "GitHub answered the merge in a way not understood.");
   if (!answer.data.merged) throw new GhError("failed", answer.data.message);

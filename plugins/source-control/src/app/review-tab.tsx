@@ -6,10 +6,12 @@
  */
 import {
   experimental_useAppPanel as useAppPanel,
+  experimental_useTabVisible as useTabVisible,
   type ExperimentalThreadActionTabProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { ChangeKey } from "../core/ids.ts";
+import { prKey } from "../core/watch.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
 import { reviewTabParams, setPlace, useOpenReview, useTabPlace } from "./open-review.ts";
@@ -18,13 +20,38 @@ import { PanelReview } from "./page/review-page.tsx";
 import { SOURCE_CONTROL_TAB } from "./thread-info.tsx";
 import { pullRequestTabParams } from "./open-pull-request.tsx";
 import { PullRequestTab } from "./pull-request-tab.tsx";
+import { SurfaceActive, useSurfaceActive } from "./surface-active.ts";
+import { SourceControlTooltips } from "./ui.tsx";
 
 export function ReviewTab({ threadId, params }: ExperimentalThreadActionTabProps) {
+  const visible = useTabVisible();
+  const active = useSurfaceActive(visible);
+  const [activated, setActivated] = useState(visible);
+  if (visible && !activated) setActivated(true);
   const pullRequest = pullRequestTabParams(params);
-  if (pullRequest) return <PullRequestTab threadId={threadId} pr={pullRequest.ref} />;
+  if (pullRequest)
+    return (
+      <SourceControlTooltips>
+        <SurfaceActive.Provider value={active}>
+          <PullRequestTab
+            key={prKey(pullRequest.ref)}
+            threadId={threadId}
+            pr={pullRequest.ref}
+            visible={visible}
+          />
+        </SurfaceActive.Provider>
+      </SourceControlTooltips>
+    );
   const parsed = reviewTabParams(params);
   if (!parsed) return <NoChange />;
-  return <ChangeReview threadId={threadId} changeKey={parsed.key} />;
+  if (!activated) return null;
+  return (
+    <SourceControlTooltips>
+      <SurfaceActive.Provider value={active}>
+        <ChangeReview threadId={threadId} changeKey={parsed.key} />
+      </SurfaceActive.Provider>
+    </SourceControlTooltips>
+  );
 }
 
 function ChangeReview({ threadId, changeKey }: { threadId: string; changeKey: ChangeKey }) {

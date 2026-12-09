@@ -34,7 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
-import { Pending } from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Pending } from "./ui.tsx";
 import { cn } from "@bb-plugins/ui/utils";
 
 /** The pull request as the reader saw it when they chose to merge. */
@@ -168,6 +168,37 @@ export function useMergePhase(pullRequest: PullRequestRef | null): MergePhase {
 export function resetMergeRuns() {
   runs.clear();
   for (const listener of listeners) listener();
+}
+
+/**
+ * Runs a merge for `target` while reflecting its phase (`merging` -> `merged`,
+ * or cleared on refusal/throw) in the shared `runs` registry so every surface
+ * stays in sync and prevents duplicate concurrent merges of the same pull request.
+ */
+export async function runTrackedMerge(
+  target: MergeTarget,
+  submit: SubmitMerge,
+  method: MergeMethod = "squash",
+): Promise<ForgeResult> {
+  const key = runKey(target);
+  const existing = runs.get(key);
+  if (existing?.phase === "merged") return { status: "upToDate" };
+  if (existing?.phase === "merging") {
+    return { status: "conflict", detail: `Merge already in progress for #${target.number}.` };
+  }
+  setRun(key, { phase: "merging" });
+  try {
+    const result = await submit(target, method);
+    if (result.status === "done" || result.status === "upToDate") {
+      setRun(key, { phase: "merged" });
+    } else {
+      setRun(key, null);
+    }
+    return result;
+  } catch (error) {
+    setRun(key, null);
+    throw error;
+  }
 }
 
 /**
@@ -384,12 +415,18 @@ export function MergeDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <CompactButton size="sm" variant="outline" onClick={onClose}>
+          <CompactButton
+            size="sm"
+            variant="outline"
+            className={COARSE_TARGET_CLASS}
+            onClick={onClose}
+          >
             Cancel
           </CompactButton>
           <CompactButton
             size="sm"
             variant="default"
+            className={COARSE_TARGET_CLASS}
             data-testid="sc-merge-confirm"
             onClick={() => {
               onConfirm();

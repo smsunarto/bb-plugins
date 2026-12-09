@@ -120,17 +120,36 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
     return running;
   }
 
-  async function requestsAt(placement: Placement): Promise<PublishRequest[]> {
+  async function requestsAt(
+    placement: Placement,
+    options: { strict?: boolean } = {},
+  ): Promise<PublishRequest[]> {
     const entries = (await bb.storage.kv.get<Entry[]>(kvKey(placement))) ?? [];
-    const found = await Promise.all(
+    if (entries.length === 0) return [];
+    const results = await Promise.all(
       entries.map(async (entry) => {
-        const running = await live(entry.threadId);
-        return running === null
-          ? null
-          : { branch: entry.branch, threadId: entry.threadId, running };
+        try {
+          const running = await live(entry.threadId);
+          return running === null
+            ? ({ status: "dead", entry } as const)
+            : ({
+                status: "live",
+                entry,
+                request: { branch: entry.branch, threadId: entry.threadId, running },
+              } as const);
+        } catch (error) {
+          if (options.strict) throw error;
+          // Transient per-entry error: keep the entry in KV rather than dropping a live child.
+          return { status: "error", entry } as const;
+        }
       }),
     );
-    return found.filter((request) => request !== null);
+    const deadCount = results.filter((item) => item.status === "dead").length;
+    if (deadCount > 0) {
+      const kept = results.filter((item) => item.status !== "dead").map((item) => item.entry);
+      await bb.storage.kv.set(kvKey(placement), kept).catch(() => undefined);
+    }
+    return results.flatMap((item) => (item.status === "live" ? [item.request] : []));
   }
 
   /** Where the thread's branch is, and why Create PR cannot start there, if it cannot. */
@@ -190,15 +209,18 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
      * running for it. Refused when the branch moved or left the checkout.
      */
     create(threadId: string, branch: string, head: string): Promise<PublishResult> {
-      const found = locate(threadId, branch, head);
-      if (found.refused !== null) return Promise.resolve({ ok: false, message: found.refused });
-      const { placement, workspace } = found;
-      const key = kvKey(placement);
+      const initial = locate(threadId, branch, head);
+      if (initial.refused !== null) return Promise.resolve({ ok: false, message: initial.refused });
+      const key = kvKey(initial.placement);
       const claim = (claims.get(key) ?? Promise.resolve(null))
         .catch(() => null)
         .then(async (): Promise<PublishResult> => {
           try {
-            const running = (await requestsAt(placement)).find(
+            // Re-check inside the checkout lock in case the branch or head moved while queued.
+            const current = locate(threadId, branch, head);
+            if (current.refused !== null) return { ok: false, message: current.refused };
+            const { placement, workspace } = current;
+            const running = (await requestsAt(placement, { strict: true })).find(
               (request) => request.branch === branch && request.running,
             );
             if (running) return { ok: true, threadId: running.threadId };

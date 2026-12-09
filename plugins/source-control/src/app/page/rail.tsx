@@ -21,7 +21,7 @@ import { sourceControlContract } from "../../contract/rpc.ts";
 import { FixDialog, type FixTarget } from "../fix-dialog.tsx";
 import { cx } from "../format.ts";
 import { Checkbox } from "../review-ui.tsx";
-import { MERGED_BADGE, ReasonHint } from "../ui.tsx";
+import { MERGED_BADGE, ReasonHint, RelativeAge, SECTION_LABEL_CLASS } from "../ui.tsx";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { cn } from "@bb-plugins/ui/utils";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -33,9 +33,6 @@ import { Item } from "@bb-plugins/ui/item";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 type StackEntry = NonNullable<Ready["stack"]>[number];
-
-const RAIL_LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
 
 const STATE_LOOK: Record<
   RowState,
@@ -92,7 +89,7 @@ const StackRow = memo(function StackRow({
             </span>
             <StateBadge state={entry.state} className="h-5" />
           </span>
-          <span className="text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="text-xs leading-4 text-(--tertiary-foreground)">
             {[
               entry.number !== null ? `#${entry.number}` : null,
               `${entry.commits} ${entry.commits === 1 ? "commit" : "commits"}`,
@@ -113,7 +110,7 @@ function StackSection({ detail, go }: { detail: Ready; go: Go }) {
     <section className="flex flex-col gap-1" aria-label="Stack" data-testid="sc-rail-stack">
       <div className="flex items-center gap-2 pb-2">
         <StackIcon />
-        <h2 className={RAIL_LABEL}>Stack</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Stack</h2>
       </div>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {detail.stack.map((entry) => (
@@ -138,12 +135,10 @@ function duration(check: CheckRow, now: number): string {
 
 function CheckLine({
   check,
-  now,
   selected,
   onSelect,
 }: {
   check: CheckRow;
-  now: number;
   /** Null for a check that is not failing, which Fix does not take. */
   selected: boolean | null;
   onSelect: (id: string, include: boolean) => void;
@@ -162,8 +157,12 @@ function CheckLine({
       >
         {name}
       </span>
-      <span className="shrink-0 text-[12px] leading-4 text-(--tertiary-foreground)">
-        {duration(check, now)}
+      <span className="shrink-0 text-xs leading-4 text-(--tertiary-foreground)">
+        {check.startedAt && !check.completedAt ? (
+          <RelativeAge render={(now) => duration(check, now)} />
+        ) : (
+          duration(check, 0)
+        )}
       </span>
     </>
   );
@@ -243,33 +242,38 @@ function FixButton({ count, onFix }: { count: number; onFix: () => void }) {
   );
 }
 
+const NO_EXCLUDED: ReadonlySet<string> = new Set();
+
 function CheckList({
   changeKey,
   value,
   problem,
-  now,
 }: {
   changeKey: ChangeKey;
   value: NonNullable<ChecksValue>;
   problem: Problem | null;
-  now: number;
 }) {
   const [expanded, setExpanded] = useState(false);
   // Every failure starts selected, including ones that fail later, so the reader's choice is what they left out.
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  // Keyed by `value.head` so pushing a new head resets excluded check selections automatically.
+  const [excludedState, setExcludedState] = useState<{
+    head: string;
+    ids: ReadonlySet<string>;
+  }>(() => ({ head: value.head, ids: NO_EXCLUDED }));
+  const excluded = excludedState.head === value.head ? excludedState.ids : NO_EXCLUDED;
   const [fix, setFix] = useState<FixTarget | null>(null);
   if (value.rows.length === 0) return <RailNote message="No checks on this head." />;
   const attention = value.rows.filter((row) => !settled(row));
   const passed = value.rows.filter(settled);
-  const shown = expanded ? [...attention, ...passed] : attention;
   const failing = value.rows.filter((row) => row.outcome === "failed");
   const chosen = failing.filter((row) => !excluded.has(checkId(row)));
   const onSelect = (id: string, include: boolean) =>
-    setExcluded((current) => {
-      const next = new Set(current);
+    setExcludedState((current) => {
+      const base = current.head === value.head ? current.ids : NO_EXCLUDED;
+      const next = new Set(base);
       if (include) next.delete(id);
       else next.add(id);
-      return next;
+      return { head: value.head, ids: next };
     });
   return (
     <>
@@ -282,33 +286,43 @@ function CheckList({
       ) : null}
       {fix ? <FixDialog target={fix} onClose={() => setFix(null)} /> : null}
       <ul className="m-0 flex list-none flex-col p-0" data-testid="sc-rail-checks">
-        {shown.map((check) => (
+        {attention.map((check) => (
           <CheckLine
             key={checkId(check)}
             check={check}
-            now={now}
             selected={check.outcome === "failed" ? !excluded.has(checkId(check)) : null}
             onSelect={onSelect}
           />
         ))}
-        {!expanded && passed.length > 0 ? (
+        {passed.length > 0 ? (
           <li>
             <Button
               variant="ghost"
-              aria-expanded={false}
-              onClick={() => setExpanded(true)}
+              aria-expanded={expanded}
+              data-testid="sc-checks-toggle-passed"
+              onClick={() => setExpanded((open) => !open)}
               className="h-auto w-full min-w-0 justify-start gap-2 px-2 py-1 text-start font-normal"
             >
               <CheckIcon outcome="passed" />
               <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-muted-foreground">
-                {passedLine(passed)}
+                {expanded ? "Hide passed" : passedLine(passed)}
               </span>
-              <Chevron />
+              <Chevron
+                className={cx(
+                  "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                  expanded && "rotate-180",
+                )}
+              />
             </Button>
           </li>
         ) : null}
+        {expanded
+          ? passed.map((check) => (
+              <CheckLine key={checkId(check)} check={check} selected={null} onSelect={onSelect} />
+            ))
+          : null}
         {problem ? (
-          <li className="px-2 pt-1 text-[12px] leading-4 text-muted-foreground">
+          <li className="px-2 pt-1 text-xs leading-4 text-muted-foreground">
             {describeProblem(problem)} These are the last checks bb read.
           </li>
         ) : null}
@@ -320,16 +334,15 @@ function CheckList({
 function ChecksSection({
   changeKey,
   hasPullRequest,
-  now,
 }: {
   changeKey: ChangeKey;
   hasPullRequest: boolean;
-  now: number;
 }) {
+  const keys = useMemo(() => [changeKey], [changeKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "checksForChange",
-    keys: [changeKey],
+    keys,
     enabled: hasPullRequest,
   });
   const facet = query.data?.[changeKey];
@@ -337,9 +350,7 @@ function ChecksSection({
   let body;
   if (!hasPullRequest) body = <RailNote message="Checks run once the branch has a pull request." />;
   else if (facet?.read)
-    body = value ? (
-      <CheckList changeKey={changeKey} value={value} problem={facet.problem} now={now} />
-    ) : null;
+    body = value ? <CheckList changeKey={changeKey} value={value} problem={facet.problem} /> : null;
   else if (facet?.problem) body = <RailNote message={describeProblem(facet.problem)} />;
   else
     body = (
@@ -352,9 +363,9 @@ function ChecksSection({
   return (
     <section className="flex flex-col gap-1" aria-label="Checks">
       <div className="flex items-baseline justify-between gap-2 pb-2">
-        <h2 className={RAIL_LABEL}>Checks</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Checks</h2>
         {summary ? (
-          <span className="text-[12px] leading-4 text-(--tertiary-foreground)">{summary}</span>
+          <span className="text-xs leading-4 text-(--tertiary-foreground)">{summary}</span>
         ) : null}
       </div>
       {body}
@@ -362,15 +373,11 @@ function ChecksSection({
   );
 }
 
-export function RailSections({ detail, go, now }: { detail: Ready; go: Go; now: number }) {
+export function RailSections({ detail, go }: { detail: Ready; go: Go }) {
   return (
     <>
       <StackSection detail={detail} go={go} />
-      <ChecksSection
-        changeKey={detail.row.key}
-        hasPullRequest={detail.row.number !== null}
-        now={now}
-      />
+      <ChecksSection changeKey={detail.row.key} hasPullRequest={detail.row.number !== null} />
     </>
   );
 }

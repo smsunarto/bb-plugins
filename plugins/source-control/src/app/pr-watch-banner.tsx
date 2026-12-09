@@ -21,10 +21,18 @@ import { prKey, type PrWatchView, type WatchCheck } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { cx, plural, shortAge, shortId } from "./format.ts";
 import { CheckIcon } from "./page/icons.tsx";
-import { useNow } from "./page/hooks.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { Hint, KEEP_COMPOSER_FOCUS } from "./ui.tsx";
+import {
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  Hint,
+  KEEP_COMPOSER_FOCUS,
+  RelativeAge,
+  SourceControlTooltips,
+} from "./ui.tsx";
+import { usePageVisible } from "./surface-active.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -92,7 +100,11 @@ const OUTCOME: Record<CheckState, "passed" | "failed" | "pending" | "skipped"> =
 /** The composer banner. Only a thread's own composer has watches to show. */
 export function PrWatchBanner() {
   const { scope } = useComposer();
-  return scope.kind === "thread" ? <PrWatchCard threadId={scope.threadId} /> : null;
+  return scope.kind === "thread" ? (
+    <SourceControlTooltips>
+      <PrWatchCard threadId={scope.threadId} />
+    </SourceControlTooltips>
+  ) : null;
 }
 
 function PrWatchCard({ threadId }: { threadId: string }) {
@@ -144,7 +156,10 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
         <Item
           asChild
           size="row"
-          className="min-h-6 min-w-0 flex-1 cursor-pointer gap-1.5 border-0 py-0 text-xs"
+          className={cx(
+            "min-h-6 min-w-0 flex-1 cursor-pointer gap-1.5 border-0 py-0 text-xs",
+            COARSE_ROW_CLASS,
+          )}
         >
           <CollapsibleTrigger
             {...KEEP_COMPOSER_FOCUS}
@@ -181,7 +196,7 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
               variant="ghost"
               size="icon-xs"
               tone="muted"
-              className={surface.bannerHover}
+              className={cx(surface.bannerHover, COARSE_ICON_TARGET_CLASS)}
             >
               <UrlLink href={watch.url} aria-label={`Open ${key} on GitHub`}>
                 <Icon name="ArrowUpRight" className="size-3" aria-hidden />
@@ -195,7 +210,7 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
             size="xs"
             variant="ghost"
             tone="muted"
-            className={surface.bannerHover}
+            className={cx(surface.bannerHover, COARSE_TARGET_CLASS)}
             aria-label={`Unwatch ${key}`}
             {...KEEP_COMPOSER_FOCUS}
             disabled={stop.isPending}
@@ -210,28 +225,32 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
       ) : null}
       <CollapsibleContent asChild>
         <section aria-hidden={!expanded} className={cx(expanded && surface.divider, "bg-popover")}>
-          <WatchDetails watch={watch} />
+          <WatchDetails watch={watch} active={expanded} />
         </section>
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-function WatchDetails({ watch }: { watch: PrWatchView }) {
-  const now = useNow();
+function WatchDetails({ watch, active }: { watch: PrWatchView; active: boolean }) {
+  const pageVisible = usePageVisible();
   const key = prKey(watch.ref);
   const notes = [
     `head ${shortId(watch.checks.headRefOid)}`,
     watch.mergeState === "DIRTY" ? "conflicts with base" : null,
     watch.mergeState === "BEHIND" ? "behind base" : null,
     watch.ended ? "watch ended" : null,
-    `read ${shortAge(watch.polledAt, Math.max(now, Date.parse(watch.polledAt)))}`,
   ].filter(Boolean);
   const { checks } = watch.checks;
   return (
     <div className="flex min-w-0 flex-col px-1 py-1.5">
       <p className="m-0 min-w-0 truncate ps-2 text-[11px] text-muted-foreground" translate="no">
         {notes.join(" · ")}
+        {" · read "}
+        <RelativeAge
+          active={active && pageVisible}
+          render={(now) => shortAge(watch.polledAt, Math.max(now, Date.parse(watch.polledAt)))}
+        />
       </p>
       {watch.error ? (
         <p className="m-0 flex min-w-0 items-center gap-1 px-2 text-[11px] text-warning">
@@ -249,7 +268,7 @@ function WatchDetails({ watch }: { watch: PrWatchView }) {
         />
       ) : (
         <ul
-          className="m-0 mt-1 flex max-h-56 list-none flex-col gap-px overflow-y-auto p-0"
+          className="m-0 mt-1 flex max-h-56 list-none flex-col gap-px overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           aria-label={`${plural(checks.length, "check")} on ${key}`}
         >
           {checks.map((check) => (
@@ -257,8 +276,8 @@ function WatchDetails({ watch }: { watch: PrWatchView }) {
               key={check.id}
               className={cx(
                 "flex min-h-6 min-w-0 items-center gap-1.5 rounded-sm px-2",
-                check.state === "failure" &&
-                  "bg-[color-mix(in_oklab,var(--destructive)_10%,transparent)]",
+                COARSE_ROW_CLASS,
+                check.state === "failure" && "bg-destructive/10",
               )}
             >
               <CheckIcon outcome={OUTCOME[check.state]} size={14} />
@@ -276,7 +295,7 @@ function WatchDetails({ watch }: { watch: PrWatchView }) {
                   <span className="inline-flex shrink-0">
                     <UrlLink
                       href={check.detailsUrl}
-                      className={cx(ACTION, "size-5")}
+                      className={cx(ACTION, "size-5", COARSE_ICON_TARGET_CLASS)}
                       aria-label={`Details for ${check.name}`}
                     >
                       <Icon name="ArrowUpRight" className="size-3.5" aria-hidden />

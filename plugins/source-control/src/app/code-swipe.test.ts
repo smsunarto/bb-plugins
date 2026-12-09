@@ -113,3 +113,50 @@ test("a render of a diff outside a guarded wrapper, or its unmount, observes not
   cleanup?.();
   expect(observed).toEqual([]);
 });
+
+test("ResizeObserver batches all geometry reads before all attribute writes across wrappers", () => {
+  const log: string[] = [];
+  const makeTracked = (id: string, scrollWidth: number) => {
+    const wrapper = document.createElement("div");
+    const host = document.createElement("diffs-container");
+    const code = document.createElement("code");
+    code.setAttribute("data-code", "");
+    host.attachShadow({ mode: "open" }).append(code);
+    wrapper.append(host);
+    Object.defineProperty(code, "scrollWidth", {
+      get: () => {
+        log.push(`read:${id}`);
+        return scrollWidth;
+      },
+    });
+    Object.defineProperty(code, "clientWidth", { get: () => 368 });
+    const origToggle = wrapper.toggleAttribute.bind(wrapper);
+    wrapper.toggleAttribute = (name: string, force?: boolean) => {
+      log.push(`write:${id}`);
+      return origToggle(name, force);
+    };
+    document.body.append(wrapper);
+    return wrapper;
+  };
+
+  const w1 = makeTracked("a", 1000);
+  const w2 = makeTracked("b", 200);
+  const w3 = makeTracked("c", 900);
+  const c1 = guardCodeSwipe(w1);
+  const c2 = guardCodeSwipe(w2);
+  const c3 = guardCodeSwipe(w3);
+
+  resized([w1, w2, w3]);
+
+  const firstWrite = log.findIndex((entry) => entry.startsWith("write:"));
+  const lastRead = log.findLastIndex((entry) => entry.startsWith("read:"));
+  expect(firstWrite).toBeGreaterThan(0);
+  expect(lastRead).toBeLessThan(firstWrite);
+  expect(w1.hasAttribute(NO_SIDEBAR_SWIPE)).toBe(true);
+  expect(w2.hasAttribute(NO_SIDEBAR_SWIPE)).toBe(false);
+  expect(w3.hasAttribute(NO_SIDEBAR_SWIPE)).toBe(true);
+
+  c1?.();
+  c2?.();
+  c3?.();
+});

@@ -5,8 +5,10 @@
  * nobody watches.
  */
 import { Effect, Schedule } from "effect";
+import { WATCH_LEASE_MS } from "../contract/host.ts";
 import type { Placement } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import { hostCall, type HostCalls } from "./host-calls.ts";
 import { FORGE_ACTIVE_MS, type ForgeReads } from "./forge-read.ts";
 import type { LocalReads } from "./local-read.ts";
@@ -17,6 +19,7 @@ import type { Store } from "./store.ts";
 export const WATCH_TICK_MS = FORGE_ACTIVE_MS;
 /** How long after a read or renewal the host's watch lease is renewed (it lasts 150 s). */
 export const LEASE_RENEW_MS = 60_000;
+const RENEWED_MAX = 1_024;
 
 export function createWatch(deps: {
   store: Store;
@@ -26,13 +29,24 @@ export function createWatch(deps: {
   forge: ForgeReads;
   refresh: (threadId: string) => Effect.Effect<void>;
   keyOf: (threadId: string) => ChangeKey | null;
+  /** Whether the Review page is currently watching `hostId`'s list. */
+  isHostWatched?: (hostId: string) => boolean;
   now: () => number;
   deadlineMs: number;
 }) {
   const { store, placements, local, forge } = deps;
   const watchers = new Map<string, number>();
-  const renewed = new Map<string, number>();
+  const renewed = boundedCache<string, number>(RENEWED_MAX);
   const watched = (threadId: string) => watchers.has(threadId);
+  /** Whether a watched thread currently holds a fresh host watch lease on `placement`. */
+  const hasActiveLease = (placement: Placement): boolean => {
+    const threads = store.threadsAt(placement.hostId, placement.path);
+    if (!threads.some(watched)) return false;
+    const id = checkoutId(placement);
+    const readAt = store.local(placement.hostId, placement.path).read?.at ?? 0;
+    const latest = Math.max(readAt, renewed.get(id) ?? 0);
+    return latest > 0 && deps.now() - latest < WATCH_LEASE_MS;
+  };
 
   /** Keep the host's watch on the checkout: a read renews it too. */
   const renewLease = (placement: Placement) =>
@@ -91,6 +105,7 @@ export function createWatch(deps: {
 
   return {
     watched,
+    hasActiveLease,
     /** While a surface watches a thread: read it now, then look at it every tick until interrupted. */
     watch: (threadId: string) =>
       Effect.acquireUseRelease(
@@ -114,13 +129,16 @@ export function createWatch(deps: {
             else watchers.delete(threadId);
           }),
       ),
-    /** The host saw a checkout change: read it again for the threads watching it. */
+    /** The host saw a checkout change: read it again for watched threads or a watched host list. */
     checkoutChanged: Effect.fnUntraced(function* (hostId: string, path: string) {
-      const watching = store.threadsAt(hostId, path).filter(watched);
-      const where = watching[0] ? store.placement(watching[0]) : null;
+      const threads = store.threadsAt(hostId, path);
+      const watching = threads.filter(watched);
+      const hostWatched = deps.isHostWatched?.(hostId) === true;
+      const targetThread = watching[0] ?? (hostWatched ? threads[0] : undefined);
+      const where = targetThread ? store.placement(targetThread) : null;
       if (where?.state !== "checkout") return;
-      yield* local.readCheckout(where.placement);
-      yield* settleWatched(watching, where.placement);
+      yield* local.withCheckoutPermit(local.readCheckout(where.placement));
+      if (watching.length > 0) yield* settleWatched(watching, where.placement);
     }),
     /** A thread's turn ended: in a GitButler checkout, its commands may have named another branch. */
     turnEnded: Effect.fnUntraced(function* (threadId: string) {

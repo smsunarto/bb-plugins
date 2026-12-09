@@ -29,6 +29,7 @@ import {
 } from "../core/items.ts";
 import { parseChangeKey, type ChangeDetail } from "../core/review.ts";
 import type { ReviewComment } from "../forge/github.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { RunsAt } from "./path-changes.ts";
 import { noThreadIn } from "../core/checkout-work.ts";
@@ -200,13 +201,15 @@ export function createBatches(deps: {
   worktreeHost: WorktreeHost;
   /** The reader's GitHub login on the Change's repository, when known. */
   viewer: (key: ChangeKey) => string | null;
+  /** Refresh the Change's pull request after posting a review to GitHub. */
+  refreshForge?: (key: ChangeKey) => void;
   invalidate: (tags: readonly string[]) => void;
   fork: (work: Effect.Effect<void>) => void;
   now: () => number;
 }) {
   const { bb, store } = deps;
   /** Each agent thread's status as bb last said: thread events keep it, a read fills a gap once. */
-  const agents = new Map<string, AgentStatus>();
+  const agents = boundedCache<string, AgentStatus>(2_000);
   const asking = new Set<string>();
 
   const headOf = (key: ChangeKey) => {
@@ -234,6 +237,10 @@ export function createBatches(deps: {
   /** A thread's status changed: the Changes with batches sent to it read again. */
   const threadStatus = (threadId: string, status: AgentStatus) => {
     asking.delete(threadId);
+    if (!store.hasBatchForThread(threadId)) {
+      agents.delete(threadId);
+      return;
+    }
     if (agents.get(threadId) === status) return;
     agents.set(threadId, status);
     const keys = store.changesSentTo(threadId);
@@ -403,6 +410,28 @@ export function createBatches(deps: {
         if (!revision) throw new Error("This Change has no revision an agent can work on.");
         const home = await changeHome(bb, store, key, revision, deps.worktreeHost);
         if (typeof home === "string") throw new Error(home);
+        // On retry after a crash/interrupt, reuse an existing thread spawned for this batch id.
+        try {
+          const existingThreads = await bb.sdk.threads.list({
+            projectId: home.projectId,
+            includeHidden: false,
+            limit: 50,
+          });
+          if (Array.isArray(existingThreads) && existingThreads.length > 0) {
+            const metadataList = await bb.sdk.threads.experimental_listPluginMetadata({
+              threadIds: existingThreads.map((candidate) => candidate.id),
+            });
+            const existing = metadataList?.threads?.find(
+              (entry) => entry.metadata["batchId"] === batch.id,
+            );
+            if (existing) {
+              store.putBatch({ ...batch, threadId: existing.threadId });
+              return { threadId: existing.threadId };
+            }
+          }
+        } catch {
+          // Best-effort dedup lookup: fall through to spawning when unavailable.
+        }
         const thread = await bb.sdk.threads.spawn({
           projectId: home.projectId,
           environment: home.environment,
@@ -411,6 +440,8 @@ export function createBatches(deps: {
           pluginMetadata: { kind: "fix", changeKey: key, batchId: batch.id },
           prompt: text,
         });
+        // Persist threadId immediately so a subsequent crash/retry finds the spawned thread.
+        store.putBatch({ ...batch, threadId: thread.id });
         return { threadId: thread.id };
       },
       catch: (error): Problem => ({ kind: "failed", site: "bb", detail: message(error) }),
@@ -455,11 +486,30 @@ export function createBatches(deps: {
         payload.destination === "agent"
           ? toAgent(key, sending, payload.text)
           : toGitHub(key, sending, payload)
-      ).pipe(Effect.result);
+      ).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            const latest = store.batch(batch.id)?.batch ?? sending;
+            if (latest.state !== "sending") return;
+            store.putBatch({
+              ...latest,
+              state: "queued",
+              problem: {
+                kind: "failed",
+                site: "bb",
+                detail: "Interrupted before finishing; retry to send.",
+              },
+            });
+            deps.invalidate([reviewTag(key)]);
+          }),
+        ),
+        Effect.result,
+      );
       if (sent._tag === "Success") {
         const done: Batch = { ...sending, ...sent.success, state: "sent", sentAt: deps.now() };
         store.settleSent(key, done, sentItems(key, done));
         deps.invalidate([reviewTag(key)]);
+        if (payload.destination === "github") deps.refreshForge?.(key);
         return done;
       }
       const problem = sent.failure;
@@ -484,9 +534,11 @@ export function createBatches(deps: {
       Effect.gen(function* () {
         const known = store.batch(input.id);
         if (known) {
-          if (known.key !== key || known.batch.state === "sent")
+          if (known.key !== key || known.batch.state === "sent" || known.payload === "null")
             return view(known.batch, headOf(known.key));
-          const done = yield* attempt(known.key, known.batch, JSON.parse(known.payload) as Payload);
+          const storedPayload = JSON.parse(known.payload) as Payload | null;
+          if (!storedPayload) return view(known.batch, headOf(known.key));
+          const done = yield* attempt(known.key, known.batch, storedPayload);
           return view(done, headOf(known.key));
         }
         const now = deps.now();
@@ -547,9 +599,30 @@ export function createBatches(deps: {
     );
   };
 
+  /** Reconciles batches left in `"sending"` after a crash or plugin reload back to `"queued"`. */
+  const reconcile = () => {
+    const stale = store.sendingBatches();
+    if (stale.length === 0) return;
+    const keys = new Set<ChangeKey>();
+    for (const { key, batch } of stale) {
+      store.putBatch({
+        ...batch,
+        state: "queued",
+        problem: {
+          kind: "failed",
+          site: "bb",
+          detail: "Interrupted before finishing; retry to send.",
+        },
+      });
+      keys.add(key);
+    }
+    deps.invalidate([...keys].map(reviewTag));
+  };
+
   return {
     send,
     reply,
+    reconcile,
     /** The Change's batches, each with its agent's status and what it shows. */
     batches(key: ChangeKey): BatchView[] {
       const head = headOf(key);

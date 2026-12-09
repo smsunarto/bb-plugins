@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { changeKeySchema } from "../../core/ids.ts";
 import { reviewPath, type ChangeDetail, type ChangeRow } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { ReviewPanel as ReviewPage } from "../review-entry.tsx";
+import { resetComposerDrafts } from "./composer-drafts.ts";
 import { resetNavStores } from "./sources.ts";
 import { resetPatchStores } from "./patches.ts";
 
@@ -78,6 +80,7 @@ const panelOf = (slot: ReturnType<typeof render>) =>
 beforeEach(() => {
   resetNavStores();
   resetPatchStores();
+  resetComposerDrafts();
 });
 afterEach(cleanup);
 
@@ -206,4 +209,122 @@ test("before the Ask thread exists, a host away disables the first question", as
   });
   await waitFor(() => expect(slot.getByTestId("sc-ask-offline")).toBeTruthy());
   expect(slot.getByRole("button", { name: "Send question" })).toHaveProperty("disabled", true);
+});
+
+test("error and sending state are scoped per ChangeKey when switching Changes", async () => {
+  const KEY_B = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:scott/other");
+  const ROW_B: ChangeRow = {
+    ...ROW,
+    key: KEY_B,
+    branch: "scott/other",
+    number: 483,
+    title: "Other",
+  };
+  let resolveA!: (value: { ok: false; message: string }) => void;
+  let setSubPath!: (next: string) => void;
+  function NavHarness() {
+    const [subPath, set] = useState(reviewPath({ key: KEY }));
+    useLayoutEffect(() => {
+      setSubPath = set;
+    }, []);
+    return <ReviewPage subPath={subPath} />;
+  }
+  const rpc: Partial<Handlers> = {
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, detail({ row: k === KEY_B ? ROW_B : ROW })])),
+    checksForChange: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
+    changeFiles: () => ({ ok: true as const, files: [], more: false }),
+    changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+    askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: null }])),
+    ask: ({ key }) => {
+      if (key === KEY) {
+        return new Promise((resolve) => {
+          resolveA = resolve;
+        });
+      }
+      return { ok: true, threadId: "ask-b" };
+    },
+  };
+  const slot = renderSlot(
+    { component: NavHarness },
+    {},
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: rpc as Handlers,
+    },
+  );
+  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  fireEvent.change(slot.getByRole("textbox", { name: "Question" }), {
+    target: { value: "Question on A" },
+  });
+  fireEvent.click(slot.getByRole("button", { name: "Send question" }));
+  // While A is in flight, switch to Change B.
+  act(() => setSubPath(reviewPath({ key: KEY_B })));
+  await waitFor(() =>
+    expect((slot.getByTestId("sc-ask-panel") as HTMLDialogElement).getAttribute("aria-label")).toBe(
+      "Ask about #483",
+    ),
+  );
+  // Change B's send button is not disabled by Change A's in-flight request.
+  fireEvent.change(slot.getByRole("textbox", { name: "Question" }), {
+    target: { value: "Question on B" },
+  });
+  expect(slot.getByRole("button", { name: "Send question" })).toHaveProperty("disabled", false);
+  // Change A fails asynchronously: its error must not bleed into Change B.
+  await act(async () => {
+    resolveA({ ok: false, message: "A failed to send" });
+    await Promise.resolve();
+  });
+  expect(slot.queryByText("A failed to send")).toBeNull();
+  // Switching back to A shows A's error.
+  act(() => setSubPath(reviewPath({ key: KEY })));
+  expect(await slot.findByText("A failed to send")).toBeTruthy();
+});
+
+test("Escape inside an inline ThreadChat popup does not close AskPanel", async () => {
+  const slot = render({
+    askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: "ask-1" }])),
+  });
+  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  const panel = panelOf(slot);
+  const chat = await slot.findByTestId("bb-thread-chat");
+  // Simulate ThreadChat opening an inline slash/mention listbox inside AskPanel.
+  const popup = document.createElement("div");
+  popup.setAttribute("role", "listbox");
+  const option = document.createElement("button");
+  option.textContent = "/plan";
+  popup.append(option);
+  await act(async () => {
+    chat.append(popup);
+    await Promise.resolve();
+  });
+  option.focus();
+  fireEvent.keyDown(option, { key: "Escape" });
+  expect(panel.open).toBe(true);
+  // Once the popup closes, Escape closes AskPanel normally.
+  await act(async () => {
+    popup.remove();
+    await Promise.resolve();
+  });
+  fireEvent.keyDown(chat, { key: "Escape" });
+  expect(panel.open).toBe(false);
+});
+
+test("AskPanel truncates long branch titles without pushing action buttons out", async () => {
+  const longBranch = "scott/very-long-branch-name-that-would-otherwise-overflow-the-header-bar";
+  const slot = render({
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((k) => [k, detail({ row: { ...ROW, number: null, branch: longBranch } })]),
+      ),
+  });
+  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  const panel = panelOf(slot);
+  const titleEl = panel.querySelector(`[title="Ask about ${longBranch}"]`);
+  expect(titleEl).not.toBeNull();
+  expect(titleEl?.className).toContain("truncate");
+  expect(slot.getByRole("button", { name: "Close" })).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Open as full thread" })).toBeTruthy();
 });

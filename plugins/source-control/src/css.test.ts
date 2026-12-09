@@ -6,12 +6,23 @@
  * universal rule anywhere fails here.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { transform, type Rule, type Selector } from "lightningcss";
-import { beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..");
+const REPO_ROOT = resolve(ROOT, "../..");
 /** Tailwind's fallback for browsers without `@property`: old Safari and old Firefox. */
 const FALLBACK_SUPPORTS =
   "(((-webkit-hyphens:none)) and (not (margin-trim:inline))) or ((-moz-orient:inline) and (not (color:rgb(from red r g b))))";
@@ -68,10 +79,34 @@ function universal(selector: Selector): boolean {
 }
 
 let found: Found[] = [];
+let builtCss = "";
+let builtApp = "";
+let tempDir: string | null = null;
 
 beforeAll(() => {
-  execFileSync("bb", ["plugin", "build", "."], { cwd: ROOT, stdio: "pipe", timeout: 120_000 });
-  const code = readFileSync(resolve(ROOT, "dist/app.css"));
+  // Build inside an isolated temp directory so running vitest never overwrites ROOT/dist/.
+  const base = process.env.BB_THREAD_STORAGE || tmpdir();
+  tempDir = mkdtempSync(join(base, "sc-css-test-"));
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(tempDir, "node_modules"));
+  symlinkSync(join(REPO_ROOT, "packages"), join(tempDir, "packages"));
+  const pluginDir = join(tempDir, "plugins/source-control");
+  mkdirSync(pluginDir, { recursive: true });
+  for (const name of readdirSync(ROOT)) {
+    if (name === "dist") continue;
+    const src = join(ROOT, name);
+    const dst = join(pluginDir, name);
+    if (name === "node_modules") {
+      symlinkSync(src, dst);
+    } else {
+      cpSync(src, dst, { recursive: true });
+    }
+  }
+  execFileSync("bb", ["plugin", "build", "."], { cwd: pluginDir, stdio: "pipe", timeout: 120_000 });
+  const code = readFileSync(join(pluginDir, "dist/app.css"));
+  builtCss = code.toString("utf8");
+  builtApp = existsSync(join(pluginDir, "dist/app.js"))
+    ? readFileSync(join(pluginDir, "dist/app.js"), "utf8")
+    : "";
   const rules: Rule[] = [];
   transform({
     filename: "app.css",
@@ -101,6 +136,13 @@ beforeAll(() => {
   walk(rules, []);
 }, 120_000);
 
+afterAll(() => {
+  if (tempDir !== null) {
+    rmSync(tempDir, { recursive: true, force: true });
+    tempDir = null;
+  }
+});
+
 test("the only universal rule is Tailwind's @property fallback, behind @supports Chrome rejects", () => {
   expect(found.map((rule) => rule.within)).toEqual(
     found.map(() => ["@layer properties", "@supports or"]),
@@ -111,19 +153,30 @@ test("the only universal rule is Tailwind's @property fallback, behind @supports
     { type: "pseudo-element", kind: "after" },
     { type: "pseudo-element", kind: "backdrop", vendorPrefix: [] },
   ]);
-  const css = readFileSync(resolve(ROOT, "dist/app.css"), "utf8");
-  expect(css.split("*,").length - 1).toBe(1);
-  expect(css).toContain(`@supports ${FALLBACK_SUPPORTS}{*,:before,:after,::backdrop{`);
+  expect(builtCss.split("*,").length - 1).toBe(1);
+  expect(builtCss).toContain(`@supports ${FALLBACK_SUPPORTS}{*,:before,:after,::backdrop{`);
 });
 
 test("the built app has no unnamed plugin root, so bb serves it the narrow stylesheet", () => {
   // bb 0.49 drops the `[data-bb-plugin-root]:not([data-bb-plugin])` arm only
   // when every `data-bb-plugin-root` in app.js has a `data-bb-plugin` within
   // 120 characters; one unnamed root keeps the whole plugin on the wide sheet.
-  const app = readFileSync(resolve(ROOT, "dist/app.js"), "utf8");
-  const unnamed = [...app.matchAll(/data-bb-plugin-root/g)].filter(({ index }) => {
-    const near = app.slice(Math.max(0, index - 120), index + 140);
+  const unnamed = [...builtApp.matchAll(/data-bb-plugin-root/g)].filter(({ index }) => {
+    const near = builtApp.slice(Math.max(0, index - 120), index + 140);
     return !/data-bb-plugin(?!-)/.test(near);
   });
   expect(unnamed).toEqual([]);
+});
+
+test("built app.css leaks no test-fixture utility classes from other plugins", () => {
+  // Loose .diff/.patch fixtures under test/fixtures/ previously leaked utility classes
+  // from other plugins into dist/app.css via Tailwind scanning.
+  // Construct expected selectors without raw class tokens so Tailwind does not scan this test itself.
+  for (const leaked of [
+    ["text", "timeline", "accent"].join("-"),
+    ["@container", "panel"].join("\\/"),
+    ["container", "panel"].join("\\/"),
+  ]) {
+    expect(builtCss).not.toContain(leaked);
+  }
 });

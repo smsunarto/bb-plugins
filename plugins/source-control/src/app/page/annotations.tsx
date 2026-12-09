@@ -7,14 +7,25 @@
  */
 import { ThreadTitle } from "@get-bb/plugin-sdk/app";
 import { memo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { ChangeKey } from "../../core/ids.ts";
 import { isReaderReply, type Anchor, type Draft, type ItemReply } from "../../core/items.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
-import { Hint, TEXT_LINK } from "../ui.tsx";
+import { Hint, INLINE_HIT_CLASS, TEXT_LINK } from "../ui.tsx";
 import { newDraftId, type ReviewActions } from "../review-data.ts";
 import { useAskAgent } from "./ask-panel.tsx";
+import {
+  closeComposer as closeStoredComposer,
+  editComposerKey,
+  getComposerDraft,
+  openEditComposer,
+  openReplyComposer,
+  replyComposerKey,
+  setComposerText,
+  useIsComposerOpen,
+} from "./composer-drafts.ts";
 import { draftAnchorId, itemAuthor, type Entry, type ItemEntry } from "../review-model.ts";
 import {
   BotMark,
@@ -30,13 +41,20 @@ import { PrMarkdown } from "../pr-markdown.tsx";
 import { FieldError } from "@bb-plugins/ui/field";
 
 /** A new comment being written on a line. */
-export type ComposerEntry = { kind: "composer"; id: string; anchor: Anchor };
+export type ComposerEntry = {
+  kind: "composer";
+  id: string;
+  composerKey: string;
+  draftId: string;
+  anchor: Anchor;
+};
 export type LineEntry = Entry | ComposerEntry;
 
 /** What every annotation of one file shares; one object for the file's life. */
 export type AnnotationContext = {
+  changeKey: ChangeKey | null;
   actions: ReviewActions;
-  closeComposer(): void;
+  closeComposer(composerKey: string, keepDraft?: boolean): void;
 };
 
 /** Only for tests: told each time a line's annotations draw. */
@@ -53,6 +71,8 @@ function blockClass(inset: boolean): string {
 // ── Composer ───────────────────────────────────────────────────────────
 
 function Composer({
+  changeKey,
+  composerKey,
   actions,
   draftId,
   anchor,
@@ -62,6 +82,8 @@ function Composer({
   primary,
   onDone,
 }: {
+  changeKey: ChangeKey | null;
+  composerKey: string;
   actions: ReviewActions;
   draftId: string;
   anchor: Anchor;
@@ -70,24 +92,25 @@ function Composer({
   submitLabel: string;
   /** A new comment's button is filled; a reply's is outlined. */
   primary: boolean;
-  onDone: () => void;
+  onDone: (keepDraft?: boolean) => void;
 }) {
   // A new comment can be asked of the agent instead (a guess: A2 and A3 draw no line entry).
   const askAgent = useAskAgent();
   const canAsk = askAgent !== null && replyTo === null && initial === "";
-  const [text, setText] = useState(initial);
+  const [text, setText] = useState(() => getComposerDraft(changeKey, composerKey)?.text ?? initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const body = text.trim();
-  // Escape inside the composer closes it; the page stays.
+  const dirty = body.length > 0 && text !== initial;
+  // Escape inside the composer closes it while preserving dirty text in the draft buffer.
   const root = useRef<HTMLDivElement>(null);
-  useEscapeLayer(root, onDone);
+  useEscapeLayer(root, () => onDone(dirty));
   const submit = () => {
     if (!body || saving) return;
     setSaving(true);
     setError(null);
     actions.saveDraft({ id: draftId, anchor, body, replyTo }).then(
-      () => onDone(),
+      () => onDone(false),
       (reason: unknown) => {
         setSaving(false);
         setError(reason instanceof Error ? reason.message : "Couldn't save the comment.");
@@ -95,7 +118,11 @@ function Composer({
     );
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       submit();
     }
@@ -111,21 +138,29 @@ function Composer({
         value={text}
         aria-label={replyTo ? "Reply" : "Comment"}
         placeholder={replyTo ? "Reply…" : "Leave a comment…"}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          const next = event.target.value;
+          setText(next);
+          setComposerText(changeKey, composerKey, next);
+        }}
         onKeyDown={onKeyDown}
         className={cx(
-          "w-full min-w-0 resize-y rounded-[8px] border border-solid border-primary bg-background px-3 py-2 font-sans text-[13px] leading-5 text-foreground shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_15%,transparent)] outline-none placeholder:text-(--tertiary-foreground) focus-visible:ring-0",
+          "w-full min-w-0 resize-y rounded-lg border border-solid border-border bg-background px-3 py-2 font-sans text-[13px] leading-5 text-foreground outline-none placeholder:text-(--tertiary-foreground) focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20",
           replyTo ? "min-h-10" : "min-h-14",
         )}
       />
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 max-md:pointer-coarse:gap-x-4">
         {error ? <FieldError className="min-w-0 flex-1">{error}</FieldError> : null}
         {canAsk ? (
           <Button
             variant="link"
             size="sm"
             data-testid="sc-ask-line"
-            className={cx(TEXT_LINK, "me-auto flex items-center gap-1 px-2")}
+            className={cx(
+              TEXT_LINK,
+              "relative me-auto flex items-center gap-1 px-2",
+              INLINE_HIT_CLASS,
+            )}
             disabled={!body || saving}
             onClick={(event) => {
               askAgent({
@@ -137,13 +172,18 @@ function Composer({
                   text: body,
                 },
               });
-              onDone();
+              onDone(false);
             }}
           >
             Ask agent
           </Button>
         ) : null}
-        <Button variant="link" size="sm" className={cx(TEXT_LINK, "px-2")} onClick={onDone}>
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(TEXT_LINK, "relative px-2", INLINE_HIT_CLASS)}
+          onClick={() => onDone(false)}
+        >
           Cancel
         </Button>
         <Button
@@ -165,17 +205,32 @@ function Composer({
 /** A pending draft: "You · Pending", Edit and Delete, then its text, or its composer while edited. */
 const DraftBody = memo(function DraftBody({
   draft,
+  changeKey,
   actions,
 }: {
   draft: Draft;
+  changeKey: ChangeKey | null;
   actions: ReviewActions;
 }) {
-  const [editing, setEditing] = useState(false);
+  const composerKey = editComposerKey(draft.id);
+  const storedOpen = useIsComposerOpen(changeKey, composerKey);
+  const [localEditing, setLocalEditing] = useState(false);
+  const editing = changeKey ? storedOpen : localEditing;
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const startEdit = () => {
+    if (changeKey) openEditComposer(changeKey, draft.id, draft.anchor.path, draft.body);
+    else setLocalEditing(true);
+  };
+  const endEdit = (keepDraft = false) => {
+    if (changeKey) closeStoredComposer(changeKey, composerKey, { keepDraft });
+    else setLocalEditing(false);
+  };
   if (editing)
     return (
       <Composer
+        changeKey={changeKey}
+        composerKey={composerKey}
         actions={actions}
         draftId={draft.id}
         anchor={draft.anchor}
@@ -183,20 +238,23 @@ const DraftBody = memo(function DraftBody({
         initial={draft.body}
         submitLabel="Save"
         primary={draft.replyTo === null}
-        onDone={() => setEditing(false)}
+        onDone={endEdit}
       />
     );
   const onDelete = () => {
     setDeleting(true);
     setError(null);
-    actions.deleteDraft(draft.id).catch((reason: unknown) => {
-      setDeleting(false);
-      setError(reason instanceof Error ? reason.message : "Couldn't delete the comment.");
-    });
+    actions.deleteDraft(draft.id).then(
+      () => closeStoredComposer(changeKey, composerKey, { keepDraft: false }),
+      (reason: unknown) => {
+        setDeleting(false);
+        setError(reason instanceof Error ? reason.message : "Couldn't delete the comment.");
+      },
+    );
   };
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="sc-draft" data-draft={draft.id}>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-4">
         <Me />
         {draft.state === "outdated" ? (
           <StatePill tone="quiet">Outdated</StatePill>
@@ -204,13 +262,18 @@ const DraftBody = memo(function DraftBody({
           <StatePill tone="warning">Pending</StatePill>
         )}
         <span className="min-w-0 flex-1" />
-        <Button variant="link" size="sm" className={TEXT_LINK} onClick={() => setEditing(true)}>
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+          onClick={startEdit}
+        >
           Edit
         </Button>
         <Button
           variant="link"
           size="sm"
-          className={TEXT_LINK}
+          className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
           disabled={deleting}
           onClick={onDelete}
         >
@@ -242,13 +305,13 @@ function Reply({ reply }: { reply: ItemReply }) {
         ) : (
           <>
             {threadId ? <BotMark /> : <GitHubAvatar login={author} className="size-3.5" />}
-            <span className="shrink-0 text-[12px] leading-4 font-semibold text-foreground">
+            <span className="shrink-0 text-xs leading-4 font-semibold text-foreground">
               {author}
             </span>
           </>
         )}
         {threadId ? (
-          <span className="min-w-0 truncate text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)">
             <ThreadTitle threadId={threadId} />
           </span>
         ) : null}
@@ -285,7 +348,7 @@ function FixToggle({ entry, actions }: { entry: ItemEntry; actions: ReviewAction
         data-testid="sc-annotation-fixing"
       >
         <FixingMark />
-        <span className="text-[12px] leading-4 font-medium whitespace-pre text-warning">
+        <span className="text-xs leading-4 font-medium whitespace-pre text-warning">
           Agent working
         </span>
       </span>
@@ -297,13 +360,11 @@ function FixToggle({ entry, actions }: { entry: ItemEntry; actions: ReviewAction
       testId="sc-annotation-check"
       onChange={(next) => actions.setSelected([item.id], next)}
       className={cx(
-        "h-6 gap-2 rounded-[6px] px-2",
-        checked
-          ? "bg-[color-mix(in_oklab,var(--primary)_12%,transparent)]"
-          : "hover:bg-surface-raised",
+        "h-6 gap-2 rounded-md px-2",
+        checked ? "bg-primary/12" : "hover:bg-surface-raised",
       )}
     >
-      <span className="text-[12px] leading-4 font-medium whitespace-pre text-foreground">
+      <span className="text-xs leading-4 font-medium whitespace-pre text-foreground">
         Ask agent to fix
       </span>
     </Checkbox>
@@ -333,7 +394,7 @@ function ItemAction({
       <Button
         variant="link"
         size="sm"
-        className={TEXT_LINK}
+        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
         data-testid="sc-reply"
         disabled={replying}
         onClick={onReply}
@@ -358,7 +419,7 @@ function ItemAction({
       <Button
         variant="link"
         size="sm"
-        className={TEXT_LINK}
+        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
         data-testid="sc-dismiss"
         disabled={dismissing}
         onClick={() => void onDismiss()}
@@ -380,8 +441,22 @@ const ItemBlock = memo(function ItemBlock({
   context: AnnotationContext;
 }) {
   const { item } = entry;
-  const [replying, setReplying] = useState<string | null>(null);
-  const thread = item.replies.length > 0 || entry.replies.length > 0 || replying !== null;
+  const composerKey = replyComposerKey(item.id);
+  const storedReplyOpen = useIsComposerOpen(context.changeKey, composerKey);
+  const [localReplyId, setLocalReplyId] = useState<string | null>(null);
+  const replying = context.changeKey ? storedReplyOpen : localReplyId !== null;
+  const replyDraftId = context.changeKey
+    ? (getComposerDraft(context.changeKey, composerKey)?.draftId ?? newDraftId())
+    : (localReplyId ?? "");
+  const startReply = () => {
+    if (context.changeKey) openReplyComposer(context.changeKey, item.id, item.anchor.path);
+    else setLocalReplyId(newDraftId());
+  };
+  const endReply = (keepDraft = false) => {
+    if (context.changeKey) closeStoredComposer(context.changeKey, composerKey, { keepDraft });
+    else setLocalReplyId(null);
+  };
+  const thread = item.replies.length > 0 || entry.replies.length > 0 || replying;
   return (
     <div
       className={blockClass(inset)}
@@ -389,13 +464,13 @@ const ItemBlock = memo(function ItemBlock({
       data-testid="sc-annotation"
       data-item={item.id}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-4">
         <ItemMark item={item} />
-        <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-foreground">
+        <span className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground">
           {item.title ?? itemAuthor(item)}
         </span>
         {entry.label ? (
-          <span className="min-w-0 truncate text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)">
             · {entry.label}
           </span>
         ) : null}
@@ -406,8 +481,8 @@ const ItemBlock = memo(function ItemBlock({
         <ItemAction
           item={item}
           actions={context.actions}
-          replying={replying !== null}
-          onReply={() => setReplying(newDraftId())}
+          replying={replying}
+          onReply={startReply}
         />
       </div>
       <PrMarkdown
@@ -422,18 +497,25 @@ const ItemBlock = memo(function ItemBlock({
               <Reply key={reply.id} reply={reply} />
             ))}
             {entry.replies.map((draft) => (
-              <DraftBody key={draft.id} draft={draft} actions={context.actions} />
-            ))}
-            {replying !== null ? (
-              <Composer
+              <DraftBody
+                key={draft.id}
+                draft={draft}
+                changeKey={context.changeKey}
                 actions={context.actions}
-                draftId={replying}
+              />
+            ))}
+            {replying ? (
+              <Composer
+                changeKey={context.changeKey}
+                composerKey={composerKey}
+                actions={context.actions}
+                draftId={replyDraftId}
                 anchor={item.anchor}
                 replyTo={item.id}
                 initial=""
                 submitLabel="Add reply"
                 primary={false}
-                onDone={() => setReplying(null)}
+                onDone={endReply}
               />
             ) : null}
           </div>
@@ -454,7 +536,7 @@ const DraftBlock = memo(function DraftBlock({
 }) {
   return (
     <div className={blockClass(inset)} data-sc-anchor={draftAnchorId(draft)}>
-      <DraftBody draft={draft} actions={context.actions} />
+      <DraftBody draft={draft} changeKey={context.changeKey} actions={context.actions} />
     </div>
   );
 });
@@ -468,19 +550,19 @@ const NewComment = memo(function NewComment({
   inset: boolean;
   context: AnnotationContext;
 }) {
-  // One id per opened composer: saving it twice is one draft.
-  const [draftId] = useState(newDraftId);
   return (
     <div className={blockClass(inset)}>
       <Composer
+        changeKey={context.changeKey}
+        composerKey={entry.composerKey}
         actions={context.actions}
-        draftId={draftId}
+        draftId={entry.draftId}
         anchor={entry.anchor}
         replyTo={null}
         initial=""
         submitLabel="Add comment"
         primary
-        onDone={context.closeComposer}
+        onDone={(keepDraft) => context.closeComposer(entry.composerKey, keepDraft)}
       />
     </div>
   );

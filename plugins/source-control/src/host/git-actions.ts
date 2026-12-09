@@ -6,10 +6,15 @@
  * changes nothing; a refusal throws.
  */
 import { access, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
-import type { VcsAction, VcsResult } from "../core/change.ts";
+import {
+  uncommittedCount,
+  type VcsAction,
+  type VcsResult,
+  type WorkspaceValue,
+} from "../core/change.ts";
 import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runBut, runGit, runGitCommand } from "./cli.ts";
 import {
@@ -27,30 +32,35 @@ import { parseWorkspace } from "./parse.ts";
 const DONE: VcsResult = { status: "done" };
 const UP_TO_DATE: VcsResult = { status: "upToDate" };
 
-async function idle(cwd: string, signal: AbortSignal) {
-  const operations = await Promise.allSettled(
-    ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].map(
-      async (marker) => {
-        const path = (await runGit(cwd, ["rev-parse", "--git-path", marker], signal)).trim();
-        return access(resolve(cwd, path)).then(
-          () => true,
-          () => false,
-        );
-      },
+const OPERATION_MARKERS = [
+  "MERGE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "rebase-merge",
+  "rebase-apply",
+] as const;
+
+async function idle(gitDir: string) {
+  const present = await Promise.all(
+    OPERATION_MARKERS.map((marker) =>
+      access(join(gitDir, marker)).then(
+        () => true,
+        () => false,
+      ),
     ),
   );
-  for (const operation of operations) {
-    if (operation.status === "rejected") throw operation.reason;
-  }
-  if (operations.some((operation) => operation.status === "fulfilled" && operation.value)) {
+  if (present.some(Boolean)) {
     throw new CommandFailedError(
       "Finish or abort the checkout's current merge, rebase, or cherry-pick before running another action.",
     );
   }
 }
 
-async function clean(cwd: string, signal: AbortSignal) {
-  if ((await readGitStatus(cwd, signal)).changes.length) {
+async function clean(cwd: string, signal: AbortSignal, preloaded?: WorkspaceValue) {
+  const dirty = preloaded
+    ? uncommittedCount(preloaded) > 0
+    : (await readGitStatus(cwd, signal)).changes.length > 0;
+  if (dirty) {
     throw new CommandFailedError(
       "Commit or move the checkout's uncommitted changes before this action. No files were changed.",
     );
@@ -89,14 +99,9 @@ async function notRecorded(cwd: string, gitDir: string, branch: string, signal: 
   try {
     content = await readFile(resolve(storage, "virtual_branches.toml"), "utf8");
   } catch (error) {
-    if (
-      (error as NodeJS.ErrnoException).code === "ENOENT" &&
-      !(await access(storage).then(
-        () => true,
-        () => false,
-      ))
-    )
-      return;
+    // Plain Git repos and modern SQLite GitButler repos have no `virtual_branches.toml`;
+    // active GitButler worktrees are still checked via `but status` in `notApplied`.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new CommandFailedError(
       "GitButler branch metadata could not be read. Open the main GitButler workspace to repair or refresh it before running this action.",
     );
@@ -290,6 +295,57 @@ function pointUpstream(
     : setOwnUpstream(cwd, branch, remote, signal);
 }
 
+/** Verifies whether replacing `expected` on `remote` is fast-forward or needs force-push confirmation. */
+async function checkRemotePush(
+  cwd: string,
+  remote: string,
+  ref: string,
+  head: string,
+  expected: string,
+  action: Extract<VcsAction, { kind: "push" }>,
+  signal: AbortSignal,
+): Promise<VcsResult | null> {
+  // In a single-branch clone, `fetch --prune remote` may not have fetched `ref`'s commit object.
+  const hasExpected = await optionalGit(
+    cwd,
+    ["rev-parse", "--verify", "--quiet", `${expected}^{commit}`],
+    signal,
+  );
+  if (!hasExpected) {
+    await runGit(cwd, ["fetch", "--no-tags", "--", remote, ref], signal);
+  }
+  const ancestor = await runGitCommand(
+    cwd,
+    ["merge-base", "--is-ancestor", expected, head],
+    signal,
+  );
+  if (ancestor.code !== 0 && ancestor.code !== 1) {
+    throw new CommandFailedError(
+      ancestor.stderr.trim() || "The remote branch could not be compared.",
+    );
+  }
+  if (ancestor.code === 0) return null;
+  if (!action.force) {
+    throw new CommandFailedError(
+      "The remote branch diverged. Refresh and confirm a force push before replacing it.",
+    );
+  }
+  const loss = (
+    await runGit(
+      cwd,
+      ["rev-list", "--right-only", "--cherry-pick", `${head}...${expected}`],
+      signal,
+    )
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  const agreed = new Set(action.acceptedLoss);
+  return loss.some((commit) => !agreed.has(commit))
+    ? { status: "confirm", risk: null, loss }
+    : null;
+}
+
 async function push(
   action: Extract<VcsAction, { kind: "push" }>,
   before: Checkout,
@@ -313,31 +369,8 @@ async function push(
   const expected = await remoteTip(cwd, remote, ref, signal);
   if (expected === before.head) return UP_TO_DATE;
   if (expected) {
-    const ancestor = await runGitCommand(
-      cwd,
-      ["merge-base", "--is-ancestor", expected, before.head],
-      signal,
-    );
-    if (ancestor.code !== 0 && ancestor.code !== 1)
-      throw new CommandFailedError(
-        ancestor.stderr.trim() || "The remote branch could not be compared.",
-      );
-    if (ancestor.code === 1 && !action.force)
-      throw new CommandFailedError(
-        "The remote branch diverged. Refresh and confirm a force push before replacing it.",
-      );
-    const loss = (
-      await runGit(
-        cwd,
-        ["rev-list", "--right-only", "--cherry-pick", `${before.head}...${expected}`],
-        signal,
-      )
-    )
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-    const agreed = new Set(action.acceptedLoss);
-    if (loss.some((commit) => !agreed.has(commit))) return { status: "confirm", risk: null, loss };
+    const confirm = await checkRemotePush(cwd, remote, ref, before.head, expected, action, signal);
+    if (confirm) return confirm;
   }
   await unchanged(before, signal);
   await publish(cwd, remote, ref, before.head, expected, signal);
@@ -361,9 +394,10 @@ async function rebase(
   action: Extract<VcsAction, { kind: "pull" }>,
   before: Checkout,
   signal: AbortSignal,
+  preloadedWorkspace?: WorkspaceValue,
 ): Promise<VcsResult> {
   const cwd = before.path;
-  await clean(cwd, signal);
+  await clean(cwd, signal, preloadedWorkspace);
   const prior = await readGitDetails(before, signal);
   if (!prior.target)
     throw new CommandFailedError("The checkout has no remote default branch to pull.");
@@ -508,9 +542,10 @@ async function land(
   action: Extract<VcsAction, { kind: "land" }>,
   before: Checkout,
   signal: AbortSignal,
+  preloadedWorkspace?: WorkspaceValue,
 ): Promise<VcsResult> {
   const cwd = before.path;
-  await clean(cwd, signal);
+  await clean(cwd, signal, preloadedWorkspace);
   const initial = await readGitDetails(before, signal);
   if (!initial.target)
     throw new CommandFailedError("The checkout has no remote default branch to land on.");
@@ -531,7 +566,7 @@ async function land(
   const message = action.message ?? own.message;
   const merge = await runGitCommand(
     cwd,
-    ["merge-tree", "--write-tree", target.head, before.head],
+    ["merge-tree", "--write-tree", "--no-messages", target.head, before.head],
     signal,
   );
   if (merge.code === 1)
@@ -542,7 +577,7 @@ async function land(
     throw new CommandFailedError(
       `The landing tree could not be prepared. Land requires Git 2.38 or newer. ${merge.stderr.trim()}`,
     );
-  const tree = merge.stdout.trim();
+  const tree = merge.stdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
   if (!/^[0-9a-f]{40,64}$/.test(tree))
     throw new CommandFailedError("Git returned an invalid landing tree.");
   const targetTree = (await runGit(cwd, ["rev-parse", `${target.head}^{tree}`], signal)).trim();
@@ -576,9 +611,10 @@ export async function runGitWrite(
   action: VcsAction,
   signal: AbortSignal,
   parentOf: ParentOf = hostForge.known,
+  preloaded?: { checkout?: Checkout; workspace?: WorkspaceValue },
 ): Promise<VcsResult> {
   if (action.kind === "track") return trackBranch(cwd, action.branch, parentOf, signal);
-  const before = await readCheckout(cwd, signal);
+  const before = preloaded?.checkout ?? (await readCheckout(cwd, signal));
   if (!before?.branch)
     throw new CommandFailedError("Check out a named branch before running this action.");
   if (before.gitbutler)
@@ -587,15 +623,15 @@ export async function runGitWrite(
     );
   if (action.kind !== "pull" && action.branch !== before.branch)
     throw new CommandFailedError(`${action.branch} is no longer checked out here.`);
-  await idle(before.path, signal);
+  await idle(before.gitDir);
   await notApplied(before, before.branch, signal);
   switch (action.kind) {
     case "push":
       return push(action, before, parentOf, signal);
     case "pull":
-      return rebase(action, before, signal);
+      return rebase(action, before, signal, preloaded?.workspace);
     case "land":
-      return land(action, before, signal);
+      return land(action, before, signal, preloaded?.workspace);
     case "delete": {
       if (!before.head)
         throw new CommandFailedError("An unborn branch has no commit to preserve before deletion.");

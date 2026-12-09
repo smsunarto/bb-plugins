@@ -22,28 +22,39 @@ type Layer = {
 
 const layers: Layer[] = [];
 /**
- * The last two elements to take focus. A layer that takes focus as it mounts,
- * or whose trigger unmounts, finds its opener here: a removed element fires
- * no focusout.
+ * The last two elements to take focus, held weakly so detached DOM trees are
+ * never retained. A layer that takes focus as it mounts, or whose trigger
+ * unmounts, finds its opener here: a removed element fires no focusout.
  */
-let focused: Element | null = null;
-let focusedBefore: Element | null = null;
-let installed = false;
+let focused: WeakRef<Element> | null = null;
+let focusedBefore: WeakRef<Element> | null = null;
+let mountedLayers = 0;
 
-/** Radix overlays, the plugin's and bb's, all portaled outside the plugin's own roots. */
+const deref = (ref: WeakRef<Element> | null): Element | null => ref?.deref() ?? null;
+
+/** Open Radix overlays (the plugin's and bb's). Static non-popup menus/listboxes without data-state="open" are excluded. */
 const RADIX_OVERLAY =
-  "[data-radix-popper-content-wrapper], [role=menu], [role=listbox], [role=dialog][data-state=open]";
+  "[data-radix-popper-content-wrapper], [role=menu][data-state=open], [role=listbox][data-state=open], [role=dialog][data-state=open], [data-radix-menu-content][data-state=open], [data-radix-select-content][data-state=open]";
 const ROOT = "[data-bb-plugin='source-control']";
 
 /**
  * A tooltip is not an overlay: Escape goes past it to the layer it decorates.
- * Nor is one that holds a layer: a dialog that registered itself here, or a
- * sheet of bb's that hosts the plugin.
+ * Nor is one that holds (or is) a registered layer: a dialog that registered
+ * itself here, or a sheet of bb's that hosts the plugin. Open Radix overlays
+ * rendered inside a layer (such as ThreadChat's pickers inside AskPanel) DO
+ * count so Radix closes them before the enclosing layer closes.
  */
 function radixOverlayOpen(): boolean {
   for (const node of document.querySelectorAll(RADIX_OVERLAY)) {
-    if (node.parentElement?.closest(ROOT) || node.querySelector("[role=tooltip]")) continue;
-    if (layers.some((layer) => layer.scope.current && node.contains(layer.scope.current))) continue;
+    if (node.querySelector("[role=tooltip]")) continue;
+    if (
+      layers.some(
+        (layer) =>
+          layer.scope.current &&
+          (node === layer.scope.current || node.contains(layer.scope.current)),
+      )
+    )
+      continue;
     return true;
   }
   return false;
@@ -65,17 +76,25 @@ function onKeyDown(event: KeyboardEvent) {
 }
 
 function onFocusIn(event: FocusEvent) {
-  if (!(event.target instanceof Element) || event.target === focused) return;
+  if (!(event.target instanceof Element) || event.target === deref(focused)) return;
   focusedBefore = focused;
-  focused = event.target;
+  focused = new WeakRef(event.target);
 }
 
-function install() {
-  if (installed) return;
-  installed = true;
-  // Capture: bb's own Escape must not see a claimed key first.
-  window.addEventListener("keydown", onKeyDown, true);
-  document.addEventListener("focusin", onFocusIn, true);
+function retainListeners(): () => void {
+  if (mountedLayers++ === 0) {
+    // Capture: bb's own Escape must not see a claimed key first.
+    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+  }
+  return () => {
+    if (--mountedLayers === 0) {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      focused = null;
+      focusedBefore = null;
+    }
+  };
 }
 
 let pages = 0;
@@ -132,12 +151,12 @@ export function useEscapeLayer(
   useLayoutEffect(() => {
     escape.current = onEscape;
   });
-  useLayoutEffect(install, []);
+  useLayoutEffect(retainListeners, []);
   useLayoutEffect(() => {
     if (!open) return undefined;
     const node = scope.current;
     const opener =
-      [document.activeElement, focused, focusedBefore].find(
+      [document.activeElement, deref(focused), deref(focusedBefore)].find(
         (each) => each && each !== document.body && !node?.contains(each),
       ) ?? null;
     const layer: Layer = { scope, escape, modal };

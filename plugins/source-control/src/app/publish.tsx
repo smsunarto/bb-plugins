@@ -9,12 +9,12 @@ import {
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { useHostGate } from "./host-gate.ts";
 import { useActive } from "./surface-active.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
-import { Pending, ReasonHint } from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
 
 /** While a child works, the tab looks this often to see it finish. */
 const PUBLISH_POLL_MS = 5_000;
@@ -34,6 +34,7 @@ export function useCreatePullRequest(threadId: string, branch: string, head: str
   });
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "createPullRequest" });
   const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(false);
   const gate = useHostGate();
   const current = requests.data?.requests.find((request) => request.branch === branch);
   const running = current?.running ?? false;
@@ -44,6 +45,8 @@ export function useCreatePullRequest(threadId: string, branch: string, head: str
     return () => clearInterval(timer);
   }, [running, active, refetch]);
   const start = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setError(null);
     try {
       const answer = await mutation.mutate({ threadId, branch, head });
@@ -51,9 +54,88 @@ export function useCreatePullRequest(threadId: string, branch: string, head: str
       await refetch();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Couldn't start the PR thread.");
+    } finally {
+      inFlight.current = false;
     }
   };
   return { current, running, pending: mutation.isPending, error, gate, start };
+}
+
+export type CreatePullRequestState = ReturnType<typeof useCreatePullRequest>;
+
+export function CreatePullRequestButton({
+  branch,
+  busy,
+  state,
+}: {
+  branch: string;
+  busy: boolean;
+  state: CreatePullRequestState;
+}) {
+  if (state.running) return null;
+  const reason = state.gate ?? (busy ? "Another action is running" : null);
+  return (
+    <ReasonHint reason={reason} className="flex shrink-0">
+      <CompactButton
+        size="sm"
+        variant="outline"
+        className={COARSE_TARGET_CLASS}
+        disabled={busy || state.gate !== null || state.pending}
+        data-host-bound="createPullRequest"
+        aria-label={`Create PR for ${branch}`}
+        data-testid="sc-create-pr"
+        onClick={() => void state.start()}
+      >
+        <Pending pending={state.pending} icon="GitPullRequest" />
+        Create PR
+      </CompactButton>
+    </ReasonHint>
+  );
+}
+
+export function CreatePullRequestStatus({
+  state,
+  className,
+}: {
+  state: CreatePullRequestState;
+  className?: string;
+}) {
+  const navigate = useBbNavigate();
+  const { current, error } = state;
+  if (!current && !error) return null;
+  return (
+    <>
+      {current ? (
+        // `output` is the native polite live region, so the hand-off is announced.
+        <output
+          data-testid="sc-create-pr-status"
+          className={`flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground${className ? ` ${className}` : ""}`}
+        >
+          <span className="me-auto min-w-0">
+            {current.running
+              ? "A subthread is writing and opening the PR."
+              : "The PR subthread stopped without opening a PR."}
+          </span>
+          <CompactButton
+            size="sm"
+            variant="ghost"
+            className={COARSE_TARGET_CLASS}
+            onClick={() => navigate.toThread(current.threadId)}
+          >
+            Open subthread
+          </CompactButton>
+        </output>
+      ) : null}
+      {error ? (
+        <span
+          role="alert"
+          className={`text-xs leading-4 text-warning${className ? ` ${className}` : ""}`}
+        >
+          {error}
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 export function CreatePullRequest({
@@ -68,55 +150,11 @@ export function CreatePullRequest({
   head: string;
   busy: boolean;
 }) {
-  const navigate = useBbNavigate();
-  const { current, running, pending, error, gate, start } = useCreatePullRequest(
-    threadId,
-    branch,
-    head,
-  );
+  const state = useCreatePullRequest(threadId, branch, head);
   return (
     <>
-      {running ? null : (
-        <ReasonHint reason={gate} className="flex shrink-0">
-          <CompactButton
-            size="sm"
-            variant="outline"
-            disabled={busy || gate !== null || pending}
-            data-host-bound="createPullRequest"
-            aria-label={`Create PR for ${branch}`}
-            data-testid="sc-create-pr"
-            onClick={() => void start()}
-          >
-            <Pending pending={pending} icon="GitPullRequest" />
-            Create PR
-          </CompactButton>
-        </ReasonHint>
-      )}
-      {current ? (
-        // `output` is the native polite live region, so the hand-off is announced.
-        <output
-          data-testid="sc-create-pr-status"
-          className="flex min-w-0 basis-full items-center gap-2 text-[12px] leading-4 text-muted-foreground"
-        >
-          <span className="me-auto min-w-0">
-            {current.running
-              ? "A subthread is writing and opening the PR."
-              : "The PR subthread stopped without opening a PR."}
-          </span>
-          <CompactButton
-            size="sm"
-            variant="ghost"
-            onClick={() => navigate.toThread(current.threadId)}
-          >
-            Open subthread
-          </CompactButton>
-        </output>
-      ) : null}
-      {error ? (
-        <span role="alert" className="basis-full text-[12px] leading-4 text-warning">
-          {error}
-        </span>
-      ) : null}
+      <CreatePullRequestButton branch={branch} busy={busy} state={state} />
+      <CreatePullRequestStatus state={state} className="order-last basis-full" />
     </>
   );
 }

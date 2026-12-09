@@ -11,9 +11,10 @@ import {
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadChange } from "../core/change.ts";
 import {
+  STATE_WORDS,
   attentionChips,
   changeState,
   conflictsWithBase,
@@ -25,7 +26,7 @@ import {
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
-import { KEEP_COMPOSER_FOCUS, Pending } from "./ui.tsx";
+import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
@@ -105,7 +106,7 @@ export function stripParts(
   if (!pr && summary.branch)
     parts.push({ text: summary.branch.name, tone: "text-muted-foreground", branch: true });
   if (summary.findings > 0)
-    parts.push({ text: `${summary.findings} findings`, tone: "text-muted-foreground" });
+    parts.push({ text: STATE_WORDS.findings(summary.findings), tone: "text-muted-foreground" });
   if (pr && conflictsWithBase(pr))
     parts.push({ text: `Conflicts with ${pr.baseRef}`, tone: "text-destructive-text" });
   if (counts && counts.failed > 0)
@@ -129,9 +130,9 @@ const STACKED =
   "@max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1";
 /** Under a finger on a phone, the lead reads at the composer's size. */
 const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
-/** A strip button: 36px under a finger on a phone, as bb's own controls are. */
+/** A strip button: 36px visually with a 44px hit box under a finger on a phone. */
 const STRIP_BUTTON =
-  "max-md:pointer-coarse:h-9 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px]";
+  "relative max-md:pointer-coarse:h-9 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1";
 
 export function StripSummary({
   threadId,
@@ -152,51 +153,53 @@ export function StripSummary({
   const hasBranch = rest.some((part) => part.branch);
   const hasSiblings = segments.length > 1;
   return (
-    <span
-      data-bb-plugin="source-control"
-      data-testid="sc-strip"
-      className={cx(
-        "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
-        hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-        STACKED,
-      )}
-      title={chips.map((chip) => chip.label).join(" · ") || undefined}
-    >
-      {first && (
-        <span
-          className={cx(
-            "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
-            first.tone,
-            LEAD_TOUCH,
-          )}
-        >
-          <Icon
-            name={leadIcon.name}
-            className={cx("size-3.5 shrink-0", leadIcon.tone)}
-            aria-hidden
-          />
-          <span className="min-w-0 truncate" title={first.text}>
-            {first.text}
-          </span>
-        </span>
-      )}
-      {rest.length > 0 && (
-        <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
-          {rest.map((part) => (
-            <span
-              key={part.text}
-              // Beside a branch, a count keeps its width and the branch truncates.
-              className={cx(
-                part.tone,
-                part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
-              )}
-            >
-              {part.text}
+    <SourceControlTooltips>
+      <span
+        data-bb-plugin="source-control"
+        data-testid="sc-strip"
+        className={cx(
+          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
+          hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+          STACKED,
+        )}
+        title={chips.map((chip) => chip.label).join(" · ") || undefined}
+      >
+        {first && (
+          <span
+            className={cx(
+              "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
+              first.tone,
+              LEAD_TOUCH,
+            )}
+          >
+            <Icon
+              name={leadIcon.name}
+              className={cx("size-3.5 shrink-0", leadIcon.tone)}
+              aria-hidden
+            />
+            <span className="min-w-0 truncate" title={first.text}>
+              {first.text}
             </span>
-          ))}
-        </span>
-      )}
-    </span>
+          </span>
+        )}
+        {rest.length > 0 && (
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
+            {rest.map((part) => (
+              <span
+                key={part.text}
+                // Beside a branch, a count keeps its width and the branch truncates.
+                className={cx(
+                  part.tone,
+                  part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
+                )}
+              >
+                {part.text}
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
+    </SourceControlTooltips>
   );
 }
 
@@ -209,11 +212,20 @@ export function StripAction({
   const summary = stripSummary(row);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
-  if (kind === "ship") return <StripShip threadId={threadId} />;
+  if (kind === "ship")
+    return (
+      <SourceControlTooltips>
+        <StripShip key={threadId} threadId={threadId} />
+      </SourceControlTooltips>
+    );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
   const bbMarksReady = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   if (kind === "markReady" && !bbMarksReady)
-    return <StripMarkReady threadId={threadId} summary={summary} />;
+    return (
+      <SourceControlTooltips>
+        <StripMarkReady key={threadId} threadId={threadId} summary={summary} />
+      </SourceControlTooltips>
+    );
   return null;
 }
 
@@ -222,7 +234,7 @@ function StripMessage({ text, failed = true }: { text: string | null; failed?: b
   return text ? (
     <output
       className={cx(
-        "max-w-60 truncate text-[12px] leading-4",
+        "max-w-60 truncate text-xs leading-4",
         // Stacked, it wraps to two lines in a narrow column beside the button.
         "@max-[34rem]/promptbox-shell:line-clamp-2 @max-[34rem]/promptbox-shell:max-w-32 @max-[34rem]/promptbox-shell:whitespace-normal",
         failed ? "text-warning" : "text-muted-foreground",
@@ -237,22 +249,40 @@ function StripMessage({ text, failed = true }: { text: string | null; failed?: b
 /** The `shipThread` call behind the strip's Ship it, and what it came to. */
 function useStripShip(threadId: string) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
-  const [sent, setSent] = useState<{ text: string; failed: boolean } | null>(null);
+  const [sent, setSent] = useState<{ threadId: string; text: string; failed: boolean } | null>(
+    null,
+  );
+  const inFlight = useRef(false);
+  const activeThread = useRef(threadId);
+  useLayoutEffect(() => {
+    activeThread.current = threadId;
+  });
   const send = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const targetThread = threadId;
     setSent(null);
     try {
-      const result = await ship.mutate({ threadId });
+      const result = await ship.mutate({ threadId: targetThread });
+      if (activeThread.current !== targetThread) return;
       setSent(
         result.ok
-          ? { text: "Asked the agent to ship it.", failed: false }
-          : { text: result.message, failed: true },
+          ? { threadId: targetThread, text: "Asked the agent to ship it.", failed: false }
+          : { threadId: targetThread, text: result.message, failed: true },
       );
     } catch (error) {
+      if (activeThread.current !== targetThread) return;
       const text = error instanceof Error ? error.message : "The request failed.";
-      setSent({ text, failed: true });
+      setSent({ threadId: targetThread, text, failed: true });
+    } finally {
+      inFlight.current = false;
     }
   };
-  return { send, pending: ship.isPending, sent };
+  return {
+    send,
+    pending: ship.isPending,
+    sent: sent?.threadId === threadId ? sent : null,
+  };
 }
 
 /**

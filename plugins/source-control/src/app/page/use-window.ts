@@ -26,18 +26,17 @@ export const OVERSCAN = 12;
 
 type Options = VirtualizerOptions<HTMLElement, Element>;
 
-const parents = new WeakMap<HTMLElement, HTMLElement | null>();
-
-/** The nearest ancestor that scrolls vertically: bb's sidebar body, or the page's column. Looked up once per list. */
+/**
+ * The nearest ancestor that scrolls vertically: bb's sidebar body, or the
+ * page's column. Looked up directly rather than cached in a WeakMap so layout
+ * or drawer transitions that change an ancestor's overflow stay accurate.
+ */
 export function scrollParent(element: HTMLElement): HTMLElement | null {
-  if (parents.has(element)) return parents.get(element)!;
-  let found: HTMLElement | null = null;
-  for (let at = element.parentElement; at && !found; at = at.parentElement) {
+  for (let at = element.parentElement; at; at = at.parentElement) {
     const overflow = getComputedStyle(at).overflowY;
-    if (overflow === "auto" || overflow === "scroll" || overflow === "overlay") found = at;
+    if (overflow === "auto" || overflow === "scroll" || overflow === "overlay") return at;
   }
-  parents.set(element, found);
-  return found;
+  return null;
 }
 
 const observeRect: Options["observeElementRect"] = (instance, cb) => {
@@ -54,6 +53,8 @@ const observeRect: Options["observeElementRect"] = (instance, cb) => {
 const observeOffset: Options["observeElementOffset"] = (instance, cb) => {
   const element = instance.scrollElement;
   if (!element) return;
+  // Emit the scroller's current offset on attach so an already-scrolled list renders its visible slice.
+  cb(element.scrollTop, false);
   // After a scroll event layout is already clean, so this read is free.
   const onScroll = () => cb(element.scrollTop, false);
   element.addEventListener("scroll", onScroll, { passive: true });
@@ -62,24 +63,38 @@ const observeOffset: Options["observeElementOffset"] = (instance, cb) => {
 
 /**
  * Where the list starts inside its scroller, kept current from ResizeObserver
- * callbacks on both: they run after layout, so the reads there force none.
+ * callbacks on the list, scroller, parent wrappers, and preceding siblings:
+ * they run after layout, so the reads there force none.
  */
-function useScrollMargin(list: HTMLElement | null): number {
+function useScrollMargin(list: HTMLElement | null, scroller: HTMLElement | null): number {
   const [margin, setMargin] = useState(0);
   useEffect(() => {
-    const scroller = list ? scrollParent(list) : null;
     if (!list || !scroller || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    const measure = () => {
       const top =
         list.getBoundingClientRect().top -
         scroller.getBoundingClientRect().top +
         scroller.scrollTop;
       setMargin(Math.max(0, Math.round(top)));
-    });
-    observer.observe(list);
-    observer.observe(scroller);
+    };
+    const observer = new ResizeObserver(measure);
+    const observed = new Set<Element>();
+    const watch = (el: Element | null) => {
+      if (el && !observed.has(el)) {
+        observed.add(el);
+        observer.observe(el);
+      }
+    };
+    watch(list);
+    watch(scroller);
+    for (let at: HTMLElement | null = list; at && at !== scroller; at = at.parentElement) {
+      watch(at.parentElement);
+      for (let prev = at.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        watch(prev);
+      }
+    }
     return () => observer.disconnect();
-  }, [list]);
+  }, [list, scroller]);
   return margin;
 }
 
@@ -96,6 +111,7 @@ export function useListWindow({
   sizeOf,
   keyOf,
   list,
+  scroller: explicitScroller = null,
   initialHeight = 800,
 }: {
   count: number;
@@ -103,14 +119,17 @@ export function useListWindow({
   keyOf: (index: number) => string;
   /** The list's own element, from a callback ref; the window follows its scrolling ancestor. */
   list: HTMLElement | null;
+  /** Explicit scrolling ancestor when known; otherwise resolved from `list`. */
+  scroller?: HTMLElement | null;
   initialHeight?: number;
 }): ListWindow {
   const windowed = count > WINDOW_AFTER;
   const [, rerender] = useReducer((tick: number) => tick + 1, 0);
-  const margin = useScrollMargin(windowed ? list : null);
+  const resolvedScroller = windowed && list ? (explicitScroller ?? scrollParent(list)) : null;
+  const margin = useScrollMargin(windowed ? list : null, resolvedScroller);
   const options: Options = {
     count: windowed ? count : 0,
-    getScrollElement: () => (windowed && list ? scrollParent(list) : null),
+    getScrollElement: () => resolvedScroller,
     estimateSize: sizeOf,
     getItemKey: keyOf,
     overscan: OVERSCAN,

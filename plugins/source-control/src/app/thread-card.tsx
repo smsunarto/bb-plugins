@@ -20,7 +20,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { CardNote, CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
-import { CARD_ACTION_CLASS, Pending } from "./ui.tsx";
+import { CARD_ACTION_CLASS, COARSE_TARGET_CLASS, Pending } from "./ui.tsx";
 import { AlertDescription } from "@bb-plugins/ui/alert";
 
 /**
@@ -31,13 +31,18 @@ import { AlertDescription } from "@bb-plugins/ui/alert";
 export function useShipThread(threadId: string, at?: string) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
   const [sent, setSent] = useState<string | null>(null);
+  const inFlight = useRef(false);
   const send = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSent(null);
     try {
       const result = await ship.mutate(at === undefined ? { threadId } : { threadId, at });
       setSent(result.ok ? "Asked the agent to ship it." : result.message);
     } catch (error) {
       setSent(error instanceof Error ? error.message : "The request failed.");
+    } finally {
+      inFlight.current = false;
     }
   };
   return { send, pending: ship.isPending, sent };
@@ -155,7 +160,12 @@ function UnreadCard({
           {errorPrefix} {error.message}
         </AlertDescription>
         <div>
-          <CompactButton size="sm" variant="outline" onClick={retry}>
+          <CompactButton
+            size="sm"
+            variant="outline"
+            className={COARSE_TARGET_CLASS}
+            onClick={retry}
+          >
             Try again
           </CompactButton>
         </div>

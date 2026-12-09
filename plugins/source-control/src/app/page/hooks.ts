@@ -5,12 +5,14 @@
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
 import type { ChangeKey } from "../../core/ids.ts";
@@ -89,7 +91,10 @@ export function useWidth(ref: RefObject<HTMLElement | null>, measured = false): 
     let watched: HTMLElement | null = null;
     const resize = new ResizeObserver((entries) => {
       const entry = entries.at(-1);
-      if (entry && entry.target === watched) setWidth(Math.round(entry.contentRect.width));
+      if (!entry || entry.target !== watched) return;
+      const next = Math.round(entry.contentRect.width);
+      // Ignore hidden (`display: none`) 0px entries so tab switches never thrash Desktop ↔ Phone layout.
+      if (next > 0) setWidth(next);
     });
     watch.current = (element) => {
       if (watched === element) return;
@@ -110,26 +115,110 @@ export function useWidth(ref: RefObject<HTMLElement | null>, measured = false): 
   return width;
 }
 
-/** Wide enough for the rail beside the diffs. */
+/** Wide enough for the right rail beside the diffs. */
 export const WIDE = 1024;
+/** Wide enough for both the left tree/outline and the right rail beside a readable diff column. */
+export const THREE_PANE = 1280;
+/** Narrower than this, diff lines wrap so long lines stay readable without horizontal scrolling. */
+export const DIFF_WRAP = 560;
 /** Narrower than this, the page is the phone list. */
 export const PHONE = 640;
 
-/** The current time, ticking so ages stay true. Pauses while `active` is false and catches up on resume. */
+type TickerBucket = {
+  now: number;
+  listeners: Set<() => void>;
+  timer: ReturnType<typeof setInterval> | null;
+};
+
+const tickers = new Map<number, TickerBucket>();
+let visibilityWired = false;
+
+function isPageHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function startBucketTimer(every: number, bucket: TickerBucket): void {
+  if (bucket.timer !== null || isPageHidden() || bucket.listeners.size === 0) return;
+  bucket.timer = setInterval(() => {
+    bucket.now = Date.now();
+    for (const listener of bucket.listeners) listener();
+  }, every);
+}
+
+function stopBucketTimer(bucket: TickerBucket): void {
+  if (bucket.timer === null) return;
+  clearInterval(bucket.timer);
+  bucket.timer = null;
+}
+
+function onVisibilityChange(): void {
+  if (isPageHidden()) {
+    for (const bucket of tickers.values()) stopBucketTimer(bucket);
+    return;
+  }
+  const current = Date.now();
+  for (const [every, bucket] of tickers) {
+    bucket.now = current;
+    for (const listener of bucket.listeners) listener();
+    startBucketTimer(every, bucket);
+  }
+}
+
+function syncVisibilityListener(): void {
+  if (typeof document === "undefined") return;
+  const needed = tickers.size > 0;
+  if (needed && !visibilityWired) {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    visibilityWired = true;
+  } else if (!needed && visibilityWired) {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    visibilityWired = false;
+  }
+}
+
+function subscribeTicker(every: number, listener: () => void): () => void {
+  let bucket = tickers.get(every);
+  if (!bucket) {
+    bucket = { now: Date.now(), listeners: new Set(), timer: null };
+    tickers.set(every, bucket);
+  } else if (!isPageHidden()) {
+    bucket.now = Date.now();
+  }
+  bucket.listeners.add(listener);
+  startBucketTimer(every, bucket);
+  syncVisibilityListener();
+  return () => {
+    const current = tickers.get(every);
+    if (!current) return;
+    current.listeners.delete(listener);
+    if (current.listeners.size === 0) {
+      stopBucketTimer(current);
+      tickers.delete(every);
+      syncVisibilityListener();
+    }
+  };
+}
+
+const noopSubscribe = () => () => {};
+
+/**
+ * The current time, ticking via one shared interval per cadence bucket so
+ * ages stay true without multiplying timers. Pauses while `active` is false
+ * or the document is hidden, and catches up immediately on resume.
+ */
 export function useNow(every = 60_000, active = true): number {
-  const [now, setNow] = useState(() => Date.now());
-  const mounting = useRef(true);
-  useEffect(() => {
-    const fresh = mounting.current;
-    mounting.current = false;
-    if (!active) return undefined;
-    const tick = () => setNow(Date.now());
-    const resume = fresh ? undefined : setTimeout(tick, 0);
-    const timer = setInterval(tick, every);
-    return () => {
-      clearTimeout(resume);
-      clearInterval(timer);
-    };
+  const [initialNow] = useState(() => Date.now());
+  const lastRef = useRef(initialNow);
+  const subscribe = useCallback(
+    (listener: () => void) => (active ? subscribeTicker(every, listener) : noopSubscribe()),
+    [every, active],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!active) return lastRef.current;
+    const bucket = tickers.get(every);
+    if (!bucket) return lastRef.current;
+    lastRef.current = bucket.now;
+    return bucket.now;
   }, [every, active]);
-  return now;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

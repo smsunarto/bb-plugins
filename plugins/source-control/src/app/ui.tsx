@@ -5,9 +5,11 @@
 import { experimental_Icon as Icon, UrlLink } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { GitHubMark } from "./page/icons.tsx";
-import type { ReactElement, ReactNode } from "react";
+import { createContext, useContext, type ReactElement, type ReactNode } from "react";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { cx } from "./format.ts";
+import { useNow } from "./page/hooks.ts";
+import { useActive } from "./surface-active.ts";
 import { cn } from "@bb-plugins/ui/utils";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 
@@ -51,7 +53,7 @@ export const HEADER_ACTION_CLASS = `shrink-0 ${COARSE_TARGET_CLASS}`;
  * the className for a Button variant="link" size="sm", in muted text.
  */
 export const TEXT_LINK =
-  "h-auto shrink-0 p-0 text-[12px] leading-4 font-normal text-muted-foreground hover:text-foreground";
+  "h-auto shrink-0 p-0 text-xs leading-4 font-normal text-muted-foreground hover:text-foreground";
 
 /**
  * Retry's own 44px target under a finger, at any width (a phone turned on its
@@ -118,6 +120,10 @@ export function DisclosureChevron({ open }: { open: boolean }) {
 /** Merged has no Badge tone: an outline Badge takes the theme's merged colour with this. */
 export const MERGED_BADGE = "border-transparent bg-(--pr-merged)/15 text-(--pr-merged)";
 
+/** Shared uppercase label styling for rail, card, and review sections. */
+export const SECTION_LABEL_CLASS =
+  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
+
 /** A small uppercase label over a section. */
 export function SectionLabel({ children }: { children: ReactNode }) {
   return (
@@ -125,6 +131,38 @@ export function SectionLabel({ children }: { children: ReactNode }) {
       {children}
     </h2>
   );
+}
+
+const TooltipProvidedContext = createContext(false);
+
+/**
+ * Shares one Radix TooltipProvider across a top-level Source Control surface
+ * so individual Hint controls do not mount a provider per icon or button.
+ */
+export function SourceControlTooltips({ children }: { children: ReactNode }) {
+  return (
+    <TooltipProvidedContext.Provider value={true}>
+      <TooltipProvider delayDuration={300}>{children}</TooltipProvider>
+    </TooltipProvidedContext.Provider>
+  );
+}
+
+/**
+ * Leaf that subscribes to the shared clock ticker and formats a relative
+ * timestamp, isolating periodic ticks from parent component trees.
+ */
+export function RelativeAge({
+  every = 60_000,
+  active,
+  render,
+}: {
+  every?: number;
+  active?: boolean;
+  render: (now: number) => ReactNode;
+}) {
+  const surfaceActive = useActive();
+  const now = useNow(every, active ?? surfaceActive);
+  return <>{render(now)}</>;
 }
 
 /**
@@ -142,14 +180,14 @@ export function Hint({
   side?: "top" | "bottom" | "left" | "right";
   children: ReactElement;
 }) {
-  return (
-    <TooltipProvider delayDuration={300}>
-      <Tooltip>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
-        {label ? <TooltipContent side={side}>{label}</TooltipContent> : null}
-      </Tooltip>
-    </TooltipProvider>
+  const provided = useContext(TooltipProvidedContext);
+  const tooltip = (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      {label ? <TooltipContent side={side}>{label}</TooltipContent> : null}
+    </Tooltip>
   );
+  return provided ? tooltip : <TooltipProvider delayDuration={300}>{tooltip}</TooltipProvider>;
 }
 
 /**

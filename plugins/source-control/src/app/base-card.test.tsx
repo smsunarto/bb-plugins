@@ -69,3 +69,24 @@ test("a host that cannot read it says why and offers a retry", async () => {
   expect(await slot.findByText(/studio-mac is not answering/)).toBeTruthy();
   expect(slot.getByRole("button", { name: "Try again" })).toBeTruthy();
 });
+
+test("a page-2 error shows an error and Retry instead of leaving Show earlier commits permanently disabled", async () => {
+  let failPageTwo = true;
+  const { slot } = render(({ limit }) => {
+    if (limit > 20 && failPageTwo) throw new Error("page 2 timed out");
+    return {
+      ok: true,
+      value: { commits: Array.from({ length: limit }, (_, n) => commit(n)), hasMore: true },
+    };
+  });
+  await act(async () => slot.getByRole("button", { name: /Common base/ }).click());
+  await waitFor(() => expect(slot.getAllByTestId("sc-base-commit")).toHaveLength(20));
+
+  await act(async () => slot.getByRole("button", { name: "Show earlier commits" }).click());
+  expect(await slot.findByText(/page 2 timed out/)).toBeTruthy();
+  const retry = slot.getByRole("button", { name: "Try again" });
+
+  failPageTwo = false;
+  await act(async () => retry.click());
+  await waitFor(() => expect(slot.getAllByTestId("sc-base-commit")).toHaveLength(40));
+});

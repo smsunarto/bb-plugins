@@ -400,3 +400,33 @@ test("callers and Source Control agree on which links are a pull request itself"
     expect(pullRequestUrlKey(url), url).toBe(ref ? prKey(ref) : null);
   }
 });
+
+test("split panes route plain clicks inside a pane to that pane's opener, and fall back to the in-view pane", () => {
+  const paneA = pane("thr_a", () => true, "thr_a");
+  const paneB = pane("thr_a", () => true, "thr_b");
+
+  const containerA = document.createElement("div");
+  containerA.setAttribute("data-thread-id", "thr_a");
+  const containerB = document.createElement("div");
+  containerB.setAttribute("data-thread-id", "thr_b");
+  document.body.append(containerA, containerB);
+
+  // Clicking a link inside pane B opens beside thr_b, not thr_a.
+  fireEvent.click(markdownLink(PR, containerB));
+  expect(paneB.inspection.experimental_panelCalls).toMatchObject(OPENS_PR_TAB);
+  expect(paneA.inspection.experimental_panelCalls).toEqual([]);
+
+  // Clicking a link inside pane A opens beside thr_a.
+  fireEvent.click(markdownLink(PR, containerA));
+  expect(paneA.inspection.experimental_panelCalls).toMatchObject(OPENS_PR_TAB);
+
+  // Clicking a bare link with no thread container falls back to the in-view pane (thr_a).
+  fireEvent.click(markdownLink(PR));
+  expect(paneA.inspection.experimental_panelCalls).toHaveLength(2);
+  expect(paneB.inspection.experimental_panelCalls).toHaveLength(1);
+
+  // Unmounting pane A leaves pane B's opener working for its own container.
+  paneA.unmount();
+  fireEvent.click(markdownLink(PR, containerB));
+  expect(paneB.inspection.experimental_panelCalls).toHaveLength(2);
+});

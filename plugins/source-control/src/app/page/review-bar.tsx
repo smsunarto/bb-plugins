@@ -25,16 +25,14 @@ import { FocusContext, type PagerDirection } from "./review-focus.ts";
 const SPACE = "--sc-review-bar-space";
 
 /**
- * The classes that keep a scroller's content clear of the bar; with no bar
- * they add nothing. `scroll` goes on the scroller, so focus and scroll-into-view
- * stop above the pill. `content` pads a scroller's content that has no bottom
- * padding of its own; `contentPb4` replaces `pb-4`, keeping its 16px under
- * the room the bar takes.
+ * The classes that keep a scroller's content clear of the bar; when a bar is
+ * present they reserve a `4rem` default before ResizeObserver measures the
+ * exact height so the first paint does not jump. With no bar they add nothing.
  */
 const CLEAR_REVIEW_BAR = {
-  scroll: "scroll-pb-[var(--sc-review-bar-space,0px)]",
-  content: "pb-[var(--sc-review-bar-space,0px)]",
-  contentPb4: "pb-[calc(1rem+var(--sc-review-bar-space,0px))]",
+  scroll: "scroll-pb-[var(--sc-review-bar-space,4rem)]",
+  content: "pb-[var(--sc-review-bar-space,4rem)]",
+  contentPb4: "pb-[calc(1rem+var(--sc-review-bar-space,4rem))]",
 } as const;
 
 /** Keep the bar in the scroll chain and the content wrapper first for diff virtualization. */
@@ -53,13 +51,22 @@ export function ReviewScroller({
   scroller?: RefObject<HTMLDivElement | null>;
   testId?: string;
 }) {
+  const hasBar = Boolean(bar);
   return (
-    <div ref={scroller} data-testid={testId} className={cx(className, CLEAR_REVIEW_BAR.scroll)}>
+    <div
+      ref={scroller}
+      data-testid={testId}
+      className={cx(className, hasBar && CLEAR_REVIEW_BAR.scroll)}
+    >
       <div
         className={cx(
           contentClassName,
-          contentClassName ? CLEAR_REVIEW_BAR.contentPb4 : CLEAR_REVIEW_BAR.content,
-          !!bar && "min-h-full",
+          hasBar
+            ? contentClassName
+              ? CLEAR_REVIEW_BAR.contentPb4
+              : CLEAR_REVIEW_BAR.content
+            : contentClassName && "pb-4",
+          hasBar && "min-h-full",
         )}
       >
         {children}
@@ -188,7 +195,7 @@ export function ReviewBar({
       // above the home indicator; where it gives no inset (Android, an open keyboard) the pill keeps
       // 1.5rem clear of the screen's rounded corners. Where the page itself runs under the home
       // indicator (--plugin-page-bottom-inset), the pill rises by that too.
-      className="@container pointer-events-none sticky bottom-0 left-0 z-10 mt-[calc(0px-var(--sc-review-bar-space,0px))] flex justify-center px-3 pt-2 pb-[calc(max(0.75rem,calc(1.5rem-var(--bb-content-bottom-inset,0px)))+var(--plugin-page-bottom-inset,0px)+var(--bb-panel-bottom-inset,0px))]"
+      className="@container pointer-events-none sticky bottom-0 left-0 z-10 mt-[calc(0px-var(--sc-review-bar-space,4rem))] flex justify-center px-3 pt-2 pb-[calc(max(0.75rem,calc(1.5rem-var(--bb-content-bottom-inset,0px)))+var(--plugin-page-bottom-inset,0px)+var(--bb-panel-bottom-inset,0px))]"
     >
       <div
         data-testid="sc-review-bar"

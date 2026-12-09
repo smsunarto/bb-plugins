@@ -12,23 +12,30 @@ import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GroupEntry } from "../core/directive.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeCard, useSeen } from "./chat-card.tsx";
-import { plural } from "./format.ts";
+import { useEscapeLayer } from "./escape.ts";
+import { cx, plural } from "./format.ts";
 import { mergeAll, mergeAllText } from "./merge-all.ts";
-import { mergeTarget, readyToMerge, useChangeMerge, type MergeTarget } from "./merge.tsx";
+import {
+  mergeTarget,
+  readyToMerge,
+  runTrackedMerge,
+  useChangeMerge,
+  type MergeTarget,
+} from "./merge.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { Pending } from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Pending, RETRY_ROW_CLASS, RetryButton } from "./ui.tsx";
 
 /** One place on the card: a Change, or a note for a target that did not resolve. */
 export type GroupItem = { id: string; entry: GroupEntry } | { id: string; note: ReactNode };
 
 const FOOTER =
-  "flex w-full max-w-[576px] min-w-0 flex-col gap-2 rounded-[8px] border border-solid border-border bg-background px-3 py-2 text-[12px] leading-4 text-foreground";
+  "flex w-full max-w-[576px] min-w-0 flex-col gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-xs leading-4 text-foreground";
 
 /** Where the card's pull requests stand, as each one's own card reads it now. */
 type GroupStatus =
@@ -87,8 +94,15 @@ function groupStatus(
   };
 }
 
+type GroupStatusRead = {
+  status: GroupStatus;
+  readFailed: boolean;
+  retrying: boolean;
+  retry: () => void;
+};
+
 /** The card's pull requests, read like each card reads its own. */
-function useGroupStatus(items: readonly GroupItem[], enabled: boolean): GroupStatus {
+function useGroupStatus(items: readonly GroupItem[], enabled: boolean): GroupStatusRead {
   const keys = useMemo(
     () => items.flatMap((item) => ("entry" in item ? [item.entry.key] : [])),
     [items],
@@ -100,7 +114,10 @@ function useGroupStatus(items: readonly GroupItem[], enabled: boolean): GroupSta
     enabled: enabled && keys.length > 0,
   });
   const failed = query.error !== null && query.error !== undefined;
-  return useMemo(() => groupStatus(items, query.data, failed), [items, query.data, failed]);
+  const status = useMemo(() => groupStatus(items, query.data, failed), [items, query.data, failed]);
+  const { refetch } = query;
+  const retry = useCallback(() => void refetch(), [refetch]);
+  return { status, readFailed: failed, retrying: query.isFetching, retry };
 }
 
 /** "1 of 3 merged. 1 closed." for a card with work left or places it cannot read. */
@@ -115,13 +132,18 @@ function summaryText(status: Extract<GroupStatus, { kind: "read" }>): string {
 function useShipAll(threadId: string, entries: readonly GroupEntry[]) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipGroup" });
   const [sent, setSent] = useState<string | null>(null);
+  const inFlight = useRef(false);
   const send = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setSent(null);
     try {
       const result = await ship.mutate({ threadId, changes: [...entries] });
       setSent(result.ok ? "Asked the agent to ship them." : result.message);
     } catch (error) {
       setSent(error instanceof Error ? error.message : "The request failed.");
+    } finally {
+      inFlight.current = false;
     }
   };
   return { send, pending: ship.isPending, sent };
@@ -133,16 +155,23 @@ function useMergeAll() {
   const [confirming, setConfirming] = useState<MergeTarget[] | null>(null);
   const [running, setRunning] = useState<{ index: number; total: number } | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
+  const inFlight = useRef(false);
   const run = async (targets: MergeTarget[]) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setConfirming(null);
     setOutcome(null);
     setRunning({ index: 0, total: targets.length });
-    const result = await mergeAll(targets, {
-      merge,
-      onStart: (index) => setRunning({ index, total: targets.length }),
-    });
-    setRunning(null);
-    setOutcome(mergeAllText(result));
+    try {
+      const result = await mergeAll(targets, {
+        merge: (target, method) => runTrackedMerge(target, merge, method),
+        onStart: (index) => setRunning({ index, total: targets.length }),
+      });
+      setOutcome(mergeAllText(result));
+    } finally {
+      inFlight.current = false;
+      setRunning(null);
+    }
   };
   return { confirming, setConfirming, running, outcome, run };
 }
@@ -150,18 +179,57 @@ function useMergeAll() {
 type ShipAll = ReturnType<typeof useShipAll>;
 type MergeAll = ReturnType<typeof useMergeAll>;
 
+function GroupMergeButton({
+  targets,
+  scope,
+  busy,
+  merging,
+}: {
+  targets: MergeTarget[] | null;
+  scope: "all" | "remaining";
+  busy: boolean;
+  merging: MergeAll;
+}) {
+  if (!targets && merging.running === null) return null;
+  const label = merging.running
+    ? `Merging ${merging.running.index + 1} of ${merging.running.total}`
+    : `Merge ${scope} ${targets!.length}`;
+  return (
+    <CompactButton
+      size="sm"
+      variant="default"
+      className={cx("min-w-0 flex-[1_1_8rem]", COARSE_TARGET_CLASS)}
+      data-testid="sc-group-merge"
+      disabled={busy}
+      // The run keeps the heads and bases seen now, whatever arrives meanwhile.
+      onClick={() => {
+        if (targets) merging.setConfirming(targets);
+      }}
+    >
+      <Pending pending={merging.running !== null} icon="GitMerge" />
+      {label}
+    </CompactButton>
+  );
+}
+
 /** What the card can still do: reading, all merged, or Ship and Merge for what is left. */
 function GroupActions({
   read,
+  readFailed,
+  retrying,
+  onRetry,
   ship,
   merging,
 }: {
   read: Extract<GroupStatus, { kind: "read" }>;
+  readFailed: boolean;
+  retrying: boolean;
+  onRetry: () => void;
   ship: ShipAll;
   merging: MergeAll;
 }) {
   const { remaining, targets, total } = read;
-  if (read.merged === total)
+  if (read.merged === total && merging.running === null)
     return (
       <p className="m-0 text-muted-foreground" data-testid="sc-group-landed">
         All {total} merged.
@@ -171,53 +239,51 @@ function GroupActions({
   const scope = remaining.length === total ? "all" : "remaining";
   const busy = ship.pending || merging.running !== null;
   const summary = summaryText(read);
+  const showActions = remaining.length > 0 || merging.running !== null;
   return (
     <>
-      {summary ? (
-        <p className="m-0 text-muted-foreground" data-testid="sc-group-summary">
-          {summary}
-        </p>
+      {summary || readFailed ? (
+        <div className={cx("flex min-w-0 items-center gap-2", readFailed && RETRY_ROW_CLASS)}>
+          {summary ? (
+            <p className="m-0 min-w-0 flex-1 text-muted-foreground" data-testid="sc-group-summary">
+              {summary}
+            </p>
+          ) : null}
+          {readFailed ? (
+            <RetryButton pending={retrying} onClick={onRetry} name="Retry reading changes" />
+          ) : null}
+        </div>
       ) : null}
-      {remaining.length > 0 ? (
+      {showActions ? (
         <div className="flex min-w-0 flex-wrap gap-2">
-          <CompactButton
-            size="sm"
-            variant="outline"
-            className="min-w-0 flex-[1_1_8rem]"
-            data-testid="sc-group-ship"
-            disabled={busy}
-            onClick={() => void ship.send()}
-          >
-            <Pending pending={ship.pending} icon="Sent" />
-            Ship {scope} {remaining.length}
-          </CompactButton>
-          {targets ? (
+          {remaining.length > 0 ? (
             <CompactButton
               size="sm"
-              variant="default"
-              className="min-w-0 flex-[1_1_8rem]"
-              data-testid="sc-group-merge"
+              variant="outline"
+              className={cx("min-w-0 flex-[1_1_8rem]", COARSE_TARGET_CLASS)}
+              data-testid="sc-group-ship"
               disabled={busy}
-              // The run keeps the heads and bases seen now, whatever arrives meanwhile.
-              onClick={() => merging.setConfirming(targets)}
+              onClick={() => void ship.send()}
             >
-              <Pending pending={merging.running !== null} icon="GitMerge" />
-              {merging.running
-                ? `Merging ${merging.running.index + 1} of ${merging.running.total}`
-                : `Merge ${scope} ${targets.length}`}
+              <Pending pending={ship.pending} icon="Sent" />
+              Ship {scope} {remaining.length}
             </CompactButton>
           ) : null}
+          <GroupMergeButton targets={targets} scope={scope} busy={busy} merging={merging} />
         </div>
       ) : null}
     </>
   );
 }
 
-function GroupFooter({ threadId, status }: { threadId: string; status: GroupStatus }) {
+function GroupFooter({ threadId, read }: { threadId: string; read: GroupStatusRead }) {
+  const { status, readFailed, retrying, retry } = read;
   const ship = useShipAll(threadId, status.kind === "read" ? status.remaining : []);
   const merging = useMergeAll();
   const cancel = useRef<HTMLButtonElement>(null);
+  const confirmBox = useRef<HTMLDivElement>(null);
   const confirmingNow = merging.confirming !== null;
+  useEscapeLayer(confirmBox, () => merging.setConfirming(null), { open: confirmingNow });
   // The confirm step takes focus, so the keyboard lands on Cancel, not on a merge.
   useEffect(() => {
     if (confirmingNow) cancel.current?.focus();
@@ -226,7 +292,7 @@ function GroupFooter({ threadId, status }: { threadId: string; status: GroupStat
   let body: ReactNode;
   if (confirming)
     body = (
-      <div className="flex min-w-0 flex-col gap-2">
+      <div ref={confirmBox} className="flex min-w-0 flex-col gap-2">
         <p className="m-0 text-muted-foreground">
           Merge {confirming.map((target) => `#${target.number}`).join(", ")} one at a time, each at
           the head shown here. It stops at the first that does not merge.
@@ -235,6 +301,7 @@ function GroupFooter({ threadId, status }: { threadId: string; status: GroupStat
           <CompactButton
             size="sm"
             variant="outline"
+            className={COARSE_TARGET_CLASS}
             ref={cancel}
             onClick={() => merging.setConfirming(null)}
           >
@@ -243,6 +310,7 @@ function GroupFooter({ threadId, status }: { threadId: string; status: GroupStat
           <CompactButton
             size="sm"
             variant="default"
+            className={COARSE_TARGET_CLASS}
             data-testid="sc-group-merge-confirm"
             onClick={() => void merging.run(confirming)}
           >
@@ -262,7 +330,17 @@ function GroupFooter({ threadId, status }: { threadId: string; status: GroupStat
         <Skeleton className="h-7 flex-1" />
       </div>
     );
-  else body = <GroupActions read={status} ship={ship} merging={merging} />;
+  else
+    body = (
+      <GroupActions
+        read={status}
+        readFailed={readFailed}
+        retrying={retrying}
+        onRetry={retry}
+        ship={ship}
+        merging={merging}
+      />
+    );
   return (
     <div className={FOOTER} data-testid="sc-group-footer">
       {body}
@@ -286,7 +364,7 @@ export function ChangeGroup({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
-  const status = useGroupStatus(items, visible);
+  const read = useGroupStatus(items, visible);
   return (
     <section
       ref={root}
@@ -295,7 +373,7 @@ export function ChangeGroup({
       aria-label={plural(items.length, "change")}
       className="my-2 flex w-full min-w-0 flex-col"
     >
-      <span className="text-[12px] leading-4 font-medium text-muted-foreground">
+      <span className="text-xs leading-4 font-medium text-muted-foreground">
         {plural(items.length, "change")}
       </span>
       {items.map((item) =>
@@ -313,7 +391,7 @@ export function ChangeGroup({
           </div>
         ),
       )}
-      <GroupFooter threadId={threadId} status={status} />
+      <GroupFooter threadId={threadId} read={read} />
     </section>
   );
 }

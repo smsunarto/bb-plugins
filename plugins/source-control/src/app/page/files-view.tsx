@@ -21,16 +21,17 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
+import { toast } from "sonner";
 // workaround:source-control/shadow-code-sidebar-swipe begin
 import { guardCodeSwipe, recheckCodeSwipe } from "../code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { describeProblem, type FilePatch } from "../../core/change.ts";
 import { readingOrder, viewedAtHead, viewedBlob } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
-import type { Anchor } from "../../core/items.ts";
 import { startsCollapsed, type ChangeFile, type ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import {
@@ -41,6 +42,7 @@ import {
   parsePatch,
 } from "../file-cards.tsx";
 import { cx, plural } from "../format.ts";
+import { Badge } from "@bb-plugins/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,7 +51,12 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Button } from "@bb-plugins/ui/button";
 import { useGuide, useViewedActions } from "../guide-data.ts";
-import { useChangeReview, useReviewActions, type ReviewActions } from "../review-data.ts";
+import {
+  newDraftId,
+  useChangeReview,
+  useReviewActions,
+  type ReviewActions,
+} from "../review-data.ts";
 import {
   FileReviewInterner,
   annotationSide,
@@ -68,14 +75,54 @@ import {
   type ComposerEntry,
   type LineEntry,
 } from "./annotations.tsx";
+import {
+  closeComposer as closeStoredComposer,
+  hasOpenComposer,
+  newComposerKey,
+  openNewComposer,
+  useHasOpenComposer,
+  useOpenNewComposers,
+  type DiffLineSide,
+} from "./composer-drafts.ts";
 import { FileTree } from "./file-tree.tsx";
 import { Chevron } from "./icons.tsx";
-import { usePatch, usePatchStore, type PatchEntry, type PatchStore } from "./patches.ts";
-import { RevealRequestContext } from "./hooks.ts";
+import {
+  revisionId,
+  usePatch,
+  usePatchStore,
+  type PatchEntry,
+  type PatchStore,
+} from "./patches.ts";
+import { DIFF_WRAP, RevealRequestContext, useWidth } from "./hooks.ts";
 import { ReviewScroller } from "./review-bar.tsx";
 import { FocusContext, type Spot } from "./review-focus.ts";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
+
+// ── The file being read ────────────────────────────────────────────────
+
+/** The column's current file, outside React state: scrolling redraws only what subscribes. */
+export class Reading {
+  private path: string | null;
+  private readonly listeners = new Set<() => void>();
+
+  constructor(path: string | null) {
+    this.path = path;
+  }
+
+  get = (): string | null => this.path;
+
+  set = (path: string): void => {
+    if (path === this.path) return;
+    this.path = path;
+    for (const listener of this.listeners) listener();
+  };
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+}
 
 // ── Near the viewport ──────────────────────────────────────────────────
 
@@ -86,16 +133,17 @@ export type Column = {
   watch: Watch;
   /** The cards by path, for scrolling to one. */
   cards: Map<string, Element>;
-  /** Each card's last drawn height, so a far card keeps its place as one empty box. */
+  /** Each card's last drawn height keyed by `(path, open)`, so a far card keeps its place. */
   heights: Map<string, number>;
   /**
-   * Holds a picked card at the top of `box` while the cards around it
-   * draw, until the reader scrolls themselves or the next pick. After a jump the
-   * cards near the view draw and change height; the browser's scroll anchoring
-   * then follows some node below the pick (it ignores a card whose own height
-   * changes), carrying the column thousands of pixels past the picked file.
+   * Holds a picked card or section header at the top of `box` while the cards
+   * around it draw, until the reader scrolls themselves, a quiet window
+   * elapses, or the next pick. After a jump the cards near the view draw and
+   * change height; the browser's scroll anchoring then follows some node below
+   * the pick (it ignores a card whose own height changes), carrying the column
+   * thousands of pixels past the picked file.
    */
-  pin: (path: string, box: HTMLElement) => void;
+  pin: (target: string | Element, box: HTMLElement) => void;
   /** After scrolling a pinned column on the reader's behalf: hold the card where it now sits. */
   repin: () => void;
   /** Lets the column go, before scrolling it somewhere other than the pinned card. */
@@ -107,10 +155,16 @@ const OWN_SCROLL = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
 /** How long after a pin a scroll it did not write is taken for the jump settling. */
 const SETTLE_MS = 600;
+/** Quiet window after the last resize/repin before releasing `overflow-anchor: none` automatically. */
+const QUIET_RELEASE_MS = 1500;
+
+function heightKey(path: string, open: boolean): string {
+  return `${open ? "1" : "0"}:${path}`;
+}
 
 export const ColumnContext = createContext<Column | null>(null);
 
-/** Whether diffs wrap long lines: on a phone, where scrolling sideways hides the end of each line. */
+/** Whether diffs wrap long lines: when the diff column is narrower than `DIFF_WRAP`. */
 export const WrapContext = createContext(false);
 /** What a card says of a diff too large to draw, where the surface offers its own way to read it. */
 export const TooLargeContext = createContext<string | null>(null);
@@ -118,12 +172,13 @@ export const TooLargeContext = createContext<string | null>(null);
 /** Cards drawn before the observer reports: about a screen of them. */
 export const EAGER_CARDS = 8;
 
-/** How far ahead of the viewport a card asks for its patch, and draws at all. */
-const AHEAD = "1200px 0px";
+/** How far ahead of the viewport a card asks for its patch, harmonized with Pierre's 4000px window. */
+const AHEAD = "3600px 0px";
 
 export function useColumn(
   scroller: RefObject<HTMLElement | null>,
   onCurrent: (path: string) => void,
+  revisionKey?: string,
 ): Column {
   const current = useRef(onCurrent);
   useLayoutEffect(() => {
@@ -141,13 +196,23 @@ export function useColumn(
       settling: number;
       /** The scroll the pin last left the column at. */
       wrote: number;
+      /** Auto-release timer so `overflow-anchor: none` never sticks permanently. */
+      quietTimer: ReturnType<typeof setTimeout> | null;
     } | null = null;
     const offsetOf = (card: Element, box: HTMLElement) =>
       card.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    const scheduleRelease = () => {
+      if (!pinned) return;
+      if (pinned.quietTimer !== null) clearTimeout(pinned.quietTimer);
+      pinned.quietTimer = setTimeout(unpin, QUIET_RELEASE_MS);
+    };
     const hold = () => {
       if (!pinned) return;
       const drift = offsetOf(pinned.card, pinned.box) - pinned.at;
-      if (Math.abs(drift) >= 1) pinned.box.scrollTop += drift;
+      if (Math.abs(drift) >= 1) {
+        pinned.box.scrollTop += drift;
+        scheduleRelease();
+      }
       pinned.wrote = pinned.box.scrollTop;
     };
     // Just after a jump, a re-render can briefly shorten the column and clamp its scroll with
@@ -160,69 +225,86 @@ export function useColumn(
     };
     const unpin = () => {
       if (!pinned) return;
+      if (pinned.quietTimer !== null) clearTimeout(pinned.quietTimer);
       pinned.box.style.removeProperty("overflow-anchor");
       for (const type of OWN_SCROLL) pinned.box.removeEventListener(type, unpin);
       pinned.box.removeEventListener("scroll", onScroll);
       pinned = null;
     };
-    const pin = (path: string, box: HTMLElement) => {
+    const pin = (target: string | Element, box: HTMLElement) => {
       unpin();
-      const card = cards.get(path);
+      const card = typeof target === "string" ? cards.get(target) : target;
       if (!card) return;
       // At the column's top, even when the column ends too soon to put it there yet.
-      pinned = { card, box, at: 0, settling: performance.now() + SETTLE_MS, wrote: box.scrollTop };
+      pinned = {
+        card,
+        box,
+        at: 0,
+        settling: performance.now() + SETTLE_MS,
+        wrote: box.scrollTop,
+        quietTimer: null,
+      };
       // The pin does the anchoring; the browser's would fight it.
       box.style.setProperty("overflow-anchor", "none");
       for (const type of OWN_SCROLL) box.addEventListener(type, unpin, { passive: true });
       box.addEventListener("scroll", onScroll, { passive: true });
+      scheduleRelease();
     };
-    // Heights come from ResizeObserver entries, after layout: nothing is measured on demand.
-    // A pin reads its card's place here too, after layout and before paint, so it never flickers.
-    const sized =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              const path = paths.get(entry.target);
-              const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-              if (path && height > 0) heights.set(path, height);
-            }
-            hold();
-          });
     const paths = new Map<Element, string>();
+    let sized: ResizeObserver | null = null;
     let ahead: IntersectionObserver | null = null;
     let top: IntersectionObserver | null = null;
-    const pending: Element[] = [];
     const inBand = new Set<Element>();
     const setup = (root: HTMLElement) => {
-      if (typeof IntersectionObserver === "undefined") return;
-      ahead = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) near.get(entry.target)?.(entry.isIntersecting);
-        },
-        { root, rootMargin: AHEAD },
-      );
-      // The first card in the top band is the one being read. A jump or a card resizing can
-      // pass several through it in one batch, so the band is tracked whole and read in page order.
-      top = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries)
-            if (entry.isIntersecting) inBand.add(entry.target);
-            else inBand.delete(entry.target);
-          // A pick near the end cannot reach the top band; it stays the current file while held.
-          if (pinned) return;
-          let first: Element | null = null;
-          for (const element of inBand)
-            if (!first || element.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING)
-              first = element;
-          const path = first ? paths.get(first) : undefined;
-          if (path) current.current(path);
-        },
-        { root, rootMargin: "-8px 0px -70% 0px" },
-      );
-      for (const element of pending.splice(0)) {
-        ahead.observe(element);
-        top.observe(element);
+      // Heights come from ResizeObserver entries, after layout: nothing is measured on demand.
+      // A pin reads its card's place here too, after layout and before paint, so it never flickers.
+      if (typeof ResizeObserver !== "undefined") {
+        sized = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const path = paths.get(entry.target);
+            const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+            if (path && height > 0) {
+              const open = entry.target.getAttribute("data-open") === "true";
+              heights.set(heightKey(path, open), height);
+            }
+          }
+          hold();
+        });
+      }
+      if (typeof IntersectionObserver !== "undefined") {
+        ahead = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) near.get(entry.target)?.(entry.isIntersecting);
+          },
+          { root, rootMargin: AHEAD },
+        );
+        // The first card in the top band is the one being read. A jump or a card resizing can
+        // pass several through it in one batch, so the band is tracked whole and read in page order.
+        top = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries)
+              if (entry.isIntersecting) inBand.add(entry.target);
+              else inBand.delete(entry.target);
+            // A pick near the end cannot reach the top band; it stays the current file while held.
+            if (pinned) return;
+            let first: Element | null = null;
+            for (const element of inBand)
+              if (
+                !first ||
+                element.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
+              )
+                first = element;
+            const path = first ? paths.get(first) : undefined;
+            if (path) current.current(path);
+          },
+          { root, rootMargin: "-8px 0px -70% 0px" },
+        );
+      }
+      // Re-observe every currently mounted card (covers initial mount and StrictMode remounts).
+      for (const element of cards.values()) {
+        sized?.observe(element);
+        ahead?.observe(element);
+        top?.observe(element);
       }
     };
     const watch: Watch = (path, element, onNear) => {
@@ -236,10 +318,8 @@ export function useColumn(
         onNear(true);
         return;
       }
-      if (ahead && top) {
-        ahead.observe(element);
-        top.observe(element);
-      } else pending.push(element);
+      ahead?.observe(element);
+      top?.observe(element);
     };
     return {
       column: { watch, cards, heights },
@@ -251,12 +331,18 @@ export function useColumn(
         pinned.at = offsetOf(pinned.card, pinned.box);
         pinned.settling = performance.now() + SETTLE_MS;
         pinned.wrote = pinned.box.scrollTop;
+        scheduleRelease();
+      },
+      clearHeights() {
+        heights.clear();
       },
       teardown() {
         unpin();
+        sized?.disconnect();
         ahead?.disconnect();
         top?.disconnect();
-        ahead = top = null;
+        inBand.clear();
+        sized = ahead = top = null;
       },
       forget(element: Element) {
         if (pinned?.card === element) unpin();
@@ -274,6 +360,12 @@ export function useColumn(
     if (element) column.setup(element);
     return () => column.teardown();
   }, [column, scroller]);
+  const prevRevision = useRef(revisionKey);
+  useEffect(() => {
+    if (prevRevision.current === revisionKey) return;
+    prevRevision.current = revisionKey;
+    column.clearHeights();
+  }, [column, revisionKey]);
   return useMemo(
     () => ({
       cards: column.column.cards,
@@ -366,48 +458,73 @@ class LineInterner {
   }
 }
 
-type Composing = { side: "additions" | "deletions"; line: number } | null;
-type Hovered = () => { lineNumber: number; side: "additions" | "deletions" } | undefined;
+type LocalComposer = {
+  key: string;
+  side: DiffLineSide;
+  line: number;
+  draftId: string;
+};
+type Hovered = () => { lineNumber: number; side: DiffLineSide } | undefined;
 
 /**
- * A file's annotations: its entries by line, the composer the gutter's "+"
- * opens, and Pierre's render callbacks. Null `actions` draws none.
+ * A file's annotations: its entries by line, any open line composers (persisted
+ * per Change so scrolling, tab switches, and simultaneous composers never lose
+ * drafts), and Pierre's render callbacks. Null `actions` draws none.
  */
 function useLineAnnotations({
+  changeKey,
   path,
   review,
   actions,
   head,
   shown,
 }: {
+  changeKey: ChangeKey | null;
   path: string;
   review: FileReview | undefined;
   actions: ReviewActions | null;
   head: string;
   shown: PatchLines | null;
 }) {
-  const [composing, setComposing] = useState<Composing>(null);
-  const context = useMemo<AnnotationContext | null>(
-    () => (actions ? { actions, closeComposer: () => setComposing(null) } : null),
-    [actions],
+  const storedComposers = useOpenNewComposers(changeKey, path);
+  const [localComposers, setLocalComposers] = useState<readonly LocalComposer[]>([]);
+  const openList = changeKey ? storedComposers : localComposers;
+  const closeComposer = useCallback(
+    (composerKey: string, keepDraft = false) => {
+      if (changeKey) {
+        closeStoredComposer(changeKey, composerKey, { keepDraft });
+      } else {
+        setLocalComposers((prev) => prev.filter((item) => item.key !== composerKey));
+      }
+    },
+    [changeKey],
   );
-  const composer = useMemo<ComposerEntry | null>(() => {
-    if (!composing) return null;
-    const anchor: Anchor = {
-      path,
-      line: composing.line,
-      startLine: null,
-      side: composing.side === "deletions" ? "LEFT" : "RIGHT",
-      head,
-    };
-    return { kind: "composer", id: `composer:${composing.side}:${composing.line}`, anchor };
-  }, [composing, path, head]);
+  const context = useMemo<AnnotationContext | null>(
+    () => (actions ? { changeKey, actions, closeComposer } : null),
+    [changeKey, actions, closeComposer],
+  );
+  const composers = useMemo<readonly ComposerEntry[]>(
+    () =>
+      openList.map((item) => ({
+        kind: "composer" as const,
+        id: `composer:${item.side}:${item.line}`,
+        composerKey: item.key,
+        draftId: item.draftId,
+        anchor: {
+          path,
+          line: item.line,
+          startLine: null,
+          side: item.side === "deletions" ? "LEFT" : "RIGHT",
+          head,
+        },
+      })),
+    [openList, path, head],
+  );
   const [interner] = useState(() => new LineInterner());
   const lines = useMemo(() => {
-    const entries: LineEntry[] = [...(review?.entries ?? NO_ENTRIES)];
-    if (composer) entries.push(composer);
+    const entries: LineEntry[] = [...(review?.entries ?? NO_ENTRIES), ...composers];
     return interner.build(entries, shown, head);
-  }, [interner, review, composer, shown, head]);
+  }, [interner, review, composers, shown, head]);
   const { byLine } = lines;
   const renderAnnotation = useCallback(
     (annotation: DiffAnnotation) => {
@@ -425,19 +542,31 @@ function useLineAnnotations({
     },
     [byLine, context],
   );
-  const openComposer = useCallback((side: "additions" | "deletions", lineNumber: number) => {
-    setComposing({ side, line: lineNumber });
-  }, []);
+  const openComposer = useCallback(
+    (side: DiffLineSide, lineNumber: number) => {
+      if (changeKey) {
+        openNewComposer(changeKey, path, side, lineNumber);
+        return;
+      }
+      const key = newComposerKey(path, side, lineNumber);
+      setLocalComposers((prev) =>
+        prev.some((item) => item.key === key)
+          ? prev
+          : [...prev, { key, side, line: lineNumber, draftId: newDraftId() }],
+      );
+    },
+    [changeKey, path],
+  );
   const renderGutterUtility = useCallback(
     (hovered: Hovered) => (
       <AddCommentButton
         onClick={() => {
           const at = hovered();
-          if (at) setComposing({ side: at.side, line: at.lineNumber });
+          if (at) openComposer(at.side, at.lineNumber);
         }}
       />
     ),
-    [],
+    [openComposer],
   );
   const loose =
     context && lines.loose.length > 0 ? (
@@ -452,6 +581,11 @@ function useLineAnnotations({
   };
 }
 
+/** True for files that never have text hunks to fetch (binary files and pure 0-change renames). */
+function hasNoPatchBody(file: ChangeFile): boolean {
+  return file.binary || (file.kind === "renamed" && file.additions === 0 && file.deletions === 0);
+}
+
 /** Why a ready file has no diff to draw. */
 function emptyText(patch: FilePatch | null, file: ChangeFile, tooLarge: string | null): string {
   if (patch?.truncated)
@@ -464,19 +598,29 @@ function emptyText(patch: FilePatch | null, file: ChangeFile, tooLarge: string |
 }
 
 /**
- * The path's patch, or, while a newer revision's patch loads in a new store,
- * the last one this card drew: a card that stays mounted across a new head
- * (the Guided tab's) keeps its diff and any open composer until the new
- * patch replaces them.
+ * The path's patch paired with the head it was fetched for, or—while a newer
+ * revision's patch loads in a new store—the last ready `{ entry, head }` this
+ * card drew, so annotations and composers always stay aligned with the diff on
+ * screen until the new patch replaces it.
  */
-function useKeptPatch(store: PatchStore, path: string): PatchEntry | undefined {
+function useKeptPatch(
+  store: PatchStore,
+  path: string,
+  head: string,
+): { entry: PatchEntry | undefined; head: string } {
   const entry = usePatch(store, path);
-  const [kept, setKept] = useState(entry?.state === "ready" ? entry : undefined);
-  if (entry?.state === "ready" && entry !== kept) setKept(entry);
-  return entry && entry.state !== "loading" ? entry : (kept ?? entry);
+  const [kept, setKept] = useState<{ entry: PatchEntry; head: string } | undefined>(() =>
+    entry?.state === "ready" ? { entry, head } : undefined,
+  );
+  if (entry?.state === "ready" && (entry !== kept?.entry || head !== kept?.head)) {
+    setKept({ entry, head });
+  }
+  if (entry && entry.state !== "loading") return { entry, head };
+  return kept ?? { entry, head };
 }
 
 function PatchBody({
+  changeKey,
   id,
   store,
   file,
@@ -485,6 +629,7 @@ function PatchBody({
   actions,
   head,
 }: {
+  changeKey: ChangeKey | null;
   /** The card's key in the store and column: its path, unless the view shows a path twice. */
   id: string;
   store: PatchStore;
@@ -495,19 +640,21 @@ function PatchBody({
   actions: ReviewActions | null;
   head: string;
 }) {
-  const entry = useKeptPatch(store, id);
+  const noPatch = hasNoPatchBody(file);
+  const { entry, head: patchHead } = useKeptPatch(store, id, head);
   const { mode, name } = useCodeTheme();
   const commenting = actions !== null;
   const wrap = useContext(WrapContext);
   const tooLarge = useContext(TooLargeContext);
-  const patch = entry?.state === "ready" ? entry.file : null;
+  const patch = !noPatch && entry?.state === "ready" ? entry.file : null;
   const parsed = useMemo(() => (patch ? parsePatch(patch.patch) : null), [patch]);
   const selected = useMemo(() => (line ? { start: line, end: line } : null), [line]);
   const notes = useLineAnnotations({
+    changeKey,
     path: file.path,
     review,
     actions,
-    head,
+    head: noPatch ? head : patchHead,
     shown: patch && parsed ? patchLinesOf(patch) : null,
   });
   const openComposer = notes.openComposer;
@@ -537,6 +684,18 @@ function PatchBody({
     }),
     [mode, name, commenting, wrap, openComposer],
   );
+  if (noPatch)
+    return (
+      <>
+        {notes.loose}
+        <p
+          data-testid="sc-patch-empty"
+          className="m-0 border-t border-solid border-border-hairline bg-surface-recessed px-3 py-2 text-[11px] leading-4 text-muted-foreground"
+        >
+          {emptyText(null, file, tooLarge)}
+        </p>
+      </>
+    );
   if (!entry || entry.state === "loading")
     return (
       <Skeleton
@@ -588,10 +747,36 @@ function PatchBody({
   );
 }
 
+/** Compact summary of open findings/comments and pending drafts for a collapsed file header. */
+function collapsedReviewSummary(review: FileReview | undefined): string | null {
+  if (!review) return null;
+  let findings = 0;
+  let comments = 0;
+  let drafts = 0;
+  for (const entry of review.entries) {
+    if (entry.kind === "draft") {
+      drafts += 1;
+    } else {
+      if (entry.item.state === "open") {
+        if (entry.item.priority !== null) findings += 1;
+        else comments += 1;
+      }
+      drafts += entry.replies.length;
+    }
+  }
+  const parts = [
+    findings > 0 ? plural(findings, "finding") : null,
+    comments > 0 ? plural(comments, "comment") : null,
+    drafts > 0 ? plural(drafts, "draft") : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 /** Where a card's viewed box writes; one stable function for every card. */
 export type OnViewed = (file: ChangeFile, viewed: boolean) => void;
 
 export const FileCard = memo(function FileCard({
+  changeKey = null,
   id: givenId,
   file,
   open,
@@ -606,6 +791,8 @@ export const FileCard = memo(function FileCard({
   viewed = null,
   onViewed,
 }: {
+  /** The owning Change, for persisted composer drafts; null when non-annotated. */
+  changeKey?: ChangeKey | null;
   /** The card's key in the store, the column and `onToggle`; the path when omitted. */
   id?: string;
   file: ChangeFile;
@@ -627,18 +814,23 @@ export const FileCard = memo(function FileCard({
   const id = givenId ?? file.path;
   const column = useContext(ColumnContext);
   const [near, setNear] = useState(eager);
+  const hasDraft = useHasOpenComposer(changeKey, file.path);
+  const mounted = near || hasDraft;
+  const noPatch = hasNoPatchBody(file);
   const watchRef = useCallback(
     (element: HTMLElement | null) => column?.watch(id, element, setNear),
     [column, id],
   );
   useEffect(() => {
-    if (open && near) store.request(id);
-  }, [open, near, store, id]);
+    if (open && mounted && !noPatch) store.request(id);
+  }, [open, mounted, noPatch, store, id]);
   const generated = startsCollapsed(file.path);
+  const collapsedSummary = !open ? collapsedReviewSummary(review) : null;
+  // `overflow-clip` preserves rounded corners without creating a scroll container, so sticky headers work.
   const card =
-    "min-w-0 overflow-hidden rounded-[8px] border border-solid border-border-hairline bg-background";
-  // Far from the view a card is one box of its last height: a 300-file change stays a few thousand nodes.
-  if (!near)
+    "min-w-0 overflow-clip rounded-lg border border-solid border-border-hairline bg-background";
+  // Far from the view (with no active composer) a card is one box of its last height: a 300-file change stays a few thousand nodes.
+  if (!mounted)
     return (
       <section
         ref={watchRef}
@@ -647,7 +839,7 @@ export const FileCard = memo(function FileCard({
         data-open={open}
         aria-label={file.path}
         className={card}
-        style={{ height: column?.heights.get(id) ?? farHeight(file, open) }}
+        style={{ height: column?.heights.get(heightKey(id, open)) ?? farHeight(file, open) }}
       />
     );
   return (
@@ -660,14 +852,19 @@ export const FileCard = memo(function FileCard({
       aria-label={file.path}
       className={card}
     >
-      <div className="flex min-h-9 min-w-0 items-center bg-surface-recessed hover:bg-surface-raised">
+      <div
+        className={cx(
+          "sticky top-0 z-[1] flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 items-center bg-surface-recessed hover:bg-surface-raised",
+          open ? "rounded-t-lg" : "rounded-lg",
+        )}
+      >
         <button
           type="button"
           aria-expanded={open}
           title={file.path}
           onClick={() => onToggle(id)}
           // In a narrow column the note drops to its own line rather than truncating to a word.
-          className="flex min-h-9 min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-2 border-0 bg-transparent ps-2 pe-3 text-start text-[12px] leading-4 @max-lg:gap-y-1 @max-lg:py-2"
+          className="flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-2 border-0 bg-transparent ps-2 pe-3 text-start text-xs leading-4 @max-lg:gap-y-1 @max-lg:py-2"
         >
           <Chevron
             className={cx(
@@ -692,6 +889,11 @@ export const FileCard = memo(function FileCard({
           ) : (
             <FileName path={file.path} />
           )}
+          {collapsedSummary ? (
+            <Badge variant="count" data-testid="sc-file-collapsed-counts" className="shrink-0">
+              {collapsedSummary}
+            </Badge>
+          ) : null}
           {generated ? (
             <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">Generated</span>
           ) : null}
@@ -717,6 +919,7 @@ export const FileCard = memo(function FileCard({
       </div>
       {open ? (
         <PatchBody
+          changeKey={changeKey}
           id={id}
           store={store}
           file={file}
@@ -730,13 +933,69 @@ export const FileCard = memo(function FileCard({
   );
 });
 
+const CHASE_TIMEOUT_MS = 4000;
+const MAX_REESTIMATES = 3;
+
+/** Inspects Pierre's rendered line range inside a card to refine scroll estimates when virtualized. */
+function renderedLineBounds(
+  card: Element,
+): { min: { line: number; top: number }; max: { line: number; top: number } } | null {
+  const shadow = card.querySelector("diffs-container")?.shadowRoot;
+  const nodes = shadow?.querySelectorAll("[data-line]") ?? card.querySelectorAll("[data-line]");
+  let min: { line: number; top: number } | null = null;
+  let max: { line: number; top: number } | null = null;
+  for (const node of nodes) {
+    const raw = node.getAttribute("data-line");
+    if (!raw) continue;
+    const line = Number(raw);
+    if (!Number.isFinite(line)) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (!min || line < min.line) min = { line, top: rect.top };
+    if (!max || line > max.line) max = { line, top: rect.top };
+  }
+  return min && max ? { min, max } : null;
+}
+
+/** Estimates and scrolls toward `item`'s diff line when Pierre hasn't mounted the annotation yet. */
+function estimateAnnotationScroll(
+  item: Spot,
+  card: Element,
+  box: HTMLElement,
+  patch: FilePatch,
+  estimates: number,
+  column: Column,
+): boolean {
+  if (item.anchor.line === null) return false;
+  const boxTop = box.getBoundingClientRect().top;
+  const bounds = estimates > 0 ? renderedLineBounds(card) : null;
+  if (bounds && item.anchor.line < bounds.min.line) {
+    const offset = bounds.min.top - boxTop + (item.anchor.line - bounds.min.line) * 20;
+    box.scrollTo({ top: Math.max(0, box.scrollTop + offset - box.clientHeight / 3) });
+    column.repin();
+    return true;
+  }
+  if (bounds && item.anchor.line > bounds.max.line) {
+    const offset = bounds.max.top - boxTop + (item.anchor.line - bounds.max.line) * 20;
+    box.scrollTo({ top: Math.max(0, box.scrollTop + offset - box.clientHeight / 3) });
+    column.repin();
+    return true;
+  }
+  if (estimates > 0) return false;
+  const row = patchLinesOf(patch).rows.get(lineKey(annotationSide(item.anchor), item.anchor.line));
+  if (row === undefined) return false;
+  const top = card.getBoundingClientRect().top - boxTop;
+  box.scrollTo({ top: Math.max(0, box.scrollTop + top + 36 + row * 20 - box.clientHeight / 3) });
+  column.repin();
+  return true;
+}
+
 /**
- * After a card is revealed, scroll its column to an item's annotation once
- * Pierre has drawn it: the card may still be a placeholder, its patch still
- * loading, or the line far down a long diff Pierre has not drawn yet, so
- * this jumps near the line's row first. Stops after about four seconds, or
- * when `live` says a newer reveal took over. Reads geometry only on the
- * reader's action.
+ * After a card is revealed, watches the card via MutationObserver and its
+ * PatchStore entry so the column scrolls to an item's annotation as soon as
+ * Pierre renders it, without spinning a continuous rAF loop. Re-estimates
+ * scroll if Pierre's virtualized line window is still above or below the target
+ * line. Returns a disposer cancelled by a newer reveal or unmount.
  */
 function chaseAnnotation(
   item: Spot,
@@ -744,41 +1003,79 @@ function chaseAnnotation(
   scroller: RefObject<HTMLElement | null>,
   store: PatchStore,
   live: () => boolean,
-): void {
+): () => void {
   const file = item.anchor.path;
-  let frames = 0;
-  let estimated = false;
-  const step = () => {
-    if (!live() || ++frames > 240) return;
+  let disposed = false;
+  let estimates = 0;
+  let rafId: number | null = null;
+  let observedCard: Element | null = null;
+  let observer: MutationObserver | null = null;
+  let unsubscribeStore: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    if (timer !== null) clearTimeout(timer);
+    observer?.disconnect();
+    unsubscribeStore?.();
+    observer = null;
+    unsubscribeStore = null;
+  };
+
+  const schedule = () => {
+    if (disposed || rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      attempt();
+    });
+  };
+
+  const watchCard = (card: Element) => {
+    if (card === observedCard || typeof MutationObserver === "undefined") return;
+    observer?.disconnect();
+    observedCard = card;
+    observer = new MutationObserver(schedule);
+    observer.observe(card, { childList: true, subtree: true });
+  };
+
+  const attempt = () => {
+    if (disposed || !live()) {
+      cleanup();
+      return;
+    }
     const card = column.cards.get(file);
     const box = scroller.current;
-    if (card && box) {
-      const target = [...card.querySelectorAll("[data-sc-anchor]")].find(
-        (element) => element.getAttribute("data-sc-anchor") === item.id,
-      );
-      // An annotation Pierre has not drawn into its slot has no box yet.
-      if (target && target.getClientRects().length > 0) {
-        const offset = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
-        box.scrollTo({ top: box.scrollTop + offset - Math.round(box.clientHeight / 4) });
-        column.repin();
-        return;
-      }
-      const patch = store.get(file);
-      if (!estimated && patch?.state === "ready" && patch.file && item.anchor.line !== null) {
-        estimated = true;
-        const row = patchLinesOf(patch.file).rows.get(
-          lineKey(annotationSide(item.anchor), item.anchor.line),
-        );
-        if (row !== undefined) {
-          const top = card.getBoundingClientRect().top - box.getBoundingClientRect().top;
-          box.scrollTo({ top: box.scrollTop + top + 36 + row * 20 - box.clientHeight / 3 });
-          column.repin();
-        }
+    if (!card || !box) return;
+    watchCard(card);
+    const target = [...card.querySelectorAll("[data-sc-anchor]")].find(
+      (element) => element.getAttribute("data-sc-anchor") === item.id,
+    );
+    // An annotation Pierre has not drawn into its slot has no box yet.
+    if (target && target.getClientRects().length > 0) {
+      const offset = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      box.scrollTo({ top: box.scrollTop + offset - Math.round(box.clientHeight / 4) });
+      column.repin();
+      cleanup();
+      return;
+    }
+    const patch = store.get(file);
+    if (patch?.state === "failed") {
+      cleanup();
+      return;
+    }
+    if (estimates < MAX_REESTIMATES && patch?.state === "ready" && patch.file) {
+      if (estimateAnnotationScroll(item, card, box, patch.file, estimates, column)) {
+        estimates += 1;
       }
     }
-    requestAnimationFrame(step);
   };
-  requestAnimationFrame(step);
+
+  unsubscribeStore = store.subscribe(file, schedule);
+  timer = setTimeout(cleanup, CHASE_TIMEOUT_MS);
+  schedule();
+  return cleanup;
 }
 
 /** The Change's review by file, for the Files tab; none for a commit's files. */
@@ -812,26 +1109,61 @@ export function useAttachReveal({
 }) {
   const focus = useContext(FocusContext);
   const chase = useRef(0);
+  const cancelChase = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!focus || !annotate || !files) return;
-    return focus.attach((item) => {
-      if (!files.some((entry) => entry.path === item.anchor.path)) return;
+    const detach = focus.attach((item) => {
+      cancelChase.current?.();
+      cancelChase.current = null;
+      if (!files.some((entry) => entry.path === item.anchor.path)) {
+        toast.info(`${item.anchor.path} is no longer in this diff.`);
+        return;
+      }
       pick(item.anchor.path);
       const token = ++chase.current;
-      chaseAnnotation(item, column, scroller, store, () => token === chase.current);
+      cancelChase.current = chaseAnnotation(
+        item,
+        column,
+        scroller,
+        store,
+        () => token === chase.current,
+      );
     });
+    return () => {
+      detach();
+      cancelChase.current?.();
+      cancelChase.current = null;
+    };
   }, [focus, annotate, files, pick, column, scroller, store]);
 }
 
 // ── Shared by the Files and Guided tabs ───────────────────────────────
 
-/** Which cards are open, by path: lockfiles and generated files start collapsed. */
-export function useOpenState() {
+export type OpenDefaults = {
+  viewed?: ReadonlySet<string>;
+  hasDraft?: (path: string) => boolean;
+};
+
+/**
+ * Which cards are open, by path: lockfiles, generated files, and already-viewed
+ * files start collapsed unless an explicit user toggle or an open unsaved
+ * composer overrides them.
+ */
+export function useOpenState(defaultsRef?: RefObject<OpenDefaults>) {
   const [openState, setOpenState] = useState<Readonly<Record<string, boolean>>>({});
   const toggle = useCallback(
     (file: string) =>
-      setOpenState((state) => ({ ...state, [file]: !(state[file] ?? !startsCollapsed(file)) })),
-    [],
+      setOpenState((state) => {
+        const defaults = defaultsRef?.current;
+        const currentlyOpen = isOpen(
+          state,
+          file,
+          defaults?.viewed?.has(file) ?? false,
+          defaults?.hasDraft?.(file) ?? false,
+        );
+        return { ...state, [file]: !currentlyOpen };
+      }),
+    [defaultsRef],
   );
   const setOpen = useCallback(
     (file: string, open: boolean) =>
@@ -841,8 +1173,13 @@ export function useOpenState() {
   return { openState, toggle, setOpen };
 }
 
-export function isOpen(openState: Readonly<Record<string, boolean>>, path: string): boolean {
-  return openState[path] ?? !startsCollapsed(path);
+export function isOpen(
+  openState: Readonly<Record<string, boolean>>,
+  path: string,
+  viewed = false,
+  hasDraft = false,
+): boolean {
+  return openState[path] ?? (hasDraft || (!startsCollapsed(path) && !viewed));
 }
 
 /**
@@ -954,6 +1291,9 @@ export function DiffColumn({
   children: ReactNode;
 }) {
   const [virtualizer] = useState(() => new Virtualizer());
+  const parentWrap = useContext(WrapContext);
+  const columnWidth = useWidth(scroller, true);
+  const wrap = columnWidth !== null ? columnWidth < DIFF_WRAP : parentWrap;
   useLayoutEffect(() => {
     const element = scroller.current;
     // Pierre observes the column with both; an engine without them (tests) draws diffs unvirtualized.
@@ -968,29 +1308,46 @@ export function DiffColumn({
     return () => virtualizer.cleanUp();
   }, [virtualizer, scroller]);
   return (
-    <VirtualizerContext.Provider value={virtualizer}>
-      <ReviewScroller
-        scroller={scroller}
-        bar={bar}
-        testId="sc-diff-column"
-        className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain"
-      >
-        {children}
-      </ReviewScroller>
-    </VirtualizerContext.Provider>
+    <WrapContext.Provider value={wrap}>
+      <VirtualizerContext.Provider value={virtualizer}>
+        <ReviewScroller
+          scroller={scroller}
+          bar={bar}
+          testId="sc-diff-column"
+          className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {children}
+        </ReviewScroller>
+      </VirtualizerContext.Provider>
+    </WrapContext.Provider>
   );
 }
 
-/** On a narrow page, with no tree: a menu of the files that scrolls to the one picked. */
-function FileJump({
+/** Subscribes to `reading` for the Files tree so scrolling never re-renders all FileCards. */
+const ReadingFileTree = memo(function ReadingFileTree({
   files,
-  current,
+  reading,
+  onSelect,
+}: {
+  files: readonly ChangeFile[];
+  reading: Reading;
+  onSelect: (path: string) => void;
+}) {
+  const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
+  return <FileTree files={files} current={current} onSelect={onSelect} />;
+});
+
+/** On a narrow page, with no tree: a menu of the files that scrolls to the one picked. */
+const FileJump = memo(function FileJump({
+  files,
+  reading,
   onPick,
 }: {
   files: readonly ChangeFile[];
-  current: string | null;
+  reading: Reading;
   onPick: (path: string) => void;
 }) {
+  const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
   return (
     <div className="flex items-center justify-between gap-2">
       <DropdownMenu>
@@ -1007,7 +1364,10 @@ function FileJump({
             <span className="shrink-0 text-muted-foreground">({files.length})</span>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="max-h-80 w-80 overflow-y-auto">
+        <DropdownMenuContent
+          align="start"
+          className="max-h-80 w-80 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {files.map((file) => (
             <DropdownMenuItem
               key={file.path}
@@ -1022,6 +1382,116 @@ function FileJump({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+  );
+});
+
+type FilesAnswer = ReturnType<
+  typeof useRpcQuery<typeof sourceControlContract, "changeFiles">
+>["data"];
+
+function FilesEmptyOrError({
+  answer,
+  error,
+  onRetry,
+}: {
+  answer: FilesAnswer;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  if (answer === undefined)
+    return error ? (
+      <PatchesProblem text={error} onRetry={onRetry} />
+    ) : (
+      <FileRowsSkeleton rows={6} label="Loading files…" />
+    );
+  if (!answer.ok)
+    return <PatchesProblem text={describeProblem(answer.problem)} onRetry={onRetry} />;
+  return (
+    <EmptyState
+      className="my-6"
+      messageClassName="m-0"
+      message="This change has no file changes."
+    />
+  );
+}
+
+function FilesTreeSidebar({
+  files,
+  reading,
+  onSelect,
+}: {
+  files: readonly ChangeFile[] | null;
+  reading: Reading;
+  onSelect: (path: string) => void;
+}) {
+  return (
+    <aside
+      aria-label={files ? plural(files.length, "file") : "Files"}
+      className="flex w-68 shrink-0 flex-col overflow-y-auto overscroll-contain border-e border-solid border-border-hairline [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
+      {files ? (
+        <ReadingFileTree files={files} reading={reading} onSelect={onSelect} />
+      ) : (
+        <FileRowsSkeleton rows={8} label="Loading files…" />
+      )}
+    </aside>
+  );
+}
+
+function FilesCardList({
+  files,
+  cardChangeKey,
+  openState,
+  viewed,
+  hasDraft,
+  store,
+  path,
+  line,
+  toggle,
+  byPath,
+  actions,
+  head,
+  more,
+}: {
+  files: readonly ChangeFile[];
+  cardChangeKey: ChangeKey | null;
+  openState: Readonly<Record<string, boolean>>;
+  viewed: ReturnType<typeof useViewed>;
+  hasDraft: (filePath: string) => boolean;
+  store: PatchStore;
+  path: string | null;
+  line: number | null;
+  toggle: (path: string) => void;
+  byPath: ReturnType<typeof useFileReviews>["byPath"];
+  actions: ReturnType<typeof useFileReviews>["actions"];
+  head: string;
+  more: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {files.map((file, index) => (
+        <FileCard
+          key={file.path}
+          changeKey={cardChangeKey}
+          eager={index < EAGER_CARDS}
+          file={file}
+          open={isOpen(openState, file.path, viewed.set.has(file.path), hasDraft(file.path))}
+          store={store}
+          line={file.path === path ? line : null}
+          onToggle={toggle}
+          review={byPath?.get(file.path)}
+          actions={actions}
+          head={head}
+          viewed={viewed.of(file)}
+          onViewed={viewed.onViewed}
+        />
+      ))}
+      {more ? (
+        <p className="m-0 text-xs leading-4 text-muted-foreground">
+          More files than bb lists here. Open the pull request on GitHub for the rest.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -1059,92 +1529,68 @@ export function FilesView({
   const answer = query.data;
   const files = useMemo(() => (answer?.ok ? readingOrder(answer.files) : null), [answer]);
   const store = usePatchStore(changeKey, revision);
-  const { openState, toggle, setOpen } = useOpenState();
-  const [current, setCurrent] = useState<string | null>(path);
+  const defaultsRef = useRef<OpenDefaults>({});
+  const { openState, toggle, setOpen } = useOpenState(defaultsRef);
+  const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
-  const column = useColumn(scroller, setCurrent);
+  const column = useColumn(scroller, reading.set, revisionId(changeKey, revision));
   const pick = useRevealFile({
     column,
     scroller,
     setOpen,
-    onCurrent: setCurrent,
+    onCurrent: reading.set,
     path,
     known: files !== null,
     onPath,
   });
-  const viewed = useViewed(annotate ? changeKey : null, answer?.ok ? answer.files : null, setOpen);
+  const rawFiles = answer?.ok ? answer.files : null;
+  const viewed = useViewed(annotate ? changeKey : null, rawFiles, setOpen);
+  const hasDraft = useCallback(
+    (filePath: string) => (annotate ? hasOpenComposer(changeKey, filePath) : false),
+    [annotate, changeKey],
+  );
+  useLayoutEffect(() => {
+    defaultsRef.current = { viewed: viewed.set, hasDraft };
+  });
 
   const { byPath, actions, viewer } = useFileReviews(annotate, changeKey, revision.head);
   // A rail row scrolls the diff to its item: the card first, then the item once its patch draws.
   useAttachReveal({ annotate, files, pick, column, scroller, store });
-
-  let cards: ReactNode;
-  if (answer === undefined)
-    cards = query.error ? (
-      <PatchesProblem text={query.error.message} onRetry={() => void query.refetch()} />
-    ) : (
-      <FileRowsSkeleton rows={6} label="Loading files…" />
-    );
-  else if (!answer.ok)
-    cards = (
-      <PatchesProblem text={describeProblem(answer.problem)} onRetry={() => void query.refetch()} />
-    );
-  else if (files!.length === 0)
-    cards = (
-      <EmptyState
-        className="my-6"
-        messageClassName="m-0"
-        message="This change has no file changes."
-      />
-    );
-  else
-    cards = (
-      <div className="flex min-w-0 flex-col gap-2">
-        {files!.map((file, index) => (
-          <FileCard
-            key={file.path}
-            eager={index < EAGER_CARDS}
-            file={file}
-            open={isOpen(openState, file.path)}
-            store={store}
-            line={file.path === path ? line : null}
-            onToggle={toggle}
-            review={byPath?.get(file.path)}
-            actions={actions}
-            head={revision.head}
-            viewed={viewed.of(file)}
-            onViewed={viewed.onViewed}
-          />
-        ))}
-        {answer.more ? (
-          <p className="m-0 text-[12px] leading-4 text-muted-foreground">
-            More files than bb lists here. Open the pull request on GitHub for the rest.
-          </p>
-        ) : null}
-      </div>
-    );
+  const cardChangeKey = annotate ? changeKey : null;
+  const hasFiles = files !== null && files.length > 0;
+  const showJump = !showTree && files !== null && files.length > 1;
+  const cards = hasFiles ? (
+    <FilesCardList
+      files={files}
+      cardChangeKey={cardChangeKey}
+      openState={openState}
+      viewed={viewed}
+      hasDraft={hasDraft}
+      store={store}
+      path={path}
+      line={line}
+      toggle={toggle}
+      byPath={byPath}
+      actions={actions}
+      head={revision.head}
+      more={Boolean(answer?.ok && answer.more)}
+    />
+  ) : (
+    <FilesEmptyOrError
+      answer={answer}
+      error={query.error?.message ?? null}
+      onRetry={() => void query.refetch()}
+    />
+  );
 
   return (
     <ColumnContext.Provider value={column}>
       <div className="flex min-h-0 min-w-0 flex-1" data-testid="sc-files">
-        {showTree ? (
-          <aside
-            aria-label={files ? plural(files.length, "file") : "Files"}
-            className="flex w-68 shrink-0 flex-col overflow-y-auto overscroll-contain border-e border-solid border-border-hairline"
-          >
-            {files ? (
-              <FileTree files={files} current={current} onSelect={pick} />
-            ) : (
-              <FileRowsSkeleton rows={8} label="Loading files…" />
-            )}
-          </aside>
-        ) : null}
+        {showTree ? <FilesTreeSidebar files={files} reading={reading} onSelect={pick} /> : null}
         <DiffColumn scroller={scroller} bar={bar}>
           <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
             {lead}
-            {!showTree && files && files.length > 1 ? (
-              <FileJump files={files} current={current} onPick={pick} />
-            ) : null}
+            {showJump ? <FileJump files={files} reading={reading} onPick={pick} /> : null}
             <ViewerContext.Provider value={viewer}>{cards}</ViewerContext.Provider>
           </div>
         </DiffColumn>

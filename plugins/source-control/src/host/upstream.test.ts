@@ -6,12 +6,15 @@ import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import type { ButBoard, ButBranch } from "./parse.ts";
 import {
+  aheadBehindCommits,
+  compareCommitSides,
   compareWithRemotes,
   countSides,
   projectPushRemote,
   trackingRefs,
   upstreamLoss,
 } from "./upstream.ts";
+import { clearGraphCache } from "./graph-cache.ts";
 
 const env = await isolate("source-control-upstream");
 const signal = new AbortController().signal;
@@ -212,4 +215,49 @@ test("GitButler's push remote with no origin: the only remote, else the remote t
   expect(await remote()).toBe("origin");
   git(project, "config", "gitbutler.project.pushremote", "gh");
   expect(await remote()).toBe("gh");
+});
+
+test("compareCommitSides skips --cherry-mark when ahead===0 or behind===0 and caches immutable SHA pairs", async () => {
+  clearGraphCache();
+  const localBehind = git(repository, "rev-parse", "refs/heads/scott/behind").trim();
+  const remoteBehind = git(repository, "rev-parse", "refs/remotes/origin/scott/behind").trim();
+  const counts = await aheadBehindCommits(
+    repository,
+    join(repository, ".git"),
+    localBehind,
+    remoteBehind,
+    signal,
+  );
+  expect(counts).toEqual([0, 1]);
+  // With ahead === 0, compareCommitSides returns immediately without spawning git.
+  expect(
+    await compareCommitSides(
+      "/nonexistent-cwd-proves-no-spawn",
+      join(repository, ".git"),
+      localBehind,
+      remoteBehind,
+      [0, 1],
+      signal,
+    ),
+  ).toEqual({ local: 0, remote: 1 });
+  expect(
+    await compareCommitSides(
+      "/nonexistent-cwd-proves-no-spawn",
+      join(repository, ".git"),
+      localBehind,
+      remoteBehind,
+      [3, 0],
+      signal,
+    ),
+  ).toEqual({ local: 3, remote: 0 });
+  // Cached SHA pair answers without running git again.
+  expect(
+    await aheadBehindCommits(
+      "/nonexistent-cwd-proves-cache-hit",
+      join(repository, ".git"),
+      localBehind,
+      remoteBehind,
+      signal,
+    ),
+  ).toEqual([0, 1]);
 });

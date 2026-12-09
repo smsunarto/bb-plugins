@@ -14,6 +14,10 @@ type Entry = {
   linger: ReturnType<typeof setTimeout> | null;
   /** The fresh read this one was started for, which a resend of it joins. */
   fresh: string | undefined;
+  /** The repository commonDir this read belongs to, so unrelated repo changes do not evict it. */
+  scope: string | undefined;
+  /** Monotonic forget generation when the read started, to catch forgets during scope resolution. */
+  startedGen: number;
 };
 
 /**
@@ -25,23 +29,64 @@ type Entry = {
  */
 export const LINGER_MS = 2_000;
 
+const MAX_FORGOT_SCOPES = 2_048;
+
 const entries = new Map<string, Entry>();
+let forgetGen = 0;
+let lastGlobalForgetGen = 0;
+const lastForgot = new Map<string, number>();
+
+function abortEntry(entry: Entry, reason: unknown): void {
+  if (entry.linger) {
+    clearTimeout(entry.linger);
+    entry.linger = null;
+  }
+  entry.controller.abort(reason);
+}
+
+function evict(key: string, entry: Entry, reason: unknown): void {
+  if (entries.get(key) === entry) entries.delete(key);
+  if (entry.waiting === 0) abortEntry(entry, reason);
+}
 
 function start(
   key: string,
-  load: (signal: AbortSignal) => Promise<unknown>,
+  load: (signal: AbortSignal, setScope: (commonDir: string) => void) => Promise<unknown>,
   fresh: string | undefined,
+  initialScope: string | undefined,
 ): Entry {
+  const previous = entries.get(key);
+  if (previous && previous.waiting === 0) {
+    abortEntry(previous, new Error("Superseded by a fresh read."));
+  }
   const controller = new AbortController();
-  const entry: Entry = { controller, waiting: 0, promise: Promise.resolve(), linger: null, fresh };
+  const entry: Entry = {
+    controller,
+    waiting: 0,
+    promise: Promise.resolve(),
+    linger: null,
+    fresh,
+    scope: initialScope,
+    startedGen: forgetGen,
+  };
+  const setScope = (commonDir: string) => {
+    entry.scope = commonDir;
+    const forgotAt = lastForgot.get(commonDir) ?? 0;
+    if (forgotAt > entry.startedGen || lastGlobalForgetGen > entry.startedGen) {
+      evict(key, entry, new Error("The repository changed."));
+    }
+  };
   const done = () => {
-    if (entry.linger) clearTimeout(entry.linger);
+    if (entry.linger) {
+      clearTimeout(entry.linger);
+      entry.linger = null;
+    }
     if (entries.get(key) === entry) entries.delete(key);
   };
-  entry.promise = load(controller.signal).finally(done);
+  entries.set(key, entry);
+  entry.promise = load(controller.signal, setScope).finally(done);
   // Every caller may have left before it fails.
   entry.promise.catch(() => undefined);
-  entries.set(key, entry);
   return entry;
 }
 
@@ -56,13 +101,19 @@ function wait(key: string, entry: Entry, signal: AbortSignal): Promise<unknown> 
     leave = () => {
       entry.waiting -= 1;
       if (entry.waiting === 0) {
-        // Kept for a resend of the same request; stopped if none comes.
-        entry.linger = setTimeout(() => {
-          entry.linger = null;
-          if (entry.waiting > 0) return;
-          if (entries.get(key) === entry) entries.delete(key);
-          entry.controller.abort(signal.reason);
-        }, LINGER_MS);
+        if (entries.get(key) !== entry) {
+          // Already evicted or superseded: nobody can ever join it, so stop immediately.
+          abortEntry(entry, signal.reason);
+        } else {
+          // Kept for a resend of the same request; stopped if none comes.
+          entry.linger = setTimeout(() => {
+            entry.linger = null;
+            if (entry.waiting > 0) return;
+            if (entries.get(key) === entry) entries.delete(key);
+            entry.controller.abort(signal.reason);
+          }, LINGER_MS);
+          entry.linger.unref?.();
+        }
       }
       reject(signal.reason ?? new Error("aborted"));
     };
@@ -82,27 +133,36 @@ function wait(key: string, entry: Entry, signal: AbortSignal): Promise<unknown> 
 export function share<T>(
   key: string,
   signal: AbortSignal,
-  load: (signal: AbortSignal) => Promise<T>,
+  load: (signal: AbortSignal, setScope: (commonDir: string) => void) => Promise<T>,
   fresh?: string,
+  scope?: string,
 ): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
   const running = entries.get(key);
   const entry =
-    running && (fresh === undefined || running.fresh === fresh) ? running : start(key, load, fresh);
+    running && (fresh === undefined || running.fresh === fresh)
+      ? running
+      : start(key, load, fresh, scope);
   return wait(key, entry, signal) as Promise<T>;
 }
 
 /**
- * Something changed the repositories: no read started before now is handed
- * out again, and one nobody waits for any more stops now rather than running
- * beside the write.
+ * Something changed a repository (or all repositories when `commonDir` is
+ * omitted): no matching read started before now is handed out again, and any
+ * lingering read nobody waits for stops immediately.
  */
-export function forget(): void {
-  for (const entry of entries.values()) {
-    if (entry.waiting > 0) continue;
-    if (entry.linger) clearTimeout(entry.linger);
-    entry.linger = null;
-    entry.controller.abort(new Error("The repository changed."));
+export function forget(commonDir?: string): void {
+  forgetGen += 1;
+  const reason = new Error("The repository changed.");
+  if (commonDir === undefined) {
+    lastGlobalForgetGen = forgetGen;
+    lastForgot.clear();
+    for (const [key, entry] of entries) evict(key, entry, reason);
+    return;
   }
-  entries.clear();
+  if (lastForgot.size >= MAX_FORGOT_SCOPES) lastForgot.clear();
+  lastForgot.set(commonDir, forgetGen);
+  for (const [key, entry] of entries) {
+    if (entry.scope === commonDir) evict(key, entry, reason);
+  }
 }

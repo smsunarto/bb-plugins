@@ -86,19 +86,22 @@ export function parseNameStatus(
   return files.filter((file) => file.path !== "");
 }
 
-/**
- * `git diff --numstat -z` records: `added\tdeleted\tpath`, or for a rename
- * `added\tdeleted\t` followed by the old and new paths. Binary files count `-`.
- */
-export function parseNumstat(
-  output: string,
-): Map<string, { additions: number; deletions: number; binary: boolean }> {
-  const fields = output.split("\0");
-  const sizes = new Map<string, { additions: number; deletions: number; binary: boolean }>();
-  for (let index = 0; index < fields.length;) {
+type NumstatSize = { additions: number; deletions: number; binary: boolean };
+
+function parseNumstatFields(
+  fields: readonly string[],
+  startIndex: number,
+): Map<string, NumstatSize> {
+  const sizes = new Map<string, NumstatSize>();
+  for (let index = startIndex; index < fields.length;) {
     const record = fields[index++] ?? "";
     if (record === "") continue;
-    const [added = "", deleted = "", path = ""] = record.split("\t");
+    const firstTab = record.indexOf("\t");
+    const secondTab = firstTab === -1 ? -1 : record.indexOf("\t", firstTab + 1);
+    if (firstTab === -1 || secondTab === -1) continue;
+    const added = record.slice(0, firstTab);
+    const deleted = record.slice(firstTab + 1, secondTab);
+    const path = record.slice(secondTab + 1);
     let name = path;
     if (path === "") {
       index++; // the old path
@@ -112,6 +115,15 @@ export function parseNumstat(
     });
   }
   return sizes;
+}
+
+/**
+ * `git diff --numstat -z` records: `added\tdeleted\tpath`, or for a rename
+ * `added\tdeleted\t` followed by the old and new paths. Binary files count `-`.
+ * Uses `indexOf("\t")` twice so filenames containing literal tabs are preserved.
+ */
+export function parseNumstat(output: string): Map<string, NumstatSize> {
+  return parseNumstatFields(output.split("\0"), 0);
 }
 
 /**
@@ -136,28 +148,86 @@ export function parseRawBlobs(output: string): Map<string, string | null> {
   return blobs;
 }
 
+type RawEntry = {
+  kind: FileChange["kind"];
+  path: string;
+  previousPath: string | null;
+  blob: string | null;
+  hasBlob: boolean;
+};
+
+function parseRawSection(fields: readonly string[]): { rawFiles: RawEntry[]; nextIndex: number } {
+  const rawFiles: RawEntry[] = [];
+  let index = 0;
+  while (index < fields.length) {
+    const field = fields[index] ?? "";
+    if (field === "") {
+      index++;
+      continue;
+    }
+    if (!field.startsWith(":")) break;
+    index++;
+    const parts = field.slice(1).split(" ");
+    const blob = parts[3] ?? "";
+    const status = parts[4] ?? "";
+    const kind = KINDS[status[0]!] ?? "modified";
+    const previousPath = kind === "renamed" || kind === "copied" ? (fields[index++] ?? "") : null;
+    const path = fields[index++] ?? "";
+    if (path === "") continue;
+    rawFiles.push({
+      kind,
+      path,
+      previousPath,
+      blob: status.startsWith("D") || /^0+$/.test(blob) ? null : blob,
+      hasBlob: blob !== "",
+    });
+  }
+  return { rawFiles, nextIndex: index };
+}
+
+/**
+ * Parses combined `git diff --raw --numstat --no-abbrev -M -z` output in one pass:
+ * all `:` raw records first (kind, paths, head blob), followed by all numstat records.
+ */
+export function parseRawAndNumstat(output: string): ChangeFile[] {
+  const fields = output.split("\0");
+  const { rawFiles, nextIndex } = parseRawSection(fields);
+  const sizes = parseNumstatFields(fields, nextIndex);
+  return rawFiles.map(({ hasBlob, blob, ...file }) =>
+    Object.assign(
+      file,
+      sizes.get(file.path) ?? { additions: 0, deletions: 0, binary: false },
+      // Left out when git did not say, as an RPC result cannot carry undefined.
+      hasBlob ? { blob } : {},
+    ),
+  );
+}
+
 export async function rangeFiles(
   cwd: string,
   base: string,
   head: string,
   signal: AbortSignal,
 ): Promise<ChangeFile[]> {
-  const args = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-M", "-z"];
-  const [names, numstat, raw] = await Promise.all([
-    runGit(cwd, [...args, "--name-status", range(base, head), "--"], signal),
-    runGit(cwd, [...args, "--numstat", range(base, head), "--"], signal),
-    runGit(cwd, [...args, "--raw", "--no-abbrev", range(base, head), "--"], signal),
-  ]);
-  const sizes = parseNumstat(numstat);
-  const blobs = parseRawBlobs(raw);
-  return parseNameStatus(names).map((file) =>
-    Object.assign(
-      file,
-      sizes.get(file.path) ?? { additions: 0, deletions: 0, binary: false },
-      // Left out when git did not say, as an RPC result cannot carry undefined.
-      blobs.has(file.path) ? { blob: blobs.get(file.path) } : {},
-    ),
+  const output = await runGit(
+    cwd,
+    [
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      "--no-color",
+      "--no-ext-diff",
+      "-M",
+      "-z",
+      "--raw",
+      "--numstat",
+      "--no-abbrev",
+      range(base, head),
+      "--",
+    ],
+    signal,
   );
+  return parseRawAndNumstat(output);
 }
 
 export async function rangePatches(

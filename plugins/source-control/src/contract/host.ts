@@ -53,10 +53,41 @@ const commitIdSchema = z.string().regex(/^[0-9a-fA-F]{4,64}\^?$/);
  * checkout's remote (`branch:` alone: the remote's default branch), which
  * the host resolves when no target was read.
  */
+function hasInvalidBaseChar(name: string): boolean {
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+    const ch = name[i]!;
+    if (
+      ch === "~" ||
+      ch === "^" ||
+      ch === ":" ||
+      ch === "?" ||
+      ch === "*" ||
+      ch === "[" ||
+      ch === "\\"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const baseSchema = z
   .string()
-  .regex(/^(?:[0-9a-fA-F]{4,64}\^?|branch:(?:[A-Za-z0-9_][A-Za-z0-9._/-]{0,250})?)$/)
-  .refine((base) => !base.includes(".."), "A branch name has no '..'.");
+  .regex(/^(?:[0-9a-fA-F]{4,64}\^?|branch:(?:[^\s/-]\S{0,254})?)$/)
+  .refine((base) => {
+    if (!base.startsWith("branch:")) return true;
+    const name = base.slice("branch:".length);
+    return (
+      !name.includes("..") &&
+      !name.includes("//") &&
+      !name.includes("@{") &&
+      !name.endsWith("/") &&
+      !name.endsWith(".") &&
+      !hasInvalidBaseChar(name)
+    );
+  }, "A branch name cannot contain invalid ref sequences.");
 
 /** How to read a checkout: by what it is, or as plain git whatever it is. */
 export const readAsSchema = z.enum(["auto", "git"]);

@@ -49,18 +49,21 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Item } from "@bb-plugins/ui/item";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
-import { INLINE_HIT_CLASS, ReasonHint, TEXT_LINK } from "../ui.tsx";
+import {
+  INLINE_HIT_CLASS,
+  ReasonHint,
+  RelativeAge,
+  SECTION_LABEL_CLASS,
+  TEXT_LINK,
+} from "../ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { useNow } from "./hooks.ts";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 
-const RAIL_LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
-const NOTE = "m-0 px-2 text-[12px] leading-4 text-muted-foreground";
+const NOTE = "m-0 px-2 text-xs leading-4 text-muted-foreground";
 
 // ── bb's run ───────────────────────────────────────────────────────────
 
-type Started = { text: string; tone: "quiet" | "warning" } | null;
+type Started = { runKey: string | null; text: string; tone: "quiet" | "warning" } | null;
 
 /**
  * Why no review can start here, if none can, and what the run's line says
@@ -100,17 +103,25 @@ function RunStatus({
   const navigate = useBbNavigate();
   const [started, setStarted] = useState<Started>(null);
   const { unavailable, idle } = runBlock(changeKey, handedOver, useGuide(changeKey).view?.problem);
+  const runKey = run ? `${run.threadId}:${run.state}:${run.findings}` : null;
+  // Clear stale start feedback automatically once a newer run arrives.
+  const activeStarted = started && started.runKey === runKey ? started : null;
   const onStart = () => {
     setStarted(null);
     start.mutate({ key: changeKey }).then(
       (result) =>
         setStarted(
           result.ok
-            ? { text: result.reused ? "Already reviewing" : "Review started", tone: "quiet" }
-            : { text: result.message, tone: "warning" },
+            ? {
+                runKey,
+                text: result.reused ? "Already reviewing" : "Review started",
+                tone: "quiet",
+              }
+            : { runKey, text: result.message, tone: "warning" },
         ),
       (error: unknown) =>
         setStarted({
+          runKey,
           text: error instanceof Error ? error.message : "Couldn't start the review.",
           tone: "warning",
         }),
@@ -121,7 +132,7 @@ function RunStatus({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "text-[11px] font-medium")}
+        className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
         disabled={start.isPending || unavailable !== null}
         data-testid="sc-review-start"
         onClick={onStart}
@@ -134,25 +145,25 @@ function RunStatus({
     <Button
       variant="link"
       size="sm"
-      className={cx(TEXT_LINK, "text-[11px] font-medium")}
+      className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
       onClick={() => navigate.toThread(run.threadId, { split: true })}
     >
       Open
     </Button>
   ) : null;
   let status;
-  if (!run || (started && started.tone === "warning"))
+  if (!run)
     status = (
       <>
         <span
           className={cx(
             "min-w-0 truncate text-[11px] leading-4",
-            started?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
+            activeStarted?.tone === "warning" ? "text-warning" : "text-(--tertiary-foreground)",
           )}
         >
-          {started?.text ?? idle}
+          {activeStarted?.text ?? idle}
         </span>
-        {action(run ? "Run again" : "Review with bb")}
+        {action("Review with bb")}
         {unavailable ? <span className="sr-only">{unavailable}</span> : null}
       </>
     );
@@ -186,9 +197,22 @@ function RunStatus({
         {action("Run again")}
       </>
     );
+  const inlineWarning = run && activeStarted?.tone === "warning" ? activeStarted.text : null;
   return (
-    <span className="flex min-w-0 items-center gap-2" data-testid="sc-review-run">
+    <span
+      className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 max-md:pointer-coarse:gap-x-4"
+      data-testid="sc-review-run"
+    >
       {status}
+      {inlineWarning ? (
+        <span
+          role="alert"
+          data-testid="sc-review-start-warning"
+          className="basis-full text-end text-[11px] leading-4 text-warning"
+        >
+          {inlineWarning}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -222,7 +246,6 @@ function SlopCopStatus({
     method: "runPullRequestAgain",
   });
   const [message, setMessage] = useState<string | null>(null);
-  const now = useNow();
   const onRun = () => {
     setMessage(null);
     again.mutate(input).then(
@@ -236,7 +259,7 @@ function SlopCopStatus({
       <Button
         variant="link"
         size="sm"
-        className={cx(TEXT_LINK, "text-[11px] font-medium")}
+        className={cx(TEXT_LINK, "relative text-[11px] font-medium", INLINE_HIT_CLASS)}
         disabled={!state.canRunAgain || again.isPending}
         data-testid="sc-slopcop-run"
         onClick={onRun}
@@ -273,7 +296,13 @@ function SlopCopStatus({
       <>
         <RunGlyph state="done" />
         <span className={quiet}>
-          {state.finishedAt ? `Done ${shortAge(state.finishedAt, now)} ago` : "Done"}
+          {state.finishedAt ? (
+            <>
+              Done <RelativeAge render={(now) => shortAge(state.finishedAt!, now)} /> ago
+            </>
+          ) : (
+            "Done"
+          )}
         </span>
       </>
     );
@@ -313,7 +342,7 @@ function GroupHeader({
       ) : (
         <BotMark />
       )}
-      <span className="shrink-0 text-[12px] leading-4 font-semibold whitespace-pre text-muted-foreground">
+      <span className="shrink-0 text-xs leading-4 font-semibold whitespace-pre text-muted-foreground">
         {group.label}
       </span>
       <Badge variant="count">{count}</Badge>
@@ -377,7 +406,7 @@ const ItemRow = memo(function ItemRow({
           <span className="flex min-w-0 items-center gap-2">
             {fixing ? (
               <span
-                className="shrink-0 text-[12px] leading-4 text-warning"
+                className="shrink-0 text-xs leading-4 text-warning"
                 data-testid="sc-review-fixing"
               >
                 Agent working
@@ -385,7 +414,7 @@ const ItemRow = memo(function ItemRow({
             ) : item.priority !== null ? (
               <PriorityChip priority={item.priority} />
             ) : null}
-            <span className="min-w-0 truncate font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="min-w-0 truncate font-mono text-xs leading-4 text-(--tertiary-foreground)">
               {placeLabel(item.anchor)}
             </span>
             {item.origin.kind === "reader" ? (
@@ -441,7 +470,7 @@ const DraftRow = memo(function DraftRow({
             {title}
           </span>
           <span className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 truncate font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="min-w-0 truncate font-mono text-xs leading-4 text-(--tertiary-foreground)">
               {placeLabel(draft.anchor)}
             </span>
             <span
@@ -490,6 +519,10 @@ function ItemGroups({
   onOpen: (spot: Spot) => void;
 }) {
   const byId = useMemo(() => new Map(stable.items.map((item) => [item.id, item])), [stable.items]);
+  const draftSpots = useMemo(
+    () => new Map(stable.drafts.map((draft) => [draft.id, draftSpot(draft, byId)])),
+    [stable.drafts, byId],
+  );
   return groups.map(({ group, items }) => {
     const drafts = group.id === YOU_GROUP.id ? stable.drafts : [];
     return (
@@ -503,7 +536,12 @@ function ItemGroups({
         </GroupHeader>
         <ul className="m-0 flex list-none flex-col p-0">
           {drafts.map((draft) => (
-            <DraftRow key={draft.id} draft={draft} spot={draftSpot(draft, byId)} onOpen={onOpen} />
+            <DraftRow
+              key={draft.id}
+              draft={draft}
+              spot={draftSpots.get(draft.id)!}
+              onOpen={onOpen}
+            />
           ))}
           {items.map((item) => (
             <ItemRow
@@ -539,7 +577,7 @@ function ReviewUnread({ error, refetch }: { error: string | null; refetch: () =>
           <Button
             variant="link"
             size="sm"
-            className={cx(TEXT_LINK, "relative text-[12px] font-medium", INLINE_HIT_CLASS)}
+            className={cx(TEXT_LINK, "relative text-xs font-medium", INLINE_HIT_CLASS)}
             onClick={refetch}
           >
             Try again
@@ -597,7 +635,7 @@ function SelectionBar({
       </Button>
       {summary ? (
         <span
-          className="min-w-0 truncate text-[12px] leading-4 text-(--tertiary-foreground)"
+          className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)"
           data-testid="sc-review-selection"
         >
           {summary}
@@ -693,9 +731,9 @@ export const ReviewSection = memo(function ReviewSection({
         </div>
       ) : null}
       <div className="flex items-baseline justify-between gap-2 pb-2">
-        <h2 className={RAIL_LABEL}>Review</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Review</h2>
         {counts ? (
-          <span className="text-[12px] leading-4 text-(--tertiary-foreground)">{counts}</span>
+          <span className="text-xs leading-4 text-(--tertiary-foreground)">{counts}</span>
         ) : null}
       </div>
       {body}

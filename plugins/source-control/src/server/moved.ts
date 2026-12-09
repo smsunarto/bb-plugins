@@ -103,7 +103,7 @@ export function createMoved(deps: {
   store: Store;
   read: BackgroundRead;
   threadForgeHost: ReturnType<typeof createPlacements>["threadForgeHost"];
-  run: <A>(effect: Effect.Effect<A>) => Promise<A>;
+  run: <A>(effect: Effect.Effect<A>, signal?: AbortSignal) => Promise<A>;
   invalidate: (tags: readonly string[]) => void;
   now: () => number;
 }) {
@@ -117,8 +117,13 @@ export function createMoved(deps: {
     repo: { owner: string; name: string },
     what: ReviewRead,
     threadId: string | null,
-  ) =>
-    deps.run(deps.read(login, repo, what, threadId ? placementsOf(threadId) : store.checkouts()));
+    signal?: AbortSignal,
+  ) => {
+    const placements = threadId ? placementsOf(threadId) : store.checkouts();
+    const fallback =
+      threadId && placements.length === 0 ? deps.threadForgeHost(threadId) : undefined;
+    return deps.run(deps.read(login, repo, what, placements, "any", fallback), signal);
+  };
   const narrow = <K extends ReviewAnswer["kind"], T>(
     outcome: SiteOutcome<ReviewAnswer>,
     kind: K,
@@ -134,14 +139,89 @@ export function createMoved(deps: {
           }
         : { ok: false, reason: "failed", message: "GitHub answered something else." };
 
+  const readLandedGrouped = async (
+    login: string | null,
+    listed: { prs: PrRef[]; commits: CommitRef[] },
+    threadId: string | null,
+    signal?: AbortSignal,
+  ): Promise<SiteOutcome<Landed>> => {
+    const first: { owner: string; repo: string } | undefined = listed.prs[0] ?? listed.commits[0];
+    if (!first) return { ok: false, reason: "failed", message: "Nothing listed." };
+    type Group = {
+      repo: { owner: string; name: string };
+      prs: { index: number; ref: PrRef }[];
+      commits: { index: number; ref: CommitRef }[];
+    };
+    const groups = new Map<string, Group>();
+    const groupOf = (owner: string, repo: string) => {
+      const key = `${owner}/${repo}`.toLowerCase();
+      let group = groups.get(key);
+      if (!group) {
+        group = { repo: { owner, name: repo }, prs: [], commits: [] };
+        groups.set(key, group);
+      }
+      return group;
+    };
+    listed.prs.forEach((ref, index) => groupOf(ref.owner, ref.repo).prs.push({ index, ref }));
+    listed.commits.forEach((ref, index) =>
+      groupOf(ref.owner, ref.repo).commits.push({ index, ref }),
+    );
+    if (login !== null || groups.size <= 1) {
+      return narrow(
+        await read(
+          login,
+          repoOf(first),
+          { kind: "landed", prs: listed.prs, commits: listed.commits },
+          threadId,
+          signal,
+        ),
+        "landed",
+        (a) => a.landed,
+      );
+    }
+    const prResults = Array.from<Landed["prs"][number]>({ length: listed.prs.length });
+    const commitResults = Array.from<Landed["commits"][number]>({ length: listed.commits.length });
+    let resolvedLogin: string | null = null;
+    for (const group of groups.values()) {
+      const outcome = narrow(
+        await read(
+          null,
+          group.repo,
+          {
+            kind: "landed",
+            prs: group.prs.map((entry) => entry.ref),
+            commits: group.commits.map((entry) => entry.ref),
+          },
+          threadId,
+          signal,
+        ),
+        "landed",
+        (a) => a.landed,
+      );
+      if (!outcome.ok) return outcome;
+      resolvedLogin ??= outcome.login;
+      group.prs.forEach((entry, i) => {
+        prResults[entry.index] = outcome.value.prs[i]!;
+      });
+      group.commits.forEach((entry, i) => {
+        commitResults[entry.index] = outcome.value.commits[i]!;
+      });
+    }
+    return {
+      ok: true,
+      login: resolvedLogin!,
+      value: { prs: prResults, commits: commitResults },
+    };
+  };
+
   const watcher = createPrWatcher({
     changed: (threadId) => deps.invalidate([prWatchTag(threadId)]),
     bb,
     store,
     now: deps.now,
-    read: async (login, ref, threadId): Promise<SiteOutcome<WatchRead>> =>
+    read: async (login, ref, threadId, signal): Promise<SiteOutcome<WatchRead>> =>
       narrow(
-        await read(login, repoOf(ref), { kind: "watch", ref }, threadId),
+        await read(login, repoOf(ref), { kind: "watch", ref }, threadId, signal),
         "watch",
         (a) => a.read,
       ),
@@ -151,20 +231,13 @@ export function createMoved(deps: {
     store,
     watcher,
     now: deps.now,
-    read: async (login, listed, threadId): Promise<SiteOutcome<Landed>> => {
-      const first: { owner: string; repo: string } | undefined = listed.prs[0] ?? listed.commits[0];
-      if (!first) return { ok: false, reason: "failed", message: "Nothing listed." };
-      return narrow(
-        await read(
-          login,
-          repoOf(first),
-          { kind: "landed", prs: listed.prs, commits: listed.commits as CommitRef[] },
-          threadId,
-        ),
-        "landed",
-        (a) => a.landed,
-      );
-    },
+    read: (login, listed, threadId, signal): Promise<SiteOutcome<Landed>> =>
+      readLandedGrouped(
+        login,
+        { prs: listed.prs, commits: listed.commits as CommitRef[] },
+        threadId,
+        signal,
+      ),
   });
 
   const settings = bb.settings.define({
@@ -274,21 +347,17 @@ export function createMoved(deps: {
       );
     },
     landedCard: async (target) => {
-      const first = target.prs[0] ?? target.commits[0];
-      if (!first) return { ok: false as const, message: "Nothing listed.", away: false };
-      const outcome = await read(
+      const outcome = await readLandedGrouped(
         target.account,
-        repoOf(first),
-        { kind: "landed", prs: target.prs, commits: target.commits },
+        { prs: target.prs, commits: target.commits },
         // With no account named, the thread's own host answers first, as it did for the title.
         target.account === null ? (target.threadId ?? null) : null,
       );
-      if (outcome.ok && outcome.value.kind === "landed")
-        return { ok: true as const, landed: outcome.value.landed };
+      if (outcome.ok) return { ok: true as const, landed: outcome.value };
       return {
         ok: false as const,
-        message: outcome.ok ? "GitHub answered something else." : outcome.message,
-        away: !outcome.ok && (outcome.reason === "away" || outcome.reason === "rate-limited"),
+        message: outcome.message,
+        away: outcome.reason === "away" || outcome.reason === "rate-limited",
       };
     },
     ...watchHandlers(watcher),

@@ -483,3 +483,36 @@ test("Delete asks first when uncommitted changes are in files the branch changed
     status: "done",
   });
 });
+
+test("commit passes --message=<text> so dash-prefixed messages are never parsed as flags", async () => {
+  const calls = await script({ "commit --message=-fix: dash --branch scott/top": "{}" });
+  // Match via prefix in fakeBut; verify exact argv passed to `but`.
+  cleanup.push(
+    await fakeBut(`printf '%s\\n' "$*" > '${join(env.root, "commit-args.txt")}'; echo '{}'`),
+  );
+  const action = {
+    kind: "commit" as const,
+    branch: "scott/top",
+    message: "-fix: leading dash",
+    paths: ["top.txt"],
+  };
+  expect(await runButWrite(repository, action, signal)).toEqual({ status: "done" });
+  const { readFile } = await import("node:fs/promises");
+  expect((await readFile(join(env.root, "commit-args.txt"), "utf8")).trim()).toBe(
+    "commit --message=-fix: leading dash --branch scott/top --json -- top.txt",
+  );
+  void calls;
+});
+
+test("readButWorkspace never falls back to slow `but status -u` when upstreamState is absent", async () => {
+  const { readButWorkspace } = await import("./but-workspace.ts");
+  const { readCheckout } = await import("./checkout.ts");
+  const calls = await script({
+    status: { uncommittedChanges: [], stacks: [], mergeBase: null },
+  });
+  const co = await readCheckout(repository, signal);
+  expect(co).not.toBeNull();
+  const ws = await readButWorkspace(co!, signal);
+  expect(ws.provider).toBe("gitbutler");
+  expect(await calls()).toEqual(["status --json"]);
+});

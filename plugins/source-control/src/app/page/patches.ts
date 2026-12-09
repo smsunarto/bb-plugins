@@ -8,15 +8,19 @@
  * A lands in A's store and can never draw in B's pane.
  */
 import { useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { describeProblem, type FilePatch } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { ReviewRevision } from "../../core/review.ts";
 import type { sourceControlContract } from "../../contract/rpc.ts";
 
 export const PATCH_BATCH = 40;
+/** Maximum concurrent `changePatches` batches per store. */
+export const MAX_CONCURRENT_BATCHES = 2;
 /** Revisions kept at once; the least recently opened goes first. */
 const KEPT = 12;
+/** Approximate patch-text memory budget across all cached stores (~16 MB). */
+export const PATCH_BYTE_BUDGET = 16 * 1024 * 1024;
 
 export type PatchEntry =
   | { state: "loading" }
@@ -31,15 +35,32 @@ type Read = (
   | { ok: false; problem: Parameters<typeof describeProblem>[0] }
 >;
 
+function entryBytes(entry: PatchEntry | undefined): number {
+  return entry?.state === "ready" && entry.file ? entry.file.patch.length : 0;
+}
+
 export class PatchStore {
   private readonly entries = new Map<string, PatchEntry>();
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly queue = new Set<string>();
+  private readonly pendingBatches: string[][] = [];
   private scheduled = false;
+  private inFlight = 0;
+  private storedBytes = 0;
+  private readonly onGrow?: (store: PatchStore) => void;
   read: Read;
 
-  constructor(read: Read) {
+  constructor(read: Read, onGrow?: (store: PatchStore) => void) {
     this.read = read;
+    this.onGrow = onGrow;
+  }
+
+  setRead(read: Read): void {
+    this.read = read;
+  }
+
+  get bytes(): number {
+    return this.storedBytes;
   }
 
   get(path: string): PatchEntry | undefined {
@@ -67,7 +88,23 @@ export class PatchStore {
     queueMicrotask(() => this.flush());
   }
 
+  /** Evicts oldest ready entries with no active subscribers until `bytes <= maxBytes`. */
+  evictUnobserved(maxBytes: number): void {
+    if (this.storedBytes <= maxBytes) return;
+    for (const [path, entry] of this.entries) {
+      if (this.storedBytes <= maxBytes) break;
+      if (entry.state !== "ready") continue;
+      if ((this.listeners.get(path)?.size ?? 0) > 0) continue;
+      this.storedBytes -= entryBytes(entry);
+      this.entries.delete(path);
+    }
+  }
+
   private set(path: string, entry: PatchEntry) {
+    const prev = this.entries.get(path);
+    this.storedBytes += entryBytes(entry) - entryBytes(prev);
+    // Refresh insertion order for ready entries so oldest entries evict first.
+    if (prev !== undefined) this.entries.delete(path);
     this.entries.set(path, entry);
     for (const listener of this.listeners.get(path) ?? []) listener();
   }
@@ -76,8 +113,21 @@ export class PatchStore {
     this.scheduled = false;
     const paths = [...this.queue];
     this.queue.clear();
-    for (let index = 0; index < paths.length; index += PATCH_BATCH)
-      void this.load(paths.slice(index, index + PATCH_BATCH));
+    for (let index = 0; index < paths.length; index += PATCH_BATCH) {
+      this.pendingBatches.push(paths.slice(index, index + PATCH_BATCH));
+    }
+    this.drain();
+  }
+
+  private drain() {
+    while (this.inFlight < MAX_CONCURRENT_BATCHES && this.pendingBatches.length > 0) {
+      const batch = this.pendingBatches.shift()!;
+      this.inFlight += 1;
+      void this.load(batch).finally(() => {
+        this.inFlight -= 1;
+        this.drain();
+      });
+    }
   }
 
   private async load(batch: string[]) {
@@ -90,6 +140,7 @@ export class PatchStore {
       }
       const byPath = new Map(answer.value.files.map((file) => [file.path, file]));
       for (const path of batch) this.set(path, { state: "ready", file: byPath.get(path) ?? null });
+      this.onGrow?.(this);
     } catch (error) {
       const message = error instanceof Error ? error.message : "The request failed.";
       for (const path of batch) this.set(path, { state: "failed", message });
@@ -98,6 +149,21 @@ export class PatchStore {
 }
 
 const stores = new Map<string, PatchStore>();
+
+function enforceBudget(active: PatchStore, budget = PATCH_BYTE_BUDGET): void {
+  let total = 0;
+  for (const store of stores.values()) total += store.bytes;
+  if (total <= budget) return;
+  for (const [id, store] of stores) {
+    if (total <= budget || stores.size <= 1) break;
+    if (store === active) continue;
+    total -= store.bytes;
+    stores.delete(id);
+  }
+  if (total > budget) {
+    active.evictUnobserved(budget);
+  }
+}
 
 /** The revision's identity: what makes two patch reads the same read. */
 export function revisionId(key: ChangeKey, revision: ReviewRevision): string {
@@ -109,23 +175,42 @@ export function resetPatchStores(): void {
   stores.clear();
 }
 
+/** Only for tests: inspects currently cached stores. */
+export function cachedPatchStoreCount(): number {
+  return stores.size;
+}
+
 export function usePatchStore(key: ChangeKey, revision: ReviewRevision): PatchStore {
   const rpc = useRpc<typeof sourceControlContract>();
   const id = revisionId(key, revision);
-  const store = useMemo(() => {
-    let found = stores.get(id);
-    if (found) stores.delete(id);
-    else {
+  const read = useCallback<Read>(
+    (paths) => {
       const parsed = JSON.parse(id) as [ChangeKey, string, string, ReviewRevision["source"]];
       const at: ReviewRevision = { head: parsed[1], base: parsed[2], source: parsed[3] };
-      found = new PatchStore((paths) =>
-        rpc.call("changePatches", { key: parsed[0], revision: at, paths }),
-      );
+      return rpc.call("changePatches", { key: parsed[0], revision: at, paths });
+    },
+    [id, rpc],
+  );
+  const store = useMemo(() => {
+    let found = stores.get(id);
+    if (!found) {
+      found = new PatchStore(read, (grown) => enforceBudget(grown));
+      stores.set(id, found);
     }
-    stores.set(id, found);
-    while (stores.size > KEPT) stores.delete(stores.keys().next().value!);
     return found;
-  }, [id, rpc]);
+  }, [id, read]);
+  // Refresh the reader and apply LRU/budget eviction outside render so render stays idempotent.
+  useLayoutEffect(() => {
+    store.setRead(read);
+    if (stores.get(id) === store) {
+      stores.delete(id);
+      stores.set(id, store);
+    } else {
+      stores.set(id, store);
+    }
+    while (stores.size > KEPT) stores.delete(stores.keys().next().value!);
+    enforceBudget(store);
+  }, [id, store, read]);
   return store;
 }
 

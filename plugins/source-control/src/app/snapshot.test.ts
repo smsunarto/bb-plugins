@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { ThreadChange } from "../core/change.ts";
+import { readSnapshot, writeSnapshot } from "./snapshot.ts";
+
+const KEY = "source-control:snapshot:v1";
+
+function row(branch: string, state: ThreadChange["state"] = "none"): ThreadChange {
+  if (state === "pending") return { state: "pending" };
+  return {
+    state: "none",
+    reason: branch,
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+test("write-through cache serves repeated reads without re-parsing localStorage", () => {
+  const now = 1_700_000_000_000;
+  writeSnapshot("thr_1", row("a"), now);
+  const parseSpy = vi.spyOn(JSON, "parse");
+
+  expect(readSnapshot("thr_1", now + 1000)).toEqual(row("a"));
+  expect(readSnapshot("thr_1", now + 2000)).toEqual(row("a"));
+  expect(readSnapshot("thr_missing", now + 3000)).toBeUndefined();
+  expect(parseSpy).not.toHaveBeenCalled();
+});
+
+test("cache reloads when localStorage changes directly or via a cross-tab storage event", () => {
+  const now = 1_700_000_000_000;
+  writeSnapshot("thr_1", row("first"), now);
+  expect(readSnapshot("thr_1", now)).toEqual(row("first"));
+
+  // Direct localStorage mutation (e.g., another script or test setup).
+  localStorage.setItem(KEY, JSON.stringify({ thr_1: { row: row("second"), savedAt: now } }));
+  expect(readSnapshot("thr_1", now)).toEqual(row("second"));
+
+  // Cross-tab storage event invalidates cache even before next read.
+  localStorage.setItem(KEY, JSON.stringify({ thr_1: { row: row("third"), savedAt: now } }));
+  window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+  expect(readSnapshot("thr_1", now)).toEqual(row("third"));
+
+  // Clearing localStorage drops cached entries.
+  localStorage.clear();
+  window.dispatchEvent(new StorageEvent("storage", { key: null }));
+  expect(readSnapshot("thr_1", now)).toBeUndefined();
+});
+
+test("ignores pending rows, expires entries older than 14 days, and caps at 40 entries", () => {
+  const now = 1_700_000_000_000;
+  writeSnapshot("thr_pending", { state: "pending" }, now);
+  expect(readSnapshot("thr_pending", now)).toBeUndefined();
+
+  writeSnapshot("thr_old", row("stale"), now - 15 * 24 * 60 * 60_000);
+  expect(readSnapshot("thr_old", now)).toBeUndefined();
+
+  for (let i = 0; i < 45; i++) {
+    writeSnapshot(`thr_${i}`, row(`r-${i}`), now + i * 1000);
+  }
+  expect(readSnapshot("thr_0", now + 50_000)).toBeUndefined();
+  expect(readSnapshot("thr_4", now + 50_000)).toBeUndefined();
+  expect(readSnapshot("thr_5", now + 50_000)).toEqual(row("r-5"));
+  expect(readSnapshot("thr_44", now + 50_000)).toEqual(row("r-44"));
+});
+
+test("drops corrupt entries cleanly without throwing", () => {
+  const now = 1_700_000_000_000;
+  localStorage.setItem(KEY, "{not-valid-json");
+  expect(readSnapshot("thr_1", now)).toBeUndefined();
+
+  localStorage.setItem(KEY, JSON.stringify({ thr_bad: { row: { state: "bogus" }, savedAt: now } }));
+  expect(readSnapshot("thr_bad", now)).toBeUndefined();
+});

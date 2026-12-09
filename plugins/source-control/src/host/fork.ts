@@ -117,18 +117,22 @@ export function cachedParentOf(
   const asking = new Map<string, Promise<ForgeParent | null | undefined>>();
   const start = (key: string, repo: Repo) => {
     const bound = AbortSignal.timeout(timeoutMs);
-    const question = Promise.race([
-      inner(repo, bound),
-      new Promise<undefined>((resolve) =>
-        bound.addEventListener("abort", () => resolve(undefined), { once: true }),
-      ),
-    ]).then((said) => {
-      const life = said !== undefined ? KNOWN_MS : bound.aborted ? RETRY_MS : UNKNOWN_MS;
-      const answer = said !== undefined ? said : answers.get(key)?.answer;
-      answers.set(key, { answer, until: now() + life });
-      asking.delete(key);
-      return answer;
+    let onTimeout = () => {};
+    const timedOut = new Promise<undefined>((resolve) => {
+      onTimeout = () => resolve(undefined);
+      bound.addEventListener("abort", onTimeout, { once: true });
     });
+    const question = Promise.race([inner(repo, bound), timedOut])
+      .then((said) => {
+        const life = said !== undefined ? KNOWN_MS : bound.aborted ? RETRY_MS : UNKNOWN_MS;
+        const answer = said !== undefined ? said : answers.get(key)?.answer;
+        answers.set(key, { answer, until: now() + life });
+        return answer;
+      })
+      .finally(() => {
+        bound.removeEventListener("abort", onTimeout);
+        if (asking.get(key) === question) asking.delete(key);
+      });
     asking.set(key, question);
     return question;
   };
@@ -139,14 +143,14 @@ export function cachedParentOf(
       if (entry && now() < entry.until) return Promise.resolve(entry.answer);
       if (signal.aborted) return Promise.resolve(entry?.answer);
       const question = asking.get(key) ?? start(key, repo);
-      return Promise.race([
-        question,
-        new Promise<ForgeParent | null | undefined>((resolve) =>
-          signal.addEventListener("abort", () => resolve(answers.get(key)?.answer), {
-            once: true,
-          }),
-        ),
-      ]);
+      let onAbort = () => {};
+      const aborted = new Promise<ForgeParent | null | undefined>((resolve) => {
+        onAbort = () => resolve(answers.get(key)?.answer);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return Promise.race([question, aborted]).finally(() => {
+        signal.removeEventListener("abort", onAbort);
+      });
     },
     known: (repo) => Promise.resolve(answers.get(keyOf(repo))?.answer),
   };

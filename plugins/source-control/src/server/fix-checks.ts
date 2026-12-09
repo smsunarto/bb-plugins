@@ -17,6 +17,7 @@ import type { ChangeKey, Repo } from "../core/ids.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { jobIdOf, type JobLog } from "../forge/job-logs.ts";
 import type { ForgeSites } from "./forge-sites.ts";
+import { message } from "./host-calls.ts";
 import { localMatch } from "./review-change.ts";
 import { fenced, inlineCode, projectFor, quote } from "./review-start.ts";
 import type { Store } from "./store.ts";
@@ -98,6 +99,8 @@ export function createFixChecks(deps: {
   worktreeHost: WorktreeHost;
 }) {
   const { bb, store } = deps;
+  type StartFixResult = { ok: true; threadId: string } | { ok: false; message: string };
+  const starting = new Map<string, Promise<StartFixResult>>();
 
   /** The pull request and checks bb last read, if they are still on `head`. */
   const current = (key: ChangeKey, head: string) => {
@@ -162,22 +165,35 @@ export function createFixChecks(deps: {
             : null,
         } satisfies FixPrompt;
       }),
-    /** Starts the thread the reader composed. Never retried. */
-    start: async (
+    /** Starts the thread the reader composed. Deduplicated while in flight; never retried. */
+    start: (
       key: ChangeKey,
       head: string,
       request: NewThreadRequestInput,
-    ): Promise<{ ok: true; threadId: string } | { ok: false; message: string }> => {
-      const now = current(key, head);
-      if (typeof now === "string") return { ok: false, message: now };
-      const { repo } = now.parsed;
-      const thread = await bb.sdk.threads.spawn({
-        ...request,
-        title: `Fix checks on ${repo.owner}/${repo.name}#${now.pr.number}`,
-        visibility: "visible",
-        pluginMetadata: { kind: "fix", changeKey: key, head },
-      } as SpawnArgs);
-      return { ok: true, threadId: thread.id };
+    ): Promise<StartFixResult> => {
+      const dedupKey = `${key}\0${head}`;
+      const existing = starting.get(dedupKey);
+      if (existing) return existing;
+      const run = (async (): Promise<StartFixResult> => {
+        const now = current(key, head);
+        if (typeof now === "string") return { ok: false, message: now };
+        const { repo } = now.parsed;
+        try {
+          const thread = await bb.sdk.threads.spawn({
+            ...request,
+            title: `Fix checks on ${repo.owner}/${repo.name}#${now.pr.number}`,
+            visibility: "visible",
+            pluginMetadata: { kind: "fix", changeKey: key, head },
+          } as SpawnArgs);
+          return { ok: true, threadId: thread.id };
+        } catch (error) {
+          return { ok: false, message: message(error) };
+        }
+      })().finally(() => {
+        if (starting.get(dedupKey) === run) starting.delete(dedupKey);
+      });
+      starting.set(dedupKey, run);
+      return run;
     },
   };
 }

@@ -1,13 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
 import { expect, test } from "vitest";
+import { listPatchFixtures, readPatchFixture } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
 
-const FIXTURES = join(import.meta.dirname, "../../test/fixtures/patch-file");
-const files = readdirSync(FIXTURES, { recursive: true, encoding: "utf8" })
-  .filter((name) => /\.(?:patch|diff)$/.test(name))
-  .map((name) => join(FIXTURES, name));
+const files = listPatchFixtures();
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
 /** Old- and new-side line counts as the fixture's own hunk headers state them. */
@@ -23,10 +19,10 @@ function stated(patch: string): { old: number; next: number } {
   return { old, next };
 }
 
-test.each(files.map((path) => [relative(FIXTURES, path), path]))(
+test.each(files.map((name) => [name] as const))(
   "%s: every drawn diff holds the lines its hunk headers count",
-  (_, path) => {
-    const read = readPatchFile(readFileSync(path, "utf8"));
+  (name) => {
+    const read = readPatchFile(readPatchFixture(name));
     if (!read.ok) return;
     for (const commit of read.read.commits)
       for (const { file, patch } of commit.files) {
@@ -42,9 +38,7 @@ test.each(files.map((path) => [relative(FIXTURES, path), path]))(
 );
 
 test("a blank line standing for context draws as an empty context line", () => {
-  const read = readPatchFile(
-    readFileSync(join(FIXTURES, "review2/gnu-suppress-blank-empty.diff"), "utf8"),
-  );
+  const read = readPatchFile(readPatchFixture("review2/gnu-suppress-blank-empty.diff"));
   if (!read.ok) throw new Error(read.reason);
   const drawn = parsePatch(read.read.commits[0]!.files[0]!.patch.patch)!;
   expect(drawn.deletionLines).toEqual(["one\n", "\n", "two\n", "three\n", "\n", "five\n"]);

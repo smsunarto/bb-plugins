@@ -25,17 +25,17 @@ export function codeOverflows(root: ParentNode): boolean {
   return false;
 }
 
-function mark(wrapper: Element): void {
-  wrapper.toggleAttribute(NO_SIDEBAR_SWIPE, codeOverflows(wrapper));
-}
-
 /** The wrapper each observed element answers for: the wrapper itself, or a diff's code inside it. */
 const owners = new WeakMap<Element, Element>();
 /** The code elements observed for each wrapper, let go with it. */
 const codes = new WeakMap<Element, Set<Element>>();
 
 let shared: ResizeObserver | null = null;
-/** One observer for every diff: it calls back after layout, so reading widths there forces none. */
+/**
+ * One observer for every diff: it calls back after layout, and batches all
+ * overflow reads before applying attribute writes so multiple wrappers never
+ * trigger interleaved read/write layout thrashing.
+ */
 function observer(): ResizeObserver {
   shared ??= new ResizeObserver((entries) => {
     const wrappers = new Set<Element>();
@@ -43,7 +43,10 @@ function observer(): ResizeObserver {
       const wrapper = owners.get(entry.target);
       if (wrapper) wrappers.add(wrapper);
     }
-    for (const wrapper of wrappers) mark(wrapper);
+    const updates: [Element, boolean][] = [];
+    for (const wrapper of wrappers) updates.push([wrapper, codeOverflows(wrapper)]);
+    for (const [wrapper, overflows] of updates)
+      wrapper.toggleAttribute(NO_SIDEBAR_SWIPE, overflows);
   });
   return shared;
 }

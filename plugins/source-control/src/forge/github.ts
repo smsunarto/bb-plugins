@@ -31,13 +31,18 @@ export type RunResult = {
   code: number;
   stdout: string;
   stderr: string;
-  failure?: "timeout" | "too-large";
+  failure?: "timeout" | "too-large" | "aborted";
 };
 
 /** Runs `gh args`, writing `stdin` when given. Never rejects for a non-zero exit. */
 export type Exec = (
   args: readonly string[],
-  options: { stdin?: string; signal?: AbortSignal; env?: Readonly<Record<string, string>> },
+  options: {
+    stdin?: string;
+    signal?: AbortSignal;
+    env?: Readonly<Record<string, string>>;
+    timeoutMs?: number;
+  },
 ) => Promise<RunResult>;
 
 const NO_CREDENTIALS =
@@ -60,6 +65,7 @@ export function classifyFailure(result: RunResult): GhError {
   if (result.code === 127 && /ENOENT/.test(result.stderr)) {
     return new GhError("gh-missing", "GitHub CLI (gh) is not installed.");
   }
+  if (result.failure === "aborted") return new GhError("failed", "GitHub request was aborted.");
   if (result.failure === "timeout") return new GhError("failed", "GitHub CLI timed out.");
   if (result.failure === "too-large")
     return new GhError("failed", "GitHub returned too much data.");
@@ -139,6 +145,8 @@ const PULL_REQUEST = `query($owner: String!, $name: String!, $number: Int!) {
       } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${CHECK_LIMIT}) {
         pageInfo { hasNextPage }
+        checkRunCountsByState { state count }
+        statusContextCountsByState { state count }
         nodes {
           __typename
           ... on CheckRun {
@@ -185,6 +193,7 @@ type ThreadNode = {
     } | null)[];
   };
 };
+type CountByState = { state?: string; count?: number };
 type PullRequestNode = {
   number: number;
   url: string;
@@ -207,7 +216,12 @@ type PullRequestNode = {
     nodes?: {
       commit?: {
         statusCheckRollup?: {
-          contexts?: { pageInfo?: { hasNextPage?: boolean }; nodes?: (CheckNode | null)[] };
+          contexts?: {
+            pageInfo?: { hasNextPage?: boolean };
+            checkRunCountsByState?: CountByState[];
+            statusContextCountsByState?: CountByState[];
+            nodes?: (CheckNode | null)[];
+          };
         } | null;
       };
     }[];
@@ -266,6 +280,17 @@ export function countChecks(rows: readonly CheckRow[]): PullRequest["checks"] {
   return counts;
 }
 
+/** Check runs and statuses counted by state, covering checks beyond the first page. */
+export function countChecksByState(counts: readonly CountByState[]): PullRequest["checks"] {
+  const checks = { passed: 0, failed: 0, pending: 0 };
+  for (const { state = "", count = 0 } of counts) {
+    if (PASSING.has(state) || SKIPPED.has(state)) checks.passed += count;
+    else if (FAILING.has(state)) checks.failed += count;
+    else checks.pending += count;
+  }
+  return checks;
+}
+
 const REVIEW: Record<
   NonNullable<PullRequestNode["reviewDecision"]>,
   PullRequest["reviewDecision"]
@@ -313,18 +338,51 @@ export function toThread(node: ThreadNode): ForgeThread | null {
   };
 }
 
+function prState(state: PullRequestNode["state"]): "open" | "merged" | "closed" {
+  if (state === "OPEN") return "open";
+  return state === "MERGED" ? "merged" : "closed";
+}
+
+function rollupChecks(
+  contexts:
+    | {
+        checkRunCountsByState?: CountByState[];
+        statusContextCountsByState?: CountByState[];
+      }
+    | undefined,
+  rows: readonly CheckRow[],
+) {
+  if (
+    contexts?.checkRunCountsByState === undefined &&
+    contexts?.statusContextCountsByState === undefined
+  ) {
+    return countChecks(rows);
+  }
+  const byState = countChecksByState([
+    ...(contexts.checkRunCountsByState ?? []),
+    ...(contexts.statusContextCountsByState ?? []),
+  ]);
+  const totalByState = byState.passed + byState.failed + byState.pending;
+  return totalByState > 0 || rows.length === 0 ? byState : countChecks(rows);
+}
+
 function toRead(node: PullRequestNode): ForgeRead {
   const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const rows = (contexts?.nodes ?? []).flatMap((check) => (check ? [checkRow(check)] : []));
+  const checks = rollupChecks(contexts, rows);
   const approvals = (node.latestOpinionatedReviews?.nodes ?? []).filter(
     (review) => review?.state === "APPROVED",
   ).length;
+  const threads = (node.reviewThreads?.nodes ?? []).flatMap((thread) => {
+    const value = thread ? toThread(thread) : null;
+    return value ? [value] : [];
+  });
   return {
     pullRequest: {
       number: node.number,
       url: node.url,
       title: node.title,
-      state: node.state === "OPEN" ? "open" : node.state === "MERGED" ? "merged" : "closed",
+      state: prState(node.state),
       isDraft: node.isDraft,
       headRefOid: node.headRefOid,
       baseRef: node.baseRefName,
@@ -335,13 +393,10 @@ function toRead(node: PullRequestNode): ForgeRead {
       deletions: node.deletions ?? 0,
       changedFiles: node.changedFiles ?? 0,
       commits: node.commitCount?.totalCount ?? 0,
-      checks: countChecks(rows),
+      checks,
     },
     checks: { head: node.headRefOid, rows, more: contexts?.pageInfo?.hasNextPage === true },
-    threads: (node.reviewThreads?.nodes ?? []).flatMap((thread) => {
-      const value = thread ? toThread(thread) : null;
-      return value ? [value] : [];
-    }),
+    threads,
   };
 }
 
@@ -373,16 +428,17 @@ export type PullRequestQuery = {
 
 /** A GraphQL `errors` entry as a `GhError`, by GitHub's error type. */
 export function graphqlError(error: { message?: string; type?: string }): GhError {
+  const message = error.message ?? "GitHub GraphQL request failed.";
   const code: GhErrorCode =
     error.type === "NOT_FOUND"
       ? "not-found"
       : error.type === "FORBIDDEN"
         ? "forbidden"
         : // GitHub answers RATE_LIMIT for the hourly limit and RATE_LIMITED for the secondary one.
-          error.type === "RATE_LIMIT" || error.type === "RATE_LIMITED"
+          error.type === "RATE_LIMIT" || error.type === "RATE_LIMITED" || RATE_LIMITED.test(message)
           ? "rate-limited"
           : "failed";
-  return new GhError(code, error.message ?? "GitHub GraphQL request failed.");
+  return new GhError(code, message);
 }
 
 /** Runs one GraphQL query; throws a `GhError` when GitHub refuses or the answer has no data. */
@@ -391,11 +447,14 @@ export async function graphql<T>(
   query: string,
   variables: object,
   signal?: AbortSignal,
+  options?: { timeoutMs?: number; hasData?: (data: T) => boolean },
 ) {
   const result = await exec(["api", "graphql", "--input", "-"], {
     stdin: JSON.stringify({ query, variables }),
-    signal,
+    ...(signal ? { signal } : {}),
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
+  if (result.failure) throw classifyFailure(result);
   let parsed: { data?: T; errors?: { message?: string; type?: string }[] } | undefined;
   try {
     parsed = result.stdout.trim() === "" ? undefined : JSON.parse(result.stdout);
@@ -403,7 +462,11 @@ export async function graphql<T>(
     parsed = undefined;
   }
   const error = parsed?.errors?.[0];
-  if (error) throw graphqlError(error);
+  if (error) {
+    // Tolerate partial errors on non-root fields when the root target data is present.
+    if (parsed?.data !== undefined && options?.hasData?.(parsed.data)) return parsed.data;
+    throw graphqlError(error);
+  }
   if (result.code !== 0 || !parsed?.data) throw classifyFailure(result);
   return parsed.data;
 }
@@ -415,6 +478,7 @@ async function readOnePullRequest(exec: Exec, repo: Repo, number: number, signal
     PULL_REQUEST,
     { owner: repo.owner, name: repo.name, number },
     signal,
+    { hasData: (d) => d.repository?.pullRequest != null },
   );
   return data.repository?.pullRequest ?? null;
 }
@@ -444,7 +508,9 @@ export async function readPullRequest(
   }
   const list = await graphql<{
     repository?: { pullRequests?: { nodes?: (PullRequestHead | null)[] } } | null;
-  }>(exec, PULL_REQUESTS, { owner: repo.owner, name: repo.name, branch }, signal);
+  }>(exec, PULL_REQUESTS, { owner: repo.owner, name: repo.name, branch }, signal, {
+    hasData: (d) => d.repository?.pullRequests != null,
+  });
   const nodes = (list.repository?.pullRequests?.nodes ?? []).filter(
     (node): node is PullRequestHead => node !== null,
   );
@@ -482,21 +548,50 @@ export function accountExec(
   ttlMs = 5 * 60_000,
 ): (login: string, active: boolean) => Exec {
   const tokens = new Map<string, { token: string; at: number }>();
+  const inflight = new Map<string, Promise<{ token: string; at: number }>>();
+
+  const fetchToken = (login: string): Promise<{ token: string; at: number }> => {
+    const running = inflight.get(login);
+    if (running) return running;
+    const work = (async () => {
+      const answer = await exec(["auth", "token", "--hostname", "github.com", "--user", login], {});
+      const token = answer.stdout.trim();
+      if (answer.code !== 0 || answer.failure || token === "") throw classifyFailure(answer);
+      const entry = { token, at: now() };
+      tokens.set(login, entry);
+      return entry;
+    })().finally(() => {
+      if (inflight.get(login) === work) inflight.delete(login);
+    });
+    inflight.set(login, work);
+    return work;
+  };
+
   return (login, active) => {
     if (active) return exec;
     return async (args, options) => {
+      if (options.signal?.aborted) {
+        return { code: 1, stdout: "", stderr: "Request aborted.", failure: "aborted" };
+      }
       let known = tokens.get(login);
       if (!known || now() - known.at >= ttlMs) {
-        const answer = await exec(
-          ["auth", "token", "--hostname", "github.com", "--user", login],
-          options.signal ? { signal: options.signal } : {},
-        );
-        const token = answer.stdout.trim();
-        if (answer.code !== 0 || token === "") throw classifyFailure(answer);
-        known = { token, at: now() };
-        tokens.set(login, known);
+        known = await fetchToken(login);
+        if (options.signal?.aborted) {
+          return { code: 1, stdout: "", stderr: "Request aborted.", failure: "aborted" };
+        }
       }
-      return exec(args, { ...options, env: { ...options.env, GH_TOKEN: known.token } });
+      const result = await exec(args, {
+        ...options,
+        env: { ...options.env, GH_TOKEN: known.token },
+      });
+      if (
+        result.code !== 0 &&
+        !result.failure &&
+        classifyFailure(result).code === "unauthenticated"
+      ) {
+        if (tokens.get(login)?.token === known.token) tokens.delete(login);
+      }
+      return result;
     };
   };
 }
@@ -607,8 +702,11 @@ export async function submitReviewAt(
       detail: `#${write.number} is no longer this branch's open pull request.`,
     };
   const path = `repos/${write.repo.owner}/${write.repo.name}/pulls/${write.number}/reviews`;
-  const listed = await exec(["api", "--paginate", "--slurp", `${path}?per_page=100`], { signal });
-  if (listed.code !== 0) throw classifyFailure(listed);
+  const listed = await exec(["api", "--paginate", "--slurp", `${path}?per_page=100`], {
+    signal,
+    timeoutMs: 45_000,
+  });
+  if (listed.code !== 0 || listed.failure) throw classifyFailure(listed);
   let reviews: RestReview[];
   try {
     reviews = (JSON.parse(listed.stdout) as RestReview[][]).flat();

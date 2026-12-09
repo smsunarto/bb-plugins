@@ -1,5 +1,6 @@
 /** Ported from `plugins/gitbutler/src/host/parse.test.ts`, trimmed to the parsers ported here. */
 import { expect, test } from "vitest";
+import { readPatchFile } from "../core/patch-file.ts";
 import { diffPayload, statusPayload } from "../../test/but-payloads.ts";
 import {
   checkedTarget,
@@ -546,4 +547,34 @@ test("parseOplog reads each operation newest first, with an ISO time", () => {
   expect(parseOplog([{ id: "" }, { id: "abc", details: null }, "junk"])).toEqual([
     { id: "abc", operation: "Unknown", title: "Unknown", body: null, createdAt: "" },
   ]);
+});
+
+test("patchesFor truncating a single oversized hunk rewrites @@ counts to stay valid", () => {
+  const payload = {
+    changes: [
+      {
+        path: "big.ts",
+        status: "modified",
+        diff: {
+          type: "patch",
+          hunks: [
+            {
+              diff: "@@ -1,4 +1,4 @@\n ctx1\n-old1\n+new1\n ctx2\n-old2\n+new2\n",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  // Budget fits header + first 4 body lines (ctx1, -old1, +new1, ctx2), not the full hunk.
+  const result = patchesFor(payload, 44);
+  expect(result.truncated).toBe(true);
+  const file = result.files[0]!;
+  expect(file.truncated).toBe(true);
+  expect(file.patch).toContain("@@ -1,3 +1,3 @@\n ctx1\n-old1\n+new1\n ctx2\n");
+  expect(file.patch).not.toContain("old2");
+  expect(readPatchFile(file.patch).ok).toBe(true);
+  // When budget cannot fit even one body line, emit empty patch rather than a broken @@ header.
+  const tiny = patchesFor(payload, 10);
+  expect(tiny.files[0]).toMatchObject({ patch: "", truncated: true });
 });

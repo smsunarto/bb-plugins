@@ -16,6 +16,7 @@ import {
   Component,
   memo,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,17 +44,31 @@ import { FileRowsSkeleton, FileStatus, PatchesProblem } from "../file-cards.tsx"
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent, CardHeader } from "@bb-plugins/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@bb-plugins/ui/dropdown-menu";
 import { surface } from "@bb-plugins/ui/surface";
 import { cx, plural } from "../format.ts";
 import { useGuide, useRewriteGuide, type GuideRead, type Rewrite } from "../guide-data.ts";
 import { useChangeReview } from "../review-data.ts";
 import { ViewerContext } from "../review-ui.tsx";
-import { COARSE_TARGET_CLASS, Hint, INLINE_HIT_CLASS, TEXT_LINK } from "../ui.tsx";
+import {
+  COARSE_TARGET_CLASS,
+  Hint,
+  INLINE_HIT_CLASS,
+  SECTION_LABEL_CLASS,
+  TEXT_LINK,
+} from "../ui.tsx";
+import { hasOpenComposer } from "./composer-drafts.ts";
 import {
   ColumnContext,
   DiffColumn,
   EAGER_CARDS,
   FileCard,
+  Reading,
   isOpen,
   useAttachReveal,
   useColumn,
@@ -62,40 +77,13 @@ import {
   useRevealFile,
   useViewed,
   type Column,
+  type OpenDefaults,
 } from "./files-view.tsx";
-import { usePatchStore } from "./patches.ts";
+import { revisionId, usePatchStore } from "./patches.ts";
 import { ReviewBar } from "./review-bar.tsx";
 import { useListWindow } from "./use-window.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
-
-const LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
-
-// ── The file being read ────────────────────────────────────────────────
-
-/** The column's current file, outside React state: scrolling redraws only what subscribes. */
-class Reading {
-  private path: string | null;
-  private readonly listeners = new Set<() => void>();
-
-  constructor(path: string | null) {
-    this.path = path;
-  }
-
-  get = (): string | null => this.path;
-
-  set = (path: string): void => {
-    if (path === this.path) return;
-    this.path = path;
-    for (const listener of this.listeners) listener();
-  };
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  };
-}
 
 // ── The order ──────────────────────────────────────────────────────────
 
@@ -392,7 +380,7 @@ function GuideCallout({
           <p
             aria-hidden={status.dim}
             className={cx(
-              "m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground",
+              "m-0 text-xs leading-4 [overflow-wrap:anywhere] text-muted-foreground",
               status.dim && "opacity-50",
             )}
           >
@@ -441,7 +429,7 @@ function GuideNote({ status, phase, rewrite, pending, onAct }: StatusProps) {
       <p
         className={cx(
           // A reason can carry a long checkout path with no break opportunity.
-          "m-0 min-w-0 text-[12px] leading-4 [overflow-wrap:anywhere]",
+          "m-0 min-w-0 text-xs leading-4 [overflow-wrap:anywhere]",
           status.warning ? "text-warning" : "text-muted-foreground",
         )}
       >
@@ -487,7 +475,7 @@ function SummaryCard({ summary }: { summary: string }) {
         <CardHeader>
           <div className="flex items-center gap-2">
             <Sparkle />
-            <h2 className={LABEL}>Summary · written by bb</h2>
+            <h2 className={SECTION_LABEL_CLASS}>Summary · written by bb</h2>
           </div>
         </CardHeader>
         <CardContent>
@@ -533,7 +521,7 @@ const GroupIntro = memo(function GroupIntro({
         <>
           {/* One group is the whole list: "1 of 1" counts nothing. */}
           {total > 1 ? (
-            <span className="font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="font-mono text-xs leading-4 text-(--tertiary-foreground)">
               {index + 1} of {total}
               {first ? " · read this first" : null}
             </span>
@@ -545,7 +533,7 @@ const GroupIntro = memo(function GroupIntro({
       ) : (
         <div className="flex min-w-0 items-baseline gap-2">
           {total > 1 ? (
-            <span className="shrink-0 font-mono text-[12px] leading-6 text-(--tertiary-foreground)">
+            <span className="shrink-0 font-mono text-xs leading-6 text-(--tertiary-foreground)">
               {index + 1} of {total}
             </span>
           ) : null}
@@ -617,7 +605,7 @@ const OutlineFile = memo(function OutlineFile({
       data-path={file.path}
       onClick={() => onFile(file.path)}
       className={cx(
-        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border-0 ps-8 pe-2 text-start text-[12px] leading-4 hover:bg-surface-raised",
+        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border-0 ps-8 pe-2 text-start text-xs leading-4 hover:bg-surface-raised",
         current ? "bg-border-hairline" : "bg-transparent",
         viewed ? "opacity-60" : undefined,
       )}
@@ -737,14 +725,14 @@ const OutlineRow = memo(function OutlineRow({
         data-group={id}
         onClick={() => (expanded ? onCollapse() : onExpand(id))}
         className={cx(
-          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-[6px] border-0 p-2 text-start hover:bg-surface-raised",
+          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md border-0 p-2 text-start hover:bg-surface-raised",
           // Expanded, the current file under it carries the fill; two filled rows would merge.
           current && !expanded ? "bg-border-hairline" : "bg-transparent",
         )}
       >
         <span
           className={cx(
-            "w-4 shrink-0 font-mono text-[12px] leading-5",
+            "w-4 shrink-0 font-mono text-xs leading-5",
             done ? "text-success" : current ? "text-foreground" : "text-(--tertiary-foreground)",
           )}
         >
@@ -775,7 +763,7 @@ const OutlineRow = memo(function OutlineRow({
               />
               <span
                 className={cx(
-                  "text-[12px] leading-4",
+                  "text-xs leading-4",
                   current ? "text-muted-foreground" : "text-(--tertiary-foreground)",
                 )}
               >
@@ -838,9 +826,9 @@ const Outline = memo(function Outline({
     <nav
       aria-label="Read in this order"
       data-testid="sc-guide-outline"
-      className="flex w-68 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline py-5 ps-8 pe-3"
+      className="flex w-68 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline py-5 ps-8 pe-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      <h2 className={cx(LABEL, "px-2 pb-2")}>Read in this order</h2>
+      <h2 className={cx(SECTION_LABEL_CLASS, "px-2 pb-2")}>Read in this order</h2>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {resolved.groups.map((group, index) => (
           <OutlineRow
@@ -873,6 +861,78 @@ const Outline = memo(function Outline({
   );
 });
 
+/** Compact section & file jump menu when the left Outline is collapsed. */
+const GuidedJump = memo(function GuidedJump({
+  resolved,
+  fileCount,
+  viewed,
+  reading,
+  onPickGroup,
+  onPickFile,
+}: {
+  resolved: ResolvedGuide;
+  fileCount: number;
+  viewed: ReadonlySet<string>;
+  reading: Reading;
+  onPickGroup: (id: string) => void;
+  onPickFile: (path: string) => void;
+}) {
+  const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
+  const label = current ?? "Jump to section";
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="sc-guide-jump"
+            className="max-w-full gap-2 text-xs font-medium"
+          >
+            <span className="truncate" title={label}>
+              {label}
+            </span>
+            <span className="shrink-0 text-muted-foreground">({fileCount})</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="max-h-80 w-80 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {resolved.groups.flatMap((group, index) => [
+            <DropdownMenuItem
+              key={`group:${group.id}`}
+              onSelect={() => onPickGroup(group.id)}
+              className="flex items-center justify-between gap-2 font-medium"
+            >
+              <span className="min-w-0 flex-1 truncate text-xs" title={group.title}>
+                {resolved.groups.length > 1 ? `${index + 1}. ` : ""}
+                {group.title}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground">{group.files.length}</span>
+            </DropdownMenuItem>,
+            ...group.files.map((file) => (
+              <DropdownMenuItem
+                key={`file:${file.path}`}
+                onSelect={() => onPickFile(file.path)}
+                className={cx(
+                  "flex items-center justify-between gap-2 ps-6",
+                  viewed.has(file.path) && "opacity-60",
+                )}
+              >
+                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>
+                  {file.path}
+                </span>
+                <FileStatus kind={file.kind} />
+              </DropdownMenuItem>
+            )),
+          ])}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+});
+
 // ── Keeping the reader's place ─────────────────────────────────────────
 
 type Place = {
@@ -886,21 +946,28 @@ function offsetIn(element: Element, box: Element): number {
 }
 
 /**
- * Around the cards: when their order changes, the file being read stays
- * where it was in the column and focus stays where it was. Geometry is read
- * only on a reorder, never on mount or scroll.
+ * Around the cards: when their order changes, or when the summary mounts above
+ * them while scrolled down, the file being read stays where it was in the
+ * column and focus stays where it was. Geometry is read only on a reorder or
+ * summary change, never on mount or scroll.
  */
 class KeepReading extends Component<{
   order: string;
+  summaryKey: string;
   reading: Reading;
   column: Column;
   scroller: RefObject<HTMLElement | null>;
   children: ReactNode;
 }> {
-  override getSnapshotBeforeUpdate(previous: Readonly<{ order: string }>): Place | null {
-    if (previous.order === this.props.order) return null;
+  override getSnapshotBeforeUpdate(
+    previous: Readonly<{ order: string; summaryKey: string }>,
+  ): Place | null {
+    const orderChanged = previous.order !== this.props.order;
+    const summaryChanged = previous.summaryKey !== this.props.summaryKey;
+    if (!orderChanged && !summaryChanged) return null;
     const box = this.props.scroller.current;
     if (!box) return null;
+    if (!orderChanged && box.scrollTop <= 0) return null;
     const active = box.ownerDocument.activeElement;
     const focus =
       active instanceof HTMLElement && active !== box && box.contains(active)
@@ -910,8 +977,19 @@ class KeepReading extends Component<{
             end: "selectionEnd" in active ? (active.selectionEnd as number | null) : null,
           }
         : null;
-    const path = this.props.reading.get();
-    const card = path ? this.props.column.cards.get(path) : undefined;
+    let path = this.props.reading.get();
+    let card = path ? this.props.column.cards.get(path) : undefined;
+    if (!card && box.scrollTop > 0) {
+      for (const [candidatePath, candidate] of this.props.column.cards) {
+        const rect = candidate.getBoundingClientRect();
+        const boxTop = box.getBoundingClientRect().top;
+        if (rect.bottom > boxTop) {
+          path = candidatePath;
+          card = candidate;
+          break;
+        }
+      }
+    }
     return { path, top: card ? offsetIn(card, box) : null, focus };
   }
 
@@ -967,7 +1045,7 @@ export const ViewedProgress = memo(function ViewedProgress({
   const share = Math.round((count / files.length) * 100);
   return (
     <span className="flex shrink-0 items-center gap-2" data-testid="sc-viewed-progress">
-      <span className="text-[12px] leading-4 text-(--tertiary-foreground) tabular-nums">
+      <span className="text-xs leading-4 text-(--tertiary-foreground) tabular-nums">
         {compact ? `${count}/${files.length}` : `${count} of ${files.length}`}
         <span className={compact ? "@max-sm:sr-only" : undefined}> viewed</span>
       </span>
@@ -1036,8 +1114,8 @@ function useGroupPick(
       const intro = intros.current.get(id);
       const box = scroller.current;
       if (!intro || !box) return;
-      column.unpin();
       box.scrollTo({ top: box.scrollTop + offsetIn(intro, box) });
+      column.pin(intro, box);
     },
     [resolved, reading, scroller, column],
   );
@@ -1072,6 +1150,101 @@ function FilesState({
       message="This change has no file changes."
     />
   );
+}
+
+function GuidedCards({
+  changeKey,
+  rows,
+  resolved,
+  openState,
+  viewed,
+  hasDraft,
+  store,
+  path,
+  line,
+  toggle,
+  byPath,
+  actions,
+  head,
+  firstUnread,
+  phone,
+  register,
+  more,
+}: {
+  changeKey: ChangeKey;
+  rows: readonly Row[];
+  resolved: ResolvedGuide;
+  openState: Readonly<Record<string, boolean>>;
+  viewed: ReturnType<typeof useViewed>;
+  hasDraft: (filePath: string) => boolean;
+  store: ReturnType<typeof usePatchStore>;
+  path: string | null;
+  line: number | null;
+  toggle: (path: string) => void;
+  byPath: ReturnType<typeof useFileReviews>["byPath"];
+  actions: ReturnType<typeof useFileReviews>["actions"];
+  head: string;
+  firstUnread: string | null;
+  phone: boolean;
+  register: (id: string, element: HTMLElement | null) => void;
+  more: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-testid="sc-guided-cards">
+      {rows.map((row) =>
+        row.kind === "group" ? (
+          <GroupIntro
+            key={rowKey(row)}
+            id={row.id}
+            index={row.index}
+            total={resolved.groups.length}
+            title={row.title}
+            intro={row.intro}
+            first={phone && row.id === firstUnread}
+            phone={phone}
+            register={register}
+          />
+        ) : (
+          <FileCard
+            key={row.file.path}
+            changeKey={changeKey}
+            eager={row.index < EAGER_CARDS}
+            file={row.file}
+            note={row.file.note}
+            open={isOpen(
+              openState,
+              row.file.path,
+              viewed.set.has(row.file.path),
+              hasDraft(row.file.path),
+            )}
+            store={store}
+            line={row.file.path === path ? line : null}
+            onToggle={toggle}
+            review={byPath?.get(row.file.path)}
+            actions={actions}
+            head={head}
+            viewed={viewed.of(row.file)}
+            onViewed={viewed.onViewed}
+          />
+        ),
+      )}
+      {more ? (
+        <p className="m-0 text-xs leading-4 text-muted-foreground">
+          More files than bb lists here. Open the pull request on GitHub for the rest.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function firstUnreadGroupId(resolved: ResolvedGuide, viewed: ReadonlySet<string>): string | null {
+  return (
+    resolved.groups.find((group) => group.files.some((file) => !viewed.has(file.path)))?.id ?? null
+  );
+}
+
+function canShowJump(wide: boolean, files: readonly ChangeFile[] | null, groups: number): boolean {
+  return !wide && files !== null && (groups > 1 || files.length > 1);
 }
 
 export function GuidedView({
@@ -1118,10 +1291,11 @@ export function GuidedView({
   );
 
   const store = usePatchStore(changeKey, revision);
-  const { openState, toggle, setOpen } = useOpenState();
+  const defaultsRef = useRef<OpenDefaults>({});
+  const { openState, toggle, setOpen } = useOpenState(defaultsRef);
   const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
-  const column = useColumn(scroller, reading.set);
+  const column = useColumn(scroller, reading.set, revisionId(changeKey, revision));
   const pick = useRevealFile({
     column,
     scroller,
@@ -1132,6 +1306,13 @@ export function GuidedView({
     onPath,
   });
   const viewed = useViewed(changeKey, files, setOpen);
+  const hasDraft = useCallback(
+    (filePath: string) => hasOpenComposer(changeKey, filePath),
+    [changeKey],
+  );
+  useLayoutEffect(() => {
+    defaultsRef.current = { viewed: viewed.set, hasDraft };
+  });
   const { byPath, actions, viewer } = useFileReviews(true, changeKey, revision.head);
   useAttachReveal({ annotate: true, files: files ? ordered : null, pick, column, scroller, store });
   const rewrite = useRewriteGuide(changeKey);
@@ -1140,68 +1321,56 @@ export function GuidedView({
   const findings = useMemo(() => findingsByGroup(stable.items, groupOf), [stable.items, groupOf]);
   const { register, onPickGroup } = useGroupPick(resolved, reading, scroller, column);
   const firstUnread = useMemo(
-    () =>
-      resolved.groups.find((group) => group.files.some((file) => !viewed.set.has(file.path)))?.id ??
-      null,
+    () => firstUnreadGroupId(resolved, viewed.set),
     [resolved, viewed.set],
   );
 
-  const body =
-    !answer?.ok || answer.files.length === 0 ? (
-      <FilesState
-        answer={answer}
-        error={query.error?.message ?? null}
-        retry={() => void query.refetch()}
+  const hasFiles = answer?.ok === true && answer.files.length > 0;
+  const showOutline = wide && files !== null;
+  const showJump = canShowJump(wide, files, resolved.groups.length);
+  const showStatus = files?.length !== 0;
+  const body = hasFiles ? (
+    <KeepReading
+      order={order}
+      summaryKey={resolved.summary ?? ""}
+      reading={reading}
+      column={column}
+      scroller={scroller}
+    >
+      {/* Intros and cards are siblings, so a regroup moves cards instead of remounting them. */}
+      <GuidedCards
+        changeKey={changeKey}
+        rows={rows}
+        resolved={resolved}
+        openState={openState}
+        viewed={viewed}
+        hasDraft={hasDraft}
+        store={store}
+        path={path}
+        line={line}
+        toggle={toggle}
+        byPath={byPath}
+        actions={actions}
+        head={revision.head}
+        firstUnread={firstUnread}
+        phone={phone}
+        register={register}
+        more={answer.more}
       />
-    ) : (
-      <KeepReading order={order} reading={reading} column={column} scroller={scroller}>
-        {/* Intros and cards are siblings, so a regroup moves cards instead of remounting them. */}
-        <div className="flex min-w-0 flex-col gap-2" data-testid="sc-guided-cards">
-          {rows.map((row) =>
-            row.kind === "group" ? (
-              <GroupIntro
-                key={rowKey(row)}
-                id={row.id}
-                index={row.index}
-                total={resolved.groups.length}
-                title={row.title}
-                intro={row.intro}
-                first={phone && row.id === firstUnread}
-                phone={phone}
-                register={register}
-              />
-            ) : (
-              <FileCard
-                key={row.file.path}
-                eager={row.index < EAGER_CARDS}
-                file={row.file}
-                note={row.file.note}
-                open={isOpen(openState, row.file.path)}
-                store={store}
-                line={row.file.path === path ? line : null}
-                onToggle={toggle}
-                review={byPath?.get(row.file.path)}
-                actions={actions}
-                head={revision.head}
-                viewed={viewed.of(row.file)}
-                onViewed={viewed.onViewed}
-              />
-            ),
-          )}
-          {answer.more ? (
-            <p className="m-0 text-[12px] leading-4 text-muted-foreground">
-              More files than bb lists here. Open the pull request on GitHub for the rest.
-            </p>
-          ) : null}
-        </div>
-      </KeepReading>
-    );
+    </KeepReading>
+  ) : (
+    <FilesState
+      answer={answer}
+      error={query.error?.message ?? null}
+      retry={() => void query.refetch()}
+    />
+  );
 
   return (
     <ColumnContext.Provider value={column}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="sc-guided">
         <div className="flex min-h-0 min-w-0 flex-1">
-          {wide && files ? (
+          {showOutline ? (
             <Outline
               resolved={resolved}
               viewed={viewed.set}
@@ -1227,10 +1396,20 @@ export function GuidedView({
               {lead}
               {description}
               {/* A change with no files has nothing to guide: its empty state stands alone. */}
-              {files?.length === 0 ? null : (
+              {showStatus ? (
                 <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
-              )}
+              ) : null}
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
+              {showJump && files ? (
+                <GuidedJump
+                  resolved={resolved}
+                  fileCount={files.length}
+                  viewed={viewed.set}
+                  reading={reading}
+                  onPickGroup={onPickGroup}
+                  onPickFile={pick}
+                />
+              ) : null}
               <ViewerContext.Provider value={viewer}>{body}</ViewerContext.Provider>
             </div>
           </DiffColumn>

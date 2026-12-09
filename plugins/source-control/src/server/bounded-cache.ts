@@ -13,6 +13,10 @@ export function boundedCache<K, V>(max: number) {
       if (entries.size > max) entries.delete(entries.keys().next().value as K);
     },
     delete: (key: K): void => void entries.delete(key),
+    clear: (): void => entries.clear(),
+    get size(): number {
+      return entries.size;
+    },
     /** Oldest first; a copy, so setting entries while iterating is safe. */
     keys: (): K[] => [...entries.keys()],
   };

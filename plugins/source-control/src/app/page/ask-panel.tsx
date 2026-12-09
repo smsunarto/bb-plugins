@@ -16,6 +16,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,6 +24,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import type { ChangeKey } from "../../core/ids.ts";
@@ -32,6 +34,9 @@ import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
 import { Hint } from "../ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { BotIcon } from "./icons.tsx";
+
+export { BotIcon };
 
 /** Where a question comes from: the header's button, or a diff line with its text. */
 export type AskRequest = {
@@ -48,21 +53,6 @@ export function useAskAgent(): ((request: AskRequest) => void) | null {
 }
 
 // ── Icons ──────────────────────────────────────────────────────────────
-
-export function BotIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden className="shrink-0">
-      <path
-        d="M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM2 14h2M20 14h2M15 13v2M9 13v2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 function OpenIcon() {
   return (
@@ -113,10 +103,52 @@ function SendIcon() {
 /**
  * Drag by the header: the panel's and the page's rects are read once on
  * pointer down; each move only writes a transform. Listeners live on the
- * header for the drag alone, through pointer capture.
+ * header for the drag alone, through pointer capture. Resets on phone mode
+ * and re-clamps when the offsetParent or dialog resizes so the panel never
+ * gets stranded off-screen.
  */
-function useDrag(enabled: boolean) {
+function useDrag(panel: RefObject<HTMLDialogElement | null>, enabled: boolean, open: boolean) {
   const offset = useRef({ x: 0, y: 0 });
+
+  // Leaving desktop drag mode (switching to phone) resets any saved transform immediately.
+  useLayoutEffect(() => {
+    if (enabled) return;
+    offset.current = { x: 0, y: 0 };
+    panel.current?.style.removeProperty("transform");
+  }, [enabled, panel]);
+
+  // Re-clamp an active drag offset whenever the dialog's container or size shrinks.
+  useEffect(() => {
+    if (!enabled || !open || typeof ResizeObserver === "undefined") return;
+    const node = panel.current;
+    const page = node?.offsetParent;
+    if (!node || !page) return;
+    const clamp = () => {
+      const current = offset.current;
+      if (current.x === 0 && current.y === 0) return;
+      const rect = node.getBoundingClientRect();
+      const area = page.getBoundingClientRect();
+      if (area.width <= 0 || area.height <= 0 || rect.width <= 0 || rect.height <= 0) return;
+      let dx = 0;
+      if (rect.left < area.left) dx = area.left - rect.left;
+      else if (rect.right > area.right)
+        dx = Math.max(area.left - rect.left, area.right - rect.right);
+      let dy = 0;
+      if (rect.top < area.top) dy = area.top - rect.top;
+      else if (rect.bottom > area.bottom)
+        dy = Math.max(area.top - rect.top, area.bottom - rect.bottom);
+      if (dx === 0 && dy === 0) return;
+      const next = { x: Math.round(current.x + dx), y: Math.round(current.y + dy) };
+      offset.current = next;
+      if (next.x === 0 && next.y === 0) node.style.removeProperty("transform");
+      else node.style.transform = `translate(${next.x}px, ${next.y}px)`;
+    };
+    const observer = new ResizeObserver(clamp);
+    observer.observe(page);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [enabled, open, panel]);
+
   return useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const node = event.currentTarget.closest("dialog");
@@ -178,32 +210,27 @@ function unavailable(detail: Ready | null): string | null {
 
 /** Before the Ask thread exists: a plain composer whose first send forks it. */
 function FirstQuestion({
-  initial,
+  text,
   onText,
   onSend,
   sending,
   blocked,
   focus,
 }: {
-  initial: string;
+  text: string;
   onText(text: string): void;
   onSend(text: string): Promise<boolean>;
   sending: boolean;
   blocked: boolean;
   focus: { readonly current: HTMLTextAreaElement | null };
 }) {
-  const [text, setText] = useState(initial);
   const [voice, setVoice] = useState(false);
   const body = text.trim();
   const canSend = body.length > 0 && !sending && !blocked && !voice;
-  const change = (value: string) => {
-    setText(value);
-    onText(value);
-  };
   const submit = () => {
     if (!canSend) return;
     void onSend(body).then((sent) => {
-      if (sent) change("");
+      if (sent) onText("");
       return sent;
     });
   };
@@ -218,11 +245,11 @@ function FirstQuestion({
       <p className="m-0 px-1 text-[13px] leading-5 text-muted-foreground">
         Ask about this change. The agent reads it where it lives and answers here.
       </p>
-      <div className="flex flex-col gap-3 rounded-[12px] bg-surface-raised p-3">
+      <div className="flex flex-col gap-3 rounded-xl bg-surface-raised p-3">
         <VoiceInputTextarea
           ref={focus}
           value={text}
-          onValueChange={change}
+          onValueChange={onText}
           onVoiceInputActiveChange={setVoice}
           onKeyDown={onKeyDown}
           rows={2}
@@ -247,6 +274,114 @@ function FirstQuestion({
   );
 }
 
+const IN_PANEL_POPUP = "[role=listbox], [role=menu], [data-radix-popper-content-wrapper]";
+
+/** Whether ThreadChat currently holds an inline popup (slash/mention menu) inside the Ask panel. */
+function hasOpenPanelPopup(node: Element | null): boolean {
+  if (!node) return false;
+  for (const el of node.querySelectorAll(IN_PANEL_POPUP)) {
+    if (el.querySelector("[role=tooltip]")) continue;
+    return true;
+  }
+  return false;
+}
+
+/** Tracks inline ThreadChat popups inside `panelRef` so Escape dismisses them before closing AskPanel. */
+function usePanelPopupOpen(panelRef: RefObject<HTMLDialogElement | null>, open: boolean): boolean {
+  const [popupOpen, setPopupOpen] = useState(false);
+  useEffect(() => {
+    const node = panelRef.current;
+    if (!open || !node || typeof MutationObserver === "undefined") {
+      setPopupOpen(false);
+      return;
+    }
+    const sync = () => setPopupOpen(hasOpenPanelPopup(node));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(node, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [open, panelRef]);
+  return popupOpen;
+}
+
+function AskHeader({
+  title,
+  subtitle,
+  phone,
+  canOpenFull,
+  onPointerDown,
+  onOpenFull,
+  onClose,
+}: {
+  title: string;
+  subtitle: string;
+  phone: boolean;
+  canOpenFull: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  onOpenFull: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      onPointerDown={onPointerDown}
+      className={cx(
+        "flex h-10 max-md:pointer-coarse:h-12 shrink-0 touch-none items-center gap-2 border-b border-solid border-border-hairline ps-3 pe-2 select-none",
+        !phone && "cursor-grab active:cursor-grabbing",
+      )}
+    >
+      <span className="shrink-0 text-muted-foreground">
+        <BotIcon />
+      </span>
+      <div className="flex min-w-0 flex-1 items-baseline gap-2">
+        <span
+          className={cx(
+            "min-w-0 truncate text-[13px] leading-5 font-semibold text-foreground",
+            subtitle ? "max-w-[65%] shrink" : "flex-1",
+          )}
+          title={title}
+        >
+          {title}
+        </span>
+        {subtitle ? (
+          <span
+            className="min-w-0 flex-1 truncate text-xs leading-4 text-muted-foreground"
+            title={subtitle}
+          >
+            {subtitle}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Hint label="Open as full thread">
+          <CompactButton
+            variant="ghost"
+            size="icon-xs"
+            tone="muted"
+            aria-label="Open as full thread"
+            className="max-md:pointer-coarse:size-11"
+            disabled={!canOpenFull}
+            onClick={onOpenFull}
+          >
+            <OpenIcon />
+          </CompactButton>
+        </Hint>
+        <Hint label="Close">
+          <CompactButton
+            variant="ghost"
+            size="icon-xs"
+            tone="muted"
+            aria-label="Close"
+            className="max-md:pointer-coarse:size-11"
+            onClick={onClose}
+          >
+            <CloseIcon />
+          </CompactButton>
+        </Hint>
+      </div>
+    </div>
+  );
+}
+
 function AskPanel({
   changeKey,
   open,
@@ -259,6 +394,7 @@ function AskPanel({
   onDraft,
   onSend,
   onClose,
+  panelRef,
 }: {
   changeKey: ChangeKey;
   open: boolean;
@@ -272,8 +408,8 @@ function AskPanel({
   onDraft(text: string): void;
   onSend(text: string): Promise<boolean>;
   onClose(): void;
+  panelRef: RefObject<HTMLDialogElement | null>;
 }) {
-  const panel = useRef<HTMLDialogElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
@@ -285,89 +421,78 @@ function AskPanel({
   const blocked = unavailable(detail);
   const navigate = useBbNavigate();
   const full = useRpcMutation({ contract: sourceControlContract, method: "openAskAsThread" });
-  const [fullError, setFullError] = useState<string | null>(null);
-  const onPointerDown = useDrag(!phone);
+  const [fullErrors, setFullErrors] = useState<Readonly<Record<string, string | null>>>({});
+  const activeKey = useRef(changeKey);
+  useLayoutEffect(() => {
+    activeKey.current = changeKey;
+  });
+  const onPointerDown = useDrag(panelRef, !phone, open);
+  const popupOpen = usePanelPopupOpen(panelRef, open);
 
   // Opening moves focus to the composer: the thread's through `opens`, or the first question's.
   useLayoutEffect(() => {
     if (open && !threadId) textarea.current?.focus();
   }, [open, threadId]);
 
-  // Escape closes the panel before bb's own Escape ("Back to app") sees it.
-  useEscapeLayer(panel, onClose, { open });
+  const onEscape = useCallback(() => {
+    if (hasOpenPanelPopup(panelRef.current)) return;
+    onClose();
+  }, [onClose, panelRef]);
+
+  // Escape closes the panel before bb's own Escape ("Back to app") sees it,
+  // unless ThreadChat currently has an inline popup open inside the panel.
+  useEscapeLayer(panelRef, onEscape, { open: open && !popupOpen });
 
   const openFull = async () => {
     if (!threadId) return;
-    setFullError(null);
+    const targetKey = changeKey;
+    setFullErrors((prev) => (prev[targetKey] ? { ...prev, [targetKey]: null } : prev));
     try {
-      const result = await full.mutate({ key: changeKey });
-      if (result.ok) navigate.toThread(result.threadId);
-      else setFullError(result.message);
+      const result = await full.mutate({ key: targetKey });
+      if (result.ok) {
+        if (activeKey.current === targetKey) navigate.toThread(result.threadId);
+      } else {
+        setFullErrors((prev) => ({ ...prev, [targetKey]: result.message }));
+      }
     } catch (reason) {
-      setFullError(reason instanceof Error ? reason.message : "Couldn't open the thread.");
+      const message = reason instanceof Error ? reason.message : "Couldn't open the thread.";
+      setFullErrors((prev) => ({ ...prev, [targetKey]: message }));
     }
   };
 
+  const fullPending = full.pendingInputs.some((input) => input.key === changeKey);
+  const fullError = fullErrors[changeKey] ?? null;
   const row = detail?.row;
-  const title = row ? `Ask about ${row.number ? `#${row.number}` : row.branch}` : "Ask agent";
+  const targetLabel = row ? (row.number ? `#${row.number}` : row.branch) : null;
+  const title = targetLabel ? `Ask about ${targetLabel}` : "Ask agent";
+  const subtitle = row?.title ?? "";
   const problem = error ?? fullError;
   return (
     <dialog
-      ref={panel}
+      ref={panelRef}
       open={open}
       aria-label={title}
       data-testid="sc-ask-panel"
       className={cx(
-        "absolute inset-auto z-20 m-0 flex-col overflow-clip rounded-[12px] border border-solid border-border bg-popover p-0 text-foreground shadow-[0_16px_40px_#00000080] open:flex",
+        "absolute inset-auto z-20 m-0 flex-col overflow-clip rounded-xl border border-solid border-border bg-popover p-0 text-foreground shadow-xl open:flex",
         phone
-          ? "inset-x-3 bottom-[max(1rem,var(--bb-panel-bottom-inset,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px))))] h-[min(560px,calc(100dvh-env(safe-area-inset-top,0px)-6rem))] w-auto max-w-none"
+          ? "inset-x-3 bottom-[max(1rem,var(--bb-panel-bottom-inset,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px))))] h-[min(560px,calc(100%-2rem))] w-auto max-w-none"
           : "right-6 bottom-6 h-[min(560px,calc(100%-48px))] w-[min(392px,calc(100%-32px))]",
       )}
     >
-      <div
+      <AskHeader
+        title={title}
+        subtitle={subtitle}
+        phone={phone}
+        canOpenFull={Boolean(threadId) && !fullPending}
         onPointerDown={onPointerDown}
-        className={cx(
-          "flex h-10 shrink-0 touch-none items-center gap-2 border-b border-solid border-border-hairline ps-3 pe-2 select-none",
-          !phone && "cursor-grab active:cursor-grabbing",
-        )}
-      >
-        <span className="text-muted-foreground">
-          <BotIcon />
-        </span>
-        <span className="shrink-0 text-[13px] leading-5 font-semibold text-foreground">
-          {title}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted-foreground">
-          {row?.title ?? ""}
-        </span>
-        <Hint label="Open as full thread">
-          <CompactButton
-            variant="ghost"
-            size="icon-xs"
-            tone="muted"
-            aria-label="Open as full thread"
-            disabled={!threadId || full.isPending}
-            onClick={() => void openFull()}
-          >
-            <OpenIcon />
-          </CompactButton>
-        </Hint>
-        <Hint label="Close">
-          <CompactButton
-            variant="ghost"
-            size="icon-xs"
-            tone="muted"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <CloseIcon />
-          </CompactButton>
-        </Hint>
-      </div>
+        onOpenFull={() => void openFull()}
+        onClose={onClose}
+      />
       {blocked ? (
         <output
           data-testid="sc-ask-offline"
-          className="flex shrink-0 items-center gap-2 border-b border-solid border-border-hairline bg-surface-recessed px-3 py-2 text-[12px] leading-4 text-muted-foreground"
+          className="flex shrink-0 items-center gap-2 border-b border-solid border-border-hairline bg-surface-recessed px-3 py-2 text-xs leading-4 text-muted-foreground"
         >
           <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
           {blocked}
@@ -388,7 +513,7 @@ function AskPanel({
       ) : (
         <FirstQuestion
           key={changeKey}
-          initial={draft}
+          text={draft}
           onText={onDraft}
           onSend={onSend}
           sending={sending}
@@ -422,12 +547,14 @@ export function AskHost({
   if (changeKey && changeKey !== shown) setShown(changeKey);
   if (!changeKey && open) setOpen(false);
   const trigger = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDialogElement>(null);
   // Typed first questions, by Change, for this page's life.
-  const [drafts] = useState(() => new Map<string, string>());
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   // Threads a question made, by Change, before the stored read catches up.
   const [made, setMade] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // In-flight counts and errors scoped by ChangeKey so switching Changes never bleeds state.
+  const [sendingCounts, setSendingCounts] = useState<Readonly<Record<string, number>>>({});
+  const [errors, setErrors] = useState<Readonly<Record<string, string | null>>>({});
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "ask" });
   const mutate = useRef(mutation.mutate);
   useLayoutEffect(() => {
@@ -439,12 +566,12 @@ export function AskHost({
       key: ChangeKey,
       question: { text: string; path?: string; line?: number; old?: boolean },
     ) => {
-      setSending(true);
-      setError(null);
+      setSendingCounts((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
+      setErrors((prev) => (prev[key] ? { ...prev, [key]: null } : prev));
       try {
         const result = await mutate.current({ key, ...question });
         if (!result.ok) {
-          setError(result.message);
+          setErrors((prev) => ({ ...prev, [key]: result.message }));
           return false;
         }
         setMade((before) =>
@@ -452,10 +579,18 @@ export function AskHost({
         );
         return true;
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : "Couldn't send the question.");
+        const message = reason instanceof Error ? reason.message : "Couldn't send the question.";
+        setErrors((prev) => ({ ...prev, [key]: message }));
         return false;
       } finally {
-        setSending(false);
+        setSendingCounts((prev) => {
+          const remaining = (prev[key] ?? 1) - 1;
+          if (remaining <= 0) {
+            const { [key]: _, ...rest } = prev;
+            return rest;
+          }
+          return { ...prev, [key]: remaining };
+        });
       }
     },
     [],
@@ -464,16 +599,28 @@ export function AskHost({
   const openAsk = useCallback(
     (request: AskRequest) => {
       if (!changeKey) return;
+      const targetKey = changeKey;
       trigger.current = request.trigger;
       setOpens((count) => count + 1);
       setOpen(true);
       const { line } = request;
-      if (line)
-        void send(changeKey, {
+      if (line) {
+        void send(targetKey, {
           text: line.text,
           path: line.path,
           ...(line.line ? { line: line.line, old: line.old } : {}),
+        }).then((sent) => {
+          if (!sent) {
+            // Seed the failed line question into FirstQuestion so the typed text is never lost.
+            setDrafts((prev) => {
+              const existing = prev[targetKey]?.trim();
+              const next = existing ? `${existing}\n\n${line.text}` : line.text;
+              return { ...prev, [targetKey]: next };
+            });
+          }
+          return sent;
         });
+      }
     },
     [changeKey, send],
   );
@@ -481,7 +628,14 @@ export function AskHost({
   const close = useCallback(() => {
     setOpen(false);
     const back = trigger.current;
-    if (back?.isConnected) back.focus();
+    if (back?.isConnected) {
+      back.focus();
+      return;
+    }
+    // Ask-from-line unmounts its composer trigger; fall back to the Ask header button if connected.
+    const root = panelRef.current?.closest("[data-bb-plugin='source-control']");
+    const headerButton = root?.querySelector<HTMLElement>('[data-testid="sc-ask-agent"]');
+    if (headerButton?.isConnected) headerButton.focus();
   }, []);
 
   const asks = useRpcKeyedQuery({
@@ -493,9 +647,10 @@ export function AskHost({
   const threadId = shown ? (asks.data?.[shown]?.threadId ?? made[shown] ?? null) : null;
   const onDraft = useCallback(
     (text: string) => {
-      if (shown) drafts.set(shown, text);
+      if (!shown) return;
+      setDrafts((prev) => (prev[shown] === text ? prev : { ...prev, [shown]: text }));
     },
-    [shown, drafts],
+    [shown],
   );
   const onSend = useCallback(
     (text: string) => (shown ? send(shown, { text }) : Promise.resolve(false)),
@@ -507,14 +662,15 @@ export function AskHost({
       {children}
       {mounted && shown ? (
         <AskPanel
+          panelRef={panelRef}
           changeKey={shown}
           open={open}
           opens={opens}
           phone={phone}
           threadId={threadId}
-          sending={sending}
-          error={error}
-          draft={drafts.get(shown) ?? ""}
+          sending={(sendingCounts[shown] ?? 0) > 0}
+          error={errors[shown] ?? null}
+          draft={drafts[shown] ?? ""}
           onDraft={onDraft}
           onSend={onSend}
           onClose={close}

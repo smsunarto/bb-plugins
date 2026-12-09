@@ -33,7 +33,7 @@ import { Input } from "@bb-plugins/ui/input";
 import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
-import { RETRY_ROW_CLASS, RetryButton, TEXT_LINK } from "../ui.tsx";
+import { INLINE_HIT_CLASS, RETRY_ROW_CLASS, RelativeAge, RetryButton, TEXT_LINK } from "../ui.tsx";
 import { useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
@@ -124,7 +124,7 @@ function HostChip({ name, phone }: { name: string; phone: boolean }) {
       <span
         className={cx(
           "max-w-32 truncate leading-4 text-muted-foreground",
-          phone ? "text-[12px]" : "text-[11px] font-medium",
+          phone ? "text-xs" : "text-[11px] font-medium",
         )}
       >
         {name}
@@ -137,7 +137,7 @@ function HostChip({ name, phone }: { name: string; phone: boolean }) {
 function RowNumber({ number, className }: { number: number | null; className: string }) {
   if (number === null) return null;
   return (
-    <span className={cx("shrink-0 text-[12px] text-(--tertiary-foreground)", className)}>
+    <span className={cx("shrink-0 text-xs text-(--tertiary-foreground)", className)}>
       #{number}
     </span>
   );
@@ -148,7 +148,6 @@ const ChangeRowView = memo(function ChangeRowView({
   row,
   selected,
   variant,
-  now,
   hostNames,
   dots,
   onSelect,
@@ -156,13 +155,11 @@ const ChangeRowView = memo(function ChangeRowView({
   row: NavRow;
   selected: boolean;
   variant: Variant;
-  now: number;
   hostNames: ReadonlyMap<string, string>;
   dots: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
 }) {
   const phone = variant === "phone";
-  const age = row.updatedAt ? shortAge(row.updatedAt, now) : "";
   const hosts = row.hosts.map((id) => hostNames.get(id) ?? id);
   const tone = lineTone(row);
   const author = row.author ? (
@@ -174,9 +171,7 @@ const ChangeRowView = memo(function ChangeRowView({
           fallbackClassName={dots.get(row.author.toLowerCase()) ?? "bg-(--tertiary-foreground)"}
         />
       )}
-      <span className="shrink-0 text-[12px] leading-4 text-(--tertiary-foreground)">
-        {row.author}
-      </span>
+      <span className="shrink-0 text-xs leading-4 text-(--tertiary-foreground)">{row.author}</span>
     </>
   ) : null;
   return (
@@ -201,9 +196,9 @@ const ChangeRowView = memo(function ChangeRowView({
           >
             {row.title}
           </span>
-          {age ? (
-            <span className="shrink-0 text-[12px] leading-5 text-(--tertiary-foreground)">
-              {age}
+          {row.updatedAt ? (
+            <span className="shrink-0 text-xs leading-5 text-(--tertiary-foreground)">
+              <RelativeAge render={(now) => shortAge(row.updatedAt!, now)} />
             </span>
           ) : null}
         </span>
@@ -212,9 +207,7 @@ const ChangeRowView = memo(function ChangeRowView({
           {phone ? (
             <>
               <RowNumber number={row.number} className="leading-4" />
-              <span
-                className={cx("min-w-0 shrink truncate text-[12px] leading-4", LINE_TONE[tone])}
-              >
+              <span className={cx("min-w-0 shrink truncate text-xs leading-4", LINE_TONE[tone])}>
                 {row.line}
               </span>
               {author}
@@ -248,7 +241,6 @@ type ItemProps = {
   item: Item;
   selected: boolean;
   variant: Variant;
-  now: number;
   hostNames: ReadonlyMap<string, string>;
   dots: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
@@ -261,7 +253,10 @@ const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
         className={cx("flex h-full items-center gap-2 px-2 pb-1", item.first ? "pt-2" : "pt-4")}
         role="presentation"
       >
-        <h3 className="m-0 shrink-0 truncate text-[11px] leading-4 font-medium text-(--tertiary-foreground)">
+        <h3
+          title={item.repo}
+          className="m-0 min-w-0 truncate text-[11px] leading-4 font-medium text-(--tertiary-foreground)"
+        >
           {item.repo}
         </h3>
         <Separator className="min-w-4 flex-1" />
@@ -269,7 +264,7 @@ const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
     );
   if (item.kind === "stack")
     return (
-      <div className="h-full rounded-t-[10px] border border-b-0 border-solid border-border-hairline px-1 pt-1">
+      <div className="h-full rounded-t-lg border border-b-0 border-solid border-border-hairline px-1 pt-1">
         <div className="flex items-center gap-2 px-2 pt-2 pb-1">
           <StackIcon />
           <span className="truncate text-[11px] leading-4 text-(--tertiary-foreground)">
@@ -288,7 +283,7 @@ const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
     );
   return (
     <div className="h-full pb-1">
-      <div className="rounded-b-[10px] border border-t-0 border-solid border-border-hairline px-1 pb-1">
+      <div className="rounded-b-lg border border-t-0 border-solid border-border-hairline px-1 pb-1">
         {row}
       </div>
     </div>
@@ -327,7 +322,7 @@ function AccountPicker({
             "shrink-0 gap-2 font-normal text-muted-foreground",
             phone
               ? "h-8 px-1 text-[14px] leading-5 max-md:pointer-coarse:h-11"
-              : "h-6 self-start px-2 text-[12px] leading-4 max-md:pointer-coarse:h-11",
+              : "h-6 self-start px-2 text-xs leading-4 max-md:pointer-coarse:h-11",
           )}
         >
           {phone ? null : (
@@ -336,7 +331,7 @@ function AccountPicker({
                 <GitHubAvatar
                   key={account.login}
                   login={account.login}
-                  className="-ms-1 size-3.5 border-[1.5px] border-solid border-popover first:ms-0"
+                  className="-ms-1 size-3.5 ring-1 ring-popover first:ms-0"
                   fallbackClassName={ACCOUNT_DOTS[accounts.indexOf(account) % ACCOUNT_DOTS.length]}
                 />
               ))}
@@ -402,7 +397,7 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
               "h-auto min-w-0 flex-1",
               phone
                 ? "rounded-md py-2 text-[14px] leading-5"
-                : "rounded-sm px-1 py-1 text-[12px] leading-4",
+                : "rounded-sm px-1 py-1 text-xs leading-4",
               // The nav variant also fills the phone's sidebar sheet, where a finger needs more room.
               !phone && "max-md:pointer-coarse:py-2",
               "max-md:pointer-coarse:min-h-11",
@@ -499,43 +494,16 @@ function checkoutsProblemLine(
   return { problem, label: line(`${where} ${only}`, age, which), failed };
 }
 
-function SourceLine({
+function SourceProblemItem({
   state,
-  now,
+  where,
   sources,
 }: {
-  state: SourceState;
-  now: number;
+  state: Exclude<SourceState, { status: "pending" }>;
+  where: string;
   sources: ChangeSources;
 }) {
-  const where = state.kind === "host" ? state.name : `GitHub (${state.name})`;
-  if (state.status === "pending")
-    return (
-      <Item
-        asChild
-        size="row"
-        className="min-w-0"
-        data-testid="sc-source-pending"
-        data-source={state.id}
-      >
-        <li>
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-          <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-(--tertiary-foreground)">
-            Still reading {where}
-          </span>
-          {state.kind === "host" ? (
-            <Button
-              variant="link"
-              size="sm"
-              onClick={() => stopHost(state.id)}
-              className={TEXT_LINK}
-            >
-              Stop
-            </Button>
-          ) : null}
-        </li>
-      </Item>
-    );
+  const now = useNow();
   // One line per source: the full problem waits in the tooltip, so two
   // sleeping hosts don't push three-line paragraphs over the list.
   const { problem, label, failed } = state.problem
@@ -559,7 +527,7 @@ function SourceLine({
         />
         <span
           title={problem || undefined}
-          className="min-w-0 flex-1 truncate text-[12px] leading-4 text-(--tertiary-foreground)"
+          className="min-w-0 flex-1 truncate text-xs leading-4 text-(--tertiary-foreground)"
         >
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
@@ -573,6 +541,38 @@ function SourceLine({
   );
 }
 
+function SourceLine({ state, sources }: { state: SourceState; sources: ChangeSources }) {
+  const where = state.kind === "host" ? state.name : `GitHub (${state.name})`;
+  if (state.status === "pending")
+    return (
+      <Item
+        asChild
+        size="row"
+        className={cx("min-w-0", RETRY_ROW_CLASS)}
+        data-testid="sc-source-pending"
+        data-source={state.id}
+      >
+        <li>
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+          <span className="min-w-0 flex-1 truncate text-xs leading-4 text-(--tertiary-foreground)">
+            Still reading {where}
+          </span>
+          {state.kind === "host" ? (
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => stopHost(state.id)}
+              className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+            >
+              Stop
+            </Button>
+          ) : null}
+        </li>
+      </Item>
+    );
+  return <SourceProblemItem state={state} where={where} sources={sources} />;
+}
+
 /** Whether the list ends in a footer naming sources that are not ready or not read. */
 function hasSourcesFooter(sources: ChangeSources): boolean {
   return sources.stopped.length > 0 || sources.states.some((state) => state.status !== "ready");
@@ -580,12 +580,10 @@ function hasSourcesFooter(sources: ChangeSources): boolean {
 
 function SourcesFooter({
   sources,
-  now,
   phone,
   drawer,
 }: {
   sources: ChangeSources;
-  now: number;
   phone: boolean;
   drawer: boolean;
 }) {
@@ -607,23 +605,23 @@ function SourcesFooter({
       )}
     >
       {shown.map((state) => (
-        <SourceLine key={`${state.kind}:${state.id}`} state={state} now={now} sources={sources} />
+        <SourceLine key={`${state.kind}:${state.id}`} state={state} sources={sources} />
       ))}
       {sources.stopped.map((host) => (
-        <Item asChild size="row" className="min-w-0" key={host.hostId}>
+        <Item asChild size="row" className={cx("min-w-0", RETRY_ROW_CLASS)} key={host.hostId}>
           <li>
             <span
               aria-hidden
               className="size-1.5 shrink-0 rounded-full bg-(--tertiary-foreground)"
             />
-            <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="min-w-0 flex-1 truncate text-xs leading-4 text-(--tertiary-foreground)">
               Not reading {host.name}
             </span>
             <Button
               variant="link"
               size="sm"
               onClick={() => resumeHost(host.hostId)}
-              className={TEXT_LINK}
+              className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
             >
               Read again
             </Button>
@@ -771,7 +769,8 @@ function filterShelves(shelves: readonly RepoShelf[], needle: string): readonly 
 function scrollAreaClass(phone: boolean, drawer: boolean, footer: boolean): string {
   return cx(
     "min-h-0 flex-1",
-    (phone || drawer) && "overflow-y-auto overscroll-contain",
+    (phone || drawer) &&
+      "overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
     phone &&
       !footer &&
       "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]",
@@ -811,7 +810,6 @@ export function ChangesList({
     [hosts],
   );
   const dots = useAccountDots(sources.sources);
-  const now = useNow();
   const go = useGo();
   const onSelect = useCallback((key: ChangeKey) => go({ key }), [go]);
   const [list, setList] = useState<HTMLDivElement | null>(null);
@@ -825,7 +823,6 @@ export function ChangesList({
       item={item}
       selected={item.kind === "row" && item.key === selectedKey}
       variant={variant}
-      now={now}
       hostNames={hostNames}
       dots={dots}
       onSelect={onSelect}
@@ -885,7 +882,7 @@ export function ChangesList({
           {body}
         </div>
       </div>
-      <SourcesFooter sources={sources} now={now} phone={phone} drawer={drawer} />
+      <SourcesFooter sources={sources} phone={phone} drawer={drawer} />
     </nav>
   );
 }

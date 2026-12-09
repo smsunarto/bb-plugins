@@ -9,7 +9,8 @@
  */
 import { z } from "zod";
 
-export const changeKeySchema = z.string().min(1).max(2048).brand<"ChangeKey">();
+// Local keys embed commonDir (up to 4096 chars) + hostId + branch (up to 255 chars).
+export const changeKeySchema = z.string().min(1).max(4608).brand<"ChangeKey">();
 export type ChangeKey = z.infer<typeof changeKeySchema>;
 
 /** A GitHub repository, folded to lower case: GitHub ignores case in owner and name. */
@@ -84,11 +85,15 @@ export type GitHubHome = { repo: Repo; headOwner: string };
 export function githubHome(remotes: {
   origin: string | null;
   upstream: string | null;
+  single?: string | null;
 }): GitHubHome | null {
   const origin = githubRepo(remotes.origin);
   const upstream = githubRepo(remotes.upstream);
   if (origin && upstream) return { repo: upstream, headOwner: origin.owner };
   if (origin) return { repo: origin, headOwner: origin.owner };
+  // Support a single non-`origin` GitHub remote when `origin` is absent.
+  const single = githubRepo(remotes.single ?? null);
+  if (single) return { repo: single, headOwner: single.owner };
   return null;
 }
 

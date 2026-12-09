@@ -27,7 +27,9 @@ import {
   type WatchChecks,
   type WatchRead,
 } from "../core/watch.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import type { SiteOutcome } from "./forge-sites.ts";
+import { isNotFound } from "./placement.ts";
 import type { Store } from "./store.ts";
 
 export const WATCH_PR = "source_control_watch_pr";
@@ -42,6 +44,9 @@ const MAX_PARALLEL_POLLS = 4;
 const MAX_WATCHES_PER_THREAD = 5;
 /** News lines per pull request in one wake message. */
 const MAX_LINES = 12;
+/** Cumulative seen activity IDs retained per watch so window shifts or deletions never re-wake. */
+const MAX_SEEN = 1_000;
+const TIMEOUT_MESSAGE = /timed? ?out|i\/o timeout|did not answer/i;
 const BUSY = new Set(["pending", "starting", "active", "stopping"]);
 
 export const watchRecordSchema = z
@@ -181,6 +186,11 @@ export function observe(record: WatchRecord, read: WatchRead, now: number): Watc
     ...(mergeNews ? [mergeNews(read.baseRefName)] : []),
     ...(STATE_NEWS[read.state] ? [STATE_NEWS[read.state]!] : []),
   ];
+  // Keep cumulative seen IDs capped gracefully: every current ID stays, plus recent historical IDs.
+  const currentIds = new Set(read.activity.map((item) => item.id));
+  const historical = record.seen.filter((id) => !currentIds.has(id));
+  const mergedSeen = [...historical, ...currentIds];
+  const nextSeen = mergedSeen.length > MAX_SEEN ? mergedSeen.slice(-MAX_SEEN) : mergedSeen;
   return {
     ...record,
     url: read.url,
@@ -191,7 +201,7 @@ export function observe(record: WatchRecord, read: WatchRead, now: number): Watc
     polledAt: new Date(now).toISOString(),
     error: null,
     ended: read.state !== "open",
-    seen: read.activity.map((item) => item.id),
+    seen: nextSeen,
     failedChecks: checked.failedChecks,
     settledHead: checked.settledHead,
     pending: [...record.pending, ...events],
@@ -201,9 +211,10 @@ export function observe(record: WatchRecord, read: WatchRead, now: number): Watc
 }
 
 /**
- * The next record after a read that did not answer. A site that is away and
- * a used-up rate limit are no fault of the pull request: the watch waits
- * without counting them. GitHub not finding it ends the watch at once.
+ * The next record after a read that did not answer. A site that is away,
+ * a timed-out `gh` call, and a used-up rate limit are no fault of the pull
+ * request: the watch waits without counting them. GitHub not finding it ends
+ * the watch at once.
  */
 export function failed(
   record: WatchRecord,
@@ -211,7 +222,11 @@ export function failed(
   now: number,
 ): WatchRecord {
   const { reason, message } = outcome;
-  if (reason === "away" || reason === "rate-limited")
+  if (
+    reason === "away" ||
+    reason === "rate-limited" ||
+    (reason === "failed" && TIMEOUT_MESSAGE.test(message))
+  )
     return { ...record, error: message, nextPollAt: now + MAX_BACKOFF_MS };
   const failures = record.failures + 1;
   const gone = reason === "gone";
@@ -277,7 +292,12 @@ export function createLocks() {
   };
 }
 
-type Read = (login: string | null, ref: PrRef, threadId: string) => Promise<SiteOutcome<WatchRead>>;
+type Read = (
+  login: string | null,
+  ref: PrRef,
+  threadId: string,
+  signal?: AbortSignal,
+) => Promise<SiteOutcome<WatchRead>>;
 
 export function createPrWatcher(deps: {
   bb: BbPluginApi;
@@ -304,6 +324,11 @@ export function createPrWatcher(deps: {
     dropWatches: told(deps.store.dropWatches),
   };
   const withLock = createLocks();
+  /** Backoff per thread when `threads.send` fails transiently during `flush`. */
+  const flushBackoff = boundedCache<string, { failures: number; retryAt: number }>(512);
+  let cachedVersion = -1;
+  let cachedRecords: WatchRecord[] = [];
+  let stopped = false;
 
   const parse = (json: string | null): WatchRecord | null => {
     if (json === null) return null;
@@ -313,6 +338,17 @@ export function createPrWatcher(deps: {
     } catch {
       return null;
     }
+  };
+  /** Parsed snapshot of all watch rows, reused across idle ticks until a write occurs. */
+  const allRecords = (): WatchRecord[] => {
+    const version = store.watchVersion();
+    if (version === cachedVersion) return cachedRecords;
+    cachedRecords = store.watchRows().flatMap(({ json }) => {
+      const record = parse(json);
+      return record ? [record] : [];
+    });
+    cachedVersion = version;
+    return cachedRecords;
   };
   const recordsOf = (threadId: string) =>
     store.watchRowsOf(threadId).flatMap(({ pr_key, json }) => {
@@ -324,7 +360,7 @@ export function createPrWatcher(deps: {
 
   async function threadState(threadId: string): Promise<"idle" | "busy" | "gone"> {
     const thread = await bb.sdk.threads.get({ threadId }).catch((error: unknown) => {
-      if (/not found/i.test(String(error))) return null;
+      if (isNotFound(error)) return null;
       throw error;
     });
     if (!thread || thread.deletedAt != null || thread.archivedAt != null) return "gone";
@@ -333,38 +369,65 @@ export function createPrWatcher(deps: {
 
   const forget = (threadId: string) =>
     withLock(threadId, async () => {
+      flushBackoff.delete(threadId);
+      if (stopped) return;
       store.dropWatches(threadId);
     });
 
   /** Sends the thread its waiting news in one message, once it is idle. */
-  async function flush(threadId: string): Promise<void> {
+  async function flush(threadId: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || stopped) return;
     await withLock(threadId, async () => {
+      if (signal?.aborted || stopped) return;
       const waiting = recordsOf(threadId).filter(({ record }) => record.pending.length > 0);
-      if (waiting.length === 0) return;
+      if (waiting.length === 0) {
+        flushBackoff.delete(threadId);
+        return;
+      }
       const state = await threadState(threadId);
+      if (signal?.aborted || stopped) return;
       if (state === "busy") return;
       if (state === "gone") {
+        flushBackoff.delete(threadId);
         store.dropWatches(threadId);
         return;
       }
-      await bb.sdk.threads.send({
-        threadId,
-        // It can start a turn between the check and the send; then the news waits behind it.
-        mode: "queue-if-active",
-        input: [
-          { type: "text", text: wakeMessage(waiting.map(({ record }) => record)), mentions: [] },
-        ],
-      });
-      for (const { record } of waiting) {
-        if (record.ended) store.dropWatch(threadId, prKey(record.ref));
-        else put({ ...record, pending: [] });
+      try {
+        await bb.sdk.threads.send({
+          threadId,
+          // It can start a turn between the check and the send; then the news waits behind it.
+          mode: "queue-if-active",
+          input: [
+            { type: "text", text: wakeMessage(waiting.map(({ record }) => record)), mentions: [] },
+          ],
+        });
+      } catch (error) {
+        const prev = flushBackoff.get(threadId)?.failures ?? 0;
+        const failures = prev + 1;
+        const wait = Math.min(RUNNING_POLL_MS * 2 ** (failures - 1), MAX_BACKOFF_MS);
+        flushBackoff.set(threadId, { failures, retryAt: now() + wait });
+        bb.log.warn(`Could not wake thread ${threadId} with pull request news: ${String(error)}`);
+        return;
       }
+      flushBackoff.delete(threadId);
+      if (signal?.aborted || stopped) return;
+      store.flushWatches(
+        waiting.map(({ record }) => ({
+          threadId,
+          prKey: prKey(record.ref),
+          json: record.ended ? null : JSON.stringify({ ...record, pending: [] }),
+        })),
+      );
+      deps.changed?.(threadId);
     });
   }
 
-  async function pollOne(record: WatchRecord): Promise<void> {
-    const outcome = await deps.read(record.account, record.ref, record.threadId);
+  async function pollOne(record: WatchRecord, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || stopped) return;
+    const outcome = await deps.read(record.account, record.ref, record.threadId, signal);
+    if (signal?.aborted || stopped) return;
     await withLock(record.threadId, async () => {
+      if (signal?.aborted || stopped) return;
       const current = parse(store.watchRow(record.threadId, prKey(record.ref)));
       // Stopped, or stopped and started again, while the read was on the wire.
       if (!current || current.ended || current.watchId !== record.watchId) return;
@@ -373,38 +436,53 @@ export function createPrWatcher(deps: {
   }
 
   /** Reads every watch that is due, four at a time, then delivers news to idle threads. */
-  async function poll(): Promise<void> {
-    const due = store.watchRows().flatMap(({ json }) => {
-      const record = parse(json);
-      return record && !record.ended && record.nextPollAt <= now() ? [record] : [];
+  async function poll(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || stopped) return;
+    const currentNow = now();
+    const records = allRecords();
+    const due = records.filter((record) => !record.ended && record.nextPollAt <= currentNow);
+    const pendingBefore = records.some((record) => {
+      if (record.pending.length === 0) return false;
+      const backoff = flushBackoff.get(record.threadId);
+      return !backoff || backoff.retryAt <= currentNow;
     });
+    if (due.length === 0 && !pendingBefore) return;
     const threads = [...new Set(due.map((record) => record.threadId))];
     const gone = new Set<string>();
     await Promise.all(
       threads.map(async (threadId) => {
+        if (signal?.aborted || stopped) return;
         // A thread bb cannot answer for right now is not gone.
         const state = await threadState(threadId).catch(() => "busy" as const);
-        if (state !== "gone") return;
+        if (signal?.aborted || stopped || state !== "gone") return;
         gone.add(threadId);
         await forget(threadId);
       }),
     );
+    if (signal?.aborted || stopped) return;
     const queue = due.filter((record) => !gone.has(record.threadId));
     const workers = Array.from({ length: Math.min(MAX_PARALLEL_POLLS, queue.length) }, async () => {
-      for (let next = queue.shift(); next; next = queue.shift())
-        await pollOne(next).catch((error: unknown) =>
-          bb.log.warn(`Pull request watch read failed: ${String(error)}`),
-        );
+      while (queue.length > 0) {
+        if (signal?.aborted || stopped) break;
+        const next = queue.shift();
+        if (!next) break;
+        await pollOne(next, signal).catch((error: unknown) => {
+          if (!signal?.aborted && !stopped)
+            bb.log.warn(`Pull request watch read failed: ${String(error)}`);
+        });
+      }
     });
     await Promise.all(workers);
+    if (signal?.aborted || stopped) return;
+    const flushNow = now();
     const waiting = new Set(
-      store
-        .watchRows()
-        .flatMap(({ thread_id, json }) =>
-          (parse(json)?.pending.length ?? 0) > 0 ? [thread_id] : [],
-        ),
+      allRecords().flatMap((record) => {
+        if (record.pending.length === 0) return [];
+        const backoff = flushBackoff.get(record.threadId);
+        return !backoff || backoff.retryAt <= flushNow ? [record.threadId] : [];
+      }),
     );
-    await Promise.all([...waiting].map((threadId) => flush(threadId)));
+    await Promise.all([...waiting].map((threadId) => flush(threadId, signal)));
   }
 
   return {
@@ -459,25 +537,34 @@ export function createPrWatcher(deps: {
     flush,
     forget,
 
-    /** The `pr-watch` service: a poll every ten seconds until it stops. */
+    /** The `pr-watch` service: a poll every ten seconds until it stops, awaiting any in-flight poll before resolving. */
     service: {
       start(signal: AbortSignal): Promise<void> {
+        stopped = false;
         return new Promise<void>((resolve) => {
           let timer: ReturnType<typeof setTimeout> | undefined;
+          let inFlight: Promise<void> = Promise.resolve();
           const tick = () => {
             if (signal.aborted) return;
-            poll()
-              .catch((error: unknown) =>
-                bb.log.warn(`Pull request watch poll failed: ${String(error)}`),
-              )
+            inFlight = poll(signal)
+              .catch((error: unknown) => {
+                if (!signal.aborted)
+                  bb.log.warn(`Pull request watch poll failed: ${String(error)}`);
+              })
               .finally(() => {
                 if (!signal.aborted) timer = setTimeout(tick, TICK_MS);
               });
           };
-          signal.addEventListener("abort", () => {
+          const finish = () => {
+            stopped = true;
             clearTimeout(timer);
-            resolve();
-          });
+            void inFlight.finally(resolve);
+          };
+          if (signal.aborted) {
+            finish();
+            return;
+          }
+          signal.addEventListener("abort", finish, { once: true });
           tick();
         });
       },

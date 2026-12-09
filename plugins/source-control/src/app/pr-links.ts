@@ -44,35 +44,54 @@ import {
   type OpenPullRequest,
 } from "./pending-review-request.ts";
 
-type Opener = { readonly threadId: string; readonly open: OpenPullRequest };
+type Opener = {
+  readonly threadId: string;
+  readonly open: OpenPullRequest;
+  readonly inView: boolean;
+};
 
-/** The opener of the thread in view, lent by that thread's pane. */
-let lent: Opener | null = null;
+/** Active openers keyed by threadId, supporting split panes with multiple mounted threads. */
+const openers = new Map<string, Opener>();
+/** The opener of the thread currently in view, used as fallback when a click has no pane container. */
+let primary: Opener | null = null;
 /** Tells callers whether Review can open beside a thread may have changed; set while the script runs. */
 let availabilityChanged: (() => void) | null = null;
 
-function lend(opener: Opener | null): void {
-  lent = opener;
+function syncPrimary(): void {
+  if (primary && openers.get(primary.threadId) === primary && primary.inView) return;
+  primary = null;
+  for (const opener of openers.values()) {
+    if (opener.inView) primary = opener;
+  }
+}
+
+function registerOpener(opener: Opener): void {
+  openers.set(opener.threadId, opener);
+  if (opener.inView) primary = opener;
+  else syncPrimary();
+  availabilityChanged?.();
+}
+
+function unregisterOpener(opener: Opener): void {
+  if (openers.get(opener.threadId) === opener) openers.delete(opener.threadId);
+  if (primary === opener) primary = null;
+  syncPrimary();
   availabilityChanged?.();
 }
 
 /**
- * The Change strip lends this thread's opener while the route shows the
- * thread, and opens the ask waiting for this thread, falling back when the
- * tab is declined. A pane for another thread leaves the waiting ask alone:
- * it may be the route before the caller's navigation lands.
+ * The Change strip registers this thread's opener while mounted (including split
+ * panes). When the route shows the thread (`inView`), it also becomes the primary
+ * fallback opener and settles any waiting ask for this thread.
  */
 export function usePullRequestLinks({ threadId }: ExperimentalThreadContextSegmentInput): void {
   const open = useOpenPullRequest(threadId);
   const inView = useBbContext().threadId === threadId;
   useLayoutEffect(() => {
-    if (!inView) return;
-    const mine: Opener = { threadId, open };
-    lend(mine);
-    if (pendingReviewThread() === threadId) settlePendingReview(open);
-    return () => {
-      if (lent === mine) lend(null);
-    };
+    const mine: Opener = { threadId, open, inView };
+    registerOpener(mine);
+    if (inView && pendingReviewThread() === threadId) settlePendingReview(open);
+    return () => unregisterOpener(mine);
   }, [inView, threadId, open]);
 }
 
@@ -82,7 +101,7 @@ export function usePullRequestLinks({ threadId }: ExperimentalThreadContextSegme
  * for a Review that cannot open after all. False, so the caller opens
  * GitHub, for anything that is not a link to a pull request itself, one
  * Source Control recently could not show, a declined tab, and an ask for a
- * thread that is not in view and that the caller will not open.
+ * thread that is not mounted and that the caller will not open.
  */
 export function takeReviewRequest({
   url,
@@ -94,7 +113,8 @@ export function takeReviewRequest({
   if (!ref) return false;
   // Whatever this ask ends in, the reader asked for something else than the waiting ask since.
   retirePendingReview();
-  if (lent?.threadId === threadId) return lent.open(url);
+  const mounted = openers.get(threadId);
+  if (mounted) return mounted.open(url);
   if (!navigating || !fallback) return false;
   const known = knownPullRequest(prLookup(ref), threadId);
   if (known && "problem" in known) return false;
@@ -104,11 +124,11 @@ export function takeReviewRequest({
 
 /**
  * Whether Review opens beside `threadId` now, for `url` when named: the
- * thread is in view, and the link is to a pull request Source Control has
- * not just failed to show.
+ * thread's pane is mounted, and the link is to a pull request Source Control
+ * has not just failed to show.
  */
 function reviewAvailable(threadId: string, url: string | null): boolean {
-  if (lent?.threadId !== threadId) return false;
+  if (!openers.has(threadId)) return false;
   if (url === null) return true;
   const ref = parsePrLink(url);
   if (!ref) return false;
@@ -118,6 +138,19 @@ function reviewAvailable(threadId: string, url: string | null): boolean {
 
 const OURS = '[data-bb-plugin="source-control"]';
 const ASKS_ITSELF = `[${REVIEW_REQUEST_ATTRIBUTE}]`;
+const THREAD_PANE = "[data-thread-id], [data-bb-thread-id]";
+
+/** Resolves the opener for a clicked anchor: its enclosing thread pane first, then the primary in-view pane. */
+function openerForAnchor(anchor: Element): Opener | null {
+  const pane = anchor.closest(THREAD_PANE);
+  const paneThreadId =
+    pane?.getAttribute("data-thread-id") ?? pane?.getAttribute("data-bb-thread-id") ?? null;
+  if (paneThreadId) {
+    const matched = openers.get(paneThreadId);
+    if (matched) return matched;
+  }
+  return primary;
+}
 
 /** Takes plain clicks on pull request links and other plugins' asks until `signal` aborts. Returns the disposer. */
 export function mountPullRequestLinks(document: Document, signal: AbortSignal): () => void {
@@ -135,15 +168,17 @@ export function mountPullRequestLinks(document: Document, signal: AbortSignal): 
   signal.addEventListener("abort", stopAll, { once: true });
   const onClick = (event: MouseEvent) => {
     const target = event.target;
-    if (!lent || !isPlainClick(event) || !(target instanceof view.Element)) return;
+    if (openers.size === 0 || !isPlainClick(event) || !(target instanceof view.Element)) return;
     const anchor = target.closest("a[href]");
     if (!(anchor instanceof view.HTMLAnchorElement) || anchor.closest(OURS)) return;
     // A link whose owner asks for its own review, naming its thread.
     if (anchor.closest(ASKS_ITSELF)) return;
     if (!parsePrLink(anchor.href)) return;
+    const opener = openerForAnchor(anchor);
+    if (!opener) return;
     // A newer ask: the waiting one ends unopened, wherever this one goes.
     retirePendingReview();
-    if (!lent.open(anchor.href)) return;
+    if (!opener.open(anchor.href)) return;
     // bb's Markdown link opens the URL without checking defaultPrevented: stop it reaching React.
     event.preventDefault();
     event.stopPropagation();

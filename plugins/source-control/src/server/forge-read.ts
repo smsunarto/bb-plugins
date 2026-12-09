@@ -18,9 +18,10 @@ import {
 } from "../core/change.ts";
 import { changeTag, checksTag, reviewTag, type ChangeKey } from "../core/ids.ts";
 import { parseChangeKey } from "../core/review.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { Share } from "./shared.ts";
-import type { Store } from "./store.ts";
+import { FACET_CACHE_MAX, type Store } from "./store.ts";
 
 /** While checks run, the pull request is read this often. */
 export const FORGE_ACTIVE_MS = 20_000;
@@ -47,7 +48,7 @@ export function forgeInterval(facet: Facet<ForgeValue>): number {
 export const forgeScope = (key: ChangeKey, hostId?: string) =>
   JSON.stringify([key, hostId ?? null]);
 
-/** Successful reads order the shared data. Failures order only their own scope. */
+/** Successful reads order the shared data and freshness. Failures order only their own scope. */
 export function createForgePublisher(deps: {
   store: Store;
   invalidate: (tags: readonly string[]) => void;
@@ -58,39 +59,78 @@ export function createForgePublisher(deps: {
 }) {
   const { store } = deps;
   let sequence = 0;
-  const published = new Map<ChangeKey, number>();
-  const scoped = new Map<string, number>();
-  return (key: ChangeKey, reader?: { hostId?: string; threadId?: string }) => {
+  const published = boundedCache<ChangeKey, number>(FACET_CACHE_MAX);
+  const scoped = boundedCache<string, number>(FACET_CACHE_MAX);
+  const attempted = boundedCache<string, number>(FACET_CACHE_MAX);
+  const lastSuccess = boundedCache<ChangeKey, number>(FACET_CACHE_MAX);
+
+  const notifyProblem = (key: ChangeKey, hostId: string | undefined, threadId?: string) => {
+    if (hostId) deps.hostProblemChanged(key, hostId, threadId);
+    else deps.invalidate([changeTag(key), checksTag(key), reviewTag(key)]);
+  };
+
+  const publishSuccess = (
+    key: ChangeKey,
+    generation: number,
+    at: number,
+    value: ForgeRead,
+    readerHostId: string | undefined,
+    threadId: string | undefined,
+  ) => {
+    const clearedHosts = store.clearOlderForgeProblems(key, generation);
+    const changed = store.setForgeFacets(key, {
+      forge: succeeded(value.pullRequest, at),
+      checks: succeeded(value.checks, at),
+      threads: succeeded(value.threads ?? [], at),
+    });
+    published.set(key, generation);
+    lastSuccess.set(key, at);
+    for (const clearedHost of clearedHosts) {
+      if (clearedHost !== readerHostId) notifyProblem(key, clearedHost);
+    }
+    if (changed.forge) {
+      deps.invalidate([changeTag(key)]);
+      deps.forgeChanged(key, threadId);
+    }
+    if (changed.checks) deps.invalidate([checksTag(key)]);
+    if (changed.threads) deps.invalidate([reviewTag(key)]);
+    deps.forgeRead(key);
+  };
+
+  const begin = (key: ChangeKey, reader?: { hostId?: string; threadId?: string }) => {
     const generation = ++sequence;
     const { hostId, threadId } = reader ?? {};
     const scope = forgeScope(key, hostId);
+    if (reader) attempted.set(scope, deps.now());
     return (result: { value: ForgeRead } | { problem: Problem }) => {
+      const at = deps.now();
       if (reader && (scoped.get(scope) ?? 0) < generation) {
         scoped.set(scope, generation);
         const problem = "problem" in result ? result.problem : null;
-        if (store.setForgeProblem(key, hostId, problem)) {
-          if (hostId) deps.hostProblemChanged(key, hostId, threadId);
-          else deps.invalidate([changeTag(key), checksTag(key), reviewTag(key)]);
+        if (store.setForgeProblem(key, hostId, problem, { at, generation })) {
+          notifyProblem(key, hostId, threadId);
         }
       }
-
-      if (!("value" in result) || (published.get(key) ?? 0) >= generation) return;
-      const at = deps.now();
-      const changed = store.setForgeFacets(key, {
-        forge: succeeded(result.value.pullRequest, at),
-        checks: succeeded(result.value.checks, at),
-        threads: succeeded(result.value.threads ?? [], at),
-      });
-      published.set(key, generation);
-      if (changed.forge) {
-        deps.invalidate([changeTag(key)]);
-        deps.forgeChanged(key, threadId);
+      if ("value" in result && (published.get(key) ?? 0) < generation) {
+        publishSuccess(key, generation, at, result.value, hostId, threadId);
       }
-      if (changed.checks) deps.invalidate([checksTag(key)]);
-      if (changed.threads) deps.invalidate([reviewTag(key)]);
-      deps.forgeRead(key);
     };
   };
+
+  /** Shared freshness check across every forge reader for `key` (and optional host scope). */
+  const due = (key: ChangeKey, hostId?: string): boolean => {
+    const scopeAt = attempted.get(forgeScope(key, hostId));
+    const successAt = lastSuccess.get(key);
+    const last =
+      scopeAt === undefined
+        ? successAt
+        : successAt === undefined
+          ? scopeAt
+          : Math.max(scopeAt, successAt);
+    return last === undefined || deps.now() - last >= forgeInterval(store.forge(key, hostId));
+  };
+
+  return Object.assign(begin, { due });
 }
 
 export type BeginForgeRead = ReturnType<typeof createForgePublisher>;
@@ -103,7 +143,6 @@ export function createForgeReads(deps: {
   now: () => number;
 }) {
   const { store } = deps;
-  const attempted = new Map<string, number>();
 
   /** The Change the store places the thread on, with what GitHub needs to find its pull request. */
   function target(threadId: string, placement: Placement) {
@@ -132,9 +171,8 @@ export function createForgeReads(deps: {
       store.rememberChange(threadId, key, placement);
       return deps
         .share(
-          `checkout-forge:${scope}`,
+          `forge-read:${scope}`,
           Effect.gen(function* () {
-            attempted.set(scope, deps.now());
             const publish = deps.beginForgeRead(key, { hostId, threadId });
             const answer = yield* deps.sites
               .pullRequestVia({ ...query, ...knownOpen(store.forge(key)) }, [placement], "only")
@@ -192,11 +230,7 @@ export function createForgeReads(deps: {
   const due = (threadId: string, placement: Placement): boolean => {
     const found = target(threadId, placement);
     if (!found) return false;
-    const last = attempted.get(forgeScope(found.key, placement.hostId));
-    return (
-      last === undefined ||
-      deps.now() - last >= forgeInterval(store.forge(found.key, placement.hostId))
-    );
+    return deps.beginForgeRead.due(found.key, placement.hostId);
   };
 
   return {

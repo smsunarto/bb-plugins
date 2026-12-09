@@ -25,7 +25,6 @@ import type { ChangeDetail, RowState } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { FindingList, fixLabel } from "./findings-card.tsx";
 import { cx, plural, shortId } from "./format.ts";
-import { useNow } from "./page/hooks.ts";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { StateBadge } from "./page/rail.tsx";
 import { STATE_WORDS, type ChangeState } from "../core/status.ts";
@@ -41,7 +40,14 @@ import { checkoutAttributes } from "../core/checkout-work.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { CARD_ACTION_CLASS, Pending } from "./ui.tsx";
+import {
+  CARD_ACTION_CLASS,
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_TARGET_CLASS,
+  Pending,
+  RelativeAge,
+  SourceControlTooltips,
+} from "./ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
@@ -73,7 +79,7 @@ export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
 }
 
 export const CARD =
-  "flex w-full max-w-[576px] min-w-0 flex-col overflow-clip rounded-[8px] border border-solid border-border bg-background text-start font-sans text-foreground";
+  "flex w-full max-w-[576px] min-w-0 flex-col overflow-clip rounded-lg border border-solid border-border bg-background text-start font-sans text-foreground";
 
 export function BranchGlyph() {
   return (
@@ -167,11 +173,14 @@ function CardHeader({
   offline: boolean;
 }) {
   const { row } = detail;
-  const now = useNow();
+  let stale: string | null = null;
+  if (offline) stale = "Offline. This is what bb last read.";
+  else if (detail.problem) stale = `${describeProblem(detail.problem)} This is what bb last read.`;
+  const checkKeys = useMemo(() => [row.key], [row.key]);
   const checks = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "checksForChange",
-    keys: [row.key],
+    keys: checkKeys,
     enabled: visible && row.number !== null,
   });
   const checkRows = checks.data?.[row.key]?.read?.value?.rows ?? [];
@@ -179,22 +188,19 @@ function CardHeader({
   const head = detail.head;
   const moved =
     revision !== null && head !== null && !head.startsWith(revision) && !revision.startsWith(head);
-  let stale: string | null = null;
-  if (offline) stale = "Offline. This is what bb last read.";
-  else if (detail.problem) stale = `${describeProblem(detail.problem)} This is what bb last read.`;
   const size = [
     detail.files !== null ? (
-      <span key="files" className="text-[12px] leading-4 text-muted-foreground">
+      <span key="files" className="text-xs leading-4 text-muted-foreground">
         {plural(detail.files, "file")}
       </span>
     ) : null,
     detail.additions !== null ? (
-      <span key="add" className="font-mono text-[12px] leading-4 text-success-foreground">
+      <span key="add" className="font-mono text-xs leading-4 text-success-foreground">
         +{detail.additions}
       </span>
     ) : null,
     detail.deletions !== null ? (
-      <span key="del" className="font-mono text-[12px] leading-4 text-destructive-text">
+      <span key="del" className="font-mono text-xs leading-4 text-destructive-text">
         −{detail.deletions}
       </span>
     ) : null,
@@ -207,7 +213,7 @@ function CardHeader({
           <StateBadge state={chip.state} label={chip.label} className="h-4 leading-3" />
           {/* A local Change is titled by its branch: the line does not repeat it. */}
           {row.number !== null || row.title !== row.branch ? (
-            <span className="min-w-0 truncate font-mono text-[12px] leading-4 text-muted-foreground">
+            <span className="min-w-0 truncate font-mono text-xs leading-4 text-muted-foreground">
               {row.number !== null ? `#${row.number} · ${row.branch}` : row.branch}
             </span>
           ) : null}
@@ -223,14 +229,14 @@ function CardHeader({
           <ChecksChip rows={checkRows} />
         </div>
         {moved ? (
-          <span className="text-[12px] leading-4 text-muted-foreground" data-testid="sc-card-moved">
+          <span className="text-xs leading-4 text-muted-foreground" data-testid="sc-card-moved">
             The change moved past this revision ({shortId(revision)}); this is its head now,{" "}
             {shortId(head)}.
           </span>
         ) : null}
         {stale ? (
-          <span className="text-[12px] leading-4 text-muted-foreground" data-testid="sc-card-stale">
-            {stale} {readAgo(detail.at, now)}.
+          <span className="text-xs leading-4 text-muted-foreground" data-testid="sc-card-stale">
+            {stale} <RelativeAge active={visible} render={(now) => readAgo(detail.at, now)} />.
           </span>
         ) : null}
       </div>
@@ -250,7 +256,7 @@ function CardMergeProgress({ detail }: { detail: Ready }) {
   return (
     <output
       data-testid="sc-card-merge-progress"
-      className="flex min-h-7 items-center gap-1.5 text-[12px] leading-4 text-muted-foreground"
+      className="flex min-h-7 items-center gap-1.5 text-xs leading-4 text-muted-foreground"
     >
       <Pending pending={phase === "merging"} icon="Check" />
       {phase === "merging" ? `Merging #${row.number}…` : `Merged #${row.number}`}
@@ -343,11 +349,23 @@ function ReadyCard({
         ) : null}
       </div>
       {thread?.sent ? (
-        <output className="px-3 pb-3 text-[12px] leading-4 text-muted-foreground">
-          {thread.sent}
-        </output>
+        <output className="px-3 pb-3 text-xs leading-4 text-muted-foreground">{thread.sent}</output>
       ) : null}
-      {fix.error ? <FieldError className="mx-3 mb-3">{fix.error}</FieldError> : null}
+      {fix.error ? (
+        <div className="mx-3 mb-3 flex min-w-0 items-center gap-2">
+          <FieldError className="min-w-0 flex-1">{fix.error}</FieldError>
+          <CompactButton
+            variant="ghost"
+            size="icon-xs"
+            tone="muted"
+            className={COARSE_ICON_TARGET_CLASS}
+            aria-label="Dismiss error"
+            onClick={fix.dismissError}
+          >
+            <Icon name="X" className="size-3" aria-hidden />
+          </CompactButton>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -368,10 +386,11 @@ export function ChangeCard({
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
   const connection = useRealtimeConnectionState();
+  const keys = useMemo(() => [changeKey], [changeKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeDetail",
-    keys: [changeKey],
+    keys,
     enabled: visible,
   });
   const detail = query.data?.[changeKey];
@@ -382,7 +401,12 @@ export function ChangeCard({
         <CardNote testId="sc-card-failed">
           <AlertDescription>Couldn't read this change. {query.error.message}</AlertDescription>
           <div>
-            <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
+            <CompactButton
+              size="sm"
+              variant="outline"
+              className={COARSE_TARGET_CLASS}
+              onClick={() => void query.refetch()}
+            >
               Try again
             </CompactButton>
           </div>
@@ -428,10 +452,14 @@ export function ChangeDirective({ attributes, message }: PluginMessageDirectiveP
     const entries = parseGroup(attributes);
     return entries?.map((entry) => ({ id: entry.key, entry }));
   }, [attributes]);
-  if (group) return <ChangeGroup items={group} threadId={message.threadId} />;
-  if (attributes.key === undefined && attributes.changes === undefined)
-    return <HandWritten attributes={attributes} threadId={message.threadId} />;
-  return <OneChange attributes={attributes} threadId={message.threadId} />;
+  const content = group ? (
+    <ChangeGroup items={group} threadId={message.threadId} />
+  ) : attributes.key === undefined && attributes.changes === undefined ? (
+    <HandWritten attributes={attributes} threadId={message.threadId} />
+  ) : (
+    <OneChange attributes={attributes} threadId={message.threadId} />
+  );
+  return <SourceControlTooltips>{content}</SourceControlTooltips>;
 }
 
 /**
@@ -474,7 +502,7 @@ function InvalidNote({ children }: { children: string }) {
       data-bb-plugin="source-control"
       data-testid="sc-card-invalid"
       role="note"
-      className="my-1 flex max-w-[576px] min-w-0 items-start gap-1.5 text-[12px] leading-4 text-muted-foreground"
+      className="my-1 flex max-w-[576px] min-w-0 items-start gap-1.5 text-xs leading-4 text-muted-foreground"
     >
       <Icon name="AlertCircle" aria-hidden className="mt-px size-3.5 shrink-0" />
       <span className="min-w-0">{children}</span>

@@ -48,6 +48,8 @@ export function createCheckoutWork(deps: {
   local: Pick<LocalReads, "readWhenDue" | "seen">;
   /** Read the Change's pull request now. */
   readForge: (key: ChangeKey) => Effect.Effect<void>;
+  /** Whether the Change's pull request is due another read. */
+  forgeDue: (key: ChangeKey) => boolean;
   invalidate: (tags: readonly string[]) => void;
 }) {
   const { store } = deps;
@@ -127,8 +129,8 @@ export function createCheckoutWork(deps: {
     deps.invalidate([checkoutWorkTag(key)]);
   };
 
-  /** Read the checkout and its branch's pull request now; announce the card if either moved. */
-  const settle = Effect.fn("settleCheckoutWork")(function* (key: string) {
+  /** Read the checkout and its branch's pull request (when due, or immediately on `force`); announce if moved. */
+  const settle = Effect.fn("settleCheckoutWork")(function* (key: string, force = false) {
     const target = parseCheckoutWorkKey(key);
     if (!target) return;
     if (!store.placement(target.threadId))
@@ -138,7 +140,8 @@ export function createCheckoutWork(deps: {
       // Once a minute while the card shows; a checkout that stays slow waits out its back-off.
       yield* deps.local.readWhenDue(placement);
       const { row } = work(target);
-      if (row.state === "checkout" && row.key) yield* Effect.ignore(deps.readForge(row.key));
+      if (row.state === "checkout" && row.key && (force || deps.forgeDue(row.key)))
+        yield* Effect.ignore(deps.readForge(row.key));
     }
     if (watching.has(key)) announce(key, target);
   });
@@ -195,7 +198,7 @@ export function createCheckoutWork(deps: {
     turnEnded: (threadId: string) =>
       Effect.forEach(
         [...watching.keys()].filter((key) => parseCheckoutWorkKey(key)?.threadId === threadId),
-        settle,
+        (key) => settle(key, true),
         { concurrency: 3, discard: true },
       ),
   };

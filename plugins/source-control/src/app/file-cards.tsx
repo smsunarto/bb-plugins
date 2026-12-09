@@ -93,7 +93,7 @@ export function FileName({ path }: { path: string }) {
 }
 
 const ROW =
-  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 ps-3 pe-3 max-md:pointer-coarse:h-11 text-start text-[12px] leading-4 -outline-offset-2 transition-colors duration-150 hover:bg-surface-raised aria-expanded:bg-surface-raised motion-reduce:transition-none";
+  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 ps-3 pe-3 max-md:pointer-coarse:h-11 text-start text-xs leading-4 -outline-offset-2 transition-colors duration-150 hover:bg-surface-raised aria-expanded:bg-surface-raised motion-reduce:transition-none";
 
 /** One file. Memoized on its change object, so opening one row redraws only two. */
 const FileRow = memo(function FileRow({
@@ -152,7 +152,7 @@ export function FileRows({
         </li>
       ))}
       {more > 0 ? (
-        <li className="border-t border-border-hairline ps-3 pe-3 py-2 text-[12px] leading-4 text-muted-foreground">
+        <li className="border-t border-border-hairline ps-3 pe-3 py-2 text-xs leading-4 text-muted-foreground">
           {more} more {more === 1 ? "file" : "files"} not listed
         </li>
       ) : null}
@@ -162,18 +162,71 @@ export function FileRows({
 
 type Parsed = ReturnType<typeof getSingularPatch>;
 
+const PARSE_CACHE_LIMIT = 256;
+const parseCache = new Map<string, Parsed | null>();
+
 /**
- * Pierre's worker pool keeps a highlighted diff under its `cacheKey`. The key
- * is the patch text itself, not a hash of it: a hash can collide, and then
- * the same path in another commit would draw the old highlight.
+ * Fast, deterministic 128-bit fingerprint of a patch body (4 independent
+ * 32-bit lanes in one pass, zero intermediate allocations). Keeps Pierre's
+ * cacheKey and React fiber keys short instead of pinning megabyte strings.
+ */
+export function patchFingerprint(patch: string): string {
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x9e3779b1 | 0;
+  let h3 = 0x85ebca77 | 0;
+  let h4 = 0xc2b2ae3d | 0;
+  const len = patch.length;
+  for (let i = 0; i < len; i++) {
+    const c = patch.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x27d4eb2d);
+    h2 = (h2 << 13) | (h2 >>> 19);
+    h3 = Math.imul(h3 ^ (c + i), 0x165667b1);
+    h3 = (h3 << 15) | (h3 >>> 17);
+    h4 = Math.imul(h4 ^ (c ^ (i >>> 3)), 0x85ebca6b);
+    h4 = (h4 << 11) | (h4 >>> 21);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 13;
+  h3 ^= h3 >>> 15;
+  h3 = Math.imul(h3, 0x27d4eb2d);
+  h3 ^= h3 >>> 16;
+  h4 ^= h4 >>> 15;
+  h4 = Math.imul(h4, 0x165667b1);
+  h4 ^= h4 >>> 16;
+  return `source-control:${len}:${(h1 >>> 0).toString(16).padStart(8, "0")}:${(h2 >>> 0).toString(16).padStart(8, "0")}:${(h3 >>> 0).toString(16).padStart(8, "0")}:${(h4 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * Parses a single-file patch with Pierre and caches the result in a bounded
+ * LRU keyed by its 128-bit fingerprint, so `undrawableFile()` and `FileCard`
+ * share one parse and Pierre's worker cache never pins raw megabyte patch keys.
  */
 export function parsePatch(patch: string): Parsed | null {
   if (patch === "") return null;
-  try {
-    return { ...getSingularPatch(patch), cacheKey: `source-control:${patch}` };
-  } catch {
-    return null;
+  const cacheKey = patchFingerprint(patch);
+  if (parseCache.has(cacheKey)) {
+    const hit = parseCache.get(cacheKey)!;
+    parseCache.delete(cacheKey);
+    parseCache.set(cacheKey, hit);
+    return hit;
   }
+  let parsed: Parsed | null;
+  try {
+    parsed = { ...getSingularPatch(patch), cacheKey };
+  } catch {
+    parsed = null;
+  }
+  parseCache.set(cacheKey, parsed);
+  if (parseCache.size > PARSE_CACHE_LIMIT) {
+    const oldest = parseCache.keys().next().value;
+    if (oldest !== undefined) parseCache.delete(oldest);
+  }
+  return parsed;
 }
 
 /** A diff too large to show, cut short or left out. */

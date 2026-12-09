@@ -9,6 +9,7 @@
 import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
+import type { Placement } from "../core/change.ts";
 import type { Viewer } from "../core/items.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { createBatches } from "./batches.ts";
@@ -48,6 +49,8 @@ export function createReview(deps: {
   threadForgeHost: (threadId: string) => Effect.Effect<ForgeHost | null>;
   /** Branches named by their checkout's path, from a card's Open review. */
   paths: PathChanges;
+  /** Whether a checkout currently has an active watch lease so signals keep it fresh. */
+  hasActiveLease?: (placement: Placement) => boolean;
 }) {
   const sources = createReviewSources({
     ...deps,
@@ -100,6 +103,7 @@ export function createReview(deps: {
     runsAt: deps.paths.runsAt,
     worktreeHost: deps.worktreeHost,
     viewer: (key) => viewer(key)?.login ?? null,
+    refreshForge: (key) => deps.fork(change.readForge(key)),
     invalidate: deps.invalidate,
     fork: deps.fork,
     now: deps.now,
@@ -157,6 +161,7 @@ export function createReview(deps: {
     retryHost: sources.retryHost,
     checkoutHosts: sources.checkoutHosts,
     watchHost: sources.watchHost,
+    isHostWatched: sources.isHostWatched,
     forgetHost: sources.forgetHost,
     detail: change.detail,
     prLinkDetail: change.prLinkDetail,

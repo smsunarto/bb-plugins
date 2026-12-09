@@ -23,7 +23,11 @@ import { BranchActions, type Dispatch, type Outcome } from "./branch-actions.tsx
 import { MergeButton, repoOfKey, useChangeMerge } from "./merge.tsx";
 import { useOpenReview } from "./open-review.ts";
 import { PullRequestLink } from "./open-pull-request.tsx";
-import { CreatePullRequest } from "./publish.tsx";
+import {
+  CreatePullRequestButton,
+  CreatePullRequestStatus,
+  useCreatePullRequest,
+} from "./publish.tsx";
 import {
   FileDiffCard,
   FileRows,
@@ -36,13 +40,13 @@ import { absoluteTime, cx, plural, shortAge } from "./format.ts";
 import { Badge, badgeVariants, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { cn } from "@bb-plugins/ui/utils";
-import { Hint, MERGED_BADGE, SectionLabel } from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, MERGED_BADGE, RelativeAge, SectionLabel } from "./ui.tsx";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Separator } from "@bb-plugins/ui/separator";
 
 export const CARD =
-  "min-w-0 overflow-hidden rounded-[8px] border border-border-hairline bg-surface-recessed";
+  "min-w-0 overflow-hidden rounded-lg border border-border-hairline bg-surface-recessed";
 // Inside a card: a divider and a muted label, as GitButler heads a sub-list.
 const CARD_LABEL =
   "m-0 flex items-center gap-1 border-t border-border-hairline px-3 py-2 text-[11px] leading-4 font-medium text-muted-foreground";
@@ -104,7 +108,7 @@ export function Rail({
       <span
         className={cx(
           "size-2.5 shrink-0 bg-current",
-          diamond ? "scale-[0.86] rotate-45 rounded-[2px]" : "rounded-full",
+          diamond ? "scale-[0.86] rotate-45 rounded-xs" : "rounded-full",
         )}
       />
       <span className={cx("w-0.5 flex-1", bottom === "dashed" ? DASHED : "bg-current")} />
@@ -138,6 +142,7 @@ function ReviewJump({
         size="xs"
         variant="ghost"
         tone="muted"
+        className={COARSE_TARGET_CLASS}
         data-testid="sc-review-jump"
         onClick={() => openReview({ key: changeKey, tab: "commits", commit: commitId, path })}
       >
@@ -223,7 +228,6 @@ const CommitRow = memo(function CommitRow({
   bottom,
   last,
   open,
-  now,
   onToggle,
   reviewKey,
 }: {
@@ -236,12 +240,10 @@ const CommitRow = memo(function CommitRow({
   bottom: Segment;
   last: boolean;
   open: boolean;
-  now: number;
   onToggle: (key: string) => void;
 }) {
   const title = commit.subject;
   const railTone = commit.conflicted ? "conflicted" : tone;
-  const age = commit.createdAt ? shortAge(commit.createdAt, now) : "";
   return (
     <li className="min-w-0">
       <button
@@ -249,7 +251,7 @@ const CommitRow = memo(function CommitRow({
         className={cx(
           // The card clips outside the row, so the focus outline is drawn inside it.
           "group relative flex w-full min-w-0 cursor-pointer items-stretch text-start text-[13px] leading-5 max-md:pointer-coarse:min-h-11 hover:bg-surface-raised focus-visible:-outline-offset-2 aria-expanded:bg-surface-raised",
-          commit.conflicted && "bg-[color-mix(in_oklab,var(--destructive)_10%,transparent)]",
+          commit.conflicted && "bg-destructive/10",
         )}
         onClick={() => onToggle(commitKey(where, commit.id))}
         aria-expanded={open}
@@ -286,15 +288,15 @@ const CommitRow = memo(function CommitRow({
           >
             {title || "No commit message"}
           </span>
-          {age ? (
+          {commit.createdAt ? (
             <time
-              dateTime={commit.createdAt ?? undefined}
-              title={commit.createdAt ? absoluteTime(commit.createdAt) : undefined}
+              dateTime={commit.createdAt}
+              title={absoluteTime(commit.createdAt)}
               // Out of the row's name, which would otherwise change every minute.
               aria-hidden
               className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
             >
-              {age}
+              <RelativeAge every={30_000} render={(now) => shortAge(commit.createdAt!, now)} />
             </time>
           ) : null}
           <Icon
@@ -346,7 +348,7 @@ function OpenCommit({
           )}
           aria-hidden
         />
-        <div className="relative min-w-0 overflow-hidden rounded-[6px] border border-border-hairline bg-background">
+        <div className="relative min-w-0 overflow-hidden rounded-md border border-border-hairline bg-background">
           <CommitFiles threadId={threadId} commitId={commitId} reviewKey={reviewKey} />
         </div>
       </div>
@@ -381,7 +383,7 @@ function ChangesCard({
   /** Below the files, shown folded or not: the card's own action. */
   footer?: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const toggle = useCallback(
     (path: string) => setExpanded((current) => (current === path ? null : path)),
@@ -389,13 +391,14 @@ function ChangesCard({
   );
   const count = changes.length + more;
   const empty = count === 0;
+  const open = userOpen ?? defaultOpen;
   return (
-    <Collapsible asChild open={open && !empty} onOpenChange={setOpen} disabled={empty}>
+    <Collapsible asChild open={open && !empty} onOpenChange={setUserOpen} disabled={empty}>
       <section className={CARD} aria-label={title} data-testid={testId}>
         <header
           className={cx(
             "flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2",
-            attention && !empty && "bg-[color-mix(in_oklab,var(--warning)_12%,transparent)]",
+            attention && !empty && "bg-warning/12",
           )}
         >
           <CollapsibleTrigger className="flex min-h-6 min-w-0 flex-[1_1_11rem] cursor-pointer max-md:pointer-coarse:min-h-11 items-center gap-2 rounded-sm text-start focus-visible:-outline-offset-2 disabled:cursor-default">
@@ -438,7 +441,7 @@ function ChangesCard({
 const OPEN_UP_TO = 8;
 
 /** Uncommitted files no stack holds. */
-export function UncommittedCard({
+export const UncommittedCard = memo(function UncommittedCard({
   threadId,
   changes,
   more,
@@ -452,6 +455,7 @@ export function UncommittedCard({
   /** Commit, where the reader may write. */
   commit?: ReactNode;
 }) {
+  const count = changes.length + more;
   return (
     <ChangesCard
       footer={commit}
@@ -460,12 +464,12 @@ export function UncommittedCard({
       changes={changes}
       more={more}
       conflicted={conflicted}
-      defaultOpen={changes.length + more <= OPEN_UP_TO}
+      defaultOpen={count > 0 && count <= OPEN_UP_TO}
       attention
       testId="sc-uncommitted"
     />
   );
-}
+});
 
 const PR_LOOK = {
   open: { label: "Open", variant: "success" },
@@ -553,7 +557,7 @@ function CardHeader({
         {/* The square's centre sits on the commit rail's axis below it. */}
         <span
           className={cx(
-            "flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-current",
+            "flex size-4 shrink-0 items-center justify-center rounded-sm bg-current",
             TONE[tone],
           )}
           aria-hidden
@@ -574,42 +578,102 @@ function CardHeader({
   );
 }
 
-/**
- * The thread's own branch's pull request action: Create PR when GitHub has
- * none for it, Merge when it is open and ready. Other branches get neither.
- */
-function prActionFor(
-  threadId: string,
-  reviewKey: ChangeKey | null,
-  branch: Branch,
-  forge: ForgeValue | undefined,
-  busy: boolean,
-): ReactNode {
-  if (forge === null && branch.head !== null && branch.commits.length > 0)
-    return (
-      <CreatePullRequest threadId={threadId} branch={branch.name} head={branch.head} busy={busy} />
-    );
-  if (reviewKey && forge?.state === "open" && !forge.isDraft)
-    return <TabMerge changeKey={reviewKey} forge={forge} />;
-  return null;
+/** Branch actions paired with Create PR so its status row sits below ActionRow without splitting it. */
+function BranchActionsWithCreatePr({
+  threadId,
+  branch,
+  head,
+  ...props
+}: {
+  threadId: string;
+  branch: Branch;
+  head: string;
+  targetHead: string | null;
+  landable: boolean;
+  above: number;
+  pushBlocked: boolean;
+  behind: number;
+  native: boolean;
+  outcome: Outcome | undefined;
+  running: VcsAction["kind"] | null;
+  busy: boolean;
+  dispatch: Dispatch;
+}) {
+  const publish = useCreatePullRequest(threadId, branch.name, head);
+  const prAction = useMemo(
+    () => <CreatePullRequestButton branch={branch.name} busy={props.busy} state={publish} />,
+    [branch.name, props.busy, publish],
+  );
+  const prStatus = useMemo(() => <CreatePullRequestStatus state={publish} />, [publish]);
+  return <BranchActions branch={branch} {...props} prAction={prAction} prStatus={prStatus} />;
 }
 
 /** Merge for the thread's own open pull request, by the Change the tab shows. */
-function TabMerge({ changeKey, forge }: { changeKey: ChangeKey; forge: PullRequest }) {
+const TabMerge = memo(function TabMerge({
+  changeKey,
+  forge,
+}: {
+  changeKey: ChangeKey;
+  forge: PullRequest;
+}) {
   const submit = useChangeMerge();
-  return (
-    <MergeButton
-      submit={submit}
-      target={{
-        changeKey,
-        repo: repoOfKey(changeKey),
-        number: forge.number,
-        title: forge.title,
-        head: forge.headRefOid,
-        base: forge.baseRef,
-      }}
-    />
+  const target = useMemo(
+    () => ({
+      changeKey,
+      repo: repoOfKey(changeKey),
+      number: forge.number,
+      title: forge.title,
+      head: forge.headRefOid,
+      base: forge.baseRef,
+    }),
+    [changeKey, forge.number, forge.title, forge.headRefOid, forge.baseRef],
   );
+  return <MergeButton submit={submit} className={COARSE_TARGET_CLASS} target={target} />;
+});
+
+function BranchCardActions({
+  threadId,
+  reviewKey,
+  branch,
+  forge,
+  readOnly,
+  ...props
+}: {
+  threadId: string;
+  reviewKey: ChangeKey | null;
+  branch: Branch;
+  forge: ForgeValue | undefined;
+  readOnly: boolean;
+  targetHead: string | null;
+  landable: boolean;
+  above: number;
+  pushBlocked: boolean;
+  behind: number;
+  native: boolean;
+  outcome: Outcome | undefined;
+  running: VcsAction["kind"] | null;
+  busy: boolean;
+  dispatch: Dispatch;
+}) {
+  const prAction = useMemo(
+    () =>
+      reviewKey && forge?.state === "open" && !forge.isDraft ? (
+        <TabMerge changeKey={reviewKey} forge={forge} />
+      ) : null,
+    [reviewKey, forge],
+  );
+  if (readOnly) return null;
+  if (forge === null && branch.head !== null && branch.commits.length > 0) {
+    return (
+      <BranchActionsWithCreatePr
+        threadId={threadId}
+        branch={branch}
+        head={branch.head}
+        {...props}
+      />
+    );
+  }
+  return <BranchActions branch={branch} prAction={prAction} {...props} />;
 }
 
 const BranchCard = memo(function BranchCard({
@@ -629,7 +693,6 @@ const BranchCard = memo(function BranchCard({
   dispatch,
   readOnly,
   expanded,
-  now,
   onToggleCommit,
 }: {
   threadId: string;
@@ -654,11 +717,11 @@ const BranchCard = memo(function BranchCard({
   readOnly: boolean;
   /** The open commit's key, when it is one of this card's. */
   expanded: string | null;
-  now: number;
   onToggleCommit: (key: string) => void;
 }) {
   const look = BRANCH_LOOK[branch.status];
   const upstream = branch.upstreamCommits;
+  const showStatusBadge = Boolean(look.label) && (!forge || branch.status === "conflicted");
   return (
     <article className={CARD} aria-label={`Branch ${branch.name}`} data-testid="sc-branch">
       <CardHeader
@@ -667,7 +730,7 @@ const BranchCard = memo(function BranchCard({
         name={branch.name}
         trailing={
           <>
-            {look.label && !forge ? (
+            {showStatusBadge ? (
               <Badge variant={branch.status === "conflicted" ? "destructive" : "outline"}>
                 {look.label}
               </Badge>
@@ -676,22 +739,23 @@ const BranchCard = memo(function BranchCard({
           </>
         }
       />
-      {readOnly ? null : (
-        <BranchActions
-          branch={branch}
-          targetHead={targetHead}
-          landable={last}
-          above={above}
-          pushBlocked={pushBlocked}
-          behind={behind}
-          native={native}
-          outcome={outcome}
-          running={running}
-          busy={busy}
-          dispatch={dispatch}
-          prAction={prActionFor(threadId, reviewKey, branch, forge, busy)}
-        />
-      )}
+      <BranchCardActions
+        threadId={threadId}
+        reviewKey={reviewKey}
+        branch={branch}
+        forge={forge}
+        readOnly={readOnly}
+        targetHead={targetHead}
+        landable={last}
+        above={above}
+        pushBlocked={pushBlocked}
+        behind={behind}
+        native={native}
+        outcome={outcome}
+        running={running}
+        busy={busy}
+        dispatch={dispatch}
+      />
       {/* The label carries the meaning; the amber rail repeats it. */}
       {upstream.length > 0 ? (
         <>
@@ -711,7 +775,6 @@ const BranchCard = memo(function BranchCard({
                 bottom="solid"
                 last={index === upstream.length - 1}
                 open={expanded === commitKey("upstream", commit.id)}
-                now={now}
                 onToggle={onToggleCommit}
               />
             ))}
@@ -719,7 +782,7 @@ const BranchCard = memo(function BranchCard({
         </>
       ) : null}
       {branch.commits.length === 0 && upstream.length === 0 ? (
-        <p className="m-0 border-t border-border-hairline px-3 py-3 text-[12px] leading-4 text-muted-foreground">
+        <p className="m-0 border-t border-border-hairline px-3 py-3 text-xs leading-4 text-muted-foreground">
           No commits yet. Commit on this branch and they appear here.
         </p>
       ) : null}
@@ -744,7 +807,6 @@ const BranchCard = memo(function BranchCard({
                 bottom={last && end ? "dashed" : "solid"}
                 last={end && branch.moreCommits === 0}
                 open={expanded === commitKey("local", commit.id)}
-                now={now}
                 onToggle={onToggleCommit}
               />
             );
@@ -752,7 +814,7 @@ const BranchCard = memo(function BranchCard({
         </ul>
       ) : null}
       {branch.moreCommits > 0 ? (
-        <p className="m-0 border-t border-border-hairline ps-10 pe-3 py-2 text-[12px] leading-4 text-muted-foreground">
+        <p className="m-0 border-t border-border-hairline ps-10 pe-3 py-2 text-xs leading-4 text-muted-foreground">
           {plural(branch.moreCommits, "older commit")} not shown
         </p>
       ) : null}
@@ -773,6 +835,12 @@ function holds(branch: Branch, key: string | null): boolean {
   );
 }
 
+/** Whether any branch in `stack` owns the expanded commit key. */
+export function stackHolds(stack: Stack, key: string | null): boolean {
+  if (key === null) return false;
+  return stack.branches.some((branch) => holds(branch, key));
+}
+
 /** One stack: its label, the files assigned to it, and its branches, top first. */
 export const StackLane = memo(function StackLane({
   threadId,
@@ -789,7 +857,6 @@ export const StackLane = memo(function StackLane({
   dispatch,
   readOnly,
   expanded,
-  now,
   onToggleCommit,
 }: {
   threadId: string;
@@ -808,7 +875,6 @@ export const StackLane = memo(function StackLane({
   dispatch: Dispatch;
   readOnly: boolean;
   expanded: string | null;
-  now: number;
   onToggleCommit: (key: string) => void;
 }) {
   const { branches } = stack;
@@ -850,7 +916,6 @@ export const StackLane = memo(function StackLane({
                 dispatch={dispatch}
                 readOnly={readOnly}
                 expanded={holds(branch, expanded) ? expanded : null}
-                now={now}
                 onToggleCommit={onToggleCommit}
               />
               {last ? null : <Connector tone={BRANCH_LOOK[branch.status].tone} />}

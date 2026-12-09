@@ -10,7 +10,13 @@
  * again, so a user's read never has to fail first to discover a site.
  */
 import { Effect, Schema } from "effect";
-import { problemSchema, type ForgeRead, type ForgeResult, type Problem } from "../core/change.ts";
+import {
+  describeProblem,
+  problemSchema,
+  type ForgeRead,
+  type ForgeResult,
+  type Problem,
+} from "../core/change.ts";
 import type { ForgeAccount, HostFailure } from "../contract/host.ts";
 import { runReviewRead, type ReviewAnswer, type ReviewRead } from "../forge/review.ts";
 import { FORGE_DEADLINE_MS } from "../core/deadlines.ts";
@@ -32,10 +38,18 @@ import {
   type PullRequestQuery,
 } from "../forge/github.ts";
 
+import { boundedCache } from "./bounded-cache.ts";
+
 export const SERVER_SITE_NAME = "the bb server";
 const PROBE_TTL_MS = 5 * 60_000;
+/** Failed or empty probes expire quickly so transient hiccups or fresh logins recover fast. */
+export const NEGATIVE_PROBE_TTL_MS = 15_000;
+/** Shared per-(host, login) pause after a GitHub rate-limit refusal when no reset time is given. */
+export const RATE_LIMIT_COOLDOWN_MS = 60_000;
 /** A merge may take GitHub longer than a read; past this its outcome is unknown. */
 export const MERGE_DEADLINE_MS = 60_000;
+const SEEN_MAX = 1_024;
+const RATE_LIMIT_MAX = 256;
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: HostFailure };
 
@@ -131,7 +145,8 @@ function noImage(
 
 /** Where a call runs and as whom. `hostId` null: the bb server. */
 type Access = { hostId: string | null; site: string; account: { login: string; active: boolean } };
-type Probe = { accounts: string[]; at: number };
+type Probe = { accounts: string[]; at: number; ok: boolean; ttlMs: number };
+type ProbeSource = { accesses: Access[]; probeFailed: boolean };
 /** A machine a forge read can run on: a checkout's host, with or without the checkout. */
 export type ForgeHost = { hostId: string; hostName: string };
 type Placement = ForgeHost;
@@ -220,20 +235,32 @@ const reviewVia = (
         unreachable,
       );
 
+const TIMEOUT_MESSAGE = /timed? ?out|i\/o timeout|did not answer/i;
+
 /** Why a background read failed, from the code its site refused with. */
-function refusedReason(code: string): BackgroundReason {
+function refusedReason(code: string, message = ""): BackgroundReason {
   if (code === "not-found") return "gone";
   if (code === "rate-limited") return "rate-limited";
+  if (code === "failed" && TIMEOUT_MESSAGE.test(message)) return "away";
   if (code === "failed" || code === "forbidden") return "failed";
   return "away";
 }
 
 /** Why a background read with no account named failed, from the first-that-sees problem. */
-function problemReason(problem: { kind: string; detail?: string }): BackgroundReason {
+function problemReason(
+  problem: { kind: string; detail?: string },
+  probeFailed = false,
+): BackgroundReason {
   if (problem.kind === "rate-limited") return "rate-limited";
-  if (problem.kind === "failed") return "failed";
-  if (problem.kind === "auth" && problem.detail?.startsWith("No signed-in GitHub account can see"))
-    return "gone";
+  if (problem.kind === "failed") {
+    return problem.detail && TIMEOUT_MESSAGE.test(problem.detail) ? "away" : "failed";
+  }
+  if (
+    problem.kind === "auth" &&
+    problem.detail?.startsWith("No signed-in GitHub account can see")
+  ) {
+    return probeFailed ? "away" : "gone";
+  }
   return "away";
 }
 
@@ -284,61 +311,161 @@ const mergeVia = (asAccount: AsAccount, host: HostForge, access: Access, write: 
         host.merge(access.hostId!, { ...write, account: access.account }, signal),
       );
 
+/** Waits on a shared in-flight promise without aborting it when one waiter interrupts. */
+function joinPromise<T>(promise: Promise<T>): Effect.Effect<T> {
+  return Effect.callback<T>((resume) => {
+    let active = true;
+    void promise.then((value) => {
+      if (active) resume(Effect.succeed(value));
+      return undefined;
+    });
+    return Effect.sync(() => {
+      active = false;
+    });
+  });
+}
+
 /**
  * The signed-in `gh` accounts on the server and on each host, probed at most
- * once per PROBE_TTL_MS. An unreachable site has no accounts until asked again.
+ * once per PROBE_TTL_MS on clean non-empty success, and per NEGATIVE_PROBE_TTL_MS
+ * on empty or failed probes. Concurrent callers coalesce onto one probe.
  */
 function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () => number }) {
   let server: Probe | null = null;
   const hosts = new Map<string, Probe>();
+  let serverInflight: Promise<Probe> | null = null;
+  const hostInflight = new Map<string, Promise<Probe>>();
+
   const fresh = (probe: Probe | null | undefined): probe is Probe =>
-    !!probe && deps.now() - probe.at < PROBE_TTL_MS;
+    !!probe && deps.now() - probe.at < probe.ttlMs;
 
-  const serverAccounts = Effect.suspend(() => {
-    if (fresh(server)) return Effect.succeed(server.accounts);
-    return Effect.tryPromise((signal) => readAccounts(deps.serverExec, signal)).pipe(
-      Effect.orElseSucceed((): string[] => []),
-      Effect.tap((accounts) =>
-        Effect.sync(() => {
-          server = { accounts, at: deps.now() };
-        }),
-      ),
-    );
-  });
+  const toAccesses = (hostId: string | null, site: string, logins: readonly string[]): Access[] =>
+    logins.map((login, index): Access => ({
+      hostId,
+      site,
+      account: { login, active: index === 0 },
+    }));
 
-  const hostAccounts = (hostId: string) =>
+  const probeServer = (): Promise<Probe> => {
+    if (serverInflight) return serverInflight;
+    const prior = server;
+    const work = readAccounts(deps.serverExec, AbortSignal.timeout(FORGE_DEADLINE_MS))
+      .then((accounts): Probe => ({
+        accounts,
+        at: deps.now(),
+        ok: true,
+        ttlMs: accounts.length > 0 ? PROBE_TTL_MS : NEGATIVE_PROBE_TTL_MS,
+      }))
+      .catch((): Probe => ({
+        // Retain last-known accounts briefly across transient failures rather than poisoning to [].
+        accounts: prior && prior.accounts.length > 0 ? prior.accounts : [],
+        at: deps.now(),
+        ok: false,
+        ttlMs: NEGATIVE_PROBE_TTL_MS,
+      }))
+      .then((result) => {
+        if (serverInflight === work) {
+          server = result;
+          serverInflight = null;
+        }
+        return result;
+      });
+    serverInflight = work;
+    return work;
+  };
+
+  const probeHost = (hostId: string): Promise<Probe> => {
+    const running = hostInflight.get(hostId);
+    if (running) return running;
+    const prior = hosts.get(hostId);
+    const work = deps.host
+      .accounts(hostId, AbortSignal.timeout(FORGE_DEADLINE_MS))
+      .then((answer): { probe: Probe; cache: boolean } => {
+        if (answer.ok) {
+          const { accounts } = answer.value;
+          return {
+            cache: true,
+            probe: {
+              accounts,
+              at: deps.now(),
+              ok: true,
+              ttlMs: accounts.length > 0 ? PROBE_TTL_MS : NEGATIVE_PROBE_TTL_MS,
+            },
+          };
+        }
+        return {
+          cache: true,
+          probe: {
+            accounts: prior && prior.accounts.length > 0 ? prior.accounts : [],
+            at: deps.now(),
+            ok: false,
+            ttlMs: NEGATIVE_PROBE_TTL_MS,
+          },
+        };
+      })
+      .catch((): { probe: Probe; cache: boolean } => ({
+        // An unreachable/offline host is not cached: ask again on the next read once it reconnects.
+        cache: false,
+        probe: { accounts: [], at: deps.now(), ok: false, ttlMs: 0 },
+      }))
+      .then(({ probe, cache }) => {
+        if (hostInflight.get(hostId) === work) {
+          if (cache) hosts.set(hostId, probe);
+          else hosts.delete(hostId);
+          hostInflight.delete(hostId);
+        }
+        return probe;
+      });
+    hostInflight.set(hostId, work);
+    return work;
+  };
+
+  const serverProbe = Effect.suspend(() =>
+    fresh(server) ? Effect.succeed(server) : joinPromise(probeServer()),
+  );
+
+  const hostProbe = (hostId: string) =>
     Effect.suspend(() => {
       const known = hosts.get(hostId);
-      if (fresh(known)) return Effect.succeed(known.accounts);
-      return Effect.tryPromise((signal) => deps.host.accounts(hostId, signal)).pipe(
-        Effect.map((answer) => (answer.ok ? answer.value.accounts : [])),
-        Effect.tap((accounts) =>
-          Effect.sync(() => hosts.set(hostId, { accounts, at: deps.now() })),
-        ),
-        // An unreachable host is not a site now; ask again on the next read.
-        Effect.orElseSucceed((): string[] => []),
-      );
+      return fresh(known) ? Effect.succeed(known) : joinPromise(probeHost(hostId));
     });
 
-  const serverAccesses = serverAccounts.pipe(
-    Effect.map((logins) =>
-      logins.map((login, index): Access => ({
-        hostId: null,
-        site: SERVER_SITE_NAME,
-        account: { login, active: index === 0 },
-      })),
-    ),
+  const serverSource: Effect.Effect<ProbeSource> = serverProbe.pipe(
+    Effect.map((probe) => ({
+      accesses: toAccesses(null, SERVER_SITE_NAME, probe.accounts),
+      probeFailed: !probe.ok,
+    })),
   );
-  const hostAccesses = (placement: Placement) =>
-    hostAccounts(placement.hostId).pipe(
-      Effect.map((logins) =>
-        logins.map((login, index): Access => ({
-          hostId: placement.hostId,
-          site: placement.hostName,
-          account: { login, active: index === 0 },
-        })),
-      ),
+  const hostSource = (placement: Placement): Effect.Effect<ProbeSource> =>
+    hostProbe(placement.hostId).pipe(
+      Effect.map((probe) => ({
+        accesses: toAccesses(placement.hostId, placement.hostName, probe.accounts),
+        probeFailed: !probe.ok,
+      })),
     );
+
+  const serverAccesses = serverSource.pipe(Effect.map((source) => source.accesses));
+  const hostAccesses = (placement: Placement) =>
+    hostSource(placement).pipe(Effect.map((source) => source.accesses));
+
+  const mergeUnique = (lists: readonly Access[]): Access[] => {
+    const byLogin = new Map<string, Access>();
+    for (const access of lists)
+      if (!byLogin.has(access.account.login)) byLogin.set(access.account.login, access);
+    return [...byLogin.values()];
+  };
+
+  /** Cached accounts without waiting on any probe: server's (if cached), then each host's. */
+  const cachedAccounts = (placements: readonly Placement[]): Access[] => {
+    const all: Access[] = [];
+    if (server) all.push(...toAccesses(null, SERVER_SITE_NAME, server.accounts));
+    for (const placement of uniqueHosts(placements)) {
+      const known = hosts.get(placement.hostId);
+      if (!known) continue;
+      all.push(...toAccesses(placement.hostId, placement.hostName, known.accounts));
+    }
+    return mergeUnique(all);
+  };
 
   /**
    * Every account the page can read an inbox as: the server's, then those
@@ -346,23 +473,14 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
    */
   const knownAccounts = (placements: readonly Placement[]) =>
     serverAccesses.pipe(
-      Effect.map((server) => {
-        const all = [...server];
+      Effect.map((serverList) => {
+        const all = [...serverList];
         for (const placement of uniqueHosts(placements)) {
           const known = hosts.get(placement.hostId);
           if (!fresh(known)) continue;
-          known.accounts.forEach((login, index) =>
-            all.push({
-              hostId: placement.hostId,
-              site: placement.hostName,
-              account: { login, active: index === 0 },
-            }),
-          );
+          all.push(...toAccesses(placement.hostId, placement.hostName, known.accounts));
         }
-        const byLogin = new Map<string, Access>();
-        for (const access of all)
-          if (!byLogin.has(access.account.login)) byLogin.set(access.account.login, access);
-        return [...byLogin.values()];
+        return mergeUnique(all);
       }),
     );
 
@@ -371,23 +489,59 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
     Effect.gen(function* () {
       const stale = uniqueHosts(placements).filter((each) => !fresh(hosts.get(each.hostId)));
       if (stale.length === 0) return false;
-      const found = yield* Effect.forEach(stale, (each) => hostAccounts(each.hostId), {
+      const found = yield* Effect.forEach(stale, (each) => hostProbe(each.hostId), {
         concurrency: 3,
       });
-      return found.some((logins) => logins.length > 0);
+      return found.some((probe) => probe.accounts.length > 0);
+    });
+
+  const signature = (list: readonly Access[]) =>
+    list
+      .map((each) => `${each.hostId ?? ""}:${each.account.login}:${each.account.active}`)
+      .join(",");
+
+  /** Refresh stale server and host probes in the background; true when the known accounts changed. */
+  const probeSites = (placements: readonly Placement[]) =>
+    Effect.gen(function* () {
+      const before = signature(cachedAccounts(placements));
+      const staleHosts = uniqueHosts(placements).filter((each) => !fresh(hosts.get(each.hostId)));
+      const needServer = !fresh(server);
+      if (!needServer && staleHosts.length === 0) return false;
+      yield* Effect.all(
+        [
+          needServer ? serverProbe : Effect.void,
+          staleHosts.length > 0
+            ? Effect.forEach(staleHosts, (each) => hostProbe(each.hostId), {
+                concurrency: 3,
+                discard: true,
+              })
+            : Effect.void,
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
+      return signature(cachedAccounts(placements)) !== before;
     });
 
   return {
     serverAccesses,
     hostAccesses,
+    serverSource,
+    hostSource,
+    cachedAccounts,
     knownAccounts,
     probeHosts,
-    /** Whether the host answered its account probe lately; an unreachable one has not. */
-    answered: (hostId: string) => fresh(hosts.get(hostId)),
+    probeSites,
+    /** Whether the host answered its account probe cleanly lately; an unreachable one has not. */
+    answered: (hostId: string) => {
+      const known = hosts.get(hostId);
+      return fresh(known) && known.ok;
+    },
     /** Forget every probe, as an explicit retry does. */
     reset() {
       server = null;
+      serverInflight = null;
       hosts.clear();
+      hostInflight.clear();
     },
   };
 }
@@ -403,37 +557,132 @@ function expectReviewAnswer<K extends ReviewAnswer["kind"], T>(
 }
 
 function buildReadSources(
-  serverAccesses: Effect.Effect<Access[]>,
-  hostAccesses: (host: ForgeHost) => Effect.Effect<Access[]>,
+  serverSource: Effect.Effect<ProbeSource>,
+  hostSource: (host: ForgeHost) => Effect.Effect<ProbeSource>,
   placements: readonly Placement[],
   fallbackHost?: Effect.Effect<Placement | null>,
-) {
-  const sources = [serverAccesses, ...uniqueHosts(placements).map(hostAccesses)];
+): Effect.Effect<ProbeSource>[] {
+  const sources: Effect.Effect<ProbeSource>[] = [
+    serverSource,
+    ...uniqueHosts(placements).map(hostSource),
+  ];
   if (fallbackHost) {
     sources.push(
-      fallbackHost.pipe(Effect.flatMap((host) => (host ? hostAccesses(host) : Effect.succeed([])))),
+      fallbackHost.pipe(
+        Effect.flatMap((host) =>
+          host ? hostSource(host) : Effect.succeed({ accesses: [], probeFailed: false }),
+        ),
+      ),
     );
   }
   return sources;
 }
 
+class FirstFailed extends Schema.TaggedError<FirstFailed>()("FirstFailed", {
+  problem: problemValue,
+  probeFailed: Schema.Boolean,
+}) {}
+
+function createRateLimitGuard(now: () => number) {
+  const rateLimits = boundedCache<string, { until: number; message: string }>(RATE_LIMIT_MAX);
+  const rateKey = (access: Access) =>
+    `${access.hostId ?? "server"}\0${access.account.login.toLowerCase()}`;
+  const noteRateLimited = (access: Access, until: number, message: string) => {
+    const key = rateKey(access);
+    const existing = rateLimits.get(key);
+    const nextUntil = existing ? Math.max(existing.until, until) : until;
+    rateLimits.set(key, { until: nextUntil, message });
+  };
+  const guarded = <T>(
+    access: Access,
+    run: Effect.Effect<T, SiteRefused>,
+  ): Effect.Effect<T, SiteRefused> =>
+    Effect.suspend(() => {
+      const key = rateKey(access);
+      const limited = rateLimits.get(key);
+      if (limited) {
+        if (now() < limited.until) {
+          return Effect.fail(
+            new SiteRefused({ code: "rate-limited", message: limited.message, site: access.site }),
+          );
+        }
+        rateLimits.delete(key);
+      }
+      return run.pipe(
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            if (
+              typeof value === "object" &&
+              value !== null &&
+              "kind" in value &&
+              value.kind === "watch" &&
+              "read" in value
+            ) {
+              const pausedUntil = (value as Extract<ReviewAnswer, { kind: "watch" }>).read
+                .pausedUntil;
+              if (pausedUntil !== null && pausedUntil > now()) {
+                noteRateLimited(
+                  access,
+                  pausedUntil,
+                  "GitHub GraphQL rate limit is low; waiting for reset.",
+                );
+              }
+            }
+          }),
+        ),
+        Effect.tapError((refused) =>
+          Effect.sync(() => {
+            if (refused.code === "rate-limited") {
+              noteRateLimited(access, now() + RATE_LIMIT_COOLDOWN_MS, refused.message);
+            }
+          }),
+        ),
+      );
+    });
+  return { guarded };
+}
+
+function makeReadAt(
+  asAccount: AsAccount,
+  host: HostForge,
+  guarded: <T>(access: Access, run: Effect.Effect<T, SiteRefused>) => Effect.Effect<T, SiteRefused>,
+) {
+  return (access: Access, query: PullRequestQuery) =>
+    guarded(
+      access,
+      access.hostId === null
+        ? Effect.tryPromise({
+            try: (signal) =>
+              readPullRequest(
+                asAccount(access.account.login, access.account.active),
+                query,
+                signal,
+              ),
+            catch: (error) => ghRefused(access.site, error),
+          })
+        : hostAnswer(access, (signal) =>
+            host.pullRequest(access.hostId!, { ...query, account: access.account }, signal),
+          ),
+    );
+}
+
 export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now: () => number }) {
   /** The access that last read each repository. */
-  const seen = new Map<string, Access>();
+  const seen = boundedCache<string, Access>(SEEN_MAX);
+  const { guarded } = createRateLimitGuard(deps.now);
   const asAccount = accountExec(deps.serverExec, deps.now);
+  const readAt = makeReadAt(asAccount, deps.host, guarded);
   const probes = createAccountProbes(deps);
-  const { serverAccesses, hostAccesses, knownAccounts, probeHosts } = probes;
-
-  const readAt = (access: Access, query: PullRequestQuery) =>
-    access.hostId === null
-      ? Effect.tryPromise({
-          try: (signal) =>
-            readPullRequest(asAccount(access.account.login, access.account.active), query, signal),
-          catch: (error) => ghRefused(access.site, error),
-        })
-      : hostAnswer(access, (signal) =>
-          deps.host.pullRequest(access.hostId!, { ...query, account: access.account }, signal),
-        );
+  const {
+    serverAccesses,
+    hostAccesses,
+    serverSource,
+    hostSource,
+    cachedAccounts,
+    knownAccounts,
+    probeHosts,
+    probeSites,
+  } = probes;
 
   /** The account that read the repository: every write on it runs as that one, never another. */
   const writerFor = (query: PullRequestQuery, placements: readonly Placement[]) =>
@@ -451,12 +700,14 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
 
   /**
    * The first access that can see the repository: the one that read it last,
-   * else each of `sources` in order. Only "this account cannot see it" moves
-   * on; any other refusal is the answer.
+   * else each of `sources` in order. Accounts that cannot see it, are signed
+   * out, or are rate-limited let remaining accounts/sites try before returning
+   * the refusal; returns `{ value, access }` directly so callers never race
+   * with `seen` eviction.
    */
   const firstThatSees = <T>(
     repo: string,
-    sources: readonly Effect.Effect<Access[]>[],
+    sources: readonly Effect.Effect<ProbeSource>[],
     run: (access: Access) => Effect.Effect<T, SiteRefused>,
     nowhere: Problem,
     /** Whether the access that read the repository last may be tried first. */
@@ -464,6 +715,13 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
   ) =>
     Effect.gen(function* () {
       const tried: Access[] = [];
+      let deferred: SiteRefused | null = null;
+      let anyProbeFailed = false;
+      const deferRefusal = (refused: SiteRefused) => {
+        if (!deferred || (deferred.code !== "rate-limited" && refused.code === "rate-limited")) {
+          deferred = refused;
+        }
+      };
       const attempt = Effect.fnUntraced(function* (access: Access) {
         if (tried.some((done) => sameAccess(done, access))) return null;
         tried.push(access);
@@ -476,30 +734,49 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
                 (tried.length > 1 ? `; ${tried.length - 1} other account(s) cannot see it.` : "."),
             );
           seen.set(repo, access);
-          return { value: answer.success };
+          return { value: answer.success, access };
         }
+        const { code } = answer.failure;
         // Kept through transient refusals, so the next read tries the same account first.
-        if (accessLost(answer.failure.code) && sameAccess(access, seen.get(repo) ?? access))
-          seen.delete(repo);
-        if (!invisible(answer.failure.code))
-          return yield* unavailable(refusedProblem(answer.failure));
-        return null;
+        if (accessLost(code) && sameAccess(access, seen.get(repo) ?? access)) seen.delete(repo);
+        if (invisible(code)) return null;
+        if (code === "unauthenticated" || code === "rate-limited") {
+          deferRefusal(answer.failure);
+          return null;
+        }
+        return yield* new FirstFailed({
+          problem: refusedProblem(answer.failure),
+          probeFailed: anyProbeFailed,
+        });
       });
       const last = seen.get(repo);
       if (last && mayTry(last)) {
         const read = yield* attempt(last);
-        if (read) return read.value;
+        if (read) return read;
       }
-      for (const source of sources)
-        for (const access of yield* source) {
+      for (const source of sources) {
+        const result = yield* source;
+        if (result.probeFailed) anyProbeFailed = true;
+        for (const access of result.accesses) {
           const read = yield* attempt(access);
-          if (read) return read.value;
+          if (read) return read;
         }
-      if (tried.length === 0) return yield* unavailable(nowhere);
-      return yield* unavailable({
-        kind: "auth",
-        site: tried.at(-1)!.site,
-        detail: `No signed-in GitHub account can see ${repo}.`,
+      }
+      if (deferred) {
+        return yield* new FirstFailed({
+          problem: refusedProblem(deferred),
+          probeFailed: anyProbeFailed,
+        });
+      }
+      if (tried.length === 0)
+        return yield* new FirstFailed({ problem: nowhere, probeFailed: anyProbeFailed });
+      return yield* new FirstFailed({
+        problem: {
+          kind: "auth",
+          site: tried.at(-1)!.site,
+          detail: `No signed-in GitHub account can see ${repo}.`,
+        },
+        probeFailed: anyProbeFailed,
       });
     });
 
@@ -526,18 +803,21 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
     withinDeadline(
       firstThatSees(
         repoName(query),
-        buildReadSources(serverAccesses, hostAccesses, placements, fallbackHost),
+        buildReadSources(serverSource, hostSource, placements, fallbackHost),
         (access) => readAt(access, query),
         { kind: "no-site", host: placements[0]?.hostName ?? SERVER_SITE_NAME },
         (access) =>
           scope === "any" ||
           access.hostId === null ||
           placements.some((each) => each.hostId === access.hostId),
+      ).pipe(
+        Effect.map((found) => found.value),
+        Effect.mapError((err) => unavailable(err.problem)),
       ),
     );
 
-  const reviewAt = (access: Access, read: ReviewRead) =>
-    reviewVia(asAccount, deps.host, access, read);
+  const reviewAt = (access: Access, read: ReviewRead, unreachable: "failed" | "away" = "failed") =>
+    guarded(access, reviewVia(asAccount, deps.host, access, read, unreachable));
 
   /**
    * A pull request's files or commits: the account that read the repository
@@ -551,9 +831,12 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
     withinDeadline(
       firstThatSees(
         repoName(read),
-        [serverAccesses, ...uniqueHosts(placements).map(hostAccesses)],
+        [serverSource, ...uniqueHosts(placements).map(hostSource)],
         (access) => reviewAt(access, read),
         { kind: "no-site", host: placements[0]?.hostName ?? SERVER_SITE_NAME },
+      ).pipe(
+        Effect.map((found) => found.value),
+        Effect.mapError((err) => unavailable(err.problem)),
       ),
     );
 
@@ -631,8 +914,12 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
       }),
     );
 
-  /** Where `login` is signed in: the server first, then each host in `placements`. */
-  const accessFor = (login: string, placements: readonly Placement[]) =>
+  /** Where `login` is signed in: the server first, then each host in `placements`, else `fallbackHost`. */
+  const accessFor = (
+    login: string,
+    placements: readonly Placement[],
+    fallbackHost?: Effect.Effect<Placement | null>,
+  ) =>
     Effect.gen(function* () {
       const want = login.toLowerCase();
       const match = (accesses: Access[]) =>
@@ -642,6 +929,13 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
       for (const placement of uniqueHosts(placements)) {
         const found = match(yield* hostAccesses(placement));
         if (found) return found;
+      }
+      if (fallbackHost) {
+        const host = yield* fallbackHost;
+        if (host && !placements.some((each) => each.hostId === host.hostId)) {
+          const found = match(yield* hostAccesses(host));
+          if (found) return found;
+        }
       }
       return null;
     });
@@ -664,54 +958,77 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
   ): Effect.Effect<SiteOutcome<ReviewAnswer>> =>
     Effect.gen(function* () {
       if (login === null) {
-        const answer = yield* withinDeadline(
-          firstThatSees(
-            repoName({ repo }),
-            buildReadSources(serverAccesses, hostAccesses, placements, fallbackHost),
-            (access) => reviewAt(access, read),
-            { kind: "no-site", host: placements[0]?.hostName ?? SERVER_SITE_NAME },
-            (access) =>
-              scope === "any" ||
-              access.hostId === null ||
-              placements.some((each) => each.hostId === access.hostId),
-          ),
-        ).pipe(Effect.result);
+        const answer = yield* firstThatSees(
+          repoName({ repo }),
+          buildReadSources(serverSource, hostSource, placements, fallbackHost),
+          (access) => reviewAt(access, read, "away"),
+          { kind: "no-site", host: placements[0]?.hostName ?? SERVER_SITE_NAME },
+          (access) =>
+            scope === "any" ||
+            access.hostId === null ||
+            placements.some((each) => each.hostId === access.hostId),
+        ).pipe(
+          Effect.timeoutOrElse({
+            duration: FORGE_DEADLINE_MS,
+            orElse: () =>
+              Effect.fail(
+                new FirstFailed({
+                  problem: {
+                    kind: "failed",
+                    site: "GitHub",
+                    detail: `GitHub did not answer within ${FORGE_DEADLINE_MS / 1000} s.`,
+                  },
+                  probeFailed: true,
+                }),
+              ),
+          }),
+          Effect.result,
+        );
         if (answer._tag === "Success") {
-          const access = seen.get(repoName({ repo }));
-          return access
-            ? { ok: true as const, value: answer.success, login: access.account.login }
-            : { ok: false as const, reason: "away" as const, message: "No account read it." };
+          return {
+            ok: true as const,
+            value: answer.success.value,
+            login: answer.success.access.account.login,
+          };
         }
-        const { problem } = answer.failure;
+        const { problem, probeFailed } = answer.failure;
         return {
           ok: false as const,
-          reason: problemReason(problem),
-          message: "detail" in problem ? problem.detail : `${problem.kind}`,
+          reason: problemReason(problem, probeFailed),
+          message: "detail" in problem ? problem.detail : describeProblem(problem),
         };
       }
-      const access = yield* accessFor(login, placements);
-      if (!access)
-        return {
-          ok: false as const,
-          reason: "away" as const,
-          message: `${login} is not signed in to gh on the bb server${placements[0] ? ` or ${placements[0].hostName}` : ""} right now.`,
-        };
-      // A host that does not answer is away: the job waits for it rather than ending.
-      const run = reviewVia(asAccount, deps.host, access, read, "away");
-      const answer = yield* run.pipe(
+      // Both finding the site for `login` and reading on it share one deadline.
+      const answer = yield* Effect.gen(function* () {
+        const access = yield* accessFor(login, placements, fallbackHost);
+        if (!access) {
+          return yield* new SiteRefused({
+            code: "away",
+            site: placements[0]?.hostName ?? SERVER_SITE_NAME,
+            message: `${login} is not signed in to gh on the bb server${placements[0] ? ` or ${placements[0].hostName}` : ""} right now.`,
+          });
+        }
+        // A host that does not answer is away: the job waits for it rather than ending.
+        const value = yield* reviewAt(access, read, "away");
+        return { value, login: access.account.login };
+      }).pipe(
         Effect.timeoutOrElse({
           duration: FORGE_DEADLINE_MS,
           orElse: () =>
             Effect.fail(
-              new SiteRefused({ code: "away", message: "No answer in time.", site: access.site }),
+              new SiteRefused({
+                code: "away",
+                message: "No answer in time.",
+                site: placements[0]?.hostName ?? SERVER_SITE_NAME,
+              }),
             ),
         }),
         Effect.result,
       );
       if (answer._tag === "Success")
-        return { ok: true as const, value: answer.success, login: access.account.login };
+        return { ok: true as const, value: answer.success.value, login: answer.success.login };
       const { code, message } = answer.failure;
-      return { ok: false as const, reason: refusedReason(code), message };
+      return { ok: false as const, reason: refusedReason(code, message), message };
     });
 
   /**
@@ -729,7 +1046,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
             kind: "no-site",
             host: placement?.hostName ?? SERVER_SITE_NAME,
           });
-        return yield* writeAt(asAccount, deps.host, access, state).pipe(
+        return yield* guarded(access, writeAt(asAccount, deps.host, access, state)).pipe(
           Effect.mapError((refused) => unavailable(refusedProblem(refused))),
         );
       }),
@@ -740,10 +1057,14 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
     );
 
   return {
+    /** Accounts already cached on the server and hosts, without waiting on any probe. */
+    cachedAccounts: (placements: readonly Placement[]) =>
+      cachedAccounts(placements).map(toSiteAccount),
     /** Accounts the page can read an inbox as, without waiting on a host. */
     knownAccounts: (placements: readonly Placement[]) =>
       knownAccounts(placements).pipe(Effect.map((accesses) => accesses.map(toSiteAccount))),
     probeHosts,
+    probeSites,
     inbox,
     repoRead,
     imageRead,
@@ -763,7 +1084,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
       withinDeadline(
         Effect.gen(function* () {
           const access = yield* writerFor(write, placements);
-          return yield* submitAt(asAccount, deps.host, access, write).pipe(
+          return yield* guarded(access, submitAt(asAccount, deps.host, access, write)).pipe(
             Effect.mapError((refused) => unavailable(refusedProblem(refused))),
           );
         }),
@@ -806,7 +1127,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
             kind: "no-site",
             host: placements[0]?.hostName ?? SERVER_SITE_NAME,
           });
-        return yield* mergeVia(asAccount, deps.host, access, write).pipe(
+        return yield* guarded(access, mergeVia(asAccount, deps.host, access, write)).pipe(
           Effect.mapError((refused) => unavailable(refusedProblem(refused))),
           Effect.timeoutOrElse({
             duration: MERGE_DEADLINE_MS,

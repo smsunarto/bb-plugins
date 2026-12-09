@@ -7,7 +7,8 @@
  */
 import { access } from "node:fs/promises";
 import { experimental_spawnHostProcess as spawnHostProcess } from "@get-bb/plugin-sdk/process";
-import { ownProcess } from "./repository-state.ts";
+import { Semaphore } from "./pool.ts";
+import { knownCommonDir, ownProcess, realPathOf } from "./repository-state.ts";
 
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 /** How long a command may run before it is stopped, unless the call says otherwise. */
@@ -16,6 +17,8 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const NETWORK_TIMEOUT_MS = 5 * 60_000;
 /** How long a stopped command's processes get to exit on SIGTERM before SIGKILL. */
 const KILL_GRACE_MS = 2_000;
+/** Maximum concurrent read-only git/status subprocesses on this host. */
+const MAX_CONCURRENT_READS = 16;
 /**
  * Each command runs in its own process group, so stopping it also stops the
  * helpers it started (ssh, hooks, aliases, credential helpers). Windows has
@@ -23,6 +26,101 @@ const KILL_GRACE_MS = 2_000;
  */
 const PROCESS_GROUPS = process.platform !== "win32";
 const NETWORK_COMMANDS = new Set(["fetch", "push", "pull", "clone", "ls-remote", "lfs"]);
+const BUT_NETWORK_COMMANDS = new Set(["fetch", "push", "pull", "land"]);
+const GIT_TWO_ARG_OPTS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace"]);
+const GIT_ONE_ARG_FLAGS = new Set([
+  "--literal-pathspecs",
+  "--glob-pathspecs",
+  "--noglob-pathspecs",
+  "--icase-pathspecs",
+  "--no-pager",
+  "-p",
+  "--paginate",
+  "--bare",
+  "--no-replace-objects",
+  "--no-optional-locks",
+]);
+const PURE_READ_GIT_COMMANDS = new Set([
+  "rev-parse",
+  "for-each-ref",
+  "rev-list",
+  "merge-base",
+  "log",
+  "diff",
+  "show",
+  "ls-files",
+  "ls-remote",
+  "check-ignore",
+  "check-ref-format",
+  "cat-file",
+]);
+
+const readPool = new Semaphore(MAX_CONCURRENT_READS);
+const butLocks = new Map<string, { gate: Semaphore; refs: number }>();
+const pendingExits = new Map<string, Set<Promise<void>>>();
+
+async function acquireButLock(cwd: string, signal: AbortSignal): Promise<() => void> {
+  let key = knownCommonDir(cwd);
+  if (key === undefined) {
+    const resolved = await realPathOf(cwd);
+    if (signal.aborted) throw aborted(signal);
+    key = (resolved !== null ? knownCommonDir(resolved) : undefined) ?? resolved ?? cwd;
+  }
+  let entry = butLocks.get(key);
+  if (!entry) {
+    entry = { gate: new Semaphore(1), refs: 0 };
+    butLocks.set(key, entry);
+  }
+  entry.refs += 1;
+  let releaseGate: () => void;
+  try {
+    releaseGate = await entry.gate.acquire(signal);
+  } catch (error) {
+    entry.refs -= 1;
+    if (entry.refs === 0 && butLocks.get(key) === entry) butLocks.delete(key);
+    throw error;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseGate();
+    entry.refs -= 1;
+    if (entry.refs === 0 && butLocks.get(key) === entry) butLocks.delete(key);
+  };
+}
+
+function trackPendingExit(key: string, closed: Promise<void>): void {
+  let set = pendingExits.get(key);
+  if (!set) {
+    set = new Set();
+    pendingExits.set(key, set);
+  }
+  set.add(closed);
+  void closed.finally(() => {
+    set?.delete(closed);
+    if (set?.size === 0 && pendingExits.get(key) === set) pendingExits.delete(key);
+  });
+}
+
+/**
+ * Waits for any spawned `git`/`but` processes on `commonDir` (such as a
+ * timed-out or aborted write holding `.git/index.lock` or `but.sqlite`) to
+ * close, bounded by `maxWaitMs`.
+ */
+export async function waitForPendingExits(
+  commonDir: string,
+  maxWaitMs = KILL_GRACE_MS + 500,
+): Promise<void> {
+  const set = pendingExits.get(commonDir);
+  if (!set || set.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, maxWaitMs);
+    timer.unref?.();
+  });
+  await Promise.race([Promise.allSettled(set), bound]).finally(() => clearTimeout(timer));
+}
 
 /** A program the read or write needs is not installed on this host. */
 export class ToolMissingError extends Error {
@@ -67,11 +165,48 @@ function aborted(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error("aborted");
 }
 
-/** Where the subcommand sits after git's leading `-c key=value` and `-C dir` options. */
+/** Where the subcommand sits after git's leading `-c`, `-C`, `--git-dir`, and pathspec options. */
 function subcommandIndex(args: readonly string[]): number {
   let index = 0;
-  while (args[index] === "-c" || args[index] === "-C") index += 2;
+  while (index < args.length) {
+    const arg = args[index]!;
+    if (GIT_TWO_ARG_OPTS.has(arg)) index += 2;
+    else if (
+      GIT_ONE_ARG_FLAGS.has(arg) ||
+      arg.startsWith("--git-dir=") ||
+      arg.startsWith("--work-tree=")
+    )
+      index += 1;
+    else break;
+  }
   return index;
+}
+
+/** Pure read-only git commands that never mutate the index or repository state. */
+function isReadOnlyGitCommand(args: readonly string[]): boolean {
+  const index = subcommandIndex(args);
+  const cmd = args[index];
+  if (!cmd) return false;
+  if (PURE_READ_GIT_COMMANDS.has(cmd)) return true;
+  const rest = args.slice(index + 1);
+  if (cmd === "remote") return rest.length === 0;
+  if (cmd === "worktree") return rest[0] === "list";
+  if (cmd === "hash-object") return !rest.includes("-w");
+  if (cmd === "symbolic-ref") {
+    const positionals = rest.filter((arg) => !arg.startsWith("-"));
+    return positionals.length === 1;
+  }
+  if (cmd === "config") {
+    return rest.some(
+      (arg) =>
+        arg === "--get" ||
+        arg === "--get-regexp" ||
+        arg === "--get-all" ||
+        arg === "--list" ||
+        arg === "-l",
+    );
+  }
+  return false;
 }
 
 function seconds(ms: number): string {
@@ -86,8 +221,9 @@ function run(
   signal: AbortSignal,
   { input, env = process.env, own = true, timeoutMs = DEFAULT_TIMEOUT_MS }: RunOptions = {},
 ): Promise<RunResult> {
+  const exitKey = knownCommonDir(cwd) ?? cwd;
   // What it writes in a watched repository is ours, not a change to report.
-  const exited = own ? ownProcess(cwd) : async () => undefined;
+  const exited = own ? ownProcess(cwd, knownCommonDir(cwd)) : async () => undefined;
   let released = false;
   const release = () => {
     if (released) return;
@@ -117,6 +253,12 @@ function run(
     let stdoutBytes = 0;
     let stderrBytes = 0;
 
+    let markClosed = () => {};
+    const closed = new Promise<void>((resolve) => {
+      markClosed = resolve;
+    });
+    trackPendingExit(exitKey, closed);
+
     const child = spawnHostProcess(command, args, {
       cwd,
       detached: PROCESS_GROUPS,
@@ -124,10 +266,10 @@ function run(
       stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...env,
-        ...(command === "git"
-          ? // No prompts, English messages to read, and no index refresh by reads.
-            { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }
-          : {}),
+        // No prompts and English messages to parse for both `git` and `but`.
+        GIT_TERMINAL_PROMPT: "0",
+        LC_ALL: "C",
+        ...(command === "git" ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
       },
     });
 
@@ -193,10 +335,12 @@ function run(
       if (stdoutBytes > MAX_OUTPUT_BYTES || stderrBytes > MAX_OUTPUT_BYTES) {
         overflowed = true;
         stopped = true;
+        finished = true;
         cleanup();
         signalGroup("SIGTERM");
         scheduleKill();
-        finish({
+        // Do not call `release()` here: `child.once("close")` releases once the child exits.
+        settle({
           stdout: Buffer.concat(stdoutChunks).toString("utf8"),
           stderr: Buffer.concat(stderrChunks).toString("utf8"),
           code: null,
@@ -212,9 +356,14 @@ function run(
     child.stderr.on("data", onData(stderrChunks, false));
 
     child.once("error", (error: NodeJS.ErrnoException) => {
+      markClosed();
       if (killTimer) {
         clearTimeout(killTimer);
         killTimer = null;
+      }
+      if (stopped) {
+        release();
+        return;
       }
       finish({
         stdout: Buffer.concat(stdoutChunks).toString("utf8"),
@@ -226,6 +375,7 @@ function run(
     });
 
     child.once("close", (code) => {
+      markClosed();
       if (stopped) {
         if (killTimer && !groupAlive()) {
           clearTimeout(killTimer);
@@ -324,9 +474,20 @@ export async function runBut(
   signal: AbortSignal,
   { timeoutMs }: Pick<RunOptions, "timeoutMs"> = {},
 ): Promise<unknown> {
-  const result = await run("but", [...args, "--json"], cwd, signal, { timeoutMs });
+  const env = await butNetworkEnvironment(cwd, args, signal, { ...process.env });
+  const releaseLock = await acquireButLock(cwd, signal);
+  const result = await run("but", [...args, "--json"], cwd, signal, { env, timeoutMs }).finally(
+    releaseLock,
+  );
   if (signal.aborted) throw aborted(signal);
   if (result.spawnFailed) throw await spawnFailure("but", cwd);
+  if (result.overflowed) {
+    throw new CommandFailedError(
+      args[0] === "diff"
+        ? "This diff is too large to show."
+        : `but ${args[0] ?? "output"} is too large to show.`,
+    );
+  }
 
   const payload = parseJson(result.stdout);
   const failure = structuredError(payload);
@@ -387,9 +548,17 @@ export async function runButAction(
   { timeoutMs = NETWORK_TIMEOUT_MS }: Pick<RunOptions, "timeoutMs"> = {},
 ): Promise<{ payload: unknown; stderr: string }> {
   const tail = operands.length > 0 ? ["--", ...operands] : [];
-  const result = await run("but", [...args, "--json", ...tail], cwd, signal, { timeoutMs });
+  const env = await butNetworkEnvironment(cwd, args, signal, { ...process.env });
+  const releaseLock = await acquireButLock(cwd, signal);
+  const result = await run("but", [...args, "--json", ...tail], cwd, signal, {
+    env,
+    timeoutMs,
+  }).finally(releaseLock);
   if (signal.aborted) throw aborted(signal);
   if (result.spawnFailed) throw await spawnFailure("but", cwd);
+  if (result.overflowed) {
+    throw new CommandFailedError(`but ${args[0] ?? "command"} output was too large.`);
+  }
   const payload = parseJson(result.stdout);
   const failure = structuredError(payload);
   if (failure) throw new CommandFailedError(plainly(failure.message));
@@ -404,6 +573,25 @@ export async function runButAction(
  * own precedence and arguments. Use stock SSH's noninteractive mode only
  * when the network command has no custom SSH configuration.
  */
+async function applySshFallback(
+  cwd: string,
+  gitPrefix: readonly string[],
+  signal: AbortSignal,
+  environment: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  if (environment["GIT_SSH_COMMAND"] === undefined && environment["GIT_SSH"] === undefined) {
+    const configured = await run(
+      "git",
+      [...gitPrefix, "config", "--get", "core.sshCommand"],
+      cwd,
+      signal,
+      { env: environment, own: false },
+    );
+    if (configured.code === 1) environment["GIT_SSH_COMMAND"] = "ssh -oBatchMode=yes";
+  }
+  return environment;
+}
+
 async function networkEnvironment(
   cwd: string,
   args: readonly string[],
@@ -411,19 +599,20 @@ async function networkEnvironment(
   environment: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
   const commandIndex = subcommandIndex(args);
-  if (
-    NETWORK_COMMANDS.has(args[commandIndex] ?? "") &&
-    environment["GIT_SSH_COMMAND"] === undefined &&
-    environment["GIT_SSH"] === undefined
-  ) {
-    const configured = await run(
-      "git",
-      [...args.slice(0, commandIndex), "config", "--get", "core.sshCommand"],
-      cwd,
-      signal,
-      { env: environment },
-    );
-    if (configured.code === 1) environment["GIT_SSH_COMMAND"] = "ssh -oBatchMode=yes";
+  if (NETWORK_COMMANDS.has(args[commandIndex] ?? "")) {
+    return applySshFallback(cwd, args.slice(0, commandIndex), signal, environment);
+  }
+  return environment;
+}
+
+async function butNetworkEnvironment(
+  cwd: string,
+  args: readonly string[],
+  signal: AbortSignal,
+  environment: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  if (BUT_NETWORK_COMMANDS.has(args[0] ?? "")) {
+    return applySshFallback(cwd, [], signal, environment);
   }
   return environment;
 }
@@ -435,16 +624,24 @@ export async function runGitCommand(
   signal: AbortSignal,
   options: RunOptions = {},
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
-  const env = await networkEnvironment(cwd, args, signal, { ...process.env, ...options.env });
-  const timeoutMs =
-    options.timeoutMs ??
-    (NETWORK_COMMANDS.has(args[subcommandIndex(args)] ?? "") ? NETWORK_TIMEOUT_MS : undefined);
-  const result = await run("git", args, cwd, signal, { ...options, env, timeoutMs });
-  if (signal.aborted) throw aborted(signal);
-  if (result.spawnFailed) throw await spawnFailure("git", cwd);
-  // History is read a page at a time, so only a diff grows this large.
-  if (result.overflowed) throw new CommandFailedError("This diff is too large to show.");
-  return result;
+  const readOnly = isReadOnlyGitCommand(args);
+  const subcommand = args[subcommandIndex(args)] ?? "";
+  const pooled = readOnly || subcommand === "status";
+  const releaseSlot = pooled ? await readPool.acquire(signal) : () => {};
+  try {
+    const env = await networkEnvironment(cwd, args, signal, { ...process.env, ...options.env });
+    const timeoutMs =
+      options.timeoutMs ?? (NETWORK_COMMANDS.has(subcommand) ? NETWORK_TIMEOUT_MS : undefined);
+    const own = options.own ?? !readOnly;
+    const result = await run("git", args, cwd, signal, { ...options, own, env, timeoutMs });
+    if (signal.aborted) throw aborted(signal);
+    if (result.spawnFailed) throw await spawnFailure("git", cwd);
+    // History is read a page at a time, so only a diff grows this large.
+    if (result.overflowed) throw new CommandFailedError("This diff is too large to show.");
+    return result;
+  } finally {
+    releaseSlot();
+  }
 }
 
 export async function runGit(

@@ -36,12 +36,15 @@ function focusOnMount(field: HTMLInputElement | null) {
   field?.select();
 }
 
-/** What a write is about: a branch's name, or the whole workspace for Pull. */
+/** What a write is about: a branch's name, the workspace for Pull, or uncommitted files for Commit. */
 export type Scope = string;
 export const WORKSPACE: Scope = "@workspace";
+export const UNCOMMITTED: Scope = "@uncommitted";
 
 export function scopeOf(action: VcsAction): Scope {
-  return action.kind === "pull" ? WORKSPACE : action.branch;
+  if (action.kind === "pull") return WORKSPACE;
+  if (action.kind === "commit") return UNCOMMITTED;
+  return action.branch;
 }
 
 /** How a scope's last write ended, when it left something to say or ask. */
@@ -59,7 +62,7 @@ export type Outcome =
 
 /** One stable dispatcher for every card, so no row holds its own closure. */
 export type Dispatch = {
-  send(action: VcsAction, expected: Revision): void;
+  send(action: VcsAction, expected: Revision): Promise<VcsResult | null>;
   dismiss(scope: Scope): void;
 };
 
@@ -90,6 +93,16 @@ function withOutcome(scope: Scope, outcome: Outcome | null) {
   };
 }
 
+function clearNonConfirmOutcome(scope: Scope) {
+  return (current: ReadonlyMap<Scope, Outcome>): ReadonlyMap<Scope, Outcome> => {
+    const existing = current.get(scope);
+    if (!existing || existing.kind === "confirm") return current;
+    const next = new Map(current);
+    next.delete(scope);
+    return next;
+  };
+}
+
 const NO_OUTCOMES: ReadonlyMap<Scope, Outcome> = new Map();
 
 /**
@@ -103,6 +116,7 @@ export function useVcsActions(threadId: string, gate: string | null) {
   const [outcomes, setOutcomes] = useState(NO_OUTCOMES);
   const mutate = useRef(mutation.mutate);
   const closed = useRef(gate);
+  const inFlight = useRef(false);
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
     closed.current = gate;
@@ -110,22 +124,32 @@ export function useVcsActions(threadId: string, gate: string | null) {
   const dispatch = useMemo<Dispatch>(
     () => ({
       send(action, expected) {
+        if (inFlight.current) return Promise.resolve(null);
         const scope = scopeOf(action);
         // The host gate: every write goes through here, so none can skip it.
         if (closed.current !== null) {
           setOutcomes(withOutcome(scope, { kind: "failed", text: closed.current }));
-          return;
+          return Promise.resolve(null);
         }
-        setOutcomes(withOutcome(scope, null));
-        mutate.current({ threadId, action, expected }).then(
-          (result) => setOutcomes(withOutcome(scope, outcomeOf(result, action, expected))),
-          (error: unknown) =>
+        inFlight.current = true;
+        // Keep an active server confirmation mounted in its pending state until settlement.
+        setOutcomes(clearNonConfirmOutcome(scope));
+        return mutate.current({ threadId, action, expected }).then(
+          (result) => {
+            inFlight.current = false;
+            setOutcomes(withOutcome(scope, outcomeOf(result, action, expected)));
+            return result;
+          },
+          (error: unknown) => {
+            inFlight.current = false;
             setOutcomes(
               withOutcome(scope, {
                 kind: "failed",
                 text: error instanceof Error ? error.message : "The request failed.",
               }),
-            ),
+            );
+            return null;
+          },
         );
       },
       dismiss(scope) {
@@ -204,11 +228,11 @@ export function Confirm({
       {...(look ? { variant: look.variant, role: "none" } : {})}
       // Inside a toned alert, Cancel and any field keep the foreground: the tone is the alert's, and a
       // Cancel in it would read louder than the answer.
-      className={cx("flex flex-wrap items-center gap-2", look ? "text-foreground" : "text-[12px]")}
+      className={cx("flex flex-wrap items-center gap-2", look ? "text-foreground" : "text-xs")}
     >
       <p
         id={promptId}
-        className="m-0 me-auto min-w-0 basis-full text-[12px] leading-normal text-muted-foreground"
+        className="m-0 me-auto min-w-0 basis-full text-xs leading-normal text-muted-foreground"
       >
         {look ? (
           <Icon
@@ -225,6 +249,7 @@ export function Confirm({
         <CompactButton
           size="sm"
           variant="ghost"
+          className={COARSE_TARGET_CLASS}
           disabled={pending}
           aria-describedby={promptId}
           // The safe answer takes focus, so a stray Enter cancels.
@@ -238,6 +263,7 @@ export function Confirm({
           <CompactButton
             size="sm"
             variant={tone === "destructive" ? "destructive" : "default"}
+            className={COARSE_TARGET_CLASS}
             disabled={pending || blocked !== null}
             aria-describedby={promptId}
             onClick={onConfirm}
@@ -482,6 +508,7 @@ export function OutcomeLine({
         variant="ghost"
         size="icon-xs"
         tone="muted"
+        className={COARSE_ICON_TARGET_CLASS}
         aria-label="Dismiss"
         onClick={() => dispatch.dismiss(scope)}
       >
@@ -546,6 +573,7 @@ export const BranchActions = memo(function BranchActions({
   busy,
   dispatch,
   prAction,
+  prStatus,
 }: {
   branch: Branch;
   /** The target head the reader saw, which every write names. */
@@ -565,8 +593,11 @@ export const BranchActions = memo(function BranchActions({
   dispatch: Dispatch;
   /** The pull request's own action beside Land: Create PR without one, Merge for an open one. */
   prAction?: ReactNode;
+  /** Status or error below the action row for the pull request action, so it never splits ActionRow. */
+  prStatus?: ReactNode;
 }) {
   const [mode, setMode] = useState<Mode>(IDLE);
+  const sending = useRef(false);
   const hostBlocked = useHostGate();
   const now: Revision = { head: branch.head, target: targetHead };
   const pending = running !== null;
@@ -574,42 +605,34 @@ export const BranchActions = memo(function BranchActions({
   const off = busy || hostBlocked !== null;
   const available = availableFor(branch, landable, pushBlocked);
   const send = (action: VcsAction) => {
-    setMode(IDLE);
-    dispatch.send(action, now);
+    if (sending.current) return;
+    sending.current = true;
+    void dispatch.send(action, now).finally(() => {
+      sending.current = false;
+      setMode(IDLE);
+    });
   };
   const asked = question(outcome, mode, branch, behind, native, above);
+  const startLand = () =>
+    setMode({
+      kind: "land",
+      message: squashMessage(branch.commits.map((commit) => commit.subject)),
+      seen: now,
+    });
   return (
     <div className="flex min-w-0 flex-col gap-2 border-t border-border-hairline px-3 py-2">
       {asked ? (
-        <Question
-          asked={asked.confirmation}
-          changed={moved(asked.seen, now)}
+        <BranchQuestion
+          asked={asked}
+          mode={mode}
+          branch={branch}
+          now={now}
           pending={pending}
           blocked={blocked}
-          onCancel={() => (asked.fromServer ? dispatch.dismiss(branch.name) : setMode(IDLE))}
-          onReview={() =>
-            (mode.kind === "land" || mode.kind === "rename") && !asked.fromServer
-              ? setMode({ ...mode, seen: now })
-              : dispatch.dismiss(branch.name)
-          }
-          onConfirm={() => send(asked.confirmation.action)}
-          fieldFocus={mode.kind === "rename" && !asked.fromServer}
-        >
-          {asked.fromServer ? null : (
-            <ModeField
-              mode={mode}
-              branch={branch}
-              pending={pending}
-              onChange={setMode}
-              onSubmit={() => {
-                const confirmation = asked.confirmation;
-                // A branch that moved since asks to be looked at again first.
-                if (!confirmation.blocked && !blocked && !moved(asked.seen, now))
-                  send(confirmation.action);
-              }}
-            />
-          )}
-        </Question>
+          dispatch={dispatch}
+          setMode={setMode}
+          send={send}
+        />
       ) : (
         <ActionRow
           branch={branch}
@@ -619,24 +642,77 @@ export const BranchActions = memo(function BranchActions({
           blocked={blocked}
           prAction={prAction}
           onPush={(force) => send({ kind: "push", branch: branch.name, force, acceptedLoss: [] })}
-          onLand={() =>
-            setMode({
-              kind: "land",
-              message: squashMessage(branch.commits.map((commit) => commit.subject)),
-              seen: now,
-            })
-          }
+          onLand={startLand}
           onDelete={() => setMode({ kind: "delete", seen: now })}
           onRename={() => setMode({ kind: "rename", name: branch.name, seen: now })}
         />
       )}
+      {!asked ? prStatus : null}
       {hostBlocked && !asked ? (
-        <p className="m-0 text-[12px] leading-4 text-muted-foreground">{hostBlocked}</p>
+        <p className="m-0 text-xs leading-4 text-muted-foreground">{hostBlocked}</p>
       ) : null}
       <OutcomeLine outcome={outcome} scope={branch.name} dispatch={dispatch} />
     </div>
   );
 });
+
+function BranchQuestion({
+  asked,
+  mode,
+  branch,
+  now,
+  pending,
+  blocked,
+  dispatch,
+  setMode,
+  send,
+}: {
+  asked: NonNullable<ReturnType<typeof question>>;
+  mode: Mode;
+  branch: Branch;
+  now: Revision;
+  pending: boolean;
+  blocked: string | null;
+  dispatch: Dispatch;
+  setMode: (mode: Mode) => void;
+  send: (action: VcsAction) => void;
+}) {
+  const onCancel = () => (asked.fromServer ? dispatch.dismiss(branch.name) : setMode(IDLE));
+  const onReview = () => {
+    if (asked.fromServer || mode.kind === "idle") {
+      dispatch.dismiss(branch.name);
+      return;
+    }
+    setMode({ ...mode, seen: now });
+  };
+  const onSubmit = () => {
+    const { confirmation } = asked;
+    // A branch that moved since asks to be looked at again first.
+    if (!confirmation.blocked && !blocked && !moved(asked.seen, now)) send(confirmation.action);
+  };
+  return (
+    <Question
+      asked={asked.confirmation}
+      changed={!pending && moved(asked.seen, now)}
+      pending={pending}
+      blocked={blocked}
+      onCancel={onCancel}
+      onReview={onReview}
+      onConfirm={() => send(asked.confirmation.action)}
+      fieldFocus={mode.kind === "rename" && !asked.fromServer}
+    >
+      {asked.fromServer ? null : (
+        <ModeField
+          mode={mode}
+          branch={branch}
+          pending={pending}
+          onChange={setMode}
+          onSubmit={onSubmit}
+        />
+      )}
+    </Question>
+  );
+}
 
 /** What a question asks for besides its answer: Rename's new name, or Land's squashed message. */
 function ModeField({
@@ -656,7 +732,7 @@ function ModeField({
     return (
       <Input
         aria-label={`New name for ${branch.name}`}
-        className="h-7 w-full min-w-0 basis-full border-border-hairline bg-background px-2 font-mono text-[12px]"
+        className="h-7 w-full min-w-0 basis-full border-border-hairline bg-background px-2 font-mono text-xs"
         value={mode.name}
         readOnly={pending}
         spellCheck={false}
@@ -673,7 +749,7 @@ function ModeField({
   return (
     <Textarea
       aria-label="Squashed commit message"
-      className="min-h-0 w-full min-w-0 basis-full resize-y border-border-hairline bg-background px-2 py-1 text-[12px] leading-normal"
+      className="min-h-0 w-full min-w-0 basis-full resize-y border-border-hairline bg-background px-2 py-1 text-xs leading-normal"
       rows={Math.min(8, mode.message.split("\n").length + 1)}
       value={mode.message}
       readOnly={pending}
@@ -801,67 +877,74 @@ function ActionRow({
   const force = available.push === "force";
   // Rewritten commits replace the remote branch, so the label says so.
   const pushLabel = force ? "Force push" : "Push";
+  const hasLeadActions = available.push !== "none" || available.land;
   return (
-    // A disabled button takes no hover, so the row says why its buttons are off.
-    <ReasonHint reason={blocked} className="flex min-w-0 flex-wrap items-center gap-2">
-      {available.push === "none" ? null : (
-        <CompactButton
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          className={COARSE_TARGET_CLASS}
-          data-host-bound="push"
-          aria-label={`${pushLabel} ${branch.name}`}
-          onClick={() => onPush(force)}
-        >
-          <Pending pending={running === "push"} icon="ArrowUp" />
-          {pushLabel}
-        </CompactButton>
-      )}
-      {available.land ? (
-        <CompactButton
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          className={COARSE_TARGET_CLASS}
-          data-host-bound="land"
-          aria-label={`Land ${branch.name}`}
-          onClick={onLand}
-        >
-          <Pending pending={running === "land"} icon="GitMerge" />
-          Land
-        </CompactButton>
+    // Keep prAction as a sibling so its own ReasonHint is never nested inside another ReasonHint.
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {hasLeadActions ? (
+        <ReasonHint reason={blocked} className="flex flex-wrap items-center gap-2">
+          {available.push === "none" ? null : (
+            <CompactButton
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              className={COARSE_TARGET_CLASS}
+              data-host-bound="push"
+              aria-label={`${pushLabel} ${branch.name}`}
+              onClick={() => onPush(force)}
+            >
+              <Pending pending={running === "push"} icon="ArrowUp" />
+              {pushLabel}
+            </CompactButton>
+          )}
+          {available.land ? (
+            <CompactButton
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              className={COARSE_TARGET_CLASS}
+              data-host-bound="land"
+              aria-label={`Land ${branch.name}`}
+              onClick={onLand}
+            >
+              <Pending pending={running === "land"} icon="GitMerge" />
+              Land
+            </CompactButton>
+          ) : null}
+        </ReasonHint>
       ) : null}
       {prAction}
-      <CompactButton
-        size="sm"
-        variant="ghost"
-        className={cx("ms-auto shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
-        disabled={busy}
-        data-host-bound="rename"
-        aria-label={`Rename ${branch.name}`}
-        onClick={onRename}
-      >
-        <Pending pending={running === "rename"} icon="Edit" />
-        Rename
-      </CompactButton>
-      {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
-      <CompactButton
-        size="sm"
-        variant="ghost"
-        className={cx(
-          "shrink-0 text-muted-foreground enabled:hover:text-destructive",
-          COARSE_TARGET_CLASS,
-        )}
-        disabled={busy}
-        data-host-bound="delete"
-        aria-label={`Delete ${branch.name}`}
-        onClick={onDelete}
-      >
-        <Pending pending={running === "delete"} icon="Trash2" />
-        Delete
-      </CompactButton>
-    </ReasonHint>
+      <ReasonHint reason={blocked} className="ms-auto flex shrink-0 items-center gap-2">
+        <CompactButton
+          size="sm"
+          variant="ghost"
+          className={cx("shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
+          disabled={busy}
+          data-host-bound="rename"
+          aria-label={`Rename ${branch.name}`}
+          onClick={onRename}
+        >
+          <Pending pending={running === "rename"} icon="Edit" />
+          Rename
+        </CompactButton>
+        {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
+        <CompactButton
+          size="sm"
+          variant="ghost"
+          className={cx(
+            "shrink-0 text-muted-foreground enabled:hover:text-destructive",
+            COARSE_TARGET_CLASS,
+          )}
+          disabled={busy}
+          data-host-bound="delete"
+          aria-label={`Delete ${branch.name}`}
+          onClick={onDelete}
+        >
+          <Pending pending={running === "delete"} icon="Trash2" />
+          Delete
+        </CompactButton>
+      </ReasonHint>
+    </div>
   );
 }
 
@@ -924,7 +1007,7 @@ export function PullStatus({
   return (
     <div className="shrink-0 border-b border-border-hairline px-3 @md:px-4 py-2">
       {outcome.kind === "confirm" && outcome.risk ? (
-        moved(outcome.seen, now) ? (
+        !running && moved(outcome.seen, now) ? (
           <Confirm
             prompt="The target changed while the confirmation was open. Review it before pulling."
             label="Review"
@@ -939,7 +1022,7 @@ export function PullStatus({
             pending={running}
             blocked={gate ?? (busy && !running ? "Another action is running" : null)}
             onCancel={() => dispatch.dismiss(WORKSPACE)}
-            onConfirm={() => dispatch.send({ kind: "pull", accepted: outcome.risk }, now)}
+            onConfirm={() => void dispatch.send({ kind: "pull", accepted: outcome.risk }, now)}
           />
         )
       ) : (

@@ -19,6 +19,7 @@ import { noThreadIn, parsePathChangeKey, reviewedByThreadIn } from "../core/chec
 import { CHECKOUT_GONE } from "./review-change.ts";
 import { parseChangeKey, type ChangeDetail, type ReviewRevision } from "../core/review.ts";
 import type { Placement } from "../core/change.ts";
+import { isNotFound } from "./placement.ts";
 import type { ReviewItems } from "./review-items.ts";
 import type { Store } from "./store.ts";
 import { worktreeSource, type WorktreeHost } from "./worktree-host.ts";
@@ -55,10 +56,13 @@ export function quote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-/** The plugin's playbooks, each as a section: its description, then its checklist. */
+let cachedPlaybooks: string | null = null;
+
+/** The plugin's playbooks, each as a section: its description, then its checklist. Cached after first read. */
 function playbooks(): string {
+  if (cachedPlaybooks !== null) return cachedPlaybooks;
   const dir = join(files.root, "playbooks");
-  return readdirSync(dir)
+  cachedPlaybooks = readdirSync(dir)
     .filter((name) => name.endsWith(".md"))
     .toSorted()
     .map((name) => {
@@ -69,6 +73,7 @@ function playbooks(): string {
       return description ? body.replace(/^(### .*)$/m, `$1\n\nWhen: ${description}`) : body;
     })
     .join("\n\n");
+  return cachedPlaybooks;
 }
 
 const criteria = () => files.read("review-criteria", { playbooks: playbooks() });
@@ -269,12 +274,30 @@ export function createReviewStart(deps: {
     if (!run) return null;
     try {
       const thread = await bb.sdk.threads.get({ threadId: run.threadId });
-      if (RUNNING.has(thread.status)) return run.threadId;
-    } catch {
-      // Gone: start another.
+      if (thread.deletedAt == null && RUNNING.has(thread.status)) return run.threadId;
+    } catch (error) {
+      // Only a confirmed 404 means the thread is gone; transient errors keep the existing run.
+      if (!isNotFound(error)) return run.threadId;
     }
     deps.items.runEnded(run.threadId, true);
     return null;
+  };
+
+  /** Reconciles `"running"` review rows left over after a restart or reload. */
+  const reconcile = async (): Promise<void> => {
+    const active = store.runningRuns();
+    if (active.length === 0) return;
+    await Promise.all(
+      active.map(async ({ run }) => {
+        try {
+          const thread = await bb.sdk.threads.get({ threadId: run.threadId });
+          if (thread.deletedAt == null && RUNNING.has(thread.status)) return;
+          deps.items.runEnded(run.threadId, thread.deletedAt != null || thread.status === "error");
+        } catch (error) {
+          if (isNotFound(error)) deps.items.runEnded(run.threadId, true);
+        }
+      }),
+    );
   };
 
   const start = async (key: ChangeKey): Promise<StartResult> => {
@@ -315,6 +338,7 @@ export function createReviewStart(deps: {
   };
 
   return {
+    reconcile,
     /** One start per Change at a time: a double click or a second window joins the first. */
     startReview(key: ChangeKey): Promise<StartResult> {
       const pending = starting.get(key);

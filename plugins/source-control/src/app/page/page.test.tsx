@@ -19,6 +19,7 @@ import {
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { shipPath } from "../../core/status.ts";
 import { ReviewPanel as ReviewPage, ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
+import { resetComposerDrafts } from "./composer-drafts.ts";
 import { chooseFilter, resetNavStores } from "./sources.ts";
 import { resetPatchStores } from "./patches.ts";
 import { OVERSCAN } from "./use-window.ts";
@@ -176,6 +177,7 @@ beforeEach(() => {
   localStorage.clear();
   resetNavStores();
   resetPatchStores();
+  resetComposerDrafts();
 });
 afterEach(cleanup);
 

@@ -25,6 +25,8 @@ import { readGitPatches, readGitWorkspace } from "./git-workspace.ts";
 
 export type ProviderKind = WorkspaceValue["provider"];
 
+type WritePreloaded = { checkout?: Checkout; workspace?: WorkspaceValue };
+
 type Provider = {
   read(checkout: Checkout, signal: AbortSignal): Promise<WorkspaceValue>;
   patches(
@@ -38,6 +40,7 @@ type Provider = {
     action: VcsAction,
     signal: AbortSignal,
     parentOf?: ParentOf,
+    preloaded?: WritePreloaded,
   ): Promise<VcsResult>;
 };
 
@@ -137,13 +140,17 @@ export async function act(
   parentOf?: ParentOf,
 ): Promise<VcsResult> {
   try {
+    let workspace: WorkspaceValue | undefined;
     // `track` writes only the branch's upstream config: a moved head does not matter to it.
     if (action.kind !== "track") {
-      const value = await providers[provider].read(checkout, signal);
-      const conflict = revisionConflict(value, action, expected);
+      workspace = await providers[provider].read(checkout, signal);
+      const conflict = revisionConflict(workspace, action, expected);
       if (conflict !== null) return { status: "conflict", detail: conflict };
     }
-    return await providers[provider].write(checkout.path, action, signal, parentOf);
+    return await providers[provider].write(checkout.path, action, signal, parentOf, {
+      checkout,
+      workspace,
+    });
   } catch (error) {
     if (signal.aborted) throw error;
     return { status: "failed", problem: problemOf(error) };

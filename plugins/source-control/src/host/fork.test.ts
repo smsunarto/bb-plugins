@@ -227,3 +227,15 @@ test("only origin is asked about, and only a fork of the tracked remote's reposi
   expect(await findFork(noOrigin, "upstream", none, signal)).toBeNull();
   expect(none.asked).toEqual([]);
 });
+
+test("cachedParentOf clears in-flight tracking when inner rejects so later calls recover", async () => {
+  let calls = 0;
+  const forge = cachedParentOf(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("boom");
+    return PARENT;
+  });
+  await expect(forge.ask(REPO, signal)).rejects.toThrow("boom");
+  expect(await forge.ask(REPO, signal)).toEqual(PARENT);
+  expect(calls).toBe(2);
+});

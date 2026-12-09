@@ -23,6 +23,7 @@ import {
   type RefObject,
 } from "react";
 import { describeProblem, readAgo, type ForgeAction, type ForgeResult } from "../../core/change.ts";
+import { readingOrder } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   parseReviewPath,
@@ -32,9 +33,9 @@ import {
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural, shortRef } from "../format.ts";
-import { useOpenGuide } from "../guide-data.ts";
+import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
 import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
-import { useChangeReview } from "../review-data.ts";
+import { ChangeReviewContext, useChangeReview } from "../review-data.ts";
 import { SendControls, useSendControls } from "../send.tsx";
 import { DETAIL_TONE, ShipPath } from "../status.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -48,7 +49,14 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
-import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending, TEXT_LINK } from "../ui.tsx";
+import {
+  COARSE_TARGET_CLASS,
+  Hint,
+  OpenOnGitHub,
+  Pending,
+  RelativeAge,
+  TEXT_LINK,
+} from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
 import { usePhoneViewport, usePublishPhoneList } from "./phone-list.ts";
 import { CommitsView } from "./commits-view.tsx";
@@ -57,10 +65,19 @@ import { PrImagesContext } from "../pr-markdown.tsx";
 import { FilesView, WrapContext } from "./files-view.tsx";
 import { GuidedView, ViewedProgress } from "./guided-view.tsx";
 import { ReviewBar, ReviewScroller } from "./review-bar.tsx";
-import { PANEL_PATH, PHONE, WIDE, useGo, useIsPage, useNow, useWidth, type Go } from "./hooks.ts";
+import {
+  DIFF_WRAP,
+  PANEL_PATH,
+  PHONE,
+  THREE_PANE,
+  WIDE,
+  useGo,
+  useIsPage,
+  useWidth,
+  type Go,
+} from "./hooks.ts";
 import { AskHost, BotIcon, useAskAgent } from "./ask-panel.tsx";
 import { ArrowRight, Chevron, StackIcon, StateIcon } from "./icons.tsx";
-import { revisionId } from "./patches.ts";
 import { RailSections } from "./rail.tsx";
 import { FocusContext, ReviewFocus } from "./review-focus.ts";
 import { ReviewSection } from "./review-section.tsx";
@@ -257,27 +274,24 @@ function PrNumber({ number, className }: { number: number | null; className?: st
 function HeaderNotices({
   detail,
   draftMessage,
-  now,
   className,
 }: {
   detail: Ready;
   draftMessage: string | null;
-  now: number;
   className?: string;
 }) {
   return (
     <>
       {draftMessage ? (
-        <output className={cx("text-[12px] leading-4 text-warning", className)}>
-          {draftMessage}
-        </output>
+        <output className={cx("text-xs leading-4 text-warning", className)}>{draftMessage}</output>
       ) : null}
       {detail.problem ? (
         <span
-          className={cx("text-[12px] leading-4 text-muted-foreground", className)}
+          className={cx("text-xs leading-4 text-muted-foreground", className)}
           data-testid="sc-review-stale"
         >
-          {describeProblem(detail.problem)} This is what bb last read. {readAgo(detail.at, now)}.
+          {describeProblem(detail.problem)} This is what bb last read.{" "}
+          <RelativeAge render={(now) => readAgo(detail.at, now)} />.
         </span>
       ) : null}
     </>
@@ -295,7 +309,7 @@ function HandedOver({ listed, className }: { listed: ChangeKey | undefined; clas
     <span
       data-testid="sc-review-handed-over"
       className={cx(
-        "flex flex-wrap items-center gap-x-2 text-[12px] leading-4 text-muted-foreground",
+        "flex flex-wrap items-center gap-x-2 text-xs leading-4 text-muted-foreground",
         className,
       )}
     >
@@ -313,7 +327,7 @@ function HandedOver({ listed, className }: { listed: ChangeKey | undefined; clas
   );
 }
 
-function Header({ detail, now }: { detail: Ready; now: number }) {
+function Header({ detail }: { detail: Ready }) {
   const { row } = detail;
   const draft = useStateActions(detail);
   const slash = row.repo.indexOf("/");
@@ -329,7 +343,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
       )}
     >
       <div className="flex min-w-0 flex-[1_1_20rem] flex-col gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] leading-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs leading-4">
           {owner ? (
             <>
               <span className="text-(--tertiary-foreground)">{owner}</span>
@@ -354,7 +368,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
         >
           {row.title}
         </h1>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4">
           <StatusMenu detail={detail} draft={draft} />
           <PrNumber number={row.number} />
           <span className="min-w-0 truncate font-mono text-foreground" title={row.branch}>
@@ -389,7 +403,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
             </>
           ) : null}
         </div>
-        <HeaderNotices detail={detail} draftMessage={draft.message} now={now} />
+        <HeaderNotices detail={detail} draftMessage={draft.message} />
         <HandedOver listed={detail.listed} />
       </div>
       <div className="flex shrink-0 items-center gap-2 @3xl:pt-5">
@@ -446,10 +460,9 @@ function ReviewTabs({
     >
       <TabsList
         aria-label="Review"
-        // The list overlaps the row's border by a pixel so the active underline sits on it. Under
-        // 24rem, where the four tabs no longer fit, it scrolls sideways rather than clipping one,
-        // and its end fades: over a tab while more lies beyond, over its own padding at the end.
-        className="-mb-px h-auto max-w-full justify-start gap-6 rounded-none bg-transparent p-0 [scrollbar-width:none] @max-sm:overflow-x-auto @max-sm:pe-6 @max-sm:[mask-image:linear-gradient(to_right,currentColor_calc(100%-1.5rem),transparent)] @max-xs:gap-4"
+        // The list overlaps the row's border by a pixel so the active underline sits on it.
+        // Horizontal scroll is always enabled so 390-410px phones never clip or overflow the row.
+        className="-mb-px h-auto max-w-full justify-start gap-6 overflow-x-auto rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @max-md:pe-6 @max-md:[mask-image:linear-gradient(to_right,currentColor_calc(100%-1.5rem),transparent)] @max-xs:gap-4"
       >
         {tabs.map((tab) => (
           <TabsTrigger
@@ -551,7 +564,7 @@ function Missing({
  * checks and viewed progress, and a line for a conflict or a stale read.
  * The full header and ship path would take half the screen before any file.
  */
-function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
+function PhoneHeader({ detail }: { detail: Ready }) {
   const { row } = detail;
   const conflict = conflictText(row);
   const navigate = useBbNavigate();
@@ -585,7 +598,7 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
         >
           {row.title}
         </h1>
-        <span className="flex shrink-0 items-center gap-2">
+        <span className="flex shrink-0 items-center gap-2 max-md:pointer-coarse:gap-4">
           <PageMerge detail={detail} compact />
           <HeaderGitHubLink row={row} compact />
           <AskButton compact />
@@ -618,12 +631,12 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
       {conflict ? (
         <span
           data-testid="sc-review-conflicts"
-          className="px-4 text-[12px] leading-4 font-medium text-destructive-text"
+          className="px-4 text-xs leading-4 font-medium text-destructive-text"
         >
           {conflict}
         </span>
       ) : null}
-      <HeaderNotices detail={detail} draftMessage={draft.message} now={now} className="px-4" />
+      <HeaderNotices detail={detail} draftMessage={draft.message} className="px-4" />
       <HandedOver listed={detail.listed} className="px-4" />
     </header>
   );
@@ -638,9 +651,8 @@ function TabBody({
   location,
   detail,
   lead,
-  wide,
+  showNav,
   phone,
-  now,
   bar,
   onPath,
   onCommit,
@@ -648,9 +660,9 @@ function TabBody({
   location: Here;
   detail: Ready;
   lead: ReactNode;
-  wide: boolean;
+  /** Wide enough to show the left tree, outline, or commit list alongside the diff column. */
+  showNav: boolean;
   phone: boolean;
-  now: number;
   /** The phone's bottom-bar send controls, or null. */
   bar: ReactNode;
   onPath: (path: string) => void;
@@ -681,7 +693,7 @@ function TabBody({
     return (
       <ReviewScroller
         bar={floatingBar}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         contentClassName="flex flex-col gap-4 px-4 pt-4 @3xl:px-6"
       >
         {lead}
@@ -710,7 +722,7 @@ function TabBody({
         // Board E opens on the guide: the rail's sections stay on the other tabs.
         lead={phone ? null : lead}
         description={description}
-        wide={wide}
+        wide={showNav}
         phone={phone}
         bar={bar}
       />
@@ -724,17 +736,15 @@ function TabBody({
         path={location.path}
         line={location.line}
         url={detail.row.url}
-        now={now}
         lead={lead}
         bar={floatingBar}
-        wide={wide}
+        wide={showNav}
         onCommit={onCommit}
         onPath={onPath}
       />
     );
   return (
     <FilesView
-      key={revisionId(key, revision)}
       changeKey={key}
       revision={revision}
       path={location.path}
@@ -742,7 +752,7 @@ function TabBody({
       onPath={onPath}
       lead={lead}
       bar={floatingBar}
-      showTree={wide}
+      showTree={showNav}
       annotate
     />
   );
@@ -813,7 +823,8 @@ function OrderedBar({
   });
   const files = query.data?.ok ? query.data.files : null;
   const order = useMemo(
-    () => (files ? new Map(files.map((file, index) => [file.path, index])) : NO_ORDER),
+    () =>
+      files ? new Map(readingOrder(files).map((file, index) => [file.path, index])) : NO_ORDER,
     [files],
   );
   return (
@@ -838,9 +849,11 @@ function ReviewReady({
 }) {
   const { key } = location;
   const go = useGo();
-  const now = useNow();
-  const wide = width >= WIDE;
+  const showRail = width >= WIDE;
+  const showNav = width >= THREE_PANE;
   const phone = width < PHONE;
+  // Estimate the diff column's width as the fallback before DiffColumn's own ResizeObserver reports.
+  const estimatedDiffWidth = width - (showRail ? 336 : 0) - (showNav ? 272 : 0);
   const onPath = useCallback(
     (path: string) =>
       go({ key, tab: location.tab, commit: location.commit, path }, { replace: true }),
@@ -849,7 +862,7 @@ function ReviewReady({
   const onCommit = useCallback((commit: string) => go({ key, tab: "commits", commit }), [go, key]);
   const rail = (
     <>
-      <RailSections detail={detail} go={go} now={now} />
+      <RailSections detail={detail} go={go} />
       <ReviewSection
         changeKey={key}
         repo={detail.row.repo}
@@ -858,7 +871,7 @@ function ReviewReady({
       />
     </>
   );
-  const lead = wide ? null : (
+  const lead = showRail ? null : (
     <div className="flex flex-col gap-4 border-b border-solid border-border-hairline pb-4">
       {rail}
     </div>
@@ -872,12 +885,12 @@ function ReviewReady({
   );
   return (
     <FocusContext.Provider value={focus}>
-      <WrapContext.Provider value={phone}>
+      <WrapContext.Provider value={estimatedDiffWidth < DIFF_WRAP}>
         {phone ? (
-          <PhoneHeader detail={detail} now={now} />
+          <PhoneHeader detail={detail} />
         ) : (
           <>
-            <Header detail={detail} now={now} />
+            <Header detail={detail} />
             <div className={cx("shrink-0 pb-4", PAD)}>
               <ShipPath steps={detail.ship} />
             </div>
@@ -892,18 +905,17 @@ function ReviewReady({
               location={location}
               detail={detail}
               lead={lead}
-              wide={wide}
+              showNav={showNav}
               phone={phone}
-              now={now}
               bar={phone ? send : null}
               onPath={onPath}
               onCommit={onCommit}
             />
           </PrImagesContext>
-          {wide ? (
+          {showRail ? (
             <aside
               aria-label="Stack, checks and review"
-              className="flex w-84 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-s border-solid border-border-hairline py-4 ps-5 pe-8"
+              className="flex w-84 shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-s border-solid border-border-hairline py-4 ps-5 pe-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {rail}
             </aside>
@@ -916,10 +928,26 @@ function ReviewReady({
 
 function Review({ location, width }: { location: Here; width: number }) {
   const { key } = location;
+  const reviewRead = useChangeReview(key);
+  const guideRead = useGuide(key);
+  const sharedReview = useMemo(() => ({ key, read: reviewRead }), [key, reviewRead]);
+  const sharedGuide = useMemo(() => ({ key, read: guideRead }), [key, guideRead]);
+  return (
+    <ChangeReviewContext.Provider value={sharedReview}>
+      <ChangeGuideContext.Provider value={sharedGuide}>
+        <ReviewBody location={location} width={width} />
+      </ChangeGuideContext.Provider>
+    </ChangeReviewContext.Provider>
+  );
+}
+
+function ReviewBody({ location, width }: { location: Here; width: number }) {
+  const { key } = location;
+  const keys = useMemo(() => [key], [key]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeDetail",
-    keys: [key],
+    keys,
   });
   const detail = query.data?.[key];
   const go = useGo();

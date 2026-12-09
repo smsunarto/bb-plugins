@@ -12,9 +12,11 @@ import type { ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
+import { RelativeAge } from "../ui.tsx";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
+import { scrollParent } from "./use-window.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Card } from "@bb-plugins/ui/card";
 
@@ -30,16 +32,13 @@ const CommitRow = memo(function CommitRow({
   commit,
   selected,
   last,
-  now,
   onSelect,
 }: {
   commit: Commit;
   selected: boolean;
   last: boolean;
-  now: number;
   onSelect: (commitId: string) => void;
 }) {
-  const age = commit.createdAt ? shortAge(commit.createdAt, now) : "";
   return (
     <li className="min-w-0">
       <button
@@ -49,7 +48,7 @@ const CommitRow = memo(function CommitRow({
         onClick={() => onSelect(commit.id)}
         title={commit.subject || "No commit message"}
         className={cx(
-          "group relative flex w-full min-w-0 cursor-pointer items-stretch border-0 text-start text-[13px] leading-5 focus-visible:-outline-offset-2",
+          "group relative flex w-full min-w-0 max-md:pointer-coarse:min-h-11 cursor-pointer items-stretch border-0 text-start text-[13px] leading-5 focus-visible:-outline-offset-2",
           // The theme's selection fill: the recessed card's raised hover alone barely shows the pick.
           selected ? "bg-state-active" : "bg-transparent hover:bg-surface-raised",
         )}
@@ -84,13 +83,13 @@ const CommitRow = memo(function CommitRow({
           >
             {shortId(commit.id)}
           </span>
-          {age ? (
+          {commit.createdAt ? (
             <time
-              dateTime={commit.createdAt ?? undefined}
-              title={commit.createdAt ? absoluteTime(commit.createdAt) : undefined}
+              dateTime={commit.createdAt}
+              title={absoluteTime(commit.createdAt)}
               className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
             >
-              {age}
+              <RelativeAge render={(now) => shortAge(commit.createdAt!, now)} />
             </time>
           ) : null}
         </span>
@@ -114,14 +113,12 @@ function CommitList({
   error,
   retry,
   selected,
-  now,
   onCommit,
 }: {
   answer: CommitsAnswer;
   error: string | null;
   retry: () => void;
   selected: string | null;
-  now: number;
   onCommit: (commitId: string) => void;
 }) {
   if (answer === undefined)
@@ -141,12 +138,11 @@ function CommitList({
           commit={entry}
           selected={entry.id === selected}
           last={index === answer.commits.length - 1 && !answer.more}
-          now={now}
           onSelect={onCommit}
         />
       ))}
       {answer.more ? (
-        <li className="border-t border-solid border-border-hairline ps-10 pe-3 py-2 text-[12px] leading-4 text-muted-foreground">
+        <li className="border-t border-solid border-border-hairline ps-10 pe-3 py-2 text-xs leading-4 text-muted-foreground">
           Older commits not shown
         </li>
       ) : null}
@@ -156,10 +152,7 @@ function CommitList({
 
 function OnGitHub({ url, commit }: { url: string | null; commit: string }) {
   return (
-    <p
-      className="m-0 text-[12px] leading-5 text-muted-foreground"
-      data-testid="sc-commit-elsewhere"
-    >
+    <p className="m-0 text-xs leading-5 text-muted-foreground" data-testid="sc-commit-elsewhere">
       bb reads this change from GitHub only, so its commits open there.{" "}
       {url ? (
         <a
@@ -182,7 +175,6 @@ export function CommitsView({
   path,
   line,
   url,
-  now,
   lead,
   bar,
   wide,
@@ -196,7 +188,6 @@ export function CommitsView({
   line: number | null;
   /** The pull request's page, for a commit bb cannot read from a checkout. */
   url: string | null;
-  now: number;
   lead?: ReactNode;
   bar?: ReactNode;
   wide: boolean;
@@ -218,7 +209,6 @@ export function CommitsView({
       error={query.error?.message ?? null}
       retry={() => void query.refetch()}
       selected={selected}
-      now={now}
       onCommit={onCommit}
     />
   );
@@ -230,10 +220,15 @@ export function CommitsView({
   );
   const elsewhere = selected && !at ? <OnGitHub url={url} commit={selected} /> : null;
   // A narrow column puts the picked commit's files (or its GitHub link) under the whole list, out
-  // of sight on a phone: bring them up once the reader picks one. Reads layout only on that pick.
+  // of sight on a phone: scroll only this column's own scroller so bb's outer shell never shifts.
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!wide && selected) detail.current?.scrollIntoView({ block: "start" });
+    if (wide || !selected) return;
+    const target = detail.current;
+    const box = target ? scrollParent(target) : null;
+    if (!target || !box) return;
+    const offset = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    box.scrollTo({ top: Math.max(0, box.scrollTop + offset - 8) });
   }, [wide, selected]);
   const marker = wide ? null : <div ref={detail} aria-hidden className="scroll-mt-2" />;
 
@@ -241,7 +236,7 @@ export function CommitsView({
     return (
       <div className={cx("flex min-h-0 min-w-0 flex-1", !wide && "flex-col")}>
         {wide ? (
-          <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline p-4">
+          <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline p-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {card}
           </aside>
         ) : null}
@@ -271,7 +266,7 @@ export function CommitsView({
   return (
     <ReviewScroller
       bar={bar}
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 @3xl:px-6"
     >
       {lead}

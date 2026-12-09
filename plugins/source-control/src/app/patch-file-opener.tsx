@@ -9,6 +9,7 @@
 import {
   experimental_Icon as Icon,
   experimental_useTabVisible as useTabVisible,
+  useRealtimeConnectionState,
   type PluginFileOpenerProps,
   type PluginFileOpenerSource,
 } from "@get-bb/plugin-sdk/app";
@@ -43,7 +44,7 @@ import {
   WrapContext,
 } from "./page/files-view.tsx";
 import { PatchStore } from "./page/patches.ts";
-import { Hint } from "./ui.tsx";
+import { Hint, SourceControlTooltips } from "./ui.tsx";
 
 /** Larger files show as text: reading them whole into the page would cost more than it shows. */
 export const MAX_PATCH_BYTES = 8 * 1024 * 1024;
@@ -279,6 +280,7 @@ export function undrawableFile(read: PatchFile): string | null {
  */
 function usePatchFile(url: string | null) {
   const visible = useTabVisible();
+  const connected = useRealtimeConnectionState() === "connected";
   const [loaded, setLoaded] = useState<Shown>({
     url,
     value: { state: "loading" },
@@ -348,12 +350,13 @@ function usePatchFile(url: string | null) {
     return () => inflight.current?.cancel();
   }, [load]);
 
-  // Read again as the tab shows again, as the window regains focus, and on a poll while showing.
-  const wasVisible = useRef(visible);
+  // Read again as the tab shows again, on realtime reconnect, on window focus, and on a poll while active.
+  const wasActive = useRef(visible && connected);
   useEffect(() => {
-    if (visible && !wasVisible.current) void load(false);
-    wasVisible.current = visible;
-    if (!visible) return;
+    const active = visible && connected;
+    if (active && !wasActive.current) void load(false);
+    wasActive.current = active;
+    if (!active) return;
     const onFocus = () => void load(false);
     window.addEventListener("focus", onFocus);
     const poll = setInterval(() => {
@@ -365,7 +368,7 @@ function usePatchFile(url: string | null) {
       window.removeEventListener("focus", onFocus);
       clearInterval(poll);
     };
-  }, [visible, load]);
+  }, [visible, connected, load]);
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -419,9 +422,7 @@ function CommitHeader({ commit }: { commit: PatchFileCommit }) {
         {commit.subject ?? "Commit"}
       </h3>
       {meta ? (
-        <p className="m-0 min-w-0 text-[12px] leading-4 break-words text-muted-foreground">
-          {meta}
-        </p>
+        <p className="m-0 min-w-0 text-xs leading-4 break-words text-muted-foreground">{meta}</p>
       ) : null}
     </header>
   );
@@ -430,7 +431,7 @@ function CommitHeader({ commit }: { commit: PatchFileCommit }) {
 function Toolbar({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex min-h-9 min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-solid border-border-hairline px-3 py-1">
-      <span className="min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">{children}</span>
+      <span className="min-w-0 flex-1 text-xs leading-4 text-muted-foreground">{children}</span>
       {actions}
     </div>
   );
@@ -553,7 +554,7 @@ function PatchColumn({
             </section>
           ))}
           {read.omitted > 0 ? (
-            <div className="flex flex-wrap items-center gap-2 text-[12px] leading-4 text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 text-xs leading-4 text-muted-foreground">
               <span>{plural(read.omitted, "more file")} not drawn.</span>
               <TextButton label="Open as text" onClick={onOpenAsText} />
             </div>
@@ -589,6 +590,46 @@ function summary(read: PatchFile): ReactNode {
   );
 }
 
+const REFRESH_BUTTON = /\b(?:refresh|reload|retry|re-?read)\b/i;
+
+function isRefreshButton(button: Element): boolean {
+  const candidates = [
+    button.getAttribute("aria-label"),
+    button.getAttribute("title"),
+    button.getAttribute("data-testid"),
+    button.textContent,
+  ];
+  return candidates.some((value) => value !== null && REFRESH_BUTTON.test(value));
+}
+
+function PatchTextFallback({
+  reason,
+  onPreviewClick,
+  Original,
+}: {
+  reason: string | null;
+  onPreviewClick: (event: MouseEvent<HTMLElement>) => void;
+  Original: PluginFileOpenerProps["Original"];
+}) {
+  if (reason === null)
+    return (
+      <div className="h-full min-h-0" onClickCapture={onPreviewClick}>
+        <Original />
+      </div>
+    );
+  // BB's preview below has its own Refresh, and the poll brings the diff back once the file reads.
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="sc-patch-file-text">
+      <Toolbar>
+        <span data-testid="sc-patch-file-notice">Shown as text. {reason}</span>
+      </Toolbar>
+      <div className="min-h-0 flex-1" onClickCapture={onPreviewClick}>
+        <Original />
+      </div>
+    </div>
+  );
+}
+
 export function PatchFileOpener({ path, source, Original }: PluginFileOpenerProps) {
   const url = useMemo(
     () => patchFileUrl(path, source),
@@ -603,11 +644,16 @@ export function PatchFileOpener({ path, source, Original }: PluginFileOpenerProp
     ],
   );
   const { loaded, refresh, recheck, refreshing, slow } = usePatchFile(url);
-  // BB's preview has its own Refresh, which reloads only its text: check the file again with it.
+  // BB's preview has its own Refresh, which reloads only its text: check the file again with it,
+  // ignoring non-refresh preview buttons (copy, wrap, line numbers, etc.).
   const onPreviewClick = (event: MouseEvent<HTMLElement>) => {
-    if ((event.target as Element).closest("button")) recheck();
+    const button = (event.target as Element).closest("button");
+    if (button && isRefreshButton(button)) recheck();
   };
-  const [asText, setAsText] = useState(false);
+  // Scoped per `url` so switching files resets the text-view toggle cleanly.
+  const [textModeUrl, setTextModeUrl] = useState<string | null>(null);
+  const asText = url !== null && textModeUrl === url;
+  const setAsText = useCallback((next: boolean) => setTextModeUrl(next ? url : null), [url]);
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   // As the Files view: lines wrap where scrolling sideways would hide their ends.
@@ -615,71 +661,77 @@ export function PatchFileOpener({ path, source, Original }: PluginFileOpenerProp
   const wrap = width !== null && width < PHONE;
 
   if (loaded.state === "text")
-    return loaded.reason === null ? (
-      <div className="h-full min-h-0" onClickCapture={onPreviewClick}>
-        <Original />
-      </div>
-    ) : (
-      // BB's preview below has its own Refresh, and the poll brings the diff back once the file reads.
-      <div className="flex h-full min-h-0 flex-col" data-testid="sc-patch-file-text">
-        <Toolbar>
-          <span data-testid="sc-patch-file-notice">Shown as text. {loaded.reason}</span>
-        </Toolbar>
-        <div className="min-h-0 flex-1" onClickCapture={onPreviewClick}>
-          <Original />
-        </div>
-      </div>
+    return (
+      <SourceControlTooltips>
+        <PatchTextFallback
+          reason={loaded.reason}
+          onPreviewClick={onPreviewClick}
+          Original={Original}
+        />
+      </SourceControlTooltips>
     );
 
   const read = loaded.state === "diff" ? loaded.read : null;
+  const heading = asText
+    ? "Showing the patch as text"
+    : read
+      ? summary(read)
+      : "Reading the patch…";
   return (
-    <div
-      ref={root}
-      className="@container flex h-full min-h-0 min-w-0 flex-col bg-background"
-      data-testid="sc-patch-file"
-    >
-      <Toolbar
-        actions={
-          <>
-            {asText ? null : <RefreshButton refreshing={refreshing} onRefresh={refresh} />}
-            <TextButton
-              label={asText ? "Show diff" : "Open as text"}
-              onClick={() => setAsText(!asText)}
-            />
-          </>
-        }
+    <SourceControlTooltips>
+      <div
+        ref={root}
+        className="@container flex h-full min-h-0 min-w-0 flex-col bg-background"
+        data-testid="sc-patch-file"
       >
-        {asText ? "Showing the patch as text" : read ? summary(read) : "Reading the patch…"}
-        <StaleNotice loaded={loaded} slow={slow} />
-      </Toolbar>
-      <div className="relative min-h-0 flex-1">
-        {read ? (
-          // Kept mounted, and laid out, behind the text: open cards and scroll survive the switch.
-          <div
-            className={`absolute inset-0 flex min-h-0 flex-col ${asText ? "invisible" : ""}`}
-            inert={asText}
-          >
-            <WrapContext.Provider value={wrap}>
-              <TooLargeContext.Provider value={TOO_LARGE_FILE}>
-                <PatchColumn read={read} scroller={scroller} onOpenAsText={() => setAsText(true)} />
-              </TooLargeContext.Provider>
-            </WrapContext.Provider>
-          </div>
-        ) : (
-          <div className="px-3 py-3">
-            <FileRowsSkeleton rows={6} label="Loading the patch…" />
-          </div>
-        )}
-        {asText ? (
-          <div
-            className="absolute inset-0 bg-background"
-            data-testid="sc-patch-file-text"
-            onClickCapture={onPreviewClick}
-          >
-            <Original />
-          </div>
-        ) : null}
+        <Toolbar
+          actions={
+            <>
+              {asText ? null : <RefreshButton refreshing={refreshing} onRefresh={refresh} />}
+              <TextButton
+                label={asText ? "Show diff" : "Open as text"}
+                onClick={() => setAsText(!asText)}
+              />
+            </>
+          }
+        >
+          {heading}
+          <StaleNotice loaded={loaded} slow={slow} />
+        </Toolbar>
+        <div className="relative min-h-0 flex-1">
+          {read ? (
+            // Kept mounted, and laid out, behind the text: open cards and scroll survive the switch.
+            <div
+              className={`absolute inset-0 flex min-h-0 flex-col ${asText ? "invisible" : ""}`}
+              inert={asText}
+            >
+              <WrapContext.Provider value={wrap}>
+                <TooLargeContext.Provider value={TOO_LARGE_FILE}>
+                  <PatchColumn
+                    key={url ?? ""}
+                    read={read}
+                    scroller={scroller}
+                    onOpenAsText={() => setAsText(true)}
+                  />
+                </TooLargeContext.Provider>
+              </WrapContext.Provider>
+            </div>
+          ) : (
+            <div className="px-3 py-3">
+              <FileRowsSkeleton rows={6} label="Loading the patch…" />
+            </div>
+          )}
+          {asText ? (
+            <div
+              className="absolute inset-0 bg-background"
+              data-testid="sc-patch-file-text"
+              onClickCapture={onPreviewClick}
+            >
+              <Original />
+            </div>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </SourceControlTooltips>
   );
 }
