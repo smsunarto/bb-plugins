@@ -1,5 +1,4 @@
 import { parseRole, type Role } from "../roles.ts";
-import { NOTICE } from "./asks.ts";
 import { toCrewRole, type CrewRole, type CrewRoleRecord } from "./crew.ts";
 import type { Database } from "./migrations.ts";
 
@@ -140,8 +139,7 @@ function toIssueThread(row: IssueThreadRecord): IssueThread {
   };
 }
 
-/** A verdict's row values; a backfilled one came from the tracker, so it owes no copy. */
-function verdictValues(verdict: IssueVerdict, at: number, mirrored: boolean) {
+function verdictValues(verdict: IssueVerdict, at: number) {
   return [
     verdict.taskId,
     verdict.taskKey,
@@ -150,7 +148,7 @@ function verdictValues(verdict: IssueVerdict, at: number, mirrored: boolean) {
     verdict.head,
     verdict.writtenAt,
     at,
-    mirrored ? at : null,
+    null,
   ] as const;
 }
 
@@ -194,9 +192,6 @@ const IN_IDS = "IN (SELECT value FROM json_each(?))";
 /** The issue tables' statements, prepared once per store; id lists bind as one JSON parameter. */
 function prepareIssueStatements(db: Database) {
   return {
-    allCrewThreadIds: db.prepare<[], { thread_id: string }>(
-      "SELECT thread_id FROM crew_roles ORDER BY rowid",
-    ),
     crewRolesFor: db.prepare<[string], CrewRoleRecord>(
       `SELECT * FROM crew_roles WHERE thread_id ${IN_IDS}`,
     ),
@@ -225,49 +220,7 @@ function prepareIssueStatements(db: Database) {
          written_at = CASE WHEN issue_verdicts.value = excluded.value
            AND issue_verdicts.head IS excluded.head THEN issue_verdicts.written_at
            ELSE excluded.written_at END,
-         mirrored_at = CASE WHEN issue_verdicts.value = excluded.value
-           AND issue_verdicts.head IS excluded.head THEN issue_verdicts.mirrored_at
-           ELSE excluded.mirrored_at END,
-         mirror_abandoned_at = NULL,
          value = excluded.value, head = excluded.head, recorded_at = excluded.recorded_at`,
-    ),
-    backfillVerdict: db.prepare(
-      `INSERT INTO issue_verdicts ${VERDICT_COLUMNS}
-       ON CONFLICT (task_id, field) DO NOTHING`,
-    ),
-    unmirrored: db.prepare<[number], IssueVerdictRecord>(
-      `SELECT * FROM issue_verdicts WHERE mirrored_at IS NULL AND mirror_abandoned_at IS NULL
-       ORDER BY recorded_at LIMIT ?`,
-    ),
-    owedVerdict: db.prepare<[string, string], IssueVerdictRecord>(
-      `SELECT * FROM issue_verdicts WHERE task_id = ? AND field = ?
-       AND mirrored_at IS NULL AND mirror_abandoned_at IS NULL`,
-    ),
-    oweCarry: db.prepare(
-      `INSERT INTO issue_verdicts_carried (task_id, task_key) VALUES (?, ?)
-       ON CONFLICT (task_id) DO NOTHING`,
-    ),
-    markCarried: db.prepare(
-      `INSERT INTO issue_verdicts_carried (task_id, task_key, carried_at) VALUES (?, ?, ?)
-       ON CONFLICT (task_id) DO UPDATE SET carried_at = excluded.carried_at
-       WHERE issue_verdicts_carried.carried_at IS NULL`,
-    ),
-    carriedOf: db.prepare<[string], { task_id: string }>(
-      `SELECT task_id FROM issue_verdicts_carried
-       WHERE task_id ${IN_IDS} AND carried_at IS NOT NULL`,
-    ),
-    owedCarries: db.prepare<[number], { task_id: string; task_key: string }>(
-      `SELECT task_id, task_key FROM issue_verdicts_carried
-       WHERE carried_at IS NULL ORDER BY task_id LIMIT ?`,
-    ),
-    markMirrored: db.prepare(
-      `UPDATE issue_verdicts SET mirrored_at = ?
-       WHERE task_id = ? AND field = ? AND value = ? AND head IS ? AND written_at = ?`,
-    ),
-    markAbandoned: db.prepare(
-      `UPDATE issue_verdicts SET mirror_abandoned_at = ?
-       WHERE task_id = ? AND field = ? AND value = ? AND head IS ? AND written_at = ?
-         AND mirrored_at IS NULL`,
     ),
     verdictsOf: db.prepare<[string], IssueVerdictRecord>(
       `SELECT * FROM issue_verdicts WHERE task_id ${IN_IDS} ORDER BY task_id, field`,
@@ -292,37 +245,18 @@ function prepareIssueStatements(db: Database) {
       `SELECT * FROM crew_reports WHERE thread_id ${IN_IDS} AND notify = 1
        ORDER BY thread_id DESC, task_id DESC, created_at DESC, id DESC`,
     ),
-    unread: db.prepare<[string, number], CrewReportRecord>(
-      `SELECT * FROM crew_reports
-       WHERE first_line IS NULL AND comment_id IS NOT NULL AND task_id NOT ${IN_IDS}
-       ORDER BY id DESC LIMIT ?`,
-    ),
     setFirstLine: db.prepare(
       "UPDATE crew_reports SET first_line = ? WHERE id = ? AND first_line IS NULL",
     ),
   };
 }
 
-export function issuesTables(
-  db: Database,
-  notices: {
-    noticeSentAt(key: string): number | null;
-    markNoticeSent(key: string, at: number): void;
-  },
-) {
+export function issuesTables(db: Database) {
   const issue = prepareIssueStatements(db);
   return {
     /** Run `run` as one transaction: its writes commit together, or not at all. */
     transaction<T>(run: () => T): T {
       return db.transaction(run)();
-    },
-    /** Record that a task owes a one-time carry of pre-Captain tracker verdicts. */
-    oweVerdictCarry(taskId: string, taskKey: string): void {
-      issue.oweCarry.run(taskId, taskKey);
-    },
-    /** Every crew thread id any Captain ever recorded, for the one-time issue backfill. */
-    allCrewThreadIds(): string[] {
-      return issue.allCrewThreadIds.all().map((row) => row.thread_id);
     },
     /** The role rows of these threads, by thread id; rows whose role no longer parses are left out. */
     crewRolesFor(threadIds: readonly string[]): Map<string, CrewRole> {
@@ -352,67 +286,9 @@ export function issuesTables(
     issueThreadsOf(threadIds: readonly string[]): IssueThread[] {
       return issue.threadsOf.all(idList(threadIds)).map(toIssueThread);
     },
-    /**
-     * Record a task's verdict, owing the tracker a copy. A rerun with the same
-     * value and head keeps the first written time, and a copy the tracker took;
-     * a copy it refused for good is owed again, so the rerun tries once more.
-     */
+    /** Record a task's verdict; a rerun with the same value and head keeps the first written time. */
     putVerdict(verdict: IssueVerdict, at: number): void {
-      issue.putVerdict.run(...verdictValues(verdict, at, false));
-    },
-    /** Record a verdict read from the tracker where none is on record; Captain's own stays as it is. */
-    backfillVerdict(verdict: IssueVerdict, at: number): void {
-      issue.backfillVerdict.run(...verdictValues(verdict, at, true));
-    },
-    /** Verdicts the tracker has no copy of yet and has not refused for good, oldest first. */
-    unmirroredVerdicts(limit: number): IssueVerdict[] {
-      return issue.unmirrored.all(limit).map(toVerdict);
-    },
-    /** The verdict of this task and field while the tracker owes a copy of it, else null. */
-    owedVerdict(taskId: string, field: string): IssueVerdict | null {
-      const row = issue.owedVerdict.get(taskId, field);
-      return row === undefined ? null : toVerdict(row);
-    },
-    /** The ids among these whose verdicts from before Captain kept them have been read. */
-    carriedTaskIds(taskIds: readonly string[]): Set<string> {
-      return new Set(issue.carriedOf.all(idList(taskIds)).map((row) => row.task_id));
-    },
-    /** Tasks whose earlier verdicts are still to be read from the tracker, a few at a time. */
-    owedVerdictCarries(limit: number): { id: string; key: string }[] {
-      return issue.owedCarries.all(limit).map((row) => ({ id: row.task_id, key: row.task_key }));
-    },
-    /** Record that these tasks' earlier verdicts were read; with `backfillVerdict`, in one transaction. */
-    markVerdictsCarried(tasks: readonly { id: string; key: string }[], at: number): void {
-      for (const task of tasks) issue.markCarried.run(task.id, task.key, at);
-    },
-    /** The tracker took this verdict; false when a newer one replaced it meanwhile. */
-    markVerdictMirrored(verdict: IssueVerdict, at: number): boolean {
-      return (
-        issue.markMirrored.run(
-          at,
-          verdict.taskId,
-          verdict.field,
-          verdict.value,
-          verdict.head,
-          verdict.writtenAt,
-        ).changes > 0
-      );
-    },
-    /**
-     * The tracker refused this verdict's copy for good, so it is no longer
-     * owed; false when a newer one replaced it meanwhile, which stays owed.
-     */
-    markVerdictMirrorAbandoned(verdict: IssueVerdict, at: number): boolean {
-      return (
-        issue.markAbandoned.run(
-          at,
-          verdict.taskId,
-          verdict.field,
-          verdict.value,
-          verdict.head,
-          verdict.writtenAt,
-        ).changes > 0
-      );
+      issue.putVerdict.run(...verdictValues(verdict, at));
     },
     /** The verdicts of these tasks, by task id; a task with none is absent. */
     verdictsOf(taskIds: readonly string[]): Map<string, IssueVerdict[]> {
@@ -459,19 +335,8 @@ export function issuesTables(
       }
       return [...latest.values()];
     },
-    /** Reports whose first line is not yet read, newest first, leaving out `skipTaskIds`' reports. */
-    reportsWithoutFirstLine(limit: number, skipTaskIds: readonly string[] = []): CrewReport[] {
-      return issue.unread.all(idList(skipTaskIds), limit).map(toCrewReport);
-    },
     setReportFirstLine(id: number, firstLine: string): void {
       issue.setFirstLine.run(firstLine, id);
-    },
-    /** Whether the one-time issue backfill has run to the end: a `notices` marker. */
-    issueBackfilled(): boolean {
-      return notices.noticeSentAt(NOTICE.issueBackfill) !== null;
-    },
-    setIssueBackfilled(at: number): void {
-      notices.markNoticeSent(NOTICE.issueBackfill, at);
     },
   };
 }

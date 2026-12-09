@@ -6,7 +6,7 @@ import { guard, Refusal, render } from "../output.ts";
 import { applyLink, isBlocker, planTasksLink, resolveBbProject } from "../repos.ts";
 import type { Captain } from "../registry.ts";
 import type { Repo } from "../store.ts";
-import { TrackerError } from "../tracker.ts";
+import { TasksError } from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 const PROJECT = {
@@ -48,7 +48,7 @@ export function repoAddCommand(deps: CommandDeps) {
             const notes = await folderNotes(deps, captain, [current], projects);
             return render([repoItem(current, "exists", project.name)], json, notes);
           }
-          const tasksProjects = await tasksCall(() => deps.tracker.listProjects());
+          const tasksProjects = await tasksCall(() => deps.tasks.listProjects());
           const plan = planTasksLink(
             project,
             tasksProjects,
@@ -56,7 +56,7 @@ export function repoAddCommand(deps: CommandDeps) {
             new Set(tasksProjects.map((entry) => entry.prefix)),
           );
           if (isBlocker(plan)) throw new Refusal([plan]);
-          const { repo, note } = await tasksCall(() => applyLink(deps.tracker, project, plan));
+          const { repo, note } = await tasksCall(() => applyLink(deps.tasks, project, plan));
           deps.store.putRepo(captain.threadId, repo);
           deps.registry.setRepos(captain.threadId, [
             ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
@@ -210,7 +210,7 @@ async function tasksCall<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (!(error instanceof TrackerError)) throw error;
+    if (!(error instanceof TasksError)) throw error;
     throw new Refusal([
       { reason: error.message, fix: "bb plugin list; enable it with bb plugin enable scott-tasks" },
     ]);

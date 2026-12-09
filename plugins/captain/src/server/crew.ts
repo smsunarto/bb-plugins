@@ -10,7 +10,7 @@ import type { Captain } from "./registry.ts";
 import { parseRole, roleOfPreset, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import { TrackerError, type TrackerTask } from "./tracker.ts";
+import { TasksError, type TasksTask } from "./tasks-client.ts";
 
 /**
  * A Captain's crew is bb's children of the Captain thread, nothing more. This
@@ -261,7 +261,7 @@ export function crewOnTask(
 export const TASKS_FIX = "bb plugin list; enable it with bb plugin enable scott-tasks";
 
 /** A Tasks failure as a blocker, for commands that refuse rather than half-act. */
-export function tasksBlocker(error: TrackerError): Blocker {
+export function tasksBlocker(error: TasksError): Blocker {
   return { reason: error.message, fix: TASKS_FIX };
 }
 
@@ -270,7 +270,7 @@ export async function tasksOrRefuse<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (error instanceof TrackerError) throw new Refusal([tasksBlocker(error)]);
+    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
     throw error;
   }
 }
@@ -285,12 +285,12 @@ export function taskPrefix(key: string): string {
  * Captain's repos' Tasks projects. Keys are case-insensitive.
  */
 export async function resolveTask(
-  deps: Pick<CommandDeps, "tracker">,
+  deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
   address: string,
-): Promise<{ task: TrackerTask } | { blocker: Blocker }> {
+): Promise<{ task: TasksTask } | { blocker: Blocker }> {
   const key = address.trim().toUpperCase();
-  const task = await deps.tracker.getTaskByKey(key);
+  const task = await deps.tasks.getTaskByKey(key);
   if (task === null) {
     return { blocker: { reason: `no task ${key}`, fix: "bb tasks list" } };
   }

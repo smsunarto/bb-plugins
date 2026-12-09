@@ -14,7 +14,6 @@ import {
 } from "./owners.ts";
 import { createTasksClient } from "./tasks-client.ts";
 import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
-import { TasksTrackerBackend } from "./tracker.ts";
 
 type Listing = { tasks: { key: string; status: string }[]; total: number };
 
@@ -410,7 +409,7 @@ const backfill = (host: CaptainHost) => {
   return backfillOwners({
     bb: host.bb,
     store: host.server.store,
-    tracker: new TasksTrackerBackend(tasks),
+    tasks,
     issues: host.server.issues,
     now: host.now,
   });
@@ -545,7 +544,7 @@ describe("the backfill", () => {
       {
         bb: host.bb,
         store: host.server.store,
-        tracker: new TasksTrackerBackend(tasks),
+        tasks,
         issues: host.server.issues,
         now: host.now,
       },

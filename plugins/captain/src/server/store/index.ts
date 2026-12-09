@@ -54,18 +54,17 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   ensureUnnumberedTables(db);
 
   const notices = noticesTables(db);
-  const { oweVerdictCarry, ...issues } = issuesTables(db, notices);
   return {
     ...reportsTables(db),
     ...captainsTables(db),
-    ...taskOwnersTables(db, notices, oweVerdictCarry),
+    ...taskOwnersTables(db, notices),
     ...crewTables(db),
     ...crewRulesTables(db),
     ...fallbacksAndServedTables(db),
     ...asksTables(db),
     ...askDismissTables(db),
     ...notices,
-    ...issues,
+    ...issuesTables(db),
     ...routinesTables(db),
     ...routineMaintenanceTables(db),
   };

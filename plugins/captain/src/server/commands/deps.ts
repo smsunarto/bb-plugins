@@ -1,7 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import type { Drive } from "../drive.ts";
-import type { Fields } from "../fields.ts";
 import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
 import type { Registry } from "../registry.ts";
@@ -9,8 +8,7 @@ import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
 import type { Store } from "../store.ts";
-import type { TasksCrewRuntime } from "../tasks-client.ts";
-import type { TrackerBackend } from "../tracker.ts";
+import type { TasksClient } from "../tasks-client.ts";
 
 export type CommandDeps = {
   bb: BbPluginApi;
@@ -19,14 +17,10 @@ export type CommandDeps = {
   /** The banner's notes: answers, results and blockers from `bb captain post`. */
   notes: Notes;
   drive: Drive;
-  /** Tracker CRUD seam (projects, tasks, status, verdict fields, comments, PR links). */
-  tracker: TrackerBackend;
-  /** Crew-runtime RPCs still on scott-tasks: presets, attachments and the crew sync's snapshot. */
-  tasks: TasksCrewRuntime;
+  /** `scott-tasks` RPC client (projects, tasks, status, comments, PR links, presets, attachments). */
+  tasks: TasksClient;
   /** Captain's crew bindings, verdicts and reports, synced from Tasks on each crew read. */
   issues: Issues;
-  /** Captain's owned verdict fields in Tasks, defined once a call succeeds. */
-  fields: Fields;
   files: InstructionFiles;
   now: () => number;
   /** The folder that holds each Captain project's main folder, on the server's machine; the shared "Captains" project of Captains started before BBP-292 lives here too. */

@@ -1761,10 +1761,8 @@ export async function captainHost(options: FakeOptions = {}) {
   let server = await start(host.bb, startOptions);
   state.serverRef.current = server;
   await server.ready;
-  await server.fieldsReady;
   await server.audienceReady;
   await server.defaultsReady;
-  await server.issuesReady;
   await server.ownersReady;
 
   /**

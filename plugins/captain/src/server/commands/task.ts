@@ -8,7 +8,7 @@ import { guard, Refusal, render } from "../output.ts";
 import { firstLine } from "../owners.ts";
 import { OPEN_STATUSES } from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
-import { TrackerError, type TrackerComment, type TrackerTaskPullRequests } from "../tracker.ts";
+import { TasksError, type TasksComment, type TasksTaskPullRequests } from "../tasks-client.ts";
 import { oneLine, PRIORITIES } from "./create.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
@@ -17,7 +17,7 @@ const SETTABLE = ["done", "canceled"] as const;
 type Settable = (typeof SETTABLE)[number];
 
 /** A comment as `bb tasks show --json` prints it, with `source` nested. */
-function commentJson(comment: TrackerComment) {
+function commentJson(comment: TasksComment) {
   return {
     id: comment.id,
     body: comment.body,
@@ -47,7 +47,7 @@ function reportJson(report: CrewReport) {
 function withFirstLines(
   deps: CommandDeps,
   reports: readonly CrewReport[],
-  comments: readonly TrackerComment[],
+  comments: readonly TasksComment[],
 ): CrewReport[] {
   const bodies = new Map(comments.map((comment) => [comment.id, comment.body]));
   return reports.map((report) => {
@@ -157,7 +157,7 @@ export function taskListCommand(deps: CommandDeps, owners: Owners) {
   });
 }
 
-const NO_PULL_REQUESTS: TrackerTaskPullRequests = { pullRequests: [], unavailableThreadIds: [] };
+const NO_PULL_REQUESTS: TasksTaskPullRequests = { pullRequests: [], unavailableThreadIds: [] };
 
 export function taskShowCommand(deps: CommandDeps) {
   return cliCommand({
@@ -182,10 +182,10 @@ export function taskShowCommand(deps: CommandDeps) {
         const notes: string[] = [];
         const [comments, attachments, prs] = await tasksOrRefuse(() =>
           Promise.all([
-            deps.tracker.listComments(task.id),
-            deps.tracker.listAttachments(task.id),
-            deps.tracker.listTaskPullRequests(task.id).catch((error: unknown) => {
-              if (!(error instanceof TrackerError)) throw error;
+            deps.tasks.listComments(task.id),
+            deps.tasks.listAttachments(task.id),
+            deps.tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
+              if (!(error instanceof TasksError)) throw error;
               notes.push(`warning: pull requests not read: ${error.message}`);
               return NO_PULL_REQUESTS;
             }),
@@ -196,7 +196,7 @@ export function taskShowCommand(deps: CommandDeps) {
               .taskThreads(task.id)
               .then((threads) => deps.issues.carryCrew(threads.map((thread) => thread.threadId)))
               .catch((error: unknown) => {
-                if (!(error instanceof TrackerError)) throw error;
+                if (!(error instanceof TasksError)) throw error;
                 notes.push(`warning: reports not synced: ${error.message}`);
               }),
           ]),
@@ -294,7 +294,7 @@ export function taskStatusCommand(deps: CommandDeps) {
         if (blockers.length > 0 || !("task" in resolved)) throw new Refusal(blockers);
         const { task } = resolved;
         const updated = await tasksOrRefuse(() =>
-          deps.tracker.updateTaskStatus({
+          deps.tasks.updateTaskStatus({
             taskId: task.id,
             status: status as Settable,
             authorName: `${captain.name} Captain`,

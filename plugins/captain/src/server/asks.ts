@@ -30,7 +30,7 @@ import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
-import { TrackerError, type TrackerTask } from "./tracker.ts";
+import { TasksError, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "./width.ts";
 
 /**
@@ -98,7 +98,7 @@ function optionDetailBlockers(details: readonly (string | null)[]): Blocker[] {
 
 export type AskDraft = {
   kind: AskKind;
-  task: TrackerTask | Blocker | null;
+  task: TasksTask | Blocker | null;
   head?: string | null;
   verdict?: ShipVerdict | null;
   shipPath?: ShipPath | null;
@@ -375,7 +375,7 @@ async function supersedeOneShipAsk(
 export async function supersedeShipAsks(
   deps: CommandDeps,
   captain: Captain,
-  task: TrackerTask,
+  task: TasksTask,
   verdict: { value: string; head: string | null },
 ): Promise<string[]> {
   const notes: string[] = [];
@@ -402,7 +402,7 @@ export async function supersedeShipAsks(
 export async function supersedeShipAsksOnClose(
   deps: CommandDeps,
   captain: Captain,
-  task: TrackerTask,
+  task: TasksTask,
   status: string,
 ): Promise<string[]> {
   const notes: string[] = [];
@@ -711,7 +711,7 @@ export async function captainComment(
   body: string,
 ): Promise<string | null> {
   try {
-    await deps.tracker.createComment({
+    await deps.tasks.createComment({
       taskId,
       body,
       author: `${captain.name} Captain`,
@@ -719,7 +719,7 @@ export async function captainComment(
     });
     return null;
   } catch (error) {
-    if (!(error instanceof TrackerError)) throw error;
+    if (!(error instanceof TasksError)) throw error;
     return `comment not posted: ${error.message}`;
   }
 }
@@ -735,7 +735,7 @@ export async function captainCommentOnce(
   body: string,
 ): Promise<string | null> {
   const author = `${captain.name} Captain`;
-  const posted = await deps.tracker
+  const posted = await deps.tasks
     .listComments(taskId)
     .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
     .catch(() => false);
@@ -988,7 +988,7 @@ async function postAnsweredComment(
   feedback: string | null,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
-  const task = await deps.tracker.getTaskByKey(ask.taskKey).catch(() => null);
+  const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
   const answered = answerLine(answer).full
     ? `Answered: ${answer} (${ask.id})`

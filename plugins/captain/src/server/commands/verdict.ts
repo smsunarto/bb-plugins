@@ -20,7 +20,7 @@ import {
 } from "../roles.ts";
 import type { ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
-import { TrackerError, type TrackerTask } from "../tracker.ts";
+import { TasksError, type TasksTask } from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
@@ -76,19 +76,19 @@ function validateVerdictArgs(input: {
 
 async function moveToInReview(
   deps: CommandDeps,
-  task: TrackerTask,
+  task: TasksTask,
   author: string,
 ): Promise<string | null> {
   if (!BEFORE_REVIEW.has(task.status)) return null;
   try {
-    await deps.tracker.updateTaskStatus({
+    await deps.tasks.updateTaskStatus({
       taskId: task.id,
       status: "in_review",
       authorName: author,
     });
     return null;
   } catch (error) {
-    if (!(error instanceof TrackerError)) throw error;
+    if (!(error instanceof TasksError)) throw error;
     return `warning: ${task.key} not moved to in_review: ${error.message}`;
   }
 }
@@ -96,7 +96,7 @@ async function moveToInReview(
 async function prepareShipAsk(
   deps: CommandDeps,
   captain: Captain,
-  task: TrackerTask,
+  task: TasksTask,
   head: string,
   verdict: "passed" | "skipped",
   reason: string | null,
@@ -108,27 +108,10 @@ async function prepareShipAsk(
   return { existing: null, prepared };
 }
 
-/**
- * Captain's store holds the verdict; Tasks gets a copy. A copy that misses is
- * retried by the check, woken here since no crew event may come to.
- */
-async function recordVerdict(
-  deps: CommandDeps,
-  task: TrackerTask,
-  field: VerdictField,
-  value: string,
-  head: string | null,
-): Promise<string[]> {
-  const mirrorNote = await deps.issues.recordVerdict(task, field, value, head);
-  if (mirrorNote === null) return [];
-  deps.wakeCheck();
-  return [mirrorNote];
-}
-
 async function applyVerdict(
   deps: CommandDeps,
   captain: Captain,
-  task: TrackerTask,
+  task: TasksTask,
   args: {
     field: VerdictField;
     value: string;
@@ -138,7 +121,8 @@ async function applyVerdict(
   },
 ): Promise<{ items: Item[]; notes: string[] }> {
   const { field, value, head, reason, shipPlan } = args;
-  const notes = await recordVerdict(deps, task, field, value, head);
+  deps.issues.recordVerdict(task, field, value, head);
+  const notes: string[] = [];
   if (field === "review" && SHIP_READY_REVIEWS.has(value)) {
     const moveNote = await moveToInReview(deps, task, `${captain.name} Captain`);
     if (moveNote !== null) notes.push(moveNote);

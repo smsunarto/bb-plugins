@@ -3,7 +3,7 @@ import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { ROUTINES_PER_CAPTAIN } from "../contract/routines.ts";
 import { Refusal } from "./output.ts";
 import plugin from "./server.ts";
@@ -108,48 +108,6 @@ describe("Captain storage migration histories", () => {
   test("ask head, verdict, backfill, ship_data, ship_path and message_seq follow task_owners, then the issue tables", () => {
     expect(taskOwners).toMatch(/^CREATE TABLE task_owners \(/u);
     expect(askBackfill).toMatch(/^UPDATE asks\b/u);
-    expect(
-      issueTables.map(
-        (sql) => /^(?:CREATE (?:TABLE|INDEX)|INSERT INTO|ALTER TABLE) (\w+)/u.exec(sql)?.[1],
-      ),
-    ).toEqual([
-      "issue_threads",
-      "issue_threads_by_task",
-      "issue_threads_by_thread",
-      "issue_verdicts",
-      "issue_verdicts_unmirrored",
-      "crew_reports",
-      "crew_reports_by_thread",
-      "crew_reports_unread",
-      "issue_verdicts_carried",
-      "issue_verdicts_uncarried",
-      "issue_verdicts_carried",
-      // `bb captain report` wakes: captain_id, wake_text, delivery_attempts, next_attempt_at.
-      "crew_reports",
-      "crew_reports",
-      "crew_reports",
-      "crew_reports",
-      "crew_reports_due",
-      "crew_reports_by_task",
-      // A verdict copy Tasks refuses for good is abandoned (BBP-196); the owed index skips it.
-      "issue_verdicts",
-      // Marker: re-read released blocked holds an earlier check stamped (BBP-231).
-      "fallback_hold_recheck_owed",
-      // Each Captain in its own project (BBP-292): own_project and a repo's folder.
-      "captains",
-      "captain_repos",
-      "captain_repos",
-      // A Captain hidden into the sidebar's Shelved group (BBP-309): hidden_at.
-      "captains",
-    ]);
-    expect(MIGRATIONS.slice(firstIssueSlot - 6, firstIssueSlot)).toEqual([
-      askHead,
-      askVerdict,
-      askBackfill,
-      askShipData,
-      askShipPath,
-      askMessageSeq,
-    ]);
     expect(MIGRATIONS.length).toBe(firstDivergentSlot + mainOrder.length);
   });
 
@@ -576,14 +534,12 @@ describe("issue tables", () => {
     const store = openStore(bb);
     expect(tables()).toEqual(["crew_reports", "issue_threads", "issue_verdicts"]);
     expect(store.crewRole("thr_crew")).toMatchObject({ role: "implement", reportDueSince: 10 });
-    expect(store.allCrewThreadIds()).toEqual(["thr_crew"]);
     expect(store.allTaskOwners()).toEqual([
       { captainId: "thr_captain", taskId: "task_1", taskKey: "BBP-1" },
     ]);
     expect(store.issueThreadsOf(["thr_crew"])).toEqual([]);
     expect(store.verdictsOf(["task_1"])).toEqual(new Map());
     expect(store.latestReports(["thr_crew"])).toEqual([]);
-    expect(store.issueBackfilled()).toBe(false);
 
     store.bindIssueThread({
       threadId: "thr_crew",
@@ -659,55 +615,67 @@ describe("issue tables", () => {
     ]);
   });
 
-  test("a verdict backfill fills only a missing verdict, keeping the tracker's tuple exactly", () => {
+  test("a report's delivery transitions from null to pending and never moves back from delivered or undeliverable", () => {
     const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
     onTestFinished(() => harness.lifecycle.dispose());
     const store = openStore(bb);
-    const verdict = (taskId: string, value: string, writtenAt: string) => ({
-      taskId,
-      taskKey: "BBP-1",
-      field: "review",
-      value,
-      head: "b".repeat(40),
-      writtenAt,
-    });
-    store.putVerdict(verdict("task_1", "passed", "2026-11-02T00:00:00.000Z"), 1);
-    // Captain's verdict stays, whatever time the tracker's copy carries.
-    for (const writtenAt of ["2026-11-01T00:00:00.000Z", "2026-11-03T00:00:00.000Z"]) {
-      store.backfillVerdict(verdict("task_1", "findings", writtenAt), 2);
-      expect(store.verdictsOf(["task_1"]).get("task_1")?.[0]).toMatchObject({
-        value: "passed",
-        writtenAt: "2026-11-02T00:00:00.000Z",
-      });
-    }
-    store.backfillVerdict(verdict("task_2", "findings", "2026-11-03T00:00:00.000Z"), 3);
-    expect(store.verdictsOf(["task_2"]).get("task_2")).toEqual([
-      verdict("task_2", "findings", "2026-11-03T00:00:00.000Z"),
-    ]);
-    // Read from the tracker, so it owes no copy back.
-    expect(store.unmirroredVerdicts(10).map((v) => v.taskId)).toEqual(["task_1"]);
-  });
-
-  test("a report's delivery follows the tracker but never moves back from delivered or undeliverable", () => {
-    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
-    onTestFinished(() => harness.lifecycle.dispose());
-    const store = openStore(bb);
-    const report = (state: string, reason?: string) => ({
+    const report = (delivery: { state: string; reason?: string } | null) => ({
       commentId: "c1",
       threadId: "thr_crew",
       taskId: "task_1",
       taskKey: "BBP-1",
       createdAt: 10,
       notify: true,
-      delivery: { state, ...(reason === undefined ? {} : { reason }) },
+      delivery,
     });
     const delivery = () => store.latestReports(["thr_crew"])[0]?.delivery;
-    store.mirrorReport(report("pending"), 1);
+    store.mirrorReport(report(null), 1);
+    store.mirrorReport(report({ state: "pending" }), 2);
     expect(delivery()).toEqual({ state: "pending" });
-    store.mirrorReport(report("undeliverable", "gave up"), 2);
+    store.mirrorReport(report({ state: "undeliverable", reason: "gave up" }), 3);
     expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
-    store.mirrorReport(report("pending"), 3);
+    store.mirrorReport(report({ state: "pending" }), 4);
     expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
     expect(store.latestReports(["thr_crew"])).toHaveLength(1);
+  });
+
+  test("every SELECT the store prepares on the issue tables plans with no table scan and no temp b-tree", () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const db = bb.storage.database();
+    const prepare = vi.spyOn(db, "prepare");
+    openStore(bb);
+    const selects = [
+      ...new Set(
+        prepare.mock.calls
+          .map(([sql]) => String(sql))
+          .filter((sql) =>
+            /^\s*SELECT\b[\s\S]*\bFROM (?:crew_reports|issue_threads|issue_verdicts)\b/u.test(sql),
+          ),
+      ),
+    ];
+    prepare.mockRestore();
+    expect(selects.length).toBeGreaterThanOrEqual(4);
+    const partial = new Set(
+      db
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '% WHERE %'",
+        )
+        .all()
+        .map((row) => row.name),
+    );
+    const scans = (detail: string) => {
+      if (detail.includes("TEMP B-TREE")) return true;
+      const scan = /^SCAN (\S+)(?: USING (?:COVERING )?INDEX (\S+))?/u.exec(detail);
+      if (scan === null || scan[1] === "json_each") return false;
+      return scan[2] === undefined || !partial.has(scan[2]);
+    };
+    for (const sql of selects) {
+      const plan = db
+        .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...Array.from({ length: sql.split("?").length - 1 }, () => "[]"))
+        .map((row) => row.detail);
+      expect(plan.filter(scans), sql).toEqual([]);
+    }
   });
 });

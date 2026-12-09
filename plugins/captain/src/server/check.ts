@@ -66,7 +66,7 @@ const SEND_DEADLINE_MS = 20_000;
 
 export type CheckDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tracker" | "tasks" | "issues" | "files" | "now" | "taskGuard"
+  "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now" | "taskGuard"
 >;
 
 export type PassResult = {
@@ -155,21 +155,11 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     signal?.throwIfAborted();
     await retryAnswers(deps, signal);
     signal?.throwIfAborted();
-    // Verdict copies Tasks missed, then the text of reports carried from Tasks; a few per pass.
-    await deps.issues.mirrorPending(signal);
-    signal?.throwIfAborted();
-    // Owned tasks' verdicts from before Captain kept them, read once per task.
-    await deps.issues.carryPending();
-    signal?.throwIfAborted();
-    await deps.issues.fillFirstLines(signal);
-    signal?.throwIfAborted();
     const busy =
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
       deps.store.undeliveredAnswers(ANSWER_MAX_ATTEMPTS).length > 0 ||
-      deps.store.owesReports() ||
-      deps.issues.owesMirrors() ||
-      deps.issues.owesCarries();
+      deps.store.owesReports();
     return { busy, skipped };
   }
 

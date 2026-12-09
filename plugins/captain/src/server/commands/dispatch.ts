@@ -25,13 +25,12 @@ import {
   spawnCrew,
   SpawnError,
 } from "../spawn.ts";
-import { TasksError, type TasksPreset } from "../tasks-client.ts";
-import { TrackerError, type TrackerProject, type TrackerTask } from "../tracker.ts";
+import { TasksError, type TasksPreset, type TasksProject, type TasksTask } from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
 type Unit = {
-  task: TrackerTask;
+  task: TasksTask;
   role: Role;
   /** The ladder rung it starts on. */
   choice: RungChoice | null;
@@ -50,7 +49,7 @@ type Plan = {
   /** Memoized host/project reader shared by rung checks and spawns. */
   reader: CheckReader;
   /** Memoized Tasks project list shared across units in one dispatch. */
-  listProjects: () => Promise<TrackerProject[]>;
+  listProjects: () => Promise<TasksProject[]>;
 };
 
 type Flags = {
@@ -296,7 +295,7 @@ async function validateDispatch(
   const readsPool = forced === undefined;
   let presets: TasksPreset[];
   let crew: CrewThread[];
-  let resolved: ({ task: TrackerTask } | { blocker: Blocker })[];
+  let resolved: ({ task: TasksTask } | { blocker: Blocker })[];
   let pool: PoolView | null = null;
   try {
     [presets, crew, resolved, pool] = await Promise.all([
@@ -306,7 +305,7 @@ async function validateDispatch(
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
   } catch (error) {
-    if (error instanceof TrackerError || error instanceof TasksError)
+    if (error instanceof TasksError)
       return { blockers: [tasksBlocker(error)] };
     throw error;
   }
@@ -318,8 +317,8 @@ async function validateDispatch(
   const units: Unit[] = [];
   // One reader per call: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
-  let trackerProjects: Promise<TrackerProject[]> | undefined;
-  const listProjects = () => (trackerProjects ??= deps.tracker.listProjects());
+  let trackerProjects: Promise<TasksProject[]> | undefined;
+  const listProjects = () => (trackerProjects ??= deps.tasks.listProjects());
   const tasks = resolved.flatMap((entry) => ("task" in entry ? [entry.task] : []));
 
   for (const task of tasks) {
@@ -370,7 +369,7 @@ function rungDetail(choice: RungChoice): string {
  * The `bug` triage gate on Implement arrives with Triage in Phase 5.
  */
 function requires(
-  task: TrackerTask,
+  task: TasksTask,
   role: Role,
   crew: readonly CrewThread[],
   baseBranch: string | undefined,
@@ -443,7 +442,7 @@ function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) 
       notes,
     };
   }
-  if (error instanceof TasksError || error instanceof TrackerError) {
+  if (error instanceof TasksError) {
     return {
       item: unitItem(unit, "failed", {
         detail: error.message,

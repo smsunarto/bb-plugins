@@ -38,7 +38,7 @@ import type { Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, roleOfPreset, type ShipVerdict } from "./roles.ts";
 import { visibleMessageSeq, type Ask } from "./store.ts";
-import type { TrackerTask, TrackerTaskPullRequests } from "./tracker.ts";
+import type { TasksTask, TasksTaskPullRequests } from "./tasks-client.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -873,7 +873,7 @@ function createByteBoundedPatchCache(maxBytes: number) {
 
 type ShipDeps = Pick<
   CommandDeps,
-  "bb" | "drive" | "registry" | "store" | "tracker" | "issues" | "tasks" | "now"
+  "bb" | "drive" | "registry" | "store" | "tasks" | "issues" | "tasks" | "now"
 >;
 
 async function readDriveRepoLines(
@@ -963,7 +963,7 @@ async function offCrewReviewThreads(
 async function unreadOwners(
   deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
   crew: readonly CrewThread[],
-  task: Pick<TrackerTask, "id" | "key">,
+  task: Pick<TasksTask, "id" | "key">,
   threadIds: readonly string[],
   signal: AbortSignal,
 ): Promise<UnreadOwner[]> {
@@ -1012,7 +1012,7 @@ async function unreadOwners(
 async function refuseUnreadOwners(
   deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
   captainId: string,
-  task: Pick<TrackerTask, "id" | "key">,
+  task: Pick<TasksTask, "id" | "key">,
   unavailableThreadIds: readonly string[],
   signal: AbortSignal,
 ): Promise<
@@ -1225,7 +1225,7 @@ export function createShipService(provider: ShipDataProvider) {
   async function classifyShipPath(
     deps: ShipDeps,
     captain: Pick<Captain, "threadId">,
-    input: { task: TrackerTask; head: string },
+    input: { task: TasksTask; head: string },
     signal: AbortSignal,
   ): Promise<ShipClassification> {
     const head = input.head.toLowerCase();
@@ -1255,9 +1255,9 @@ export function createShipService(provider: ShipDataProvider) {
     const prRepo =
       repoInfo.isFork && repoInfo.parent !== null ? repoInfo.parent : repoInfo.nameWithOwner;
 
-    let prResult: TrackerTaskPullRequests;
+    let prResult: TasksTaskPullRequests;
     try {
-      prResult = await deps.tracker.listTaskPullRequests(input.task.id);
+      prResult = await deps.tasks.listTaskPullRequests(input.task.id);
     } catch (error) {
       return failBlockers(
         `cannot classify ship path: could not read pull requests for ${input.task.key} (${(error as Error).message})`,
@@ -1358,7 +1358,7 @@ export function createShipService(provider: ShipDataProvider) {
   async function captureSnapshot(
     deps: ShipDeps,
     input: {
-      task: TrackerTask;
+      task: TasksTask;
       head: string;
       verdict: ShipVerdict;
       classified: Extract<ShipClassification, { ok: true }>;
@@ -1400,7 +1400,7 @@ export function createShipService(provider: ShipDataProvider) {
         (checks) => ({ checks, capturedAt: deps.now() as number | null }),
         () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
       ),
-      deps.tracker.listComments(input.task.id).catch(() => []),
+      deps.tasks.listComments(input.task.id).catch(() => []),
     ]);
     const sourceControlKey =
       classified.path === "pr"
@@ -1587,7 +1587,7 @@ export function createShipService(provider: ShipDataProvider) {
       deps: ShipDeps,
       captain: Pick<Captain, "threadId">,
       input: {
-        task: TrackerTask;
+        task: TasksTask;
         head: string;
         verdict: ShipVerdict;
         reason: string | null;

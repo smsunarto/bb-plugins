@@ -9,7 +9,6 @@ import { captainCli } from "./cli.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { configure } from "./configure.ts";
 import { createDrive } from "./drive.ts";
-import { createFields } from "./fields.ts";
 import { createIssues } from "./issues.ts";
 import { createRegistry } from "./registry.ts";
 import { createRoutines } from "./routines.ts";
@@ -21,7 +20,6 @@ import { openNotes } from "./notes.ts";
 import { openStore } from "./store.ts";
 import { dropTitleSuffixes } from "./title.ts";
 import { createTasksClient } from "./tasks-client.ts";
-import { TasksTrackerBackend } from "./tracker.ts";
 
 export type StartOptions = {
   captainsDir?: string;
@@ -91,10 +89,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);
   const tasks = createTasksClient(bb, options.tasksDeadlineMs);
-  const tracker = new TasksTrackerBackend(tasks);
-  const fields = createFields(tracker);
   const now = options.now ?? Date.now;
-  const issues = createIssues({ bb, store, tasks, tracker, fields, now });
+  const issues = createIssues({ bb, store, tasks, now });
   const routines = createRoutines(buildRoutineConfig(bb, store, files, now, options));
   const deps: CommandDeps = {
     bb,
@@ -102,10 +98,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     store,
     notes,
     drive,
-    tracker,
     tasks,
     issues,
-    fields,
     files,
     now,
     captainsDir: options.captainsDir ?? join(homedir(), CAPTAINS_FOLDER),
@@ -147,13 +141,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     (error: unknown) =>
       bb.log.warn(`thread-storage root not read yet: ${(error as Error).message}`),
   );
-  // Crew bindings, verdicts and reports carried once from Tasks; a failure is retried by the next read.
-  const issuesReady = issues.ensure();
-  // Tasks may load after Captain: a failure here is retried by the next `verdict`.
-  const fieldsReady = fields.ensure().then(
-    () => undefined,
-    (error: unknown) => bb.log.warn(`verdict fields not defined yet: ${(error as Error).message}`),
-  );
   // Captains started before the GenUI mark existed get it on every start, so a
   // reload fixes them with no rerun of `new`.
   const audienceReady = markCaptainsPersonFacing(bb, store).then(
@@ -181,14 +168,11 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     issues,
     ship: deps.ship,
     ready,
-    fieldsReady,
     audienceReady,
     titlesReady,
     defaultsReady,
     /** The one-time task-owner backfill; it logs its own failure and never rejects. */
     ownersReady,
-    /** The one-time issue backfill from Tasks; it logs its own failure and never rejects. */
-    issuesReady,
   };
 }
 

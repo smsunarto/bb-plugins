@@ -18,7 +18,7 @@ import {
 import { setPushLevel } from "../push.ts";
 import { V1_PRESETS } from "../roles.ts";
 import type { TasksPreset } from "../tasks-client.ts";
-import { TrackerError, type TrackerProject } from "../tracker.ts";
+import { TasksError, type TasksProject } from "../tasks-client.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
 import {
@@ -158,7 +158,7 @@ async function plan(
       fix: "bb host list",
     });
   }
-  const tasksProjects = await tasksRead(() => deps.tracker.listProjects(), blockers);
+  const tasksProjects = await tasksRead(() => deps.tasks.listProjects(), blockers);
   const presets =
     tasksProjects === null ? null : await tasksRead(() => deps.tasks.listPresets(), blockers);
   const bbProjects = await listProjects(deps, args.repos);
@@ -197,7 +197,7 @@ async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promis
   try {
     return await read();
   } catch (error) {
-    if (!(error instanceof TrackerError)) throw error;
+    if (!(error instanceof TasksError)) throw error;
     blockers.push({
       reason: error.message,
       fix: "bb plugin list; enable it with bb plugin enable scott-tasks",
@@ -214,7 +214,7 @@ async function listProjects(deps: CommandDeps, repos: readonly string[]) {
 function planLinks(
   bbProjects: readonly BbProject[],
   addresses: readonly string[],
-  tasksProjects: readonly TrackerProject[] | null,
+  tasksProjects: readonly TasksProject[] | null,
   blockers: Blocker[],
 ): { project: BbProject; plan: LinkPlan }[] {
   const used = new Set(tasksProjects?.map((project) => project.prefix));
@@ -263,7 +263,7 @@ async function applyTo(
   const { home, ownProject, source } = await homeOf(deps, plan, existing);
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
   for (const { project, plan: link } of plan.links) {
-    const { repo, note } = await applyLink(deps.tracker, project, link);
+    const { repo, note } = await applyLink(deps.tasks, project, link);
     repos.set(repo.bbProjectId, repo);
     if (note !== null) notes.push(note);
   }

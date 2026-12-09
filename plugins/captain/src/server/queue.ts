@@ -39,7 +39,7 @@ import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Ask, type Defer } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import { TrackerError } from "./tracker.ts";
+import { TasksError } from "./tasks-client.ts";
 import { Refusal } from "./output.ts";
 
 /**
@@ -82,7 +82,7 @@ export function readCrewSnapshot(
       : deps.issues.read(listed.map((thread) => thread.id)).then(
           (rows) => ({ rows, error: null }),
           (error: unknown) => {
-            if (!(error instanceof TrackerError)) throw error;
+            if (!(error instanceof TasksError)) throw error;
             deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
             return { rows: [] as CrewRow[], error: error.message };
           },

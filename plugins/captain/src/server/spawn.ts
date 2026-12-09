@@ -17,7 +17,7 @@ import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { NOTICE, type Repo } from "./store.ts";
 import { TasksError } from "./tasks-client.ts";
 import type { CrewRow } from "./issues.ts";
-import type { TrackerAttachment, TrackerComment, TrackerProject, TrackerTask } from "./tracker.ts";
+import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
 
 /**
@@ -33,7 +33,7 @@ export type TaskGuard = ReturnType<typeof createTaskGuard>;
 
 type SpawnDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tracker" | "tasks" | "issues" | "files" | "now"
+  "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now"
 >;
 
 export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"];
@@ -60,16 +60,16 @@ const SPAWN_THREAD_DEADLINE_MS = 30_000;
 export const RECONCILE_BUDGET_MS = 5_000;
 const RECONCILE_CONCURRENCY = 2;
 
-export function crewThreadTitle(task: Pick<TrackerTask, "key" | "title">): string {
+export function crewThreadTitle(task: Pick<TasksTask, "key" | "title">): string {
   return truncateToWidth(`${task.key} · ${task.title}`, MAX_CREW_THREAD_TITLE_WIDTH);
 }
 
 export type SeedPromptInput = {
-  task: Pick<TrackerTask, "key" | "title" | "description">;
-  project: Pick<TrackerProject, "name" | "linkedBbProjectId">;
-  subtasks: readonly Pick<TrackerTask, "key" | "title" | "status">[];
-  attachments: readonly TrackerAttachment[];
-  recentComments: readonly Pick<TrackerComment, "authorName" | "kind" | "body" | "createdAt">[];
+  task: Pick<TasksTask, "key" | "title" | "description">;
+  project: Pick<TasksProject, "name" | "linkedBbProjectId">;
+  subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[];
+  attachments: readonly TasksAttachment[];
+  recentComments: readonly Pick<TasksComment, "authorName" | "kind" | "body" | "createdAt">[];
   presetInstructions: string;
   extraInstructions?: string;
   reportContract: string;
@@ -80,7 +80,7 @@ function markdownSection(title: string, body: string): string {
 }
 
 function formatSubtasks(
-  subtasks: readonly Pick<TrackerTask, "key" | "title" | "status">[],
+  subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[],
 ): string {
   if (subtasks.length === 0) return "None.";
   return subtasks
@@ -88,7 +88,7 @@ function formatSubtasks(
     .join("\n");
 }
 
-function formatAttachments(attachments: readonly TrackerAttachment[]): string {
+function formatAttachments(attachments: readonly TasksAttachment[]): string {
   if (attachments.length === 0) return "None.";
   return attachments
     .map(
@@ -100,7 +100,7 @@ function formatAttachments(attachments: readonly TrackerAttachment[]): string {
 }
 
 function formatComments(
-  comments: readonly Pick<TrackerComment, "authorName" | "kind" | "body" | "createdAt">[],
+  comments: readonly Pick<TasksComment, "authorName" | "kind" | "body" | "createdAt">[],
 ): string {
   if (comments.length === 0) return "None.";
   return comments
@@ -141,10 +141,10 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
 }
 
 function collectAttachments(
-  taskAttachments: readonly TrackerAttachment[],
-  comments: readonly TrackerComment[],
-): TrackerAttachment[] {
-  const byId = new Map<string, TrackerAttachment>();
+  taskAttachments: readonly TasksAttachment[],
+  comments: readonly TasksComment[],
+): TasksAttachment[] {
+  const byId = new Map<string, TasksAttachment>();
   for (const attachment of taskAttachments) {
     byId.set(attachment.id, attachment);
   }
@@ -399,14 +399,14 @@ export function createTaskGuard() {
 }
 
 export type OwnedProjectResult =
-  | { ok: true; project: TrackerProject; linkedBbProjectId: string }
+  | { ok: true; project: TasksProject; linkedBbProjectId: string }
   | { ok: false; code: SpawnErrorCode; reason: string };
 
 /** Check that a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
 export function checkOwnedProject(
   expectedRepo: Repo,
-  task: Pick<TrackerTask, "key" | "projectId">,
-  projects: readonly TrackerProject[],
+  task: Pick<TasksTask, "key" | "projectId">,
+  projects: readonly TasksProject[],
 ): OwnedProjectResult {
   const project =
     (task.projectId === undefined
@@ -443,36 +443,36 @@ export function checkOwnedProject(
 /** Verify a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
 function verifyOwnedProject(
   expectedRepo: Repo,
-  task: Pick<TrackerTask, "key" | "projectId">,
-  projects: readonly TrackerProject[],
-): { project: TrackerProject; linkedBbProjectId: string } {
+  task: Pick<TasksTask, "key" | "projectId">,
+  projects: readonly TasksProject[],
+): { project: TasksProject; linkedBbProjectId: string } {
   const result = checkOwnedProject(expectedRepo, task, projects);
   if (!result.ok) throw new SpawnError(result.code, result.reason);
   return { project: result.project, linkedBbProjectId: result.linkedBbProjectId };
 }
 
 async function readSpawnContext(
-  deps: Pick<SpawnDeps, "tracker">,
+  deps: Pick<SpawnDeps, "tasks">,
   expectedRepo: Repo,
   input: {
     taskId: string;
-    task?: TrackerTask;
-    listProjects?: () => Promise<TrackerProject[]>;
+    task?: TasksTask;
+    listProjects?: () => Promise<TasksProject[]>;
   },
 ): Promise<{
-  task: TrackerTask;
-  project: TrackerProject;
+  task: TasksTask;
+  project: TasksProject;
   linkedBbProjectId: string;
-  subtasks: TrackerTask[];
-  attachments: TrackerAttachment[];
-  recentComments: TrackerComment[];
+  subtasks: TasksTask[];
+  attachments: TasksAttachment[];
+  recentComments: TasksComment[];
 }> {
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
-    input.task === undefined ? deps.tracker.getTask(input.taskId) : Promise.resolve(input.task),
-    input.listProjects === undefined ? deps.tracker.listProjects() : input.listProjects(),
-    deps.tracker.listSubtasks(input.taskId),
-    deps.tracker.listAttachments(input.taskId),
-    deps.tracker.listComments(input.taskId),
+    input.task === undefined ? deps.tasks.getTask(input.taskId) : Promise.resolve(input.task),
+    input.listProjects === undefined ? deps.tasks.listProjects() : input.listProjects(),
+    deps.tasks.listSubtasks(input.taskId),
+    deps.tasks.listAttachments(input.taskId),
+    deps.tasks.listComments(input.taskId),
   ]);
   if (task === null) {
     throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
@@ -490,15 +490,15 @@ async function readSpawnContext(
 
 /** Move a `backlog` or `todo` task to `in_progress`, leaving `in_review` and other statuses alone. */
 export async function advanceTaskToInProgress(
-  deps: Pick<SpawnDeps, "tracker">,
+  deps: Pick<SpawnDeps, "tasks">,
   captain: Pick<Captain, "name">,
-  task: Pick<TrackerTask, "id" | "key" | "status">,
+  task: Pick<TasksTask, "id" | "key" | "status">,
   signal?: AbortSignal,
 ): Promise<string | null> {
   signal?.throwIfAborted();
   if (task.status !== "backlog" && task.status !== "todo") return null;
   try {
-    await deps.tracker.updateTaskStatus({
+    await deps.tasks.updateTaskStatus({
       taskId: task.id,
       status: "in_progress",
       authorName: `${captain.name} Captain`,
@@ -541,7 +541,7 @@ export type CrewBinding = { captainId: string; role: Role; rung: number | null }
  */
 export async function attachKnownThread(
   deps: Pick<SpawnDeps, "tasks" | "issues" | "now">,
-  task: Pick<TrackerTask, "id" | "key">,
+  task: Pick<TasksTask, "id" | "key">,
   threadId: string,
   presetName: string,
   binding: CrewBinding,
@@ -667,8 +667,8 @@ function recordReconciledRole(
 }
 
 export type ReconcileOptions = {
-  knownTasks?: ReadonlyMap<string, TrackerTask>;
-  listProjects?: () => Promise<TrackerProject[]>;
+  knownTasks?: ReadonlyMap<string, TasksTask>;
+  listProjects?: () => Promise<TasksProject[]>;
   signal?: AbortSignal;
 };
 
@@ -678,8 +678,8 @@ async function reconcileAttachedMember(
   repo: Repo,
   member: CrewThread,
   meta: CrewMetadata,
-  attached: { row: CrewRow; task: Pick<TrackerTask, "id" | "key" | "status" | "projectId"> },
-  projects: readonly TrackerProject[],
+  attached: { row: CrewRow; task: Pick<TasksTask, "id" | "key" | "status" | "projectId"> },
+  projects: readonly TasksProject[],
   rulesInCrewMd: number,
   signal?: AbortSignal,
 ): Promise<string[]> {
@@ -735,7 +735,7 @@ export async function reconcileCrewMember(
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   const readProjects = () =>
-    options.listProjects === undefined ? deps.tracker.listProjects() : options.listProjects();
+    options.listProjects === undefined ? deps.tasks.listProjects() : options.listProjects();
   const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
   if (attachedRow !== undefined) {
     const projects = await readProjects();
@@ -757,7 +757,7 @@ export async function reconcileCrewMember(
   const [task, projects] = await Promise.all([
     options.knownTasks?.has(meta.taskId)
       ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
-      : deps.tracker.getTask(meta.taskId),
+      : deps.tasks.getTask(meta.taskId),
     readProjects(),
   ]);
   signal?.throwIfAborted();
@@ -813,7 +813,7 @@ export async function reconcileCrew(
   captain: Captain,
   crew: readonly CrewThread[],
   options: {
-    listProjects?: () => Promise<TrackerProject[]>;
+    listProjects?: () => Promise<TasksProject[]>;
     signal?: AbortSignal;
     budgetMs?: number;
     concurrency?: number;
@@ -823,8 +823,8 @@ export async function reconcileCrew(
     isNeverAttachedCrew(deps, captain.threadId, member.thread.id, member.meta),
   );
   if (todo.length === 0) return;
-  let projects: Promise<TrackerProject[]> | undefined;
-  const listProjects = options.listProjects ?? (() => (projects ??= deps.tracker.listProjects()));
+  let projects: Promise<TasksProject[]> | undefined;
+  const listProjects = options.listProjects ?? (() => (projects ??= deps.tasks.listProjects()));
   const budgetMs = options.budgetMs ?? RECONCILE_BUDGET_MS;
   const concurrency = Math.max(1, options.concurrency ?? RECONCILE_CONCURRENCY);
   try {
@@ -869,7 +869,7 @@ export async function spawnCrew(
     taskId: string;
     taskKey: string;
     /** Validated task from `dispatch`, avoiding a redundant `getTask` RPC. */
-    task?: TrackerTask;
+    task?: TasksTask;
     role: LadderRole;
     rung: number;
     spec: Rung;
@@ -882,7 +882,7 @@ export async function spawnCrew(
     /** Optional memoized host/project reader shared with rung checks. */
     cache?: SpawnReadCache;
     /** Optional memoized Tasks project list shared across units in one dispatch or pass. */
-    listProjects?: () => Promise<TrackerProject[]>;
+    listProjects?: () => Promise<TasksProject[]>;
     /** Optional abort signal (from background fallback pass) checked before SDK and store writes. */
     signal?: AbortSignal;
   },

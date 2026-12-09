@@ -226,7 +226,6 @@ export function taskOwnersTables(
     noticeSentAt(key: string): number | null;
     markNoticeSent(key: string, at: number): void;
   },
-  oweVerdictCarry: (taskId: string, taskKey: string) => void,
 ) {
   return {
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
@@ -241,8 +240,6 @@ export function taskOwnersTables(
         `INSERT INTO task_owners (captain_id, task_id, task_key, source, recorded_at)
          VALUES (?, ?, ?, ?, ?) ON CONFLICT (captain_id, task_id) DO NOTHING`,
       ).run(owner.captainId, owner.taskId, owner.taskKey, owner.source, owner.at);
-      // A task Captain comes to own may hold verdicts from before; it owes a read of them.
-      oweVerdictCarry(owner.taskId, owner.taskKey);
     },
     /** The ids of the tasks a Captain owns. */
     ownedTaskIds(captainId: string): Set<string> {
