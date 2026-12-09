@@ -30,13 +30,19 @@ export function Checkbox({
   children?: ReactNode;
 }) {
   return (
-    <Label className={cx("relative flex shrink-0 cursor-pointer items-center", className)}>
+    <Label
+      className={cx(
+        "relative flex shrink-0 cursor-pointer items-center",
+        children ? "pointer-coarse:min-h-11" : undefined,
+        className,
+      )}
+    >
       <UiCheckbox
         checked={checked}
         aria-label={children ? undefined : label}
         data-testid={testId}
         onCheckedChange={(next) => onChange(next === true)}
-        className="size-4 data-[state=checked]:border-transparent data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
+        className="relative size-4 pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5 data-[state=checked]:border-transparent data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
       />
       {children}
     </Label>

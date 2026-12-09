@@ -6,7 +6,12 @@
  */
 import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ForgeAction, ForgeResult, PullRequest } from "../core/change.ts";
+import {
+  describeProblem,
+  type ForgeAction,
+  type ForgeResult,
+  type PullRequest,
+} from "../core/change.ts";
 import type { AttentionChip, ShipStep } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { cx } from "./format.ts";
@@ -124,9 +129,9 @@ export const ShipPath = memo(function ShipPath({ steps }: { steps: readonly Ship
             />
           ) : null}
           <StepIcon state={step.state} />
-          <span className={LABEL_TONE[step.state]}>{step.label}</span>
+          <span className={cx("whitespace-nowrap", LABEL_TONE[step.state])}>{step.label}</span>
           {step.detail.map((part) => (
-            <span key={part.text} className={DETAIL_TONE[part.tone]}>
+            <span key={part.text} className={cx("whitespace-nowrap", DETAIL_TONE[part.tone])}>
               {part.text}
             </span>
           ))}
@@ -221,7 +226,9 @@ export function draftOutcomeText(outcome: DraftOutcome, pr: PullRequest | null):
   const { result } = outcome;
   if (result.status === "conflict") return result.detail;
   if (result.status === "failed")
-    return "detail" in result.problem ? result.problem.detail : "GitHub did not take the change.";
+    return result.problem.kind === "failed"
+      ? result.problem.detail
+      : describeProblem(result.problem);
   return null;
 }
 
@@ -235,6 +242,7 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
   const [outcome, setOutcome] = useState<DraftOutcome>(null);
   const pending = mutation.pendingInputs.some((input) => input.threadId === threadId);
   const mutate = useRef(mutation.mutate);
+  const inFlight = useRef(false);
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
   });
@@ -242,10 +250,17 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
     if (!pr || pr.state !== "open") return { toggle: null, close: null };
     const head = pr.headRefOid;
     const run = (action: ForgeAction) => () => {
+      if (inFlight.current) return;
+      inFlight.current = true;
       setOutcome(null);
       mutate.current({ threadId, action, expected: { number: pr.number, head } }).then(
-        (result) => setOutcome({ head, result }),
-        (error: unknown) =>
+        (result) => {
+          inFlight.current = false;
+          setOutcome({ head, result });
+          return undefined;
+        },
+        (error: unknown) => {
+          inFlight.current = false;
           setOutcome({
             head,
             result: {
@@ -256,7 +271,9 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
                 detail: error instanceof Error ? error.message : "The request failed.",
               },
             },
-          }),
+          });
+          return undefined;
+        },
       );
     };
     return {

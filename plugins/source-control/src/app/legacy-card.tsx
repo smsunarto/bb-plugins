@@ -10,13 +10,15 @@ import {
   UrlLink,
   type PluginMessageDirectiveProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { parsePrReference, prKey, prLookup, prUrl } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { ChangeCard } from "./chat-card.tsx";
+import { ChangeCard, useSeen } from "./chat-card.tsx";
 import { ChangeGroup, type GroupItem } from "./group-card.tsx";
+import { cx } from "./format.ts";
+import { RETRY_ROW_CLASS, RetryButton } from "./ui.tsx";
 
 export const LEGACY_REVIEW_DIRECTIVE = "code-review";
 
@@ -83,11 +85,28 @@ export function LegacyReviewDirective({
   return <LegacyCards targets={targets} threadId={message.threadId} />;
 }
 
-function LegacyNote({ target, found, failed }: { target: Target; found: Found; failed: boolean }) {
+function LegacyNote({
+  target,
+  found,
+  failed,
+  retrying,
+  onRetry,
+}: {
+  target: Target;
+  found: Found;
+  failed: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
   return (
-    <div className="w-full max-w-[576px] rounded-[8px] border border-solid border-border bg-background px-3 py-2 text-[12px] leading-4 text-muted-foreground">
+    <div
+      className={cx(
+        "flex w-full max-w-[576px] min-w-0 items-center gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-[12px] leading-4 text-muted-foreground",
+        failed && !found && RETRY_ROW_CLASS,
+      )}
+    >
       {found ? (
-        <>
+        <span className="min-w-0 flex-1">
           {found.problem ?? `Source Control cannot find ${target.label}.`}
           {target.url ? (
             <>
@@ -95,9 +114,24 @@ function LegacyNote({ target, found, failed }: { target: Target; found: Found; f
               <UrlLink href={target.url}>Open {target.label} on GitHub</UrlLink>
             </>
           ) : null}
-        </>
+        </span>
       ) : failed ? (
-        `Could not look up ${target.label}.`
+        <>
+          <span className="min-w-0 flex-1">
+            Could not look up {target.label}.
+            {target.url ? (
+              <>
+                {" "}
+                <UrlLink href={target.url}>Open {target.label} on GitHub</UrlLink>
+              </>
+            ) : null}
+          </span>
+          <RetryButton
+            pending={retrying}
+            onClick={onRetry}
+            name={`Retry looking up ${target.label}`}
+          />
+        </>
       ) : (
         <Skeleton className="inline-block h-4 w-40 align-middle" />
       )}
@@ -109,29 +143,54 @@ type Found = { key: ChangeKey | null; problem: string | null } | undefined;
 
 /** One target as its Change card; several as one grouped card with Ship all and Merge all. */
 export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId: string }) {
+  const root = useRef<HTMLDivElement>(null);
+  const visible = useSeen(root);
   const keys = useMemo(() => targets.map((each) => each.lookup), [targets]);
-  const query = useRpcKeyedQuery({ contract: sourceControlContract, method: "legacyChange", keys });
+  const query = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "legacyChange",
+    keys,
+    enabled: visible,
+  });
   const data = query.data;
   const failed = query.error !== null;
+  const { refetch } = query;
+  const onRetry = useCallback(() => void refetch(), [refetch]);
   const items = useMemo(
     () =>
       targets.map((each): GroupItem => {
         const found = data?.[each.lookup];
         return found?.key
           ? { id: each.lookup, entry: { key: found.key, revision: each.head } }
-          : { id: each.lookup, note: <LegacyNote target={each} found={found} failed={failed} /> };
+          : {
+              id: each.lookup,
+              note: (
+                <LegacyNote
+                  target={each}
+                  found={found}
+                  failed={failed}
+                  retrying={query.isFetching}
+                  onRetry={onRetry}
+                />
+              ),
+            };
       }),
-    [targets, data, failed],
+    [targets, data, failed, query.isFetching, onRetry],
   );
   if (items.length > 1)
     return (
-      <div data-bb-plugin="source-control" data-testid="sc-legacy-card">
+      <div ref={root} data-bb-plugin="source-control" data-testid="sc-legacy-card">
         <ChangeGroup items={items} threadId={threadId} />
       </div>
     );
   const [only] = items;
   return (
-    <div data-bb-plugin="source-control" data-testid="sc-legacy-card" className="flex flex-col">
+    <div
+      ref={root}
+      data-bb-plugin="source-control"
+      data-testid="sc-legacy-card"
+      className="flex flex-col"
+    >
       {only && "entry" in only ? (
         <ChangeCard changeKey={only.entry.key} revision={only.entry.revision} threadId={threadId} />
       ) : (

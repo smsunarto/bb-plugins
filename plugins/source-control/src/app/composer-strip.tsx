@@ -11,9 +11,10 @@ import {
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadChange } from "../core/change.ts";
 import {
+  STATE_WORDS,
   attentionChips,
   changeState,
   conflictsWithBase,
@@ -105,7 +106,7 @@ export function stripParts(
   if (!pr && summary.branch)
     parts.push({ text: summary.branch.name, tone: "text-muted-foreground", branch: true });
   if (summary.findings > 0)
-    parts.push({ text: `${summary.findings} findings`, tone: "text-muted-foreground" });
+    parts.push({ text: STATE_WORDS.findings(summary.findings), tone: "text-muted-foreground" });
   if (pr && conflictsWithBase(pr))
     parts.push({ text: `Conflicts with ${pr.baseRef}`, tone: "text-destructive-text" });
   if (counts && counts.failed > 0)
@@ -129,9 +130,9 @@ const STACKED =
   "@max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1";
 /** Under a finger on a phone, the lead reads at the composer's size. */
 const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
-/** A strip button: 36px under a finger on a phone, as bb's own controls are. */
+/** A strip button: 36px visually with a 44px hit box under a finger on a phone. */
 const STRIP_BUTTON =
-  "max-md:pointer-coarse:h-9 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px]";
+  "relative max-md:pointer-coarse:h-9 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1";
 
 export function StripSummary({
   threadId,
@@ -209,11 +210,11 @@ export function StripAction({
   const summary = stripSummary(row);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
-  if (kind === "ship") return <StripShip threadId={threadId} />;
+  if (kind === "ship") return <StripShip key={threadId} threadId={threadId} />;
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
   const bbMarksReady = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   if (kind === "markReady" && !bbMarksReady)
-    return <StripMarkReady threadId={threadId} summary={summary} />;
+    return <StripMarkReady key={threadId} threadId={threadId} summary={summary} />;
   return null;
 }
 
@@ -237,22 +238,40 @@ function StripMessage({ text, failed = true }: { text: string | null; failed?: b
 /** The `shipThread` call behind the strip's Ship it, and what it came to. */
 function useStripShip(threadId: string) {
   const ship = useRpcMutation({ contract: sourceControlContract, method: "shipThread" });
-  const [sent, setSent] = useState<{ text: string; failed: boolean } | null>(null);
+  const [sent, setSent] = useState<{ threadId: string; text: string; failed: boolean } | null>(
+    null,
+  );
+  const inFlight = useRef(false);
+  const activeThread = useRef(threadId);
+  useLayoutEffect(() => {
+    activeThread.current = threadId;
+  });
   const send = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const targetThread = threadId;
     setSent(null);
     try {
-      const result = await ship.mutate({ threadId });
+      const result = await ship.mutate({ threadId: targetThread });
+      if (activeThread.current !== targetThread) return;
       setSent(
         result.ok
-          ? { text: "Asked the agent to ship it.", failed: false }
-          : { text: result.message, failed: true },
+          ? { threadId: targetThread, text: "Asked the agent to ship it.", failed: false }
+          : { threadId: targetThread, text: result.message, failed: true },
       );
     } catch (error) {
+      if (activeThread.current !== targetThread) return;
       const text = error instanceof Error ? error.message : "The request failed.";
-      setSent({ text, failed: true });
+      setSent({ threadId: targetThread, text, failed: true });
+    } finally {
+      inFlight.current = false;
     }
   };
-  return { send, pending: ship.isPending, sent };
+  return {
+    send,
+    pending: ship.isPending,
+    sent: sent?.threadId === threadId ? sent : null,
+  };
 }
 
 /**

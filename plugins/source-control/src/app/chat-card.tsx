@@ -41,7 +41,12 @@ import { checkoutAttributes } from "../core/checkout-work.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { CARD_ACTION_CLASS, Pending } from "./ui.tsx";
+import {
+  CARD_ACTION_CLASS,
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_TARGET_CLASS,
+  Pending,
+} from "./ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
@@ -167,11 +172,15 @@ function CardHeader({
   offline: boolean;
 }) {
   const { row } = detail;
-  const now = useNow();
+  let stale: string | null = null;
+  if (offline) stale = "Offline. This is what bb last read.";
+  else if (detail.problem) stale = `${describeProblem(detail.problem)} This is what bb last read.`;
+  const now = useNow(60_000, visible && stale !== null);
+  const checkKeys = useMemo(() => [row.key], [row.key]);
   const checks = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "checksForChange",
-    keys: [row.key],
+    keys: checkKeys,
     enabled: visible && row.number !== null,
   });
   const checkRows = checks.data?.[row.key]?.read?.value?.rows ?? [];
@@ -179,9 +188,6 @@ function CardHeader({
   const head = detail.head;
   const moved =
     revision !== null && head !== null && !head.startsWith(revision) && !revision.startsWith(head);
-  let stale: string | null = null;
-  if (offline) stale = "Offline. This is what bb last read.";
-  else if (detail.problem) stale = `${describeProblem(detail.problem)} This is what bb last read.`;
   const size = [
     detail.files !== null ? (
       <span key="files" className="text-[12px] leading-4 text-muted-foreground">
@@ -347,7 +353,21 @@ function ReadyCard({
           {thread.sent}
         </output>
       ) : null}
-      {fix.error ? <FieldError className="mx-3 mb-3">{fix.error}</FieldError> : null}
+      {fix.error ? (
+        <div className="mx-3 mb-3 flex min-w-0 items-center gap-2">
+          <FieldError className="min-w-0 flex-1">{fix.error}</FieldError>
+          <CompactButton
+            variant="ghost"
+            size="icon-xs"
+            tone="muted"
+            className={COARSE_ICON_TARGET_CLASS}
+            aria-label="Dismiss error"
+            onClick={fix.dismissError}
+          >
+            <Icon name="X" className="size-3" aria-hidden />
+          </CompactButton>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -368,10 +388,11 @@ export function ChangeCard({
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
   const connection = useRealtimeConnectionState();
+  const keys = useMemo(() => [changeKey], [changeKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeDetail",
-    keys: [changeKey],
+    keys,
     enabled: visible,
   });
   const detail = query.data?.[changeKey];
@@ -382,7 +403,12 @@ export function ChangeCard({
         <CardNote testId="sc-card-failed">
           <AlertDescription>Couldn't read this change. {query.error.message}</AlertDescription>
           <div>
-            <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
+            <CompactButton
+              size="sm"
+              variant="outline"
+              className={COARSE_TARGET_CLASS}
+              onClick={() => void query.refetch()}
+            >
               Try again
             </CompactButton>
           </div>

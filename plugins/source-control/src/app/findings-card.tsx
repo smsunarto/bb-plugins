@@ -5,6 +5,7 @@
  * `reviewForChange` entry. Five lines, then "Show all N". "Fix N selected"
  * sends the checked ones to the card's own thread.
  */
+import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useMemo, useState } from "react";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ReviewItem } from "../core/items.ts";
@@ -20,7 +21,14 @@ import {
   type StableReview,
 } from "./review-model.ts";
 import { Checkbox, FixingMark, PriorityChip } from "./review-ui.tsx";
-import { Hint, TEXT_LINK } from "./ui.tsx";
+import {
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  Hint,
+  INLINE_HIT_CLASS,
+  TEXT_LINK,
+} from "./ui.tsx";
 import { BatchLine, useFixSelected, type FixSelected } from "./send.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { FieldError } from "@bb-plugins/ui/field";
@@ -44,7 +52,13 @@ const FindingRow = memo(function FindingRow({
 }) {
   const title = itemTitle(item);
   return (
-    <Item asChild size="row" className="min-w-0" data-testid="sc-finding" data-item={item.id}>
+    <Item
+      asChild
+      size="row"
+      className={cx("min-w-0", COARSE_ROW_CLASS)}
+      data-testid="sc-finding"
+      data-item={item.id}
+    >
       <li>
         {fixing ? (
           <Hint label="Agent working">
@@ -67,6 +81,7 @@ const FindingRow = memo(function FindingRow({
           title={title}
           className={cx(
             "min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-start text-[12px] leading-4 hover:underline",
+            COARSE_ROW_CLASS,
             item.priority !== null && item.priority >= 2
               ? "text-muted-foreground"
               : "text-foreground",
@@ -130,7 +145,7 @@ export function FindingList({
           size="sm"
           data-testid="sc-findings-more"
           onClick={() => setAll((value) => !value)}
-          className={cx(TEXT_LINK, "h-6 self-start")}
+          className={cx(TEXT_LINK, "relative h-6 self-start", INLINE_HIT_CLASS)}
         >
           {all ? "Show fewer" : `Show all ${items.length}`}
         </Button>
@@ -192,7 +207,7 @@ export const FindingsCard = memo(function FindingsCard({
                     false,
                   )
             }
-            className={TEXT_LINK}
+            className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
           >
             {unchecked.length > 0 ? "Select all" : "Clear selection"}
           </Button>
@@ -219,22 +234,35 @@ export const FindingsCard = memo(function FindingsCard({
           size="sm"
           variant="outline"
           data-testid="sc-fix-selected"
+          className={COARSE_TARGET_CLASS}
           disabled={fix.count === 0 || fix.pending || head === null}
           onClick={fix.fix}
         >
           {fixLabel(fix)}
         </CompactButton>
         {fix.error ? (
-          <FieldError className="min-w-0 truncate" title={fix.error}>
-            {fix.error}
-          </FieldError>
+          <span className="flex min-w-0 items-center gap-1">
+            <FieldError className="min-w-0 truncate" title={fix.error}>
+              {fix.error}
+            </FieldError>
+            <CompactButton
+              variant="ghost"
+              size="icon-xs"
+              tone="muted"
+              className={COARSE_ICON_TARGET_CLASS}
+              aria-label="Dismiss error"
+              onClick={fix.dismissError}
+            >
+              <Icon name="X" className="size-3" aria-hidden />
+            </CompactButton>
+          </span>
         ) : null}
         <span className="min-w-0 flex-1" />
         <CompactButton
           size="sm"
           variant="outline"
           onClick={() => openReview({ key: changeKey })}
-          className="gap-1"
+          className={cx("gap-1", COARSE_TARGET_CLASS)}
         >
           Open review
         </CompactButton>

@@ -1565,7 +1565,7 @@ test("the pull request chip's menu marks a draft ready, and Escape closes the me
   expect(screen.queryByRole("menu")).toBeNull();
 });
 
-test("the pull request chip's menu closes the pull request", async () => {
+test("the pull request chip's menu confirms before closing the pull request", async () => {
   const { slot, of } = renderRow(boardB());
   const chip = await slot.findByTestId("sc-pr-chip");
   act(() => {
@@ -1578,6 +1578,26 @@ test("the pull request chip's menu closes the pull request", async () => {
     item.focus();
     fireEvent.keyDown(item, { key: "Enter" });
   });
+  // Choosing Close opens a confirmation dialog without calling forgeAction yet.
+  const dialog = await screen.findByTestId("sc-close-pr-dialog");
+  expect(of("forgeAction")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByTestId("sc-close-pr-dialog")).toBeNull());
+  expect(of("forgeAction")).toHaveLength(0);
+
+  // Opening again and confirming sends the close action.
+  act(() => {
+    chip.focus();
+    fireEvent.keyDown(chip, { key: "Enter" });
+  });
+  act(() => {
+    const closeItem = screen.getByTestId("sc-close-pr");
+    closeItem.focus();
+    fireEvent.keyDown(closeItem, { key: "Enter" });
+  });
+  await screen.findByTestId("sc-close-pr-dialog");
+  expect(dialog).toBeTruthy();
+  fireEvent.click(screen.getByTestId("sc-close-pr-confirm"));
   await waitFor(() => expect(of("forgeAction")).toHaveLength(1));
   expect(of("forgeAction")[0]!.input).toMatchObject({
     action: { kind: "close" },

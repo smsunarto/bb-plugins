@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { groupDirective } from "../core/directive.ts";
 import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
+import { resetEscapeLayers } from "./escape.ts";
 import { LegacyReviewDirective } from "./legacy-card.tsx";
+import { resetMergeRuns } from "./merge.tsx";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetMergeRuns();
+  resetEscapeLayers();
+});
 
 const message = { id: "m1", threadId: "thread-a", turnId: null, projectId: null };
 const one = changeKeySchema.parse("gh:acme/api:scott:scott/one");
@@ -272,4 +278,52 @@ test("an old multi-target Review card renders as one grouped card", async () => 
   await waitFor(() => expect(slot.getAllByTestId("sc-card")).toHaveLength(2));
   expect(slot.getByTestId("sc-group")).toBeTruthy();
   expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merge all 2");
+});
+
+test("Merge all updates shared merge runs, keeps progress visible if targets disappear, and Escape cancels confirm", async () => {
+  let resolveOne!: (value: { status: "done" }) => void;
+  let resolveTwo!: (value: { status: "done" }) => void;
+  const shapes: Partial<Record<ChangeKey, Shape>> = { [one]: "ready", [two]: "ready" };
+  const { slot } = renderGroup({
+    shapes,
+    merge: ({ key }) =>
+      new Promise<{ status: "done" }>((resolve) => {
+        if (key === one) resolveOne = resolve;
+        else resolveTwo = resolve;
+      }),
+  });
+
+  // Escape closes inline confirmation without starting a merge.
+  await act(async () => (await slot.findByTestId("sc-group-merge")).click());
+  const confirm = slot.getByTestId("sc-group-merge-confirm");
+  fireEvent.keyDown(confirm, { key: "Escape" });
+  await waitFor(() => expect(slot.queryByTestId("sc-group-merge-confirm")).toBeNull());
+
+  // Confirm Merge all: CardMergeProgress reflects live progress in merge.tsx runs store.
+  await act(async () => slot.getByTestId("sc-group-merge").click());
+  await act(async () => slot.getByTestId("sc-group-merge-confirm").click());
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-card-merge-progress").textContent).toContain("Merging #11…"),
+  );
+  expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merging 1 of 2");
+
+  // Even if `targets` becomes null mid-run (PR #2 switches to running checks), progress stays visible!
+  shapes[two] = "running";
+  await act(async () => slot.experimental_invalidateRpc(null));
+  expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merging 1 of 2");
+
+  await act(async () => resolveOne({ status: "done" }));
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-group-merge").textContent).toContain("Merging 2 of 2"),
+  );
+  await act(async () => resolveTwo({ status: "done" }));
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-group-merge-outcome").textContent).toBe("Merged #11, #12."),
+  );
+});
+
+test("a grouped card whose read fails offers Retry in the footer", async () => {
+  const { slot } = renderGroup({ failRead: true });
+  await waitFor(() => expect(slot.getAllByTestId("sc-card-failed")).toHaveLength(2));
+  expect(slot.getByRole("button", { name: "Retry reading changes" })).toBeTruthy();
 });

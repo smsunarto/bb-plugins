@@ -13,7 +13,16 @@ import {
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { describeProblem, type Problem } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type {
@@ -47,7 +56,15 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
-import { Hint, ReasonHint, TEXT_LINK } from "./ui.tsx";
+import {
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  Hint,
+  INLINE_HIT_CLASS,
+  ReasonHint,
+  TEXT_LINK,
+} from "./ui.tsx";
+import { GitHubMark } from "./page/icons.tsx";
 import { FocusContext, type Spot } from "./page/review-focus.ts";
 import { ReviewHostContext } from "./page/hooks.ts";
 
@@ -256,39 +273,103 @@ type BatchCommands = {
   error: string | null;
 };
 
-/** Retry, Stop and Open thread for one batch, each reporting what went wrong. */
+type BatchCommandState = {
+  busy: boolean;
+  error: string | null;
+};
+
+const IDLE_BATCH_COMMAND: BatchCommandState = { busy: false, error: null };
+const batchCommandStates = new Map<string, BatchCommandState>();
+const batchCommandListeners = new Map<string, Set<() => void>>();
+const batchInFlight = new Set<string>();
+
+function subscribeBatchCommand(id: string | null, listener: () => void): () => void {
+  if (!id) return () => {};
+  let set = batchCommandListeners.get(id);
+  if (!set) {
+    set = new Set();
+    batchCommandListeners.set(id, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = batchCommandListeners.get(id);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) batchCommandListeners.delete(id);
+  };
+}
+
+function getBatchCommandState(id: string | null): BatchCommandState {
+  if (!id) return IDLE_BATCH_COMMAND;
+  return batchCommandStates.get(id) ?? IDLE_BATCH_COMMAND;
+}
+
+function setBatchCommandState(id: string, state: BatchCommandState | null) {
+  if (state === null) batchCommandStates.delete(id);
+  else batchCommandStates.set(id, state);
+  const listeners = batchCommandListeners.get(id);
+  if (listeners) {
+    for (const listener of listeners) listener();
+  }
+}
+
+async function runBatchCommand(id: string, work: () => Promise<string | null>) {
+  if (batchInFlight.has(id)) return;
+  batchInFlight.add(id);
+  setBatchCommandState(id, { busy: true, error: null });
+  let text: string | null;
+  try {
+    text = await work();
+  } catch (reason) {
+    text = reason instanceof Error ? reason.message : "The request failed.";
+  } finally {
+    batchInFlight.delete(id);
+  }
+  setBatchCommandState(id, text ? { busy: false, error: text } : null);
+}
+
+/** For tests: forget every in-flight or failed batch command state in this window. */
+export function resetBatchCommands() {
+  const ids = new Set([...batchCommandStates.keys(), ...batchCommandListeners.keys()]);
+  batchCommandStates.clear();
+  batchInFlight.clear();
+  for (const id of ids) {
+    const listeners = batchCommandListeners.get(id);
+    if (listeners) {
+      for (const listener of listeners) listener();
+    }
+  }
+}
+
+/** Retry, Stop and Open thread for one batch, shared across pill, banner and card line. */
 function useBatchCommands(send: SendActions, batch: BatchView | null): BatchCommands {
   const navigate = useBbNavigate();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ id: string; text: string } | null>(null);
-  const run = useCallback(async (id: string, work: () => Promise<string | null>) => {
-    setBusy(true);
-    setError(null);
-    let text: string | null;
-    try {
-      text = await work();
-    } catch (reason) {
-      text = reason instanceof Error ? reason.message : "The request failed.";
-    }
-    setBusy(false);
-    if (text) setError({ id, text });
-  }, []);
+  const batchId = batch?.id ?? null;
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeBatchCommand(batchId, listener),
+    [batchId],
+  );
+  const getSnapshot = useCallback(() => getBatchCommandState(batchId), [batchId]);
+  const state = useSyncExternalStore(subscribe, getSnapshot, () => IDLE_BATCH_COMMAND);
   const thread = batch ? batchThread(batch) : null;
-  return {
-    retry: () => {
-      if (batch) void run(batch.id, async () => (await send.retry(batch), null));
-    },
-    stop: () => {
-      if (batch)
-        void run(batch.id, async () => {
-          const result = await send.stop(batch.id);
-          return result.ok ? null : result.message;
-        });
-    },
-    openThread: thread ? () => navigate.toThread(thread, { split: true }) : null,
-    busy,
-    error: error && batch && error.id === batch.id ? error.text : null,
-  };
+  return useMemo(
+    () => ({
+      retry: () => {
+        if (batch) void runBatchCommand(batch.id, async () => (await send.retry(batch), null));
+      },
+      stop: () => {
+        if (batch)
+          void runBatchCommand(batch.id, async () => {
+            const result = await send.stop(batch.id);
+            return result.ok ? null : result.message;
+          });
+      },
+      openThread: thread ? () => navigate.toThread(thread, { split: true }) : null,
+      busy: state.busy,
+      error: state.error,
+    }),
+    [batch, send, thread, navigate, state.busy, state.error],
+  );
 }
 
 function problemText(batch: BatchView): string {
@@ -321,7 +402,11 @@ function BatchAction({
       <Button
         variant={appearance}
         size="sm"
-        className={appearance === "link" ? TEXT_LINK : "h-7 shrink-0"}
+        className={
+          appearance === "link"
+            ? cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)
+            : cx("h-7 shrink-0", COARSE_TARGET_CLASS)
+        }
         asChild
       >
         <a href={batch.url} target="_blank" rel="noreferrer">
@@ -335,7 +420,7 @@ function BatchAction({
       <Button
         variant="link"
         size="sm"
-        className={TEXT_LINK}
+        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
         disabled={commands.busy}
         onClick={commands.retry}
         data-testid="sc-batch-retry"
@@ -346,7 +431,7 @@ function BatchAction({
       <CompactButton
         variant="outline"
         size="sm"
-        className="shrink-0"
+        className={cx("shrink-0", COARSE_TARGET_CLASS)}
         disabled={commands.busy}
         onClick={commands.retry}
         data-testid="sc-batch-retry"
@@ -356,36 +441,47 @@ function BatchAction({
     );
   }
   if (kind === "stop") {
+    const label = commands.busy ? "Stopping…" : "Stop agent";
     return appearance === "link" ? (
       <Button
         variant="link"
         size="sm"
-        className={TEXT_LINK}
+        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
         disabled={commands.busy}
         onClick={commands.stop}
       >
-        Stop agent
+        {label}
       </Button>
     ) : (
       <CompactButton
         variant="outline"
         size="sm"
-        className="shrink-0"
+        className={cx("shrink-0", COARSE_TARGET_CLASS)}
         disabled={commands.busy}
         onClick={commands.stop}
         data-testid="sc-batch-stop"
       >
-        {commands.busy ? "Stopping…" : "Stop agent"}
+        {label}
       </CompactButton>
     );
   }
   if (kind === "open-thread" && !hideOpenThread && commands.openThread) {
     return appearance === "link" ? (
-      <Button variant="link" size="sm" className={TEXT_LINK} onClick={commands.openThread}>
+      <Button
+        variant="link"
+        size="sm"
+        className={cx(TEXT_LINK, "relative", INLINE_HIT_CLASS)}
+        onClick={commands.openThread}
+      >
         Open thread
       </Button>
     ) : (
-      <CompactButton variant="outline" size="sm" className="shrink-0" onClick={commands.openThread}>
+      <CompactButton
+        variant="outline"
+        size="sm"
+        className={cx("shrink-0", COARSE_TARGET_CLASS)}
+        onClick={commands.openThread}
+      >
         Open thread
       </CompactButton>
     );
@@ -522,6 +618,7 @@ export type FixSelected = {
   fix(): void;
   pending: boolean;
   error: string | null;
+  dismissError(): void;
 };
 
 /** The checked items, not already being fixed, sent to `threadId` as one agent batch. */
@@ -532,7 +629,9 @@ export function useFixSelected(
   threadId: string,
 ): FixSelected {
   const send = useSend(changeKey);
-  const [error, setError] = useState<string | null>(null);
+  const scope = `${changeKey}\0${threadId}`;
+  const [errorState, setErrorState] = useState<{ scope: string; text: string } | null>(null);
+  const fixingRef = useRef(false);
   const ids = useMemo(
     () =>
       stable.items
@@ -540,25 +639,39 @@ export function useFixSelected(
         .map((item) => item.id),
     [stable.items, stable.selected, stable.fixing],
   );
+  if (errorState !== null && (errorState.scope !== scope || ids.length === 0)) {
+    setErrorState(null);
+  }
+  const dismissError = useCallback(() => setErrorState(null), []);
+  const fix = useCallback(() => {
+    if (ids.length === 0 || !head || fixingRef.current) return;
+    fixingRef.current = true;
+    setErrorState(null);
+    send
+      .send({
+        head,
+        itemIds: ids,
+        draftIds: [],
+        destination: "agent",
+        target: { kind: "thread", threadId },
+      })
+      .catch((reason: unknown) =>
+        setErrorState({
+          scope,
+          text: reason instanceof Error ? reason.message : "Couldn't send.",
+        }),
+      )
+      .finally(() => {
+        fixingRef.current = false;
+      });
+  }, [ids, head, send, threadId, scope]);
+  const error = ids.length > 0 && errorState?.scope === scope ? errorState.text : null;
   return {
     count: ids.length,
     pending: send.pending,
     error,
-    fix: () => {
-      if (ids.length === 0 || !head) return;
-      setError(null);
-      send
-        .send({
-          head,
-          itemIds: ids,
-          draftIds: [],
-          destination: "agent",
-          target: { kind: "thread", threadId },
-        })
-        .catch((reason: unknown) =>
-          setError(reason instanceof Error ? reason.message : "Couldn't send."),
-        );
-    },
+    fix,
+    dismissError,
   };
 }
 
@@ -571,14 +684,14 @@ export function githubBlocked(number: number | null, problem: Problem | null): s
   return null;
 }
 
-const SEGMENT = "min-w-0 rounded-sm data-[state=on]:font-semibold";
+const SEGMENT = "min-w-0 rounded-sm whitespace-nowrap data-[state=on]:font-semibold";
 /**
  * Desktop's tab row, or the floating review bar, whose controls a finger gets 44px of under any
  * coarse pointer: the bar shows by its container's width, so a tablet's narrow panel has it too.
  */
 const SEGMENT_SIZE = {
-  row: "h-6 px-3 text-[12px] leading-4",
-  bar: "relative h-7 px-3 text-[13px] leading-5 pointer-coarse:px-4 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2",
+  row: `h-6 px-3 text-[12px] leading-4 ${COARSE_TARGET_CLASS} max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-3.5`,
+  bar: "relative h-7 px-3 text-[13px] leading-5 pointer-coarse:min-w-11 pointer-coarse:px-4 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2",
 } as const;
 type ControlSize = keyof typeof SEGMENT_SIZE;
 
@@ -668,7 +781,7 @@ const TrayItem = memo(function TrayItem({
     <Item
       asChild
       size="row"
-      className="h-8 min-w-0 shrink-0"
+      className={cx("min-h-8 min-w-0 shrink-0", COARSE_ROW_CLASS)}
       data-testid="sc-tray-item"
       data-item={item.id}
     >
@@ -677,7 +790,7 @@ const TrayItem = memo(function TrayItem({
         <TrayPick
           spot={item}
           onReveal={onReveal}
-          className="flex min-w-0 flex-1 items-center gap-2"
+          className={cx("flex min-w-0 flex-1 items-center gap-2", COARSE_ROW_CLASS)}
         >
           <span
             className="min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground group-hover/pick:underline"
@@ -685,11 +798,19 @@ const TrayItem = memo(function TrayItem({
           >
             {title}
           </span>
-          <span className="shrink-0 text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="shrink-0 whitespace-nowrap text-[12px] leading-4 text-(--tertiary-foreground)">
             {placeLabel(item.anchor)}
           </span>
         </TrayPick>
-        <Button variant="link" size="sm" className={TEXT_LINK} onClick={() => onRemove(item.id)}>
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(
+            TEXT_LINK,
+            "max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-2",
+          )}
+          onClick={() => onRemove(item.id)}
+        >
           Remove
         </Button>
       </li>
@@ -715,7 +836,7 @@ const TrayDraft = memo(function TrayDraft({
     <Item
       asChild
       size="row"
-      className="min-w-0 items-start"
+      className={cx("min-w-0 items-start", COARSE_ROW_CLASS)}
       data-testid="sc-tray-draft"
       data-draft={draft.id}
     >
@@ -731,7 +852,10 @@ const TrayDraft = memo(function TrayDraft({
         <Button
           variant="link"
           size="sm"
-          className={cx(TEXT_LINK, "leading-5")}
+          className={cx(
+            TEXT_LINK,
+            "leading-5 max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-2",
+          )}
           onClick={() => onRemove(draft.id)}
         >
           Remove
@@ -759,11 +883,16 @@ function TargetPicker({
     >
       {targets === undefined ? (
         error ? (
-          <div className="flex items-center gap-2 px-2">
+          <div className={cx("flex items-center gap-2 px-2", COARSE_ROW_CLASS)}>
             <span className="min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
               Couldn't list threads. {error}
             </span>
-            <Button variant="link" size="sm" className={TEXT_LINK} onClick={onRetry}>
+            <Button
+              variant="link"
+              size="sm"
+              className={cx(TEXT_LINK, "max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2")}
+              onClick={onRetry}
+            >
               Try again
             </Button>
           </div>
@@ -778,10 +907,14 @@ function TargetPicker({
           </div>
         )
       ) : (
-        <ul className="m-0 flex max-h-48 list-none flex-col overflow-y-auto p-0">
+        <ul className="m-0 flex max-h-48 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {targets.map((target) => (
             <li key={target.threadId}>
-              <Item asChild size="row" className="h-8 min-w-0 cursor-pointer">
+              <Item
+                asChild
+                size="row"
+                className={cx("min-h-8 min-w-0 cursor-pointer", COARSE_ROW_CLASS)}
+              >
                 <button
                   type="button"
                   onClick={() => onPick({ kind: "thread", threadId: target.threadId })}
@@ -791,7 +924,7 @@ function TargetPicker({
                     <ThreadName threadId={target.threadId} title={target.title} />
                   </span>
                   {target.relation ? (
-                    <span className="shrink-0 text-[11px] leading-4 text-(--tertiary-foreground)">
+                    <span className="shrink-0 whitespace-nowrap text-[11px] leading-4 text-(--tertiary-foreground)">
                       {RELATION_LABEL[target.relation]}
                     </span>
                   ) : null}
@@ -801,7 +934,7 @@ function TargetPicker({
           ))}
         </ul>
       )}
-      <Item asChild size="row" className="h-8 min-w-0 cursor-pointer">
+      <Item asChild size="row" className={cx("min-h-8 min-w-0 cursor-pointer", COARSE_ROW_CLASS)}>
         <button
           type="button"
           data-testid="sc-tray-new-thread"
@@ -879,14 +1012,20 @@ function TrayRecipient({
   return (
     <>
       <div className="flex min-w-0 items-center gap-2 border-b border-solid border-border-hairline px-4 py-3">
-        <span className="shrink-0 text-[12px] leading-4 text-(--tertiary-foreground)">
+        <span className="shrink-0 whitespace-nowrap text-[12px] leading-4 text-(--tertiary-foreground)">
           Going to
         </span>
         <span
           className="flex h-6 min-w-0 items-center gap-2 rounded-full bg-surface-raised px-2 text-foreground"
           data-testid="sc-tray-recipient"
         >
-          <Robot size={12} />
+          {agent ? (
+            <Robot size={12} />
+          ) : (
+            <span className="inline-flex shrink-0 [&_svg]:size-3">
+              <GitHubMark />
+            </span>
+          )}
           <span
             className="min-w-0 truncate text-[12px] leading-4 font-semibold"
             title={typeof recipient === "string" ? recipient : undefined}
@@ -899,7 +1038,7 @@ function TrayRecipient({
           <Button
             variant="link"
             size="sm"
-            className={TEXT_LINK}
+            className={cx(TEXT_LINK, "relative whitespace-nowrap", INLINE_HIT_CLASS)}
             aria-expanded={picking}
             data-testid="sc-tray-change-thread"
             onClick={() => setPicking((value) => !value)}
@@ -914,6 +1053,7 @@ function TrayRecipient({
           error={targetsError}
           onPick={(picked) => {
             setPicking(false);
+            controls.clearSubmitError();
             actions.setTray({ destination, target: picked });
           }}
           onRetry={onRetry}
@@ -928,35 +1068,66 @@ function TrayLists({
   stable,
   items,
   drafts,
+  excludedCount,
   onRemoveItem,
   onExclude,
+  onRestoreDrafts,
   onReveal,
 }: {
   stable: StableReview;
   items: readonly ReviewItem[];
   drafts: readonly Draft[];
+  excludedCount: number;
   onRemoveItem: (id: string) => void;
   onExclude: (id: string) => void;
+  onRestoreDrafts: () => void;
   /** Closes the tray and scrolls the diff to a row's line; null off the review page. */
   onReveal: ((spot: Spot) => void) | null;
 }) {
   const byId = useMemo(() => new Map(stable.items.map((item) => [item.id, item])), [stable.items]);
+  const excludedRow =
+    excludedCount > 0 ? (
+      <div
+        className={cx(
+          "flex min-w-0 items-center justify-between gap-2 border-t border-solid border-border-hairline px-4 py-2 text-[12px] leading-4 text-muted-foreground",
+          COARSE_ROW_CLASS,
+        )}
+        data-testid="sc-tray-excluded"
+      >
+        <span className="min-w-0 truncate">Excluded ({excludedCount})</span>
+        <Button
+          variant="link"
+          size="sm"
+          data-testid="sc-tray-restore-drafts"
+          className={cx(
+            TEXT_LINK,
+            "whitespace-nowrap max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2",
+          )}
+          onClick={onRestoreDrafts}
+        >
+          Restore
+        </Button>
+      </div>
+    ) : null;
   if (items.length + drafts.length === 0)
     return (
-      <EmptyState
-        className="mx-4 my-3"
-        messageClassName="m-0"
-        message="Nothing to send yet. Check findings in the review, or leave a comment on a line."
-      />
+      <>
+        <EmptyState
+          className="mx-4 my-3"
+          messageClassName="m-0"
+          message="Nothing to send yet. Check findings in the review, or leave a comment on a line."
+        />
+        {excludedRow}
+      </>
     );
   return (
     <>
       {items.length > 0 ? (
         <div className="flex min-w-0 flex-col gap-1 px-4 pt-3 pb-2">
           <div className="pb-1">
-            <h3 className={SECTION_LABEL}>Findings to fix · {items.length}</h3>
+            <h3 className={cx(SECTION_LABEL, "truncate")}>Findings to fix · {items.length}</h3>
           </div>
-          <ul className="m-0 -mx-2 flex max-h-64 list-none flex-col overflow-y-auto p-0">
+          <ul className="m-0 -mx-2 flex max-h-64 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {items.map((item) => (
               <TrayItem key={item.id} item={item} onRemove={onRemoveItem} onReveal={onReveal} />
             ))}
@@ -971,9 +1142,9 @@ function TrayLists({
           )}
         >
           <div className="pb-1">
-            <h3 className={SECTION_LABEL}>Your comments · {drafts.length}</h3>
+            <h3 className={cx(SECTION_LABEL, "truncate")}>Your comments · {drafts.length}</h3>
           </div>
-          <ul className="m-0 -mx-2 flex max-h-56 list-none flex-col overflow-y-auto p-0">
+          <ul className="m-0 -mx-2 flex max-h-56 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {drafts.map((draft) => {
               const answers = draft.replyTo ? byId.get(draft.replyTo) : undefined;
               return (
@@ -990,6 +1161,7 @@ function TrayLists({
           </ul>
         </div>
       ) : null}
+      {excludedRow}
     </>
   );
 }
@@ -1043,8 +1215,10 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
         stable={stable}
         items={items}
         drafts={drafts}
+        excludedCount={controls.excludedCount}
         onRemoveItem={onRemoveItem}
         onExclude={controls.excludeDraft}
+        onRestoreDrafts={controls.restoreDrafts}
         onReveal={onReveal}
       />
       <div className="flex min-w-0 items-center gap-3 border-t border-solid border-border-hairline bg-surface-recessed px-4 py-3">
@@ -1066,7 +1240,7 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
           onClick={() => {
             if (target) void controls.submit(target);
           }}
-          className={cx("h-7", PRIMARY)}
+          className={cx("h-7 whitespace-nowrap", PRIMARY, COARSE_TARGET_CLASS)}
         >
           {sendLabel(controls.pending, agent, controls.count)}
         </Button>
@@ -1079,6 +1253,8 @@ function sendLabel(pending: boolean, agent: boolean, count: number): string {
   if (pending) return "Sending…";
   return agent ? `Send ${count}` : `Submit ${count}`;
 }
+
+const EMPTY_EXCLUDED: ReadonlySet<string> = new Set();
 
 /** The checked items and pending drafts a send would carry. */
 function useTraySelection(
@@ -1097,11 +1273,13 @@ function useTraySelection(
       ),
     [stable.items, stable.selected, stable.fixing, destination],
   );
+  const sendable = useMemo(() => sendableDrafts(stable.drafts), [stable.drafts]);
   const drafts = useMemo(
-    () => sendableDrafts(stable.drafts).filter((draft) => !excluded.has(draft.id)),
-    [stable.drafts, excluded],
+    () => sendable.filter((draft) => !excluded.has(draft.id)),
+    [sendable, excluded],
   );
-  return { items, drafts };
+  const excludedCount = sendable.length - drafts.length;
+  return { items, drafts, excludedCount };
 }
 
 /** The Send button's words; in the bar its toggle sits beside it and already names the destination. */
@@ -1125,25 +1303,50 @@ export function useSendControls(changeKey: ChangeKey, number: number | null, hea
   const send = useSend(changeKey);
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [submitErrorState, setSubmitErrorState] = useState<{
+    key: ChangeKey;
+    text: string;
+  } | null>(null);
+  const [excludedState, setExcludedState] = useState<{
+    key: ChangeKey;
+    ids: ReadonlySet<string>;
+  }>(() => ({ key: changeKey, ids: EMPTY_EXCLUDED }));
+  const submittingRef = useRef(false);
+  const clearSubmitError = useCallback(() => setSubmitErrorState(null), []);
   const setTrayOpen = useCallback((next: boolean) => {
     setOpen(next);
-    if (!next) setPicking(false);
+    if (!next) {
+      setPicking(false);
+      setSubmitErrorState(null);
+    }
   }, []);
-  const excludeDraft = useCallback((id: string) => setExcluded((old) => new Set(old).add(id)), []);
+  const excludeDraft = useCallback(
+    (id: string) =>
+      setExcludedState((old) => {
+        const base = old.key === changeKey ? old.ids : EMPTY_EXCLUDED;
+        return { key: changeKey, ids: new Set(base).add(id) };
+      }),
+    [changeKey],
+  );
+  const restoreDrafts = useCallback(
+    () => setExcludedState({ key: changeKey, ids: EMPTY_EXCLUDED }),
+    [changeKey],
+  );
+  const excluded = excludedState.key === changeKey ? excludedState.ids : EMPTY_EXCLUDED;
   const blocked = githubBlocked(number, review?.forge.problem ?? null);
   const destination: Destination =
     stable.tray.destination === "github" && blocked === null ? "github" : "agent";
-  const { items, drafts } = useTraySelection(stable, destination, excluded);
+  const { items, drafts, excludedCount } = useTraySelection(stable, destination, excluded);
   const batch = latestBatch(stable.batches);
   const commands = useBatchCommands(send, batch);
   const count = items.length + drafts.length;
   const pending = send.pending || commands.busy;
   const canSubmit = count > 0 && head !== null && !pending;
+  const submitError = submitErrorState?.key === changeKey ? submitErrorState.text : null;
   const submit = async (target: BatchTarget) => {
-    if (!canSubmit) return;
-    setSubmitError(null);
+    if (!canSubmit || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitErrorState(null);
     try {
       await send.send({
         head,
@@ -1153,9 +1356,14 @@ export function useSendControls(changeKey: ChangeKey, number: number | null, hea
         target,
       });
       setTrayOpen(false);
-      setExcluded(new Set());
+      setExcludedState({ key: changeKey, ids: EMPTY_EXCLUDED });
     } catch (reason) {
-      setSubmitError(reason instanceof Error ? reason.message : "Couldn't send.");
+      setSubmitErrorState({
+        key: changeKey,
+        text: reason instanceof Error ? reason.message : "Couldn't send.",
+      });
+    } finally {
+      submittingRef.current = false;
     }
   };
   return {
@@ -1171,7 +1379,9 @@ export function useSendControls(changeKey: ChangeKey, number: number | null, hea
     blocked,
     items,
     drafts,
+    excludedCount,
     excludeDraft,
+    restoreDrafts,
     batch,
     commands,
     count,
@@ -1179,6 +1389,7 @@ export function useSendControls(changeKey: ChangeKey, number: number | null, hea
     canSubmit,
     submit,
     submitError,
+    clearSubmitError,
   };
 }
 
@@ -1218,7 +1429,10 @@ export function SendControls({
         destination={destination}
         blocked={blocked}
         size={size}
-        onChange={(next) => actions.setTray({ destination: next, target: stable.tray.target })}
+        onChange={(next) => {
+          controls.clearSubmitError();
+          actions.setTray({ destination: next, target: stable.tray.target });
+        }}
       />
       {pill ? <BatchPill batch={batch} commands={commands} /> : null}
       {/* The pending batch can temporarily remove every selected item from the tray. */}
@@ -1229,14 +1443,13 @@ export function SendControls({
               size="sm"
               variant="default"
               data-testid="sc-send"
-              // Matches the destination toggle's 32px. The pseudo-element makes the tap target 40px
-              // tall in a phone's tab row, and 44px in the bar under any coarse pointer.
+              // Matches the destination toggle's 32px on desktop, and reaches 44px under coarse pointers.
               className={cx(
                 PRIMARY,
-                "relative h-8 gap-2",
+                "relative h-8 gap-2 whitespace-nowrap",
                 bar
-                  ? "text-[13px] [&_svg]:size-3.5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1.5"
-                  : "[&_svg]:size-3 max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1",
+                  ? "text-[13px] [&_svg]:size-3.5 pointer-coarse:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1.5"
+                  : cx("[&_svg]:size-3", COARSE_TARGET_CLASS),
               )}
             >
               {destination === "agent" ? <Robot size={13} /> : null}
@@ -1250,7 +1463,7 @@ export function SendControls({
             aria-label="Send tray"
             mobileTitle="Send tray"
             data-testid="sc-tray"
-            className="flex w-[440px] max-w-[calc(100vw-2rem)] flex-col overflow-clip p-0"
+            className="flex flex-col p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:w-[440px] md:max-w-[calc(100vw-2rem)] md:overflow-clip"
           >
             <Tray controls={controls} isDraft={isDraft} />
           </PopoverContent>

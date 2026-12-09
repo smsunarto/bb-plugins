@@ -17,6 +17,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { toast } from "sonner";
 import type { ChangeKey } from "../core/ids.ts";
 import type {
   BatchInput,
@@ -43,11 +44,38 @@ const NO_KEYS: readonly string[] = [];
  * workaround:source-control/keyed-prediction-drop
  */
 const PENDING_MS = 5_000;
-const listeners = new Set<() => void>();
+const listenersByKey = new Map<ChangeKey, Set<() => void>>();
 
-function subscribePending(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+function subscribePending(key: ChangeKey | null, listener: () => void): () => void {
+  if (!key) return () => {};
+  let set = listenersByKey.get(key);
+  if (!set) {
+    set = new Set();
+    listenersByKey.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = listenersByKey.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) listenersByKey.delete(key);
+  };
+}
+
+function notifyPending(key: ChangeKey): void {
+  const listeners = listenersByKey.get(key);
+  if (!listeners) return;
+  for (const listener of listeners) listener();
+}
+
+function notifyAllPending(): void {
+  for (const listeners of listenersByKey.values()) {
+    for (const listener of listeners) listener();
+  }
+}
+
+function errorDetail(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 /** One kind of write: how it shows on a read, and when a read shows it done. */
@@ -56,53 +84,109 @@ type PendingKind<V> = {
   agrees(read: ChangeReview, id: string, value: V): boolean;
 };
 
-/** A kind's pending writes, by Change and id. */
+type PendingEntry<V> = {
+  value: V;
+  token: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+/** A kind's pending writes, by Change and id, owned by monotonic write tokens. */
 class PendingWrites<V> {
-  private byKey = new Map<ChangeKey, ReadonlyMap<string, V>>();
+  private entries = new Map<ChangeKey, Map<string, PendingEntry<V>>>();
+  private snapshots = new Map<ChangeKey, ReadonlyMap<string, V>>();
+  private nextToken = 0;
   readonly kind: PendingKind<V>;
   constructor(kind: PendingKind<V>) {
     this.kind = kind;
   }
 
   get(key: ChangeKey): ReadonlyMap<string, V> | undefined {
-    return this.byKey.get(key);
+    return this.snapshots.get(key);
   }
 
-  /** Shows `value` for `id`; undefined drops it. */
-  set(key: ChangeKey, id: string, value: V | undefined): void {
-    const next = new Map(this.byKey.get(key));
-    if (value === undefined) next.delete(id);
-    else next.set(id, value);
-    if (next.size === 0) this.byKey.delete(key);
-    else this.byKey.set(key, next);
-    for (const listener of listeners) listener();
+  private rebuild(key: ChangeKey): void {
+    const map = this.entries.get(key);
+    if (!map || map.size === 0) {
+      this.entries.delete(key);
+      this.snapshots.delete(key);
+      return;
+    }
+    const snapshot = new Map<string, V>();
+    for (const [id, entry] of map) snapshot.set(id, entry.value);
+    this.snapshots.set(key, snapshot);
   }
 
-  /** Drops `id` while it still shows `value`; a later write of it owns the entry. */
-  clear(key: ChangeKey, id: string, value: V): void {
-    if (this.byKey.has(key) && this.byKey.get(key)!.get(id) === value) this.set(key, id, undefined);
+  /** Shows `value` for `id`, superseding any earlier entry and cancelling its timer. */
+  set(key: ChangeKey, id: string, value: V): number {
+    let map = this.entries.get(key);
+    if (!map) {
+      map = new Map();
+      this.entries.set(key, map);
+    }
+    const prev = map.get(id);
+    if (prev?.timer !== null && prev?.timer !== undefined) clearTimeout(prev.timer);
+    const token = ++this.nextToken;
+    map.set(id, { value, token, timer: null });
+    this.rebuild(key);
+    notifyPending(key);
+    return token;
+  }
+
+  /** Drops `id` while `token` still owns the entry, cancelling any pending handover timer. */
+  clear(key: ChangeKey, id: string, token: number): void {
+    const map = this.entries.get(key);
+    const entry = map?.get(id);
+    if (!entry || entry.token !== token) return;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    map!.delete(id);
+    this.rebuild(key);
+    notifyPending(key);
+  }
+
+  /** Schedules handover cleanup once the server write succeeds, while `token` still owns it. */
+  scheduleClear(key: ChangeKey, id: string, token: number, delayMs = PENDING_MS): void {
+    const entry = this.entries.get(key)?.get(id);
+    if (!entry || entry.token !== token) return;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => this.clear(key, id, token), delayMs);
   }
 
   /** Shows a write at once; a failed one drops it, a done one hands over to the reads. */
   async write(key: ChangeKey, id: string, value: V, send: () => Promise<unknown>): Promise<void> {
-    this.set(key, id, value);
+    const token = this.set(key, id, value);
     try {
       await send();
     } catch (error) {
-      this.clear(key, id, value);
+      this.clear(key, id, token);
       throw error;
     }
-    setTimeout(() => this.clear(key, id, value), PENDING_MS);
+    this.scheduleClear(key, id, token);
   }
 
-  /** Drops what `read` already shows. */
+  /** Drops what `read` already shows, cancelling handover timers for confirmed entries. */
   confirm(key: ChangeKey, read: ChangeReview): void {
-    for (const [id, value] of this.byKey.get(key) ?? [])
-      if (this.kind.agrees(read, id, value)) this.clear(key, id, value);
+    const map = this.entries.get(key);
+    if (!map) return;
+    let changed = false;
+    for (const [id, entry] of map) {
+      if (!this.kind.agrees(read, id, entry.value)) continue;
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      map.delete(id);
+      changed = true;
+    }
+    if (!changed) return;
+    this.rebuild(key);
+    notifyPending(key);
   }
 
   reset(): void {
-    this.byKey.clear();
+    for (const map of this.entries.values()) {
+      for (const entry of map.values()) {
+        if (entry.timer !== null) clearTimeout(entry.timer);
+      }
+    }
+    this.entries.clear();
+    this.snapshots.clear();
   }
 }
 
@@ -161,6 +245,7 @@ export function resetPendingWrites(): void {
   checks.reset();
   drafts.reset();
   dismissals.reset();
+  notifyAllPending();
 }
 
 /** The server's review with one kind's pending writes applied. */
@@ -182,18 +267,21 @@ export type ReviewRead = {
 
 /** The Change's review; `enabled: false` reads only what is already cached. */
 export function useChangeReview(key: ChangeKey | null, enabled = true): ReviewRead {
+  const keys = useMemo(() => (key ? [key] : NO_KEYS), [key]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "reviewForChange",
-    keys: key ? [key] : NO_KEYS,
+    keys,
     enabled: enabled && key !== null,
   });
   const read = key ? query.data?.[key] : undefined;
-  const checked = useSyncExternalStore(subscribePending, () => (key ? checks.get(key) : undefined));
-  const saved = useSyncExternalStore(subscribePending, () => (key ? drafts.get(key) : undefined));
-  const dismissed = useSyncExternalStore(subscribePending, () =>
-    key ? dismissals.get(key) : undefined,
-  );
+  const subscribe = useCallback((listener: () => void) => subscribePending(key, listener), [key]);
+  const getChecked = useCallback(() => (key ? checks.get(key) : undefined), [key]);
+  const getSaved = useCallback(() => (key ? drafts.get(key) : undefined), [key]);
+  const getDismissed = useCallback(() => (key ? dismissals.get(key) : undefined), [key]);
+  const checked = useSyncExternalStore(subscribe, getChecked);
+  const saved = useSyncExternalStore(subscribe, getSaved);
+  const dismissed = useSyncExternalStore(subscribe, getDismissed);
   // A read that shows a pending write as the reader left it confirms it.
   useLayoutEffect(() => {
     if (!key || !read || !(checked || saved || dismissed)) return;
@@ -214,12 +302,16 @@ export function useChangeReview(key: ChangeKey | null, enabled = true): ReviewRe
   const stable = useMemo(() => interner.stable(review), [interner, review]);
   const { refetch } = query;
   const retry = useCallback(() => void refetch(), [refetch]);
-  return {
-    review,
-    stable,
-    error: review === undefined && query.error ? query.error.message : null,
-    refetch: retry,
-  };
+  const error = review === undefined && query.error ? query.error.message : null;
+  return useMemo(
+    () => ({
+      review,
+      stable,
+      error,
+      refetch: retry,
+    }),
+    [review, stable, error, retry],
+  );
 }
 
 export type ReviewActions = {
@@ -264,15 +356,19 @@ export function useReviewActions(key: ChangeKey): ReviewActions {
       setSelected(ids, selected) {
         const list = [...ids];
         if (list.length === 0) return;
-        for (const id of list) checks.set(key, id, selected);
+        const tokens = list.map((id) => ({ id, token: checks.set(key, id, selected) }));
         // A failed write drops its prediction at once; the box shows what the server has.
         void latest.current.select({ key, ids: list, selected }).then(
-          () =>
-            setTimeout(() => {
-              for (const id of list) checks.clear(key, id, selected);
-            }, PENDING_MS),
           () => {
-            for (const id of list) checks.clear(key, id, selected);
+            for (const { id, token } of tokens) checks.scheduleClear(key, id, token);
+            return undefined;
+          },
+          (error: unknown) => {
+            for (const { id, token } of tokens) checks.clear(key, id, token);
+            toast.error("Couldn't update selection", {
+              description: errorDetail(error, "The request failed."),
+            });
+            return undefined;
           },
         );
       },
@@ -282,7 +378,11 @@ export function useReviewActions(key: ChangeKey): ReviewActions {
       dismissItem: (id) =>
         dismissals.write(key, id, true, () => latest.current.dismiss({ key, id })),
       setTray(next) {
-        void latest.current.tray({ key, tray: next }).catch(() => undefined);
+        void latest.current.tray({ key, tray: next }).catch((error: unknown) => {
+          toast.error("Couldn't update send target", {
+            description: errorDetail(error, "The request failed."),
+          });
+        });
       },
     }),
     [key],

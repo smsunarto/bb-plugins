@@ -12,7 +12,7 @@ import {
   type NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CheckRow } from "../core/change.ts";
 import { checkId, checkNames } from "../core/fix-checks.ts";
 import type { ChangeKey } from "../core/ids.ts";
@@ -33,6 +33,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { FieldError } from "@bb-plugins/ui/field";
+import { COARSE_TARGET_CLASS } from "./ui.tsx";
 
 export type FixTarget = { changeKey: ChangeKey; head: string; checks: CheckRow[] };
 
@@ -48,6 +49,13 @@ export function fixDraftKey(target: FixTarget) {
 
 function FixComposer({ target, onClose }: { target: FixTarget; onClose: () => void }) {
   const navigate = useBbNavigate();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const prompt = useRpcQuery({
     contract: sourceControlContract,
     method: "fixChecksPrompt",
@@ -62,8 +70,14 @@ function FixComposer({ target, onClose }: { target: FixTarget; onClose: () => vo
         <AlertDescription className="min-w-0 flex-1">
           Could not prepare the fix. {prompt.error.message}
         </AlertDescription>
-        <CompactButton size="sm" variant="outline" onClick={() => void prompt.refetch()}>
-          Try again
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          disabled={prompt.isFetching}
+          onClick={() => void prompt.refetch()}
+        >
+          {prompt.isFetching ? "Trying…" : "Try again"}
         </CompactButton>
       </Alert>
     ) : (
@@ -77,8 +91,17 @@ function FixComposer({ target, onClose }: { target: FixTarget; onClose: () => vo
     );
   if (!answer.ok)
     return (
-      <Alert variant="destructive">
-        <AlertDescription>{answer.message}</AlertDescription>
+      <Alert variant="destructive" className="flex min-w-0 flex-wrap items-center gap-2">
+        <AlertDescription className="min-w-0 flex-1">{answer.message}</AlertDescription>
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          disabled={prompt.isFetching}
+          onClick={() => void prompt.refetch()}
+        >
+          {prompt.isFetching ? "Trying…" : "Try again"}
+        </CompactButton>
       </Alert>
     );
   const submit = async (request: NewThreadRequest) => {
@@ -96,6 +119,7 @@ function FixComposer({ target, onClose }: { target: FixTarget; onClose: () => vo
         message: error instanceof Error ? error.message : "The thread did not start.",
       };
     }
+    if (!mounted.current) return;
     if (!result.ok) {
       setFailure(result.message);
       // Thrown so the composer keeps the draft.
@@ -163,8 +187,8 @@ export function FixDialog({ target, onClose }: { target: FixTarget; onClose: () 
         // Scrolls as a whole: bb caps the composer's editor against the viewport, not this dialog.
         className={
           sheet
-            ? undefined
-            : "max-h-[calc(100%-2rem)] w-[720px] max-w-[calc(100%-2rem)] overflow-y-auto"
+            ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            : "max-h-[calc(100%-2rem)] w-[720px] max-w-[calc(100%-2rem)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         }
       >
         <DialogHeader>

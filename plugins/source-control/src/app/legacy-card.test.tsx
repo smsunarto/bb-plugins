@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
-import { cleanup, fireEvent } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { LandedDirective } from "./landed-card.tsx";
@@ -53,6 +53,33 @@ test("an old card whose pull request no longer resolves says why and links to Gi
   );
   const card = await slot.findByText(/GitHub has no such pull request\./);
   expect(card.textContent).toContain("Open acme/api#42 on GitHub");
+});
+
+test("an old card whose lookup RPC fails shows both the GitHub link and a Retry action", async () => {
+  let calls = 0;
+  const slot = renderSlot(
+    { component: LegacyReviewDirective },
+    {
+      attributes: { pr: "acme/api#42" },
+      source: '::code-review{pr="acme/api#42"}',
+      message,
+      openWorkspaceFile: null,
+    },
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: {
+        legacyChange: () => {
+          calls += 1;
+          throw new Error("lookup failed");
+        },
+      } as never,
+    },
+  );
+  const note = await slot.findByText(/Could not look up acme\/api#42\./);
+  expect(note.textContent).toContain("Open acme/api#42 on GitHub");
+  fireEvent.click(slot.getByRole("button", { name: "Retry looking up acme/api#42" }));
+  await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2));
 });
 
 test("an unreadable old card shows its source rather than a broken card", () => {

@@ -221,4 +221,46 @@ describe("LandedCard failed read", () => {
     fireEvent.click(button);
     await waitFor(() => expect(archived).toEqual(["thr_a"]));
   });
+
+  test("preserves ready state when a subsequent poll throws an error", async () => {
+    let call = 0;
+    const slot = renderSlot(
+      { component: LandedDirective },
+      {
+        attributes: { prs: "acme/api#42", account: "scott" },
+        source: "",
+        message: { id: "m1", threadId: "thr_a", turnId: null, projectId: null },
+        openWorkspaceFile: null,
+      },
+      {
+        experimental_rpcContract: sourceControlContract,
+        pluginId: "source-control",
+        sidebarThreads: { status: "ready", threads: [makeSidebarThread("thr_a")] },
+        rpc: {
+          landedCard: () => {
+            call += 1;
+            if (call === 1) {
+              return {
+                ok: true,
+                landed: {
+                  prs: [
+                    {
+                      ref: { owner: "acme", repo: "api", number: 42 },
+                      title: "Still open",
+                      url: "https://github.com/acme/api/pull/42",
+                      state: "open",
+                    },
+                  ],
+                  commits: [],
+                },
+              };
+            }
+            throw new Error("transient disconnect");
+          },
+        } as never,
+      },
+    );
+    expect(await slot.findByText("0 of 1 landed")).toBeTruthy();
+    expect(slot.queryByText("Couldn't check")).toBeNull();
+  });
 });

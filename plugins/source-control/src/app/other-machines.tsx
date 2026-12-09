@@ -30,7 +30,16 @@ import { StateBadge } from "./page/rail.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { DISCLOSURE, DisclosureChevron, Pending, RetryButton } from "./ui.tsx";
+import {
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  DISCLOSURE,
+  DisclosureChevron,
+  Pending,
+  RETRY_ROW_CLASS,
+  RetryButton,
+} from "./ui.tsx";
+import { useActive } from "./surface-active.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "@bb-plugins/ui/item";
 
@@ -61,7 +70,11 @@ function BranchRow({
 }) {
   return (
     <li className="flex min-w-0 border-t border-border-hairline px-1 first:border-t-0">
-      <Item asChild size="row" className="min-h-8 min-w-0 flex-1 cursor-pointer">
+      <Item
+        asChild
+        size="row"
+        className={cx("min-h-8 min-w-0 flex-1 cursor-pointer", COARSE_ROW_CLASS)}
+      >
         <button type="button" title={row.title} onClick={() => openReview({ key: row.key })}>
           <StateBadge state={row.state} className="h-4 leading-3" />
           <span className="min-w-0 truncate text-[12px] leading-4 text-foreground" translate="no">
@@ -136,6 +149,7 @@ function CheckoutActions({ hostId, checkout }: { hostId: string; checkout: Check
           <CompactButton
             size="sm"
             variant="ghost"
+            className={COARSE_TARGET_CLASS}
             disabled={opening !== null}
             aria-busy={opening === "open"}
             aria-label={`Open checkout ${checkout.path}`}
@@ -147,6 +161,7 @@ function CheckoutActions({ hostId, checkout }: { hostId: string; checkout: Check
           <CompactButton
             size="sm"
             variant="outline"
+            className={COARSE_TARGET_CLASS}
             disabled={opening !== null}
             aria-busy={opening === "chat"}
             aria-label={`New chat in ${checkout.path}`}
@@ -196,18 +211,83 @@ function hostNote(
   };
 }
 
+function HostBody({
+  host,
+  source,
+  readError,
+  rows,
+  checkouts,
+  repo,
+  changeKey,
+  openReview,
+  retrying,
+  onRetryRead,
+}: {
+  host: Host;
+  source: HostRows | undefined;
+  readError: string | null;
+  rows: readonly ChangeRow[];
+  checkouts: readonly Checkout[];
+  repo: string;
+  changeKey: ChangeKey | null;
+  openReview: OpenReview;
+  retrying: boolean;
+  onRetryRead: () => void;
+}) {
+  if (source?.read) {
+    if (rows.length === 0 && checkouts.length === 0) {
+      return (
+        <EmptyState
+          className="mx-3 mb-2"
+          messageClassName="m-0"
+          message={`No checkout of ${repo} here.`}
+        />
+      );
+    }
+    return (
+      <ul className="m-0 list-none p-0">
+        {rows.map((row) => (
+          <BranchRow key={row.key} row={row} mine={row.key === changeKey} openReview={openReview} />
+        ))}
+        {checkouts.map((checkout) => (
+          <CheckoutActions key={checkout.path} hostId={host.hostId} checkout={checkout} />
+        ))}
+      </ul>
+    );
+  }
+  if (source && (source.problem || source.checkouts.length > 0)) return null;
+  if (readError) {
+    return (
+      <div className={cx("flex min-w-0 items-center gap-2 px-3 pb-2", RETRY_ROW_CLASS)}>
+        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
+          Couldn't read {host.name}. {readError}
+        </p>
+        <RetryButton pending={retrying} onClick={onRetryRead} name={`Retry ${host.name}`} />
+      </div>
+    );
+  }
+  return (
+    <div className="px-3 pb-2" aria-busy="true" aria-label={`Reading ${host.name}`}>
+      <Skeleton className="h-4 w-48 max-w-full" />
+    </div>
+  );
+}
+
 function HostSection({
   host,
   source,
+  readError,
   repo,
   changeKey,
   now,
   openReview,
   retrying,
   retry,
+  onRetryRead,
 }: {
   host: Host;
   source: HostRows | undefined;
+  readError: string | null;
   repo: string;
   changeKey: ChangeKey | null;
   now: number;
@@ -215,6 +295,7 @@ function HostSection({
   /** Whether a Retry of this host is reading it now. */
   retrying: boolean;
   retry: (hostId: string) => void;
+  onRetryRead: () => void;
 }) {
   const rows = useMemo(() => repositoryRows(source, repo, changeKey), [source, repo, changeKey]);
   const checkouts = useMemo(
@@ -222,13 +303,19 @@ function HostSection({
     [host.checkouts, repo],
   );
   const { note, problem } = hostNote(source, checkouts, now);
+  const hasRetry = Boolean(problem || (readError && !source));
   return (
     <section
       className="flex min-w-0 flex-col border-t border-border-hairline first:border-t-0"
       aria-label={`On ${host.name}`}
       data-testid="sc-other-host"
     >
-      <header className="flex min-h-8 min-w-0 items-center gap-2 px-3 py-1">
+      <header
+        className={cx(
+          "flex min-h-8 min-w-0 items-center gap-2 px-3 py-1",
+          hasRetry && RETRY_ROW_CLASS,
+        )}
+      >
         <Icon name="Laptop" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 truncate text-[12px] leading-4 font-medium text-foreground">
           {host.name}
@@ -252,33 +339,18 @@ function HostSection({
           />
         ) : null}
       </header>
-      {source?.read ? (
-        rows.length > 0 || checkouts.length > 0 ? (
-          <ul className="m-0 list-none p-0">
-            {rows.map((row) => (
-              <BranchRow
-                key={row.key}
-                row={row}
-                mine={row.key === changeKey}
-                openReview={openReview}
-              />
-            ))}
-            {checkouts.map((checkout) => (
-              <CheckoutActions key={checkout.path} hostId={host.hostId} checkout={checkout} />
-            ))}
-          </ul>
-        ) : (
-          <EmptyState
-            className="mx-3 mb-2"
-            messageClassName="m-0"
-            message={`No checkout of ${repo} here.`}
-          />
-        )
-      ) : source && (source.problem || source.checkouts.length > 0) ? null : (
-        <div className="px-3 pb-2" aria-busy="true" aria-label={`Reading ${host.name}`}>
-          <Skeleton className="h-4 w-48 max-w-full" />
-        </div>
-      )}
+      <HostBody
+        host={host}
+        source={source}
+        readError={readError}
+        rows={rows}
+        checkouts={checkouts}
+        repo={repo}
+        changeKey={changeKey}
+        openReview={openReview}
+        retrying={retrying}
+        onRetryRead={onRetryRead}
+      />
     </section>
   );
 }
@@ -296,7 +368,13 @@ function Hosts({
   now: number;
   openReview: OpenReview;
 }) {
-  const list = useRpcQuery({ contract: sourceControlContract, method: "checkoutHosts", input: {} });
+  const active = useActive();
+  const list = useRpcQuery({
+    contract: sourceControlContract,
+    method: "checkoutHosts",
+    input: {},
+    enabled: active,
+  });
   const hosts = useMemo(
     () => (list.data?.hosts ?? []).filter((host) => host.hostId !== hostId),
     [list.data, hostId],
@@ -307,7 +385,7 @@ function Hosts({
     contract: sourceControlContract,
     method: "hostChanges",
     keys,
-    enabled: keys.length > 0,
+    enabled: active && keys.length > 0,
   });
   // Retry reads the host's troubled checkouts now, back-off or not, then its rows again.
   const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
@@ -323,9 +401,16 @@ function Hosts({
   };
   if (!list.data)
     return list.error ? (
-      <p className="m-0 px-3 py-2 text-[12px] leading-4 text-muted-foreground">
-        Couldn't list the other machines. {list.error.message}
-      </p>
+      <div className={cx("flex min-w-0 items-center gap-2 px-3 py-2", RETRY_ROW_CLASS)}>
+        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
+          Couldn't list the other machines. {list.error.message}
+        </p>
+        <RetryButton
+          pending={list.isFetching}
+          onClick={() => void list.refetch()}
+          name="Retry listing other machines"
+        />
+      </div>
     ) : (
       <div className="px-3 py-2" aria-busy="true">
         <Skeleton className="h-4 w-40 max-w-full" />
@@ -339,6 +424,7 @@ function Hosts({
         message="bb knows no checkout on another machine."
       />
     );
+  const readError = reads.error?.message ?? null;
   return (
     <div className="flex min-w-0 flex-col">
       {hosts.map((host) => (
@@ -346,12 +432,14 @@ function Hosts({
           key={host.hostId}
           host={host}
           source={reads.data?.[host.hostId]}
+          readError={readError}
           repo={repo}
           changeKey={changeKey}
           now={now}
           openReview={openReview}
-          retrying={retrying.has(host.hostId)}
+          retrying={retrying.has(host.hostId) || (readError !== null && reads.isFetching)}
           retry={retry}
+          onRetryRead={() => void reads.refetch()}
         />
       ))}
     </div>
@@ -382,7 +470,7 @@ export function OtherMachinesCard({
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <section className={className} aria-label="Other machines" data-testid="sc-other-machines">
         <header className="flex min-h-10 min-w-0 items-center px-3 py-2">
-          <CollapsibleTrigger className={DISCLOSURE}>
+          <CollapsibleTrigger className={cx(DISCLOSURE, COARSE_ROW_CLASS)}>
             <DisclosureChevron open={open} />
             <span className="truncate text-[13px] leading-5 font-semibold text-foreground">
               Other machines

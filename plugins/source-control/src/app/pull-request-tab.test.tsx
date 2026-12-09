@@ -368,3 +368,17 @@ test("a declined Review tab opens the full Review page", async () => {
     key: SELF.tabs[0]!.key,
   });
 });
+
+test("Try again refetches after a changeDetail transport failure", async () => {
+  const detail = vi
+    .fn((): ChangeDetail => detailShowing(12))
+    .mockImplementationOnce(() => {
+      throw new Error("transport failed");
+    });
+  const { slot } = render(found, 12, detail);
+  expect((await slot.findByRole("alert")).textContent).toContain("transport failed");
+
+  fireEvent.click(slot.getByRole("button", { name: "Try again" }));
+  await slot.findByText("Opened in its review tab.");
+  expect(detail).toHaveBeenCalledTimes(2);
+});

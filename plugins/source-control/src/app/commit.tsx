@@ -9,7 +9,7 @@ import type { Branch, FileChange, Revision, VcsAction } from "../core/change.ts"
 import { useEscapeLayer } from "./escape.ts";
 import { useHostGate } from "./host-gate.ts";
 import { plural } from "./format.ts";
-import type { Dispatch } from "./branch-actions.tsx";
+import { OutcomeLine, UNCOMMITTED, type Dispatch, type Outcome } from "./branch-actions.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
 import {
   Select,
@@ -26,12 +26,18 @@ import { COARSE_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
  * Opening moves focus to the message; closing returns it to Commit. Escape
  * inside the form closes it, and the page stays.
  */
-function useCommitFocus(open: boolean, setOpen: (open: boolean) => void) {
+function useCommitFocus(open: boolean, pending: boolean, setOpen: (open: boolean) => void) {
   const field = useRef<HTMLTextAreaElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const wasOpen = useRef(false);
-  useEscapeLayer(form, () => setOpen(false), { open });
+  useEscapeLayer(
+    form,
+    () => {
+      if (!pending) setOpen(false);
+    },
+    { open },
+  );
   useEffect(() => {
     if (open) field.current?.focus();
     else if (wasOpen.current) opener.current?.focus();
@@ -46,6 +52,7 @@ export function CommitControl({
   branches,
   preferred,
   targetHead,
+  outcome,
   running,
   busy,
   dispatch,
@@ -58,6 +65,7 @@ export function CommitControl({
   /** The thread's own branch, chosen first when it is one of them. */
   preferred: string | null;
   targetHead: string | null;
+  outcome?: Outcome | undefined;
   running: ReadonlyMap<string, VcsAction["kind"]>;
   busy: boolean;
   dispatch: Dispatch;
@@ -65,11 +73,12 @@ export function CommitControl({
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
+  const submitting = useRef(false);
   const id = useId();
-  const { field, opener, form } = useCommitFocus(open, setOpen);
+  const pending = running.get(UNCOMMITTED) === "commit";
+  const { field, opener, form } = useCommitFocus(open, pending, setOpen);
   const fallback = branches.find((branch) => branch.name === preferred) ?? branches[0];
   const branch = branches.find((each) => each.name === chosen) ?? fallback;
-  const pending = [...running.values()].includes("commit");
   const gate = useHostGate();
   if (!branch || changes.length === 0) return null;
   if (!open)
@@ -80,23 +89,33 @@ export function CommitControl({
         pending={pending}
         off={busy || gate !== null}
         gate={gate}
+        outcome={outcome}
+        dispatch={dispatch}
         onOpen={() => setOpen(true)}
       />
     );
-  const canSend = message.trim() !== "" && !busy && gate === null;
-  const send = () => {
+  const canSend = message.trim() !== "" && !busy && !pending && gate === null;
+  const send = async () => {
+    if (!canSend || submitting.current) return;
+    submitting.current = true;
     const seen: Revision = { head: branch.head, target: targetHead };
-    dispatch.send(
-      {
-        kind: "commit",
-        branch: branch.name,
-        message: message.trim(),
-        paths: changes.map((change) => change.path),
-      },
-      seen,
-    );
-    setOpen(false);
-    setMessage("");
+    try {
+      const result = await dispatch.send(
+        {
+          kind: "commit",
+          branch: branch.name,
+          message: message.trim(),
+          paths: changes.map((change) => change.path),
+        },
+        seen,
+      );
+      if (result?.status === "done") {
+        setOpen(false);
+        setMessage("");
+      }
+    } finally {
+      submitting.current = false;
+    }
   };
   return (
     <form
@@ -105,7 +124,7 @@ export function CommitControl({
       aria-label="Commit uncommitted changes"
       onSubmit={(event) => {
         event.preventDefault();
-        if (canSend) send();
+        if (canSend) void send();
       }}
     >
       <Field className="gap-2">
@@ -116,14 +135,25 @@ export function CommitControl({
           ref={field}
           rows={3}
           value={message}
+          readOnly={pending}
           onChange={(event) => setMessage(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              (event.metaKey || event.ctrlKey) &&
+              event.key === "Enter" &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              if (canSend) void send();
+            }
+          }}
           className="min-h-0 w-full min-w-0 resize-y border-border-hairline bg-background px-2 py-1 text-[12px] leading-normal"
         />
       </Field>
       {branches.length > 1 ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] leading-4 text-muted-foreground">
           <span id={`${id}-branch`}>Onto</span>
-          <Select value={branch.name} onValueChange={setChosen}>
+          <Select value={branch.name} onValueChange={setChosen} disabled={pending}>
             <SelectTrigger
               aria-labelledby={`${id}-branch`}
               data-testid="sc-commit-branch"
@@ -146,8 +176,16 @@ export function CommitControl({
         <span className="font-mono text-foreground">{branch.name}</span>
         {more > 0 ? `; ${plural(more, "more file")} stay uncommitted.` : "."}
       </FieldDescription>
+      <OutcomeLine outcome={outcome} scope={UNCOMMITTED} dispatch={dispatch} />
       <div className="flex min-w-0 flex-wrap justify-end gap-2">
-        <CompactButton size="sm" type="button" variant="outline" onClick={() => setOpen(false)}>
+        <CompactButton
+          size="sm"
+          type="button"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          disabled={pending}
+          onClick={() => setOpen(false)}
+        >
           Cancel
         </CompactButton>
         <ReasonHint reason={gate}>
@@ -155,11 +193,13 @@ export function CommitControl({
             size="sm"
             type="submit"
             variant="default"
+            className={COARSE_TARGET_CLASS}
             data-host-bound="commit"
             data-testid="sc-commit-confirm"
             disabled={!canSend}
           >
-            Commit
+            <Pending pending={pending} />
+            {pending ? "Committing…" : "Commit"}
           </CompactButton>
         </ReasonHint>
       </div>
@@ -174,6 +214,8 @@ function CommitOpener({
   pending,
   off,
   gate,
+  outcome,
+  dispatch,
   onOpen,
 }: {
   opener: RefObject<HTMLButtonElement | null>;
@@ -181,26 +223,31 @@ function CommitOpener({
   pending: boolean;
   off: boolean;
   gate: string | null;
+  outcome?: Outcome | undefined;
+  dispatch: Dispatch;
   onOpen: () => void;
 }) {
   return (
-    <div className="flex min-w-0 border-t border-border-hairline px-3 py-2">
-      <ReasonHint reason={gate}>
-        <CompactButton
-          size="sm"
-          variant="outline"
-          ref={opener}
-          disabled={off}
-          className={COARSE_TARGET_CLASS}
-          data-host-bound="commit"
-          data-testid="sc-commit-open"
-          aria-label={`Commit ${plural(files, "file")}`}
-          onClick={onOpen}
-        >
-          <Pending pending={pending} icon="Check" />
-          Commit
-        </CompactButton>
-      </ReasonHint>
+    <div className="flex min-w-0 flex-col gap-2 border-t border-border-hairline px-3 py-2">
+      <div className="flex min-w-0">
+        <ReasonHint reason={gate}>
+          <CompactButton
+            size="sm"
+            variant="outline"
+            ref={opener}
+            disabled={off}
+            className={COARSE_TARGET_CLASS}
+            data-host-bound="commit"
+            data-testid="sc-commit-open"
+            aria-label={`Commit ${plural(files, "file")}`}
+            onClick={onOpen}
+          >
+            <Pending pending={pending} icon="Check" />
+            Commit
+          </CompactButton>
+        </ReasonHint>
+      </div>
+      <OutcomeLine outcome={outcome} scope={UNCOMMITTED} dispatch={dispatch} />
     </div>
   );
 }

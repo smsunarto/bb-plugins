@@ -363,3 +363,34 @@ test("with no side panel, a branch on another machine opens the review page", as
     options: { subPath: reviewPath({ key: row("other").key }) },
   });
 });
+
+test("when checkoutHosts or hostChanges fails, OtherMachinesCard offers Retry instead of dead-end or infinite skeleton", async () => {
+  let failHosts = true;
+  const slot = renderSlot(
+    { component: OtherMachinesCard as never },
+    { hostId: "host-a", repo: "acme/api", changeKey: KEY, now: 1_000_000, className: "" } as never,
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: {
+        checkoutHosts: () => {
+          if (failHosts) throw new Error("hosts rpc down");
+          return {
+            hosts: [{ hostId: "host-b", name: "build-linux", checkouts: [] }],
+          };
+        },
+        hostChanges: () => {
+          throw new Error("host changes down");
+        },
+      } as never,
+    },
+  );
+  await act(async () => slot.getByRole("button", { name: "Other machines" }).click());
+  expect(await slot.findByText(/hosts rpc down/)).toBeTruthy();
+  const retryList = slot.getByRole("button", { name: "Retry listing other machines" });
+
+  failHosts = false;
+  await act(async () => retryList.click());
+  expect(await slot.findByText(/host changes down/)).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Retry build-linux" })).toBeTruthy();
+});

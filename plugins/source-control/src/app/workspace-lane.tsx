@@ -23,7 +23,11 @@ import { BranchActions, type Dispatch, type Outcome } from "./branch-actions.tsx
 import { MergeButton, repoOfKey, useChangeMerge } from "./merge.tsx";
 import { useOpenReview } from "./open-review.ts";
 import { PullRequestLink } from "./open-pull-request.tsx";
-import { CreatePullRequest } from "./publish.tsx";
+import {
+  CreatePullRequestButton,
+  CreatePullRequestStatus,
+  useCreatePullRequest,
+} from "./publish.tsx";
 import {
   FileDiffCard,
   FileRows,
@@ -36,7 +40,7 @@ import { absoluteTime, cx, plural, shortAge } from "./format.ts";
 import { Badge, badgeVariants, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { cn } from "@bb-plugins/ui/utils";
-import { Hint, MERGED_BADGE, SectionLabel } from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, MERGED_BADGE, SectionLabel } from "./ui.tsx";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Separator } from "@bb-plugins/ui/separator";
@@ -138,6 +142,7 @@ function ReviewJump({
         size="xs"
         variant="ghost"
         tone="muted"
+        className={COARSE_TARGET_CLASS}
         data-testid="sc-review-jump"
         onClick={() => openReview({ key: changeKey, tab: "commits", commit: commitId, path })}
       >
@@ -381,7 +386,7 @@ function ChangesCard({
   /** Below the files, shown folded or not: the card's own action. */
   footer?: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const toggle = useCallback(
     (path: string) => setExpanded((current) => (current === path ? null : path)),
@@ -389,8 +394,9 @@ function ChangesCard({
   );
   const count = changes.length + more;
   const empty = count === 0;
+  const open = userOpen ?? defaultOpen;
   return (
-    <Collapsible asChild open={open && !empty} onOpenChange={setOpen} disabled={empty}>
+    <Collapsible asChild open={open && !empty} onOpenChange={setUserOpen} disabled={empty}>
       <section className={CARD} aria-label={title} data-testid={testId}>
         <header
           className={cx(
@@ -452,6 +458,7 @@ export function UncommittedCard({
   /** Commit, where the reader may write. */
   commit?: ReactNode;
 }) {
+  const count = changes.length + more;
   return (
     <ChangesCard
       footer={commit}
@@ -460,7 +467,7 @@ export function UncommittedCard({
       changes={changes}
       more={more}
       conflicted={conflicted}
-      defaultOpen={changes.length + more <= OPEN_UP_TO}
+      defaultOpen={count > 0 && count <= OPEN_UP_TO}
       attention
       testId="sc-uncommitted"
     />
@@ -574,24 +581,36 @@ function CardHeader({
   );
 }
 
-/**
- * The thread's own branch's pull request action: Create PR when GitHub has
- * none for it, Merge when it is open and ready. Other branches get neither.
- */
-function prActionFor(
-  threadId: string,
-  reviewKey: ChangeKey | null,
-  branch: Branch,
-  forge: ForgeValue | undefined,
-  busy: boolean,
-): ReactNode {
-  if (forge === null && branch.head !== null && branch.commits.length > 0)
-    return (
-      <CreatePullRequest threadId={threadId} branch={branch.name} head={branch.head} busy={busy} />
-    );
-  if (reviewKey && forge?.state === "open" && !forge.isDraft)
-    return <TabMerge changeKey={reviewKey} forge={forge} />;
-  return null;
+/** Branch actions paired with Create PR so its status row sits below ActionRow without splitting it. */
+function BranchActionsWithCreatePr({
+  threadId,
+  branch,
+  head,
+  ...props
+}: {
+  threadId: string;
+  branch: Branch;
+  head: string;
+  targetHead: string | null;
+  landable: boolean;
+  above: number;
+  pushBlocked: boolean;
+  behind: number;
+  native: boolean;
+  outcome: Outcome | undefined;
+  running: VcsAction["kind"] | null;
+  busy: boolean;
+  dispatch: Dispatch;
+}) {
+  const publish = useCreatePullRequest(threadId, branch.name, head);
+  return (
+    <BranchActions
+      branch={branch}
+      {...props}
+      prAction={<CreatePullRequestButton branch={branch.name} busy={props.busy} state={publish} />}
+      prStatus={<CreatePullRequestStatus state={publish} />}
+    />
+  );
 }
 
 /** Merge for the thread's own open pull request, by the Change the tab shows. */
@@ -600,6 +619,7 @@ function TabMerge({ changeKey, forge }: { changeKey: ChangeKey; forge: PullReque
   return (
     <MergeButton
       submit={submit}
+      className={COARSE_TARGET_CLASS}
       target={{
         changeKey,
         repo: repoOfKey(changeKey),
@@ -610,6 +630,48 @@ function TabMerge({ changeKey, forge }: { changeKey: ChangeKey; forge: PullReque
       }}
     />
   );
+}
+
+function BranchCardActions({
+  threadId,
+  reviewKey,
+  branch,
+  forge,
+  readOnly,
+  ...props
+}: {
+  threadId: string;
+  reviewKey: ChangeKey | null;
+  branch: Branch;
+  forge: ForgeValue | undefined;
+  readOnly: boolean;
+  targetHead: string | null;
+  landable: boolean;
+  above: number;
+  pushBlocked: boolean;
+  behind: number;
+  native: boolean;
+  outcome: Outcome | undefined;
+  running: VcsAction["kind"] | null;
+  busy: boolean;
+  dispatch: Dispatch;
+}) {
+  if (readOnly) return null;
+  if (forge === null && branch.head !== null && branch.commits.length > 0) {
+    return (
+      <BranchActionsWithCreatePr
+        threadId={threadId}
+        branch={branch}
+        head={branch.head}
+        {...props}
+      />
+    );
+  }
+  const prAction =
+    reviewKey && forge?.state === "open" && !forge.isDraft ? (
+      <TabMerge changeKey={reviewKey} forge={forge} />
+    ) : null;
+  return <BranchActions branch={branch} prAction={prAction} {...props} />;
 }
 
 const BranchCard = memo(function BranchCard({
@@ -659,6 +721,7 @@ const BranchCard = memo(function BranchCard({
 }) {
   const look = BRANCH_LOOK[branch.status];
   const upstream = branch.upstreamCommits;
+  const showStatusBadge = Boolean(look.label) && (!forge || branch.status === "conflicted");
   return (
     <article className={CARD} aria-label={`Branch ${branch.name}`} data-testid="sc-branch">
       <CardHeader
@@ -667,7 +730,7 @@ const BranchCard = memo(function BranchCard({
         name={branch.name}
         trailing={
           <>
-            {look.label && !forge ? (
+            {showStatusBadge ? (
               <Badge variant={branch.status === "conflicted" ? "destructive" : "outline"}>
                 {look.label}
               </Badge>
@@ -676,22 +739,23 @@ const BranchCard = memo(function BranchCard({
           </>
         }
       />
-      {readOnly ? null : (
-        <BranchActions
-          branch={branch}
-          targetHead={targetHead}
-          landable={last}
-          above={above}
-          pushBlocked={pushBlocked}
-          behind={behind}
-          native={native}
-          outcome={outcome}
-          running={running}
-          busy={busy}
-          dispatch={dispatch}
-          prAction={prActionFor(threadId, reviewKey, branch, forge, busy)}
-        />
-      )}
+      <BranchCardActions
+        threadId={threadId}
+        reviewKey={reviewKey}
+        branch={branch}
+        forge={forge}
+        readOnly={readOnly}
+        targetHead={targetHead}
+        landable={last}
+        above={above}
+        pushBlocked={pushBlocked}
+        behind={behind}
+        native={native}
+        outcome={outcome}
+        running={running}
+        busy={busy}
+        dispatch={dispatch}
+      />
       {/* The label carries the meaning; the amber rail repeats it. */}
       {upstream.length > 0 ? (
         <>

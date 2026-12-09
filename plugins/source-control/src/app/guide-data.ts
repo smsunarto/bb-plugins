@@ -22,6 +22,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { toast } from "sonner";
 import type { GuideView, Viewed } from "../core/guide.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
@@ -31,33 +32,116 @@ const PENDING_MS = 5_000;
 
 const markKey = (path: string, blob: string) => `${path}\u0000${blob}`;
 
-/** Marks the reader made that no read has shown back yet: by Change, then `path\0blob`. */
-const pendingMarks = new Map<ChangeKey, ReadonlyMap<string, Viewed & { viewed: boolean }>>();
-const listeners = new Set<() => void>();
+type PendingMark = Viewed & { viewed: boolean };
+type PendingMarkEntry = {
+  value: PendingMark;
+  token: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
 
-function setPending(key: ChangeKey, mark: Viewed, viewed: boolean | null): void {
-  const next = new Map(pendingMarks.get(key));
-  if (viewed === null) next.delete(markKey(mark.path, mark.blob));
-  else next.set(markKey(mark.path, mark.blob), { ...mark, viewed });
-  if (next.size === 0) pendingMarks.delete(key);
-  else pendingMarks.set(key, next);
+/** Marks the reader made that no read has shown back yet: by Change, then `path\0blob`. */
+const pendingEntries = new Map<ChangeKey, Map<string, PendingMarkEntry>>();
+const pendingSnapshots = new Map<ChangeKey, ReadonlyMap<string, PendingMark>>();
+const listenersByKey = new Map<ChangeKey, Set<() => void>>();
+let nextMarkToken = 0;
+
+function notifyKey(key: ChangeKey): void {
+  const listeners = listenersByKey.get(key);
+  if (!listeners) return;
   for (const listener of listeners) listener();
 }
 
-/** Drops the pending mark if it still says `viewed`; a later click owns it otherwise. */
-function clearPending(key: ChangeKey, mark: Viewed, viewed: boolean): void {
-  if (pendingMarks.get(key)?.get(markKey(mark.path, mark.blob))?.viewed === viewed)
-    setPending(key, mark, null);
+function rebuildMarks(key: ChangeKey): void {
+  const map = pendingEntries.get(key);
+  if (!map || map.size === 0) {
+    pendingEntries.delete(key);
+    pendingSnapshots.delete(key);
+    return;
+  }
+  const snapshot = new Map<string, PendingMark>();
+  for (const [id, entry] of map) snapshot.set(id, entry.value);
+  pendingSnapshots.set(key, snapshot);
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+function setPending(key: ChangeKey, mark: Viewed, viewed: boolean): number {
+  let map = pendingEntries.get(key);
+  if (!map) {
+    map = new Map();
+    pendingEntries.set(key, map);
+  }
+  const id = markKey(mark.path, mark.blob);
+  const prev = map.get(id);
+  if (prev?.timer !== null && prev?.timer !== undefined) clearTimeout(prev.timer);
+  const token = ++nextMarkToken;
+  map.set(id, { value: { ...mark, viewed }, token, timer: null });
+  rebuildMarks(key);
+  notifyKey(key);
+  return token;
+}
+
+/** Drops the pending mark while `token` still owns it, cancelling any pending handover timer. */
+function clearPending(key: ChangeKey, mark: Viewed, token: number): void {
+  const map = pendingEntries.get(key);
+  const id = markKey(mark.path, mark.blob);
+  const entry = map?.get(id);
+  if (!entry || entry.token !== token) return;
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  map!.delete(id);
+  rebuildMarks(key);
+  notifyKey(key);
+}
+
+function scheduleClearPending(key: ChangeKey, mark: Viewed, token: number): void {
+  const entry = pendingEntries.get(key)?.get(markKey(mark.path, mark.blob));
+  if (!entry || entry.token !== token) return;
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => clearPending(key, mark, token), PENDING_MS);
+}
+
+function confirmPending(key: ChangeKey, read: GuideView): void {
+  const map = pendingEntries.get(key);
+  if (!map) return;
+  const shown = new Set(read.viewed.map((mark) => markKey(mark.path, mark.blob)));
+  let changed = false;
+  for (const [id, entry] of map) {
+    if (shown.has(id) !== entry.value.viewed) continue;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    map.delete(id);
+    changed = true;
+  }
+  if (!changed) return;
+  rebuildMarks(key);
+  notifyKey(key);
+}
+
+function subscribeKey(key: ChangeKey | null, listener: () => void): () => void {
+  if (!key) return () => {};
+  let set = listenersByKey.get(key);
+  if (!set) {
+    set = new Set();
+    listenersByKey.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = listenersByKey.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) listenersByKey.delete(key);
+  };
 }
 
 /** For tests: forget every pending mark. */
 export function resetPendingViewed(): void {
-  pendingMarks.clear();
+  for (const map of pendingEntries.values()) {
+    for (const entry of map.values()) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+    }
+  }
+  pendingEntries.clear();
+  pendingSnapshots.clear();
+  for (const listeners of listenersByKey.values()) {
+    for (const listener of listeners) listener();
+  }
 }
 
 function withPending(
@@ -86,29 +170,34 @@ export type GuideRead = {
 
 /** The Change's guide with the reader's unconfirmed viewed marks applied. Never starts a run. */
 export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
+  const keys = useMemo(() => (key ? [key] : NO_KEYS), [key]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "guideForChange",
-    keys: key ? [key] : NO_KEYS,
+    keys,
     enabled: enabled && key !== null,
   });
   const read = key ? query.data?.[key] : undefined;
-  const pending = useSyncExternalStore(subscribe, () => (key ? pendingMarks.get(key) : undefined));
+  const subscribe = useCallback((listener: () => void) => subscribeKey(key, listener), [key]);
+  const getSnapshot = useCallback(() => (key ? pendingSnapshots.get(key) : undefined), [key]);
+  const pending = useSyncExternalStore(subscribe, getSnapshot);
   // A read that shows a pending mark as the reader left it confirms it.
   useLayoutEffect(() => {
     if (!key || !read || !pending) return;
-    const shown = new Set(read.viewed.map((mark) => markKey(mark.path, mark.blob)));
-    for (const [id, mark] of pending)
-      if (shown.has(id) === mark.viewed) clearPending(key, mark, mark.viewed);
+    confirmPending(key, read);
   }, [key, read, pending]);
   const view = useMemo(() => withPending(read, pending), [read, pending]);
   const { refetch } = query;
   const retry = useCallback(() => refetch(), [refetch]);
-  return {
-    view,
-    error: view === undefined && query.error ? query.error.message : null,
-    refetch: retry,
-  };
+  const error = view === undefined && query.error ? query.error.message : null;
+  return useMemo(
+    () => ({
+      view,
+      error,
+      refetch: retry,
+    }),
+    [view, error, retry],
+  );
 }
 
 export type ViewedActions = {
@@ -128,11 +217,17 @@ export function useViewedActions(key: ChangeKey): ViewedActions {
     () => ({
       setViewed(path, blob, viewed) {
         const mark = { path, blob };
-        setPending(key, mark, viewed);
+        const token = setPending(key, mark, viewed);
         // A failed write drops its prediction at once; the box shows what the server has.
         void mutate.current({ key, path, blob, viewed }).then(
-          () => setTimeout(() => clearPending(key, mark, viewed), PENDING_MS),
-          () => clearPending(key, mark, viewed),
+          () => scheduleClearPending(key, mark, token),
+          (error: unknown) => {
+            clearPending(key, mark, token);
+            toast.error("Couldn't update viewed status", {
+              description:
+                error instanceof Error && error.message ? error.message : "The request failed.",
+            });
+          },
         );
       },
     }),
@@ -204,9 +299,13 @@ export function useRewriteGuide(key: ChangeKey): Rewrite {
       ),
     [key],
   );
-  return {
-    rewrite,
-    pending: mutation.isPending,
-    error: mutation.error ? mutation.error.message : null,
-  };
+  const error = mutation.error ? mutation.error.message : null;
+  return useMemo(
+    () => ({
+      rewrite,
+      pending: mutation.isPending,
+      error,
+    }),
+    [rewrite, mutation.isPending, error],
+  );
 }

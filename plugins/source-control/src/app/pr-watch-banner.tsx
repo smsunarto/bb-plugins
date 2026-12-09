@@ -24,7 +24,14 @@ import { CheckIcon } from "./page/icons.tsx";
 import { useNow } from "./page/hooks.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { Hint, KEEP_COMPOSER_FOCUS } from "./ui.tsx";
+import {
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  Hint,
+  KEEP_COMPOSER_FOCUS,
+} from "./ui.tsx";
+import { usePageVisible } from "./surface-active.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -144,7 +151,10 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
         <Item
           asChild
           size="row"
-          className="min-h-6 min-w-0 flex-1 cursor-pointer gap-1.5 border-0 py-0 text-xs"
+          className={cx(
+            "min-h-6 min-w-0 flex-1 cursor-pointer gap-1.5 border-0 py-0 text-xs",
+            COARSE_ROW_CLASS,
+          )}
         >
           <CollapsibleTrigger
             {...KEEP_COMPOSER_FOCUS}
@@ -181,7 +191,7 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
               variant="ghost"
               size="icon-xs"
               tone="muted"
-              className={surface.bannerHover}
+              className={cx(surface.bannerHover, COARSE_ICON_TARGET_CLASS)}
             >
               <UrlLink href={watch.url} aria-label={`Open ${key} on GitHub`}>
                 <Icon name="ArrowUpRight" className="size-3" aria-hidden />
@@ -195,7 +205,7 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
             size="xs"
             variant="ghost"
             tone="muted"
-            className={surface.bannerHover}
+            className={cx(surface.bannerHover, COARSE_TARGET_CLASS)}
             aria-label={`Unwatch ${key}`}
             {...KEEP_COMPOSER_FOCUS}
             disabled={stop.isPending}
@@ -210,15 +220,16 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
       ) : null}
       <CollapsibleContent asChild>
         <section aria-hidden={!expanded} className={cx(expanded && surface.divider, "bg-popover")}>
-          <WatchDetails watch={watch} />
+          <WatchDetails watch={watch} active={expanded} />
         </section>
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-function WatchDetails({ watch }: { watch: PrWatchView }) {
-  const now = useNow();
+function WatchDetails({ watch, active }: { watch: PrWatchView; active: boolean }) {
+  const pageVisible = usePageVisible();
+  const now = useNow(60_000, active && pageVisible);
   const key = prKey(watch.ref);
   const notes = [
     `head ${shortId(watch.checks.headRefOid)}`,
@@ -249,7 +260,7 @@ function WatchDetails({ watch }: { watch: PrWatchView }) {
         />
       ) : (
         <ul
-          className="m-0 mt-1 flex max-h-56 list-none flex-col gap-px overflow-y-auto p-0"
+          className="m-0 mt-1 flex max-h-56 list-none flex-col gap-px overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           aria-label={`${plural(checks.length, "check")} on ${key}`}
         >
           {checks.map((check) => (
@@ -257,6 +268,7 @@ function WatchDetails({ watch }: { watch: PrWatchView }) {
               key={check.id}
               className={cx(
                 "flex min-h-6 min-w-0 items-center gap-1.5 rounded-sm px-2",
+                COARSE_ROW_CLASS,
                 check.state === "failure" &&
                   "bg-[color-mix(in_oklab,var(--destructive)_10%,transparent)]",
               )}
@@ -276,7 +288,7 @@ function WatchDetails({ watch }: { watch: PrWatchView }) {
                   <span className="inline-flex shrink-0">
                     <UrlLink
                       href={check.detailsUrl}
-                      className={cx(ACTION, "size-5")}
+                      className={cx(ACTION, "size-5", COARSE_ICON_TARGET_CLASS)}
                       aria-label={`Details for ${check.name}`}
                     >
                       <Icon name="ArrowUpRight" className="size-3.5" aria-hidden />

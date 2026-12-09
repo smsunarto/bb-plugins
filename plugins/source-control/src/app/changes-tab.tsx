@@ -6,6 +6,7 @@
  * what is wrong; a failed first read says what broke.
  */
 import {
+  experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useTabVisible as useTabVisible,
@@ -29,7 +30,13 @@ import {
   type WorkspaceValue,
 } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { PullButton, PullStatus, WORKSPACE, useVcsActions } from "./branch-actions.tsx";
+import {
+  PullButton,
+  PullStatus,
+  UNCOMMITTED,
+  WORKSPACE,
+  useVcsActions,
+} from "./branch-actions.tsx";
 import { FindingsCard } from "./findings-card.tsx";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
@@ -37,9 +44,18 @@ import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
 import { useNow } from "./page/hooks.ts";
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Card, CardContent } from "@bb-plugins/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@bb-plugins/ui/dialog";
 import {
   Empty,
   EmptyContent,
@@ -56,7 +72,14 @@ import {
   DropdownMenuTrigger,
 } from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { COARSE_ICON_TARGET_CLASS, HEADER_ACTION_CLASS, OpenOnGitHub, Pending } from "./ui.tsx";
+import {
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_TARGET_CLASS,
+  HEADER_ACTION_CLASS,
+  INLINE_HIT_CLASS,
+  OpenOnGitHub,
+  Pending,
+} from "./ui.tsx";
 import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";
 import { HistoryCard } from "./history.tsx";
@@ -68,10 +91,11 @@ import { SurfaceActive, useActive, useSurfaceActive } from "./surface-active.ts"
 
 export function ChangesTab({ threadId }: { threadId: string }) {
   const visible = useTabVisible();
+  const keys = useMemo(() => [threadId], [threadId]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeForThread",
-    keys: [threadId],
+    keys,
     enabled: visible,
   });
   const live = query.data?.[threadId];
@@ -84,11 +108,22 @@ export function ChangesTab({ threadId }: { threadId: string }) {
   // Keyed by thread: writes, questions, and open commits belong to one
   // thread, so a late answer for A never lands in B's cards.
   const fromRead = live !== undefined && live.state !== "pending";
+  const readError = row === undefined && query.error ? query.error.message : null;
+  const { refetch } = query;
+  const onRefetch = useCallback(() => void refetch(), [refetch]);
   // A hidden tab stays mounted on its snapshot; only an active one ticks and polls.
   const active = useSurfaceActive(visible);
   return (
     <SurfaceActive.Provider value={active}>
-      <ChangesView key={threadId} threadId={threadId} row={row} live={fromRead} />
+      <ChangesView
+        key={threadId}
+        threadId={threadId}
+        row={row}
+        live={fromRead}
+        readError={readError}
+        refetching={query.isFetching}
+        onRefetch={onRefetch}
+      />
     </SurfaceActive.Provider>
   );
 }
@@ -117,21 +152,175 @@ function hostGateOf(
   return null;
 }
 
+function ActionErrorBanner({ error, onDismiss }: { error: string | null; onDismiss: () => void }) {
+  if (!error) return null;
+  return (
+    <div className="shrink-0 border-b border-border-hairline px-3 @md:px-4 py-2">
+      <Alert variant="destructive" className="flex min-w-0 items-start gap-2">
+        <AlertDescription className="min-w-0 flex-1">{error}</AlertDescription>
+        <CompactButton
+          variant="ghost"
+          size="icon-xs"
+          tone="muted"
+          className={COARSE_ICON_TARGET_CLASS}
+          aria-label="Dismiss"
+          onClick={onDismiss}
+        >
+          <Icon name="X" className="size-3" aria-hidden />
+        </CompactButton>
+      </Alert>
+    </div>
+  );
+}
+
+function ReadFailedBody({
+  message,
+  refetching,
+  onRefetch,
+}: {
+  message: string;
+  refetching: boolean;
+  onRefetch: () => void;
+}) {
+  return (
+    <Empty size="sm" data-testid="sc-failed" role="alert">
+      <EmptyHeader>
+        <EmptyTitle className="flex items-center gap-2">
+          <span className="size-2 shrink-0 rounded-full bg-destructive" aria-hidden />
+          Couldn't read this checkout
+        </EmptyTitle>
+        <EmptyDescription>{message}</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent className="flex-row flex-wrap justify-center">
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          onClick={onRefetch}
+          disabled={refetching}
+        >
+          {refetching ? "Trying…" : "Try again"}
+        </CompactButton>
+      </EmptyContent>
+    </Empty>
+  );
+}
+
+function ChangesBody({
+  threadId,
+  view,
+  checkout,
+  vcs,
+  readState,
+  now,
+  readError,
+  refetching,
+  onRefetch,
+  onRetry,
+  retrying,
+  onReadAs,
+  switching,
+}: {
+  threadId: string;
+  view: TabView;
+  checkout: CheckoutChange | null;
+  vcs: Vcs;
+  readState: string | null;
+  now: number;
+  readError: string | null;
+  refetching: boolean;
+  onRefetch: () => void;
+  onRetry: () => void;
+  retrying: boolean;
+  onReadAs: (mode: "auto" | "git") => void;
+  switching: boolean;
+}) {
+  if (view.kind === "loading") {
+    return readError ? (
+      <ReadFailedBody message={readError} refetching={refetching} onRefetch={onRefetch} />
+    ) : (
+      <LoadingBody />
+    );
+  }
+  if (view.kind === "none") {
+    return (
+      <EmptyState
+        className="mx-3 my-8 max-md:mx-4 @md:mx-4"
+        messageClassName="m-0"
+        message={view.reason}
+      />
+    );
+  }
+  if (view.kind === "failed") {
+    return (
+      <FailedBody
+        threadId={threadId}
+        problem={view.problem}
+        onRetry={onRetry}
+        retrying={retrying}
+        onReadAsGit={() => onReadAs("git")}
+        switching={switching}
+      />
+    );
+  }
+  if (!checkout) return null;
+  return (
+    <>
+      {view.stale ? (
+        <StaleBanner
+          problem={view.stale}
+          onRetry={onRetry}
+          retrying={retrying}
+          onReadAsGit={() => onReadAs("git")}
+          switching={switching}
+        />
+      ) : null}
+      {checkout.readAsGit ? (
+        <ReadAsGitNote onRestore={() => onReadAs("auto")} switching={switching} />
+      ) : null}
+      <ReadyBody
+        threadId={threadId}
+        row={checkout}
+        view={view}
+        vcs={vcs}
+        readState={readState}
+        now={now}
+      />
+    </>
+  );
+}
+
 const ChangesView = memo(function ChangesView({
   threadId,
   row,
   live,
+  readError,
+  refetching,
+  onRefetch,
 }: {
   threadId: string;
   row: ThreadChange | undefined;
   /** From the server's read now, not the last snapshot. */
   live: boolean;
+  readError: string | null;
+  refetching: boolean;
+  onRefetch: () => void;
 }) {
   const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshThread" });
   const readAs = useRpcMutation({ contract: sourceControlContract, method: "setReadAs" });
-  const onRetry = () => void refresh.mutate({ threadId, reprobe: true }).catch(() => undefined);
-  const onReadAs = (mode: "auto" | "git") =>
-    void readAs.mutate({ threadId, readAs: mode }).catch(() => undefined);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const onRetry = () => {
+    setActionError(null);
+    void refresh.mutate({ threadId, reprobe: true }).catch((error: unknown) => {
+      setActionError(error instanceof Error ? error.message : "Couldn't refresh this checkout.");
+    });
+  };
+  const onReadAs = (mode: "auto" | "git") => {
+    setActionError(null);
+    void readAs.mutate({ threadId, readAs: mode }).catch((error: unknown) => {
+      setActionError(error instanceof Error ? error.message : "Couldn't change checkout reader.");
+    });
+  };
   const view = tabView(row);
   const checkout = row?.state === "checkout" ? row : null;
   const gate = hostGateOf(checkout, view);
@@ -157,49 +346,23 @@ const ChangesView = memo(function ChangesView({
             dispatch={vcs.dispatch}
           />
         ) : null}
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-          {view.kind === "loading" ? <LoadingBody /> : null}
-          {view.kind === "none" ? (
-            <EmptyState
-              className="mx-3 my-8 max-md:mx-4 @md:mx-4"
-              messageClassName="m-0"
-              message={view.reason}
-            />
-          ) : null}
-          {view.kind === "failed" ? (
-            <FailedBody
-              threadId={threadId}
-              problem={view.problem}
-              onRetry={onRetry}
-              retrying={refresh.isPending}
-              onReadAsGit={() => onReadAs("git")}
-              switching={readAs.isPending}
-            />
-          ) : null}
-          {view.kind === "ready" && checkout ? (
-            <>
-              {view.stale ? (
-                <StaleBanner
-                  problem={view.stale}
-                  onRetry={onRetry}
-                  retrying={refresh.isPending}
-                  onReadAsGit={() => onReadAs("git")}
-                  switching={readAs.isPending}
-                />
-              ) : null}
-              {checkout.readAsGit ? (
-                <ReadAsGitNote onRestore={() => onReadAs("auto")} switching={readAs.isPending} />
-              ) : null}
-              <ReadyBody
-                threadId={threadId}
-                row={checkout}
-                view={view}
-                vcs={vcs}
-                readState={readState}
-                now={now}
-              />
-            </>
-          ) : null}
+        <ActionErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ChangesBody
+            threadId={threadId}
+            view={view}
+            checkout={checkout}
+            vcs={vcs}
+            readState={readState}
+            now={now}
+            readError={readError}
+            refetching={refetching}
+            onRefetch={onRefetch}
+            onRetry={onRetry}
+            retrying={refresh.isPending}
+            onReadAs={onReadAs}
+            switching={readAs.isPending}
+          />
         </div>
       </div>
     </HostGate>
@@ -238,7 +401,7 @@ function ReadyBody({
   );
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-4 p-3 pb-[max(1rem,var(--bb-panel-bottom-inset,env(safe-area-inset-bottom,0px)))] max-md:p-4 max-md:pb-[max(1rem,var(--bb-panel-bottom-inset,env(safe-area-inset-bottom,0px)))] @md:p-4">
+      <div className="flex min-w-0 flex-col gap-4 p-3 pb-[max(1rem,var(--bb-panel-bottom-inset,env(safe-area-inset-bottom,0px)))] max-md:p-4 max-md:pb-[max(1rem,var(--bb-panel-bottom-inset,env(safe-area-inset-bottom,0px)))] @md:px-4 @md:pt-4">
         <ThisThread
           threadId={threadId}
           row={row}
@@ -263,6 +426,7 @@ function ReadyBody({
                 branches={commitBranches(workspace)}
                 preferred={row.branch}
                 targetHead={workspace.target?.head ?? null}
+                outcome={vcs.outcomes.get(UNCOMMITTED)}
                 running={vcs.running}
                 busy={vcs.busy}
                 dispatch={vcs.dispatch}
@@ -397,11 +561,23 @@ function StaleBanner({
       <span className="min-w-0 grow basis-40 text-[12px] leading-4 text-muted-foreground">
         {describeProblem(problem)} This is what bb last read.
       </span>
-      <CompactButton size="sm" variant="ghost" onClick={onRetry} disabled={retrying}>
+      <CompactButton
+        size="sm"
+        variant="ghost"
+        className={COARSE_TARGET_CLASS}
+        onClick={onRetry}
+        disabled={retrying}
+      >
         {retrying ? "Trying…" : "Try again"}
       </CompactButton>
       {noBut ? (
-        <CompactButton size="sm" variant="ghost" onClick={onReadAsGit} disabled={switching}>
+        <CompactButton
+          size="sm"
+          variant="ghost"
+          className={COARSE_TARGET_CLASS}
+          onClick={onReadAsGit}
+          disabled={switching}
+        >
           Read as plain git
         </CompactButton>
       ) : null}
@@ -418,7 +594,13 @@ function ReadAsGitNote({ onRestore, switching }: { onRestore(): void; switching:
       <span className="min-w-0 grow basis-40 text-[12px] leading-4 text-muted-foreground">
         This GitButler workspace is read as plain git.
       </span>
-      <CompactButton size="sm" variant="ghost" onClick={onRestore} disabled={switching}>
+      <CompactButton
+        size="sm"
+        variant="ghost"
+        className={COARSE_TARGET_CLASS}
+        onClick={onRestore}
+        disabled={switching}
+      >
         Read as GitButler
       </CompactButton>
     </div>
@@ -446,7 +628,10 @@ function AskToFix({ threadId }: { threadId: string }) {
         size="sm"
         variant="default"
         data-testid="sc-ask-to-fix"
-        className="bg-(--primary) text-primary-foreground enabled:hover:bg-(--primary) enabled:hover:opacity-90"
+        className={cx(
+          "bg-(--primary) text-primary-foreground enabled:hover:bg-(--primary) enabled:hover:opacity-90",
+          COARSE_TARGET_CLASS,
+        )}
         onClick={() => void onClick()}
         disabled={mutation.isPending}
       >
@@ -502,11 +687,23 @@ function FailedBody({
       </EmptyHeader>
       <EmptyContent className="flex-row flex-wrap justify-center">
         {problem.kind === "tool-missing" ? <AskToFix threadId={threadId} /> : null}
-        <CompactButton size="sm" variant="outline" onClick={onRetry} disabled={retrying}>
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          onClick={onRetry}
+          disabled={retrying}
+        >
           {retrying ? "Trying…" : "Try again"}
         </CompactButton>
         {noBut ? (
-          <CompactButton size="sm" variant="outline" onClick={onReadAsGit} disabled={switching}>
+          <CompactButton
+            size="sm"
+            variant="outline"
+            className={COARSE_TARGET_CLASS}
+            onClick={onReadAsGit}
+            disabled={switching}
+          >
             Read as plain git
           </CompactButton>
         ) : null}
@@ -528,21 +725,23 @@ function chipLabel(forge: ForgeValue | undefined, onGitHub: boolean): string {
 /** The pull request chip's pill shape, as a Badge and as the menu's Button. */
 const CHIP = "h-6 gap-1 rounded-full px-2 [&_svg]:size-3";
 
+type PullRequestActions = ReturnType<typeof usePullRequestActions>;
+
 /**
  * The pull request's state; for an open one, a menu with Mark ready for
- * review or Convert to draft, and Close.
+ * review or Convert to draft, and Close (which confirms before closing).
  */
 function PullRequestChip({
-  threadId,
   forge,
   onGitHub,
+  draft,
 }: {
-  threadId: string;
   forge: ForgeValue | undefined;
   onGitHub: boolean;
+  draft: PullRequestActions;
 }) {
+  const [confirmClose, setConfirmClose] = useState(false);
   const label = chipLabel(forge, onGitHub);
-  const draft = usePullRequestActions(threadId, forge ?? null);
   if (!draft.toggle || !forge)
     return (
       <Badge variant="secondary" data-testid="sc-pr-chip" className={CHIP}>
@@ -550,10 +749,15 @@ function PullRequestChip({
       </Badge>
     );
   return (
-    <span className="relative flex shrink-0 flex-col">
+    <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="secondary" size="sm" data-testid="sc-pr-chip" className={CHIP}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="sc-pr-chip"
+            className={cx(CHIP, "relative shrink-0 whitespace-nowrap", INLINE_HIT_CLASS)}
+          >
             {label}
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
               <path
@@ -579,16 +783,52 @@ function PullRequestChip({
             variant="destructive"
             data-testid="sc-close-pr"
             disabled={draft.pending}
-            onSelect={() => draft.close?.()}
+            onSelect={() => setConfirmClose(true)}
           >
             Close pull request
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {draft.message ? (
-        <output className="text-[12px] leading-4 text-warning">{draft.message}</output>
-      ) : null}
-    </span>
+      <Dialog
+        open={confirmClose}
+        onOpenChange={(next) => {
+          if (!next) setConfirmClose(false);
+        }}
+      >
+        <DialogContent hideCloseButton data-testid="sc-close-pr-dialog">
+          <DialogHeader>
+            <DialogTitle>Close pull request</DialogTitle>
+            <DialogDescription>
+              Close #{forge.number}: {forge.title}? Its branch stays on GitHub, and you can reopen
+              it later.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <CompactButton
+              size="sm"
+              variant="outline"
+              className={COARSE_TARGET_CLASS}
+              onClick={() => setConfirmClose(false)}
+            >
+              Cancel
+            </CompactButton>
+            <CompactButton
+              size="sm"
+              variant="destructive"
+              className={COARSE_TARGET_CLASS}
+              data-testid="sc-close-pr-confirm"
+              disabled={draft.pending}
+              onClick={() => {
+                setConfirmClose(false);
+                draft.close?.();
+              }}
+            >
+              Close pull request
+            </CompactButton>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -640,16 +880,24 @@ function LocalLine({
     >
       {/* With no pull request the title is the branch: the line does not repeat it. */}
       {!name ? (
-        <span className="text-muted-foreground">This thread has no branch of its own here</span>
+        <>
+          <span className="text-muted-foreground">This thread has no branch of its own here</span>
+          <span className="whitespace-nowrap text-muted-foreground">
+            {headerCounts(pr, branch)}
+          </span>
+        </>
       ) : pr ? (
-        <span className="min-w-0 truncate font-mono text-muted-foreground" title={name}>
-          {name}
+        <span className="flex min-w-0 items-center gap-x-1.5">
+          <span className="min-w-0 truncate font-mono text-muted-foreground" title={name}>
+            {name}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+            · {headerCounts(pr, branch)}
+          </span>
         </span>
-      ) : null}
-      <span className="text-muted-foreground">
-        {name && !pr ? "" : "· "}
-        {headerCounts(pr, branch)}
-      </span>
+      ) : (
+        <span className="whitespace-nowrap text-muted-foreground">{headerCounts(pr, branch)}</span>
+      )}
       {pr ? (
         <>
           <span className="font-mono text-success-foreground">+{pr.additions}</span>
@@ -657,7 +905,7 @@ function LocalLine({
         </>
       ) : null}
       {!pr && uncommitted > 0 ? (
-        <span className="text-muted-foreground">· {uncommitted} uncommitted</span>
+        <span className="whitespace-nowrap text-muted-foreground">{uncommitted} uncommitted</span>
       ) : null}
       {readState ? (
         <span className="shrink-0 text-muted-foreground" data-testid="sc-read-state">
@@ -782,6 +1030,7 @@ function ThisThread({
   }, [row]);
   // The repository's own default branch is a local Change: GitHub has no pull request to read for it.
   const onGitHub = workspace.github !== null && row.key?.startsWith("gh:") === true;
+  const draft = usePullRequestActions(threadId, pr ?? null);
   const note = headerNote(forge, onGitHub, branch);
   const uncommitted = uncommittedCount(workspace);
   const visible = useTabVisible();
@@ -794,7 +1043,7 @@ function ThisThread({
       <div className="flex min-w-0 flex-col gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2">
-            <PullRequestChip threadId={threadId} forge={pr} onGitHub={onGitHub} />
+            <PullRequestChip forge={pr} onGitHub={onGitHub} draft={draft} />
             <span
               // One line, ending in an ellipsis; the title attribute holds the full name.
               className="min-w-0 flex-1 truncate text-[16px] leading-6 font-semibold text-foreground"
@@ -821,6 +1070,15 @@ function ThisThread({
           readState={readState}
         />
       </div>
+      {draft.message ? (
+        <output
+          role="alert"
+          data-testid="sc-pr-action-message"
+          className="text-[12px] leading-4 text-warning"
+        >
+          {draft.message}
+        </output>
+      ) : null}
       <Chips chips={chips} />
       {note ? (
         <span

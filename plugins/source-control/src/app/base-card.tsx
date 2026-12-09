@@ -14,7 +14,8 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { absoluteTime, cx, shortAge, shortId } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { COARSE_ROW_CLASS, DISCLOSURE, DisclosureChevron } from "./ui.tsx";
+import { COARSE_ROW_CLASS, COARSE_TARGET_CLASS, DISCLOSURE, DisclosureChevron } from "./ui.tsx";
+import { useActive } from "./surface-active.ts";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -62,12 +63,88 @@ function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
   );
 }
 
+function HistoryProblem({
+  message,
+  fetching = false,
+  onRetry,
+  bordered = false,
+}: {
+  message: string;
+  fetching?: boolean;
+  onRetry: () => void;
+  bordered?: boolean;
+}) {
+  return (
+    <div
+      className={cx(
+        "flex min-w-0 flex-wrap items-center gap-2 px-3 py-2",
+        bordered && "border-t border-border-hairline",
+      )}
+    >
+      <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">{message}</p>
+      <CompactButton
+        size="sm"
+        variant="outline"
+        className={COARSE_TARGET_CLASS}
+        disabled={fetching}
+        onClick={onRetry}
+      >
+        {fetching ? "Trying…" : "Try again"}
+      </CompactButton>
+    </div>
+  );
+}
+
+function HistoryFooter({
+  pageError,
+  more,
+  loadingMore,
+  fetching,
+  onRetry,
+  onGrow,
+}: {
+  pageError: string | null;
+  more: boolean;
+  loadingMore: boolean;
+  fetching: boolean;
+  onRetry: () => void;
+  onGrow: () => void;
+}) {
+  if (pageError) {
+    return (
+      <HistoryProblem
+        message={`Couldn't load earlier commits. ${pageError}`}
+        fetching={fetching}
+        onRetry={onRetry}
+        bordered
+      />
+    );
+  }
+  if (!more && !loadingMore) return null;
+  return (
+    <div className="border-t border-border-hairline px-3 py-2">
+      <CompactButton
+        size="sm"
+        variant="outline"
+        className={COARSE_TARGET_CLASS}
+        disabled={loadingMore}
+        aria-busy={loadingMore}
+        onClick={onGrow}
+      >
+        Show earlier commits
+      </CompactButton>
+    </div>
+  );
+}
+
 function History({ threadId, from, now }: { threadId: string; from: string; now: number }) {
+  const active = useActive();
   const { limit, grow } = useHistoryWindow(from);
   const query = useRpcQuery({
     contract: sourceControlContract,
     method: "baseHistory",
     input: { threadId, from, limit },
+    enabled: active,
   });
   // A longer page is a new read: the shorter list stays until it lands.
   const [shown, setShown] = useState<{ from: string; commits: BaseCommit[] } | null>(null);
@@ -76,27 +153,21 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
   if (fresh && (shown?.from !== from || shown.commits !== fresh))
     setShown({ from, commits: fresh });
   const commits = fresh ?? (shown?.from === from ? shown.commits : null);
-  if (answer && !answer.ok)
+  const onRetry = () => void query.refetch();
+  if (answer && !answer.ok) {
     return (
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
-        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
-          History unavailable. {describeProblem(answer.problem)}
-        </p>
-        <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
-          Try again
-        </CompactButton>
-      </div>
+      <HistoryProblem
+        message={`History unavailable. ${describeProblem(answer.problem)}`}
+        onRetry={onRetry}
+      />
     );
-  if (!commits)
+  }
+  if (!commits) {
     return query.error ? (
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
-        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
-          History failed to load. {query.error.message}
-        </p>
-        <CompactButton size="sm" variant="outline" onClick={() => void query.refetch()}>
-          Try again
-        </CompactButton>
-      </div>
+      <HistoryProblem
+        message={`History failed to load. ${query.error.message}`}
+        onRetry={onRetry}
+      />
     ) : (
       <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true" aria-label="Loading history">
         <Skeleton className="h-3 w-64 max-w-full" />
@@ -104,7 +175,10 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
         <Skeleton className="h-3 w-60 max-w-full" />
       </div>
     );
+  }
   const more = answer?.ok === true && answer.value.hasMore && limit < BASE_HISTORY_MAX;
+  const pageError = fresh === null && query.error ? query.error.message : null;
+  const loadingMore = fresh === null && !pageError && commits.length > 0;
   return (
     <>
       {commits.length === 0 ? (
@@ -116,19 +190,14 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
           ))}
         </ul>
       )}
-      {more || (fresh === null && commits.length > 0) ? (
-        <div className="border-t border-border-hairline px-3 py-2">
-          <CompactButton
-            size="sm"
-            variant="outline"
-            disabled={fresh === null}
-            aria-busy={fresh === null}
-            onClick={grow}
-          >
-            Show earlier commits
-          </CompactButton>
-        </div>
-      ) : null}
+      <HistoryFooter
+        pageError={pageError}
+        more={more}
+        loadingMore={loadingMore}
+        fetching={query.isFetching}
+        onRetry={onRetry}
+        onGrow={grow}
+      />
     </>
   );
 }
@@ -161,11 +230,17 @@ export function BaseCard({
                 <span className="min-w-0 truncate" title={base.subject}>
                   {base.subject || "(no message)"}
                 </span>
-                <code className="shrink-0 font-mono" translate="no">
+                <code
+                  className="min-w-0 truncate font-mono"
+                  translate="no"
+                  title={`${shortId(base.id)} on ${target.ref}`}
+                >
                   · {shortId(base.id)} on {target.ref}
                 </code>
                 {target.lastFetched ? (
-                  <span className="shrink-0">· fetched {shortAge(target.lastFetched, now)}</span>
+                  <span className="shrink-0 whitespace-nowrap">
+                    · fetched {shortAge(target.lastFetched, now)}
+                  </span>
                 ) : null}
               </span>
             </span>

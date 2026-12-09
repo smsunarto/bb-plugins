@@ -11,17 +11,26 @@ import {
   experimental_useRpcQuery as useRpcQuery,
   useComposer,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { describeProblem } from "../core/change.ts";
 import type { OplogEntry } from "../core/oplog.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { absoluteTime, shortAge, shortId } from "./format.ts";
+import { absoluteTime, cx, shortAge, shortId } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { DISCLOSURE, DisclosureChevron, Hint } from "./ui.tsx";
+import {
+  COARSE_ICON_TARGET_CLASS,
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  DISCLOSURE,
+  DisclosureChevron,
+  Hint,
+} from "./ui.tsx";
+import { useActive } from "./surface-active.ts";
 
 /**
  * `but` titles most entries with the operation's own name, as in
@@ -61,12 +70,31 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
   const ask = useAskAgent();
   const title = operationTitle(entry.title);
   const short = shortId(entry.id);
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+  const onCopy = () => {
+    void Promise.resolve(copyToClipboard({ text: entry.id })).then(
+      () => {
+        setCopied(true);
+        if (timer.current !== null) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 2_000);
+        return undefined;
+      },
+      () => undefined,
+    );
+  };
   return (
     <li
       className="min-w-0 border-t border-border-hairline px-0.5 first:border-t-0"
       data-testid="sc-oplog-row"
     >
-      <Item size="xs" className="min-w-0 items-start">
+      <Item size="xs" className={cx("min-w-0 items-start", COARSE_ROW_CLASS)}>
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span
             className="truncate text-[12px] leading-4 font-medium text-foreground"
@@ -91,17 +119,19 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
                 {shortAge(entry.createdAt, now)}
               </time>
             ) : null}
+            {copied ? <output className="text-success-foreground">Copied</output> : null}
           </span>
         </span>
-        <Hint label={`Copy snapshot id ${short}`}>
+        <Hint label={copied ? "Copied" : `Copy snapshot id ${short}`}>
           <CompactButton
             variant="ghost"
             size="icon-xs"
             tone="muted"
-            aria-label={`Copy snapshot id ${short}`}
-            onClick={() => void copyToClipboard({ text: entry.id })}
+            className={COARSE_ICON_TARGET_CLASS}
+            aria-label={copied ? `Copied snapshot id ${short}` : `Copy snapshot id ${short}`}
+            onClick={onCopy}
           >
-            <Icon name="Copy" className="size-3" aria-hidden />
+            <Icon name={copied ? "Check" : "Copy"} className="size-3" aria-hidden />
           </CompactButton>
         </Hint>
         {ask ? (
@@ -110,6 +140,7 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
               variant="ghost"
               size="icon-xs"
               tone="muted"
+              className={COARSE_ICON_TARGET_CLASS}
               aria-label={`Ask agent to restore snapshot ${short}`}
               onClick={() => ask(restoreRequest(entry, title, path))}
             >
@@ -123,10 +154,12 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
 }
 
 function Operations({ threadId, path, now }: { threadId: string; path: string; now: number }) {
+  const active = useActive();
   const oplog = useRpcQuery({
     contract: sourceControlContract,
     method: "oplog",
     input: { threadId },
+    enabled: active,
   });
   const data = oplog.data;
   const failed = (text: string) => (
@@ -135,7 +168,12 @@ function Operations({ threadId, path, now }: { threadId: string; path: string; n
         <EmptyDescription>{text}</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <CompactButton size="sm" variant="outline" onClick={() => void oplog.refetch()}>
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          onClick={() => void oplog.refetch()}
+        >
           Try again
         </CompactButton>
       </EmptyContent>
@@ -145,16 +183,22 @@ function Operations({ threadId, path, now }: { threadId: string; path: string; n
     return oplog.error ? (
       failed(`History failed to load. ${oplog.error.message}`)
     ) : (
-      <p className="m-0 px-3 py-2 text-[12px] leading-4 text-muted-foreground">
-        Loading operations…
-      </p>
+      <div
+        className="flex flex-col gap-2 px-3 py-2"
+        aria-busy="true"
+        aria-label="Loading operations"
+      >
+        <Skeleton className="h-3 w-48 max-w-full" />
+        <Skeleton className="h-3 w-40 max-w-full" />
+        <Skeleton className="h-3 w-52 max-w-full" />
+      </div>
     );
   if (!data.ok) return failed(`History unavailable. ${describeProblem(data.problem)}`);
   if (data.value.entries.length === 0) {
     const none = "No operations yet. GitButler lists each change it makes to this workspace here.";
-    // A failed refetch over an empty list still offers Try again.
+    // A failed refetch over an empty list reports the error and offers Try again.
     return oplog.error ? (
-      failed(none)
+      failed(`History failed to load. ${oplog.error.message}`)
     ) : (
       <EmptyState className="mx-3 my-2" messageClassName="m-0" message={none} />
     );
@@ -186,7 +230,7 @@ export function HistoryCard({
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <section className={className} aria-label="Operation history" data-testid="sc-history">
         <header className="flex min-h-10 min-w-0 items-center px-3 py-2">
-          <CollapsibleTrigger className={DISCLOSURE}>
+          <CollapsibleTrigger className={cx(DISCLOSURE, COARSE_ROW_CLASS)}>
             <DisclosureChevron open={open} />
             <span className="truncate text-[13px] leading-5 font-semibold text-foreground">
               Operation history
