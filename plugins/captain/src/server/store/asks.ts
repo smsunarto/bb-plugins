@@ -31,8 +31,6 @@ export const NOTICE = {
   askPush: (askId: string) => `push:ask:${askId}`,
   answerPush: (askId: string) => `push:answer:${askId}`,
   undeliverablePush: (commentId: string) => `push:undeliverable:${commentId}`,
-  /** A Captain's title checked once for the retired " Captain" suffix. */
-  titleSuffix: (threadId: string) => `title-suffix:${threadId}`,
   /** Later and Skip on a banner row that has no ask: the row's own key. */
   blocked: (interactionId: string) => `blocked:${interactionId}`,
   /** The banner asked a crew thread to reopen this ended browser session. */

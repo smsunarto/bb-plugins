@@ -3,7 +3,7 @@ import { adoptThread } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
 import { crewOnTask, readCrew, resolveTask, tasksBlocker, type CrewThread } from "../crew.ts";
 import { guard, refuse, render, type Blocker, type Item } from "../output.ts";
-import { rungLabel, type LadderRole, type Rung } from "../../contract/ladder.ts";
+import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
   pickRung,
   readPool,
@@ -208,7 +208,7 @@ function validateDispatchInputs(
 
   const forced = rung ?? undefined;
   for (const role of roles) {
-    const { rungs } = roleLadder(deps.store, role as LadderRole);
+    const { rungs } = roleLadder(deps.store, role);
     if (forced !== undefined && forced > rungs.length) {
       blockers.push({
         reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
@@ -247,7 +247,7 @@ async function planUnitRung(
   forced: number | undefined,
   now: number,
 ): Promise<void> {
-  const role = unit.role as LadderRole;
+  const { role } = unit;
   const bbProjectId =
     captain.repos.find((repo) => unit.task.key.startsWith(`${repo.tasksProjectKey}-`))
       ?.bbProjectId ?? null;
@@ -420,7 +420,7 @@ function unitItem(
       thread: extra.thread ?? null,
       role: label,
       preset:
-        unit.choice === null ? label : rungPresetName(unit.role as LadderRole, unit.choice.rung),
+        unit.choice === null ? label : rungPresetName(unit.role, unit.choice.rung),
       rung: unit.choice?.rung ?? null,
       providerId: unit.choice?.spec.providerId ?? null,
       model: unit.choice?.spec.model ?? null,
@@ -528,7 +528,7 @@ async function dispatchUnit(
   if (choice === null) {
     return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
   }
-  const role = unit.role as LadderRole;
+  const { role } = unit;
   const presetName = rungPresetName(role, choice.rung);
   const defaults = resolveRoleDefaults(role, plan.presets, presetName);
   if (flags.dryRun) {

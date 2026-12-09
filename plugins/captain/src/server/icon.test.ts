@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { normalizeIconName } from "../contract/icon.ts";
 import { iconTag } from "../contract/rpc.ts";
-import { NOTICE } from "./store.ts";
 import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 /** The smallest valid PNG: one transparent pixel. */
@@ -186,49 +185,9 @@ describe("a Captain's sidebar icon", () => {
     // The row is gone, not just hidden: the store reads the default for it.
     expect(host.server.store.captainIcon(captainId)).toEqual({ kind: "default" });
   });
-});
-
-describe('the retired " Captain" title suffix', () => {
-  /** A Captain as one started before the change: titled "Plugins Captain", never checked. */
-  async function legacyCaptain(host: CaptainHost) {
-    const captainId = await newCaptain(host);
-    const key = NOTICE.titleSuffix(captainId);
-    host.server.store.releaseNotice(key, host.server.store.noticeSentAt(key) ?? 0);
-    host.updateThread(captainId, { title: "Plugins Captain" });
-    return captainId;
-  }
-
-  test("a new Captain is titled with its name alone, and counts as checked", async () => {
+  test("a new Captain is titled with its name alone", async () => {
     const host = await captainHost();
     const captainId = await newCaptain(host);
     expect(host.threads.get(captainId)?.title).toBe("Plugins");
-    // A user who adds the suffix to a new Captain keeps it across a reload.
-    host.updateThread(captainId, { title: "Plugins Captain" });
-    await host.reload();
-    await host.server.titlesReady;
-    expect(host.threads.get(captainId)?.title).toBe("Plugins Captain");
-  });
-
-  test('an existing Captain still titled "<name> Captain" is renamed once on load', async () => {
-    const host = await captainHost();
-    const captainId = await legacyCaptain(host);
-    await host.reload();
-    await host.server.titlesReady;
-    expect(host.threads.get(captainId)?.title).toBe("Plugins");
-
-    // Checked once: a user who puts the suffix back keeps it.
-    host.updateThread(captainId, { title: "Plugins Captain" });
-    await host.reload();
-    await host.server.titlesReady;
-    expect(host.threads.get(captainId)?.title).toBe("Plugins Captain");
-  });
-
-  test("a title the user changed is left alone", async () => {
-    const host = await captainHost();
-    const captainId = await legacyCaptain(host);
-    host.updateThread(captainId, { title: "Flagship" });
-    await host.reload();
-    await host.server.titlesReady;
-    expect(host.threads.get(captainId)?.title).toBe("Flagship");
   });
 });

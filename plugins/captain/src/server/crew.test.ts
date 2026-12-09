@@ -182,7 +182,7 @@ describe("bb captain dispatch", () => {
     expect(both.exitCode).toBe(1);
     expect(both.stderr).toContain("dispatch --role Implement first, then --role Review");
     expect(ship.exitCode).toBe(1);
-    expect(ship.stderr).toContain("Ship is not started through dispatch");
+    expect(ship.stderr).toContain('no role "Ship"');
     expect(crewSpawns(host)).toHaveLength(0);
   });
 

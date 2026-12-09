@@ -6,7 +6,7 @@ import { readCallerFile, refuseCrew } from "../caller.ts";
 import { DRIVE_FILES } from "../drive.ts";
 import { withCaptainLock } from "../captain-lock.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
-import { NOTICE, type Repo } from "../store.ts";
+import type { Repo } from "../store.ts";
 import {
   applyLink,
   isBlocker,
@@ -289,8 +289,6 @@ async function applyTo(
       projects: plan.projects,
     })),
   );
-  // Started with its name as its title: nothing for the suffix rename to do.
-  if (existing === null) deps.store.markNoticeSent(NOTICE.titleSuffix(threadId), deps.now());
   bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
   refreshIcon(deps, threadId);
   const pushWarning = await setPushLevel(bb, threadId);

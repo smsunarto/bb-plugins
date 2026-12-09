@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseCrewMetadata } from "./crew.ts";
 import type { Drive } from "./drive.ts";
 import type { Captain, Registry } from "./registry.ts";
-import { METADATA_ROLES, parseRole, type Role } from "./roles.ts";
+import type { Role } from "./roles.ts";
 import { recordServed, renderFixed, type InstructionSpec } from "./served.ts";
 import type { Store } from "./store.ts";
 
@@ -39,10 +39,6 @@ export function identify(
   const name = captainName(meta["captain"]);
   if (name !== null) return { kind: "captain", captainId: context.thread.id, name };
   const parent = deps.registry.get(context.thread.parentThreadId);
-  const metaRole = parseRole(meta["role"]);
-  if (metaRole !== null && METADATA_ROLES.has(metaRole)) {
-    return { kind: "crew", captain: parent, role: metaRole };
-  }
   if (parent === null) return { kind: "none" };
   const recorded = deps.store.crewRole(context.thread.id);
   const crewMeta = parseCrewMetadata(meta);

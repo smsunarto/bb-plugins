@@ -769,7 +769,7 @@ export async function reconcileCrewMember(
   const presetName =
     meta.rung === null
       ? ROLE_SPECS[meta.role].label
-      : rungPresetName(meta.role as LadderRole, meta.rung);
+      : rungPresetName(meta.role, meta.rung);
   const notes = await attachKnownThread(
     deps,
     task,

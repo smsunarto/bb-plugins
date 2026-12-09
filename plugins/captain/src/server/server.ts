@@ -2,7 +2,6 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { markCaptainsPersonFacing } from "./audience.ts";
 import { createAutomationsClient } from "./automations-client.ts";
 import { createCheck, type CheckOptions } from "./check.ts";
 import { captainCli } from "./cli.ts";
@@ -17,7 +16,6 @@ import { createShipDataProvider, createShipService, type ShipDataProvider } from
 import { createTaskGuard } from "./spawn.ts";
 import { openNotes } from "./notes.ts";
 import { openStore } from "./store.ts";
-import { dropTitleSuffixes } from "./title.ts";
 import { createTasksClient } from "./tasks-client.ts";
 
 export type StartOptions = {
@@ -137,18 +135,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     (error: unknown) =>
       bb.log.warn(`thread-storage root not read yet: ${(error as Error).message}`),
   );
-  // Captains started before the GenUI mark existed get it on every start, so a
-  // reload fixes them with no rerun of `new`.
-  const audienceReady = markCaptainsPersonFacing(bb, store).then(
-    (warnings) => void warnings.forEach((warning) => bb.log.warn(warning)),
-    (error: unknown) =>
-      bb.log.warn(`Captains not marked person-facing: ${(error as Error).message}`),
-  );
-  // Captains started as "<name> Captain" lose the suffix once; the sidebar icon marks them now.
-  const titlesReady = dropTitleSuffixes(bb, store, deps.now).then(
-    (warnings) => void warnings.forEach((warning) => bb.log.warn(warning)),
-    (error: unknown) => bb.log.warn(`Captain titles not checked: ${(error as Error).message}`),
-  );
   return {
     store,
     registry,
@@ -159,8 +145,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     issues,
     ship: deps.ship,
     ready,
-    audienceReady,
-    titlesReady,
   };
 }
 

@@ -187,7 +187,7 @@ function validateAdoptionInputs(
   }
   const forced = flags.rung ?? undefined;
   for (const role of roles) {
-    const { rungs } = roleLadder(deps.store, role as LadderRole);
+    const { rungs } = roleLadder(deps.store, role);
     if (forced !== undefined && forced > rungs.length) {
       blockers.push({
         reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,

@@ -1,8 +1,35 @@
 import type { InstructionFiles } from "@bb-plugins/instructions";
 import { createHash } from "node:crypto";
-import { unifiedDiff } from "./diff.ts";
 import { CAPTAIN_SKILLS, parseRole, ROLE_SPECS, type Role } from "./roles.ts";
 import type { Served, Store } from "./store.ts";
+
+/** Compact prefix/suffix unified diff between two instruction texts. */
+export function unifiedDiff(before: string, after: string, context = 3): string {
+  if (before === after) return "";
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const start = Math.max(0, prefix - context);
+  const aEnd = Math.min(a.length, a.length - suffix + context);
+  const bEnd = Math.min(b.length, b.length - suffix + context);
+  const header = `@@ -${start + 1},${aEnd - start} +${start + 1},${bEnd - start} @@`;
+  return [
+    header,
+    ...a.slice(start, prefix).map((line) => ` ${line}`),
+    ...a.slice(prefix, a.length - suffix).map((line) => `-${line}`),
+    ...b.slice(prefix, b.length - suffix).map((line) => `+${line}`),
+    ...a.slice(a.length - suffix, aEnd).map((line) => ` ${line}`),
+  ].join("\n");
+}
 
 /**
  * A live provider session keeps the instructions it was built with, so an edit

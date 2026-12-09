@@ -1,7 +1,6 @@
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test, vi } from "vitest";
-import { unifiedDiff } from "./diff.ts";
-import { fingerprint } from "./served.ts";
+import { fingerprint, unifiedDiff } from "./served.ts";
 import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 type Overrides = Parameters<typeof makePluginAgentConfigurationContext>[0];
@@ -244,16 +243,5 @@ describe("unifiedDiff", () => {
     expect(unifiedDiff(before, after, 2)).toBe(
       ["@@ -3,5 +3,5 @@", " 3", " 4", "-5", "+five", " 6", " 7"].join("\n"),
     );
-  });
-
-  test("distant changes get separate hunks", () => {
-    const lines = Array.from({ length: 20 }, (_, i) => String(i));
-    const after = [...lines];
-    after[1] = "one";
-    after[18] = "eighteen";
-    const diff = unifiedDiff(lines.join("\n"), after.join("\n"), 1);
-    expect(diff.match(/^@@/gmu)).toHaveLength(2);
-    expect(diff).toContain("@@ -1,3 +1,3 @@");
-    expect(diff).toContain("@@ -18,3 +18,3 @@");
   });
 });
