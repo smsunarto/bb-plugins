@@ -319,6 +319,20 @@ describe("bb captain ask --steps-file", () => {
     expect(result.exitCode).not.toBe(0);
     expect(result.stdout + result.stderr).toContain(reason);
   });
+
+  test("a numbered list in a plain ask's detail gets the --steps-file tip", async () => {
+    const { as } = await stepsHost();
+    const result = await as([
+      "ask",
+      "Set up Convex",
+      "--kind",
+      "access",
+      "--detail",
+      "1. Sign in at the dashboard.\n2. Create a project.\n3. Store the key.",
+      "--json",
+    ]);
+    expect(result.stderr).toContain("give them with --steps-file");
+  });
 });
 
 /** A pending `bb secret request` form, as bb lists it; `fields` are its variables. */

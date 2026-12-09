@@ -111,16 +111,20 @@ export function shipTitleClipped(node: HTMLElement): boolean {
 /**
  * The ship ask's title, on one line; a longer one truncates and shows More,
  * which opens it in full. A cut title takes the task's whole title from
- * `activeTitle` (either the banner's `activeTasks` read or the snapshot's
- * stored `taskTitle`).
+ * `activeTitle` (`activeTasks` or the snapshot's stored `taskTitle`), or falls
+ * back to one `shipTaskTitle` read for older asks stored without `taskTitle`.
  */
 export function ShipTitle({
+  captainId,
+  askId,
   text,
   taskKey,
   activeTitle,
   onToggleGone,
   keyAfter = null,
 }: {
+  captainId: string;
+  askId: string;
   text: string;
   taskKey: string | null;
   /** The task's whole title from `activeTasks` or the stored ship snapshot, when known. */
@@ -132,7 +136,16 @@ export function ShipTitle({
    */
   keyAfter?: string | null;
 }) {
-  const shown = shipAskTitle(text, taskKey, activeTitle);
+  const fromKnown = shipAskTitle(text, taskKey, activeTitle);
+  const needsRead = fromKnown === text && taskKey !== null && text.endsWith("…");
+  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
+  const read = useRpcQuery({
+    contract: captainContract,
+    method: "shipTaskTitle",
+    input,
+    enabled: needsRead,
+  });
+  const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromKnown;
   const [open, setOpen] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);

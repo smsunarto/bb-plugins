@@ -320,6 +320,20 @@ export function registerRpc(
       }
       return deps.ship.review(deps, captain, ask);
     },
+    shipTaskTitle: async ({ captainId, askId }) => {
+      live(captainId);
+      const ask = deps.store.ask(askId);
+      if (
+        ask === null ||
+        ask.captainId !== captainId ||
+        ask.kind !== "ship" ||
+        ask.taskKey === null
+      ) {
+        return { title: null };
+      }
+      const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
+      return { title: task?.title ?? null };
+    },
     shipDiff: async ({ captainId, askId, path }) => {
       live(captainId);
       const captain = deps.registry.get(captainId);

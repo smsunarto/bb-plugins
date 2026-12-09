@@ -2471,6 +2471,8 @@ function Heading({
       {isShip ? (
         <ShipTitle
           key={item.key}
+          captainId={ship.captainId}
+          askId={item.id}
           text={item.text}
           taskKey={item.task}
           activeTitle={ship.activeTitle ?? item.ship?.taskTitle}

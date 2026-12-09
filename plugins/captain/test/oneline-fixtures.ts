@@ -391,6 +391,7 @@ export function rpcFor(
     seeNote: () => ({ seenAt: NOW }),
     moveSteps: () => ({ progress: { at: 0, outcomes: STEPS.map(() => null) } }),
     shipReview: () => ({ summary: shipSummary, unavailableReason: null }),
+    shipTaskTitle: () => ({ title: TASK_TITLE }),
     ...overrides,
   };
 }

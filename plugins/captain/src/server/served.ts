@@ -3,34 +3,6 @@ import { createHash } from "node:crypto";
 import { CAPTAIN_SKILLS, parseRole, ROLE_SPECS, type Role } from "./roles.ts";
 import type { Served, Store } from "./store.ts";
 
-/** Compact prefix/suffix unified diff between two instruction texts. */
-export function unifiedDiff(before: string, after: string, context = 3): string {
-  if (before === after) return "";
-  const a = before.split("\n");
-  const b = after.split("\n");
-  let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-  const start = Math.max(0, prefix - context);
-  const aEnd = Math.min(a.length, a.length - suffix + context);
-  const bEnd = Math.min(b.length, b.length - suffix + context);
-  const header = `@@ -${start + 1},${aEnd - start} +${start + 1},${bEnd - start} @@`;
-  return [
-    header,
-    ...a.slice(start, prefix).map((line) => ` ${line}`),
-    ...a.slice(prefix, a.length - suffix).map((line) => `-${line}`),
-    ...b.slice(prefix, b.length - suffix).map((line) => `+${line}`),
-    ...a.slice(a.length - suffix, aEnd).map((line) => ` ${line}`),
-  ].join("\n");
-}
-
 /**
  * A live provider session keeps the instructions it was built with, so an edit
  * to Captain's instruction files never reaches a running Captain or crew
@@ -66,9 +38,8 @@ export function renderFixed(
     drive: spec.drive ?? "(unknown)",
     report: files.read("report"),
   });
-  const contract = spec.role === null ? null : ROLE_SPECS[spec.role].contract;
   return {
-    fixed: contract === null ? [rules] : [rules, files.read(contract)],
+    fixed: spec.role === null ? [rules] : [rules, files.read(ROLE_SPECS[spec.role].contract)],
     skills: spec.role === null ? [] : [...ROLE_SPECS[spec.role].skills],
   };
 }
@@ -167,4 +138,94 @@ export function pendingChanges(
       },
     ];
   });
+}
+
+type DiffOp = { kind: " " | "-" | "+"; line: string };
+
+/**
+ * Line-based LCS unified diff with `context` lines around each change, small
+ * enough for instruction files (a few hundred lines).
+ */
+export function unifiedDiff(before: string, after: string, context = 3): string {
+  const ops = lineOps(before.split("\n"), after.split("\n"));
+  const changed = ops.flatMap((op, index) => (op.kind === " " ? [] : [index]));
+  if (changed.length === 0) return "";
+  const ranges: [number, number][] = [];
+  for (const index of changed) {
+    const start = Math.max(0, index - context);
+    const end = Math.min(ops.length, index + context + 1);
+    const last = ranges.at(-1);
+    if (last !== undefined && start <= last[1]) last[1] = end;
+    else ranges.push([start, end]);
+  }
+  const out: string[] = [];
+  for (const [start, end] of ranges) {
+    const aStart = ops.slice(0, start).filter((op) => op.kind !== "+").length;
+    const bStart = ops.slice(0, start).filter((op) => op.kind !== "-").length;
+    const hunk = ops.slice(start, end);
+    const aLen = hunk.filter((op) => op.kind !== "+").length;
+    const bLen = hunk.filter((op) => op.kind !== "-").length;
+    out.push(`@@ -${aStart + 1},${aLen} +${bStart + 1},${bLen} @@`);
+    for (const op of hunk) out.push(`${op.kind}${op.line}`);
+  }
+  return out.join("\n");
+}
+
+function lineOps(a: readonly string[], b: readonly string[]): DiffOp[] {
+  const lcs = lcsTable(a, b);
+  const raw: DiffOp[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    const same = i < a.length && j < b.length && a[i] === b[j];
+    const add =
+      !same && j < b.length && (i === a.length || cell(lcs, i, j + 1) >= cell(lcs, i + 1, j));
+    if (same) {
+      raw.push({ kind: " ", line: a[i] as string });
+      i++;
+      j++;
+    } else if (add) {
+      raw.push({ kind: "+", line: b[j] as string });
+      j++;
+    } else {
+      raw.push({ kind: "-", line: a[i] as string });
+      i++;
+    }
+  }
+  return removalsFirst(raw);
+}
+
+function lcsTable(a: readonly string[], b: readonly string[]): number[][] {
+  const lcs = Array.from({ length: a.length + 1 }, () =>
+    Array.from({ length: b.length + 1 }, () => 0),
+  );
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      (lcs[i] as number[])[j] =
+        a[i] === b[j]
+          ? cell(lcs, i + 1, j + 1) + 1
+          : Math.max(cell(lcs, i + 1, j), cell(lcs, i, j + 1));
+    }
+  }
+  return lcs;
+}
+
+const cell = (table: number[][], i: number, j: number): number => table[i]?.[j] ?? 0;
+
+/** Show each run of changes as removals followed by additions, as diff tools do. */
+function removalsFirst(ops: readonly DiffOp[]): DiffOp[] {
+  const out: DiffOp[] = [];
+  let run: DiffOp[] = [];
+  const flush = () => {
+    out.push(...run.filter((op) => op.kind === "-"), ...run.filter((op) => op.kind === "+"));
+    run = [];
+  };
+  for (const op of ops) {
+    if (op.kind === " ") {
+      flush();
+      out.push(op);
+    } else run.push(op);
+  }
+  flush();
+  return out;
 }

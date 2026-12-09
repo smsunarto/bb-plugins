@@ -419,6 +419,7 @@ describe("option details and ask advice", () => {
       "It failed.",
     ]);
     expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/^tip: the ask line names a raw ID/mu);
     expect((await asks()).map((item) => (item as { text?: string }).text)).toContain(
       "Retry thr_a4jv5rae68 on main",
     );

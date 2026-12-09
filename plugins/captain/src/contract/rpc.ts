@@ -905,6 +905,11 @@ export const captainContract = defineRpcContract({
     output: shipReviewResultSchema,
     tags: ({ captainId }) => [asksTag(captainId)],
   },
+  /** Fallback whole task title for older ship asks opened before `taskTitle` was stored on `ship_data`. */
+  shipTaskTitle: {
+    input: z.object({ captainId: threadId, askId }).strict(),
+    output: z.object({ title: z.string().nullable() }).strict(),
+  },
   /** Unified file patch(es) for one ship ask at its exact recorded head: one file when `path` is named, or all files when null. */
   shipDiff: {
     input: z

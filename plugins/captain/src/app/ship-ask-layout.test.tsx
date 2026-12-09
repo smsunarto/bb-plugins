@@ -89,6 +89,8 @@ function renderShip(
   options: {
     /** An ask from before previews were cached: no `ship` on the queue item. */
     legacy?: boolean;
+    /** What the fallback `shipTaskTitle` read returns for older asks without stored `taskTitle`. */
+    readTitle?: string | null;
     /** An answer already given, so the row shows Sending…. */
     answer?: string;
   } = {},
@@ -142,9 +144,15 @@ function renderShip(
         owners: "ready",
       }),
       shipReview: review,
+      shipTaskTitle: () => {
+        titleReads += 1;
+        return { title: options.readTitle ?? null };
+      },
     },
   });
 }
+
+let titleReads = 0;
 
 /** A class token that draws a border: `border`, `border-t`, `border-2`, `border-x-4`… */
 const BORDER_WIDTH = /^(?:[a-z-]+:)*border(?:-[xytrbse])?(?:-\d+|-\[[^\]]+\])?$/u;
@@ -409,20 +417,38 @@ describe("ship ask layout, round 1", () => {
     expect(nestedSurfaces(ask)).toEqual(["div.border", "div.border-t"]);
   });
 
-  test("a task outside activeTasks gets its whole title from the stored ship snapshot", async () => {
+  test("a task outside activeTasks gets its whole title from stored ship.taskTitle without a read, and older asks fall back to shipTaskTitle", async () => {
+    titleReads = 0;
     const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
     const withTitle = { ...summary(), taskTitle: LONG_TITLE };
-    const slot = renderShip(
+    const stored = renderShip(
       withTitle,
       () => ({ summary: withTitle, unavailableReason: null }),
       clipped,
+      undefined,
+      { readTitle: LONG_TITLE },
     );
     await waitFor(() =>
-      expect(slot.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
+      expect(stored.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
     );
+    expect(titleReads).toBe(0);
+    cleanup();
+
+    const legacy = renderShip(
+      summary(),
+      () => ({ summary: summary(), unavailableReason: null }),
+      clipped,
+      undefined,
+      { readTitle: LONG_TITLE },
+    );
+    await waitFor(() =>
+      expect(legacy.getByTestId("ship-title").textContent).toBe(`Ship ${TASK}: ${LONG_TITLE}`),
+    );
+    expect(titleReads).toBe(1);
   });
 
-  test("a whole title in activeTasks expands a clipped ask without ship.taskTitle", async () => {
+  test("a whole title in activeTasks needs no read, and an uncut title reads nothing", async () => {
+    titleReads = 0;
     const clipped = `Ship ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
     const active = renderShip(
       summary(),
@@ -436,6 +462,7 @@ describe("ship ask layout, round 1", () => {
     cleanup();
     const short = renderShip(summary(), () => ({ summary: summary(), unavailableReason: null }));
     await short.findByText("feat(captain): flatten the ship ask");
+    expect(titleReads).toBe(0);
   });
 
   test("a pre-rename Merge ask gets its whole title back under its own verb", async () => {
