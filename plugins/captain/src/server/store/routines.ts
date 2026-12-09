@@ -22,6 +22,11 @@ export type Cleanup =
     }
   | { key: string; kind: "repair"; routineId: string; lastError: string | null };
 
+export type RoutineDefaultSeed = {
+  defaultKey: string;
+  seededHash: string;
+};
+
 type RoutineRecord = {
   seq: number;
   id: string;
@@ -34,6 +39,8 @@ type RoutineRecord = {
   updated_at: number;
   fired_at: number | null;
   delivered_at: number | null;
+  default_key: string | null;
+  seeded_hash: string | null;
 };
 type CleanupRecord = {
   key: string;
@@ -193,11 +200,36 @@ export function routinesTables(db: Database) {
         .all()
         .map(toRoutine);
     },
+    /** A Captain's routines with their default-seed metadata, in creation order. */
+    routineSeedsOf(
+      captainId: string,
+    ): { routine: Routine; defaultKey: string | null; seededHash: string | null }[] {
+      return db
+        .prepare<[string], RoutineRecord>(
+          "SELECT * FROM routines WHERE captain_id = ? ORDER BY seq",
+        )
+        .all(captainId)
+        .map((row) => ({
+          routine: toRoutine(row),
+          defaultKey: row.default_key,
+          seededHash: row.seeded_hash,
+        }));
+    },
+    /** Stamp or clear default-seed tracking without disturbing `updated_at`. */
+    setRoutineDefaultSeed(id: string, defaultKey: string | null, seededHash: string | null): void {
+      db.prepare("UPDATE routines SET default_key = ?, seeded_hash = ? WHERE id = ?").run(
+        defaultKey,
+        seededHash,
+        id,
+      );
+    },
     /**
      * Insert a routine under the next id, `r1`, `r2`, …, with no automation
      * yet. Refuses past `ROUTINES_PER_CAPTAIN` or on a name the Captain uses.
      */
-    createRoutine(fields: RoutineFields & { captainId: string; at: number }): Routine {
+    createRoutine(
+      fields: RoutineFields & { captainId: string; at: number; defaultSeed?: RoutineDefaultSeed },
+    ): Routine {
       return db.transaction(() => {
         const blockers: Blocker[] = [];
         const { count } = db
@@ -222,8 +254,8 @@ export function routinesTables(db: Database) {
         const id = `r${next}`;
         db.prepare(
           `INSERT INTO routines
-             (seq, id, captain_id, name, instruction, schedule, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             (seq, id, captain_id, name, instruction, schedule, created_at, updated_at, default_key, seeded_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           next,
           id,
@@ -233,6 +265,8 @@ export function routinesTables(db: Database) {
           JSON.stringify(fields.schedule),
           fields.at,
           fields.at,
+          fields.defaultSeed?.defaultKey ?? null,
+          fields.defaultSeed?.seededHash ?? null,
         );
         return toRoutine(selectRoutine.get(id) as RoutineRecord);
       })();
@@ -240,7 +274,7 @@ export function routinesTables(db: Database) {
     /** Change a routine's fields or automation; refuses a name another routine uses. */
     updateRoutine(
       id: string,
-      patch: Partial<RoutineFields> & { automationId?: string | null },
+      patch: Partial<RoutineFields> & { automationId?: string | null; seededHash?: string | null },
       at: number,
     ): Routine {
       return db.transaction(() => {
@@ -254,15 +288,25 @@ export function routinesTables(db: Database) {
           if (blockers.length > 0) throw new Refusal(blockers);
         }
         const next = { ...current, ...patch };
+        // A default refresh updates `seededHash` alongside `instruction`; a user body edit clears default tracking.
+        const bodyEdited =
+          patch.instruction !== undefined &&
+          patch.instruction.trim() !== current.instruction.trim() &&
+          patch.seededHash === undefined;
+        const defaultKey = bodyEdited ? null : row.default_key;
+        const seededHash =
+          patch.seededHash !== undefined ? patch.seededHash : bodyEdited ? null : row.seeded_hash;
         db.prepare(
           `UPDATE routines SET name = ?, instruction = ?, schedule = ?, automation_id = ?,
-             updated_at = ? WHERE id = ?`,
+             updated_at = ?, default_key = ?, seeded_hash = ? WHERE id = ?`,
         ).run(
           next.name,
           next.instruction,
           JSON.stringify(next.schedule),
           next.automationId,
           at,
+          defaultKey,
+          seededHash,
           id,
         );
         return toRoutine(selectRoutine.get(id) as RoutineRecord);

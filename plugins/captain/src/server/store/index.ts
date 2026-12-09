@@ -44,7 +44,7 @@ export {
 } from "./issues.ts";
 export { MIGRATIONS } from "./migrations.ts";
 export { type OwnedReport, type PostedReportInput } from "./reports.ts";
-export { type Cleanup } from "./routines.ts";
+export { type Cleanup, type RoutineDefaultSeed } from "./routines.ts";
 
 export type Store = ReturnType<typeof openStore>;
 

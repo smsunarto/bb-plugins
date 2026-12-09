@@ -278,8 +278,7 @@ describe("bb captain new", () => {
     expect(host.server.store.routinesOf(captainId)).toEqual([]);
 
     host.automations.down = false;
-    const rerun = await run(host, ["new", "--name", "Plugins", "--repo", "bb-plugins"]);
-    expect(rerun.exitCode).toBe(0);
+    await host.server.routines.maintain();
     for (const spec of DEFAULT_ROUTINES) {
       expect(host.server.store.defaultRoutineSeeded(captainId, spec.key)).toBe(true);
     }

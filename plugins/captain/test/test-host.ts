@@ -1761,6 +1761,7 @@ export async function captainHost(options: FakeOptions = {}) {
   let server = await start(host.bb, startOptions);
   state.serverRef.current = server;
   await server.ready;
+  await server.defaultsReady;
 
   /**
    * Reload the plugin as `bb plugin reload` does: same data.db, new instance.
@@ -1777,6 +1778,7 @@ export async function captainHost(options: FakeOptions = {}) {
       server = await start(bb, startOptions);
       state.serverRef.current = server;
       await server.ready;
+      await server.defaultsReady;
     });
   }
 
