@@ -92,6 +92,15 @@ export function createActions(deps: {
         ),
       catch: (error) => error,
     }).pipe(
+      Effect.timeoutOrElse({
+        duration: deps.actionDeadlineMs,
+        orElse: () =>
+          Effect.fail(
+            new Error(
+              `Timed out after ${Math.max(1, Math.round(deps.actionDeadlineMs / 1000))} s.`,
+            ),
+          ),
+      }),
       Effect.map((answer) =>
         answer.status === "failed"
           ? { ...answer, problem: named(answer.problem, placement) }

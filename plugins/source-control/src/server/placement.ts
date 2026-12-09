@@ -7,8 +7,15 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Placement } from "../core/change.ts";
 import { githubRepo, type Repo } from "../core/ids.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeHost } from "./forge-sites.ts";
 import { HOST_REMOVED, type Store, type ThreadPlacement } from "./store.ts";
+
+/** How long a host lookup result is reused before asking bb again. */
+export const HOST_LOOKUP_TTL_MS = 5_000;
+const HOST_CACHE_MAX = 256;
+const PROJECT_REPO_MAX = 512;
+const THREAD_GONE = Symbol("thread gone");
 
 /** What bb keeps of a thread's environment after its worktree goes. */
 export type RecordedEnvironment = { branchName: string; hostId: string; projectId: string };
@@ -37,7 +44,12 @@ const GONE = Symbol("host gone");
 
 /** The SDK's `BbHttpError` carries the HTTP status: 404 is bb's not-found error. */
 export function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "status" in error && error.status === 404;
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === "object" && current !== null; depth += 1) {
+    if ("status" in current && (current as { status?: unknown }).status === 404) return true;
+    current = "cause" in current ? (current as { cause?: unknown }).cause : null;
+  }
+  return false;
 }
 
 export function createPlacements(deps: {
@@ -80,28 +92,79 @@ export function createPlacements(deps: {
   const tellMoved = (moves: readonly ThreadMove[]) => {
     for (const move of moves) deps.threadsMoved?.(move);
   };
-  const names = new Map<string, string>();
+  const names = boundedCache<string, string>(HOST_CACHE_MAX);
+  type HostRecord = Awaited<ReturnType<BbPluginApi["sdk"]["hosts"]["get"]>>;
+  type LookupEntry = { value: HostRecord | typeof GONE; at: number };
+  const hostCache = boundedCache<string, LookupEntry>(HOST_CACHE_MAX);
+  const hostInflight = new Map<string, Promise<HostRecord | typeof GONE | null>>();
+
+  const recordName = (hostId: string, record: HostRecord | null): string => {
+    if (record?.name) {
+      names.set(hostId, record.name);
+      return record.name;
+    }
+    return names.get(hostId) ?? hostId;
+  };
 
   /**
    * The host's record; `GONE` when bb answers that it has no such machine;
-   * null when bb did not answer. Interrupting it, as a timeout does, cancels the request.
+   * null when bb did not answer. Cached briefly and coalesced across callers.
    */
-  const lookup = (hostId: string) =>
-    Effect.promise((signal) =>
-      bb.sdk.hosts.get({ hostId, signal }).then(
-        (record) => record,
-        (error: unknown) => (isNotFound(error) ? GONE : null),
-      ),
-    );
-  const host = (hostId: string) =>
-    lookup(hostId).pipe(Effect.map((record) => (record === GONE ? null : record)));
+  const lookup = (hostId: string, options: { fresh?: boolean } = {}) =>
+    Effect.suspend(() => {
+      if (!options.fresh) {
+        const cached = hostCache.get(hostId);
+        if (cached && deps.now() - cached.at < HOST_LOOKUP_TTL_MS) {
+          return Effect.succeed(cached.value);
+        }
+      }
+      let inflight = options.fresh ? undefined : hostInflight.get(hostId);
+      if (!inflight) {
+        const work = bb.sdk.hosts
+          .get({ hostId })
+          .then(
+            (record): HostRecord | typeof GONE => record,
+            (error: unknown) => (isNotFound(error) ? GONE : null),
+          )
+          .then((result) => {
+            if (result !== null) {
+              hostCache.set(hostId, { value: result, at: deps.now() });
+              if (result !== GONE && result.name) names.set(hostId, result.name);
+            }
+            if (hostInflight.get(hostId) === work) hostInflight.delete(hostId);
+            return result;
+          });
+        hostInflight.set(hostId, work);
+        inflight = work;
+      }
+      return Effect.callback<HostRecord | typeof GONE | null>((resume) => {
+        let active = true;
+        void inflight.then((value) => {
+          if (active) resume(Effect.succeed(value));
+          return undefined;
+        });
+        return Effect.sync(() => {
+          active = false;
+        });
+      });
+    });
+  const host = (hostId: string, options?: { fresh?: boolean }) =>
+    lookup(hostId, options).pipe(Effect.map((record) => (record === GONE ? null : record)));
 
   /**
    * Whether bb has the host connected now. Unknown counts as connected, so a
    * dead connection bb has not noticed yet reads as slow, not offline.
    */
-  const connected = (hostId: string) =>
-    host(hostId).pipe(Effect.map((record) => record?.status !== "disconnected"));
+  const connected = (hostId: string, options?: { fresh?: boolean }) =>
+    host(hostId, options).pipe(Effect.map((record) => record?.status !== "disconnected"));
+
+  /** Drops any cached lookup for a host (e.g. when removed or forgotten). */
+  const invalidateHost = (hostId: string) => {
+    hostCache.delete(hostId);
+    hostInflight.delete(hostId);
+  };
+  const unsubscribeHostForgotten = store.onHostForgotten?.(invalidateHost);
+  bb.onDispose?.(() => unsubscribeHostForgotten?.());
 
   /** Where an environment's checkout is, or why it has none. */
   const placementOf = Effect.fnUntraced(function* (environment: {
@@ -123,8 +186,7 @@ export function createPlacements(deps: {
     // bb keeps a removed machine's environments pointing at it: the machine is what says it is gone.
     const record = yield* lookup(environment.hostId);
     if (record === GONE) return { state: "none", reason: HOST_REMOVED } as const;
-    const hostName = names.get(environment.hostId) ?? record?.name ?? environment.hostId;
-    if (record) names.set(environment.hostId, hostName);
+    const hostName = recordName(environment.hostId, record);
     const placement: Placement = {
       hostId: environment.hostId,
       hostName,
@@ -137,11 +199,19 @@ export function createPlacements(deps: {
   const threadEnvironment = (threadId: string) =>
     Effect.tryPromise(() => bb.sdk.threads.get({ threadId, include: "environment" })).pipe(
       Effect.map((thread) => ("environment" in thread ? thread.environment : undefined)),
+      Effect.catch((error) =>
+        isNotFound(error) ? Effect.succeed(THREAD_GONE) : Effect.fail(error),
+      ),
     );
 
   /** Where the thread's checkout is now, and what bb recorded of its environment. */
   const resolveThread = Effect.fn("resolvePlacement")(function* (threadId: string) {
     const environment = yield* threadEnvironment(threadId);
+    if (environment === THREAD_GONE)
+      return {
+        where: { state: "none", reason: "This thread no longer exists." } as const,
+        environment: null,
+      };
     if (!environment)
       return {
         where: { state: "none", reason: "This thread has no project environment." } as const,
@@ -169,7 +239,7 @@ export function createPlacements(deps: {
   });
 
   /** Each project's GitHub repository, from its remote; null for none. Remotes rarely move. */
-  const repos = new Map<string, Repo | null>();
+  const repos = boundedCache<string, Repo | null>(PROJECT_REPO_MAX);
   const projectRepo = (projectId: string) =>
     Effect.suspend(() => {
       if (repos.has(projectId)) return Effect.succeed(repos.get(projectId) ?? null);
@@ -183,6 +253,7 @@ export function createPlacements(deps: {
 
   return {
     connected,
+    invalidateHost,
     resolve,
     projectRepo,
     /** A host as a forge read names it: bb's name for it, else its id. */
@@ -190,20 +261,20 @@ export function createPlacements(deps: {
       host(hostId).pipe(
         Effect.map((record): ForgeHost => ({
           hostId,
-          hostName: names.get(hostId) ?? record?.name ?? hostId,
+          hostName: recordName(hostId, record),
         })),
       ),
     /** A PR lookup needs the selected machine, even before its checkout is ready. */
     threadForgeHost: Effect.fnUntraced(
       function* (threadId: string) {
         const environment = yield* threadEnvironment(threadId);
-        if (!environment) return null;
+        if (!environment || environment === THREAD_GONE) return null;
         const { hostId } = environment;
         const record = yield* lookup(hostId);
         if (record === GONE) return null;
         return {
           hostId,
-          hostName: names.get(hostId) ?? record?.name ?? hostId,
+          hostName: recordName(hostId, record),
         } satisfies ForgeHost;
       },
       (effect) =>

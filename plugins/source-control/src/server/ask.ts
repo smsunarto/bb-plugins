@@ -4,6 +4,7 @@ import { askTag, type ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail, ReviewRevision } from "../core/review.ts";
 import { guideDiff } from "./guides.ts";
 import { message } from "./host-calls.ts";
+import { isNotFound } from "./placement.ts";
 import { changeHome, fenced, inlineCode } from "./review-start.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { Store } from "./store.ts";
@@ -144,6 +145,29 @@ export function createAsk(deps: {
     return thread.id;
   }
 
+  const sendToExisting = async (threadId: string, text: string): Promise<"sent" | "gone"> => {
+    const existing = await bb.sdk.threads.get({ threadId }).catch((error: unknown) => {
+      if (isNotFound(error)) return null;
+      throw error;
+    });
+    if (!existing || existing.deletedAt != null) return "gone";
+    if (existing.archivedAt != null) {
+      try {
+        await bb.sdk.threads.unarchive({ threadId });
+      } catch (error) {
+        if (isNotFound(error)) return "gone";
+        throw error;
+      }
+    }
+    try {
+      await send(threadId, text);
+      return "sent";
+    } catch (error) {
+      if (isNotFound(error)) return "gone";
+      throw error;
+    }
+  };
+
   return {
     read(keys: readonly string[]): Record<string, { threadId: string | null }> {
       return Object.fromEntries(
@@ -151,13 +175,20 @@ export function createAsk(deps: {
       );
     },
 
+    threadDeleted(threadId: string): void {
+      const keys = store.dropAskByThread(threadId);
+      if (keys.length > 0) deps.invalidate(keys.map(askTag));
+    },
+
     async ask(question: Question): Promise<AskResult> {
       const { key } = question;
       try {
         const stored = store.askThread(key);
         if (stored) {
-          await send(stored, questionText(question));
-          return { ok: true, threadId: stored };
+          const outcome = await sendToExisting(stored, questionText(question));
+          if (outcome === "sent") return { ok: true, threadId: stored };
+          store.dropAskThread(key);
+          deps.invalidate([askTag(key)]);
         }
         const pending = forking.get(key);
         if (pending) {

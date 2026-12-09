@@ -47,7 +47,8 @@ import { createThreadChanges } from "./thread-changes.ts";
 import { worktreeHostSetting } from "./worktree-host.ts";
 import { createMoved, type Moved } from "./moved.ts";
 import { createCheckoutReads, type CheckoutReads } from "./checkout-reads.ts";
-import { createPlacements } from "./placement.ts";
+import { CHECKOUT_CONCURRENCY } from "./local-read.ts";
+import { checkoutId, createPlacements } from "./placement.ts";
 import { fromAnotherSite, imageResponse } from "./pr-images.ts";
 import { PR_IMAGE_PATH } from "../core/pr-images.ts";
 import { localMatch } from "./review-change.ts";
@@ -146,17 +147,34 @@ function fixHandlers(runtime: Runtime, fix: FixChecks) {
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 }
 
+/** Coalesces rapid `checkoutChanged` bursts on the same checkout after the leading read. */
+const CHECKOUT_SIGNAL_DEBOUNCE_MS = 250;
+
+/** Fire-and-observe RPC helper: ignores client-disconnect aborts cleanly while the plugin is alive. */
+async function runFireAndObserve(
+  runtime: Runtime,
+  effect: Effect.Effect<unknown, unknown>,
+  signal: AbortSignal,
+  disposed: () => boolean,
+): Promise<{ ok: true }> {
+  try {
+    await runtime.run(effect, signal);
+  } catch (error) {
+    if (signal.aborted && !disposed()) return { ok: true as const };
+    throw error;
+  }
+  return { ok: true as const };
+}
+
 /** The selected Change on the review page: its header, a read now, and its files, patches and commits. */
-function changeReadHandlers(runtime: Runtime, review: Changes["review"]) {
+function changeReadHandlers(runtime: Runtime, review: Changes["review"], disposed: () => boolean) {
   return {
     changeDetail: ({ keys, prNumber, threadId }, context) =>
       prNumber === undefined
         ? review.detail(keys)
         : runtime.run(review.prLinkDetail(keys[0]!, threadId), context.experimental_signal),
     refreshChange: ({ key }, context) =>
-      runtime
-        .run(review.retry(key), context.experimental_signal)
-        .then(() => ({ ok: true as const })),
+      runFireAndObserve(runtime, review.retry(key), context.experimental_signal, disposed),
     changeFiles: ({ key, revision }, context) =>
       runtime.run(review.files(key, revision), context.experimental_signal),
     changePatches: ({ key, revision, paths }, context) =>
@@ -281,6 +299,7 @@ function registerRpc(
   fix: FixChecks,
   checkoutChat: CheckoutChat,
   reads: CheckoutReads,
+  disposed: () => boolean,
 ) {
   const afterRegistration = activation(bb);
   const items = changes.review.items;
@@ -290,13 +309,13 @@ function registerRpc(
       changeForThread: ({ keys }) => changes.read(keys),
       statusForThread: ({ keys }) => changes.status(keys),
       // A caller that stops waiting stops only its wait; the shared read still lands in the store.
-      refreshThread: async ({ threadId, reprobe }, context) => {
-        await runtime.run(
+      refreshThread: ({ threadId, reprobe }, context) =>
+        runFireAndObserve(
+          runtime,
           reprobe ? changes.retry(threadId) : changes.refresh(threadId),
           context.experimental_signal,
-        );
-        return { ok: true as const };
-      },
+          disposed,
+        ),
       patches: ({ threadId, source }, context) =>
         runtime.run(changes.patches(threadId, source), context.experimental_signal),
       checkoutStatus: ({ environmentId, base }, context) =>
@@ -319,14 +338,17 @@ function registerRpc(
       pageSources: (_input, context) =>
         runtime.run(changes.review.pageSources(), context.experimental_signal),
       inbox: ({ keys }) => changes.review.inbox(keys),
-      retryHost: async ({ hostId }, context) => {
-        await runtime.run(changes.review.retryHost(hostId), context.experimental_signal);
-        return { ok: true as const };
-      },
+      retryHost: ({ hostId }, context) =>
+        runFireAndObserve(
+          runtime,
+          changes.review.retryHost(hostId),
+          context.experimental_signal,
+          disposed,
+        ),
       hostChanges: ({ keys }, context) =>
         runtime.run(changes.review.hostChanges(keys), context.experimental_signal),
       checkoutHosts: () => changes.review.checkoutHosts(),
-      ...changeReadHandlers(runtime, changes.review),
+      ...changeReadHandlers(runtime, changes.review, disposed),
       ...changes.checkoutWork.handlers,
       ...forgeHandlers(runtime, changes),
       ...reviewHandlers(runtime, changes.review, start),
@@ -378,7 +400,12 @@ function registerRpc(
  * redirect to GitHub, or the failed state as an image. bb's "local" auth
  * admits the page's own origin and a plain image request, which sends none.
  */
-function registerImageRoute(bb: BbPluginApi, runtime: Runtime, changes: Changes) {
+function registerImageRoute(
+  bb: BbPluginApi,
+  runtime: Runtime,
+  changes: Changes,
+  disposed: () => boolean,
+) {
   bb.http.route("GET", PR_IMAGE_PATH, async (context) => {
     if (fromAnotherSite(context.req.raw.headers))
       return imageResponse({
@@ -387,14 +414,19 @@ function registerImageRoute(bb: BbPluginApi, runtime: Runtime, changes: Changes)
         status: 403,
       });
     const url = new URL(context.req.url);
-    const answer = await runtime.run(
-      changes.review.images.image(
-        url.searchParams.get("change") ?? undefined,
-        url.searchParams.get("src") ?? undefined,
-      ),
-      context.req.raw.signal,
-    );
-    return imageResponse(answer);
+    try {
+      const answer = await runtime.run(
+        changes.review.images.image(
+          url.searchParams.get("change") ?? undefined,
+          url.searchParams.get("src") ?? undefined,
+        ),
+        context.req.raw.signal,
+      );
+      return imageResponse(answer);
+    } catch (error) {
+      if (context.req.raw.signal.aborted && !disposed()) return new Response(null, { status: 499 });
+      throw error;
+    }
   });
 }
 
@@ -404,17 +436,82 @@ function listen(
   host: HostClient,
   changes: Changes,
   guides: Guides,
+  ask: Ask,
   moved: Moved,
+  disposed: () => boolean,
 ) {
+  // Leading + trailing per-checkout debounce: first signal runs immediately; rapid bursts coalesce.
+  const signalState = new Map<
+    string,
+    { hostId: string; path: string; timer: ReturnType<typeof setTimeout>; pending: boolean }
+  >();
+  bb.onDispose(() => {
+    for (const entry of signalState.values()) clearTimeout(entry.timer);
+    signalState.clear();
+  });
+  const triggerCheckoutSignal = (hostId: string, path: string) => {
+    const id = checkoutId({ hostId, path });
+    const existing = signalState.get(id);
+    if (existing) {
+      existing.pending = true;
+      return;
+    }
+    const scheduleCooldown = () => {
+      const entry = {
+        hostId,
+        path,
+        pending: false,
+        timer: setTimeout(() => {
+          signalState.delete(id);
+          if (disposed() || !entry.pending) return;
+          scheduleCooldown();
+          runtime.fork(changes.checkoutChanged(hostId, path));
+        }, CHECKOUT_SIGNAL_DEBOUNCE_MS),
+      };
+      signalState.set(id, entry);
+    };
+    scheduleCooldown();
+    runtime.fork(changes.checkoutChanged(hostId, path));
+  };
+
   bb.onDispose(
-    host.experimental_onSignal("checkoutChanged", ({ hostId, payload }) =>
-      runtime.run(
-        Effect.forEach(payload.paths, (path) => changes.checkoutChanged(hostId, path), {
-          concurrency: "unbounded",
-          discard: true,
-        }),
-      ),
-    ),
+    host.experimental_onSignal("checkoutChanged", ({ hostId, payload }) => {
+      if (disposed()) return;
+      const unique = [...new Set(payload.paths)];
+      if (unique.length === 1) {
+        triggerCheckoutSignal(hostId, unique[0]!);
+        return;
+      }
+      const immediate: string[] = [];
+      for (const path of unique) {
+        const id = checkoutId({ hostId, path });
+        const existing = signalState.get(id);
+        if (existing) {
+          existing.pending = true;
+          continue;
+        }
+        const entry = {
+          hostId,
+          path,
+          pending: false,
+          timer: setTimeout(() => {
+            signalState.delete(id);
+            if (disposed() || !entry.pending) return;
+            triggerCheckoutSignal(hostId, path);
+          }, CHECKOUT_SIGNAL_DEBOUNCE_MS),
+        };
+        signalState.set(id, entry);
+        immediate.push(path);
+      }
+      if (immediate.length > 0) {
+        runtime.fork(
+          Effect.forEach(immediate, (path) => changes.checkoutChanged(hostId, path), {
+            concurrency: CHECKOUT_CONCURRENCY,
+            discard: true,
+          }),
+        );
+      }
+    }),
   );
   // A GitButler thread names its branch in the `but` commands of its turns.
   const turnEnded = (
@@ -452,6 +549,7 @@ function listen(
   });
   bb.events.on("thread.deleted", ({ thread }) => {
     changes.threadDeleted(thread.id);
+    ask.threadDeleted(thread.id);
     moved.threadGone(thread.id);
   });
   // A removed machine's checkouts and reads go with it; an offline one keeps them.
@@ -592,10 +690,77 @@ function guideSettings(bb: BbPluginApi) {
   };
 }
 
+function registerReconcileService(bb: BbPluginApi, guides: Guides, changes: Changes, start: Start) {
+  // Once active: waiting guide runs start, and running guides/batches/reviews a restart left are reconciled.
+  bb.background.service("guides", {
+    start(signal) {
+      guides.resume();
+      changes.review.batches.reconcile();
+      void start.reconcile().catch(() => undefined);
+      return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+    },
+  });
+}
+
+function registerShipAndSupport(
+  bb: BbPluginApi,
+  runtime: Runtime,
+  host: HostClient,
+  store: Store,
+  sites: ReturnType<typeof createForgeSites>,
+  changes: Changes,
+  start: Start,
+  guides: Guides,
+  ask: Ask,
+  moved: Moved,
+  placements: ReturnType<typeof createPlacements>,
+  worktreeHost: ReturnType<typeof worktreeHostSetting>,
+  deps: SourceControlDeps,
+  disposed: () => boolean,
+) {
+  // Before an agent may push: Create PR, Ship it and Ship all point the branch at its own name.
+  const track = createTrackOwnName({
+    store,
+    host: checkoutCalls(host),
+    actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,
+  });
+  registerRpc(
+    bb,
+    runtime,
+    changes,
+    start,
+    guides,
+    ask,
+    moved,
+    createPublish({ bb, store, track }),
+    {
+      group: createShipGroup({ bb, detail: changes.review.detail, store, track }),
+      thread: createShipThread({
+        bb,
+        read: changes.read,
+        readAt: changes.checkoutWork.read,
+        track,
+      }),
+    },
+    createFixChecks({ bb, store, sites, worktreeHost }),
+    createCheckoutChat({ bb, store }),
+    createCheckoutReads({
+      host: checkoutCalls(host),
+      placements,
+      hostDeadlineMs: deps.hostDeadlineMs ?? HOST_DEADLINE_MS,
+    }),
+    disposed,
+  );
+  registerAgents(bb, runtime, changes, guides, moved);
+  registerImageRoute(bb, runtime, changes, disposed);
+  listen(bb, runtime, host, changes, guides, ask, moved, disposed);
+}
+
 /** The plugin with its outside world injected, for tests. */
 export function createSourceControl(deps: SourceControlDeps) {
   return async function plugin(bb: BbPluginApi): Promise<void> {
     let disposed = false;
+    const isDisposed = () => disposed;
     bb.onDispose(() => {
       disposed = true;
     });
@@ -604,6 +769,12 @@ export function createSourceControl(deps: SourceControlDeps) {
     const store: Store = openStore(bb);
     const share = await runtime.run(SharedWork);
     const worktreeHost = worktreeHostSetting(bb);
+    const invalidate = (tags: readonly string[]) => {
+      if (!disposed) bb.rpc.experimental_invalidate(tags);
+    };
+    const fork = (work: Parameters<Runtime["fork"]>[0]) => {
+      if (!disposed) runtime.fork(work);
+    };
     const sites = createForgeSites({
       serverExec: deps.serverExec,
       now: deps.now,
@@ -616,11 +787,9 @@ export function createSourceControl(deps: SourceControlDeps) {
       share,
       host: checkoutCalls(host),
       now: deps.now,
-      disposed: () => disposed,
+      disposed: isDisposed,
       actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,
-      fork: (work) => {
-        if (!disposed) runtime.fork(work);
-      },
+      fork,
       worktreeHost,
       ...(deps.hostDeadlineMs === undefined ? {} : { hostDeadlineMs: deps.hostDeadlineMs }),
       ...(deps.workspaceDeadlineMs === undefined
@@ -634,48 +803,36 @@ export function createSourceControl(deps: SourceControlDeps) {
         runtime.fork(changes.branchMayHaveChanged(threadId)),
       ),
     });
+    const detailOf = (key: ChangeKey) => changes.review.detail([key])[key]!;
     const start = createReviewStart({
       bb,
       store,
       items: changes.review.items,
-      detail: (key) => changes.review.detail([key])[key]!,
-      invalidate: (tags) => {
-        if (!disposed) bb.rpc.experimental_invalidate(tags);
-      },
+      detail: detailOf,
+      invalidate,
       now: deps.now,
       instructions: () => moved.instructions.get(),
       worktreeHost,
     });
-    const invalidate = (tags: readonly string[]) => {
-      if (!disposed) bb.rpc.experimental_invalidate(tags);
-    };
     const guides = createGuides({
       bb,
       store,
-      detail: (key) => changes.review.detail([key])[key]!,
+      detail: detailOf,
       refresh: changes.review.refresh,
       files: changes.review.files,
       invalidate,
-      fork: (work) => {
-        if (!disposed) runtime.fork(work);
-      },
+      fork,
       now: deps.now,
       model: guideSettings(bb),
       worktreeHost,
       runsAt: changes.paths.runsAt,
       checkoutOf: (key) => localMatch(store, key)?.placement ?? null,
     });
-    // Once active: waiting runs start, and running ones a restart left are asked about.
-    bb.background.service("guides", {
-      start(signal) {
-        guides.resume();
-        return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
-      },
-    });
+    registerReconcileService(bb, guides, changes, start);
     const ask = createAsk({
       bb,
       store,
-      detail: (key) => changes.review.detail([key])[key]!,
+      detail: detailOf,
       owners: changes.owners,
       invalidate,
       now: deps.now,
@@ -687,50 +844,26 @@ export function createSourceControl(deps: SourceControlDeps) {
       store,
       read: sites.backgroundRead,
       threadForgeHost: placements.threadForgeHost,
-      run: (effect) => runtime.run(effect),
+      run: (effect, signal) => runtime.run(effect, signal),
       invalidate,
       now: deps.now,
     });
-    // Before an agent may push: Create PR, Ship it and Ship all point the branch at its own name.
-    const track = createTrackOwnName({
-      store,
-      host: checkoutCalls(host),
-      actionDeadlineMs: deps.actionDeadlineMs ?? ACTION_DEADLINE_MS,
-    });
-    registerRpc(
+    registerShipAndSupport(
       bb,
       runtime,
+      host,
+      store,
+      sites,
       changes,
       start,
       guides,
       ask,
       moved,
-      createPublish({ bb, store, track }),
-      {
-        group: createShipGroup({
-          bb,
-          detail: changes.review.detail,
-          store,
-          track,
-        }),
-        thread: createShipThread({
-          bb,
-          read: changes.read,
-          readAt: changes.checkoutWork.read,
-          track,
-        }),
-      },
-      createFixChecks({ bb, store, sites, worktreeHost }),
-      createCheckoutChat({ bb, store }),
-      createCheckoutReads({
-        host: checkoutCalls(host),
-        placements,
-        hostDeadlineMs: deps.hostDeadlineMs ?? HOST_DEADLINE_MS,
-      }),
+      placements,
+      worktreeHost,
+      deps,
+      isDisposed,
     );
-    registerAgents(bb, runtime, changes, guides, moved);
-    registerImageRoute(bb, runtime, changes);
-    listen(bb, runtime, host, changes, guides, moved);
   };
 }
 

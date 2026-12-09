@@ -5,7 +5,7 @@
  */
 import type { Repo } from "../core/ids.ts";
 import type { Conversation, TimelineItem } from "../core/items.ts";
-import { classifyFailure, graphqlError, type Exec } from "./github.ts";
+import { graphql, type Exec } from "./github.ts";
 
 const ACTOR = "login avatarUrl";
 
@@ -182,36 +182,20 @@ export async function readTimeline(
   number: number,
   signal?: AbortSignal,
 ): Promise<Conversation> {
-  const body = JSON.stringify({
-    query: TIMELINE,
-    variables: { owner: repo.owner, name: repo.name, number },
+  const data = await graphql<{
+    repository?: {
+      pullRequest?: {
+        author?: GqlActor;
+        body?: string;
+        createdAt?: string;
+        url?: string;
+        timelineItems?: { nodes?: (GqlTimelineItem | null)[] };
+      } | null;
+    } | null;
+  }>(exec, TIMELINE, { owner: repo.owner, name: repo.name, number }, signal, {
+    hasData: (d) => d.repository?.pullRequest != null,
   });
-  const result = await exec(["api", "graphql", "--input", "-"], { stdin: body, signal });
-  let parsed:
-    | {
-        data?: {
-          repository?: {
-            pullRequest?: {
-              author?: GqlActor;
-              body?: string;
-              createdAt?: string;
-              url?: string;
-              timelineItems?: { nodes?: (GqlTimelineItem | null)[] };
-            } | null;
-          } | null;
-        };
-        errors?: { message?: string; type?: string }[];
-      }
-    | undefined;
-  try {
-    parsed = result.stdout.trim() === "" ? undefined : JSON.parse(result.stdout);
-  } catch {
-    parsed = undefined;
-  }
-  const error = parsed?.errors?.[0];
-  if (error) throw graphqlError(error);
-  if (result.code !== 0 || !parsed?.data) throw classifyFailure(result);
-  const pr = parsed.data.repository?.pullRequest;
+  const pr = data.repository?.pullRequest;
   const nodes = pr?.timelineItems?.nodes ?? [];
   return {
     description: pr

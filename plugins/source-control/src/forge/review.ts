@@ -168,7 +168,7 @@ export async function readInbox(exec: Exec, signal?: AbortSignal): Promise<Inbox
   const data = await graphql<{
     mine?: { nodes?: (InboxNode | null)[] };
     asked?: { nodes?: (InboxNode | null)[] };
-  }>(exec, INBOX, variables, signal);
+  }>(exec, INBOX, variables, signal, { hasData: (d) => d.mine != null || d.asked != null });
   const byUrl = new Map<string, InboxEntry>();
   const add = (entry: InboxEntry | null) => {
     if (!entry) return;
@@ -214,9 +214,15 @@ type RestFile = {
 /** GitHub lists at most this many files of a pull request. */
 export const FORGE_MAX_FILES = 3000;
 
+/** Paginated REST reads (up to 3,000 files or commits) need more than the default 15s gh timeout. */
+const PAGINATED_TIMEOUT_MS = 45_000;
+
 async function restPages<T>(exec: Exec, path: string, signal?: AbortSignal): Promise<T[]> {
-  const result = await exec(["api", "--paginate", "--slurp", path], { signal });
-  if (result.code !== 0) throw classifyFailure(result);
+  const result = await exec(["api", "--paginate", "--slurp", path], {
+    signal,
+    timeoutMs: PAGINATED_TIMEOUT_MS,
+  });
+  if (result.code !== 0 || result.failure) throw classifyFailure(result);
   try {
     return (JSON.parse(result.stdout) as T[][]).flat();
   } catch {

@@ -19,7 +19,9 @@ export function runResult(
   error: ExecFileException | null,
   stdout: string,
   stderr: string,
+  aborted = false,
 ): RunResult {
+  if (aborted) return { code: 1, stdout: "", stderr: "Request aborted.", failure: "aborted" };
   if (error?.code === "ENOENT") return { code: 127, stdout: "", stderr: "ENOENT: gh not found" };
   if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
     return { code: 1, stdout: "", stderr: "", failure: "too-large" };
@@ -28,14 +30,14 @@ export function runResult(
   return { code, stdout, stderr };
 }
 
-export const execGh: Exec = (args, { stdin, signal, env }) =>
+export const execGh: Exec = (args, { stdin, signal, env, timeoutMs }) =>
   new Promise<RunResult>((resolve) => {
     const child = execFile(
       "gh",
       args,
       {
         encoding: "utf8",
-        timeout: TIMEOUT_MS,
+        timeout: timeoutMs ?? TIMEOUT_MS,
         maxBuffer: MAX_BUFFER,
         ...(signal ? { signal } : {}),
         env: {
@@ -46,7 +48,8 @@ export const execGh: Exec = (args, { stdin, signal, env }) =>
           NO_COLOR: "1",
         },
       },
-      (error, stdout, stderr) => resolve(runResult(error, String(stdout), String(stderr))),
+      (error, stdout, stderr) =>
+        resolve(runResult(error, String(stdout), String(stderr), signal?.aborted === true)),
     );
     // gh can exit before reading stdin; an unheard EPIPE would crash the process.
     child.stdin?.on("error", () => undefined);

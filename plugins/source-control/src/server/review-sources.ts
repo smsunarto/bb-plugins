@@ -3,7 +3,7 @@
  * per forge account, and one list per host from the placement table, never
  * a host listing. Checkouts are read three at a time across every host.
  */
-import { Effect, Semaphore } from "effect";
+import { Effect } from "effect";
 import type { Placement, Problem, WorkspaceValue } from "../core/change.ts";
 import { accountTag, hostTag, PAGE_SOURCES_TAG, threadTag } from "../core/ids.ts";
 import {
@@ -15,11 +15,12 @@ import {
   type SourceRows,
 } from "../core/review.ts";
 import type { ForgeSites } from "./forge-sites.ts";
-import type { LocalReads } from "./local-read.ts";
+import { CHECKOUT_CONCURRENCY, type LocalReads } from "./local-read.ts";
 import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
+export { CHECKOUT_CONCURRENCY };
 /** An inbox is read once a minute while watched: the list's budget is 2.5 calls a minute. */
 export const INBOX_MS = 60_000;
 /** After GitHub refused an inbox read. */
@@ -28,8 +29,6 @@ export const INBOX_BACKOFF_MS = 5 * 60_000;
 export const HOST_LIST_MS = 60_000;
 /** How often the hosts with stored checkouts are checked against bb's machines. */
 export const HOST_PRUNE_MS = 5 * 60_000;
-/** Checkouts read at once, across every host, while the page is open. */
-export const CHECKOUT_CONCURRENCY = 3;
 
 /**
  * Every branch of a checkout as rows, from its last read and the stored pull
@@ -108,11 +107,14 @@ export function createReviewSources(deps: {
   share: Share;
   invalidate: (tags: readonly string[]) => void;
   now: () => number;
+  /** Whether a checkout currently has an active watch lease so signals keep it fresh. */
+  hasActiveLease?: (placement: Placement) => boolean;
   /** The ids of every machine bb has, connected or not. */
   knownHosts: Effect.Effect<readonly string[], unknown>;
 }) {
   const { store } = deps;
-  const checkoutPermits = Semaphore.makeUnsafe(CHECKOUT_CONCURRENCY);
+  /** Hosts currently watched by an open Review page, ref-counted. */
+  const watchedHosts = new Map<string, number>();
   /** Accounts whose inbox was asked for, so a header can find a pull request in one. */
   const logins = new Set<string>();
 
@@ -142,6 +144,7 @@ export function createReviewSources(deps: {
 
   /** Forgets a machine bb removed, so it is no longer listed or asked. */
   const forgetHost = (hostId: string) => {
+    deps.local.invalidateHost?.(hostId);
     const { threads, rows } = store.forgetHost(hostId, deps.now());
     if (rows > 0) deps.invalidate([PAGE_SOURCES_TAG, hostTag(hostId), ...threads.map(threadTag)]);
     return rows;
@@ -175,39 +178,59 @@ export function createReviewSources(deps: {
     }),
   );
 
+  const shouldSkipWatchPoll = (placement: Placement): boolean => {
+    if (!deps.hasActiveLease?.(placement)) return false;
+    const facet = store.local(placement.hostId, placement.path);
+    if (!facet.read || facet.problem !== null) return false;
+    return deps.now() - facet.read.at < HOST_LIST_MS;
+  };
+
   /** While someone watches a host's list: read its checkouts now, then once a minute, each holding one of the shared permits. */
   const watchHost = (hostId: string) =>
-    Effect.gen(function* () {
-      while (true) {
-        // A permit per checkout, not per host: a slow checkout holds one for at most its
-        // deadline, and the other hosts' reads go between this host's. A checkout that
-        // stays slow is read on its back-off; the list's Retry reads it at once.
-        yield* Effect.forEach(
-          checkoutsOn(store, hostId),
-          (each) => checkoutPermits.withPermit(deps.local.readWhenDue(each)),
-          { discard: true },
-        );
-        yield* Effect.sleep(HOST_LIST_MS);
-      }
-    });
+    Effect.acquireUseRelease(
+      Effect.sync(() => watchedHosts.set(hostId, (watchedHosts.get(hostId) ?? 0) + 1)),
+      () =>
+        Effect.gen(function* () {
+          while (true) {
+            // A permit per checkout, not per host: a slow checkout holds one for at most its
+            // deadline, and the other hosts' reads go between this host's. A checkout that
+            // stays slow is read on its back-off; one with an active lease and fresh read is skipped.
+            yield* Effect.forEach(
+              checkoutsOn(store, hostId),
+              (each) =>
+                shouldSkipWatchPoll(each)
+                  ? Effect.void
+                  : deps.local.withCheckoutPermit(deps.local.readWhenDue(each)),
+              { discard: true },
+            );
+            yield* Effect.sleep(HOST_LIST_MS);
+          }
+        }),
+      () =>
+        Effect.sync(() => {
+          const left = (watchedHosts.get(hostId) ?? 1) - 1;
+          if (left > 0) watchedHosts.set(hostId, left);
+          else watchedHosts.delete(hostId);
+        }),
+    );
 
   return {
     /**
-     * The hosts the placement table has checkouts on, and the accounts known
-     * on the server and those hosts. Hosts not asked lately are asked after
-     * answering, three at a time, and the sources read again if one has an account.
+     * The hosts the placement table has checkouts on, and the currently cached
+     * accounts. Stale server and host probes refresh in the background so the
+     * Review page never stalls on cold `gh auth status`.
      */
     pageSources: () =>
       Effect.gen(function* () {
         const checkouts = store.checkouts();
-        const accounts = yield* deps.sites.knownAccounts(checkouts);
+        const accounts = deps.sites.cachedAccounts(checkouts);
         yield* Effect.forkDetach(
           deps.share(
             "probe-hosts",
-            deps.sites.probeHosts(checkouts).pipe(
-              Effect.tap((found) =>
+            deps.sites.probeSites(checkouts).pipe(
+              Effect.tap((changed) =>
                 Effect.sync(() => {
-                  if (found) deps.invalidate([PAGE_SOURCES_TAG]);
+                  if (changed) deps.invalidate([PAGE_SOURCES_TAG]);
                 }),
               ),
               Effect.asVoid,
@@ -262,6 +285,7 @@ export function createReviewSources(deps: {
         { concurrency: "unbounded" },
       ).pipe(Effect.map((entries): Record<string, HostRows> => Object.fromEntries(entries))),
     watchHost,
+    isHostWatched: (hostId: string) => watchedHosts.has(hostId),
     /**
      * The list's Retry: read the host's checkouts that have a problem now, back-off
      * or not, as many at once as there are shared permits, so one slow checkout
@@ -270,19 +294,20 @@ export function createReviewSources(deps: {
      * is joined, not read again; each press picks the checkouts troubled at that moment.
      */
     retryHost: (hostId: string) =>
-      Effect.suspend(() =>
-        Effect.forEach(
+      Effect.suspend(() => {
+        deps.local.invalidateHost?.(hostId);
+        return Effect.forEach(
           checkoutsOn(store, hostId).filter(
             (each) => store.local(each.hostId, each.path).problem !== null,
           ),
           (each) =>
             deps.share(
               `retry-checkout:${checkoutId(each)}`,
-              checkoutPermits.withPermit(deps.local.readCheckout(each, { retry: true })),
+              deps.local.withCheckoutPermit(deps.local.readCheckout(each, { retry: true })),
             ),
           { concurrency: CHECKOUT_CONCURRENCY, discard: true },
-        ),
-      ),
+        );
+      }),
     forgetHost,
     pruneRemovedHosts,
     /** The pull request row any asked-for inbox holds for the Change. */

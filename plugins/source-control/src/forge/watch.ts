@@ -18,6 +18,12 @@ import { classifyFailure, GhError, graphql, type Exec } from "./github.ts";
 const LOW_RATE_LIMIT = 250;
 /** CI and deploy bots report through checks, so their comments are status, not news. */
 const STATUS_BOTS = ["github-actions", "vercel", "netlify", "railway", "cloudflare"];
+/** Concurrent GitHub reads inside one `readLanded` batch. */
+const LANDED_CONCURRENCY = 4;
+/** Per-category activity caps summing to `watchReadSchema`'s 500-item ceiling. */
+const MAX_COMMENTS = 100;
+const MAX_REVIEWS = 100;
+const MAX_THREAD_COMMENTS = 300;
 
 const WATCH_QUERY = `query PrWatch($owner: String!, $name: String!, $number: Int!) {
   rateLimit { remaining resetAt }
@@ -30,15 +36,21 @@ const WATCH_QUERY = `query PrWatch($owner: String!, $name: String!, $number: Int
       reviewThreads(last: 100) {
         nodes { path line comments(last: 20) { nodes { id url author { login } } } }
       }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        __typename
-        ... on CheckRun { databaseId name status conclusion detailsUrl }
-        ... on StatusContext { context state targetUrl }
-      } } } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+        pageInfo { hasNextPage }
+        checkRunCountsByState { state count }
+        statusContextCountsByState { state count }
+        nodes {
+          __typename
+          ... on CheckRun { databaseId name status conclusion detailsUrl }
+          ... on StatusContext { context state targetUrl }
+        }
+      } } } } }
     }
   }
 }`;
 
+type GqlCountByState = { state?: string; count?: number };
 type GqlActor = { login: string } | null;
 type GqlItem = { id: string; url: string; author: GqlActor };
 type GqlContext =
@@ -70,7 +82,16 @@ type GqlWatch = {
       };
       commits: {
         nodes: {
-          commit: { statusCheckRollup: { contexts: { nodes: (GqlContext | null)[] } } | null };
+          commit: {
+            statusCheckRollup: {
+              contexts: {
+                pageInfo?: { hasNextPage?: boolean };
+                checkRunCountsByState?: GqlCountByState[];
+                statusContextCountsByState?: GqlCountByState[];
+                nodes: (GqlContext | null)[];
+              };
+            } | null;
+          };
         }[];
       };
     } | null;
@@ -122,6 +143,56 @@ const REVIEW_VERDICTS: Record<string, string> = {
   CHANGES_REQUESTED: "requested changes",
 };
 
+const STATE_TO_WATCH: Record<string, WatchCheck["state"]> = {
+  ...CONCLUSIONS,
+  ...STATUSES,
+  IN_PROGRESS: "pending",
+  QUEUED: "pending",
+  WAITING: "pending",
+  REQUESTED: "pending",
+};
+
+/**
+ * When a pull request has more than 100 checks, appends rollup summaries for
+ * any failing or pending checks beyond page 1 so watches never falsely report
+ * all checks finished or passing.
+ */
+function checksWithOverflow(
+  nodes: readonly WatchCheck[],
+  counts: readonly GqlCountByState[],
+): WatchCheck[] {
+  if (counts.length === 0) return [...nodes];
+  let totalFailure = 0;
+  let totalPending = 0;
+  for (const { state = "", count = 0 } of counts) {
+    const mapped = STATE_TO_WATCH[state] ?? "pending";
+    if (mapped === "failure") totalFailure += count;
+    else if (mapped === "pending") totalPending += count;
+  }
+  const nodeFailure = nodes.filter((c) => c.state === "failure").length;
+  const nodePending = nodes.filter((c) => c.state === "pending").length;
+  const extraFailure = Math.max(0, totalFailure - nodeFailure);
+  const extraPending = Math.max(0, totalPending - nodePending);
+  const out = [...nodes];
+  if (extraFailure > 0) {
+    out.push({
+      id: "rollup:more-failed",
+      name: `${extraFailure} more failing check${extraFailure === 1 ? "" : "s"}`,
+      state: "failure",
+      detailsUrl: null,
+    });
+  }
+  if (extraPending > 0) {
+    out.push({
+      id: "rollup:more-pending",
+      name: `${extraPending} more pending check${extraPending === 1 ? "" : "s"}`,
+      state: "pending",
+      detailsUrl: null,
+    });
+  }
+  return out;
+}
+
 /** The pull request's state, its head's checks, and the conversation on it from someone other than the viewer. */
 export async function readWatch(exec: Exec, ref: PrRef, signal?: AbortSignal): Promise<WatchRead> {
   const data = await graphql<GqlWatch>(
@@ -129,6 +200,7 @@ export async function readWatch(exec: Exec, ref: PrRef, signal?: AbortSignal): P
     WATCH_QUERY,
     { owner: ref.owner, name: ref.repo, number: ref.number },
     signal,
+    { hasData: (d) => d.repository?.pullRequest != null && d.viewer != null },
   );
   const pr = data.repository?.pullRequest;
   if (!pr)
@@ -141,35 +213,44 @@ export async function readWatch(exec: Exec, ref: PrRef, signal?: AbortSignal): P
   const fromOthers = (item: GqlItem) => login(item).toLowerCase() !== viewer;
   const statusBot = (item: GqlItem) =>
     STATUS_BOTS.some((bot) => login(item).toLowerCase().includes(bot));
-  const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+  const rollupContexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts;
+  const parsedChecks = (rollupContexts?.nodes ?? []).flatMap((node) =>
+    node ? [watchCheck(node)] : [],
+  );
+  const stateCounts = [
+    ...(rollupContexts?.checkRunCountsByState ?? []),
+    ...(rollupContexts?.statusContextCountsByState ?? []),
+  ];
+  const checks = checksWithOverflow(parsedChecks, stateCounts);
+  // Slice each category independently so thread comments cannot starve issue comments or reviews.
+  const comments = pr.comments.nodes
+    .filter((item) => fromOthers(item) && !statusBot(item))
+    .map((item) => ({ id: item.id, line: `Comment from ${login(item)}: ${item.url}` }))
+    .slice(-MAX_COMMENTS);
+  // A review that only carries inline comments has no body: its comments are the news.
+  const reviews = pr.reviews.nodes
+    .filter((item) => fromOthers(item) && (REVIEW_VERDICTS[item.state] || item.body.trim()))
+    .map((item) => ({
+      id: item.id,
+      line: `Review from ${login(item)}${REVIEW_VERDICTS[item.state] ? ` (${REVIEW_VERDICTS[item.state]})` : ""}: ${item.url}`,
+    }))
+    .slice(-MAX_REVIEWS);
+  const threadComments = pr.reviewThreads.nodes
+    .flatMap((thread) =>
+      thread.comments.nodes.filter(fromOthers).map((item) => ({
+        id: item.id,
+        line: `Review comment from ${login(item)} on ${thread.path}${thread.line ? `:${thread.line}` : ""}: ${item.url}`,
+      })),
+    )
+    .slice(-MAX_THREAD_COMMENTS);
   return {
     url: pr.url,
     title: pr.title,
     state: prState(pr.state),
     baseRefName: pr.baseRefName,
     mergeState: pr.mergeStateStatus,
-    checks: {
-      headRefOid: pr.headRefOid,
-      checks: contexts.flatMap((node) => (node ? [watchCheck(node)] : [])),
-    },
-    activity: [
-      ...pr.comments.nodes
-        .filter((item) => fromOthers(item) && !statusBot(item))
-        .map((item) => ({ id: item.id, line: `Comment from ${login(item)}: ${item.url}` })),
-      // A review that only carries inline comments has no body: its comments are the news.
-      ...pr.reviews.nodes
-        .filter((item) => fromOthers(item) && (REVIEW_VERDICTS[item.state] || item.body.trim()))
-        .map((item) => ({
-          id: item.id,
-          line: `Review from ${login(item)}${REVIEW_VERDICTS[item.state] ? ` (${REVIEW_VERDICTS[item.state]})` : ""}: ${item.url}`,
-        })),
-      ...pr.reviewThreads.nodes.flatMap((thread) =>
-        thread.comments.nodes.filter(fromOthers).map((item) => ({
-          id: item.id,
-          line: `Review comment from ${login(item)} on ${thread.path}${thread.line ? `:${thread.line}` : ""}: ${item.url}`,
-        })),
-      ),
-    ].slice(-500),
+    checks: { headRefOid: pr.headRefOid, checks },
+    activity: [...comments, ...reviews, ...threadComments],
     pausedUntil:
       data.rateLimit && data.rateLimit.remaining < LOW_RATE_LIMIT
         ? Date.parse(data.rateLimit.resetAt)
@@ -205,6 +286,23 @@ function about(key: string) {
 const repoPath = (owner: string, repo: string) =>
   `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
+async function mapLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = Array.from<R>({ length: items.length });
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 /** Whether each pull request merged and each commit is on its repository's default branch, as GitHub reports now. */
 export async function readLanded(
   exec: Exec,
@@ -226,7 +324,9 @@ export async function readLanded(
   const readPr = async (ref: PrRef) => {
     const data = await graphql<{
       repository: { pullRequest: { url: string; title: string; state: string } | null } | null;
-    }>(exec, LANDED_PR_QUERY, { owner: ref.owner, name: ref.repo, number: ref.number }, signal);
+    }>(exec, LANDED_PR_QUERY, { owner: ref.owner, name: ref.repo, number: ref.number }, signal, {
+      hasData: (d) => d.repository?.pullRequest != null,
+    });
     const pr = data.repository?.pullRequest;
     if (!pr) throw new GhError("not-found", "GitHub has no such pull request.");
     return { ref, title: pr.title, url: pr.url, state: prState(pr.state) };
@@ -251,14 +351,22 @@ export async function readLanded(
       url: commit?.html_url ?? `https://github.com/${ref.owner}/${ref.repo}/commit/${ref.sha}`,
     };
   };
-  const [prStates, commitStates] = await Promise.all([
-    Promise.all(
-      prs.map((ref) => readPr(ref).catch(about(`${ref.owner}/${ref.repo}#${ref.number}`))),
-    ),
-    Promise.all(
-      commits.map((ref) => readCommit(ref).catch(about(`${ref.owner}/${ref.repo}@${ref.sha}`))),
-    ),
-  ]);
+  const tasks: (() => Promise<void>)[] = [];
+  const prStates = Array.from<Landed["prs"][number]>({ length: prs.length });
+  const commitStates = Array.from<Landed["commits"][number]>({ length: commits.length });
+  prs.forEach((ref, index) => {
+    tasks.push(async () => {
+      prStates[index] = await readPr(ref).catch(about(`${ref.owner}/${ref.repo}#${ref.number}`));
+    });
+  });
+  commits.forEach((ref, index) => {
+    tasks.push(async () => {
+      commitStates[index] = await readCommit(ref).catch(
+        about(`${ref.owner}/${ref.repo}@${ref.sha}`),
+      );
+    });
+  });
+  await mapLimited(tasks, LANDED_CONCURRENCY, (run) => run());
   return { prs: prStates, commits: commitStates };
 }
 
@@ -278,7 +386,9 @@ export async function readPrHead(exec: Exec, ref: PrRef, signal?: AbortSignal): 
         headRepositoryOwner: { login: string } | null;
       } | null;
     } | null;
-  }>(exec, PR_HEAD_QUERY, { owner: ref.owner, name: ref.repo, number: ref.number }, signal);
+  }>(exec, PR_HEAD_QUERY, { owner: ref.owner, name: ref.repo, number: ref.number }, signal, {
+    hasData: (d) => d.repository?.pullRequest != null,
+  });
   const pr = data.repository?.pullRequest;
   if (!pr) throw new GhError("not-found", "GitHub has no such pull request.");
   return {

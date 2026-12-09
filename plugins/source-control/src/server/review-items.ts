@@ -124,7 +124,9 @@ export function createReviewItems(deps: ReviewItemsDeps) {
     CONVERSATIONS_KEPT,
   );
   /** Each Change's last refused conversation read. */
-  const refusals = new Map<ChangeKey, { at: number; problem: Problem }>();
+  const refusals = boundedCache<ChangeKey, { at: number; problem: Problem }>(
+    CONVERSATIONS_KEPT * 4,
+  );
 
   const headOf = (key: ChangeKey) => {
     const detail = deps.detail(key);
@@ -265,7 +267,7 @@ export function createReviewItems(deps: ReviewItemsDeps) {
    * read once per pair of heads, in the background, and the threads show at
    * the pull request's head until it lands.
    */
-  const forgeEdits = new Map<string, FileEdits | null>();
+  const forgeEdits = boundedCache<string, FileEdits | null>(CONVERSATIONS_KEPT * 4);
   const forgeAt = (key: ChangeKey, prHead: string, items: ReviewItem[]): ReviewItem[] => {
     const revision = headOf(key);
     if (!revision || revision.source.kind !== "host" || revision.head === prHead) return items;

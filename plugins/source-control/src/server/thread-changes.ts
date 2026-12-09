@@ -253,6 +253,32 @@ function bindCheckoutNews(deps: {
   );
 }
 
+function createKeyThreadIndex() {
+  const keyThreads = new Map<ChangeKey, Set<string>>();
+  const threadKey = new Map<string, ChangeKey>();
+  return {
+    get: (key: ChangeKey) => keyThreads.get(key),
+    set: (threadId: string, key: ChangeKey | null) => {
+      const prev = threadKey.get(threadId);
+      if (prev === (key ?? undefined)) return;
+      if (prev) {
+        threadKey.delete(threadId);
+        const oldSet = keyThreads.get(prev);
+        if (oldSet) {
+          oldSet.delete(threadId);
+          if (oldSet.size === 0) keyThreads.delete(prev);
+        }
+      }
+      if (key) {
+        threadKey.set(threadId, key);
+        const threads = keyThreads.get(key) ?? new Set<string>();
+        threads.add(threadId);
+        keyThreads.set(key, threads);
+      }
+    },
+  };
+}
+
 export function createThreadChanges(deps: ThreadChangesDeps) {
   const {
     bb,
@@ -263,7 +289,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     workspaceDeadlineMs = WORKSPACE_DEADLINE_MS,
   } = deps;
   /** The threads each ChangeKey was last shown for, so a pull request read reaches all of them. */
-  const keyThreads = new Map<ChangeKey, Set<string>>();
+  const keyThreads = createKeyThreadIndex();
+  const setThreadKey = keyThreads.set;
   /** Every thread showing the Change: on its checkout, or from memory with none. */
   const showing = (key: ChangeKey): string[] => [
     ...(keyThreads.get(key) ?? []),
@@ -280,7 +307,10 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   function row(threadId: string): ThreadChange {
     const where = store.placement(threadId);
     if (!where) return { state: "pending" };
-    if (where.state === "none") return where;
+    if (where.state === "none") {
+      setThreadKey(threadId, null);
+      return where;
+    }
     const { placement } = where;
     const local = store.local(placement.hostId, placement.path);
     const branchName = store.branch(threadId);
@@ -288,11 +318,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     const branch = workspace ? findBranch(workspace, branchName) : null;
     const key =
       workspace && branch ? changeKeyForBranch(placement.hostId, workspace, branch) : null;
-    if (key) {
-      const threads = keyThreads.get(key) ?? new Set<string>();
-      threads.add(threadId);
-      keyThreads.set(key, threads);
-    }
+    setThreadKey(threadId, key);
     return {
       state: "checkout",
       placement,
@@ -353,10 +379,16 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const forge = createForgeReads({ store, sites: deps.sites, share, beginForgeRead, now });
 
   /** Local and forge together; the forge again if the local read moved the Change. */
-  const refreshNow = Effect.fn("refreshThread")(function* (threadId: string) {
+  const refreshNow = Effect.fn("refreshThread")(function* (
+    threadId: string,
+    options?: { forceRemembered?: boolean },
+  ) {
     const { where, changed, environment } = yield* placements.settle(threadId);
     if (changed) announce([threadId]);
-    if (where.state === "none") return yield* remembered.read(threadId, environment);
+    if (where.state === "none")
+      return yield* remembered.read(threadId, environment, {
+        force: options?.forceRemembered ?? true,
+      });
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host.
     const forgeFirst = yield* Effect.forkChild(forge.readForge(threadId, placement));
@@ -368,10 +400,10 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   });
 
   /** Read the thread now; concurrent requests for one thread share one read. */
-  const refresh = (threadId: string) =>
+  const refresh = (threadId: string, options?: { forceRemembered?: boolean }) =>
     share(
       `thread:${threadId}`,
-      refreshNow(threadId).pipe(
+      refreshNow(threadId, options).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? // Interrupted only: nothing failed, so nothing is caught.
@@ -397,6 +429,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     threadForgeHost: placements.threadForgeHost,
     worktreeHost: deps.worktreeHost,
     paths,
+    hasActiveLease: (placement) => watch.hasActiveLease(placement),
   });
   const remembered = createRemembered({
     store,
@@ -417,6 +450,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     forge,
     refresh,
     keyOf,
+    isHostWatched: review.isHostWatched,
     now,
     deadlineMs: hostDeadlineMs,
   });
@@ -438,6 +472,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     placements,
     local,
     readForge: review.readForge,
+    forgeDue: review.forgeDue,
     invalidate,
   });
   bindCheckoutNews({
@@ -480,8 +515,16 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       Effect.suspend(() => {
         if (watch.watched(threadId)) return Effect.void;
         const where = store.placement(threadId);
-        if (where?.state === "none")
-          return remembered.due(threadId) ? refresh(threadId) : Effect.void;
+        if (where?.state === "none") {
+          if (
+            where.reason === "This thread no longer exists." ||
+            where.reason === "This thread was deleted."
+          )
+            return Effect.void;
+          return remembered.due(threadId)
+            ? refresh(threadId, { forceRemembered: false })
+            : Effect.void;
+        }
         // A checkout that stays slow waits out its back-off, however old its last read;
         // its pull request does not, as on a watched tick.
         if (where?.state === "checkout" && !local.due(where.placement))
@@ -490,7 +533,20 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
           where?.state === "checkout"
             ? store.local(where.placement.hostId, where.placement.path).read?.at
             : undefined;
-        return readAt !== undefined && now() - readAt < GLANCE_MS ? Effect.void : refresh(threadId);
+        if (readAt !== undefined && now() - readAt < GLANCE_MS) {
+          if (where?.state === "checkout") {
+            const workspace = store.local(where.placement.hostId, where.placement.path).read?.value;
+            const needBranch =
+              workspace?.provider === "gitbutler" && store.branch(threadId) === null;
+            return needBranch
+              ? local
+                  .settleBranch(threadId, where.placement)
+                  .pipe(Effect.andThen(forge.readIfDue(threadId, where.placement)))
+              : forge.readIfDue(threadId, where.placement);
+          }
+          return Effect.void;
+        }
+        return refresh(threadId, { forceRemembered: false });
       }),
     /** Stored checks only, by ChangeKey. */
     checks(keys: readonly ChangeKey[]) {
@@ -526,6 +582,9 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     keyOf,
     /** bb deleted the thread: it works in no checkout now, and that checkout's readers are told. */
     threadDeleted: (threadId: string) => {
+      remembered.forget(threadId);
+      setThreadKey(threadId, null);
+      store.forgetThread(threadId);
       // bb deletes threads Source Control never placed, such as hidden runs: nothing to clear.
       const where = store.placement(threadId);
       if (where === null) return;
@@ -537,9 +596,13 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     review,
     /** Probe forge sites again before the next read. */
     reprobe: deps.sites.reprobe,
-    /** Explicit retry: probe forge sites again, then read. Background refreshes use `refresh`. */
+    /** Explicit retry: probe forge sites again and check host connectivity fresh, then read. */
     retry: (threadId: string) =>
-      Effect.sync(() => deps.sites.reprobe()).pipe(Effect.andThen(refresh(threadId))),
+      Effect.sync(() => {
+        deps.sites.reprobe();
+        const where = store.placement(threadId);
+        if (where?.state === "checkout") placements.invalidateHost(where.placement.hostId);
+      }).pipe(Effect.andThen(refresh(threadId))),
     ...watch,
     ...actions,
   };

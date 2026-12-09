@@ -12,6 +12,7 @@
  * read goes newest-first and stops at the latest branch named.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { boundedCache } from "./bounded-cache.ts";
 import { applyMentions, branchMentions, type BranchMention } from "./branch-mentions.ts";
 
 type Rename = { from: string; to: string; at: number };
@@ -118,16 +119,24 @@ export function createThreadBranches(
   /** Called with a thread whose branch a background recheck changed. */
   onChange: (threadId: string) => void,
 ) {
-  const own = new Map<string, OwnBranch>();
+  const own = boundedCache<string, OwnBranch>(2_000);
   /** One read of a thread's events at a time: a read and a finished turn may ask together. */
   const reading = new Map<string, Promise<Read>>();
   /** Each thread's answer, its subthreads' included, and when it was worked out. */
-  const answers = new Map<string, { branch: string | null; at: number }>();
+  const answers = boundedCache<string, { branch: string | null; at: number }>(2_000);
   /** Resolves running, with the generation each started in. */
   const resolving = new Map<string, { promise: Promise<string | null>; generation: number }>();
 
   /** Bumped when a thread's answer is cleared, so a resolve that started before cannot restore it. */
-  const generations = new Map<string, number>();
+  const generations = boundedCache<string, number>(2_000);
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let disposed = false;
+  const dispose = () => {
+    disposed = true;
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  };
+  bb.onDispose?.(dispose);
 
   let readsRunning = 0;
   const queued: (() => void)[] = [];
@@ -271,7 +280,13 @@ export function createThreadBranches(
         answers.set(key, { branch, at: Date.now() });
         if (before && before.branch !== branch) onChange(threadId);
         // History left unread for later: read on, and tell watchers if it moves.
-        if (more) setTimeout(() => void background(threadId, place), 0);
+        if (more && !disposed) {
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            if (!disposed) void background(threadId, place);
+          }, 0);
+          timers.add(timer);
+        }
         return branch;
       })
       .finally(() => {

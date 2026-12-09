@@ -4,7 +4,7 @@
  * the host's workspace read and GitButler's branch naming; nothing about
  * GitHub.
  */
-import { Effect } from "effect";
+import { Effect, Semaphore } from "effect";
 import {
   branchesOf,
   failed,
@@ -61,6 +61,10 @@ export function goneReason(found: CheckoutSeen | null, placement: Placement): st
 
 /** Checkouts whose last finding is kept; the oldest is read again past it. */
 const SEEN_MAX = 1024;
+/** Shared concurrency ceiling for checkout reads across watches, retries, and host signals. */
+export const CHECKOUT_CONCURRENCY = 3;
+/** A retry issued within this window of a normal read starting joins it instead of spawning a second `but status`. */
+const RECENT_READ_MS = 50;
 /** After a checkout's read turns slow, background reads wait this long before trying again… */
 export const SLOW_RETRY_MS = 60_000;
 /** …doubling while it stays slow, up to this. A change signal or a Retry reads at once. */
@@ -82,6 +86,12 @@ export function createLocalReads(deps: {
   deadlineMs: number;
 }) {
   const { store, placements, announce } = deps;
+  const checkoutPermits = Semaphore.makeUnsafe(CHECKOUT_CONCURRENCY);
+  /** In-flight reads by checkout id, to avoid overlapping normal and retry reads. */
+  const normalStarted = new Map<string, number>();
+  const retryActive = new Set<string>();
+  /** Monotonic order stamped on each `callHost` failure so `unreachable` cannot clobber newer reads. */
+  const failureOrder = new WeakMap<CallFailure, number>();
   /** What the last read of each checkout found this lifetime, by `checkoutId`, oldest first. */
   const seen = boundedCache<string, CheckoutSeen>(SEEN_MAX);
   /**
@@ -137,7 +147,23 @@ export function createLocalReads(deps: {
     placement: Placement,
     deadlineMs: number,
     call: (options: CallOptions) => Promise<T>,
-  ) => callOnHost(placement, deadlineMs, placements.connected, call, deps.now);
+  ) =>
+    Effect.suspend(() => {
+      const order = ++started;
+      return callOnHost(
+        placement,
+        deadlineMs,
+        (hostId) => placements.connected(hostId, { fresh: true }),
+        call,
+        deps.now,
+      ).pipe(
+        Effect.tapError((failure) =>
+          Effect.sync(() => {
+            failureOrder.set(failure, order);
+          }),
+        ),
+      );
+    });
 
   /** Logs a checkout turning slow, once: not again on each re-read while it stays slow. */
   const noteSlow = (
@@ -157,59 +183,77 @@ export function createLocalReads(deps: {
   /**
    * Read one checkout for every thread on it, unless its host is known to be
    * away. A read that moves anything tells the checkout's readers.
-   * A `retry` joins no read already running, here or on the host, so it asks
-   * the checkout afresh; Retries pressed while it runs join it.
+   * A `retry` joins a read that just started (within `RECENT_READ_MS`) or an
+   * active retry, and a normal read joins an active retry so competing `but status`
+   * calls do not pile up.
    */
   const readCheckout = (placement: Placement, options: { retry?: boolean } = {}) => {
     const retry = options.retry === true;
     const id = checkoutId(placement);
-    return deps.share(
-      retry ? `checkout-retry:${id}` : `checkout:${id}`,
-      Effect.gen(function* () {
-        const { hostId, path } = placement;
-        const order = ++started;
-        const fresh = retry ? crypto.randomUUID() : undefined;
-        const threads = store.threadsAt(hostId, path);
-        let next: Facet<WorkspaceValue>;
-        // A read that fails says nothing new about what is there.
-        let found: CheckoutSeen = seen.get(id) ?? "read";
-        const answer = (yield* placements.connected(hostId))
-          ? yield* callHost(placement, deps.deadlineMs, (options) =>
-              deps.host.workspace(
-                hostId,
-                { path, readAs: store.readAs(hostId, path), ...(fresh ? { fresh } : {}) },
-                options,
-              ),
-            ).pipe(Effect.result)
-          : null;
-        if (!land(id, order, answer?._tag === "Success" && answer.success.ok)) return;
-        const previous = store.local(hostId, path);
-        if (answer === null) {
-          next = failed(previous, offline(placement));
-        } else if (answer._tag === "Failure") {
-          yield* noteSlow(placement, previous, answer.failure, "Reading");
-          next = failed(previous, answer.failure.problem);
-        } else if (!answer.success.ok) {
-          next = failed(previous, failureProblem(placement, answer.success.error));
-        } else if (answer.success.value.state === "workspace") {
-          next = succeeded(answer.success.value.value, deps.now());
-          found = "read";
-        } else {
-          const notGit = answer.success.value.state === "not-git";
-          const reason = notGit
-            ? "This thread's checkout is not a git repository."
-            : "This thread's checkout has no branch checked out.";
-          announce(placements.clear(threads, reason));
-          if (see(id, notGit ? "not-git" : "detached")) deps.checkoutRead?.(hostId, path);
-          return;
-        }
-        trackSlow(id, next.problem, retry);
-        const foundMoved = see(id, found);
-        const changed = store.setLocal(hostId, path, next);
-        if (changed) announce(threads);
-        if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
-      }),
-    );
+    return Effect.suspend(() => {
+      const runningNormalAt = normalStarted.get(id);
+      const joinNormal =
+        retry && runningNormalAt !== undefined && deps.now() - runningNormalAt < RECENT_READ_MS;
+      const joinRetry = !retry && retryActive.has(id);
+      const useRetryKey = (retry && !joinNormal) || joinRetry;
+      const shareKey = useRetryKey ? `checkout-retry:${id}` : `checkout:${id}`;
+      return deps.share(
+        shareKey,
+        Effect.gen(function* () {
+          if (useRetryKey) retryActive.add(id);
+          else normalStarted.set(id, deps.now());
+          const { hostId, path } = placement;
+          const order = ++started;
+          const fresh = useRetryKey ? crypto.randomUUID() : undefined;
+          const threads = store.threadsAt(hostId, path);
+          let next: Facet<WorkspaceValue>;
+          // A read that fails says nothing new about what is there.
+          let found: CheckoutSeen = seen.get(id) ?? "read";
+          const answer = (yield* placements.connected(hostId))
+            ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
+                deps.host.workspace(
+                  hostId,
+                  { path, readAs: store.readAs(hostId, path), ...(fresh ? { fresh } : {}) },
+                  callOptions,
+                ),
+              ).pipe(Effect.result)
+            : null;
+          if (!land(id, order, answer?._tag === "Success" && answer.success.ok)) return;
+          const previous = store.local(hostId, path);
+          if (answer === null) {
+            next = failed(previous, offline(placement));
+          } else if (answer._tag === "Failure") {
+            yield* noteSlow(placement, previous, answer.failure, "Reading");
+            next = failed(previous, answer.failure.problem);
+          } else if (!answer.success.ok) {
+            next = failed(previous, failureProblem(placement, answer.success.error));
+          } else if (answer.success.value.state === "workspace") {
+            next = succeeded(answer.success.value.value, deps.now());
+            found = "read";
+          } else {
+            const notGit = answer.success.value.state === "not-git";
+            const reason = notGit
+              ? "This thread's checkout is not a git repository."
+              : "This thread's checkout has no branch checked out.";
+            announce(placements.clear(threads, reason));
+            if (see(id, notGit ? "not-git" : "detached")) deps.checkoutRead?.(hostId, path);
+            return;
+          }
+          trackSlow(id, next.problem, useRetryKey);
+          const foundMoved = see(id, found);
+          const changed = store.setLocal(hostId, path, next);
+          if (changed) announce(threads);
+          if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (useRetryKey) retryActive.delete(id);
+              else normalStarted.delete(id);
+            }),
+          ),
+        ),
+      );
+    });
   };
 
   /** The thread's branch as last read: the checked-out one, or the one a GitButler thread named. */
@@ -251,6 +295,9 @@ export function createLocalReads(deps: {
    */
   const unreachable = (placement: Placement, failure: CallFailure) =>
     Effect.gen(function* () {
+      const id = checkoutId(placement);
+      const order = failureOrder.get(failure) ?? ++started;
+      if (!land(id, order, false)) return;
       const { hostId, path } = placement;
       const previous = store.local(hostId, path);
       // Only the checkout's own workspace read backs off its reads: a slow range or
@@ -263,8 +310,11 @@ export function createLocalReads(deps: {
 
   return {
     readCheckout,
+    /** Runs a background checkout read under the shared concurrency permits. */
+    withCheckoutPermit: <A, E>(work: Effect.Effect<A, E>) => checkoutPermits.withPermit(work),
     /** Whether bb has the host connected now. */
     connected: placements.connected,
+    invalidateHost: placements.invalidateHost,
     due,
     /** A background read: the checkout's read, unless it is slow and backing off. */
     readWhenDue: (placement: Placement) =>

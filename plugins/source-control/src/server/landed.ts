@@ -32,7 +32,9 @@ import {
   type LandedTarget,
   type PrRef,
 } from "../core/watch.ts";
+import { boundedCache } from "./bounded-cache.ts";
 import type { SiteOutcome } from "./forge-sites.ts";
+import { isNotFound } from "./placement.ts";
 import { createLocks, type PrWatcher } from "./pr-watch.ts";
 import type { Store } from "./store.ts";
 
@@ -51,6 +53,7 @@ type Read = (
   login: string | null,
   listed: Pick<LandedTarget, "prs" | "commits">,
   threadId: string,
+  signal?: AbortSignal,
 ) => Promise<SiteOutcome<Landed>>;
 
 export function createLanded(deps: {
@@ -63,7 +66,8 @@ export function createLanded(deps: {
   const { bb, store, watcher } = deps;
   const withLock = createLocks();
   /** The hand-written list each thread last had registered, so a later idle reads nothing again. */
-  const written = new Map<string, string>();
+  const written = boundedCache<string, string>(1_024);
+  let stopped = false;
 
   const record = (threadId: string): TrackRecord | null => {
     const json = store.landedRow(threadId);
@@ -94,8 +98,14 @@ export function createLanded(deps: {
   };
 
   /** Holds the thread's lock: writes the title and record to match what landed. */
-  async function reconcile(threadId: string, track: TrackRecord, read?: Landed) {
+  async function reconcile(
+    threadId: string,
+    track: TrackRecord,
+    read?: Landed,
+    signal?: AbortSignal,
+  ) {
     const landed = read ?? (await readOrThrow(track.target, threadId));
+    if (signal?.aborted || stopped) return { landed, pending: notLanded(landed), title: null };
     // The merge is heard: a watch of it would only wake the thread to say so again.
     await Promise.all(
       landed.prs.filter((pr) => pr.state === "merged").map((pr) => watcher.stop(threadId, pr.ref)),
@@ -105,6 +115,7 @@ export function createLanded(deps: {
       bb.log.warn(`Could not update thread ${threadId}'s title: ${String(error)}`);
       return undefined;
     });
+    if (signal?.aborted || stopped) return { landed, pending, title };
     // Keep checking while more can land, and until a launch bb refused goes through.
     const keep = pending.length > 0 ? canStillLand(landed) : title === undefined;
     if (keep) store.putLanded(threadId, JSON.stringify(track));
@@ -112,23 +123,27 @@ export function createLanded(deps: {
     return { landed, pending, title };
   }
 
-  async function recheck(threadId: string): Promise<void> {
+  async function recheck(threadId: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || stopped) return;
     await withLock(threadId, async () => {
+      if (signal?.aborted || stopped) return;
       const track = record(threadId);
       if (!track || deps.now() - track.since > MAX_AGE_MS) return store.dropLanded(threadId);
       const thread = await bb.sdk.threads.get({ threadId }).catch((error: unknown) => {
-        if (/not found/i.test(String(error))) return null;
+        if (isNotFound(error)) return null;
         throw error;
       });
+      if (signal?.aborted || stopped) return;
       if (!thread || thread.archivedAt != null || thread.deletedAt != null)
         return store.dropLanded(threadId);
-      const outcome = await deps.read(track.target.account, track.target, threadId);
+      const outcome = await deps.read(track.target.account, track.target, threadId, signal);
+      if (signal?.aborted || stopped) return;
       // A site that is away is asked again on the next pass.
       if (!outcome.ok) {
         if (outcome.reason === "gone") store.dropLanded(threadId);
         return;
       }
-      await reconcile(threadId, track, outcome.value);
+      await reconcile(threadId, track, outcome.value, signal);
     });
   }
 
@@ -173,11 +188,15 @@ export function createLanded(deps: {
     return { target, ...result };
   }
 
-  async function pass(): Promise<void> {
-    for (const threadId of store.landedThreads())
-      await recheck(threadId).catch((error: unknown) =>
-        bb.log.warn(`Could not check what thread ${threadId} landed: ${String(error)}`),
-      );
+  async function pass(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || stopped) return;
+    for (const threadId of store.landedThreads()) {
+      if (signal?.aborted || stopped) return;
+      await recheck(threadId, signal).catch((error: unknown) => {
+        if (!signal?.aborted && !stopped)
+          bb.log.warn(`Could not check what thread ${threadId} landed: ${String(error)}`);
+      });
+    }
   }
 
   const parameters = z
@@ -227,20 +246,30 @@ export function createLanded(deps: {
 
     service: {
       start(signal: AbortSignal): Promise<void> {
+        stopped = false;
         return new Promise<void>((resolve) => {
           let timer: ReturnType<typeof setTimeout> | undefined;
+          let inFlight: Promise<void> = Promise.resolve();
           const tick = () => {
             if (signal.aborted) return;
-            pass()
-              .catch((error: unknown) => bb.log.warn(`Landed work check failed: ${String(error)}`))
+            inFlight = pass(signal)
+              .catch((error: unknown) => {
+                if (!signal.aborted) bb.log.warn(`Landed work check failed: ${String(error)}`);
+              })
               .finally(() => {
                 if (!signal.aborted) timer = setTimeout(tick, RECHECK_MS);
               });
           };
-          signal.addEventListener("abort", () => {
+          const finish = () => {
+            stopped = true;
             clearTimeout(timer);
-            resolve();
-          });
+            void inFlight.finally(resolve);
+          };
+          if (signal.aborted) {
+            finish();
+            return;
+          }
+          signal.addEventListener("abort", finish, { once: true });
           tick();
         });
       },

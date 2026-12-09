@@ -13,6 +13,7 @@ import {
   checksValueSchema,
   facetSchema,
   forgeValueSchema,
+  isDefaultBranch,
   placementSchema,
   problemSchema,
   workspaceValueSchema,
@@ -23,7 +24,7 @@ import {
   type Problem,
   type WorkspaceValue,
 } from "../core/change.ts";
-import { changeKeySchema, type ChangeKey, type Repo } from "../core/ids.ts";
+import { changeKeySchema, sameRepo, type ChangeKey, type Repo } from "../core/ids.ts";
 import { guideSchema, guideStateSchema, type Viewed } from "../core/guide.ts";
 import {
   batchSchema,
@@ -132,6 +133,8 @@ export const MIGRATIONS = [
   // A legacy null branch cannot establish that the remembered key was observed.
   `UPDATE thread_change SET inferred = 1
    WHERE thread_id IN (SELECT thread_id FROM thread_branch WHERE branch IS NULL)`,
+  // Index batches by recipient thread so thread status updates never full-scan the batch table.
+  `CREATE INDEX batch_by_thread ON batch (json_extract(json, '$.threadId')) WHERE json_extract(json, '$.threadId') IS NOT NULL`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -158,6 +161,8 @@ function parsed<T>(schema: z.ZodType<T>, json: string): T | null {
 export const LOCAL_CACHE_MAX = 500;
 /** Pull request, checks and placement rows kept parsed in memory. */
 export const FACET_CACHE_MAX = 4_000;
+/** Unchanged facet reads skip re-writing SQLite while the persisted timestamp is this fresh. */
+const PERSIST_TIMESTAMP_MS = 60_000;
 
 /** Dismissed findings, batches with what they carry, and the send tray. */
 function sendingTables(
@@ -183,8 +188,22 @@ function sendingTables(
     `SELECT json FROM batch WHERE change_key = ? ORDER BY created_at DESC, id LIMIT 20`,
   );
   const batchesByThread = db.prepare<[string], { change_key: string }>(
-    `SELECT DISTINCT change_key FROM batch WHERE json ->> '$.threadId' = ?`,
+    `SELECT DISTINCT change_key FROM batch WHERE json_extract(json, '$.threadId') = ?`,
   );
+  const allBatchThreads = db.prepare<[], { thread_id: string }>(
+    `SELECT DISTINCT json_extract(json, '$.threadId') AS thread_id FROM batch WHERE json_extract(json, '$.threadId') IS NOT NULL`,
+  );
+  const sendingBatchRows = db.prepare<[], { change_key: string; json: string }>(
+    `SELECT change_key, json FROM batch WHERE json_extract(json, '$.state') = 'sending'`,
+  );
+  let knownBatchThreads: Set<string> | null = null;
+  const ensureBatchThreads = (): Set<string> => {
+    knownBatchThreads ??= new Set(allBatchThreads.all().map((row) => row.thread_id));
+    return knownBatchThreads;
+  };
+  const trackBatchThread = (batch: Batch) => {
+    if (knownBatchThreads && batch.threadId) knownBatchThreads.add(batch.threadId);
+  };
   const getTray = db.prepare<[string], { json: string }>(
     `SELECT json FROM tray WHERE change_key = ?`,
   );
@@ -214,12 +233,14 @@ function sendingTables(
     },
     /** Stores a new batch with what it carries; false when the id is taken. */
     acceptBatch(key: ChangeKey, batch: Batch, payload: string): boolean {
-      return (
-        insertBatch.run(batch.id, key, batch.createdAt, JSON.stringify(batch), payload).changes > 0
-      );
+      const inserted =
+        insertBatch.run(batch.id, key, batch.createdAt, JSON.stringify(batch), payload).changes > 0;
+      if (inserted) trackBatchThread(batch);
+      return inserted;
     },
     putBatch(batch: Batch): void {
       updateBatch.run(JSON.stringify(batch), batch.id);
+      trackBatchThread(batch);
     },
     /**
      * A sent batch, in one step: its items leave the selection, and its drafts
@@ -228,14 +249,26 @@ function sendingTables(
      */
     settleSent: db.transaction((key: ChangeKey, batch: Batch, items: readonly ReviewItem[]) => {
       updateBatch.run(JSON.stringify(batch), batch.id);
+      trackBatchThread(batch);
       for (const id of batch.itemIds) unselect.run(key, id);
       for (const id of batch.draftIds) dropDraft.run(key, id);
       putItems(key, items);
     }),
     batches: (key: ChangeKey): Batch[] => rows(batchSchema, batchesOf.all(key)),
+    /** Batches left in `"sending"` by an earlier crash or reload. */
+    sendingBatches(): { key: ChangeKey; batch: Batch }[] {
+      return sendingBatchRows.all().flatMap((row) => {
+        const value = parsed(batchSchema, row.json);
+        return value ? [{ key: row.change_key as ChangeKey, batch: value }] : [];
+      });
+    },
+    /** O(1) check whether any batch ever targeted `threadId`. */
+    hasBatchForThread: (threadId: string): boolean => ensureBatchThreads().has(threadId),
     /** Changes with a batch sent to this thread. */
     changesSentTo: (threadId: string): ChangeKey[] =>
-      batchesByThread.all(threadId).map((row) => row.change_key as ChangeKey),
+      ensureBatchThreads().has(threadId)
+        ? batchesByThread.all(threadId).map((row) => row.change_key as ChangeKey)
+        : [],
     tray,
     setTray(key: ChangeKey, value: Tray): boolean {
       const changed = JSON.stringify(tray(key)) !== JSON.stringify(value);
@@ -373,10 +406,21 @@ function askTables(db: Database) {
     `INSERT INTO ask_thread (change_key, thread_id, created_at) VALUES (?, ?, ?)
      ON CONFLICT (change_key) DO UPDATE SET thread_id = excluded.thread_id, created_at = excluded.created_at`,
   );
+  const dropAsk = db.prepare(`DELETE FROM ask_thread WHERE change_key = ?`);
+  const askKeysByThread = db.prepare<[string], { change_key: string }>(
+    `SELECT change_key FROM ask_thread WHERE thread_id = ?`,
+  );
+  const dropAskByThread = db.prepare(`DELETE FROM ask_thread WHERE thread_id = ?`);
   return {
     askThread: (key: ChangeKey): string | null => getAsk.get(key)?.thread_id ?? null,
     setAskThread(key: ChangeKey, threadId: string, now: number): void {
       putAsk.run(key, threadId, now);
+    },
+    dropAskThread: (key: ChangeKey): boolean => dropAsk.run(key).changes > 0,
+    dropAskByThread(threadId: string): ChangeKey[] {
+      const keys = askKeysByThread.all(threadId).map((row) => row.change_key as ChangeKey);
+      if (keys.length > 0) dropAskByThread.run(threadId);
+      return keys;
     },
   };
 }
@@ -396,6 +440,8 @@ function threadChangeTables(db: Database) {
   const forgetInference = db.prepare(
     `DELETE FROM thread_change WHERE thread_id = ? AND inferred = 1`,
   );
+  const dropThreadChange = db.prepare(`DELETE FROM thread_change WHERE thread_id = ?`);
+  const dropThreadBranch = db.prepare(`DELETE FROM thread_branch WHERE thread_id = ?`);
 
   return {
     /** The last GitHub Change the thread was read on, and its checkout's host. */
@@ -425,6 +471,11 @@ function threadChangeTables(db: Database) {
       return false;
     },
     forgetInference: (threadId: string): boolean => forgetInference.run(threadId).changes > 0,
+    /** Removes per-thread remembered Change and branch rows when bb deletes the thread. */
+    forgetThread: db.transaction((threadId: string) => {
+      dropThreadChange.run(threadId);
+      dropThreadBranch.run(threadId);
+    }),
   };
 }
 
@@ -464,9 +515,20 @@ function cutoverTables(db: Database) {
     `INSERT INTO legacy_branch (branch_id, change_key) VALUES (?, ?) ON CONFLICT (branch_id) DO NOTHING`,
   );
   const watchKey = (key: string) => key.toLowerCase();
+  /** Bumped on every watch mutation so the 10s poll loop avoids full-table scans when idle. */
+  let watchVersion = 0;
+  let watchSnapshot: { thread_id: string; pr_key: string; json: string }[] | null = null;
+  const watchesChanged = () => {
+    watchVersion += 1;
+    watchSnapshot = null;
+  };
   return {
-    /** Every watch, as stored: the watch service parses them. */
-    watchRows: () => allWatches.all(),
+    watchVersion: () => watchVersion,
+    /** Every watch, as stored: cached across idle ticks until a write occurs. */
+    watchRows: () => {
+      watchSnapshot ??= allWatches.all();
+      return watchSnapshot;
+    },
     watchRowsOf: (threadId: string) => watchesOf.all(threadId),
     watchRow: (threadId: string, prKey: string): string | null =>
       getWatch.get(threadId, watchKey(prKey))?.json ?? null,
@@ -474,10 +536,28 @@ function cutoverTables(db: Database) {
     watchersOf: (prKey: string) => watchersOf.all(watchKey(prKey)).map((row) => row.thread_id),
     putWatch(threadId: string, prKey: string, json: string): void {
       putWatch.run(threadId, watchKey(prKey), json);
+      watchesChanged();
     },
-    dropWatch: (threadId: string, prKey: string): boolean =>
-      dropWatch.run(threadId, watchKey(prKey)).changes > 0,
-    dropWatches: (threadId: string): boolean => dropWatches.run(threadId).changes > 0,
+    dropWatch(threadId: string, prKey: string): boolean {
+      const dropped = dropWatch.run(threadId, watchKey(prKey)).changes > 0;
+      if (dropped) watchesChanged();
+      return dropped;
+    },
+    dropWatches(threadId: string): boolean {
+      const dropped = dropWatches.run(threadId).changes > 0;
+      if (dropped) watchesChanged();
+      return dropped;
+    },
+    /** Replaces multiple watch rows atomically after a wake message is delivered. */
+    flushWatches: db.transaction(
+      (updates: readonly { threadId: string; prKey: string; json: string | null }[]) => {
+        for (const update of updates) {
+          if (update.json === null) dropWatch.run(update.threadId, watchKey(update.prKey));
+          else putWatch.run(update.threadId, watchKey(update.prKey), update.json);
+        }
+        watchesChanged();
+      },
+    ),
     landedRow: (threadId: string): string | null => getLanded.get(threadId)?.json ?? null,
     landedThreads: () => allLanded.all().map((row) => row.thread_id),
     putLanded(threadId: string, json: string): void {
@@ -507,6 +587,9 @@ function reviewTables(db: Database) {
   );
   const getRun = db.prepare<[string], { change_key: string; json: string }>(
     `SELECT change_key, json FROM review_run WHERE thread_id = ?`,
+  );
+  const runningReviewRuns = db.prepare<[], { change_key: string; json: string }>(
+    `SELECT change_key, json FROM review_run WHERE json_extract(json, '$.state') = 'running'`,
   );
   const putRun = db.prepare(
     `INSERT INTO review_run (thread_id, change_key, started_at, json) VALUES (?, ?, ?, ?)
@@ -572,6 +655,13 @@ function reviewTables(db: Database) {
     },
     /** bb reviews of the Change, newest first. */
     runs: (key: ChangeKey): ReviewRun[] => rows(reviewRunSchema, runsOf.all(key)),
+    /** Every review run currently marked running, for startup reconciliation. */
+    runningRuns(): { key: ChangeKey; run: ReviewRun }[] {
+      return runningReviewRuns.all().flatMap((row) => {
+        const value = parsed(reviewRunSchema, row.json);
+        return value ? [{ key: row.change_key as ChangeKey, run: value }] : [];
+      });
+    },
     run(threadId: string): { key: ChangeKey; run: ReviewRun } | null {
       const row = getRun.get(threadId);
       const run = row ? parsed(reviewRunSchema, row.json) : null;
@@ -630,7 +720,7 @@ function inboxTables(db: Database) {
   };
 }
 
-function placementTables(db: Database) {
+function placementTables(db: Database, onHostForgotten: (hostId: string) => void) {
   const getPlacement = db.prepare<[string], { json: string }>(
     `SELECT json FROM thread_placement WHERE thread_id = ?`,
   );
@@ -690,7 +780,9 @@ function placementTables(db: Database) {
   // store and drops what it changed, so a cached value is always the row's.
   // Cached values are shared between readers and must not be mutated.
   const localCache = boundedCache<string, Facet<WorkspaceValue>>(LOCAL_CACHE_MAX);
+  const localPersistedAt = boundedCache<string, number>(LOCAL_CACHE_MAX);
   const placementCache = boundedCache<string, ThreadPlacement | null>(FACET_CACHE_MAX);
+  const defaultBranchCache = boundedCache<string, boolean>(FACET_CACHE_MAX);
   let checkoutsCache: Placement[] | null = null;
   /** Which checkouts hold each ChangeKey, in `checkouts()` order; rebuilt when a checkout or its read moves. */
   let changeIndex: Map<ChangeKey, Placement[]> | null = null;
@@ -698,6 +790,7 @@ function placementTables(db: Database) {
   const checkoutsMoved = () => {
     checkoutsCache = null;
     changeIndex = null;
+    defaultBranchCache.clear();
   };
 
   const local = (hostId: string, path: string): Facet<WorkspaceValue> => {
@@ -747,6 +840,23 @@ function placementTables(db: Database) {
       }
       return changeIndex.get(key) ?? [];
     },
+    /** Whether `branch` is `repo`'s own default branch, cached until local facets or checkouts move. */
+    isOwnDefault(repo: Repo, branch: string): boolean {
+      const cacheKey = JSON.stringify([repo.owner, repo.name, branch]);
+      const cached = defaultBranchCache.get(cacheKey);
+      if (cached !== undefined) return cached;
+      let result: boolean | null = null;
+      for (const { hostId, path } of checkouts()) {
+        const workspace = local(hostId, path).read?.value;
+        if (workspace?.github && workspace.target && sameRepo(workspace.github.repo, repo)) {
+          result = isDefaultBranch(workspace, branch);
+          break;
+        }
+      }
+      const value = result ?? (branch === "main" || branch === "master");
+      defaultBranchCache.set(cacheKey, value);
+      return value;
+    },
     placement(threadId: string): ThreadPlacement | null {
       const cached = placementCache.get(threadId);
       if (cached !== undefined) return cached;
@@ -763,7 +873,7 @@ function placementTables(db: Database) {
       if (value.state === "checkout")
         putCheckout.run(threadId, value.placement.hostId, value.placement.path);
       else dropCheckout.run(threadId);
-      if (changed) placementCache.delete(threadId);
+      placementCache.set(threadId, value);
       const checkoutAfter =
         value.state === "checkout"
           ? { host_id: value.placement.hostId, path: value.placement.path }
@@ -784,19 +894,22 @@ function placementTables(db: Database) {
      */
     forgetHost: db.transaction((hostId: string, now: number) => {
       const threads = threadsOnHost.all(hostId).map((row) => row.thread_id);
-      const none = JSON.stringify({
-        state: "none",
-        reason: HOST_REMOVED,
-      } satisfies ThreadPlacement);
+      const nonePlacement: ThreadPlacement = { state: "none", reason: HOST_REMOVED };
+      const none = JSON.stringify(nonePlacement);
       for (const threadId of threads) {
         putPlacement.run(threadId, none, now);
         dropCheckout.run(threadId);
-        placementCache.delete(threadId);
+        placementCache.set(threadId, nonePlacement);
       }
       const reads = dropLocalOn.run(hostId).changes;
       const settings = dropReadAsOn.run(hostId).changes;
-      for (const cacheKey of localCache.keys())
-        if ((JSON.parse(cacheKey) as [string, string])[0] === hostId) localCache.delete(cacheKey);
+      for (const cacheKey of localCache.keys()) {
+        if ((JSON.parse(cacheKey) as [string, string])[0] === hostId) {
+          localCache.delete(cacheKey);
+          localPersistedAt.delete(cacheKey);
+        }
+      }
+      onHostForgotten(hostId);
       checkoutsMoved();
       return { threads, rows: threads.length * 2 + reads + settings };
     }),
@@ -806,12 +919,24 @@ function placementTables(db: Database) {
     },
     local,
     setLocal(hostId: string, path: string, facet: Facet<WorkspaceValue>): boolean {
-      const changed = !sameFacet(local(hostId, path), facet);
-      putLocal.run(hostId, path, JSON.stringify(facet));
-      // Dropped, not kept: the next read parses the row as written, in its schema.
-      localCache.delete(localKey(hostId, path));
+      const cacheKey = localKey(hostId, path);
+      const before = local(hostId, path);
+      const changed = !sameFacet(before, facet);
+      const persisted = localPersistedAt.get(cacheKey);
+      const nextAt = facet.read?.at ?? 0;
+      const skipWrite =
+        !changed && persisted !== undefined && Math.abs(nextAt - persisted) < PERSIST_TIMESTAMP_MS;
+      if (!skipWrite) {
+        putLocal.run(hostId, path, JSON.stringify(facet));
+        localPersistedAt.set(cacheKey, nextAt);
+      }
+      // Write-through: callers immediately read the stored value without SQLite + Zod re-parse.
+      localCache.set(cacheKey, facet);
       // The same branches keep the same keys, so an unchanged read leaves the index.
-      if (changed) changeIndex = null;
+      if (changed) {
+        changeIndex = null;
+        defaultBranchCache.clear();
+      }
       return changed;
     },
     /** The thread's branch in its checkout, as last worked out. */
@@ -849,11 +974,37 @@ function forgeFacetTables(db: Database, review: ReturnType<typeof reviewTables>)
     `INSERT INTO checks_facet (change_key, json) VALUES (?, ?) ON CONFLICT (change_key) DO UPDATE SET json = excluded.json`,
   );
 
+  type ForgeProblemEntry = { problem: Problem; at: number; generation?: number };
+
   const forgeCache = boundedCache<ChangeKey, Facet<ForgeValue>>(FACET_CACHE_MAX);
+  const forgePersistedAt = boundedCache<ChangeKey, number>(FACET_CACHE_MAX);
   const checksCache = boundedCache<ChangeKey, Facet<ChecksValue>>(FACET_CACHE_MAX);
+  const checksPersistedAt = boundedCache<ChangeKey, number>(FACET_CACHE_MAX);
+  const knownBranchCache = boundedCache<string, ChangeKey | null>(FACET_CACHE_MAX);
+  const forgeReadGen = boundedCache<ChangeKey, number>(FACET_CACHE_MAX);
   // A failed read describes one reader's connection. Only successful data is shared and persisted.
-  const forgeProblems = new Map<string | undefined, Map<ChangeKey, Problem>>();
-  const problem = (key: ChangeKey, hostId?: string) => forgeProblems.get(hostId)?.get(key) ?? null;
+  const forgeProblems = new Map<
+    string | undefined,
+    ReturnType<typeof boundedCache<ChangeKey, ForgeProblemEntry>>
+  >();
+
+  const activeProblem = (
+    key: ChangeKey,
+    hostId: string | undefined,
+    readAt: number | null,
+  ): Problem | null => {
+    const entry = forgeProblems.get(hostId)?.get(key);
+    if (!entry) return null;
+    if (readAt !== null) {
+      const readGen = forgeReadGen.get(key);
+      if (entry.generation !== undefined && readGen !== undefined) {
+        if (entry.generation < readGen) return null;
+      } else if (entry.generation === undefined && entry.at <= readAt) {
+        return null;
+      }
+    }
+    return entry.problem;
+  };
 
   const storedForge = (key: ChangeKey): Facet<ForgeValue> => {
     const cached = forgeCache.get(key);
@@ -871,19 +1022,21 @@ function forgeFacetTables(db: Database, review: ReturnType<typeof reviewTables>)
     checksCache.set(key, facet);
     return facet;
   };
-  const forge = (key: ChangeKey, hostId?: string): Facet<ForgeValue> => ({
-    read: storedForge(key).read,
-    problem: problem(key, hostId),
-  });
-  const checks = (key: ChangeKey): Facet<ChecksValue> => ({
-    read: storedChecks(key).read,
-    problem: problem(key),
-  });
+  const forge = (key: ChangeKey, hostId?: string): Facet<ForgeValue> => {
+    const read = storedForge(key).read;
+    return { read, problem: activeProblem(key, hostId, read?.at ?? null) };
+  };
+  const checks = (key: ChangeKey): Facet<ChecksValue> => {
+    const read = storedChecks(key).read;
+    return { read, problem: activeProblem(key, undefined, read?.at ?? null) };
+  };
 
   return {
     forge,
     /** A unique cached Change, keeping an existing inference in the absence of conflicting evidence. */
     knownBranchChange(repo: Repo, branch: string, inferred?: ChangeKey): ChangeKey | null {
+      const cacheKey = JSON.stringify([repo.owner, repo.name, branch, inferred ?? null]);
+      if (knownBranchCache.has(cacheKey)) return knownBranchCache.get(cacheKey) ?? null;
       const prefix = `gh:${repo.owner}/${repo.name}`;
       // Bound the index scan to this repository: ";" follows ":" in the key's binary sort order.
       let match: { key: ChangeKey; eligible: boolean } | null = null;
@@ -895,34 +1048,79 @@ function forgeFacetTables(db: Database, review: ReturnType<typeof reviewTables>)
         const read = parsed(forgeFacetSchema, row.json)?.read;
         if (!read) continue;
         // A different head owner is evidence of ambiguity even without a PR.
-        if (match) return null;
+        if (match) {
+          knownBranchCache.set(cacheKey, null);
+          return null;
+        }
         match = {
           key: key.data,
           eligible:
             key.data === inferred || read.value !== null || parsedKey.headOwner === repo.owner,
         };
       }
-      return match ? (match.eligible ? match.key : null) : (inferred ?? null);
+      const result = match ? (match.eligible ? match.key : null) : (inferred ?? null);
+      knownBranchCache.set(cacheKey, result);
+      return result;
     },
     setForge(key: ChangeKey, facet: Facet<ForgeValue>): boolean {
-      const changed = !sameFacet(forge(key), facet);
-      putForge.run(key, JSON.stringify(facet));
-      forgeCache.delete(key);
+      const before = storedForge(key);
+      const changed = !sameFacet({ read: before.read, problem: null }, facet);
+      const persisted = forgePersistedAt.get(key);
+      const nextAt = facet.read?.at ?? 0;
+      const skipWrite =
+        !changed && persisted !== undefined && Math.abs(nextAt - persisted) < PERSIST_TIMESTAMP_MS;
+      if (!skipWrite) {
+        putForge.run(key, JSON.stringify(facet));
+        forgePersistedAt.set(key, nextAt);
+      }
+      forgeCache.set(key, facet);
+      if (changed || before.read === null) knownBranchCache.clear();
       return changed;
     },
     checks,
-    threads: (key: ChangeKey): Facet<ForgeThread[]> => ({
-      read: review.threads(key).read,
-      problem: problem(key),
-    }),
-    setForgeProblem(key: ChangeKey, hostId: string | undefined, next: Problem | null): boolean {
-      if (JSON.stringify(problem(key, hostId)) === JSON.stringify(next)) return false;
+    threads: (key: ChangeKey): Facet<ForgeThread[]> => {
+      const read = review.threads(key).read;
+      return { read, problem: activeProblem(key, undefined, read?.at ?? null) };
+    },
+    setForgeProblem(
+      key: ChangeKey,
+      hostId: string | undefined,
+      next: Problem | null,
+      meta?: { at?: number; generation?: number },
+    ): boolean {
+      const readAt = storedForge(key).read?.at ?? null;
+      const before = activeProblem(key, hostId, readAt);
+      const changed = JSON.stringify(before) !== JSON.stringify(next);
       if (next) {
-        const problems = forgeProblems.get(hostId) ?? new Map<ChangeKey, Problem>();
-        problems.set(key, next);
+        const problems =
+          forgeProblems.get(hostId) ?? boundedCache<ChangeKey, ForgeProblemEntry>(FACET_CACHE_MAX);
+        problems.set(key, {
+          problem: next,
+          at: meta?.at ?? Date.now(),
+          ...(meta?.generation !== undefined ? { generation: meta.generation } : {}),
+        });
         forgeProblems.set(hostId, problems);
-      } else forgeProblems.get(hostId)?.delete(key);
-      return true;
+      } else {
+        forgeProblems.get(hostId)?.delete(key);
+      }
+      return changed;
+    },
+    /** Clears scoped problems from reads older than `generation`; returns affected scopes. */
+    clearOlderForgeProblems(key: ChangeKey, generation: number): (string | undefined)[] {
+      forgeReadGen.set(key, Math.max(forgeReadGen.get(key) ?? 0, generation));
+      const cleared: (string | undefined)[] = [];
+      for (const [hostId, problems] of forgeProblems) {
+        const entry = problems.get(key);
+        if (!entry) continue;
+        if (entry.generation === undefined || entry.generation < generation) {
+          problems.delete(key);
+          cleared.push(hostId);
+        }
+      }
+      return cleared;
+    },
+    clearHostForgeProblems(hostId: string): void {
+      forgeProblems.delete(hostId);
     },
     /** A forge read publishes its PR, checks and review threads together. */
     setForgeFacets: db.transaction(
@@ -934,17 +1132,39 @@ function forgeFacetTables(db: Database, review: ReturnType<typeof reviewTables>)
           threads: Facet<ForgeThread[]>;
         },
       ) => {
-        const before = {
-          forge: { read: forge(key).read, problem: null },
-          checks: { read: checks(key).read, problem: null },
-        };
-        putForge.run(key, JSON.stringify(facets.forge));
-        putChecks.run(key, JSON.stringify(facets.checks));
-        forgeCache.delete(key);
-        checksCache.delete(key);
+        const beforeForge = storedForge(key);
+        const beforeChecks = storedChecks(key);
+        const forgeChanged = !sameFacet({ read: beforeForge.read, problem: null }, facets.forge);
+        const checksChanged = !sameFacet({ read: beforeChecks.read, problem: null }, facets.checks);
+
+        const forgeAt = facets.forge.read?.at ?? 0;
+        const persistedForge = forgePersistedAt.get(key);
+        if (
+          forgeChanged ||
+          persistedForge === undefined ||
+          Math.abs(forgeAt - persistedForge) >= PERSIST_TIMESTAMP_MS
+        ) {
+          putForge.run(key, JSON.stringify(facets.forge));
+          forgePersistedAt.set(key, forgeAt);
+        }
+
+        const checksAt = facets.checks.read?.at ?? 0;
+        const persistedChecks = checksPersistedAt.get(key);
+        if (
+          checksChanged ||
+          persistedChecks === undefined ||
+          Math.abs(checksAt - persistedChecks) >= PERSIST_TIMESTAMP_MS
+        ) {
+          putChecks.run(key, JSON.stringify(facets.checks));
+          checksPersistedAt.set(key, checksAt);
+        }
+
+        forgeCache.set(key, facets.forge);
+        checksCache.set(key, facets.checks);
+        if (forgeChanged || beforeForge.read === null) knownBranchCache.clear();
         return {
-          forge: !sameFacet(before.forge, facets.forge),
-          checks: !sameFacet(before.checks, facets.checks),
+          forge: forgeChanged,
+          checks: checksChanged,
           threads: review.setThreads(key, facets.threads),
         };
       },
@@ -957,6 +1177,12 @@ export function openStore(bb: BbPluginApi) {
   bb.storage.migrate(db, MIGRATIONS);
 
   const review = reviewTables(db);
+  const forgeFacets = forgeFacetTables(db, review);
+  const hostForgottenListeners = new Set<(hostId: string) => void>();
+  const notifyHostForgotten = (hostId: string) => {
+    forgeFacets.clearHostForgeProblems(hostId);
+    for (const listener of hostForgottenListeners) listener(hostId);
+  };
   // Every setter stores its value and returns whether a reader would see a change.
   return {
     ...review,
@@ -965,7 +1191,12 @@ export function openStore(bb: BbPluginApi) {
     ...cutoverTables(db),
     ...threadChangeTables(db),
     ...inboxTables(db),
-    ...placementTables(db),
-    ...forgeFacetTables(db, review),
+    ...placementTables(db, notifyHostForgotten),
+    ...forgeFacets,
+    /** Subscribes to `forgetHost` so caches outside the store can drop forgotten host entries. */
+    onHostForgotten(listener: (hostId: string) => void): () => void {
+      hostForgottenListeners.add(listener);
+      return () => hostForgottenListeners.delete(listener);
+    },
   };
 }

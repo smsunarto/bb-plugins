@@ -27,13 +27,7 @@ import {
   type ReviewRevision,
 } from "../core/review.ts";
 import { changeState, publishedSummary, shipPath, type ChangeSummary } from "../core/status.ts";
-import {
-  forgeInterval,
-  forgeScope,
-  FORGE_ACTIVE_MS,
-  knownOpen,
-  type BeginForgeRead,
-} from "./forge-read.ts";
+import { forgeScope, FORGE_ACTIVE_MS, knownOpen, type BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import { rowsOf } from "./review-sources.ts";
 import type { PathState } from "./path-changes.ts";
@@ -228,7 +222,6 @@ export function createReviewChange(deps: {
   paths: { state: (key: ChangeKey) => PathState | null };
 }) {
   const { store } = deps;
-  const attempts = new Map<string, number>();
 
   /**
    * Read the Change's pull request by its key, from wherever an account can
@@ -236,11 +229,10 @@ export function createReviewChange(deps: {
    */
   const readForge = (key: ChangeKey, host?: ForgeHost) =>
     deps.share(
-      host ? `remembered-forge:${JSON.stringify([key, host.hostId])}` : `forge:${key}`,
+      host ? `forge-read:${forgeScope(key, host.hostId)}` : `forge:${key}`,
       Effect.gen(function* () {
         const parsed = parseChangeKey(key);
         if (parsed?.kind !== "gh") return;
-        attempts.set(forgeScope(key, host?.hostId), deps.now());
         const { repo, headOwner, branch } = parsed;
         // The Change's own checkout first, then any checkout's host, so a server with no gh login still reads it.
         const own = localMatch(store, key)?.placement;
@@ -266,10 +258,7 @@ export function createReviewChange(deps: {
       }),
     );
 
-  const due = (key: ChangeKey, hostId?: string) => {
-    const last = attempts.get(forgeScope(key, hostId));
-    return last === undefined || deps.now() - last >= forgeInterval(store.forge(key, hostId));
-  };
+  const due = (key: ChangeKey, hostId?: string) => deps.beginForgeRead.due(key, hostId);
 
   function detailOf(key: ChangeKey, forge = store.forge(key)): ChangeDetail {
     const listed = localMatch(store, key);

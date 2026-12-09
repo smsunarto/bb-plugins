@@ -936,6 +936,7 @@ describe("identity", () => {
 
 describe("offline", () => {
   test("a disconnected host is served from the last read without a call, while GitHub stays live", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const world = twoHosts();
     world.pullRequests["scott/route-gh"] = [PR];
     const { harness, checkout, hostCalls } = await start(world);
@@ -943,6 +944,8 @@ describe("offline", () => {
     const before = await checkout("thread-a");
 
     world.hosts["host-a"]!.online = false;
+    // Past the short host-lookup TTL so the next refresh asks bb for host connectivity.
+    vi.setSystemTime(Date.now() + 6_000);
     world.pullRequests["scott/route-gh"] = [{ ...PR, title: "Renamed on GitHub" }];
     const calls = hostCalls().length;
     const started = performance.now();
@@ -1040,6 +1043,7 @@ describe("a slow host", () => {
   });
 
   test("a host bb reconnected is not offline for a read stored while it was away", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const world = twoHosts();
     const { harness } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
@@ -1051,10 +1055,12 @@ describe("a slow host", () => {
         >
       )["host-a"]!;
     world.hosts["host-a"]!.online = false;
+    vi.setSystemTime(Date.now() + 6_000);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
     expect((await hostRows()).problem).toEqual({ kind: "host-offline", host: "studio-mac" });
-    // Back before any read of the checkout: bb's word is what counts.
+    // Back before any read of the checkout: bb's word is what counts once the lookup TTL expires.
     world.hosts["host-a"]!.online = true;
+    vi.setSystemTime(Date.now() + 6_000);
     const back = await hostRows();
     expect(back.problem).toBeNull();
     expect(back.checkouts).toEqual([]);
@@ -3403,7 +3409,8 @@ describe("review items and drafts", () => {
         string,
         { batches: View[] }
       >;
-      expect(review[KEY]!.batches[0]).toMatchObject({ id: "b-3", state: "sending" });
+      // Startup reconciles stale "sending" batches back to "queued"; retrying finds the marker.
+      expect(review[KEY]!.batches[0]).toMatchObject({ id: "b-3", state: "queued" });
       expect(await send(after, toAgent("b-3"))).toMatchObject({ state: "sent" });
       expect(world.messages!["thread-a"]).toHaveLength(1);
     }, 15_000);
@@ -4049,7 +4056,7 @@ describe("work a card names by checkout", () => {
       await harness.behavior.experimental_emitHostSignal("host-a", "checkoutChanged", {
         paths: [DOTFILES],
       });
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(300);
       expect(hostCalls("workspace")).toHaveLength(calls + 1);
       expect(reads()).toBeGreaterThan(before);
       expect((await detail()).revision.head).toBe(head);
@@ -7575,8 +7582,11 @@ describe("refresh, signal, and idle efficiency", () => {
       { signal: controller.signal },
     );
     const reason = new Error("caller timed out");
+    const started = performance.now();
     controller.abort(reason);
-    await expect(call).rejects.toThrow("caller timed out");
+    // Fire-and-observe RPCs settle cleanly on caller disconnect instead of throwing warn-level RPC errors.
+    await expect(call).resolves.toEqual({ ok: true });
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   test("thread.idle and thread.failed do not call events.list, and thread.idle uses lastAssistantText", async () => {

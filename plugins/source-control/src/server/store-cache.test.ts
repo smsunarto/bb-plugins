@@ -244,3 +244,66 @@ test("reverse ChangeKey index avoids scanning unrelated checkouts and eliminates
     localMatch(store, changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:branch-7-renamed")),
   ).toBeNull();
 });
+
+test("write-through cache avoids post-write SQLite reads, caches knownBranchChange/isOwnDefault, and guards forgeProblems by generation", () => {
+  const { store, counts, resetCounts } = openInstrumentedStore();
+  const key = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:feat/cache");
+  const ws = workspace("/repo", ["feat/cache"]);
+  store.setPlacement(
+    "thr-1",
+    {
+      state: "checkout",
+      placement: { hostId: "host-a", hostName: "mac", path: "/repo", environmentId: "env-a" },
+    },
+    100,
+  );
+  store.setLocal("host-a", "/repo", { read: { value: ws, at: 100 }, problem: null });
+  store.setForgeFacets(key, {
+    forge: { read: { value: pr(42), at: 100 }, problem: null },
+    checks: { read: { value: { head: "aaa1111", rows: [], more: false }, at: 100 }, problem: null },
+    threads: { read: { value: [], at: 100 }, problem: null },
+  });
+  resetCounts();
+
+  // Write-through: immediately reading after writes touches zero SQLite rows.
+  expect(store.local("host-a", "/repo").read?.value.path).toBe("/repo");
+  expect(store.forge(key).read?.value?.number).toBe(42);
+  expect(store.checks(key).read?.value?.head).toBe("aaa1111");
+  expect(counts).toEqual({});
+
+  // knownBranchChange & isOwnDefault cache lookups cleanly.
+  const repo = { owner: "smsunarto", name: "bb-plugins" };
+  expect(store.knownBranchChange(repo, "feat/cache")).toBe(key);
+  expect(store.isOwnDefault(repo, "main")).toBe(true);
+  expect(store.isOwnDefault(repo, "feat/cache")).toBe(false);
+  resetCounts();
+  for (let i = 0; i < 5; i += 1) {
+    expect(store.knownBranchChange(repo, "feat/cache")).toBe(key);
+    expect(store.isOwnDefault(repo, "main")).toBe(true);
+  }
+  expect(counts).toEqual({});
+
+  // Generation-guarded forgeProblems: newer failure (gen 2) survives older read (gen 1),
+  // but newer successful read (gen 3) clears it across all scopes.
+  store.setForgeProblem(
+    key,
+    "host-b",
+    { kind: "failed", site: "host-b", detail: "err" },
+    { at: 200, generation: 2 },
+  );
+  expect(store.clearOlderForgeProblems(key, 1)).toEqual([]);
+  expect(store.forge(key, "host-b").problem).toMatchObject({ kind: "failed" });
+  expect(store.clearOlderForgeProblems(key, 3)).toEqual(["host-b"]);
+  expect(store.forge(key, "host-b").problem).toBeNull();
+
+  // forgetHost clears host-scoped forgeProblems.
+  store.setForgeProblem(
+    key,
+    "host-a",
+    { kind: "failed", site: "host-a", detail: "err" },
+    { at: 300, generation: 4 },
+  );
+  expect(store.forge(key, "host-a").problem).toMatchObject({ kind: "failed" });
+  store.forgetHost("host-a", 400);
+  expect(store.forge(key, "host-a").problem).toBeNull();
+});

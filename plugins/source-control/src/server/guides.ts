@@ -48,7 +48,7 @@ import type {
   PluginAgentToolContext,
 } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
-import { Effect, Option } from "effect";
+import { Cause, Effect, Option } from "effect";
 import { z } from "zod";
 import type { Problem } from "../core/change.ts";
 import {
@@ -67,7 +67,7 @@ import {
   type ReviewRevision,
 } from "../core/review.ts";
 import { noThreadIn, parsePathChangeKey, reviewedByThreadIn } from "../core/checkout-work.ts";
-import { checkoutId } from "./placement.ts";
+import { checkoutId, isNotFound } from "./placement.ts";
 import type { RunsAt } from "./path-changes.ts";
 import { CHECKOUT_GONE } from "./review-change.ts";
 import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
@@ -466,7 +466,7 @@ function recoveryReads(deps: {
       deps.fork(
         deps
           .read(first[0])
-          .pipe(Effect.andThen(Effect.sync(() => finished(hostId, next.id, next.path)))),
+          .pipe(Effect.ensuring(Effect.sync(() => finished(hostId, next.id, next.path)))),
       );
     }
     if (host.reading === 0) hosts.delete(hostId);
@@ -576,6 +576,7 @@ export function createGuides(deps: {
   /** Threads this server saw running since it started; any other is asked about once. */
   const alive = new Set<string>();
   const asking = new Set<string>();
+  const closing = new Set<string>();
   const reuse = readReuse(deps.checkoutOf);
 
   const changed = (key: ChangeKey) => deps.invalidate([guideTag(key)]);
@@ -697,10 +698,13 @@ export function createGuides(deps: {
       changed(key);
     }).pipe(
       // A defect fails the run at the head it last had, so it holds no slot and waits on nothing.
+      // Pure interrupts (such as plugin reload) leave the queued row intact for the next boot.
       Effect.catchCause((cause) =>
-        Effect.sync(() =>
-          fail(key, { ...row, revision: headIn(deps.detail(key)) }, failedAt(String(cause))),
-        ),
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause as Cause.Cause<never>)
+          : Effect.sync(() =>
+              fail(key, { ...row, revision: headIn(deps.detail(key)) }, failedAt(String(cause))),
+            ),
       ),
     );
 
@@ -736,6 +740,8 @@ export function createGuides(deps: {
       fail(found.key, found.row, endedProblem(end));
       return startPump();
     }
+    if (closing.has(threadId)) return;
+    closing.add(threadId);
     deps.fork(
       // A hung read must not leave the row running, where Try again does nothing.
       // One deadline: the timeout interrupts the read, which aborts its call.
@@ -750,30 +756,43 @@ export function createGuides(deps: {
             startPump();
           }),
         ),
+        Effect.ensuring(Effect.sync(() => closing.delete(threadId))),
       ),
     );
   };
 
-  /** After a restart, a running row's thread is asked about once; one that stopped fails. */
+  /** After a restart, a running row's thread is asked about once; one that stopped or 404s fails. */
   const confirm = (row: GuideRow) => {
     const threadId = row.threadId;
-    if (row.state !== "running" || !threadId || alive.has(threadId) || asking.has(threadId)) return;
+    if (
+      row.state !== "running" ||
+      !threadId ||
+      alive.has(threadId) ||
+      asking.has(threadId) ||
+      closing.has(threadId)
+    )
+      return;
     asking.add(threadId);
     deps.fork(
       Effect.promise(() =>
         bb.sdk.threads.get({ threadId }).then(
-          (thread) => RUNNING.has(thread.status),
-          () => false,
+          (thread): "running" | "stopped" | "unknown" =>
+            thread.deletedAt != null
+              ? "stopped"
+              : RUNNING.has(thread.status)
+                ? "running"
+                : "stopped",
+          (error: unknown): "running" | "stopped" | "unknown" =>
+            isNotFound(error) ? "stopped" : "unknown",
         ),
       ).pipe(
-        Effect.flatMap((running) =>
+        Effect.flatMap((state) =>
           Effect.sync(() => {
-            // A stopped run stays asked about while its last message is read; its row then fails.
-            if (!running) return threadEnded(threadId);
-            asking.delete(threadId);
-            alive.add(threadId);
+            if (state === "stopped") return threadEnded(threadId);
+            if (state === "running") alive.add(threadId);
           }),
         ),
+        Effect.ensuring(Effect.sync(() => asking.delete(threadId))),
       ),
     );
   };
