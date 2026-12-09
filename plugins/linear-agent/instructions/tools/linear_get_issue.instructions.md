@@ -1,0 +1,1 @@
+When the user mentions a Linear issue (such as ENG-123) or this thread works on one, read it with `linear_get_issue`. Comment, update or create Linear issues with `linear_comment`, `linear_update_issue` and `linear_create_issue`, which act as the bb app in Linear. To mirror this thread into a Linear agent session on an issue, run `bb linear session start <ISSUE>`.

@@ -1,4 +1,4 @@
-import { makePluginRuntime } from "@bb-plugins/effect-bridge";
+import { makePluginRuntime, type PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, SubscriptionRef } from "effect";
 import { linearCli } from "./cli.ts";
@@ -7,7 +7,10 @@ import type { Fetch } from "./linear-http.ts";
 import { join } from "node:path";
 import { runTunnel, type TunnelConfig, type TunnelStatus } from "./hookdeck.ts";
 import { type OAuthSourceResult, verifyOAuthSource } from "./hookdeck-api.ts";
-import { registerSessions } from "./session-runtime.ts";
+import { issueApi } from "./issue-api.ts";
+import { registerRpc } from "./rpc.ts";
+import { registerSessions, type SessionRuntimeDeps } from "./session-runtime.ts";
+import { registerTools } from "./tools.ts";
 import { oauthCallbacks } from "./oauth-callback.ts";
 import {
   LINEAR_API_ORIGIN,
@@ -67,6 +70,42 @@ async function redirectFor(
     return refuse("the Hookdeck OAuth connection changed; the CLI is restarting on the new one");
   }
   return { ok: true, url: fresh.sourceUrl };
+}
+
+/**
+ * The session lanes (session-runtime.ts), and what bb threads use to act in
+ * Linear (phase 5): the agent tools (tools.ts), the linked-issue card's reads
+ * and `bb linear session start` (rpc.ts, outbound.ts).
+ */
+function registerLinearWork(
+  bb: BbPluginApi,
+  runtime: PluginRuntime<Linear>,
+  deps: Omit<SessionRuntimeDeps, "issues" | "linked">,
+) {
+  const issues = issueApi({ now: deps.now });
+  // The card's reads refresh when a session links its thread (rpc.ts).
+  let linked = (_threadId: string) => {};
+  const sessions = registerSessions(bb, runtime, {
+    ...deps,
+    issues,
+    linked: (threadId) => linked(threadId),
+  });
+  linked = registerRpc(bb, {
+    runtime,
+    store: deps.store,
+    issues,
+    now: deps.now,
+    startSession: sessions.startSession,
+  }).linked;
+  registerTools(bb, {
+    runtime,
+    store: deps.store,
+    issues,
+    now: deps.now,
+    secrets: sessions.secrets,
+    wake: sessions.wake,
+  });
+  return sessions;
 }
 
 export function linearAgentPlugin(options: LinearAgentOptions = {}) {
@@ -134,7 +173,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
 
     const oauth = oauthCallbacks({ runtime, now });
 
-    const sessions = registerSessions(bb, runtime, {
+    const sessions = registerLinearWork(bb, runtime, {
       store,
       now,
       settings: () => latest,
@@ -237,6 +276,7 @@ export function linearAgentPlugin(options: LinearAgentOptions = {}) {
         lastCallback: oauth.last,
         replay: sessions.replay,
         now,
+        startSession: sessions.startSession,
       }),
     );
   };

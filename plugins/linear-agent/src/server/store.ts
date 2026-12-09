@@ -240,6 +240,26 @@ export const MIGRATIONS = [
   `ALTER TABLE agent_sessions ADD COLUMN route_options TEXT`,
   `ALTER TABLE agent_sessions ADD COLUMN route_select_at INTEGER`,
   `ALTER TABLE agent_sessions ADD COLUMN route_reply TEXT`,
+  // Phase 5: who started the session. `linear`: a delegation or mention
+  // (its `created` event). `bb`: `bb linear session start` linked an
+  // existing thread (outbound.ts), with no `created` event (event_seq 0).
+  `ALTER TABLE agent_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'linear'`,
+  // A session bb is creating on an issue, recorded before Linear's answer, so
+  // a `created` webhook that comes first is adopted for this thread instead
+  // of spawning another (outbound.ts). Removed once the session row exists.
+  `CREATE TABLE session_claims (
+    thread_id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    issue_identifier TEXT NOT NULL,
+    issue_title TEXT,
+    team_key TEXT,
+    project_id TEXT NOT NULL,
+    environment_id TEXT,
+    thread_url TEXT,
+    cursor_seq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 /** How long an authorize URL stays usable. */

@@ -16,6 +16,8 @@ import type { ReplayStatus } from "./cli.ts";
 import type { TunnelStatus } from "./hookdeck.ts";
 import { type ReplayTarget, replayMissed } from "./hookdeck-replay.ts";
 import { sessionInbox } from "./inbox.ts";
+import type { IssueApi } from "./issue-api.ts";
+import { outboundSessions, type StartInput } from "./outbound.ts";
 import type { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
 import { PR_POLL_MS, threadMirror } from "./mirror.ts";
@@ -71,6 +73,9 @@ export interface SessionRuntimeDeps {
   appUrl: () => string | null;
   /** Calls the Hookdeck API. */
   fetch: Fetch;
+  issues: IssueApi;
+  /** The linked-issue card's read of the thread is stale (rpc.ts). */
+  linked: (threadId: string) => void;
 }
 
 export function registerSessions(
@@ -100,6 +105,19 @@ export function registerSessions(
   };
 
   const mirror = threadMirror({ sdk: bb.sdk, store, now, secrets });
+  /** A session now has a running thread: mirror it, and show its card. */
+  const track = (session: SessionRow) => {
+    if (session.threadId !== null) {
+      runningThreads.add(session.threadId);
+      deps.linked(session.threadId);
+    }
+    store.notePump(session.sessionId, now());
+    // Follow-ups and a stop that waited for the thread go now.
+    store.wakeInbox(session.sessionId, now());
+    // A new thread may reuse a branch that already has a pull request.
+    prSoon(2_000);
+    wake();
+  };
   const worker = sessionWorker({
     sdk: bb.sdk,
     store,
@@ -107,15 +125,16 @@ export function registerSessions(
     settings: deps.settings,
     appUrl,
     secrets,
-    track: (session) => {
-      if (session.threadId !== null) runningThreads.add(session.threadId);
-      store.notePump(session.sessionId, now());
-      // Follow-ups and a stop that waited for the thread go now.
-      store.wakeInbox(session.sessionId, now());
-      // A new thread may reuse a branch that already has a pull request.
-      prSoon(2_000);
-      wake();
-    },
+    track,
+  });
+  const startSession = outboundSessions({
+    sdk: bb.sdk,
+    store,
+    issues: deps.issues,
+    now,
+    settings: deps.settings,
+    appUrl,
+    track,
   });
   const inbox = sessionInbox({ sdk: bb.sdk, store, now });
   const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {
@@ -334,6 +353,9 @@ export function registerSessions(
   return {
     /** Wakes the scheduler after the listener logs an event. */
     wake,
+    secrets,
+    /** `bb linear session start` (outbound.ts). */
+    startSession: (input: StartInput) => startSession(input, (effect) => runtime.run(effect)),
     onTunnel,
     replay: () => replay,
   };

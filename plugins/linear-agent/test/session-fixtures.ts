@@ -29,7 +29,19 @@ type Op =
   | "AgentSessionUpdate"
   | "IssueStart"
   | "IssueMove"
-  | "IssueRepositorySuggestions";
+  | "IssueRepositorySuggestions"
+  // Phase 5: the agent tools, the card and `bb linear session start` (issue-api.ts).
+  | "IssueDetail"
+  | "IssueState"
+  | "IssueScope"
+  | "GrantedTeams"
+  | "TeamStates"
+  | "TeamLabels"
+  | "FindUser"
+  | "CommentCreate"
+  | "IssueUpdate"
+  | "IssueCreate"
+  | "AgentSessionCreateOnIssue";
 /**
  * A canned answer that replaces one call's success. `lost`: Linear does the
  * call, then the connection drops before its answer arrives.
@@ -39,6 +51,8 @@ export type Failure =
   | "success-false"
   | "lost"
   | { hold: Promise<void> };
+
+type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
 
 export interface IssueModel {
   id: string;
@@ -58,6 +72,277 @@ export interface LinearScript {
   fail?: Partial<Record<Op, Failure[]>>;
   /** Failures for one session's activities only, by session id. */
   failSession?: Record<string, Failure[]>;
+  /** Keys of the teams the install granted (default: every team, ENG and OPS). */
+  granted?: string[];
+  /** Comments already on the issue, oldest first. */
+  comments?: Array<{ body: string; author: string }>;
+  /** Called when a session is created on an issue, before Linear answers. */
+  onSessionCreate?: (session: { id: string; issueId: string }) => void | Promise<void>;
+}
+
+/** The fake workspace's teams, with their workflow states. */
+export const TEAMS = [
+  { id: "team-1", key: "ENG", name: "Engineering" },
+  { id: "team-2", key: "OPS", name: "Operations" },
+];
+const STATES = [
+  { id: "state-backlog", name: "Backlog", type: "backlog", color: "#bec2c8" },
+  { id: "state-todo", name: "Todo", type: "unstarted", color: "#e2e2e2" },
+  { id: "state-progress", name: "In Progress", type: "started", color: "#f2c94c" },
+  { id: "state-review", name: "In Review", type: "started", color: "#0f783c" },
+  { id: "state-done", name: "Done", type: "completed", color: "#5e6ad2" },
+];
+const LABELS = [
+  { id: "label-bug", name: "Bug", isGroup: false },
+  { id: "label-feature", name: "Feature", isGroup: false },
+];
+const USERS = [
+  { id: "user-ada", name: "Ada Lovelace", displayName: "ada", email: "ada@example.com" },
+  { id: "user-alan", name: "Alan Turing", displayName: "alan", email: "alan@example.com" },
+];
+
+/**
+ * Phase 5's side of the fake (issue-api.ts): the granted teams, comments,
+ * updates, created issues and sessions, and an answer per operation.
+ */
+function issueWorkspace(issue: IssueModel, script: LinearScript) {
+  const granted = TEAMS.filter((team) => (script.granted ?? ["ENG", "OPS"]).includes(team.key));
+  const teamOf = (key: string) => TEAMS.find((team) => team.key === key) ?? TEAMS[0]!;
+  const comments: Array<{ id: string; issueId: string; body: string; author: string }> = (
+    script.comments ?? []
+  ).map((comment, index) => ({
+    id: `comment-${index}`,
+    issueId: issue.id,
+    body: comment.body,
+    author: comment.author,
+  }));
+  const updates: Array<{ id: string; input: Record<string, unknown> }> = [];
+  const created: Array<Record<string, unknown>> = [];
+  const sessions: Array<{ id: string; issueId: string }> = [];
+  const issueAssignee: { id: string | null } = { id: null };
+  const issueLabels = new Set<string>();
+  /** The issue `ref` names, if this workspace holds it (`ENG-42`, its id, or a created one). */
+  const findIssue = (ref: unknown) =>
+    ref === issue.id || ref === issue.identifier
+      ? {
+          id: issue.id,
+          identifier: issue.identifier,
+          title: issue.title,
+          team: teamOf(issue.teamKey),
+        }
+      : null;
+  /** The state an update set by id; otherwise the first of the issue's state type. */
+  let stateId: string | null = null;
+  const stateOf = () =>
+    STATES.find((state) => state.id === stateId && state.type === issue.stateType) ??
+    STATES.find((state) => state.type === issue.stateType) ??
+    STATES[0]!;
+  const issueUrl = (identifier: string) => `https://linear.app/acme/issue/${identifier}`;
+  const notFound = { body: { errors: [{ message: "Entity not found: Issue" }] } };
+  /** Phase 5's operations (issue-api.ts), by operation name. */
+  const issueOps: Partial<
+    Record<Op, (variables: Record<string, unknown>) => Promise<Reply> | Reply>
+  > = {
+    IssueDetail: async (variables) => {
+      const found = findIssue(variables.id);
+      if (found === null) return notFound;
+      return {
+        body: {
+          data: {
+            issue: {
+              id: found.id,
+              identifier: found.identifier,
+              title: found.title,
+              description: "Users bounce back to /login after signing in.",
+              url: issueUrl(found.identifier),
+              priority: 2,
+              priorityLabel: "High",
+              state: { name: stateOf().name, type: stateOf().type, color: stateOf().color },
+              assignee: null,
+              team: found.team,
+              labels: { nodes: issue.labels.map((name) => ({ name })) },
+              parent: null,
+              children: {
+                nodes: [
+                  {
+                    identifier: "ENG-43",
+                    title: "Add a test",
+                    state: { name: "Todo", type: "unstarted", color: "#e2e2e2" },
+                  },
+                ],
+                pageInfo: { hasNextPage: false },
+              },
+              comments: {
+                nodes: comments
+                  .filter((comment) => comment.issueId === found.id)
+                  .map((comment) => ({
+                    id: comment.id,
+                    body: comment.body,
+                    createdAt: "2026-12-04T12:00:00.000Z",
+                    user: { name: comment.author, displayName: comment.author },
+                    botActor: null,
+                    parent: null,
+                  })),
+                pageInfo: { hasPreviousPage: false },
+              },
+            },
+          },
+        },
+      };
+    },
+    IssueState: async (variables) => {
+      const found = findIssue(variables.id);
+      if (found === null) return notFound;
+      const state = stateOf();
+      return {
+        body: {
+          data: {
+            issue: {
+              id: found.id,
+              identifier: found.identifier,
+              title: found.title,
+              url: issueUrl(found.identifier),
+              state: { name: state.name, type: state.type, color: state.color },
+            },
+          },
+        },
+      };
+    },
+    IssueScope: async (variables) => {
+      const found = findIssue(variables.id);
+      if (found === null) return notFound;
+      return {
+        body: {
+          data: {
+            issue: {
+              id: found.id,
+              identifier: found.identifier,
+              title: found.title,
+              url: issueUrl(found.identifier),
+              team: { ...found.team, states: { nodes: STATES } },
+            },
+          },
+        },
+      };
+    },
+    GrantedTeams: async () => {
+      return { body: { data: { teams: { nodes: granted } } } };
+    },
+    TeamStates: async (variables) => {
+      const team = TEAMS.find((candidate) => candidate.id === variables.id);
+      if (team === undefined) return { body: { errors: [{ message: "Entity not found: Team" }] } };
+      return { body: { data: { team: { ...team, states: { nodes: STATES } } } } };
+    },
+    TeamLabels: async () => {
+      return { body: { data: { issueLabels: { nodes: LABELS } } } };
+    },
+    FindUser: async (variables) => {
+      const q = String(variables.q).toLowerCase();
+      const nodes = USERS.filter(
+        (user) =>
+          user.email === q || user.displayName.toLowerCase() === q || user.name.toLowerCase() === q,
+      ).map(({ id, name, displayName }) => ({ id, name, displayName }));
+      return { body: { data: { users: { nodes } } } };
+    },
+    CommentCreate: async (variables) => {
+      const input = variables.input as { issueId: string; body: string };
+      const id = `comment-${comments.length}`;
+      comments.push({ id, issueId: input.issueId, body: input.body, author: "bb" });
+      return {
+        body: {
+          data: {
+            commentCreate: {
+              success: true,
+              comment: { id, url: `${issueUrl(issue.identifier)}#comment-${id}` },
+            },
+          },
+        },
+      };
+    },
+    IssueUpdate: async (variables) => {
+      const input = variables.input as Record<string, unknown>;
+      updates.push({ id: String(variables.id), input });
+      const state = STATES.find((candidate) => candidate.id === input.stateId);
+      if (state) {
+        issue.stateType = state.type;
+        stateId = state.id;
+      }
+      if ("assigneeId" in input) issueAssignee.id = (input.assigneeId as string | null) ?? null;
+      for (const id of (input.addedLabelIds as string[] | undefined) ?? []) issueLabels.add(id);
+      for (const id of (input.removedLabelIds as string[] | undefined) ?? [])
+        issueLabels.delete(id);
+      const assignee = USERS.find((user) => user.id === issueAssignee.id);
+      return {
+        body: {
+          data: {
+            issueUpdate: {
+              success: true,
+              issue: {
+                identifier: issue.identifier,
+                url: issueUrl(issue.identifier),
+                priorityLabel: "High",
+                state: { name: stateOf().name },
+                assignee: assignee ? { name: assignee.name } : null,
+                labels: {
+                  nodes: LABELS.filter((label) => issueLabels.has(label.id)).map((label) => ({
+                    name: label.name,
+                  })),
+                },
+              },
+            },
+          },
+        },
+      };
+    },
+    IssueCreate: async (variables) => {
+      const input = variables.input as Record<string, unknown>;
+      created.push(input);
+      const team = TEAMS.find((candidate) => candidate.id === input.teamId)!;
+      const identifier = `${team.key}-${100 + created.length}`;
+      return {
+        body: {
+          data: {
+            issueCreate: {
+              success: true,
+              issue: {
+                identifier,
+                title: input.title,
+                url: issueUrl(identifier),
+                priorityLabel: "No priority",
+                state: { name: "Backlog" },
+                assignee: null,
+                labels: {
+                  nodes: LABELS.filter((label) =>
+                    ((input.labelIds as string[] | undefined) ?? []).includes(label.id),
+                  ).map((label) => ({ name: label.name })),
+                },
+              },
+            },
+          },
+        },
+      };
+    },
+    AgentSessionCreateOnIssue: async (variables) => {
+      const input = variables.input as { issueId: string };
+      const session = { id: `sess-bb-${sessions.length + 1}`, issueId: input.issueId };
+      sessions.push(session);
+      await script.onSessionCreate?.(session);
+      return {
+        body: {
+          data: {
+            agentSessionCreateOnIssue: {
+              success: true,
+              agentSession: {
+                id: session.id,
+                url: `https://linear.app/acme/issue/${issue.identifier}#agent-session-${session.id}`,
+              },
+            },
+          },
+        },
+      };
+    },
+  };
+  return { issueOps, comments, updates, created, sessions };
 }
 
 /**
@@ -79,6 +364,7 @@ export function agentLinear(script: LinearScript = {}) {
     ...script.issue,
   };
   const fail: Partial<Record<Op, Failure[]>> = { ...script.fail };
+  const { issueOps, comments, updates, created, sessions } = issueWorkspace(issue, script);
   const failSession: Record<string, Failure[]> = { ...script.failSession };
   let lose = false;
   const answer = async (failure: Failure, field: string) => {
@@ -113,7 +399,11 @@ export function agentLinear(script: LinearScript = {}) {
         IssueStart: "issue",
         IssueMove: "issueUpdate",
         IssueRepositorySuggestions: "issueRepositorySuggestions",
-      }[op];
+        CommentCreate: "commentCreate",
+        IssueUpdate: "issueUpdate",
+        IssueCreate: "issueCreate",
+        AgentSessionCreateOnIssue: "agentSessionCreateOnIssue",
+      }[op as string];
       const input = variables.input as Activity | undefined;
       const queued =
         op === "AgentActivityCreate" && input && failSession[input.agentSessionId]?.length
@@ -175,8 +465,12 @@ export function agentLinear(script: LinearScript = {}) {
               data: { issueRepositorySuggestions: { suggestions: script.suggestions ?? [] } },
             },
           };
-        default:
-          return { status: 400, body: { errors: [{ message: `unexpected ${op}` }] } };
+        default: {
+          const handler = issueOps[op];
+          return handler
+            ? handler(variables)
+            : { status: 400, body: { errors: [{ message: `unexpected ${op}` }] } };
+        }
       }
     },
   });
@@ -197,6 +491,10 @@ export function agentLinear(script: LinearScript = {}) {
     fail,
     failSession,
     opsNamed: (name: Op) => ops.filter((o) => o.op === name),
+    comments,
+    updates,
+    created,
+    sessions,
     of: (sessionId: string) => activities.filter((a) => a.agentSessionId === sessionId),
   };
 }

@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     silent: "passed-only",
     name: "bb-plugin-linear-agent",
-    include: ["test/**/*.test.ts"],
+    include: ["test/**/*.test.ts", "test/**/*.test.tsx"],
     exclude: ["node_modules/**"],
     globalSetup: ["../../scripts/test-tmp-root.mjs"],
   },

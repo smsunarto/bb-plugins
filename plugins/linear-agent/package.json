@@ -24,13 +24,20 @@
       "logo": {
         "light": "./assets/logo.svg",
         "dark": "./assets/logo-dark.svg"
+      },
+      "experimental_icons": {
+        "issue": "./assets/icon.svg"
       }
     },
-    "server": "./src/server/server.ts"
+    "server": "./src/server/server.ts",
+    "app": "./src/app/app.tsx"
   },
   "files": [
     "dist/server.js",
     "dist/server.meta.json",
+    "dist/app.js",
+    "dist/app.meta.json",
+    "dist/app.css",
     "assets/",
     "instructions/",
     "src/",
@@ -46,8 +53,14 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@bb-plugins/ui": "workspace:*",
+    "@testing-library/react": "16.3.2",
     "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
     "better-sqlite3": "^12.0.0",
+    "jsdom": "25.0.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
     "typescript": "^6.0.0",
     "vitest": "^4.1.1"
   },

@@ -38,6 +38,7 @@ import { hasThread, type NewSession, type PendingEvent, type SessionRow } from "
 import { bbBaseUrl, PLUGIN_ID, type Settings } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
+import { MAX_AGE_MS } from "./webhook.ts";
 
 /**
  * Linear marks a session `stale` after 30 minutes without activity. A session
@@ -60,6 +61,11 @@ const ACK_RETRY = { base: 1_000, max: 60_000 };
  * thread is archived or deleted.
  */
 const START_RETRY = { base: 2_000, max: 10 * 60_000, attempts: 8 };
+/**
+ * How long a claim (outbound.ts) can adopt a `created` event: as long as the
+ * listener accepts one (webhook.ts MAX_AGE_MS), since Hookdeck may hold it.
+ */
+export const CLAIM_TTL_MS = MAX_AGE_MS;
 /** Threads listed per page while looking for an interrupted spawn's thread. */
 const THREAD_PAGE = 200;
 
@@ -89,6 +95,8 @@ const Created = Schema.Struct({
   agentSession: Schema.Struct({
     id: Schema.String,
     url: Schema.optional(Schema.NullOr(Schema.String)),
+    /** The responsible human; unset for a session an agent user (bb itself) started. */
+    creatorId: Schema.optional(Schema.NullOr(Schema.String)),
     issueId: Schema.optional(Schema.NullOr(Schema.String)),
     issue: Schema.optional(
       Schema.NullOr(
@@ -143,6 +151,43 @@ function newSession(event: PendingEvent, created: Created): NewSession {
 }
 
 const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the issue";
+
+/**
+ * A `created` event for a session bb itself is creating on the issue
+ * (`bb linear session start`, outbound.ts) whose answer has not come back
+ * yet: Linear may announce it before it answers. It is recorded for the
+ * claimed thread, never spawned. Only a session no person started (no
+ * `creatorId`) is adopted, so someone mentioning bb on the same issue
+ * meanwhile still gets a thread of their own. Whether Linear sends `created`
+ * for an app's own session is not documented; both orders work.
+ */
+function adoptClaimed(
+  deps: Pick<SessionDeps, "store" | "now" | "track">,
+  created: Created,
+  promptsArrived: (sessionId: string) => void,
+): boolean {
+  const { store, now } = deps;
+  const { agentSession } = created;
+  const issueId = agentSession.issue?.id ?? agentSession.issueId ?? null;
+  if (issueId === null || agentSession.creatorId) return false;
+  const claim = store.claimForIssue(created.organizationId, issueId, now() - CLAIM_TTL_MS);
+  if (claim === null) return false;
+  const existing = store.sessionByThread(claim.threadId);
+  if (existing !== null) {
+    // The claim's thread already has its session: this one is a stray copy.
+    store.dropClaim(claim.threadId);
+    return existing.sessionId !== agentSession.id;
+  }
+  store.insertOutboundSession(
+    { sessionId: agentSession.id, sessionUrl: agentSession.url ?? null },
+    claim,
+    now(),
+  );
+  const row = store.session(agentSession.id);
+  if (row !== null) deps.track(row);
+  promptsArrived(agentSession.id);
+  return true;
+}
 
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
@@ -229,6 +274,8 @@ export function sessionWorker(deps: SessionDeps) {
         store.finishEvent(event.seq, "invalid", now());
       } else if (store.installation(created.value.organizationId) === null) {
         store.finishEvent(event.seq, "not-installed", now());
+      } else if (adoptClaimed(deps, created.value, promptsArrived)) {
+        store.finishEvent(event.seq, "adopted", now());
       } else {
         const inserted = store.insertSession(newSession(event, created.value), now());
         store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
@@ -278,17 +325,27 @@ export function sessionWorker(deps: SessionDeps) {
     Effect.gen(function* () {
       // Read fresh: a stop may have ended the session since this row was read.
       const current = store.session(session.sessionId) ?? session;
-      if (current.state !== "new" || current.ackAt !== null) {
+      // A session bb started (outbound.ts) runs on its thread already; it gets
+      // the same first thought, and never expires, since its thread works on.
+      const outbound = current.origin === "bb";
+      if (current.state !== (outbound ? "running" : "new") || current.ackAt !== null) {
         store.patchSession(session.sessionId, { ackDueAt: null }, now());
         return;
       }
       const age = now() - session.webhookTimestamp;
-      if (age > STALE_HORIZON_MS) return yield* end(session, "expired", staleBody(age, session));
+      if (!outbound && age > STALE_HORIZON_MS) {
+        return yield* end(session, "expired", staleBody(age, session));
+      }
       const what = session.issueIdentifier ? ` on ${session.issueIdentifier}` : "";
       yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
         key: "ack",
-        content: { type: "thought", body: `Starting a bb thread to work${what}.` },
+        content: {
+          type: "thought",
+          body: outbound
+            ? `Following a bb thread working${what}: its progress, plan and replies show here.`
+            : `Starting a bb thread to work${what}.`,
+        },
       }).pipe(Effect.mapError((error) => fromLinear(error, "acknowledging")));
       const ackAt = now();
       store.recordActivity(session.sessionId, "thought", ackAt);

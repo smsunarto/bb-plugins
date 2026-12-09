@@ -14,6 +14,8 @@ import { MIGRATIONS, openStore } from "../src/server/store.ts";
 import { startPlugin } from "./session-fixtures.ts";
 
 const MAIN_COUNT = 15;
+/** Statements on main before phase 5 (BBP-327) appended its two. */
+const P4_COUNT = 45;
 const FIRST_P3 = [
   `ALTER TABLE agent_sessions ADD COLUMN inbox_due_at INTEGER`,
   `ALTER TABLE agent_sessions ADD COLUMN turn_start_seq INTEGER`,
@@ -102,6 +104,18 @@ describe("migrations upgrade in place (round 2, B8)", () => {
     );
     expect(columns(db, "session_prompts")).toEqual(expect.arrayContaining(["dropped", "sent_at"]));
     expect(store.nextPrompt("s", "message")).toBeNull();
+  });
+
+  test("a phase 4 database upgrades: its sessions read as Linear's, and claims start empty", async () => {
+    expect(MIGRATIONS).toHaveLength(P4_COUNT + 2);
+    const { db, storage } = await databaseAt(MIGRATIONS.slice(0, P4_COUNT));
+    db.prepare(
+      `INSERT INTO agent_sessions (session_id, organization_id, event_seq, webhook_timestamp,
+        state, created_at, updated_at) VALUES ('s', 'org-1', 1, 1, 'running', 1, 1)`,
+    ).run();
+    const store = openStore(storage);
+    expect(store.session("s")?.origin).toBe("linear");
+    expect(store.claim("thr_1")).toBeNull();
   });
 
   test("a database 862c43e made upgrades, and the replies it owed move with it", async () => {

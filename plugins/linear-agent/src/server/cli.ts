@@ -9,6 +9,7 @@ import { Linear } from "./linear.ts";
 import type { TunnelState, TunnelStatus } from "./hookdeck.ts";
 import { isWorking, pendingWrites, type SessionRow } from "./session-store.ts";
 import type { OAuthCallbackOutcome } from "./oauth-callback.ts";
+import type { StartInput, StartResult } from "./outbound.ts";
 import { DEFAULT_CONNECTION, missingSettings, parseProjectMap, type Settings } from "./settings.ts";
 import { OAUTH_STATE_TTL_MS, type Store } from "./store.ts";
 import type { ListenerState } from "./webhook.ts";
@@ -33,6 +34,8 @@ export interface CliDeps {
   lastCallback: () => OAuthCallbackOutcome | null;
   replay: () => ReplayStatus | null;
   now: () => number;
+  /** `session start` (outbound.ts). */
+  startSession: (input: StartInput) => Promise<StartResult>;
 }
 
 /** What a session is doing, in one word, from its row; `isWorking` orders the list the same way. */
@@ -422,6 +425,55 @@ export function linearCli(deps: CliDeps) {
             stdout: input.options.json
               ? `${JSON.stringify(status, null, 2)}\n`
               : formatStatus(status),
+          };
+        },
+      }),
+      "session start": cliCommand({
+        summary:
+          "Start a Linear agent session on an issue for a bb thread, and mirror the thread into it",
+        description:
+          "Creates an agent session on the existing issue as the installed Linear app (agentSessionCreateOnIssue) and links it to the thread: the current thread when run from one, else --thread. From then on the thread's progress, plan and final replies show in the session on the issue, as for a session started from Linear; what the thread did before does not. A backlog or unstarted issue moves to its team's first started state. A thread links to one session.",
+        positionals: [
+          {
+            name: "issue",
+            description: "The issue: its identifier (ENG-123) or id.",
+            required: true,
+          },
+        ],
+        options: {
+          thread: {
+            type: "string",
+            description: "The bb thread to link; defaults to the thread running the command.",
+          },
+          workspace: {
+            type: "string",
+            description: "Workspace url key; required when more than one is installed.",
+          },
+          json,
+        },
+        async run(input, ctx) {
+          const threadId = input.options.thread ?? ctx.threadId;
+          if (!threadId) {
+            throw new PluginCliError("No thread to link.", {
+              code: "thread_required",
+              hint: "Run it from a bb thread, or pass --thread <id>.",
+            });
+          }
+          const result = await deps.startSession({
+            threadId,
+            issue: String(input.positionals.issue),
+            ...(input.options.workspace ? { workspace: input.options.workspace } : {}),
+          });
+          if (!result.ok) {
+            throw new PluginCliError(result.error, {
+              code: result.mayExist ? "session_may_exist" : "session_not_started",
+            });
+          }
+          return {
+            exitCode: 0,
+            stdout: input.options.json
+              ? `${JSON.stringify({ threadId, ...result })}\n`
+              : `Linked thread ${threadId} to a Linear session on ${result.issue.identifier} (${result.issue.title}).\n${result.sessionUrl ?? result.issue.url}\n`,
           };
         },
       }),

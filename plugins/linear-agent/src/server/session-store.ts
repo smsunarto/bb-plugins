@@ -135,9 +135,13 @@ export interface SessionRow {
   lastActivityType: string | null;
   activityCount: number;
   error: string | null;
+  /** Who started the session: Linear (`created` event) or bb (`bb linear session start`). */
+  origin: SessionOrigin;
   createdAt: number;
   updatedAt: number;
 }
+
+export type SessionOrigin = "linear" | "bb";
 
 const BOOLEAN_COLUMNS = [
   "issueRead",
@@ -201,6 +205,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   lastActivityType: "last_activity_type",
   activityCount: "activity_count",
   error: "error",
+  origin: "origin",
   createdAt: "created_at",
   updatedAt: "updated_at",
 };
@@ -283,7 +288,9 @@ export const hasThread = (s: SessionRow) => s.state === "running" || s.state ===
 
 export function pendingWrites(s: SessionRow): string[] {
   const pending: string[] = [];
-  if (s.state === "new" && s.ackAt === null) pending.push("acknowledgement");
+  if ((s.state === "new" || s.origin === "bb") && s.ackAt === null) {
+    pending.push("acknowledgement");
+  }
   if (hasThread(s) && !s.linksSet) pending.push("thread link");
   if (hasThread(s) && !s.issueChecked) pending.push("issue move");
   if (s.finalBody !== null) {
@@ -299,9 +306,30 @@ const OWES_REPLY_SQL = `EXISTS (SELECT 1 FROM session_replies r
 const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (turn_state = 'open'
   OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
 /** `pendingWrites(s).length > 0`, for ordering: a session that owes Linear a write is listed first. */
-const PENDING_SQL = `(final_key IS NOT NULL OR (state = 'new' AND ack_at IS NULL)
+const PENDING_SQL = `(final_key IS NOT NULL OR ((state = 'new' OR origin = 'bb') AND ack_at IS NULL)
   OR (state IN ('running', 'ended') AND (links_set = 0 OR issue_checked = 0))
   OR (pr_url IS NOT NULL AND pr_linked = 0))`;
+
+/**
+ * A session bb is creating on an issue for one of its threads
+ * (outbound.ts): everything its row will hold, recorded before Linear
+ * answers, so a `created` webhook that arrives first is adopted for the
+ * thread instead of spawning another.
+ */
+export interface SessionClaim {
+  threadId: string;
+  organizationId: string;
+  issueId: string;
+  issueIdentifier: string;
+  issueTitle: string | null;
+  teamKey: string | null;
+  projectId: string;
+  environmentId: string | null;
+  threadUrl: string | null;
+  /** The thread's last event seq when the claim was made: the mirror reads after it. */
+  cursorSeq: number;
+  createdAt: number;
+}
 
 export type ReplayOutcome =
   | "retried"
@@ -345,6 +373,116 @@ function eventQueries(db: () => Database) {
         | { payload: string }
         | undefined;
       return row?.payload ?? null;
+    },
+  };
+}
+
+/**
+ * Claims (`SessionClaim`): sessions bb is creating on an issue for one of its
+ * threads (outbound.ts), and recording the session Linear made for one.
+ */
+function claimRows(db: () => Database) {
+  const claimColumns = `thread_id AS threadId, organization_id AS organizationId,
+    issue_id AS issueId, issue_identifier AS issueIdentifier, issue_title AS issueTitle,
+    team_key AS teamKey, project_id AS projectId, environment_id AS environmentId,
+    thread_url AS threadUrl, cursor_seq AS cursorSeq, created_at AS createdAt`;
+
+  return {
+    /**
+     * Records the session bb is about to create for `claim.threadId`. Fails
+     * (returns false) when the thread already has a claim in flight.
+     */
+    putClaim(claim: SessionClaim): boolean {
+      const result = db()
+        .prepare(
+          `INSERT INTO session_claims (thread_id, organization_id, issue_id, issue_identifier,
+            issue_title, team_key, project_id, environment_id, thread_url, cursor_seq, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id) DO NOTHING`,
+        )
+        .run(
+          claim.threadId,
+          claim.organizationId,
+          claim.issueId,
+          claim.issueIdentifier,
+          claim.issueTitle,
+          claim.teamKey,
+          claim.projectId,
+          claim.environmentId,
+          claim.threadUrl,
+          claim.cursorSeq,
+          claim.createdAt,
+        );
+      return result.changes === 1;
+    },
+
+    claim(threadId: string): SessionClaim | null {
+      return (
+        (db()
+          .prepare(`SELECT ${claimColumns} FROM session_claims WHERE thread_id = ?`)
+          .get(threadId) as SessionClaim | undefined) ?? null
+      );
+    },
+
+    /** The newest claim on the issue made at or after `since`. */
+    claimForIssue(organizationId: string, issueId: string, since: number): SessionClaim | null {
+      return (
+        (db()
+          .prepare(
+            `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
+              AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(organizationId, issueId, since) as SessionClaim | undefined) ?? null
+      );
+    },
+
+    dropClaim(threadId: string): void {
+      db().prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(threadId);
+    },
+
+    /**
+     * Records the session Linear created for a claim and removes the claim,
+     * in one transaction. The row starts `running` on the claim's thread,
+     * due for its first thought; the mirror reads after the claim's cursor.
+     * Returns false when the session was already recorded (the webhook or
+     * the create's answer got there first).
+     */
+    insertOutboundSession(
+      session: { sessionId: string; sessionUrl: string | null },
+      claim: SessionClaim,
+      now: number,
+    ): boolean {
+      const conn = db();
+      return conn.transaction(() => {
+        const result = conn
+          .prepare(
+            `INSERT INTO agent_sessions (
+              session_id, organization_id, event_seq, webhook_timestamp, session_url, issue_id,
+              issue_identifier, issue_title, team_key, state, origin, ack_due_at, project_id,
+              thread_id, environment_id, thread_url, cursor_seq, created_at, updated_at
+            ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, 'running', 'bb', ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (session_id) DO NOTHING`,
+          )
+          .run(
+            session.sessionId,
+            claim.organizationId,
+            now,
+            session.sessionUrl,
+            claim.issueId,
+            claim.issueIdentifier,
+            claim.issueTitle,
+            claim.teamKey,
+            now,
+            claim.projectId,
+            claim.threadId,
+            claim.environmentId,
+            claim.threadUrl,
+            claim.cursorSeq,
+            now,
+            now,
+          );
+        conn.prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(claim.threadId);
+        return result.changes === 1;
+      })();
     },
   };
 }
@@ -789,6 +927,7 @@ export function sessionQueries(db: () => Database) {
   return {
     ...eventQueries(db),
     ...sessionRows(db),
+    ...claimRows(db),
     ...mirrorQueries(db),
     ...metaQueries(db),
   };

@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+/**
+ * Phase 5: the linked-issue card (src/app/linked-issue.tsx). A thread with no
+ * linked issue shows nothing and reserves no space; a linked one shows its
+ * identifier and title at once, holds the state's place with a placeholder
+ * until Linear answers, then shows the state, or the last one marked stale,
+ * or that it is unavailable. Clicking opens bb's URL for the issue.
+ */
+import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, test } from "vitest";
+import {
+  LinkedIssueRow,
+  LinkedIssueSummary,
+  useLinkedIssueVisible,
+} from "../src/app/linked-issue.tsx";
+import { contract, type IssueStateRead, type LinkedIssue } from "../src/shared/contract.ts";
+
+afterEach(cleanup);
+
+const ISSUE: NonNullable<LinkedIssue> = {
+  identifier: "ENG-42",
+  title: "Fix the login redirect that sends users back to the sign-in page after they authenticate",
+  url: "https://linear.app/acme/issue/ENG-42",
+};
+const STARTED: IssueStateRead = {
+  state: { name: "In Progress", type: "started", color: "#f2c94c" },
+  stale: false,
+  error: null,
+};
+
+const props = { threadId: "thr_1", projectId: "proj_1", environment: null };
+const segmentProps = {
+  ...props,
+  segments: [{ key: "linear-agent/linked-issue", pluginId: "linear-agent" }],
+  isExpanded: false,
+  onToggle: () => {},
+  toggleRef: () => {},
+  collapseRef: () => {},
+};
+
+/** Handlers for the card's two reads; `state` may hold the answer back. */
+function rpc(linked: LinkedIssue, state: IssueStateRead | Promise<IssueStateRead> = STARTED) {
+  return {
+    linkedIssue: async () => linked,
+    issueState: async () => state,
+  };
+}
+
+describe("linked-issue card", () => {
+  test("registers one context item with a card row and a banner segment", async () => {
+    const app = await loadPluginApp(() => import("../src/app/app.tsx"));
+    expect(app.threadContextItems).toHaveLength(1);
+    const [item] = app.threadContextItems;
+    expect(item).toMatchObject({ id: "linked-issue", banner: { title: "Linear issue" } });
+    expect(item?.card).toEqual({ kind: "row", component: LinkedIssueRow });
+    expect(item?.banner?.summary).toBe(LinkedIssueSummary);
+    expect(item?.banner?.useVisible).toBe(useLinkedIssueVisible);
+    // No other slot: nothing mounts for threads without a linked issue.
+    expect(app.threadContextSegments).toHaveLength(0);
+    expect(app.threadContextCardRows).toHaveLength(0);
+  });
+
+  test("a thread with no linked issue renders nothing and is not visible", async () => {
+    const row = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(null),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await waitFor(() => expect(row.rpcCalls.map((c) => c.method)).toContain("linkedIssue"));
+    await act(async () => {});
+    expect(row.container.innerHTML).toBe("");
+    // Only the link read runs; the state is never asked from Linear.
+    expect(row.rpcCalls.map((c) => c.method)).toEqual(["linkedIssue"]);
+
+    function Probe() {
+      return <output data-testid="visible">{String(useLinkedIssueVisible(props))}</output>;
+    }
+    const probe = renderSlot(
+      { component: Probe },
+      {},
+      {
+        rpc: rpc(null),
+        experimental_rpcContract: contract,
+        pluginId: "linear-agent",
+      },
+    );
+    await waitFor(() => expect(probe.rpcCalls).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.getByTestId("visible").textContent).toBe("false");
+  });
+
+  test("a linked thread shows the issue at once, a placeholder for the state, then the state", async () => {
+    let answer!: (read: IssueStateRead) => void;
+    const held = new Promise<IssueStateRead>((resolve) => {
+      answer = resolve;
+    });
+    const row = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE, held),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await screen.findByText("ENG-42");
+    expect(screen.getByText(ISSUE.title!, { exact: false })).toBeTruthy();
+    expect(screen.getByTestId("linear-issue-state-loading")).toBeTruthy();
+    await act(async () => answer(STARTED));
+    await screen.findByText("In Progress");
+    expect(screen.queryByTestId("linear-issue-state-loading")).toBeNull();
+    // The label truncates on one line; the full text is the tooltip.
+    const label = screen.getByText("ENG-42").parentElement!;
+    expect(label.className).toContain("truncate");
+    expect(row.container.querySelector("[title]")?.getAttribute("title")).toContain(ISSUE.title);
+    fireEvent.click(screen.getByText("ENG-42"));
+    expect(row.navigateCalls).toContainEqual(
+      expect.objectContaining({ method: "openUrl", url: ISSUE.url }),
+    );
+  });
+
+  test("a failed read keeps the last state marked stale, or says it is unavailable", async () => {
+    renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE, { ...STARTED, stale: true, error: "Could not reach Linear." }),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await screen.findByText("In Progress (stale)");
+    cleanup();
+    renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE, { state: null, stale: false, error: "Linear is not installed in bb" }),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    const unavailable = await screen.findByText("State unavailable");
+    expect(unavailable.getAttribute("title")).toBe("Linear is not installed in bb");
+  });
+
+  test("the banner segment is one button with a 44 px target on phones", async () => {
+    const segment = renderSlot({ component: LinkedIssueSummary }, segmentProps, {
+      rpc: rpc(ISSUE),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    const button = await screen.findByTestId("linear-issue-segment");
+    await screen.findByText("In Progress");
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.className).toContain("max-md:pointer-coarse:min-h-11");
+    expect(button.className).toContain("whitespace-nowrap");
+    fireEvent.click(button);
+    expect(segment.navigateCalls).toContainEqual(
+      expect.objectContaining({ method: "openUrl", url: ISSUE.url }),
+    );
+  });
+});
