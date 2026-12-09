@@ -55,7 +55,13 @@ import { cx, plural } from "../format.ts";
 import { useGuide, useRewriteGuide, type GuideRead, type Rewrite } from "../guide-data.ts";
 import { useChangeReview } from "../review-data.ts";
 import { ViewerContext } from "../review-ui.tsx";
-import { COARSE_TARGET_CLASS, Hint, INLINE_HIT_CLASS, TEXT_LINK } from "../ui.tsx";
+import {
+  COARSE_TARGET_CLASS,
+  Hint,
+  INLINE_HIT_CLASS,
+  SECTION_LABEL_CLASS,
+  TEXT_LINK,
+} from "../ui.tsx";
 import { hasOpenComposer } from "./composer-drafts.ts";
 import {
   ColumnContext,
@@ -78,9 +84,6 @@ import { ReviewBar } from "./review-bar.tsx";
 import { useListWindow } from "./use-window.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
-
-const LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
 
 // ── The order ──────────────────────────────────────────────────────────
 
@@ -377,7 +380,7 @@ function GuideCallout({
           <p
             aria-hidden={status.dim}
             className={cx(
-              "m-0 text-[12px] leading-4 [overflow-wrap:anywhere] text-muted-foreground",
+              "m-0 text-xs leading-4 [overflow-wrap:anywhere] text-muted-foreground",
               status.dim && "opacity-50",
             )}
           >
@@ -426,7 +429,7 @@ function GuideNote({ status, phase, rewrite, pending, onAct }: StatusProps) {
       <p
         className={cx(
           // A reason can carry a long checkout path with no break opportunity.
-          "m-0 min-w-0 text-[12px] leading-4 [overflow-wrap:anywhere]",
+          "m-0 min-w-0 text-xs leading-4 [overflow-wrap:anywhere]",
           status.warning ? "text-warning" : "text-muted-foreground",
         )}
       >
@@ -472,7 +475,7 @@ function SummaryCard({ summary }: { summary: string }) {
         <CardHeader>
           <div className="flex items-center gap-2">
             <Sparkle />
-            <h2 className={LABEL}>Summary · written by bb</h2>
+            <h2 className={SECTION_LABEL_CLASS}>Summary · written by bb</h2>
           </div>
         </CardHeader>
         <CardContent>
@@ -518,7 +521,7 @@ const GroupIntro = memo(function GroupIntro({
         <>
           {/* One group is the whole list: "1 of 1" counts nothing. */}
           {total > 1 ? (
-            <span className="font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="font-mono text-xs leading-4 text-(--tertiary-foreground)">
               {index + 1} of {total}
               {first ? " · read this first" : null}
             </span>
@@ -530,7 +533,7 @@ const GroupIntro = memo(function GroupIntro({
       ) : (
         <div className="flex min-w-0 items-baseline gap-2">
           {total > 1 ? (
-            <span className="shrink-0 font-mono text-[12px] leading-6 text-(--tertiary-foreground)">
+            <span className="shrink-0 font-mono text-xs leading-6 text-(--tertiary-foreground)">
               {index + 1} of {total}
             </span>
           ) : null}
@@ -602,7 +605,7 @@ const OutlineFile = memo(function OutlineFile({
       data-path={file.path}
       onClick={() => onFile(file.path)}
       className={cx(
-        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border-0 ps-8 pe-2 text-start text-[12px] leading-4 hover:bg-surface-raised",
+        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border-0 ps-8 pe-2 text-start text-xs leading-4 hover:bg-surface-raised",
         current ? "bg-border-hairline" : "bg-transparent",
         viewed ? "opacity-60" : undefined,
       )}
@@ -722,14 +725,14 @@ const OutlineRow = memo(function OutlineRow({
         data-group={id}
         onClick={() => (expanded ? onCollapse() : onExpand(id))}
         className={cx(
-          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-[6px] border-0 p-2 text-start hover:bg-surface-raised",
+          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md border-0 p-2 text-start hover:bg-surface-raised",
           // Expanded, the current file under it carries the fill; two filled rows would merge.
           current && !expanded ? "bg-border-hairline" : "bg-transparent",
         )}
       >
         <span
           className={cx(
-            "w-4 shrink-0 font-mono text-[12px] leading-5",
+            "w-4 shrink-0 font-mono text-xs leading-5",
             done ? "text-success" : current ? "text-foreground" : "text-(--tertiary-foreground)",
           )}
         >
@@ -760,7 +763,7 @@ const OutlineRow = memo(function OutlineRow({
               />
               <span
                 className={cx(
-                  "text-[12px] leading-4",
+                  "text-xs leading-4",
                   current ? "text-muted-foreground" : "text-(--tertiary-foreground)",
                 )}
               >
@@ -825,7 +828,7 @@ const Outline = memo(function Outline({
       data-testid="sc-guide-outline"
       className="flex w-68 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain border-e border-solid border-border-hairline py-5 ps-8 pe-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      <h2 className={cx(LABEL, "px-2 pb-2")}>Read in this order</h2>
+      <h2 className={cx(SECTION_LABEL_CLASS, "px-2 pb-2")}>Read in this order</h2>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {resolved.groups.map((group, index) => (
           <OutlineRow
@@ -1042,7 +1045,7 @@ export const ViewedProgress = memo(function ViewedProgress({
   const share = Math.round((count / files.length) * 100);
   return (
     <span className="flex shrink-0 items-center gap-2" data-testid="sc-viewed-progress">
-      <span className="text-[12px] leading-4 text-(--tertiary-foreground) tabular-nums">
+      <span className="text-xs leading-4 text-(--tertiary-foreground) tabular-nums">
         {compact ? `${count}/${files.length}` : `${count} of ${files.length}`}
         <span className={compact ? "@max-sm:sr-only" : undefined}> viewed</span>
       </span>
@@ -1226,7 +1229,7 @@ function GuidedCards({
         ),
       )}
       {more ? (
-        <p className="m-0 text-[12px] leading-4 text-muted-foreground">
+        <p className="m-0 text-xs leading-4 text-muted-foreground">
           More files than bb lists here. Open the pull request on GitHub for the rest.
         </p>
       ) : null}

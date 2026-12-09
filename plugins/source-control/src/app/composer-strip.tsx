@@ -26,7 +26,7 @@ import {
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks } from "./pr-links.ts";
 import { cx } from "./format.ts";
-import { KEEP_COMPOSER_FOCUS, Pending } from "./ui.tsx";
+import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
@@ -153,51 +153,53 @@ export function StripSummary({
   const hasBranch = rest.some((part) => part.branch);
   const hasSiblings = segments.length > 1;
   return (
-    <span
-      data-bb-plugin="source-control"
-      data-testid="sc-strip"
-      className={cx(
-        "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
-        hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
-        STACKED,
-      )}
-      title={chips.map((chip) => chip.label).join(" · ") || undefined}
-    >
-      {first && (
-        <span
-          className={cx(
-            "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
-            first.tone,
-            LEAD_TOUCH,
-          )}
-        >
-          <Icon
-            name={leadIcon.name}
-            className={cx("size-3.5 shrink-0", leadIcon.tone)}
-            aria-hidden
-          />
-          <span className="min-w-0 truncate" title={first.text}>
-            {first.text}
-          </span>
-        </span>
-      )}
-      {rest.length > 0 && (
-        <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
-          {rest.map((part) => (
-            <span
-              key={part.text}
-              // Beside a branch, a count keeps its width and the branch truncates.
-              className={cx(
-                part.tone,
-                part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
-              )}
-            >
-              {part.text}
+    <SourceControlTooltips>
+      <span
+        data-bb-plugin="source-control"
+        data-testid="sc-strip"
+        className={cx(
+          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden px-2 py-1 text-xs leading-4 whitespace-nowrap",
+          hasSiblings && "max-w-2/3 @max-[34rem]/promptbox-shell:max-w-1/2",
+          STACKED,
+        )}
+        title={chips.map((chip) => chip.label).join(" · ") || undefined}
+      >
+        {first && (
+          <span
+            className={cx(
+              "flex max-w-full min-w-0 shrink-0 items-center gap-1.5",
+              first.tone,
+              LEAD_TOUCH,
+            )}
+          >
+            <Icon
+              name={leadIcon.name}
+              className={cx("size-3.5 shrink-0", leadIcon.tone)}
+              aria-hidden
+            />
+            <span className="min-w-0 truncate" title={first.text}>
+              {first.text}
             </span>
-          ))}
-        </span>
-      )}
-    </span>
+          </span>
+        )}
+        {rest.length > 0 && (
+          <span className="flex max-w-full min-w-0 items-center gap-1.5 overflow-hidden @max-[34rem]/promptbox-shell:self-stretch">
+            {rest.map((part) => (
+              <span
+                key={part.text}
+                // Beside a branch, a count keeps its width and the branch truncates.
+                className={cx(
+                  part.tone,
+                  part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
+                )}
+              >
+                {part.text}
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
+    </SourceControlTooltips>
   );
 }
 
@@ -210,11 +212,20 @@ export function StripAction({
   const summary = stripSummary(row);
   if (!summary || row?.state !== "checkout") return null;
   const kind = primaryAction(summary)?.kind;
-  if (kind === "ship") return <StripShip key={threadId} threadId={threadId} />;
+  if (kind === "ship")
+    return (
+      <SourceControlTooltips>
+        <StripShip key={threadId} threadId={threadId} />
+      </SourceControlTooltips>
+    );
   // Leave Mark ready to bb's pull request segment when it shows, so the strip has one.
   const bbMarksReady = segments.some((segment) => segment.key === PULL_REQUEST_SEGMENT);
   if (kind === "markReady" && !bbMarksReady)
-    return <StripMarkReady key={threadId} threadId={threadId} summary={summary} />;
+    return (
+      <SourceControlTooltips>
+        <StripMarkReady key={threadId} threadId={threadId} summary={summary} />
+      </SourceControlTooltips>
+    );
   return null;
 }
 
@@ -223,7 +234,7 @@ function StripMessage({ text, failed = true }: { text: string | null; failed?: b
   return text ? (
     <output
       className={cx(
-        "max-w-60 truncate text-[12px] leading-4",
+        "max-w-60 truncate text-xs leading-4",
         // Stacked, it wraps to two lines in a narrow column beside the button.
         "@max-[34rem]/promptbox-shell:line-clamp-2 @max-[34rem]/promptbox-shell:max-w-32 @max-[34rem]/promptbox-shell:whitespace-normal",
         failed ? "text-warning" : "text-muted-foreground",

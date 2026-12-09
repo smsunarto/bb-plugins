@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { getSingularPatch } from "@pierre/diffs";
 import { describe, expect, test } from "vitest";
+import { readPatchFixture } from "../../test/patch-fixtures.ts";
 import {
   MAX_FILE_PATCH_CHARS,
   MAX_PATCH_FILES,
@@ -10,11 +9,10 @@ import {
 } from "./patch-file.ts";
 import { quotedPath } from "./quoted-path.ts";
 
-const FIXTURES = join(import.meta.dirname, "../../test/fixtures/patch-file");
 const START =
   "Line 1 isn't the start of a git diff, git log, git format-patch or diff -u, the forms the diff view draws.";
 const BIN = "Line 1 is a binary record outside a git diff, which the diff view doesn't draw.";
-const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8");
+const fixture = (name: string) => readPatchFixture(name);
 
 /** The read of a patch the diff view must accept. */
 function parsed(text: string): PatchFile {

@@ -17,13 +17,18 @@ import { useKeepPageOnEscape } from "./escape.ts";
 import { ChangesList } from "./page/changes-nav.tsx";
 import { usePagePhoneList } from "./page/phone-list.ts";
 import { ReviewPage } from "./page/review-page.tsx";
+import { SourceControlTooltips } from "./ui.tsx";
 
 type PanelProps = { subPath: string };
 
 /** The nav panel's page: the selected Change's review. Escape never leaves it. */
 export function ReviewPanel({ subPath }: PanelProps) {
   useKeepPageOnEscape();
-  return <ReviewPage subPath={subPath} />;
+  return (
+    <SourceControlTooltips>
+      <ReviewPage subPath={subPath} />
+    </SourceControlTooltips>
+  );
 }
 
 /**
@@ -41,9 +46,11 @@ export function ReviewSidebar({ subPath }: PanelProps) {
   // Only a drawer with the list in it has anything to fill the column with.
   useSidebarColumnFill(root, compact && !pageList);
   return (
-    <div ref={root} className="flex min-h-0 min-w-0 flex-col">
-      {pageList ? null : <ChangesList subPath={subPath} variant="nav" drawer={compact} />}
-    </div>
+    <SourceControlTooltips>
+      <div ref={root} className="flex min-h-0 min-w-0 flex-col">
+        {pageList ? null : <ChangesList subPath={subPath} variant="nav" drawer={compact} />}
+      </div>
+    </SourceControlTooltips>
   );
 }
 

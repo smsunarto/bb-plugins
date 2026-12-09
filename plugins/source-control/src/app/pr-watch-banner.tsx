@@ -21,7 +21,6 @@ import { prKey, type PrWatchView, type WatchCheck } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { cx, plural, shortAge, shortId } from "./format.ts";
 import { CheckIcon } from "./page/icons.tsx";
-import { useNow } from "./page/hooks.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import {
@@ -30,6 +29,8 @@ import {
   COARSE_TARGET_CLASS,
   Hint,
   KEEP_COMPOSER_FOCUS,
+  RelativeAge,
+  SourceControlTooltips,
 } from "./ui.tsx";
 import { usePageVisible } from "./surface-active.ts";
 import { surface } from "@bb-plugins/ui/surface";
@@ -99,7 +100,11 @@ const OUTCOME: Record<CheckState, "passed" | "failed" | "pending" | "skipped"> =
 /** The composer banner. Only a thread's own composer has watches to show. */
 export function PrWatchBanner() {
   const { scope } = useComposer();
-  return scope.kind === "thread" ? <PrWatchCard threadId={scope.threadId} /> : null;
+  return scope.kind === "thread" ? (
+    <SourceControlTooltips>
+      <PrWatchCard threadId={scope.threadId} />
+    </SourceControlTooltips>
+  ) : null;
 }
 
 function PrWatchCard({ threadId }: { threadId: string }) {
@@ -229,20 +234,23 @@ function WatchedPullRequest({ threadId, watch }: { threadId: string; watch: PrWa
 
 function WatchDetails({ watch, active }: { watch: PrWatchView; active: boolean }) {
   const pageVisible = usePageVisible();
-  const now = useNow(60_000, active && pageVisible);
   const key = prKey(watch.ref);
   const notes = [
     `head ${shortId(watch.checks.headRefOid)}`,
     watch.mergeState === "DIRTY" ? "conflicts with base" : null,
     watch.mergeState === "BEHIND" ? "behind base" : null,
     watch.ended ? "watch ended" : null,
-    `read ${shortAge(watch.polledAt, Math.max(now, Date.parse(watch.polledAt)))}`,
   ].filter(Boolean);
   const { checks } = watch.checks;
   return (
     <div className="flex min-w-0 flex-col px-1 py-1.5">
       <p className="m-0 min-w-0 truncate ps-2 text-[11px] text-muted-foreground" translate="no">
         {notes.join(" · ")}
+        {" · read "}
+        <RelativeAge
+          active={active && pageVisible}
+          render={(now) => shortAge(watch.polledAt, Math.max(now, Date.parse(watch.polledAt)))}
+        />
       </p>
       {watch.error ? (
         <p className="m-0 flex min-w-0 items-center gap-1 px-2 text-[11px] text-warning">
@@ -269,8 +277,7 @@ function WatchDetails({ watch, active }: { watch: PrWatchView; active: boolean }
               className={cx(
                 "flex min-h-6 min-w-0 items-center gap-1.5 rounded-sm px-2",
                 COARSE_ROW_CLASS,
-                check.state === "failure" &&
-                  "bg-[color-mix(in_oklab,var(--destructive)_10%,transparent)]",
+                check.state === "failure" && "bg-destructive/10",
               )}
             >
               <CheckIcon outcome={OUTCOME[check.state]} size={14} />

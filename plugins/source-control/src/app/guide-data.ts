@@ -15,7 +15,9 @@ import {
   experimental_useRpcMutation as useRpcMutation,
 } from "@get-bb/plugin-sdk/app";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -168,29 +170,43 @@ export type GuideRead = {
   refetch(): Promise<void>;
 };
 
+export type SharedGuide = { key: ChangeKey; read: GuideRead };
+
+/** Provided once per open Change by Review so descendants share one guide query and pending-viewed overlay. */
+export const ChangeGuideContext = createContext<SharedGuide | null>(null);
+
 /** The Change's guide with the reader's unconfirmed viewed marks applied. Never starts a run. */
 export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
-  const keys = useMemo(() => (key ? [key] : NO_KEYS), [key]);
+  const shared = useContext(ChangeGuideContext);
+  const fromContext = shared !== null && key !== null && shared.key === key;
+  const ownKey = fromContext ? null : key;
+  const keys = useMemo(() => (ownKey ? [ownKey] : NO_KEYS), [ownKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "guideForChange",
     keys,
-    enabled: enabled && key !== null,
+    enabled: enabled && ownKey !== null,
   });
-  const read = key ? query.data?.[key] : undefined;
-  const subscribe = useCallback((listener: () => void) => subscribeKey(key, listener), [key]);
-  const getSnapshot = useCallback(() => (key ? pendingSnapshots.get(key) : undefined), [key]);
+  const read = ownKey ? query.data?.[ownKey] : undefined;
+  const subscribe = useCallback((listener: () => void) => subscribeKey(ownKey, listener), [ownKey]);
+  const getSnapshot = useCallback(
+    () => (ownKey ? pendingSnapshots.get(ownKey) : undefined),
+    [ownKey],
+  );
   const pending = useSyncExternalStore(subscribe, getSnapshot);
   // A read that shows a pending mark as the reader left it confirms it.
   useLayoutEffect(() => {
-    if (!key || !read || !pending) return;
-    confirmPending(key, read);
-  }, [key, read, pending]);
-  const view = useMemo(() => withPending(read, pending), [read, pending]);
+    if (!ownKey || !read || !pending) return;
+    confirmPending(ownKey, read);
+  }, [ownKey, read, pending]);
+  const view = useMemo(
+    () => (ownKey ? withPending(read, pending) : undefined),
+    [ownKey, read, pending],
+  );
   const { refetch } = query;
   const retry = useCallback(() => refetch(), [refetch]);
   const error = view === undefined && query.error ? query.error.message : null;
-  return useMemo(
+  const own = useMemo(
     () => ({
       view,
       error,
@@ -198,6 +214,7 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
     }),
     [view, error, retry],
   );
+  return fromContext ? shared.read : own;
 }
 
 export type ViewedActions = {

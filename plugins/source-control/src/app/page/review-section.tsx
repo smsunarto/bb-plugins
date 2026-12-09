@@ -49,14 +49,17 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Item } from "@bb-plugins/ui/item";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
-import { INLINE_HIT_CLASS, ReasonHint, TEXT_LINK } from "../ui.tsx";
+import {
+  INLINE_HIT_CLASS,
+  ReasonHint,
+  RelativeAge,
+  SECTION_LABEL_CLASS,
+  TEXT_LINK,
+} from "../ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { useNow } from "./hooks.ts";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 
-const RAIL_LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
-const NOTE = "m-0 px-2 text-[12px] leading-4 text-muted-foreground";
+const NOTE = "m-0 px-2 text-xs leading-4 text-muted-foreground";
 
 // ── bb's run ───────────────────────────────────────────────────────────
 
@@ -243,7 +246,6 @@ function SlopCopStatus({
     method: "runPullRequestAgain",
   });
   const [message, setMessage] = useState<string | null>(null);
-  const now = useNow();
   const onRun = () => {
     setMessage(null);
     again.mutate(input).then(
@@ -294,7 +296,13 @@ function SlopCopStatus({
       <>
         <RunGlyph state="done" />
         <span className={quiet}>
-          {state.finishedAt ? `Done ${shortAge(state.finishedAt, now)} ago` : "Done"}
+          {state.finishedAt ? (
+            <>
+              Done <RelativeAge render={(now) => shortAge(state.finishedAt!, now)} /> ago
+            </>
+          ) : (
+            "Done"
+          )}
         </span>
       </>
     );
@@ -334,7 +342,7 @@ function GroupHeader({
       ) : (
         <BotMark />
       )}
-      <span className="shrink-0 text-[12px] leading-4 font-semibold whitespace-pre text-muted-foreground">
+      <span className="shrink-0 text-xs leading-4 font-semibold whitespace-pre text-muted-foreground">
         {group.label}
       </span>
       <Badge variant="count">{count}</Badge>
@@ -398,7 +406,7 @@ const ItemRow = memo(function ItemRow({
           <span className="flex min-w-0 items-center gap-2">
             {fixing ? (
               <span
-                className="shrink-0 text-[12px] leading-4 text-warning"
+                className="shrink-0 text-xs leading-4 text-warning"
                 data-testid="sc-review-fixing"
               >
                 Agent working
@@ -406,7 +414,7 @@ const ItemRow = memo(function ItemRow({
             ) : item.priority !== null ? (
               <PriorityChip priority={item.priority} />
             ) : null}
-            <span className="min-w-0 truncate font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="min-w-0 truncate font-mono text-xs leading-4 text-(--tertiary-foreground)">
               {placeLabel(item.anchor)}
             </span>
             {item.origin.kind === "reader" ? (
@@ -462,7 +470,7 @@ const DraftRow = memo(function DraftRow({
             {title}
           </span>
           <span className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 truncate font-mono text-[12px] leading-4 text-(--tertiary-foreground)">
+            <span className="min-w-0 truncate font-mono text-xs leading-4 text-(--tertiary-foreground)">
               {placeLabel(draft.anchor)}
             </span>
             <span
@@ -569,7 +577,7 @@ function ReviewUnread({ error, refetch }: { error: string | null; refetch: () =>
           <Button
             variant="link"
             size="sm"
-            className={cx(TEXT_LINK, "relative text-[12px] font-medium", INLINE_HIT_CLASS)}
+            className={cx(TEXT_LINK, "relative text-xs font-medium", INLINE_HIT_CLASS)}
             onClick={refetch}
           >
             Try again
@@ -627,7 +635,7 @@ function SelectionBar({
       </Button>
       {summary ? (
         <span
-          className="min-w-0 truncate text-[12px] leading-4 text-(--tertiary-foreground)"
+          className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)"
           data-testid="sc-review-selection"
         >
           {summary}
@@ -723,9 +731,9 @@ export const ReviewSection = memo(function ReviewSection({
         </div>
       ) : null}
       <div className="flex items-baseline justify-between gap-2 pb-2">
-        <h2 className={RAIL_LABEL}>Review</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Review</h2>
         {counts ? (
-          <span className="text-[12px] leading-4 text-(--tertiary-foreground)">{counts}</span>
+          <span className="text-xs leading-4 text-(--tertiary-foreground)">{counts}</span>
         ) : null}
       </div>
       {body}

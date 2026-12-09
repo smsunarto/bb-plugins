@@ -23,7 +23,7 @@ import { Card, CardContent } from "@bb-plugins/ui/card";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
-import { useNow } from "./hooks.ts";
+import { RelativeAge, SECTION_LABEL_CLASS } from "../ui.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 
@@ -54,7 +54,11 @@ export function subject(message: string): string {
 function Timestamp({ iso, now }: { iso: string; now?: number }) {
   return (
     <time dateTime={iso} title={absoluteTime(iso)}>
-      {relativeTime(iso, now)}
+      {now !== undefined ? (
+        relativeTime(iso, now)
+      ) : (
+        <RelativeAge render={(t) => relativeTime(iso, t)} />
+      )}
     </time>
   );
 }
@@ -112,7 +116,7 @@ function Who({ login, avatarUrl }: { login: string; avatarUrl: string | null }) 
 const GHOST = { login: "ghost", avatarUrl: null };
 
 /** A comment or review is a card with its body. Commits and events are one quiet line each. */
-function TimelineEntry({ item, now }: { item: TimelineItem; now: number }) {
+function TimelineEntry({ item }: { item: TimelineItem }) {
   switch (item.kind) {
     case "comment":
       return (
@@ -121,7 +125,7 @@ function TimelineEntry({ item, now }: { item: TimelineItem; now: number }) {
             <Who {...(item.author ?? GHOST)} />
             commented
             <span className="ms-auto">
-              <When at={item.createdAt} href={item.url} now={now} />
+              <When at={item.createdAt} href={item.url} />
             </span>
           </header>
           <PrMarkdown
@@ -149,7 +153,7 @@ function TimelineEntry({ item, now }: { item: TimelineItem; now: number }) {
             ) : null}
             <span className="ms-auto flex items-center gap-1">
               <ReviewStateBadge state={item.state} />
-              <When at={item.createdAt} href={item.url} now={now} />
+              <When at={item.createdAt} href={item.url} />
             </span>
           </header>
           {body ? (
@@ -168,7 +172,6 @@ function TimelineEntry({ item, now }: { item: TimelineItem; now: number }) {
           message={item.message}
           author={item.author?.login ?? null}
           createdAt={item.createdAt}
-          now={now}
         />
       );
     case "event":
@@ -180,7 +183,7 @@ function TimelineEntry({ item, now }: { item: TimelineItem; now: number }) {
           ) : null}
           {item.text}
           <span className="ms-auto shrink-0">
-            <When at={item.createdAt} now={now} />
+            <When at={item.createdAt} />
           </span>
         </p>
       );
@@ -222,7 +225,7 @@ export function CommitLine({
   );
 }
 
-function Activity({ items, now }: { items: readonly TimelineItem[]; now: number }) {
+function Activity({ items }: { items: readonly TimelineItem[] }) {
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className="min-w-0" data-testid="sc-conversation">
@@ -237,7 +240,7 @@ function Activity({ items, now }: { items: readonly TimelineItem[]; now: number 
         <ol className="m-0 flex list-none flex-col gap-2 p-0">
           {items.map((item) => (
             <li key={item.id} className="min-w-0">
-              <TimelineEntry item={item} now={now} />
+              <TimelineEntry item={item} />
             </li>
           ))}
         </ol>
@@ -257,20 +260,12 @@ function useConversation(changeKey: ChangeKey) {
 
 /** Why the conversation shown is an earlier read, and how old it is. */
 function StaleNote({ stale, readAt }: { stale: Problem; readAt: number }) {
-  const now = useNow();
   return (
-    <p
-      className="m-0 text-[12px] leading-4 text-muted-foreground"
-      data-testid="sc-conversation-stale"
-    >
-      {describeProblem(stale)} {readAgo(readAt, now)}.
+    <p className="m-0 text-xs leading-4 text-muted-foreground" data-testid="sc-conversation-stale">
+      {describeProblem(stale)} <RelativeAge render={(now) => readAgo(readAt, now)} />.
     </p>
   );
 }
-
-/** The Overview's section label, as guided-view's "Read in this order". */
-const SECTION_LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
 
 /** Height ceiling (`max-h-64` = 256px) past which a description starts clipped so the guide stays in view. */
 const DESCRIPTION_MAX_HEIGHT = 256;
@@ -301,7 +296,6 @@ const DESCRIPTION_TYPOGRAPHY = [
 
 /** The pull request's description as GitHub's opening post: its author, when, and the body. */
 function DescriptionCard({ description }: { description: Description }) {
-  const now = useNow();
   const body = description.body.trim();
   const contentRef = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<{ body: string; overflow: boolean } | null>(null);
@@ -329,17 +323,17 @@ function DescriptionCard({ description }: { description: Description }) {
     <article
       aria-label="Description"
       data-testid="sc-description"
-      className="rounded-lg border border-solid border-border bg-card text-[12px] leading-4"
+      className="rounded-lg border border-solid border-border bg-card text-xs leading-4"
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3">
-        <h2 className={SECTION_LABEL}>Description</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Description</h2>
         <span className="ms-auto flex min-w-0 items-center gap-1 text-muted-foreground">
           <GitHubAvatar login={author.login} url={author.avatarUrl} className="size-4" />
           <span className="truncate font-medium text-foreground" title={author.login}>
             {author.login}
           </span>
           <span aria-hidden>·</span>
-          <When at={description.createdAt} href={description.url} now={now} />
+          <When at={description.createdAt} href={description.url} />
         </span>
       </header>
       {body ? (
@@ -423,7 +417,6 @@ export function PullRequestDescription({ changeKey }: { changeKey: ChangeKey }) 
 // ── The tab ────────────────────────────────────────────────────────────
 
 function Timeline({ changeKey }: { changeKey: ChangeKey }) {
-  const now = useNow();
   const query = useConversation(changeKey);
   const answer = query.data;
   if (answer === undefined)
@@ -449,7 +442,7 @@ function Timeline({ changeKey }: { changeKey: ChangeKey }) {
   return (
     <>
       {answer.stale ? <StaleNote stale={answer.stale} readAt={answer.readAt} /> : null}
-      <Activity items={answer.items} now={now} />
+      <Activity items={answer.items} />
     </>
   );
 }
@@ -470,7 +463,7 @@ export function ConversationView({
     <ReviewScroller
       bar={bar}
       className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-[12px] leading-4 @3xl:px-6"
+      contentClassName="flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-xs leading-4 @3xl:px-6"
     >
       {lead}
       {hasPullRequest ? (

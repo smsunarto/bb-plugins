@@ -35,7 +35,7 @@ import { COARSE_TARGET_CLASS, Pending, RETRY_ROW_CLASS, RetryButton } from "./ui
 export type GroupItem = { id: string; entry: GroupEntry } | { id: string; note: ReactNode };
 
 const FOOTER =
-  "flex w-full max-w-[576px] min-w-0 flex-col gap-2 rounded-[8px] border border-solid border-border bg-background px-3 py-2 text-[12px] leading-4 text-foreground";
+  "flex w-full max-w-[576px] min-w-0 flex-col gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-xs leading-4 text-foreground";
 
 /** Where the card's pull requests stand, as each one's own card reads it now. */
 type GroupStatus =
@@ -373,7 +373,7 @@ export function ChangeGroup({
       aria-label={plural(items.length, "change")}
       className="my-2 flex w-full min-w-0 flex-col"
     >
-      <span className="text-[12px] leading-4 font-medium text-muted-foreground">
+      <span className="text-xs leading-4 font-medium text-muted-foreground">
         {plural(items.length, "change")}
       </span>
       {items.map((item) =>

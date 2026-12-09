@@ -5,23 +5,25 @@
  * counted in a card. The reviewer's variations of each fixture draw only
  * what the strict reading lists, file for file.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { brotliDecompressSync } from "node:zlib";
 import { expect, test } from "vitest";
+import {
+  PATCH_FIXTURES_DIR,
+  listPatchFixtures,
+  readPatchFixture,
+} from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import { parsePatch } from "./file-cards.tsx";
 import { MAX_PATCH_BYTES, NOT_UTF8, readCapped, undrawableFile } from "./patch-file-opener.tsx";
 
-const FIXTURES = join(import.meta.dirname, "../../test/fixtures/patch-file");
-const all = readdirSync(FIXTURES, { recursive: true, encoding: "utf8" }).filter((name) =>
-  /\.(?:patch|diff)$/.test(name),
-);
+const all = listPatchFixtures();
 /** Real output from this repository, kept as a regression sample: tested below, not mutated. */
 const REAL = "real/corpus/";
 const corpus = all
   .filter((name) => !name.startsWith(REAL))
-  .map((name) => ({ name, text: readFileSync(join(FIXTURES, name), "utf8") }));
+  .map((name) => ({ name, text: readPatchFixture(name) }));
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const INSERTS = [
   "+x",
@@ -374,16 +376,17 @@ test("every git show, git format-patch and git diff of 20 commits from this repo
   const real = all.filter((name) => name.startsWith(REAL));
   expect(real.length).toBe(60);
   for (const name of real) {
-    const read = readPatchFile(readFileSync(join(FIXTURES, name), "utf8"));
+    const text = readPatchFixture(name);
+    const read = readPatchFile(text);
     if (!read.ok) throw new Error(`${name}: ${read.reason}`);
     expect(undrawableFile(read.read), name).toBeNull();
-    checkFaithful(readFileSync(join(FIXTURES, name), "utf8"));
+    checkFaithful(text);
   }
 });
 
 test("the review's 302 real patches draw or fall back at the byte decoder", async () => {
   // The original review bytes, stored as base64 inside Brotli so this also runs in shallow checkouts.
-  const archive = readFileSync(join(FIXTURES, "real/review-corpus.json.br"));
+  const archive = readFileSync(join(PATCH_FIXTURES_DIR, "real/review-corpus.json.br"));
   const inputs: Record<string, string> = JSON.parse(brotliDecompressSync(archive).toString());
   const fallback: string[] = [];
   let draws = 0;

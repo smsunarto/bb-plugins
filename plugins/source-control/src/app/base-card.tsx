@@ -7,14 +7,20 @@
  * since history under a commit never changes.
  */
 import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { describeProblem, type Target } from "../core/change.ts";
 import { BASE_HISTORY_MAX, BASE_HISTORY_PAGE, type BaseCommit } from "../core/history.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { absoluteTime, cx, shortAge, shortId } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
-import { COARSE_ROW_CLASS, COARSE_TARGET_CLASS, DISCLOSURE, DisclosureChevron } from "./ui.tsx";
+import {
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  DISCLOSURE,
+  DisclosureChevron,
+  RelativeAge,
+} from "./ui.tsx";
 import { useActive } from "./surface-active.ts";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -32,7 +38,7 @@ function useHistoryWindow(from: string) {
   return { limit, grow };
 }
 
-function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
+function CommitRow({ commit }: { commit: BaseCommit }) {
   return (
     <li
       className="min-w-0 border-t border-border-hairline px-1 first:border-t-0"
@@ -40,7 +46,7 @@ function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
     >
       <Item size="row" className="min-w-0">
         <span
-          className="min-w-0 flex-1 truncate text-[12px] leading-4 text-foreground"
+          className="min-w-0 flex-1 truncate text-xs leading-4 text-foreground"
           title={commit.subject}
         >
           {commit.subject || "(no message)"}
@@ -56,7 +62,7 @@ function CommitRow({ commit, now }: { commit: BaseCommit; now: number }) {
           dateTime={commit.createdAt}
           title={absoluteTime(commit.createdAt)}
         >
-          {shortAge(commit.createdAt, now)}
+          <RelativeAge every={30_000} render={(now) => shortAge(commit.createdAt, now)} />
         </time>
       </Item>
     </li>
@@ -81,7 +87,7 @@ function HistoryProblem({
         bordered && "border-t border-border-hairline",
       )}
     >
-      <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">{message}</p>
+      <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground">{message}</p>
       <CompactButton
         size="sm"
         variant="outline"
@@ -137,7 +143,7 @@ function HistoryFooter({
   );
 }
 
-function History({ threadId, from, now }: { threadId: string; from: string; now: number }) {
+function History({ threadId, from }: { threadId: string; from: string }) {
   const active = useActive();
   const { limit, grow } = useHistoryWindow(from);
   const query = useRpcQuery({
@@ -186,7 +192,7 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
       ) : (
         <ul className="m-0 list-none p-0" aria-label="Before the common base">
           {commits.map((commit) => (
-            <CommitRow key={commit.id} commit={commit} now={now} />
+            <CommitRow key={commit.id} commit={commit} />
           ))}
         </ul>
       )}
@@ -203,15 +209,13 @@ function History({ threadId, from, now }: { threadId: string; from: string; now:
 }
 
 /** A folded card under the branches: the common base, and the target's history on request. */
-export function BaseCard({
+export const BaseCard = memo(function BaseCard({
   threadId,
   target,
-  now,
   className,
 }: {
   threadId: string;
   target: Target & { base: NonNullable<Target["base"]> };
-  now: number;
   className: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -239,7 +243,11 @@ export function BaseCard({
                 </code>
                 {target.lastFetched ? (
                   <span className="shrink-0 whitespace-nowrap">
-                    · fetched {shortAge(target.lastFetched, now)}
+                    · fetched{" "}
+                    <RelativeAge
+                      every={30_000}
+                      render={(now) => shortAge(target.lastFetched!, now)}
+                    />
                   </span>
                 ) : null}
               </span>
@@ -250,9 +258,9 @@ export function BaseCard({
           <p className="m-0 px-3 pt-2 pb-1 text-[11px] leading-4 font-medium text-muted-foreground">
             Before the common base
           </p>
-          <History threadId={threadId} from={base.id} now={now} />
+          <History threadId={threadId} from={base.id} />
         </CollapsibleContent>
       </section>
     </Collapsible>
   );
-}
+});

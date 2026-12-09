@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useRef, useState } from "react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   resetEscapeLayers,
   useEscapeLayer,
@@ -302,4 +302,53 @@ test("the open page keeps an unclaimed Escape from its own focus or none, and le
   expect(left).toEqual([outside, document.body]);
   window.removeEventListener("keydown", back);
   document.removeEventListener("keydown", onToolbar);
+});
+
+test("static non-popup role=listbox and role=menu do not block Escape, while open Radix popups inside ROOT do", () => {
+  const view = render(
+    <div data-bb-plugin="source-control">
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- testing static ARIA listbox */}
+      <div role="listbox">Static list</div>
+      <div role="menu">Static menu</div>
+      <Layer name="dialog" modal />
+    </div>,
+  );
+  fireEvent.click(view.getByText("Open dialog"));
+  // Static listbox/menu without data-state="open" must not block Escape.
+  expect(escape()).toBe(false);
+  expect(view.queryByTestId("dialog")).toBeNull();
+
+  // Reopen, then mount an open Radix popup inside the plugin root (e.g. inside AskPanel).
+  fireEvent.click(view.getByText("Open dialog"));
+  const popup = document.createElement("div");
+  popup.setAttribute("data-radix-popper-content-wrapper", "");
+  view.getByTestId("dialog").append(popup);
+  expect(escape()).toBe(true);
+  expect(view.getByTestId("dialog")).toBeTruthy();
+  popup.remove();
+  expect(escape()).toBe(false);
+  expect(view.queryByTestId("dialog")).toBeNull();
+});
+
+test("global keydown and focusin listeners are removed once all useEscapeLayer instances unmount", () => {
+  const addWin = vi.spyOn(window, "addEventListener");
+  const removeWin = vi.spyOn(window, "removeEventListener");
+  const addDoc = vi.spyOn(document, "addEventListener");
+  const removeDoc = vi.spyOn(document, "removeEventListener");
+  try {
+    const first = render(<Layer name="one" />);
+    const second = render(<Layer name="two" />);
+    expect(addWin.mock.calls.filter(([type]) => type === "keydown")).toHaveLength(1);
+    expect(addDoc.mock.calls.filter(([type]) => type === "focusin")).toHaveLength(1);
+    first.unmount();
+    expect(removeWin.mock.calls.filter(([type]) => type === "keydown")).toHaveLength(0);
+    second.unmount();
+    expect(removeWin.mock.calls.filter(([type]) => type === "keydown")).toHaveLength(1);
+    expect(removeDoc.mock.calls.filter(([type]) => type === "focusin")).toHaveLength(1);
+  } finally {
+    addWin.mockRestore();
+    removeWin.mockRestore();
+    addDoc.mockRestore();
+    removeDoc.mockRestore();
+  }
 });

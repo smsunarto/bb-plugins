@@ -12,7 +12,7 @@ import {
   experimental_useTabVisible as useTabVisible,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   describeProblem,
   forgeIsBehind,
@@ -43,7 +43,6 @@ import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
-import { useNow } from "./page/hooks.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -79,15 +78,17 @@ import {
   INLINE_HIT_CLASS,
   OpenOnGitHub,
   Pending,
+  RelativeAge,
+  SourceControlTooltips,
 } from "./ui.tsx";
 import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";
 import { HistoryCard } from "./history.tsx";
 import { OtherMachinesCard } from "./other-machines.tsx";
-import { CARD, StackLane, UncommittedCard } from "./workspace-lane.tsx";
+import { CARD, StackLane, UncommittedCard, stackHolds } from "./workspace-lane.tsx";
 import { attentionChips, summarize } from "../core/status.ts";
 import { Chips, usePullRequestActions } from "./status.tsx";
-import { SurfaceActive, useActive, useSurfaceActive } from "./surface-active.ts";
+import { SurfaceActive, useSurfaceActive } from "./surface-active.ts";
 
 export function ChangesTab({ threadId }: { threadId: string }) {
   const visible = useTabVisible();
@@ -114,17 +115,19 @@ export function ChangesTab({ threadId }: { threadId: string }) {
   // A hidden tab stays mounted on its snapshot; only an active one ticks and polls.
   const active = useSurfaceActive(visible);
   return (
-    <SurfaceActive.Provider value={active}>
-      <ChangesView
-        key={threadId}
-        threadId={threadId}
-        row={row}
-        live={fromRead}
-        readError={readError}
-        refetching={query.isFetching}
-        onRefetch={onRefetch}
-      />
-    </SurfaceActive.Provider>
+    <SourceControlTooltips>
+      <SurfaceActive.Provider value={active}>
+        <ChangesView
+          key={threadId}
+          threadId={threadId}
+          row={row}
+          live={fromRead}
+          readError={readError}
+          refetching={query.isFetching}
+          onRefetch={onRefetch}
+        />
+      </SurfaceActive.Provider>
+    </SourceControlTooltips>
   );
 }
 
@@ -135,10 +138,11 @@ type Vcs = ReturnType<typeof useVcsActions>;
  * A live, healthy read shows none: the server publishes only changes, so the
  * age of an unchanged read is the age of its last change.
  */
-function readStateText(view: TabView, reading: boolean, live: boolean, now: number): string | null {
+function readStateNode(view: TabView, reading: boolean, live: boolean): ReactNode {
   if (view.kind === "loading" || reading) return "Reading…";
   if (view.kind !== "ready" || (live && !view.stale)) return null;
-  return readAgo(view.readAt, now);
+  const { readAt } = view;
+  return <RelativeAge every={30_000} render={(now) => readAgo(readAt, now)} />;
 }
 
 /** The one host gate (plan §3): every host-bound control and write reads it. */
@@ -212,7 +216,6 @@ function ChangesBody({
   checkout,
   vcs,
   readState,
-  now,
   readError,
   refetching,
   onRefetch,
@@ -225,8 +228,7 @@ function ChangesBody({
   view: TabView;
   checkout: CheckoutChange | null;
   vcs: Vcs;
-  readState: string | null;
-  now: number;
+  readState: ReactNode;
   readError: string | null;
   refetching: boolean;
   onRefetch: () => void;
@@ -278,14 +280,7 @@ function ChangesBody({
       {checkout.readAsGit ? (
         <ReadAsGitNote onRestore={() => onReadAs("auto")} switching={switching} />
       ) : null}
-      <ReadyBody
-        threadId={threadId}
-        row={checkout}
-        view={view}
-        vcs={vcs}
-        readState={readState}
-        now={now}
-      />
+      <ReadyBody threadId={threadId} row={checkout} view={view} vcs={vcs} readState={readState} />
     </>
   );
 }
@@ -325,9 +320,8 @@ const ChangesView = memo(function ChangesView({
   const checkout = row?.state === "checkout" ? row : null;
   const gate = hostGateOf(checkout, view);
   const vcs = useVcsActions(threadId, gate);
-  const now = useNow(30_000, useActive());
   const workspace = view.kind === "ready" ? view.workspace : null;
-  const readState = readStateText(view, refresh.isPending, live, now);
+  const readState = readStateNode(view, refresh.isPending, live);
 
   return (
     <HostGate value={gate}>
@@ -354,7 +348,6 @@ const ChangesView = memo(function ChangesView({
             checkout={checkout}
             vcs={vcs}
             readState={readState}
-            now={now}
             readError={readError}
             refetching={refetching}
             onRefetch={onRefetch}
@@ -376,14 +369,12 @@ function ReadyBody({
   view,
   vcs,
   readState,
-  now,
 }: {
   threadId: string;
   row: CheckoutChange;
   view: Extract<TabView, { kind: "ready" }>;
   vcs: Vcs;
-  readState: string | null;
-  now: number;
+  readState: ReactNode;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const toggleCommit = useCallback(
@@ -398,6 +389,40 @@ function ReadyBody({
     (branch: Branch) =>
       branch.name === row.branch ? row.key : changeKeyForBranch(hostId, workspace, branch),
     [row.branch, row.key, hostId, workspace],
+  );
+  const branches = useMemo(() => commitBranches(workspace), [workspace]);
+  const uncommittedOutcome = vcs.outcomes.get(UNCOMMITTED);
+  const commitControl = useMemo(
+    () =>
+      row.readAsGit ? null : (
+        <CommitControl
+          changes={workspace.uncommitted}
+          more={workspace.moreUncommitted}
+          branches={branches}
+          preferred={row.branch}
+          targetHead={workspace.target?.head ?? null}
+          outcome={uncommittedOutcome}
+          running={vcs.running}
+          busy={vcs.busy}
+          dispatch={vcs.dispatch}
+        />
+      ),
+    [
+      row.readAsGit,
+      row.branch,
+      workspace.uncommitted,
+      workspace.moreUncommitted,
+      workspace.target?.head,
+      branches,
+      uncommittedOutcome,
+      vcs.running,
+      vcs.busy,
+      vcs.dispatch,
+    ],
+  );
+  const baseTarget = useMemo(
+    () => (workspace.target?.base ? { ...workspace.target, base: workspace.target.base } : null),
+    [workspace.target],
   );
   return (
     <>
@@ -418,21 +443,7 @@ function ReadyBody({
           changes={workspace.uncommitted}
           more={workspace.moreUncommitted}
           conflicted={workspace.conflicted.length}
-          commit={
-            row.readAsGit ? null : (
-              <CommitControl
-                changes={workspace.uncommitted}
-                more={workspace.moreUncommitted}
-                branches={commitBranches(workspace)}
-                preferred={row.branch}
-                targetHead={workspace.target?.head ?? null}
-                outcome={vcs.outcomes.get(UNCOMMITTED)}
-                running={vcs.running}
-                busy={vcs.busy}
-                dispatch={vcs.dispatch}
-              />
-            )
-          }
+          commit={commitControl}
         />
         {workspace.stacks.map((stack) => (
           <StackLane
@@ -450,8 +461,7 @@ function ReadyBody({
             busy={vcs.busy}
             dispatch={vcs.dispatch}
             readOnly={row.readAsGit}
-            expanded={expanded}
-            now={now}
+            expanded={stackHolds(stack, expanded) ? expanded : null}
             onToggleCommit={toggleCommit}
           />
         ))}
@@ -465,27 +475,17 @@ function ReadyBody({
             }
           />
         ) : null}
-        {workspace.target?.base ? (
-          <BaseCard
-            threadId={threadId}
-            target={{ ...workspace.target, base: workspace.target.base }}
-            now={now}
-            className={CARD}
-          />
-        ) : null}
+        {baseTarget ? <BaseCard threadId={threadId} target={baseTarget} className={CARD} /> : null}
         {workspace.github ? (
           <OtherMachinesCard
             threadId={threadId}
             hostId={row.placement.hostId}
             repo={`${workspace.github.repo.owner}/${workspace.github.repo.name}`}
             changeKey={row.key}
-            now={now}
             className={CARD}
           />
         ) : null}
-        {native ? null : (
-          <HistoryCard threadId={threadId} path={workspace.path} now={now} className={CARD} />
-        )}
+        {native ? null : <HistoryCard threadId={threadId} path={workspace.path} className={CARD} />}
       </div>
     </>
   );
@@ -512,7 +512,7 @@ function LoadingBody() {
           <Skeleton className="h-6 w-16 rounded-full" />
           <Skeleton className="h-5 w-58 max-w-full" />
           <span
-            className="ms-auto shrink-0 text-[12px] leading-5 text-muted-foreground"
+            className="ms-auto shrink-0 text-xs leading-5 text-muted-foreground"
             data-testid="sc-read-state"
           >
             Reading…
@@ -520,7 +520,7 @@ function LoadingBody() {
         </div>
         <Skeleton className="h-3 w-50 max-w-full" />
       </div>
-      <Skeleton className="h-10 w-full rounded-[8px]" />
+      <Skeleton className="h-10 w-full rounded-lg" />
       <Card size="xs">
         <CardContent className="flex flex-col gap-3">
           <Skeleton className="h-3 w-30" />
@@ -558,7 +558,7 @@ function StaleBanner({
       className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-hairline bg-surface-recessed px-3 max-md:px-4 @md:px-4 py-2"
     >
       <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
-      <span className="min-w-0 grow basis-40 text-[12px] leading-4 text-muted-foreground">
+      <span className="min-w-0 grow basis-40 text-xs leading-4 text-muted-foreground">
         {describeProblem(problem)} This is what bb last read.
       </span>
       <CompactButton
@@ -591,7 +591,7 @@ function ReadAsGitNote({ onRestore, switching }: { onRestore(): void; switching:
       data-testid="sc-read-as-git"
       className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-hairline px-3 max-md:px-4 @md:px-4 py-2"
     >
-      <span className="min-w-0 grow basis-40 text-[12px] leading-4 text-muted-foreground">
+      <span className="min-w-0 grow basis-40 text-xs leading-4 text-muted-foreground">
         This GitButler workspace is read as plain git.
       </span>
       <CompactButton
@@ -871,11 +871,11 @@ function LocalLine({
   pr: ForgeValue | undefined;
   branch: Branch | null;
   uncommitted: number;
-  readState: string | null;
+  readState: ReactNode;
 }) {
   return (
     <span
-      className="flex min-w-0 flex-wrap items-center gap-x-2 text-[12px] leading-4"
+      className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4"
       data-testid="sc-local-line"
     >
       {/* With no pull request the title is the branch: the line does not repeat it. */}
@@ -935,10 +935,7 @@ function TargetPull({
   return (
     <>
       {target.behind > 0 ? (
-        <span
-          className="min-w-0 truncate text-[12px] leading-5 text-warning"
-          data-testid="sc-behind"
-        >
+        <span className="min-w-0 truncate text-xs leading-5 text-warning" data-testid="sc-behind">
           {shortRef(target.ref)} has {plural(target.behind, "new commit")}
         </span>
       ) : null}
@@ -1018,7 +1015,7 @@ function ThisThread({
   workspace: WorkspaceValue;
   forge: Facet<ForgeValue>;
   vcs: Vcs;
-  readState: string | null;
+  readState: ReactNode;
   offline: boolean;
 }) {
   const pr = forge.read?.value;
@@ -1074,7 +1071,7 @@ function ThisThread({
         <output
           role="alert"
           data-testid="sc-pr-action-message"
-          className="text-[12px] leading-4 text-warning"
+          className="text-xs leading-4 text-warning"
         >
           {draft.message}
         </output>
@@ -1082,14 +1079,14 @@ function ThisThread({
       <Chips chips={chips} />
       {note ? (
         <span
-          className="text-[12px] leading-4 break-words text-muted-foreground"
+          className="text-xs leading-4 break-words text-muted-foreground"
           data-testid="sc-forge-line"
         >
           {note}
         </span>
       ) : null}
       {offline ? (
-        <span className="text-[12px] leading-4 text-muted-foreground">
+        <span className="text-xs leading-4 text-muted-foreground">
           Push, pull, and land need the host. Pull request state still comes from GitHub.
         </span>
       ) : null}

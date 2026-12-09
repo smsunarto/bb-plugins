@@ -18,7 +18,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { ChangeCard, useSeen } from "./chat-card.tsx";
 import { ChangeGroup, type GroupItem } from "./group-card.tsx";
 import { cx } from "./format.ts";
-import { RETRY_ROW_CLASS, RetryButton } from "./ui.tsx";
+import { RETRY_ROW_CLASS, RetryButton, SourceControlTooltips } from "./ui.tsx";
 
 export const LEGACY_REVIEW_DIRECTIVE = "code-review";
 
@@ -82,7 +82,11 @@ export function LegacyReviewDirective({
         {source}
       </code>
     );
-  return <LegacyCards targets={targets} threadId={message.threadId} />;
+  return (
+    <SourceControlTooltips>
+      <LegacyCards targets={targets} threadId={message.threadId} />
+    </SourceControlTooltips>
+  );
 }
 
 function LegacyNote({
@@ -101,7 +105,7 @@ function LegacyNote({
   return (
     <div
       className={cx(
-        "flex w-full max-w-[576px] min-w-0 items-center gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-[12px] leading-4 text-muted-foreground",
+        "flex w-full max-w-[576px] min-w-0 items-center gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-xs leading-4 text-muted-foreground",
         failed && !found && RETRY_ROW_CLASS,
       )}
     >

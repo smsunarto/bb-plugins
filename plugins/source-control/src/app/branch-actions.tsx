@@ -228,11 +228,11 @@ export function Confirm({
       {...(look ? { variant: look.variant, role: "none" } : {})}
       // Inside a toned alert, Cancel and any field keep the foreground: the tone is the alert's, and a
       // Cancel in it would read louder than the answer.
-      className={cx("flex flex-wrap items-center gap-2", look ? "text-foreground" : "text-[12px]")}
+      className={cx("flex flex-wrap items-center gap-2", look ? "text-foreground" : "text-xs")}
     >
       <p
         id={promptId}
-        className="m-0 me-auto min-w-0 basis-full text-[12px] leading-normal text-muted-foreground"
+        className="m-0 me-auto min-w-0 basis-full text-xs leading-normal text-muted-foreground"
       >
         {look ? (
           <Icon
@@ -649,7 +649,7 @@ export const BranchActions = memo(function BranchActions({
       )}
       {!asked ? prStatus : null}
       {hostBlocked && !asked ? (
-        <p className="m-0 text-[12px] leading-4 text-muted-foreground">{hostBlocked}</p>
+        <p className="m-0 text-xs leading-4 text-muted-foreground">{hostBlocked}</p>
       ) : null}
       <OutcomeLine outcome={outcome} scope={branch.name} dispatch={dispatch} />
     </div>
@@ -732,7 +732,7 @@ function ModeField({
     return (
       <Input
         aria-label={`New name for ${branch.name}`}
-        className="h-7 w-full min-w-0 basis-full border-border-hairline bg-background px-2 font-mono text-[12px]"
+        className="h-7 w-full min-w-0 basis-full border-border-hairline bg-background px-2 font-mono text-xs"
         value={mode.name}
         readOnly={pending}
         spellCheck={false}
@@ -749,7 +749,7 @@ function ModeField({
   return (
     <Textarea
       aria-label="Squashed commit message"
-      className="min-h-0 w-full min-w-0 basis-full resize-y border-border-hairline bg-background px-2 py-1 text-[12px] leading-normal"
+      className="min-h-0 w-full min-w-0 basis-full resize-y border-border-hairline bg-background px-2 py-1 text-xs leading-normal"
       rows={Math.min(8, mode.message.split("\n").length + 1)}
       value={mode.message}
       readOnly={pending}
@@ -877,67 +877,74 @@ function ActionRow({
   const force = available.push === "force";
   // Rewritten commits replace the remote branch, so the label says so.
   const pushLabel = force ? "Force push" : "Push";
+  const hasLeadActions = available.push !== "none" || available.land;
   return (
-    // A disabled button takes no hover, so the row says why its buttons are off.
-    <ReasonHint reason={blocked} className="flex min-w-0 flex-wrap items-center gap-2">
-      {available.push === "none" ? null : (
-        <CompactButton
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          className={COARSE_TARGET_CLASS}
-          data-host-bound="push"
-          aria-label={`${pushLabel} ${branch.name}`}
-          onClick={() => onPush(force)}
-        >
-          <Pending pending={running === "push"} icon="ArrowUp" />
-          {pushLabel}
-        </CompactButton>
-      )}
-      {available.land ? (
-        <CompactButton
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          className={COARSE_TARGET_CLASS}
-          data-host-bound="land"
-          aria-label={`Land ${branch.name}`}
-          onClick={onLand}
-        >
-          <Pending pending={running === "land"} icon="GitMerge" />
-          Land
-        </CompactButton>
+    // Keep prAction as a sibling so its own ReasonHint is never nested inside another ReasonHint.
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {hasLeadActions ? (
+        <ReasonHint reason={blocked} className="flex flex-wrap items-center gap-2">
+          {available.push === "none" ? null : (
+            <CompactButton
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              className={COARSE_TARGET_CLASS}
+              data-host-bound="push"
+              aria-label={`${pushLabel} ${branch.name}`}
+              onClick={() => onPush(force)}
+            >
+              <Pending pending={running === "push"} icon="ArrowUp" />
+              {pushLabel}
+            </CompactButton>
+          )}
+          {available.land ? (
+            <CompactButton
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              className={COARSE_TARGET_CLASS}
+              data-host-bound="land"
+              aria-label={`Land ${branch.name}`}
+              onClick={onLand}
+            >
+              <Pending pending={running === "land"} icon="GitMerge" />
+              Land
+            </CompactButton>
+          ) : null}
+        </ReasonHint>
       ) : null}
       {prAction}
-      <CompactButton
-        size="sm"
-        variant="ghost"
-        className={cx("ms-auto shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
-        disabled={busy}
-        data-host-bound="rename"
-        aria-label={`Rename ${branch.name}`}
-        onClick={onRename}
-      >
-        <Pending pending={running === "rename"} icon="Edit" />
-        Rename
-      </CompactButton>
-      {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
-      <CompactButton
-        size="sm"
-        variant="ghost"
-        className={cx(
-          "shrink-0 text-muted-foreground enabled:hover:text-destructive",
-          COARSE_TARGET_CLASS,
-        )}
-        disabled={busy}
-        data-host-bound="delete"
-        aria-label={`Delete ${branch.name}`}
-        onClick={onDelete}
-      >
-        <Pending pending={running === "delete"} icon="Trash2" />
-        Delete
-      </CompactButton>
-    </ReasonHint>
+      <ReasonHint reason={blocked} className="ms-auto flex shrink-0 items-center gap-2">
+        <CompactButton
+          size="sm"
+          variant="ghost"
+          className={cx("shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
+          disabled={busy}
+          data-host-bound="rename"
+          aria-label={`Rename ${branch.name}`}
+          onClick={onRename}
+        >
+          <Pending pending={running === "rename"} icon="Edit" />
+          Rename
+        </CompactButton>
+        {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
+        <CompactButton
+          size="sm"
+          variant="ghost"
+          className={cx(
+            "shrink-0 text-muted-foreground enabled:hover:text-destructive",
+            COARSE_TARGET_CLASS,
+          )}
+          disabled={busy}
+          data-host-bound="delete"
+          aria-label={`Delete ${branch.name}`}
+          onClick={onDelete}
+        >
+          <Pending pending={running === "delete"} icon="Trash2" />
+          Delete
+        </CompactButton>
+      </ReasonHint>
+    </div>
   );
 }
 

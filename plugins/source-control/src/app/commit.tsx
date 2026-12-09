@@ -147,11 +147,11 @@ export function CommitControl({
               if (canSend) void send();
             }
           }}
-          className="min-h-0 w-full min-w-0 resize-y border-border-hairline bg-background px-2 py-1 text-[12px] leading-normal"
+          className="min-h-0 w-full min-w-0 resize-y border-border-hairline bg-background px-2 py-1 text-xs leading-normal"
         />
       </Field>
       {branches.length > 1 ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] leading-4 text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs leading-4 text-muted-foreground">
           <span id={`${id}-branch`}>Onto</span>
           <Select value={branch.name} onValueChange={setChosen} disabled={pending}>
             <SelectTrigger

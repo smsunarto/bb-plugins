@@ -84,7 +84,8 @@ function StepIcon({ state }: { state: ShipStep["state"] }) {
             cy="7"
             r="5.25"
             fill="none"
-            stroke="color-mix(in oklab, var(--tertiary-foreground) 50%, transparent)"
+            stroke="var(--tertiary-foreground)"
+            strokeOpacity={0.5}
             strokeWidth="1.5"
           />
         </svg>
@@ -115,7 +116,7 @@ export const ShipPath = memo(function ShipPath({ steps }: { steps: readonly Ship
     <ol
       data-testid="sc-ship-path"
       aria-label="Ship path"
-      className="m-0 flex min-w-0 list-none flex-wrap items-center gap-x-3 gap-y-2 p-0 text-[12px] leading-4 @4xl:gap-x-2"
+      className="m-0 flex min-w-0 list-none flex-wrap items-center gap-x-3 gap-y-2 p-0 text-xs leading-4 @4xl:gap-x-2"
     >
       {steps.map((step, index) => (
         <li key={step.id} className="flex items-center gap-2" data-state={step.state}>
@@ -196,9 +197,7 @@ export const Chips = memo(function Chips({ chips }: { chips: readonly AttentionC
           className={cx(
             // A chip that fits on no line by itself shortens its label; one that does not fit after others wraps out of a one-line row whole.
             "flex h-5 max-w-full min-w-0 items-center gap-1 rounded-full border border-solid px-2",
-            chip.tone === "error"
-              ? "border-[color-mix(in_oklab,var(--destructive)_40%,transparent)]"
-              : "border-border",
+            chip.tone === "error" ? "border-destructive/40" : "border-border",
           )}
         >
           <ChipIcon chip={chip} />

@@ -73,8 +73,9 @@ export function CreatePullRequestButton({
   state: CreatePullRequestState;
 }) {
   if (state.running) return null;
+  const reason = state.gate ?? (busy ? "Another action is running" : null);
   return (
-    <ReasonHint reason={state.gate} className="flex shrink-0">
+    <ReasonHint reason={reason} className="flex shrink-0">
       <CompactButton
         size="sm"
         variant="outline"
@@ -108,7 +109,7 @@ export function CreatePullRequestStatus({
         // `output` is the native polite live region, so the hand-off is announced.
         <output
           data-testid="sc-create-pr-status"
-          className={`flex min-w-0 items-center gap-2 text-[12px] leading-4 text-muted-foreground${className ? ` ${className}` : ""}`}
+          className={`flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground${className ? ` ${className}` : ""}`}
         >
           <span className="me-auto min-w-0">
             {current.running
@@ -128,7 +129,7 @@ export function CreatePullRequestStatus({
       {error ? (
         <span
           role="alert"
-          className={`text-[12px] leading-4 text-warning${className ? ` ${className}` : ""}`}
+          className={`text-xs leading-4 text-warning${className ? ` ${className}` : ""}`}
         >
           {error}
         </span>

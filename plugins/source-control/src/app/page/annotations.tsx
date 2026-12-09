@@ -305,13 +305,13 @@ function Reply({ reply }: { reply: ItemReply }) {
         ) : (
           <>
             {threadId ? <BotMark /> : <GitHubAvatar login={author} className="size-3.5" />}
-            <span className="shrink-0 text-[12px] leading-4 font-semibold text-foreground">
+            <span className="shrink-0 text-xs leading-4 font-semibold text-foreground">
               {author}
             </span>
           </>
         )}
         {threadId ? (
-          <span className="min-w-0 truncate text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)">
             <ThreadTitle threadId={threadId} />
           </span>
         ) : null}
@@ -348,7 +348,7 @@ function FixToggle({ entry, actions }: { entry: ItemEntry; actions: ReviewAction
         data-testid="sc-annotation-fixing"
       >
         <FixingMark />
-        <span className="text-[12px] leading-4 font-medium whitespace-pre text-warning">
+        <span className="text-xs leading-4 font-medium whitespace-pre text-warning">
           Agent working
         </span>
       </span>
@@ -360,13 +360,11 @@ function FixToggle({ entry, actions }: { entry: ItemEntry; actions: ReviewAction
       testId="sc-annotation-check"
       onChange={(next) => actions.setSelected([item.id], next)}
       className={cx(
-        "h-6 gap-2 rounded-[6px] px-2",
-        checked
-          ? "bg-[color-mix(in_oklab,var(--primary)_12%,transparent)]"
-          : "hover:bg-surface-raised",
+        "h-6 gap-2 rounded-md px-2",
+        checked ? "bg-primary/12" : "hover:bg-surface-raised",
       )}
     >
-      <span className="text-[12px] leading-4 font-medium whitespace-pre text-foreground">
+      <span className="text-xs leading-4 font-medium whitespace-pre text-foreground">
         Ask agent to fix
       </span>
     </Checkbox>
@@ -468,11 +466,11 @@ const ItemBlock = memo(function ItemBlock({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:pointer-coarse:gap-x-4">
         <ItemMark item={item} />
-        <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-foreground">
+        <span className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground">
           {item.title ?? itemAuthor(item)}
         </span>
         {entry.label ? (
-          <span className="min-w-0 truncate text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="min-w-0 truncate text-xs leading-4 text-(--tertiary-foreground)">
             · {entry.label}
           </span>
         ) : null}

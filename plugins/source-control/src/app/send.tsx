@@ -62,56 +62,16 @@ import {
   Hint,
   INLINE_HIT_CLASS,
   ReasonHint,
+  SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "./ui.tsx";
-import { GitHubMark } from "./page/icons.tsx";
+import { BotIcon, Chevron, GitHubMark } from "./page/icons.tsx";
 import { FocusContext, type Spot } from "./page/review-focus.ts";
 import { ReviewHostContext } from "./page/hooks.ts";
 
 /** The review's send actions keep the theme's accent, not the default foreground fill. */
 const PRIMARY =
   "bg-(--primary) px-3 font-semibold text-primary-foreground enabled:hover:bg-(--primary) enabled:hover:opacity-90";
-
-const SECTION_LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
-
-// ── Marks ──────────────────────────────────────────────────────────────
-
-function Robot({ size, className }: { size: 12 | 13; className?: string }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      aria-hidden
-      className={cx("shrink-0", className)}
-    >
-      <path
-        d="M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM2 14h2M20 14h2M15 13v2M9 13v2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function ChevronDown() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
-      <path
-        d="M3 4.5L6 7.5L9 4.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 type BatchGlyphKind = "running" | "failed" | "done" | "verify" | "stopped";
 type BatchActionKind = "view" | "retry" | "stop" | "open-thread" | null;
@@ -501,7 +461,7 @@ function BatchPill({ batch, commands }: { batch: BatchView; commands: BatchComma
     >
       <PhaseGlyph glyph={view.glyph} />
       <Hint label={view.hint}>
-        <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-foreground">
+        <span className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground">
           {batchLabel(batch)}
         </span>
       </Hint>
@@ -591,7 +551,7 @@ export function BatchLine({
     >
       <PhaseGlyph glyph={view.glyph} />
       <Hint label={view.hint}>
-        <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-foreground">
+        <span className="min-w-0 truncate text-xs leading-4 font-semibold text-foreground">
           {batchLabel(batch)}
         </span>
       </Hint>
@@ -603,7 +563,7 @@ export function BatchLine({
         hideOpenThread={here}
       />
       {commands.error ? (
-        <span role="alert" className="min-w-0 truncate text-[12px] leading-4 text-warning">
+        <span role="alert" className="min-w-0 truncate text-xs leading-4 text-warning">
           {commands.error}
         </span>
       ) : null}
@@ -690,7 +650,7 @@ const SEGMENT = "min-w-0 rounded-sm whitespace-nowrap data-[state=on]:font-semib
  * coarse pointer: the bar shows by its container's width, so a tablet's narrow panel has it too.
  */
 const SEGMENT_SIZE = {
-  row: `h-6 px-3 text-[12px] leading-4 ${COARSE_TARGET_CLASS} max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-3.5`,
+  row: `h-6 px-3 text-xs leading-4 ${COARSE_TARGET_CLASS} max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-3.5`,
   bar: "relative h-7 px-3 text-[13px] leading-5 pointer-coarse:min-w-11 pointer-coarse:px-4 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2",
 } as const;
 type ControlSize = keyof typeof SEGMENT_SIZE;
@@ -798,7 +758,7 @@ const TrayItem = memo(function TrayItem({
           >
             {title}
           </span>
-          <span className="shrink-0 whitespace-nowrap text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="shrink-0 whitespace-nowrap text-xs leading-4 text-(--tertiary-foreground)">
             {placeLabel(item.anchor)}
           </span>
         </TrayPick>
@@ -845,7 +805,7 @@ const TrayDraft = memo(function TrayDraft({
           <span className="line-clamp-2 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere] group-hover/pick:underline">
             {draft.body}
           </span>
-          <span className="truncate text-[12px] leading-4 text-(--tertiary-foreground)" title={on}>
+          <span className="truncate text-xs leading-4 text-(--tertiary-foreground)" title={on}>
             {on}
           </span>
         </TrayPick>
@@ -884,7 +844,7 @@ function TargetPicker({
       {targets === undefined ? (
         error ? (
           <div className={cx("flex items-center gap-2 px-2", COARSE_ROW_CLASS)}>
-            <span className="min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
+            <span className="min-w-0 flex-1 text-xs leading-4 text-muted-foreground">
               Couldn't list threads. {error}
             </span>
             <Button
@@ -919,7 +879,7 @@ function TargetPicker({
                   type="button"
                   onClick={() => onPick({ kind: "thread", threadId: target.threadId })}
                 >
-                  <Robot size={12} />
+                  <BotIcon size={12} strokeWidth={2.2} />
                   <span className="min-w-0 flex-1 truncate">
                     <ThreadName threadId={target.threadId} title={target.title} />
                   </span>
@@ -1012,7 +972,7 @@ function TrayRecipient({
   return (
     <>
       <div className="flex min-w-0 items-center gap-2 border-b border-solid border-border-hairline px-4 py-3">
-        <span className="shrink-0 whitespace-nowrap text-[12px] leading-4 text-(--tertiary-foreground)">
+        <span className="shrink-0 whitespace-nowrap text-xs leading-4 text-(--tertiary-foreground)">
           Going to
         </span>
         <span
@@ -1020,14 +980,14 @@ function TrayRecipient({
           data-testid="sc-tray-recipient"
         >
           {agent ? (
-            <Robot size={12} />
+            <BotIcon size={12} strokeWidth={2.2} />
           ) : (
             <span className="inline-flex shrink-0 [&_svg]:size-3">
               <GitHubMark />
             </span>
           )}
           <span
-            className="min-w-0 truncate text-[12px] leading-4 font-semibold"
+            className="min-w-0 truncate text-xs leading-4 font-semibold"
             title={typeof recipient === "string" ? recipient : undefined}
           >
             {recipient}
@@ -1089,7 +1049,7 @@ function TrayLists({
     excludedCount > 0 ? (
       <div
         className={cx(
-          "flex min-w-0 items-center justify-between gap-2 border-t border-solid border-border-hairline px-4 py-2 text-[12px] leading-4 text-muted-foreground",
+          "flex min-w-0 items-center justify-between gap-2 border-t border-solid border-border-hairline px-4 py-2 text-xs leading-4 text-muted-foreground",
           COARSE_ROW_CLASS,
         )}
         data-testid="sc-tray-excluded"
@@ -1125,7 +1085,9 @@ function TrayLists({
       {items.length > 0 ? (
         <div className="flex min-w-0 flex-col gap-1 px-4 pt-3 pb-2">
           <div className="pb-1">
-            <h3 className={cx(SECTION_LABEL, "truncate")}>Findings to fix · {items.length}</h3>
+            <h3 className={cx(SECTION_LABEL_CLASS, "truncate")}>
+              Findings to fix · {items.length}
+            </h3>
           </div>
           <ul className="m-0 -mx-2 flex max-h-64 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {items.map((item) => (
@@ -1142,7 +1104,7 @@ function TrayLists({
           )}
         >
           <div className="pb-1">
-            <h3 className={cx(SECTION_LABEL, "truncate")}>Your comments · {drafts.length}</h3>
+            <h3 className={cx(SECTION_LABEL_CLASS, "truncate")}>Your comments · {drafts.length}</h3>
           </div>
           <ul className="m-0 -mx-2 flex max-h-56 list-none flex-col overflow-y-auto p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {drafts.map((draft) => {
@@ -1224,7 +1186,7 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
       <div className="flex min-w-0 items-center gap-3 border-t border-solid border-border-hairline bg-surface-recessed px-4 py-3">
         <span
           className={cx(
-            "min-w-0 flex-1 text-[12px] leading-4",
+            "min-w-0 flex-1 text-xs leading-4",
             error ? "text-warning" : "text-(--tertiary-foreground)",
           )}
           data-testid="sc-tray-note"
@@ -1422,7 +1384,7 @@ export function SendControls({
       )}
       data-testid="sc-send-controls"
     >
-      <span className="hidden shrink-0 text-[12px] leading-4 text-(--tertiary-foreground) @3xl:inline">
+      <span className="hidden shrink-0 text-xs leading-4 text-(--tertiary-foreground) @3xl:inline">
         Review goes to
       </span>
       <DestinationToggle
@@ -1452,9 +1414,9 @@ export function SendControls({
                   : cx("[&_svg]:size-3", COARSE_TARGET_CLASS),
               )}
             >
-              {destination === "agent" ? <Robot size={13} /> : null}
+              {destination === "agent" ? <BotIcon size={13} strokeWidth={2.2} /> : null}
               {label}
-              <ChevronDown />
+              <Chevron stroke="currentColor" />
             </Button>
           </PopoverTrigger>
           <PopoverContent

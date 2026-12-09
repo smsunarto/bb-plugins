@@ -33,9 +33,9 @@ import {
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural, shortRef } from "../format.ts";
-import { useOpenGuide } from "../guide-data.ts";
+import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
 import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
-import { useChangeReview } from "../review-data.ts";
+import { ChangeReviewContext, useChangeReview } from "../review-data.ts";
 import { SendControls, useSendControls } from "../send.tsx";
 import { DETAIL_TONE, ShipPath } from "../status.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -49,7 +49,14 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
-import { COARSE_TARGET_CLASS, Hint, OpenOnGitHub, Pending, TEXT_LINK } from "../ui.tsx";
+import {
+  COARSE_TARGET_CLASS,
+  Hint,
+  OpenOnGitHub,
+  Pending,
+  RelativeAge,
+  TEXT_LINK,
+} from "../ui.tsx";
 import { ChangesList } from "./changes-nav.tsx";
 import { usePhoneViewport, usePublishPhoneList } from "./phone-list.ts";
 import { CommitsView } from "./commits-view.tsx";
@@ -66,7 +73,6 @@ import {
   WIDE,
   useGo,
   useIsPage,
-  useNow,
   useWidth,
   type Go,
 } from "./hooks.ts";
@@ -268,27 +274,24 @@ function PrNumber({ number, className }: { number: number | null; className?: st
 function HeaderNotices({
   detail,
   draftMessage,
-  now,
   className,
 }: {
   detail: Ready;
   draftMessage: string | null;
-  now: number;
   className?: string;
 }) {
   return (
     <>
       {draftMessage ? (
-        <output className={cx("text-[12px] leading-4 text-warning", className)}>
-          {draftMessage}
-        </output>
+        <output className={cx("text-xs leading-4 text-warning", className)}>{draftMessage}</output>
       ) : null}
       {detail.problem ? (
         <span
-          className={cx("text-[12px] leading-4 text-muted-foreground", className)}
+          className={cx("text-xs leading-4 text-muted-foreground", className)}
           data-testid="sc-review-stale"
         >
-          {describeProblem(detail.problem)} This is what bb last read. {readAgo(detail.at, now)}.
+          {describeProblem(detail.problem)} This is what bb last read.{" "}
+          <RelativeAge render={(now) => readAgo(detail.at, now)} />.
         </span>
       ) : null}
     </>
@@ -306,7 +309,7 @@ function HandedOver({ listed, className }: { listed: ChangeKey | undefined; clas
     <span
       data-testid="sc-review-handed-over"
       className={cx(
-        "flex flex-wrap items-center gap-x-2 text-[12px] leading-4 text-muted-foreground",
+        "flex flex-wrap items-center gap-x-2 text-xs leading-4 text-muted-foreground",
         className,
       )}
     >
@@ -324,7 +327,7 @@ function HandedOver({ listed, className }: { listed: ChangeKey | undefined; clas
   );
 }
 
-function Header({ detail, now }: { detail: Ready; now: number }) {
+function Header({ detail }: { detail: Ready }) {
   const { row } = detail;
   const draft = useStateActions(detail);
   const slash = row.repo.indexOf("/");
@@ -340,7 +343,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
       )}
     >
       <div className="flex min-w-0 flex-[1_1_20rem] flex-col gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] leading-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs leading-4">
           {owner ? (
             <>
               <span className="text-(--tertiary-foreground)">{owner}</span>
@@ -365,7 +368,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
         >
           {row.title}
         </h1>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4">
           <StatusMenu detail={detail} draft={draft} />
           <PrNumber number={row.number} />
           <span className="min-w-0 truncate font-mono text-foreground" title={row.branch}>
@@ -400,7 +403,7 @@ function Header({ detail, now }: { detail: Ready; now: number }) {
             </>
           ) : null}
         </div>
-        <HeaderNotices detail={detail} draftMessage={draft.message} now={now} />
+        <HeaderNotices detail={detail} draftMessage={draft.message} />
         <HandedOver listed={detail.listed} />
       </div>
       <div className="flex shrink-0 items-center gap-2 @3xl:pt-5">
@@ -561,7 +564,7 @@ function Missing({
  * checks and viewed progress, and a line for a conflict or a stale read.
  * The full header and ship path would take half the screen before any file.
  */
-function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
+function PhoneHeader({ detail }: { detail: Ready }) {
   const { row } = detail;
   const conflict = conflictText(row);
   const navigate = useBbNavigate();
@@ -628,12 +631,12 @@ function PhoneHeader({ detail, now }: { detail: Ready; now: number }) {
       {conflict ? (
         <span
           data-testid="sc-review-conflicts"
-          className="px-4 text-[12px] leading-4 font-medium text-destructive-text"
+          className="px-4 text-xs leading-4 font-medium text-destructive-text"
         >
           {conflict}
         </span>
       ) : null}
-      <HeaderNotices detail={detail} draftMessage={draft.message} now={now} className="px-4" />
+      <HeaderNotices detail={detail} draftMessage={draft.message} className="px-4" />
       <HandedOver listed={detail.listed} className="px-4" />
     </header>
   );
@@ -650,7 +653,6 @@ function TabBody({
   lead,
   showNav,
   phone,
-  now,
   bar,
   onPath,
   onCommit,
@@ -661,7 +663,6 @@ function TabBody({
   /** Wide enough to show the left tree, outline, or commit list alongside the diff column. */
   showNav: boolean;
   phone: boolean;
-  now: number;
   /** The phone's bottom-bar send controls, or null. */
   bar: ReactNode;
   onPath: (path: string) => void;
@@ -735,7 +736,6 @@ function TabBody({
         path={location.path}
         line={location.line}
         url={detail.row.url}
-        now={now}
         lead={lead}
         bar={floatingBar}
         wide={showNav}
@@ -849,7 +849,6 @@ function ReviewReady({
 }) {
   const { key } = location;
   const go = useGo();
-  const now = useNow();
   const showRail = width >= WIDE;
   const showNav = width >= THREE_PANE;
   const phone = width < PHONE;
@@ -863,7 +862,7 @@ function ReviewReady({
   const onCommit = useCallback((commit: string) => go({ key, tab: "commits", commit }), [go, key]);
   const rail = (
     <>
-      <RailSections detail={detail} go={go} now={now} />
+      <RailSections detail={detail} go={go} />
       <ReviewSection
         changeKey={key}
         repo={detail.row.repo}
@@ -888,10 +887,10 @@ function ReviewReady({
     <FocusContext.Provider value={focus}>
       <WrapContext.Provider value={estimatedDiffWidth < DIFF_WRAP}>
         {phone ? (
-          <PhoneHeader detail={detail} now={now} />
+          <PhoneHeader detail={detail} />
         ) : (
           <>
-            <Header detail={detail} now={now} />
+            <Header detail={detail} />
             <div className={cx("shrink-0 pb-4", PAD)}>
               <ShipPath steps={detail.ship} />
             </div>
@@ -908,7 +907,6 @@ function ReviewReady({
               lead={lead}
               showNav={showNav}
               phone={phone}
-              now={now}
               bar={phone ? send : null}
               onPath={onPath}
               onCommit={onCommit}
@@ -930,10 +928,26 @@ function ReviewReady({
 
 function Review({ location, width }: { location: Here; width: number }) {
   const { key } = location;
+  const reviewRead = useChangeReview(key);
+  const guideRead = useGuide(key);
+  const sharedReview = useMemo(() => ({ key, read: reviewRead }), [key, reviewRead]);
+  const sharedGuide = useMemo(() => ({ key, read: guideRead }), [key, guideRead]);
+  return (
+    <ChangeReviewContext.Provider value={sharedReview}>
+      <ChangeGuideContext.Provider value={sharedGuide}>
+        <ReviewBody location={location} width={width} />
+      </ChangeGuideContext.Provider>
+    </ChangeReviewContext.Provider>
+  );
+}
+
+function ReviewBody({ location, width }: { location: Here; width: number }) {
+  const { key } = location;
+  const keys = useMemo(() => [key], [key]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeDetail",
-    keys: [key],
+    keys,
   });
   const detail = query.data?.[key];
   const go = useGo();

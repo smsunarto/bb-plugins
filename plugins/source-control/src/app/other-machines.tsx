@@ -39,6 +39,7 @@ import {
   RETRY_ROW_CLASS,
   RetryButton,
 } from "./ui.tsx";
+import { useNow } from "./page/hooks.ts";
 import { useActive } from "./surface-active.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "@bb-plugins/ui/item";
@@ -77,7 +78,7 @@ function BranchRow({
       >
         <button type="button" title={row.title} onClick={() => openReview({ key: row.key })}>
           <StateBadge state={row.state} className="h-4 leading-3" />
-          <span className="min-w-0 truncate text-[12px] leading-4 text-foreground" translate="no">
+          <span className="min-w-0 truncate text-xs leading-4 text-foreground" translate="no">
             {row.number !== null ? `#${row.number} · ${row.branch}` : row.branch}
           </span>
           {mine ? (
@@ -259,7 +260,7 @@ function HostBody({
   if (readError) {
     return (
       <div className={cx("flex min-w-0 items-center gap-2 px-3 pb-2", RETRY_ROW_CLASS)}>
-        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
+        <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground">
           Couldn't read {host.name}. {readError}
         </p>
         <RetryButton pending={retrying} onClick={onRetryRead} name={`Retry ${host.name}`} />
@@ -273,36 +274,72 @@ function HostBody({
   );
 }
 
+function HostNoteLine({
+  source,
+  checkouts,
+  problem,
+  now,
+}: {
+  source: HostRows | undefined;
+  checkouts: readonly Checkout[];
+  problem: Problem | null;
+  now?: number;
+}) {
+  const active = useActive();
+  const liveNow = useNow(30_000, now === undefined && active);
+  const { note } = hostNote(source, checkouts, now ?? liveNow);
+  if (!note) return null;
+  return (
+    <span
+      className={cx(
+        "ms-auto min-w-0 truncate text-[11px] leading-4",
+        problem ? "text-warning" : "text-muted-foreground",
+      )}
+      title={note}
+    >
+      {note}
+    </span>
+  );
+}
+
+function hostProblem(source: HostRows | undefined, checkouts: readonly Checkout[]): Problem | null {
+  if (source?.problem) return source.problem;
+  const mine =
+    source?.checkouts.find((each) => checkouts.some((checkout) => checkout.path === each.path)) ??
+    (source && !source.read ? source.checkouts[0] : undefined);
+  return mine?.problem ?? null;
+}
+
 function HostSection({
   host,
   source,
   readError,
   repo,
   changeKey,
-  now,
   openReview,
   retrying,
   retry,
   onRetryRead,
+  now,
 }: {
   host: Host;
   source: HostRows | undefined;
   readError: string | null;
   repo: string;
   changeKey: ChangeKey | null;
-  now: number;
   openReview: OpenReview;
   /** Whether a Retry of this host is reading it now. */
   retrying: boolean;
   retry: (hostId: string) => void;
   onRetryRead: () => void;
+  now?: number;
 }) {
   const rows = useMemo(() => repositoryRows(source, repo, changeKey), [source, repo, changeKey]);
   const checkouts = useMemo(
     () => host.checkouts.filter((each) => each.repo?.toLowerCase() === repo.toLowerCase()),
     [host.checkouts, repo],
   );
-  const { note, problem } = hostNote(source, checkouts, now);
+  const problem = hostProblem(source, checkouts);
   const hasRetry = Boolean(problem || (readError && !source));
   return (
     <section
@@ -317,20 +354,10 @@ function HostSection({
         )}
       >
         <Icon name="Laptop" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 truncate text-[12px] leading-4 font-medium text-foreground">
+        <span className="min-w-0 truncate text-xs leading-4 font-medium text-foreground">
           {host.name}
         </span>
-        {note ? (
-          <span
-            className={cx(
-              "ms-auto min-w-0 truncate text-[11px] leading-4",
-              problem ? "text-warning" : "text-muted-foreground",
-            )}
-            title={note}
-          >
-            {note}
-          </span>
-        ) : null}
+        <HostNoteLine source={source} checkouts={checkouts} problem={problem} now={now} />
         {problem ? (
           <RetryButton
             pending={retrying}
@@ -359,14 +386,14 @@ function Hosts({
   hostId,
   repo,
   changeKey,
-  now,
   openReview,
+  now,
 }: {
   hostId: string;
   repo: string;
   changeKey: ChangeKey | null;
-  now: number;
   openReview: OpenReview;
+  now?: number;
 }) {
   const active = useActive();
   const list = useRpcQuery({
@@ -402,7 +429,7 @@ function Hosts({
   if (!list.data)
     return list.error ? (
       <div className={cx("flex min-w-0 items-center gap-2 px-3 py-2", RETRY_ROW_CLASS)}>
-        <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted-foreground">
+        <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground">
           Couldn't list the other machines. {list.error.message}
         </p>
         <RetryButton
@@ -435,11 +462,11 @@ function Hosts({
           readError={readError}
           repo={repo}
           changeKey={changeKey}
-          now={now}
           openReview={openReview}
           retrying={retrying.has(host.hostId) || (readError !== null && reads.isFetching)}
           retry={retry}
           onRetryRead={() => void reads.refetch()}
+          now={now}
         />
       ))}
     </div>
@@ -452,8 +479,8 @@ export function OtherMachinesCard({
   hostId,
   repo,
   changeKey,
-  now,
   className,
+  now,
 }: {
   /** The thread whose side panel a branch's review opens in. */
   threadId: string;
@@ -461,8 +488,9 @@ export function OtherMachinesCard({
   /** `owner/name` on GitHub: what recognizes the repository on another machine. */
   repo: string;
   changeKey: ChangeKey | null;
-  now: number;
   className: string;
+  /** Optional clock override for deterministic tests; omitted in production so `HostNoteLine` ticks independently. */
+  now?: number;
 }) {
   const [open, setOpen] = useState(false);
   const openReview = useOpenReview(threadId);
@@ -482,8 +510,8 @@ export function OtherMachinesCard({
             hostId={hostId}
             repo={repo}
             changeKey={changeKey}
-            now={now}
             openReview={openReview}
+            now={now}
           />
         </CollapsibleContent>
       </section>

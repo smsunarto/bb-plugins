@@ -175,6 +175,43 @@ export function ArrowRight() {
   );
 }
 
+export function BotIcon({
+  size = 14,
+  className,
+  stroke = "currentColor",
+  strokeWidth = 2,
+  ears = true,
+}: {
+  size?: number;
+  className?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  ears?: boolean;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden
+      className={className ? `shrink-0 ${className}` : "shrink-0"}
+    >
+      <path
+        d={
+          ears
+            ? "M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM2 14h2M20 14h2M15 13v2M9 13v2"
+            : "M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM15 13v2M9 13v2"
+        }
+        fill="none"
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function GitHubMark() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden className="shrink-0">

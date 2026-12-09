@@ -27,6 +27,7 @@ import {
   COARSE_TARGET_CLASS,
   Hint,
   INLINE_HIT_CLASS,
+  SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "./ui.tsx";
 import { BatchLine, useFixSelected, type FixSelected } from "./send.tsx";
@@ -80,7 +81,7 @@ const FindingRow = memo(function FindingRow({
           onClick={() => onOpen(item)}
           title={title}
           className={cx(
-            "min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-start text-[12px] leading-4 hover:underline",
+            "min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-start text-xs leading-4 hover:underline",
             COARSE_ROW_CLASS,
             item.priority !== null && item.priority >= 2
               ? "text-muted-foreground"
@@ -185,12 +186,10 @@ export const FindingsCard = memo(function FindingsCard({
     <section
       aria-label="Findings"
       data-testid="sc-findings-card"
-      className="flex min-w-0 flex-col overflow-clip rounded-[8px] border border-solid border-border"
+      className="flex min-w-0 flex-col overflow-clip rounded-lg border border-solid border-border"
     >
       <div className="flex min-w-0 items-center gap-2 px-3 pt-2 pb-1">
-        <h2 className="m-0 min-w-0 flex-1 truncate text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase">
-          {countLabel(items)}
-        </h2>
+        <h2 className={cx(SECTION_LABEL_CLASS, "min-w-0 flex-1 truncate")}>{countLabel(items)}</h2>
         {open.length > 0 ? (
           <Button
             variant="link"

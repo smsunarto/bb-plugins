@@ -34,6 +34,9 @@ import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
 import { Hint } from "../ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { BotIcon } from "./icons.tsx";
+
+export { BotIcon };
 
 /** Where a question comes from: the header's button, or a diff line with its text. */
 export type AskRequest = {
@@ -50,21 +53,6 @@ export function useAskAgent(): ((request: AskRequest) => void) | null {
 }
 
 // ── Icons ──────────────────────────────────────────────────────────────
-
-export function BotIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden className="shrink-0">
-      <path
-        d="M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM2 14h2M20 14h2M15 13v2M9 13v2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 function OpenIcon() {
   return (
@@ -356,7 +344,7 @@ function AskHeader({
         </span>
         {subtitle ? (
           <span
-            className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted-foreground"
+            className="min-w-0 flex-1 truncate text-xs leading-4 text-muted-foreground"
             title={subtitle}
           >
             {subtitle}
@@ -504,7 +492,7 @@ function AskPanel({
       {blocked ? (
         <output
           data-testid="sc-ask-offline"
-          className="flex shrink-0 items-center gap-2 border-b border-solid border-border-hairline bg-surface-recessed px-3 py-2 text-[12px] leading-4 text-muted-foreground"
+          className="flex shrink-0 items-center gap-2 border-b border-solid border-border-hairline bg-surface-recessed px-3 py-2 text-xs leading-4 text-muted-foreground"
         >
           <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
           {blocked}

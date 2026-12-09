@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PluginFileOpenerSource } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { readPatchFixture, readPatchFixtureBytes } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import {
   MAX_PATCH_BYTES,
@@ -21,7 +20,6 @@ sheet.replaceSync ??= () => {};
 const app = await loadPluginApp(() => import("./app.tsx"));
 const opener = app.fileOpeners.find((registration) => registration.id === "patch")!;
 
-const FIXTURES = join(import.meta.dirname, "../../test/fixtures/patch-file");
 const STORAGE: PluginFileOpenerSource = {
   kind: "thread-storage",
   threadId: "thr_a",
@@ -93,7 +91,7 @@ test("the byte cap holds on what is read, with no content-length to trust", asyn
 });
 
 test("git format-patch --no-stat draws the commit and its file", async () => {
-  open(readFileSync(join(FIXTURES, "followups/no-stat.patch"), "utf8"));
+  open(readPatchFixture("followups/no-stat.patch"));
   const commit = await screen.findByTestId("sc-patch-commit");
   expect(commit.textContent).toContain("explain sidebar row stability");
   expect(commit.textContent).toContain("stable-threads.ts");
@@ -101,7 +99,7 @@ test("git format-patch --no-stat draws the commit and its file", async () => {
 });
 
 test("a multi-commit patch draws a card per file under each commit's subject", async () => {
-  const fetch = open(readFileSync(join(FIXTURES, "format-patch-two-commits.patch"), "utf8"));
+  const fetch = open(readPatchFixture("format-patch-two-commits.patch"));
   expect(fetch).toHaveBeenCalledWith(
     "/api/v1/threads/thr_a/thread-storage/files/work/change.patch",
     expect.objectContaining({ credentials: "same-origin" }),
@@ -126,7 +124,7 @@ test("a multi-commit patch draws a card per file under each commit's subject", a
 });
 
 test("a malformed patch shows as text, with a line saying why", async () => {
-  open(readFileSync(join(FIXTURES, "malformed/undercount.patch"), "utf8"));
+  open(readPatchFixture("malformed/undercount.patch"));
   const notice = await screen.findByTestId("sc-patch-file-notice");
   expect(notice.textContent).toBe(
     "Shown as text. Line 9 continues a hunk past the lines its header counts.",
@@ -353,7 +351,7 @@ describe("re-reading the file", () => {
 });
 
 test("Shown as text has one Refresh: BB's preview's own", async () => {
-  open(readFileSync(join(FIXTURES, "malformed/undercount.patch"), "utf8"));
+  open(readPatchFixture("malformed/undercount.patch"));
   await screen.findByTestId("sc-patch-file-notice");
   expect(screen.queryByRole("button", { name: "Refresh file" })).toBeNull();
 });
@@ -485,7 +483,7 @@ describe("review round 3", () => {
     expect(screen.queryByTestId("sc-patch-file-notice")).toBeNull();
   });
 
-  test("a click in BB's preview checks the file as a poll would, validators kept", async () => {
+  test("a refresh click in BB's preview checks the file with validators kept, while non-refresh clicks do not fetch", async () => {
     const sent: (string | undefined)[] = [];
     vi.stubGlobal(
       "fetch",
@@ -499,12 +497,75 @@ describe("review round 3", () => {
       }),
     );
     function Preview() {
-      return <button type="button">Copy file contents</button>;
+      return (
+        <div>
+          <button type="button">Copy file contents</button>
+          <button type="button">Toggle wrap</button>
+          <button type="button">Reload</button>
+        </div>
+      );
     }
     renderSlot(opener, { path: "work/change.patch", source: STORAGE, Original: Preview });
     await screen.findByTestId("sc-patch-file-notice");
+    expect(sent).toEqual([undefined]);
     fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle wrap" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sent).toEqual([undefined]);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     await waitFor(() => expect(sent).toEqual([undefined, '"1"']));
+  });
+
+  test("polling pauses while realtime is disconnected and rechecks on reconnect", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let etag = '"1"';
+    const calls: (string | undefined)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        calls.push(sentTag(init));
+        return sentTag(init) === etag
+          ? new Response(null, { status: 304 })
+          : new Response(file("x.txt"), { headers: { etag } });
+      }),
+    );
+    const slot = renderSlot(
+      opener,
+      { path: "work/change.patch", source: STORAGE, Original },
+      { realtimeConnectionState: "reconnecting" },
+    );
+    await waitFor(() => expect(paths()).toEqual(["x.txt"]));
+    expect(calls).toEqual([undefined]);
+    await tick(15_000);
+    // No poll fired while disconnected.
+    expect(calls).toEqual([undefined]);
+    etag = '"2"';
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await waitFor(() => expect(calls).toEqual([undefined, '"1"']));
+  });
+
+  test("switching files resets Open as text and collapsed card state", async () => {
+    const cardOpens = () =>
+      screen.queryAllByTestId("sc-file-card").map((card) => card.getAttribute("data-open"));
+    const fetch = vi.fn(
+      async (url: string) =>
+        new Response(url.endsWith("a.patch") ? file("a.txt") + file("b.txt") : file("a.txt")),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const slot = renderSlot(opener, { path: "work/a.patch", source: STORAGE, Original });
+    await waitFor(() => expect(paths()).toEqual(["a.txt", "b.txt"]));
+    // Collapse first card (key 1:a.txt) and switch to text mode.
+    fireEvent.click(screen.getAllByRole("button", { expanded: true })[0]!);
+    expect(cardOpens()).toEqual(["false", "true"]);
+    fireEvent.click(screen.getByRole("button", { name: "Open as text" }));
+    expect(screen.getByTestId("bb-original")).toBeTruthy();
+
+    // Switch to a different patch file containing the same filename: text mode and open map both reset.
+    const Opener = opener.component;
+    slot.lifecycle.rerender(<Opener path="work/b.patch" source={STORAGE} Original={Original} />);
+    await waitFor(() => expect(paths()).toEqual(["a.txt"]));
+    expect(screen.queryByTestId("bb-original")).toBeNull();
+    expect(cardOpens()).toEqual(["true"]);
   });
 
   test("files named toString and __proto__ open like any other", async () => {
@@ -544,7 +605,7 @@ describe("a file Pierre can't draw as it reads", () => {
 
 describe("bytes that aren't UTF-8", () => {
   // Round 6: caf\xE9 and caf\xE8 would both decode to "caf\uFFFD" and draw the same line.
-  const latin1 = readFileSync(join(FIXTURES, "review6/latin1.patch"));
+  const latin1 = readPatchFixtureBytes("review6/latin1.patch");
 
   test("readCapped says so rather than replacing them, streamed or whole", async () => {
     expect(await readCapped(new Response(latin1), MAX_PATCH_BYTES)).toBe(NOT_UTF8);

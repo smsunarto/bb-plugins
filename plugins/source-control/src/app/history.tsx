@@ -29,6 +29,7 @@ import {
   DISCLOSURE,
   DisclosureChevron,
   Hint,
+  RelativeAge,
 } from "./ui.tsx";
 import { useActive } from "./surface-active.ts";
 
@@ -66,7 +67,7 @@ function useAskAgent(): ((text: string) => void) | null {
   return composer.scope.kind === "new-thread" ? null : ask;
 }
 
-function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; now: number }) {
+function OperationRow({ entry, path }: { entry: OplogEntry; path: string }) {
   const ask = useAskAgent();
   const title = operationTitle(entry.title);
   const short = shortId(entry.id);
@@ -96,10 +97,7 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
     >
       <Item size="xs" className={cx("min-w-0 items-start", COARSE_ROW_CLASS)}>
         <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span
-            className="truncate text-[12px] leading-4 font-medium text-foreground"
-            title={title}
-          >
+          <span className="truncate text-xs leading-4 font-medium text-foreground" title={title}>
             {title}
           </span>
           {entry.body ? (
@@ -116,7 +114,7 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
             </code>
             {entry.createdAt ? (
               <time dateTime={entry.createdAt} title={absoluteTime(entry.createdAt)}>
-                {shortAge(entry.createdAt, now)}
+                <RelativeAge every={30_000} render={(now) => shortAge(entry.createdAt!, now)} />
               </time>
             ) : null}
             {copied ? <output className="text-success-foreground">Copied</output> : null}
@@ -153,7 +151,7 @@ function OperationRow({ entry, path, now }: { entry: OplogEntry; path: string; n
   );
 }
 
-function Operations({ threadId, path, now }: { threadId: string; path: string; now: number }) {
+function Operations({ threadId, path }: { threadId: string; path: string }) {
   const active = useActive();
   const oplog = useRpcQuery({
     contract: sourceControlContract,
@@ -207,7 +205,7 @@ function Operations({ threadId, path, now }: { threadId: string; path: string; n
     // Each row draws its own top rule: a divider utility would add a child selector the CSS guard refuses.
     <ol className="m-0 list-none p-0">
       {data.value.entries.map((entry) => (
-        <OperationRow key={entry.id} entry={entry} path={path} now={now} />
+        <OperationRow key={entry.id} entry={entry} path={path} />
       ))}
     </ol>
   );
@@ -217,12 +215,10 @@ function Operations({ threadId, path, now }: { threadId: string; path: string; n
 export function HistoryCard({
   threadId,
   path,
-  now,
   className,
 }: {
   threadId: string;
   path: string;
-  now: number;
   className: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -238,7 +234,7 @@ export function HistoryCard({
           </CollapsibleTrigger>
         </header>
         <CollapsibleContent className="border-t border-border-hairline">
-          <Operations threadId={threadId} path={path} now={now} />
+          <Operations threadId={threadId} path={path} />
         </CollapsibleContent>
       </section>
     </Collapsible>

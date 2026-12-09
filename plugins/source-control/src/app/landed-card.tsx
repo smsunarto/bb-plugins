@@ -47,6 +47,7 @@ import {
   Pending,
   RETRY_ROW_CLASS,
   RetryButton,
+  SourceControlTooltips,
 } from "./ui.tsx";
 
 /** bb's own Archive, which the sidebar calls Settle. */
@@ -81,12 +82,16 @@ export function LandedDirective({ attributes, source, message }: PluginMessageDi
       <code
         data-bb-plugin="source-control"
         data-testid="sc-landed-invalid"
-        className="font-mono text-[12px] leading-4 break-all text-muted-foreground"
+        className="font-mono text-xs leading-4 break-all text-muted-foreground"
       >
         {source}
       </code>
     );
-  return <LandedCard target={target} threadId={message.threadId} />;
+  return (
+    <SourceControlTooltips>
+      <LandedCard target={target} threadId={message.threadId} />
+    </SourceControlTooltips>
+  );
 }
 
 type Read =
@@ -173,7 +178,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
       data-bb-plugin="source-control"
       data-testid="sc-landed-card"
       aria-label="Landed work"
-      className="my-3 w-full max-w-[576px] overflow-hidden rounded-[8px] border border-solid border-border bg-background text-[12px] leading-4 text-foreground"
+      className="my-3 w-full max-w-[576px] overflow-hidden rounded-lg border border-solid border-border bg-background text-xs leading-4 text-foreground"
     >
       <div className="flex items-start gap-2 p-3 pb-2">
         <Icon name={look.icon} className={cx("size-4 shrink-0", look.iconTone)} aria-hidden />
@@ -184,7 +189,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
               {look.status}
             </span>
           </div>
-          <h3 className="m-0 mt-1 truncate text-[12px] font-medium">
+          <h3 className="m-0 mt-1 truncate text-xs font-medium">
             {[counted(target.prs.length, "pull request"), counted(target.commits.length, "commit")]
               .filter(Boolean)
               .join(" · ")}

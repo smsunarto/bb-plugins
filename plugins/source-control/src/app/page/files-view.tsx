@@ -864,7 +864,7 @@ export const FileCard = memo(function FileCard({
           title={file.path}
           onClick={() => onToggle(id)}
           // In a narrow column the note drops to its own line rather than truncating to a word.
-          className="flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-2 border-0 bg-transparent ps-2 pe-3 text-start text-[12px] leading-4 @max-lg:gap-y-1 @max-lg:py-2"
+          className="flex min-h-9 max-md:pointer-coarse:min-h-11 min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-2 border-0 bg-transparent ps-2 pe-3 text-start text-xs leading-4 @max-lg:gap-y-1 @max-lg:py-2"
         >
           <Chevron
             className={cx(
@@ -1488,7 +1488,7 @@ function FilesCardList({
         />
       ))}
       {more ? (
-        <p className="m-0 text-[12px] leading-4 text-muted-foreground">
+        <p className="m-0 text-xs leading-4 text-muted-foreground">
           More files than bb lists here. Open the pull request on GitHub for the rest.
         </p>
       ) : null}

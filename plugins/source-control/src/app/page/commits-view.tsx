@@ -12,6 +12,7 @@ import type { ReviewRevision } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, shortAge, shortId } from "../format.ts";
+import { RelativeAge } from "../ui.tsx";
 import { Rail } from "../workspace-lane.tsx";
 import { FilesView } from "./files-view.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
@@ -31,16 +32,13 @@ const CommitRow = memo(function CommitRow({
   commit,
   selected,
   last,
-  now,
   onSelect,
 }: {
   commit: Commit;
   selected: boolean;
   last: boolean;
-  now: number;
   onSelect: (commitId: string) => void;
 }) {
-  const age = commit.createdAt ? shortAge(commit.createdAt, now) : "";
   return (
     <li className="min-w-0">
       <button
@@ -85,13 +83,13 @@ const CommitRow = memo(function CommitRow({
           >
             {shortId(commit.id)}
           </span>
-          {age ? (
+          {commit.createdAt ? (
             <time
-              dateTime={commit.createdAt ?? undefined}
-              title={commit.createdAt ? absoluteTime(commit.createdAt) : undefined}
+              dateTime={commit.createdAt}
+              title={absoluteTime(commit.createdAt)}
               className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
             >
-              {age}
+              <RelativeAge render={(now) => shortAge(commit.createdAt!, now)} />
             </time>
           ) : null}
         </span>
@@ -115,14 +113,12 @@ function CommitList({
   error,
   retry,
   selected,
-  now,
   onCommit,
 }: {
   answer: CommitsAnswer;
   error: string | null;
   retry: () => void;
   selected: string | null;
-  now: number;
   onCommit: (commitId: string) => void;
 }) {
   if (answer === undefined)
@@ -142,12 +138,11 @@ function CommitList({
           commit={entry}
           selected={entry.id === selected}
           last={index === answer.commits.length - 1 && !answer.more}
-          now={now}
           onSelect={onCommit}
         />
       ))}
       {answer.more ? (
-        <li className="border-t border-solid border-border-hairline ps-10 pe-3 py-2 text-[12px] leading-4 text-muted-foreground">
+        <li className="border-t border-solid border-border-hairline ps-10 pe-3 py-2 text-xs leading-4 text-muted-foreground">
           Older commits not shown
         </li>
       ) : null}
@@ -157,10 +152,7 @@ function CommitList({
 
 function OnGitHub({ url, commit }: { url: string | null; commit: string }) {
   return (
-    <p
-      className="m-0 text-[12px] leading-5 text-muted-foreground"
-      data-testid="sc-commit-elsewhere"
-    >
+    <p className="m-0 text-xs leading-5 text-muted-foreground" data-testid="sc-commit-elsewhere">
       bb reads this change from GitHub only, so its commits open there.{" "}
       {url ? (
         <a
@@ -183,7 +175,6 @@ export function CommitsView({
   path,
   line,
   url,
-  now,
   lead,
   bar,
   wide,
@@ -197,7 +188,6 @@ export function CommitsView({
   line: number | null;
   /** The pull request's page, for a commit bb cannot read from a checkout. */
   url: string | null;
-  now: number;
   lead?: ReactNode;
   bar?: ReactNode;
   wide: boolean;
@@ -219,7 +209,6 @@ export function CommitsView({
       error={query.error?.message ?? null}
       retry={() => void query.refetch()}
       selected={selected}
-      now={now}
       onCommit={onCommit}
     />
   );

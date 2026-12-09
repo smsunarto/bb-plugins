@@ -21,7 +21,7 @@ import { sourceControlContract } from "../../contract/rpc.ts";
 import { FixDialog, type FixTarget } from "../fix-dialog.tsx";
 import { cx } from "../format.ts";
 import { Checkbox } from "../review-ui.tsx";
-import { MERGED_BADGE, ReasonHint } from "../ui.tsx";
+import { MERGED_BADGE, ReasonHint, RelativeAge, SECTION_LABEL_CLASS } from "../ui.tsx";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { cn } from "@bb-plugins/ui/utils";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
@@ -33,9 +33,6 @@ import { Item } from "@bb-plugins/ui/item";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 type StackEntry = NonNullable<Ready["stack"]>[number];
-
-const RAIL_LABEL =
-  "m-0 text-[11px] leading-4 font-normal tracking-[0.06em] text-(--tertiary-foreground) uppercase";
 
 const STATE_LOOK: Record<
   RowState,
@@ -92,7 +89,7 @@ const StackRow = memo(function StackRow({
             </span>
             <StateBadge state={entry.state} className="h-5" />
           </span>
-          <span className="text-[12px] leading-4 text-(--tertiary-foreground)">
+          <span className="text-xs leading-4 text-(--tertiary-foreground)">
             {[
               entry.number !== null ? `#${entry.number}` : null,
               `${entry.commits} ${entry.commits === 1 ? "commit" : "commits"}`,
@@ -113,7 +110,7 @@ function StackSection({ detail, go }: { detail: Ready; go: Go }) {
     <section className="flex flex-col gap-1" aria-label="Stack" data-testid="sc-rail-stack">
       <div className="flex items-center gap-2 pb-2">
         <StackIcon />
-        <h2 className={RAIL_LABEL}>Stack</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Stack</h2>
       </div>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {detail.stack.map((entry) => (
@@ -138,12 +135,10 @@ function duration(check: CheckRow, now: number): string {
 
 function CheckLine({
   check,
-  now,
   selected,
   onSelect,
 }: {
   check: CheckRow;
-  now: number;
   /** Null for a check that is not failing, which Fix does not take. */
   selected: boolean | null;
   onSelect: (id: string, include: boolean) => void;
@@ -162,8 +157,12 @@ function CheckLine({
       >
         {name}
       </span>
-      <span className="shrink-0 text-[12px] leading-4 text-(--tertiary-foreground)">
-        {duration(check, now)}
+      <span className="shrink-0 text-xs leading-4 text-(--tertiary-foreground)">
+        {check.startedAt && !check.completedAt ? (
+          <RelativeAge render={(now) => duration(check, now)} />
+        ) : (
+          duration(check, 0)
+        )}
       </span>
     </>
   );
@@ -249,12 +248,10 @@ function CheckList({
   changeKey,
   value,
   problem,
-  now,
 }: {
   changeKey: ChangeKey;
   value: NonNullable<ChecksValue>;
   problem: Problem | null;
-  now: number;
 }) {
   const [expanded, setExpanded] = useState(false);
   // Every failure starts selected, including ones that fail later, so the reader's choice is what they left out.
@@ -293,7 +290,6 @@ function CheckList({
           <CheckLine
             key={checkId(check)}
             check={check}
-            now={now}
             selected={check.outcome === "failed" ? !excluded.has(checkId(check)) : null}
             onSelect={onSelect}
           />
@@ -322,17 +318,11 @@ function CheckList({
         ) : null}
         {expanded
           ? passed.map((check) => (
-              <CheckLine
-                key={checkId(check)}
-                check={check}
-                now={now}
-                selected={null}
-                onSelect={onSelect}
-              />
+              <CheckLine key={checkId(check)} check={check} selected={null} onSelect={onSelect} />
             ))
           : null}
         {problem ? (
-          <li className="px-2 pt-1 text-[12px] leading-4 text-muted-foreground">
+          <li className="px-2 pt-1 text-xs leading-4 text-muted-foreground">
             {describeProblem(problem)} These are the last checks bb read.
           </li>
         ) : null}
@@ -344,16 +334,15 @@ function CheckList({
 function ChecksSection({
   changeKey,
   hasPullRequest,
-  now,
 }: {
   changeKey: ChangeKey;
   hasPullRequest: boolean;
-  now: number;
 }) {
+  const keys = useMemo(() => [changeKey], [changeKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "checksForChange",
-    keys: [changeKey],
+    keys,
     enabled: hasPullRequest,
   });
   const facet = query.data?.[changeKey];
@@ -361,9 +350,7 @@ function ChecksSection({
   let body;
   if (!hasPullRequest) body = <RailNote message="Checks run once the branch has a pull request." />;
   else if (facet?.read)
-    body = value ? (
-      <CheckList changeKey={changeKey} value={value} problem={facet.problem} now={now} />
-    ) : null;
+    body = value ? <CheckList changeKey={changeKey} value={value} problem={facet.problem} /> : null;
   else if (facet?.problem) body = <RailNote message={describeProblem(facet.problem)} />;
   else
     body = (
@@ -376,9 +363,9 @@ function ChecksSection({
   return (
     <section className="flex flex-col gap-1" aria-label="Checks">
       <div className="flex items-baseline justify-between gap-2 pb-2">
-        <h2 className={RAIL_LABEL}>Checks</h2>
+        <h2 className={SECTION_LABEL_CLASS}>Checks</h2>
         {summary ? (
-          <span className="text-[12px] leading-4 text-(--tertiary-foreground)">{summary}</span>
+          <span className="text-xs leading-4 text-(--tertiary-foreground)">{summary}</span>
         ) : null}
       </div>
       {body}
@@ -386,15 +373,11 @@ function ChecksSection({
   );
 }
 
-export function RailSections({ detail, go, now }: { detail: Ready; go: Go; now: number }) {
+export function RailSections({ detail, go }: { detail: Ready; go: Go }) {
   return (
     <>
       <StackSection detail={detail} go={go} />
-      <ChecksSection
-        changeKey={detail.row.key}
-        hasPullRequest={detail.row.number !== null}
-        now={now}
-      />
+      <ChecksSection changeKey={detail.row.key} hasPullRequest={detail.row.number !== null} />
     </>
   );
 }

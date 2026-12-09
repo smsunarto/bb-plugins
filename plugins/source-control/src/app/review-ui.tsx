@@ -11,6 +11,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Avatar, AvatarFallback, AvatarImage } from "@bb-plugins/ui/avatar";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Label } from "@bb-plugins/ui/label";
+import { BotIcon } from "./page/icons.tsx";
 
 /** shadcn's Checkbox with its label: `label` names it when no visible `children` follow the mark. */
 export function Checkbox({
@@ -77,18 +78,9 @@ export function BotMark() {
   return (
     <span
       aria-hidden
-      className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-surface-raised"
+      className="flex size-4 shrink-0 items-center justify-center rounded-sm bg-surface-raised"
     >
-      <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden>
-        <path
-          d="M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM15 13v2M9 13v2"
-          fill="none"
-          stroke="var(--tertiary-foreground)"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <BotIcon size={12} stroke="var(--tertiary-foreground)" ears={false} />
     </span>
   );
 }
@@ -143,7 +135,7 @@ export function Me() {
       ) : (
         <YouMark />
       )}
-      <span className="text-[12px] leading-4 font-semibold text-foreground" data-testid="sc-me">
+      <span className="text-xs leading-4 font-semibold text-foreground" data-testid="sc-me">
         {viewer?.login ?? "You"}
       </span>
     </>

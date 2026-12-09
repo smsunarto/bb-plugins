@@ -21,6 +21,7 @@ import { SOURCE_CONTROL_TAB } from "./thread-info.tsx";
 import { pullRequestTabParams } from "./open-pull-request.tsx";
 import { PullRequestTab } from "./pull-request-tab.tsx";
 import { SurfaceActive, useSurfaceActive } from "./surface-active.ts";
+import { SourceControlTooltips } from "./ui.tsx";
 
 export function ReviewTab({ threadId, params }: ExperimentalThreadActionTabProps) {
   const visible = useTabVisible();
@@ -30,22 +31,26 @@ export function ReviewTab({ threadId, params }: ExperimentalThreadActionTabProps
   const pullRequest = pullRequestTabParams(params);
   if (pullRequest)
     return (
-      <SurfaceActive.Provider value={active}>
-        <PullRequestTab
-          key={prKey(pullRequest.ref)}
-          threadId={threadId}
-          pr={pullRequest.ref}
-          visible={visible}
-        />
-      </SurfaceActive.Provider>
+      <SourceControlTooltips>
+        <SurfaceActive.Provider value={active}>
+          <PullRequestTab
+            key={prKey(pullRequest.ref)}
+            threadId={threadId}
+            pr={pullRequest.ref}
+            visible={visible}
+          />
+        </SurfaceActive.Provider>
+      </SourceControlTooltips>
     );
   const parsed = reviewTabParams(params);
   if (!parsed) return <NoChange />;
   if (!activated) return null;
   return (
-    <SurfaceActive.Provider value={active}>
-      <ChangeReview threadId={threadId} changeKey={parsed.key} />
-    </SurfaceActive.Provider>
+    <SourceControlTooltips>
+      <SurfaceActive.Provider value={active}>
+        <ChangeReview threadId={threadId} changeKey={parsed.key} />
+      </SurfaceActive.Provider>
+    </SourceControlTooltips>
   );
 }
 

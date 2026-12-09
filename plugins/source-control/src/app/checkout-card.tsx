@@ -69,7 +69,7 @@ function BranchCard({
           </span>
           {/* The host and the checkout's folder, which tell checkouts apart; the full path on hover. */}
           <span
-            className="min-w-0 truncate text-[12px] leading-4 text-muted-foreground"
+            className="min-w-0 truncate text-xs leading-4 text-muted-foreground"
             title={where}
             translate="no"
           >
@@ -82,9 +82,7 @@ function BranchCard({
         {canShip(summary) ? <ShipButton ship={ship} /> : null}
       </div>
       {ship.sent ? (
-        <output className="px-3 pb-3 text-[12px] leading-4 text-muted-foreground">
-          {ship.sent}
-        </output>
+        <output className="px-3 pb-3 text-xs leading-4 text-muted-foreground">{ship.sent}</output>
       ) : null}
     </div>
   );
@@ -129,7 +127,7 @@ function LocalWork({
     <>
       {body}
       {stale ? (
-        <span className="text-[12px] leading-4 text-muted-foreground" data-testid="sc-card-stale">
+        <span className="text-xs leading-4 text-muted-foreground" data-testid="sc-card-stale">
           {stale} This is what bb last read.
         </span>
       ) : null}
