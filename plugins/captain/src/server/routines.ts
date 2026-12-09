@@ -17,11 +17,7 @@ import {
 } from "../contract/routines.ts";
 import { isMissing, type AutomationsClient, type AutomationTarget } from "./automations-client.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
-import {
-  errorMessage,
-  seedCaptainDefaults,
-  type SeedResult,
-} from "./default-routines.ts";
+import { errorMessage, seedCaptainDefaults, type SeedResult } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
 import type { Cleanup, Store } from "./store.ts";
 

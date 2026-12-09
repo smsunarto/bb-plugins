@@ -1535,12 +1535,7 @@ export function createShipService(provider: ShipDataProvider) {
     },
 
     /** Unified file patch(es) for one ship ask, pinned to `snapshot.mergeBase..snapshot.head`. */
-    async diff(
-      deps: ShipDeps,
-      captain: Pick<Captain, "threadId">,
-      ask: Ask,
-      path: string | null,
-    ): Promise<ShipDiffResult> {
+    async diff(ask: Ask, path: string | null): Promise<ShipDiffResult> {
       if (ask.kind !== "ship" || ask.head === null || !FULL_SHA_RE.test(ask.head)) {
         return {
           head: ask.head,
@@ -1550,10 +1545,6 @@ export function createShipService(provider: ShipDataProvider) {
         };
       }
       const head = ask.head.toLowerCase();
-      const now = deps.now();
-      pruneReviewCache(now);
-      const cacheKey = `${ask.id}:${head}`;
-      const cached = reviewCache.get(cacheKey);
       const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
       const snapshot = parseStoredShipSummary(ask.shipData, head);
       if (snapshot === null) {

@@ -333,7 +333,7 @@ export function registerRpc(
           unavailableReason: `no ask ${askId} on ${captainId}`,
         };
       }
-      return deps.ship.diff(deps, captain, ask, path);
+      return deps.ship.diff(ask, path);
     },
   });
 

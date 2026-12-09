@@ -12,11 +12,11 @@ import {
   steerCrew,
   tasksBlocker,
   type CrewThread,
+  recordDispatched,
 } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
-import { recordDispatched } from "./crew.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
 import { applyPushLevel, roleContract, SPAWN_SDK_DEADLINE_MS } from "./spawn.ts";
@@ -225,8 +225,7 @@ async function validateAdoption(
       Promise.all(uniqueKeys.map((key) => resolveTask(deps, captain, key))),
     ]);
   } catch (error) {
-    if (error instanceof TasksError)
-      return { blockers: [tasksBlocker(error)] };
+    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
     throw error;
   }
   const keyBlockers = resolved.flatMap((entry) => ("blocker" in entry ? [entry.blocker] : []));

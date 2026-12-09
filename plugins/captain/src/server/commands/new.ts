@@ -17,8 +17,7 @@ import {
 } from "../repos.ts";
 import { setPushLevel } from "../push.ts";
 import { V1_PRESETS } from "../roles.ts";
-import type { TasksPreset } from "../tasks-client.ts";
-import { TasksError, type TasksProject } from "../tasks-client.ts";
+import { type TasksPreset, TasksError, type TasksProject } from "../tasks-client.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
 import {

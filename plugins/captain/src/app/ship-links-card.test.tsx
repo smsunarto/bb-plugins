@@ -1,15 +1,10 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import type { QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import {
-  sourceControlReviewUrl,
-  toShipPreview,
-  type ShipLinks,
-  type ShipSummary,
-} from "../contract/ship.ts";
+import { sourceControlReviewUrl, toShipPreview, type ShipSummary } from "../contract/ship.ts";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;

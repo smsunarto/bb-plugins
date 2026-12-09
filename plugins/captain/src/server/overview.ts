@@ -15,8 +15,14 @@ import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
-import { ACTIVE_STATUSES, OPEN_STATUSES, TASK_IDS_MAX } from "./tasks-client.ts";
-import { isStaleTasksCursor, type TaskFieldValue, type TasksTask } from "./tasks-client.ts";
+import {
+  ACTIVE_STATUSES,
+  OPEN_STATUSES,
+  TASK_IDS_MAX,
+  isStaleTasksCursor,
+  type TaskFieldValue,
+  type TasksTask,
+} from "./tasks-client.ts";
 
 /**
  * The Overview tab's reads: the Captain's tasks as rows, and its Drive as

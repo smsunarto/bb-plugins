@@ -143,10 +143,7 @@ function outsideRepos(captain: Captain, prefix: string): Blocker | null {
  * Create the task. A deadline that fires may still have created it, so that
  * refusal says to look for it before a rerun makes a second one.
  */
-async function createOrRefuse(
-  deps: CommandDeps,
-  input: CreateTasksTaskInput,
-): Promise<TasksTask> {
+async function createOrRefuse(deps: CommandDeps, input: CreateTasksTaskInput): Promise<TasksTask> {
   try {
     return await deps.tasks.createTask(input);
   } catch (error) {

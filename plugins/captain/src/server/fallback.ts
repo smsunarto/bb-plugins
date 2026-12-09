@@ -40,8 +40,7 @@ import {
 import { reportedSince } from "./status.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import type { TasksPreset } from "./tasks-client.ts";
-import type { TasksProject, TasksTask } from "./tasks-client.ts";
+import type { TasksPreset, TasksProject, TasksTask } from "./tasks-client.ts";
 
 /**
  * The rate-limit fallback, one step of the background check. A crew thread

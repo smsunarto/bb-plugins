@@ -22,7 +22,9 @@ async function dispatch(as: (argv: string[]) => Promise<{ stdout: string }>, rol
   );
 }
 
-type StatusJson = { rows: { id: string; state: string; thread: string | null; head?: string | null; note: string }[] };
+type StatusJson = {
+  rows: { id: string; state: string; thread: string | null; head?: string | null; note: string }[];
+};
 type Listing = { tasks: { key: string; ready: boolean }[] };
 
 const readyOf = async (host: CaptainHost, captainId: string) =>

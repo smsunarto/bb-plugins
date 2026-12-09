@@ -9,6 +9,7 @@ import {
   steer,
   type CrewMetadata,
   type ListedThread,
+  recordCrewTasks,
 } from "./crew.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
@@ -21,7 +22,6 @@ import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn
 import { age, crewState } from "./status.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
-import { recordCrewTasks } from "./crew.ts";
 import { pushReportUndeliverable, retryReports } from "./reports.ts";
 
 /**

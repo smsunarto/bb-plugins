@@ -1,7 +1,14 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
-import { crewOnTask, readCrew, resolveTask, tasksBlocker, type CrewThread } from "../crew.ts";
+import {
+  crewOnTask,
+  readCrew,
+  resolveTask,
+  tasksBlocker,
+  type CrewThread,
+  recordDispatched,
+} from "../crew.ts";
 import { guard, refuse, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
@@ -12,7 +19,6 @@ import {
   type PoolView,
   type RungChoice,
 } from "../ladder.ts";
-import { recordDispatched } from "../crew.ts";
 import type { Captain } from "../registry.ts";
 import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
@@ -25,7 +31,12 @@ import {
   spawnCrew,
   SpawnError,
 } from "../spawn.ts";
-import { TasksError, type TasksPreset, type TasksProject, type TasksTask } from "../tasks-client.ts";
+import {
+  TasksError,
+  type TasksPreset,
+  type TasksProject,
+  type TasksTask,
+} from "../tasks-client.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 /** One task and role to start, with everything resolved before anything spawns. */
@@ -305,8 +316,7 @@ async function validateDispatch(
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
   } catch (error) {
-    if (error instanceof TasksError)
-      return { blockers: [tasksBlocker(error)] };
+    if (error instanceof TasksError) return { blockers: [tasksBlocker(error)] };
     throw error;
   }
   // A bad key refuses the whole command: nothing names the unit.
@@ -419,8 +429,7 @@ function unitItem(
     data: {
       thread: extra.thread ?? null,
       role: label,
-      preset:
-        unit.choice === null ? label : rungPresetName(unit.role, unit.choice.rung),
+      preset: unit.choice === null ? label : rungPresetName(unit.role, unit.choice.rung),
       rung: unit.choice?.rung ?? null,
       providerId: unit.choice?.spec.providerId ?? null,
       model: unit.choice?.spec.model ?? null,

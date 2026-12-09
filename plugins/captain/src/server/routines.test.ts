@@ -879,7 +879,9 @@ describe("default daily routines", () => {
     expect(first).toEqual({ complete: true, warnings: [] });
     const routines = host.server.store.routinesOf("thr_existing");
     expect(routines).toHaveLength(4);
-    expect(routines.find((r) => r.id === custom.id)?.instruction).toBe("My custom grooming routine.");
+    expect(routines.find((r) => r.id === custom.id)?.instruction).toBe(
+      "My custom grooming routine.",
+    );
     expect(routines.find((r) => r.name === "Drive sweep")?.schedule).toEqual({
       cron: "30 9 * * *",
       timezone: "America/Los_Angeles",
@@ -888,7 +890,10 @@ describe("default daily routines", () => {
     // Removing a default and rerunning seedDefaults keeps it removed.
     const drive = host.server.store.findRoutine("thr_existing", "Drive sweep")!;
     await host.server.routines.act(drive, "delete");
-    expect(await host.server.routines.seedDefaults(owner)).toEqual({ complete: true, warnings: [] });
+    expect(await host.server.routines.seedDefaults(owner)).toEqual({
+      complete: true,
+      warnings: [],
+    });
     expect(host.server.store.findRoutine("thr_existing", "Drive sweep")).toBeNull();
 
     // At the 20-routine cap, remaining unseeded defaults warn and mark seeded.
@@ -945,7 +950,10 @@ describe("default daily routines", () => {
     expect(host.server.store.defaultRoutineSeeded("thr_partial", "drive-sweep")).toBe(false);
 
     host.automations.call = origCall;
-    expect(await host.server.routines.seedDefaults(owner)).toEqual({ complete: true, warnings: [] });
+    expect(await host.server.routines.seedDefaults(owner)).toEqual({
+      complete: true,
+      warnings: [],
+    });
     expect(host.server.store.routinesOf("thr_partial")).toHaveLength(4);
   });
 });

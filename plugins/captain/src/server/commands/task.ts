@@ -5,9 +5,13 @@ import { actingFor } from "../caller.ts";
 import { firstLine, resolveTask, tasksOrRefuse } from "../crew.ts";
 import { ownedTasks } from "../overview.ts";
 import { guard, Refusal, render } from "../output.ts";
-import { OPEN_STATUSES } from "../tasks-client.ts";
+import {
+  OPEN_STATUSES,
+  TasksError,
+  type TasksComment,
+  type TasksTaskPullRequests,
+} from "../tasks-client.ts";
 import type { CrewReport } from "../store.ts";
-import { TasksError, type TasksComment, type TasksTaskPullRequests } from "../tasks-client.ts";
 import { oneLine, PRIORITIES } from "./create.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
 

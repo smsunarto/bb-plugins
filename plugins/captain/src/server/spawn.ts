@@ -7,10 +7,10 @@ import {
   taskPrefix,
   type CrewMetadata,
   type CrewThread,
+  recordDispatched,
 } from "./crew.ts";
 import { withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
-import { recordDispatched } from "./crew.ts";
 import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
@@ -79,9 +79,7 @@ function markdownSection(title: string, body: string): string {
   return `## ${title}\n\n${body}`;
 }
 
-function formatSubtasks(
-  subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[],
-): string {
+function formatSubtasks(subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[]): string {
   if (subtasks.length === 0) return "None.";
   return subtasks
     .map((subtask) => `- ${subtask.key} · ${subtask.title} (${subtask.status})`)
@@ -767,9 +765,7 @@ export async function reconcileCrewMember(
   verifyOwnedProject(repo, task, projects);
 
   const presetName =
-    meta.rung === null
-      ? ROLE_SPECS[meta.role].label
-      : rungPresetName(meta.role, meta.rung);
+    meta.rung === null ? ROLE_SPECS[meta.role].label : rungPresetName(meta.role, meta.rung);
   const notes = await attachKnownThread(
     deps,
     task,

@@ -1357,7 +1357,6 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
       }),
     });
     const captainId = await newCaptain(host);
-    const captainHomeProject = host.server.store.captain(captainId)!.homeProjectId;
     writeRepoDoc(host, captainId, "smsunarto/bb-plugins");
 
     const task = host.addTask("BBPLUGINS-12", {
