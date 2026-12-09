@@ -12,9 +12,13 @@
 //   test can steer or stop the turn. `session/cancel` ends it at once.
 // - `[plan]` anywhere in the prompt: reports a three-step plan, works 12 s,
 //   reports it again with progress, then answers.
+// - `[tool <name> <json arguments>]`: calls bb's plugin tool <name> through
+//   the `bb-bridge` MCP server bb passes in `session/new`, as a model would,
+//   reports the call as a tool call, and answers with the tool's text.
 // - anything else: answers "Done: <the prompt's last line>".
 //
 // FAKE_AGENT_LOG, when set, receives every message as JSONL.
+import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -31,6 +35,60 @@ const send = (message) => {
 };
 
 let sessions = 0;
+/** The MCP servers bb passed per session (`session/new`). */
+const mcpServers = new Map();
+
+/**
+ * Calls one tool on a stdio MCP server, as an agent's MCP client does:
+ * initialize, initialized, tools/call; then stops the server.
+ */
+function callMcpTool(server, name, args) {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    for (const entry of server.env ?? []) env[entry.name] = entry.value;
+    const child = spawn(server.command, server.args ?? [], {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const pending = new Map();
+    let id = 0;
+    const call = (method, params) =>
+      new Promise((done) => {
+        id += 1;
+        pending.set(id, done);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      });
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      let reply;
+      try {
+        reply = JSON.parse(line);
+      } catch {
+        return;
+      }
+      pending.get(reply.id)?.(reply);
+      pending.delete(reply.id);
+    });
+    child.on("error", reject);
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("the MCP server did not answer in 60 s"));
+    }, 60_000);
+    (async () => {
+      await call("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "fake-agent", version: "1" },
+      });
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+      );
+      const reply = await call("tools/call", { name, arguments: args });
+      clearTimeout(timer);
+      child.kill();
+      resolve(reply);
+    })().catch(reject);
+  });
+}
 let nextRequest = 1;
 /** Our requests to bb awaiting an answer, by id. */
 const waiting = new Map();
@@ -50,6 +108,62 @@ const say = (sessionId, text) =>
   update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 const think = (sessionId, text) =>
   update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } });
+
+/** `[plan]`: a three-step plan, reported twice with progress; ends early when cancelled. */
+async function runPlan(sessionId, cancelled) {
+  const plan = (statuses) =>
+    update(sessionId, {
+      sessionUpdate: "plan",
+      entries: ["Read the issue", "Fix the redirect", "Run the tests"].map((content, i) => ({
+        content,
+        priority: "medium",
+        status: statuses[i],
+      })),
+    });
+  plan(["completed", "in_progress", "pending"]);
+  const stop = await Promise.race([
+    cancelled.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 12_000)),
+  ]);
+  if (stop) return "cancelled";
+  plan(["completed", "completed", "in_progress"]);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  say(sessionId, "Planned and worked through the fix.");
+  return "end_turn";
+}
+
+/** `[tool <name> <json>]`: one call to a bb plugin tool through bb-bridge, reported as a tool call. */
+async function runTool(sessionId, name, raw) {
+  const server = (mcpServers.get(sessionId) ?? []).find((entry) => entry.name === "bb-bridge");
+  if (!server) {
+    say(sessionId, "No bb-bridge MCP server in this session.");
+    return;
+  }
+  const toolCallId = `tool-${Date.now()}`;
+  const args = JSON.parse(raw);
+  update(sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId,
+    title: name,
+    kind: "other",
+    status: "in_progress",
+    rawInput: args,
+  });
+  try {
+    const reply = await callMcpTool(server, name, args);
+    const text = (reply.result?.content ?? []).map((part) => part.text ?? "").join("\n");
+    const failed = reply.error !== undefined || reply.result?.isError === true;
+    update(sessionId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: failed ? "failed" : "completed",
+      content: [{ type: "content", content: { type: "text", text } }],
+    });
+    say(sessionId, `${name} ${failed ? "failed" : "answered"}: ${text || reply.error?.message}`);
+  } catch (error) {
+    say(sessionId, `${name} could not run: ${error.message}`);
+  }
+}
 
 async function prompt(message) {
   const sessionId = message.params?.sessionId;
@@ -108,25 +222,10 @@ async function prompt(message) {
     say(sessionId, `Permission: ${answer?.outcome?.optionId ?? answer?.outcome?.outcome}.`);
     return finish("end_turn");
   }
-  if (text.includes("[plan]")) {
-    const plan = (statuses) =>
-      update(sessionId, {
-        sessionUpdate: "plan",
-        entries: ["Read the issue", "Fix the redirect", "Run the tests"].map((content, i) => ({
-          content,
-          priority: "medium",
-          status: statuses[i],
-        })),
-      });
-    plan(["completed", "in_progress", "pending"]);
-    const stop = await Promise.race([
-      cancelled.then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), 12_000)),
-    ]);
-    if (stop) return finish("cancelled");
-    plan(["completed", "completed", "in_progress"]);
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    say(sessionId, "Planned and worked through the fix.");
+  if (text.includes("[plan]")) return finish(await runPlan(sessionId, cancelled));
+  const tool = /^\[tool (\S+) (.*)\]$/.exec(last);
+  if (tool) {
+    await runTool(sessionId, tool[1], tool[2]);
     return finish("end_turn");
   }
   const slow = /^\[slow (\d+)\]$/.exec(last);
@@ -180,8 +279,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "session/set_model":
     case "session/set_config_option":
       return ok({});
-    case "session/new":
-      return ok({ sessionId: `fake-${process.pid}-${++sessions}` });
+    case "session/new": {
+      const id = `fake-${process.pid}-${++sessions}`;
+      mcpServers.set(id, message.params?.mcpServers ?? []);
+      return ok({ sessionId: id });
+    }
     case "session/prompt":
       void prompt(message);
       return;

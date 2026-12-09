@@ -50,16 +50,21 @@ function sessionSummary(session: SessionRow, conversation: readonly string[]) {
     sessionId: session.sessionId,
     issue: session.issueIdentifier ?? session.issueId,
     projectId: session.projectId,
+    /** `linear`: delegated or mentioned in Linear. `bb`: `bb linear session start` linked its thread. */
+    origin: session.origin,
     /**
      * The rule that chose the project (mapping, suggestion, default) and why;
+     * `started-from-bb` for a session bb started on its own thread;
      * `unrecorded` for a project chosen before routing was recorded.
      */
     route:
-      session.routeRule !== null
-        ? { rule: session.routeRule, detail: session.routeDetail }
-        : session.projectId !== null
-          ? { rule: "unrecorded", detail: null }
-          : null,
+      session.origin === "bb"
+        ? { rule: "started-from-bb", detail: null }
+        : session.routeRule !== null
+          ? { rule: session.routeRule, detail: session.routeDetail }
+          : session.projectId !== null
+            ? { rule: "unrecorded", detail: null }
+            : null,
     threadId: session.threadId,
     state: sessionStatus(session),
     lastActivity: session.lastActivityType,

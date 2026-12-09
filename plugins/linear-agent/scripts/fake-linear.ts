@@ -10,6 +10,10 @@
  * request to <log.jsonl> as `{at, op, variables}`, so the activity sequence
  * Linear would have received can be read back. Never use real credentials.
  *
+ * It also answers what bb threads send through the plugin (phase 5): issue
+ * reads, comments, updates, creates and `agentSessionCreateOnIssue`, which
+ * answers a new session id `sess-e2e-<n>`. The workspace grants its one team.
+ *
  * FAKE_LINEAR_TEAM sets the issue's team key (default ENG), and
  * FAKE_LINEAR_CONFIDENCE the confidence of its one repository suggestion
  * (default 0.5, below the plugin's default threshold, so the default project applies).
@@ -25,6 +29,25 @@ if (!Number.isInteger(port) || !logPath) {
 }
 
 let issueState = { id: "state-todo", type: "unstarted" };
+const STATES = [
+  { id: "state-backlog", name: "Backlog", type: "backlog", color: "#bec2c8" },
+  { id: "state-todo", name: "Todo", type: "unstarted", color: "#e2e2e2" },
+  { id: "state-progress", name: "In Progress", type: "started", color: "#f2c94c" },
+  { id: "state-review", name: "In Review", type: "started", color: "#0f783c" },
+  { id: "state-done", name: "Done", type: "completed", color: "#5e6ad2" },
+];
+const TEAM = { id: "team-eng", key: process.env.FAKE_LINEAR_TEAM ?? "ENG", name: "Engineering" };
+const ISSUE = { id: "issue-e2e", identifier: "ENG-42", title: "Fix the login redirect" };
+const URL_BASE = "https://linear.app/e2e/issue";
+const state = () => {
+  const found = STATES.find((s) => s.id === issueState.id) ?? STATES[1]!;
+  return { name: found.name, type: found.type, color: found.color };
+};
+let sessions = 0;
+let created = 0;
+const comments: Array<{ id: string; body: string }> = [];
+const known = (ref: unknown) => ref === ISSUE.id || ref === ISSUE.identifier;
+const notFound = { errors: [{ message: "Entity not found: Issue" }] };
 let tokens = 0;
 /** Activity ids Linear holds: a second create with one is refused, as Linear does. */
 const activityIds = new Set<string>();
@@ -100,6 +123,119 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
     case "IssueMove":
       issueState = { id: String(variables.stateId), type: "started" };
       return { data: { issueUpdate: { success: true } } };
+    default:
+      return issueOp(op, variables);
+  }
+}
+
+/** Phase 5's operations (issue-api.ts). */
+function issueOp(op: string, variables: Record<string, unknown>): unknown {
+  switch (op) {
+    case "GrantedTeams":
+      return { data: { teams: { nodes: [TEAM] } } };
+    case "IssueState":
+      if (!known(variables.id)) return notFound;
+      return { data: { issue: { ...ISSUE, url: `${URL_BASE}/ENG-42`, state: state() } } };
+    case "IssueScope":
+      if (!known(variables.id)) return notFound;
+      return {
+        data: {
+          issue: {
+            ...ISSUE,
+            url: `${URL_BASE}/ENG-42`,
+            team: { ...TEAM, states: { nodes: STATES } },
+          },
+        },
+      };
+    case "TeamStates":
+      return { data: { team: { ...TEAM, states: { nodes: STATES } } } };
+    case "TeamLabels":
+      return {
+        data: { issueLabels: { nodes: [{ id: "label-bug", name: "Bug", isGroup: false }] } },
+      };
+    case "FindUser":
+      return { data: { users: { nodes: [] } } };
+    case "IssueDetail":
+      if (!known(variables.id)) return notFound;
+      return {
+        data: {
+          issue: {
+            ...ISSUE,
+            description: "Users land on /login again after signing in.",
+            url: `${URL_BASE}/ENG-42`,
+            priority: 2,
+            priorityLabel: "High",
+            state: state(),
+            assignee: null,
+            team: TEAM,
+            labels: { nodes: [] },
+            parent: null,
+            children: { nodes: [], pageInfo: { hasNextPage: false } },
+            comments: {
+              nodes: comments.map((c) => ({
+                id: c.id,
+                body: c.body,
+                createdAt: new Date().toISOString(),
+                user: null,
+                botActor: { name: "bb" },
+                parent: null,
+              })),
+              pageInfo: { hasPreviousPage: false },
+            },
+          },
+        },
+      };
+    case "CommentCreate": {
+      const id = `comment-${comments.length + 1}`;
+      comments.push({ id, body: String((variables.input as { body?: string }).body) });
+      return {
+        data: {
+          commentCreate: { success: true, comment: { id, url: `${URL_BASE}/ENG-42#${id}` } },
+        },
+      };
+    }
+    case "IssueUpdate": {
+      const input = variables.input as { stateId?: string };
+      const target = STATES.find((s) => s.id === input.stateId);
+      if (target) issueState = { id: target.id, type: target.type };
+      return {
+        data: {
+          issueUpdate: {
+            success: true,
+            issue: {
+              identifier: "ENG-42",
+              url: `${URL_BASE}/ENG-42`,
+              state: { name: state().name },
+            },
+          },
+        },
+      };
+    }
+    case "IssueCreate": {
+      created += 1;
+      const identifier = `ENG-${100 + created}`;
+      const title = String((variables.input as { title?: string }).title);
+      return {
+        data: {
+          issueCreate: {
+            success: true,
+            issue: { identifier, title, url: `${URL_BASE}/${identifier}` },
+          },
+        },
+      };
+    }
+    case "AgentSessionCreateOnIssue": {
+      sessions += 1;
+      const id = `sess-e2e-${sessions}`;
+      return {
+        data: {
+          agentSessionCreateOnIssue: {
+            success: true,
+            agentSession: { id, url: `${URL_BASE}/ENG-42#agent-session-${id}` },
+          },
+        },
+      };
+    }
     default:
       return { errors: [{ message: `fake Linear does not know ${op}` }] };
   }

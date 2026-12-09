@@ -108,6 +108,14 @@ describe("bb linear session start", () => {
       addedExternalUrls: [{ label: "bb thread", url: expect.stringContaining("/threads/thr_bb") }],
     });
     expect(linear.issue.stateType).toBe("started");
+    const shown = JSON.parse((await loaded.harness.behavior.runCli(["status", "--json"])).stdout);
+    expect(shown.sessions.list[0]).toMatchObject({
+      sessionId: "sess-bb-1",
+      origin: "bb",
+      route: { rule: "started-from-bb" },
+      threadId: "thr_bb",
+      pending: [],
+    });
     // A Linear webhook for the same session, after the answer, is a duplicate: no spawn.
     await deliver(ownCreated("sess-bb-1"));
     await waitFor(
