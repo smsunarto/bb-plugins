@@ -103,7 +103,6 @@ function rpcFor(asks: QueueItem[], notes: NoteItem[], calls: { method: string; i
     truncated: false,
     crewError: null,
     unavailable: [],
-    owners: "ready" as const,
   };
   return {
     captains: log("captains", () => ({ ids: [CAPTAIN] })),

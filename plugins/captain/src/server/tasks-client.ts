@@ -67,13 +67,12 @@ const attachmentSchema = z.object({
 export type TasksAttachment = z.infer<typeof attachmentSchema>;
 
 const snapshotTaskSchema = taskSchema.extend({ statusChangedAt: z.string().optional() });
-const fieldValueSchema = z.object({
-  key: z.string(),
-  value: z.string(),
-  head: z.string().nullable(),
-  writtenAt: z.string(),
-});
-export type TaskFieldValue = z.infer<typeof fieldValueSchema>;
+export type TaskFieldValue = {
+  key: string;
+  value: string;
+  head: string | null;
+  writtenAt: string;
+};
 
 /** One attached thread on one task, as `crewSnapshot` joins it. */
 const crewRowSchema = z.object({
@@ -84,7 +83,6 @@ const crewRowSchema = z.object({
   updatedAt: z.string(),
   task: snapshotTaskSchema,
   parentTask: snapshotTaskSchema.nullable(),
-  fields: z.array(fieldValueSchema),
   lastNotifyingComment: z
     .object({
       id: z.string(),

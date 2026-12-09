@@ -1060,20 +1060,18 @@ describe("default routine refresh", () => {
     expect(plan.adopt).toEqual([]);
     expect(plan.refresh.map((item) => item.routine.id)).toEqual([grooming.id]);
     // One-byte edit on a tracked row is never refreshed; trailing whitespace still matches.
-    const oneByteEdited = rows.map((row) =>
-      row.routine.id === grooming.id
-        ? { ...row, routine: { ...row.routine, instruction: `${row.routine.instruction}.` } }
-        : row,
-    );
-    expect(planDefaultRefresh(nextFiles, oneByteEdited).refresh).toEqual([]);
-    const trailingSpace = rows.map((row) =>
-      row.routine.id === grooming.id
-        ? { ...row, routine: { ...row.routine, instruction: `${row.routine.instruction}\n` } }
-        : row,
-    );
-    expect(planDefaultRefresh(nextFiles, trailingSpace).refresh.map((i) => i.routine.id)).toEqual([
-      grooming.id,
-    ]);
+    const groomingRow = rows.find((row) => row.routine.id === grooming.id)!;
+    const withBody = (instruction: string) => [
+      { ...groomingRow, routine: { ...groomingRow.routine, instruction } },
+    ];
+    expect(
+      planDefaultRefresh(nextFiles, withBody(`${groomingRow.routine.instruction}.`)).refresh,
+    ).toEqual([]);
+    expect(
+      planDefaultRefresh(nextFiles, withBody(`${groomingRow.routine.instruction}\n`)).refresh.map(
+        (item) => item.routine.id,
+      ),
+    ).toEqual([grooming.id]);
   });
 
   test("a reload moves unedited earlier defaults to the current body, keeping id, name, schedule, pause and runs", async () => {

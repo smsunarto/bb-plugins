@@ -99,7 +99,7 @@ export function taskListCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "List this Captain's own open tasks: key, status, priority and title",
     description:
-      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt, plus owners.",
+      "The tasks on this Captain's Overview, never another Captain's, read from Tasks by the ids this Captain recorded. Nearest done first, then by priority, then most recently updated. --json prints tasks[] with key, status, priority, title (exactly as stored) and updatedAt.",
     options: {
       status: {
         type: "string",
@@ -129,21 +129,14 @@ export function taskListCommand(deps: CommandDeps) {
               rankOf(PRIORITIES, a.priority) - rankOf(PRIORITIES, b.priority) ||
               (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
           );
-        const stderr =
-          read.owners === "ready"
-            ? {}
-            : {
-                stderr: `warning: older tasks not yet placed with their Captains (${read.owners})\n`,
-              };
         if (json) {
           return {
             exitCode: 0,
             stdout: `${JSON.stringify({
               ok: true,
               tasks,
-              owners: read.owners,
+              owners: "ready",
             })}\n`,
-            ...stderr,
           };
         }
         const lines =
@@ -152,7 +145,7 @@ export function taskListCommand(deps: CommandDeps) {
             : tasks.map(
                 (task) => `${task.key}  ${task.status}  ${task.priority}  ${oneLine(task.title)}`,
               );
-        return { exitCode: 0, stdout: `${lines.join("\n")}\n`, ...stderr };
+        return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
       });
     },
   });

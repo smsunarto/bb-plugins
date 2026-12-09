@@ -35,7 +35,7 @@ bb captain ask show a7
 bb captain status [--since <cursor>] [--all]
 ```
 
-The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Tasks records no creator, so Captain keeps that record in its `task_owners` table. Tasks from before the record are placed once, from the first start: by crew threads in `crew_roles`, by a brief's `You are a crew thread for the <name> Captain.` header, by a Tasks system line written from the Captain's thread, by a follow-up's `from <key>`, and last by a comment from the Captain's own thread. Crew and brief owners are written before any comment is read. A run that fails or cannot read a project is retried after 30 seconds, doubling to 10 minutes; until it finishes, the Tasks section says older tasks may be missing. A task none of these place belongs to nobody until a Captain claims or dispatches it.
+The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Tasks records no creator, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
 An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`.
 
@@ -129,7 +129,7 @@ Only the user can dismiss, and only on a running Captain. The server refuses a D
 These checks stop cooperative clients' mistakes, not a hostile caller. bb gives a plugin no authenticated caller:
 
 - The calling thread is request metadata the CLI reports. A call that drops `BB_THREAD_ID` reads as the user's terminal.
-- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `dismiss`, `setLadder`, `defer`, `markSeen`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
+- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `dismiss`, `setLadder`, `defer`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
 - So an ask's `answeredBy` of `user` means the answer did not come from the CLI in a thread: the banner, the user's terminal, or any client that calls `resolveAsk`. It does not prove the user clicked.
 - `ask bind` trusts the same thread context: the request it binds is the calling thread's, or the `--thread` the Captain names. A call that claims another thread could bind that thread's request; the secret step shows the bound request's host and full dotenv path beside the box, so the user sees a wrong destination before typing.
 - The `crew/` limit binds only `drive write`. Since bb 0.51.0 (#7994), bb's sandbox lets a workspace-write agent session write only its workspace and its own thread storage, so sandboxed crew cannot write the Drive by path. A process bb does not sandbox, such as a full-access session or the user's terminal, still can.
@@ -162,7 +162,7 @@ bb captain routine run <id-or-name>      # a test run, now
 - Empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its thread storage, the Drive. They are created only when missing, so a rerun never overwrites them.
 - A linked Tasks project for each repo, linking the one already linked to that bb project or creating one.
 - Its push level set to `input-only` through Push notifications.
-- `audience: "person"` in Generative UI's metadata (`genui`), so the Captain gets GenUI's instructions and `check_ui`. It is written before the first message is sent: the thread spawns with that message held, then it is sent. Plugin start re-marks every live Captain. Crew threads are never marked.
+- `audience: "person"` in Generative UI's metadata (`genui`), so the Captain gets GenUI's instructions and `check_ui`. It is written before the first message is sent: the thread spawns with that message held, then it is sent. Crew threads are never marked.
 - The Implement and Review presets in Tasks, when missing.
 
 Rerunning `new` with a live Captain's name converges that Captain instead of starting a second one, folders included. It keeps the Captain's project: a bb thread cannot move between projects.
@@ -182,8 +182,6 @@ The thread is titled with the Captain's name alone; its sidebar icon marks it as
 - **Bad rows:** a stored icon that fails the contract reads as the default glyph, never a failed read.
 
 gtd-sidebar reads it through the keyed `icons` RPC, one batched read over the rows the Captain plugin started. Every key gets an entry, null for a thread that is not a live Captain (an archived one), so that row keeps its globe. A row holds an empty lead while the read loads, and every row keeps its globe while Captain is disabled or the read fails.
-
-Captains started before this were titled "<name> Captain". On plugin start each one still titled exactly that is renamed to its name, once; a title the user changed is left alone.
 
 ## Instructions
 

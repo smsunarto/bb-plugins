@@ -62,7 +62,6 @@ export type CaptainTasks = {
   truncated: boolean;
   crewError: string | null;
   unavailable: string[];
-  owners: "ready";
 };
 
 /**
@@ -132,7 +131,6 @@ async function readCaptainTasks(
     truncated: read.truncated,
     crewError: joined.error,
     unavailable: read.unavailable,
-    owners: "ready",
   };
 }
 
@@ -175,7 +173,6 @@ function withSourceControl(
 
 export type OwnedTasks = {
   tasks: TasksTask[];
-  owners: "ready";
 };
 
 /**
@@ -207,7 +204,7 @@ export async function ownedTasks(
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
   }
-  return { tasks, owners: "ready" };
+  return { tasks };
 }
 
 /** The tasks of a read the Captain owns, in the read's order. */

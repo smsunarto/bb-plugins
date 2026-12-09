@@ -255,7 +255,6 @@ function buildActiveTasksRead(
           refreshError: data !== undefined && error !== null ? error.message : null,
           crewError: data?.crewError ?? null,
           unavailable: data?.unavailable ?? NO_UNAVAILABLE,
-          owners: data?.owners ?? "ready",
           isFetching: tasks.isFetching,
           onRetry: () => void tasks.refetch(),
         };

@@ -138,7 +138,6 @@ function render(
         truncated: false,
         crewError: null,
         unavailable: [],
-        owners: "ready" as const,
       })),
       moveSteps: log("moveSteps", async (input: MoveInput) => {
         if (options.moveFails?.(input)) throw new Error("Captain did not answer");

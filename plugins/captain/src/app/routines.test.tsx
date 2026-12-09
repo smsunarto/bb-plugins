@@ -98,7 +98,6 @@ function render(
         truncated: false,
         crewError: null,
         unavailable: [],
-        owners: "ready",
       }),
       drive: () => ({ total: 0, truncated: false, files: [], folder: null }),
       routines: () => ({ routines: state.routines, serverTimezone: "UTC" }),

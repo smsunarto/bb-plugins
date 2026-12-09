@@ -1,4 +1,4 @@
-import { LADDER_ROLES, rungLabel, type LadderRole } from "../contract/ladder.ts";
+import { rungLabel, type LadderRole } from "../contract/ladder.ts";
 import type { CheckDeps } from "./check.ts";
 import {
   crewOnTask,
@@ -289,16 +289,9 @@ function isCandidate(
   }
   const role = deps.store.crewRole(thread.id);
   if (role !== null) {
-    return (
-      role.captainId === captain.threadId &&
-      (LADDER_ROLES as readonly string[]).includes(role.role) &&
-      role.reportDueSince !== null
-    );
+    return role.captainId === captain.threadId && role.reportDueSince !== null;
   }
-  if (deps.store.hasCrewRow(thread.id) || meta === null || meta.captainId !== captain.threadId) {
-    return false;
-  }
-  return (LADDER_ROLES as readonly string[]).includes(meta.role);
+  return !deps.store.hasCrewRow(thread.id) && meta !== null && meta.captainId === captain.threadId;
 }
 
 /**
@@ -514,8 +507,7 @@ type CandidateBinding = {
 
 function candidateBinding(member: CrewThread): CandidateBinding | null {
   const role = member.crewRole?.role ?? member.meta?.role ?? null;
-  if (role === null || !(LADDER_ROLES as readonly string[]).includes(role)) return null;
-  const ladderRole = role as LadderRole;
+  if (role === null) return null;
   const row = member.rows[0];
   const taskId = row?.task.id ?? member.meta?.taskId;
   const taskKey = row?.task.key ?? member.meta?.taskKey;
@@ -529,13 +521,13 @@ function candidateBinding(member: CrewThread): CandidateBinding | null {
   const baseBranch =
     member.crewRole !== null ? member.crewRole.baseBranch : (member.meta?.baseBranch ?? null);
   return {
-    role: ladderRole,
+    role,
     taskId,
     taskKey,
     projectId: row?.task.projectId,
     from,
     baseBranch,
-    fromPresetName: row?.presetName ?? rungPresetName(ladderRole, from),
+    fromPresetName: row?.presetName ?? rungPresetName(role, from),
   };
 }
 

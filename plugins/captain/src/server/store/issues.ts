@@ -26,7 +26,7 @@ export type IssueThread = {
   updatedAt: number;
 };
 
-/** A task's verdict, the tuple exactly as the tracker stored it. */
+/** A task's verdict, as recorded in Captain's store. */
 export type IssueVerdict = {
   taskId: string;
   taskKey: string;
@@ -148,7 +148,6 @@ function verdictValues(verdict: IssueVerdict, at: number) {
     verdict.head,
     verdict.writtenAt,
     at,
-    null,
   ] as const;
 }
 
@@ -185,8 +184,8 @@ function toVerdict(row: IssueVerdictRecord): IssueVerdict {
 
 const ISSUE_THREAD_COLUMNS = `(thread_id, task_id, task_key, captain_id, role, rung, preset_name,
   live_status, source, attached_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-const VERDICT_COLUMNS = `(task_id, task_key, field, value, head, written_at, recorded_at, mirrored_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const VERDICT_COLUMNS = `(task_id, task_key, field, value, head, written_at, recorded_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)`;
 const IN_IDS = "IN (SELECT value FROM json_each(?))";
 
 /** The issue tables' statements, prepared once per store; id lists bind as one JSON parameter. */
@@ -300,7 +299,7 @@ export function issuesTables(db: Database) {
       }
       return byTask;
     },
-    /** The reports posted as these tracker comments, by comment id. */
+    /** The reports posted as these Tasks comments, by comment id. */
     reportsByComment(commentIds: readonly string[]): Map<string, CrewReport> {
       return new Map(
         issue.reportsByComment
@@ -309,9 +308,9 @@ export function issuesTables(db: Database) {
       );
     },
     /**
-     * Carry a notifying report the tracker records, by its comment id. Its
-     * delivery state follows the tracker's, except that a delivered or
-     * undeliverable report never moves back to pending on a late read.
+     * Carry a notifying report Tasks records, by its comment id. Its delivery
+     * state follows Tasks's, except that a delivered or undeliverable report
+     * never moves back to pending on a late read.
      */
     mirrorReport(report: CrewReportInput, at: number): void {
       issue.mirrorReport.run(

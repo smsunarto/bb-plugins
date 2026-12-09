@@ -991,6 +991,5 @@ export async function spawnCrew(
 
 /** The role's contract, carried into the first prompt whatever the session timing. */
 export function roleContract(deps: Pick<CommandDeps, "files">, role: Role): string {
-  const contract = ROLE_SPECS[role].contract;
-  return contract === null ? "" : deps.files.read(contract);
+  return deps.files.read(ROLE_SPECS[role].contract);
 }

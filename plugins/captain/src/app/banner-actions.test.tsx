@@ -115,7 +115,6 @@ function render(
     truncated: false,
     crewError: null,
     unavailable: [],
-    owners: "ready" as const,
   };
   const slot = renderSlot(banner as never, {} as never, {
     experimental_rpcContract: captainContract,

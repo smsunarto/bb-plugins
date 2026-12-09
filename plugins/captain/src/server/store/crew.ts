@@ -214,15 +214,6 @@ export function crewTables(db: Database) {
         .all(captainId)
         .flatMap((row) => toCrewRole(row) ?? []);
     },
-    /** Every crew thread id this Captain ever recorded, rows whose role no longer parses included. */
-    crewThreadIdsOf(captainId: string): string[] {
-      return db
-        .prepare<[string], { thread_id: string }>(
-          "SELECT thread_id FROM crew_roles WHERE captain_id = ? ORDER BY rowid",
-        )
-        .all(captainId)
-        .map((row) => row.thread_id);
-    },
     /**
      * Write a row only when the thread has none, as a backfill does. A pending
      * adoption owns role setup until it finishes, even before its task is

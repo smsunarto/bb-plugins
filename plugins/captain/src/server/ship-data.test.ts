@@ -43,8 +43,8 @@ function attachImplement(
   });
 }
 
-function expectTasksUntouched(host: Awaited<ReturnType<typeof captainHost>>) {
-  expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(0);
+function expectVerdictUntouched(host: Awaited<ReturnType<typeof captainHost>>) {
+  expect(host.server.store.verdictsOf(host.tasks.tasks.map((task) => task.id)).size).toBe(0);
 }
 
 function writeRepoFile(
@@ -812,7 +812,7 @@ describe("fail-closed verdict --ship classification", () => {
     );
     expect(refused.exitCode).toBe(1);
     expect(refused.stderr).toContain("is a fork (ships by PR to get-bb/bb)");
-    expect(host.tasks.calls.filter((call) => call.method === "setField")).toHaveLength(0);
+    expectVerdictUntouched(host);
 
     host.tasks.pullRequests.set(task.id, [
       { url: pr.url, number: 77, title: pr.title, state: "open", threadIds: [] },
@@ -938,7 +938,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.stderr).not.toContain("thr_old_review");
       expect(res.stderr).not.toContain("retry");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     test("a Review thread a Captain released is ignored by its crew role or its attachment", async () => {
@@ -1037,7 +1037,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("could not read pull requests");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 2. unavailableThreadIds names the Implement thread
@@ -1056,7 +1056,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("pull request lookup unavailable for thr_asleep01");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 3. findPullRequestForHead throws
@@ -1079,7 +1079,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("gh pr list on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 4. Attached PR belongs to a different repo than prRepo
@@ -1105,7 +1105,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("belongs to other/repo, not smsunarto/bb-plugins");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 5. gh pr view fails on an attached PR -> refuses (never trusts Tasks PR)
@@ -1137,7 +1137,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("gh pr view #12 on smsunarto/bb-plugins failed");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 6. Snapshot capture (readCompare) fails -> refuses cleanly
@@ -1162,7 +1162,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("cannot capture ship snapshot");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 7. M1: direct ship refuses when crewSnapshot fails or no Implement branch exists
@@ -1183,7 +1183,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("could not read crew threads");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
     test("7b. M1: no Implement crew branch", async () => {
       const host = await captainHost({
@@ -1200,7 +1200,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain("has no Implement crew branch");
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 8. Negated or trailing-negation Remote: lines refuse without open PR
@@ -1221,7 +1221,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode, key).toBe(1);
       expect(res.stderr, key).toContain('brief Remote: line does not affirm "direct ship"');
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
 
     // 9. Missing repos/<KEY>.md & multiple Repo: lines & gh repo view error
@@ -1244,7 +1244,7 @@ describe("fail-closed verdict --ship classification", () => {
       expect(res.exitCode, key).toBe(1);
       expect(res.stderr, key).toContain(expectedErr);
       expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectTasksUntouched(host);
+      expectVerdictUntouched(host);
     });
   });
 });

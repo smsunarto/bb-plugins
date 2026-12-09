@@ -141,7 +141,6 @@ function renderShip(
         truncated: false,
         crewError: null,
         unavailable: [],
-        owners: "ready",
       }),
       shipReview: review,
       shipTaskTitle: () => {

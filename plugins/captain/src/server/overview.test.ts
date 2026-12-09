@@ -57,10 +57,13 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
   /** A task this Captain created: the Overview lists only its own tasks. */
   const own = (
     key: string,
-    overrides: Parameters<typeof host.addTask>[1] = {},
+    overrides: Parameters<typeof host.addTask>[1] & {
+      fields?: Map<string, { value: string; head: string | null; writtenAt: string }>;
+    } = {},
     owner = captainId,
   ) => {
-    const task = host.addTask(key, overrides);
+    const { fields, ...taskOverrides } = overrides;
+    const task = host.addTask(key, taskOverrides);
     host.server.store.recordTaskOwner({
       captainId: owner,
       taskId: task.id,
@@ -68,8 +71,8 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
       source: "created",
       at: 0,
     });
-    // A verdict lives in Captain's `issue_verdicts` too, as `bb captain verdict` writes it.
-    for (const [field, verdict] of task.fields) {
+    // A verdict lives in Captain's `issue_verdicts`, as `bb captain verdict` writes it.
+    for (const [field, verdict] of fields ?? []) {
       host.server.store.putVerdict({ taskId: task.id, taskKey: key, field, ...verdict }, 0);
     }
     return task;

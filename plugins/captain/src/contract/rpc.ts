@@ -483,12 +483,6 @@ const captainTasksOutput = z
     crewError: z.string().nullable(),
     /** Repos whose tasks could not be read, by Tasks project name; the others are listed. */
     unavailable: z.array(z.string()),
-    /**
-     * The one-time placing of older tasks with their Captains: `pending`
-     * while it runs, `failed` while it waits to retry. Until `ready`, older
-     * tasks may be missing from `tasks`.
-     */
-    owners: z.enum(["ready", "pending", "failed"]),
   })
   .strict();
 

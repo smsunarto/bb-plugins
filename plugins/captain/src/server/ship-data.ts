@@ -791,7 +791,7 @@ function createByteBoundedPatchCache(maxBytes: number) {
 
 type ShipDeps = Pick<
   CommandDeps,
-  "bb" | "drive" | "registry" | "store" | "tasks" | "issues" | "tasks" | "now"
+  "bb" | "drive" | "registry" | "store" | "tasks" | "issues" | "now"
 >;
 
 async function readDriveRepoLines(

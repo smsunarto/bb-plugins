@@ -119,12 +119,6 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
       },
     ]);
 
-    // Tasks' own fields never override Captain's store.
-    task.fields.set("review", {
-      value: "findings",
-      head: null,
-      writtenAt: new Date(9_000).toISOString(),
-    });
     const status = JSON.parse((await as(["status", "--json"])).stdout) as StatusJson;
     expect(status.rows).toContainEqual(expect.objectContaining({ state: "ready", head: HEAD }));
     expect(await readyOf(host, captainId)).toEqual({ "BBPLUGINS-1": true });

@@ -138,7 +138,6 @@ async function renderList(tasks: CaptainTaskItem[]): Promise<string> {
         truncated: false,
         crewError: null,
         unavailable: [],
-        owners: "ready" as const,
       }),
     } as never,
   });

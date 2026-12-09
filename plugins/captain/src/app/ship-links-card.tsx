@@ -18,7 +18,6 @@ import {
   buildShipLinks,
   sourceControlLinkTitle,
   threadMessageUrl,
-  type ShipLinks,
   type ShipPreview,
   type ShipReviewLink,
   type ShipSourceControlLink,
@@ -27,21 +26,6 @@ import {
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
-
-/** Derives displayed Source Control + review links from `AskItem` and `ShipSummary`/`ShipPreview`. */
-export function resolveDisplayedShipLinks(input: {
-  captainId: string;
-  item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task">;
-  preview: ShipSummary | ShipPreview | null;
-}): ShipLinks {
-  return buildShipLinks({
-    captainId: input.captainId,
-    captainProjectId: input.item.captainProjectId,
-    messageSeq: input.item.messageSeq,
-    taskKey: input.item.task,
-    summary: input.preview,
-  });
-}
 
 /**
  * A quiet link beside the ship row, the height of the row's Later: muted ink
@@ -213,10 +197,12 @@ export function ShipLinkGroup({
   item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task" | "shipPath">;
   preview: ShipSummary | ShipPreview | null;
 }) {
-  const { sourceControl, review } = resolveDisplayedShipLinks({
+  const { sourceControl, review } = buildShipLinks({
     captainId,
-    item,
-    preview,
+    captainProjectId: item.captainProjectId,
+    messageSeq: item.messageSeq,
+    taskKey: item.task,
+    summary: preview,
   });
   if (sourceControl === null && review === null) return null;
   const isPr =
