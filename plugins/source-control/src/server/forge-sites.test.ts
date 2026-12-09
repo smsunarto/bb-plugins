@@ -227,3 +227,39 @@ test("firstThatSees fails over on unauthenticated to the next account", async ()
   expect(res._tag).toBe("Success");
   expect(sites.viewerOf(REPO)).toBe("acct-good");
 });
+
+test("backgroundRead formats no-site problems with describeProblem instead of raw kind", async () => {
+  const serverExec: Exec = async () => ({
+    code: 1,
+    stdout: "",
+    stderr: "You are not logged into any GitHub hosts.",
+  });
+  const sites = createForgeSites({ serverExec, host: NO_HOST_FORGE, now: () => 1_000 });
+  const outcome = await Effect.runPromise(
+    sites.backgroundRead(
+      null,
+      REPO,
+      { kind: "prHead", ref: { owner: "octo", repo: "repo", number: 1 } },
+      [PLACEMENT],
+    ),
+  );
+  expect(outcome).toEqual({
+    ok: false,
+    reason: "away",
+    message: `No signed-in GitHub CLI on the bb server or ${PLACEMENT.hostName}, so pull request state is unknown.`,
+  });
+
+  const serverOnly = await Effect.runPromise(
+    sites.backgroundRead(
+      null,
+      REPO,
+      { kind: "prHead", ref: { owner: "octo", repo: "repo", number: 1 } },
+      [],
+    ),
+  );
+  expect(serverOnly).toEqual({
+    ok: false,
+    reason: "away",
+    message: "No signed-in GitHub CLI on the bb server, so pull request state is unknown.",
+  });
+});

@@ -643,7 +643,9 @@ export function describeProblem(problem: Problem): string {
     case "rate-limited":
       return `GitHub is rate-limiting ${problem.site}. bb will read again later.`;
     case "no-site":
-      return `No signed-in GitHub CLI on the bb server or ${problem.host}, so pull request state is unknown.`;
+      return problem.host === "the bb server"
+        ? "No signed-in GitHub CLI on the bb server, so pull request state is unknown."
+        : `No signed-in GitHub CLI on the bb server or ${problem.host}, so pull request state is unknown.`;
     case "moved":
       return `The thread's checkout moved. ${problem.detail}`;
     case "unavailable":

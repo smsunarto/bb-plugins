@@ -10,7 +10,13 @@
  * again, so a user's read never has to fail first to discover a site.
  */
 import { Effect, Schema } from "effect";
-import { problemSchema, type ForgeRead, type ForgeResult, type Problem } from "../core/change.ts";
+import {
+  describeProblem,
+  problemSchema,
+  type ForgeRead,
+  type ForgeResult,
+  type Problem,
+} from "../core/change.ts";
 import type { ForgeAccount, HostFailure } from "../contract/host.ts";
 import { runReviewRead, type ReviewAnswer, type ReviewRead } from "../forge/review.ts";
 import { FORGE_DEADLINE_MS } from "../core/deadlines.ts";
@@ -989,7 +995,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
         return {
           ok: false as const,
           reason: problemReason(problem, probeFailed),
-          message: "detail" in problem ? problem.detail : `${problem.kind}`,
+          message: "detail" in problem ? problem.detail : describeProblem(problem),
         };
       }
       // Both finding the site for `login` and reading on it share one deadline.
