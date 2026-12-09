@@ -15,9 +15,10 @@ import { ANSWER_CASES } from "../../test/answer-cases.ts";
 import { NOTICE } from "./store.ts";
 import {
   captainHost,
-  clearRoutines,
+  captainSession,
   deferred,
   newCaptain,
+  pendingInteraction,
   type CaptainHost,
 } from "../../test/test-host.ts";
 
@@ -35,13 +36,13 @@ function longAnswer(length: number): string {
 
 /** A Captain over bb-plugins with two tasks and one decision ask, a1, on BBPLUGINS-1. */
 async function bannerHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
-  const as = (argv: string[]) => host.harness.behavior.runCli(argv, { threadId: captainId });
-  const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-  const invalidations = () => host.harness.inspection.experimental_rpcInvalidations.flat();
+  const session = await captainSession({
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images" },
+      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+    ],
+  });
+  const { captainId, as, rpc } = session;
   const ask = await as([
     "ask",
     "Pick the cache backend",
@@ -55,19 +56,15 @@ async function bannerHost() {
     "Builds re-download deps.",
   ]);
   if (ask.exitCode !== 0) throw new Error(ask.stderr);
-  const asks = async () => ((await rpc("asks", { captainId })) as Items).items;
-  const crew = async () => ((await rpc("crew", { captainId })) as Items).items;
-  return { host, captainId, as, rpc, asks, crew, invalidations };
-}
-
-/** Dispatch one Implement thread on a task and return its id. */
-async function dispatched(
-  as: (argv: string[]) => ReturnType<CaptainHost["harness"]["behavior"]["runCli"]>,
-  key: string,
-) {
-  const result = await as(["dispatch", key, "--role", "Implement", "--json"]);
-  if (result.exitCode !== 0) throw new Error(result.stdout);
-  return (JSON.parse(result.stdout) as { results: { thread: string }[] }).results[0]?.thread ?? "";
+  const asks = async () => (await rpc<Items>("asks", { captainId })).items;
+  const crew = async () => (await rpc<Items>("crew", { captainId })).items;
+  const blockCrew = async (key: string, id: string, title = "Approve") => {
+    const thread = await session.dispatch(key);
+    session.host.updateThread(thread, { status: "idle", hasPendingInteraction: true });
+    session.host.interactions.set(thread, [pendingInteraction(thread, id, title)]);
+    return thread;
+  };
+  return { ...session, asks, crew, blockCrew };
 }
 
 describe("the banner's reads", () => {
@@ -114,18 +111,8 @@ describe("the banner's reads", () => {
   });
 
   test("asks still read while Tasks is down; crew keeps blocked rows without their task", async () => {
-    const { host, as, asks, crew } = await bannerHost();
-    const blocked = await dispatched(as, "BBPLUGINS-2");
-    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [
-      {
-        id: "int_1",
-        threadId: blocked,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "secrets request: UNITY_TOKEN", data: null },
-      },
-    ]);
+    const { host, asks, crew, blockCrew } = await bannerHost();
+    const blocked = await blockCrew("BBPLUGINS-2", "int_1", "secrets request: UNITY_TOKEN");
     expect(await crew()).toEqual([
       expect.objectContaining({
         kind: "blocked",
@@ -460,18 +447,8 @@ describe("Later and Skip", () => {
   });
 
   test("a blocked row keeps Later in notices and refreshes the crew read", async () => {
-    const { host, captainId, rpc, as, crew, invalidations } = await bannerHost();
-    const blocked = await dispatched(as, "BBPLUGINS-2");
-    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [
-      {
-        id: "int_9",
-        threadId: blocked,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "Approve", data: null },
-      },
-    ]);
+    const { host, captainId, rpc, crew, blockCrew, invalidations } = await bannerHost();
+    await blockCrew("BBPLUGINS-2", "int_9");
     const before = invalidations().length;
     await rpc("defer", { captainId, key: "blocked:int_9", action: "later" });
     expect(invalidations().slice(before)).toContain(crewTag(captainId));
@@ -510,18 +487,8 @@ describe("Later and Skip", () => {
   });
 
   test("a null until unsnoozes a blocked row kept in notices", async () => {
-    const { host, captainId, rpc, as, crew } = await bannerHost();
-    const blocked = await dispatched(as, "BBPLUGINS-2");
-    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [
-      {
-        id: "int_9",
-        threadId: blocked,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "Approve", data: null },
-      },
-    ]);
+    const { captainId, rpc, crew, blockCrew } = await bannerHost();
+    await blockCrew("BBPLUGINS-2", "int_9");
     await rpc("defer", { captainId, key: "blocked:int_9", action: "later" });
     await rpc("defer", { captainId, key: "blocked:int_9", action: "later", until: null });
     expect(await crew()).toEqual([
@@ -539,8 +506,8 @@ describe("Later and Skip", () => {
 
 describe("watching", () => {
   test("while watched, a crew thread's new interaction refreshes the crew read; unwatched, nothing does", async () => {
-    const { host, captainId, as, invalidations } = await bannerHost();
-    const blocked = await dispatched(as, "BBPLUGINS-2");
+    const { host, captainId, dispatch, invalidations } = await bannerHost();
+    const blocked = await dispatch("BBPLUGINS-2");
     const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
     const stop = host.harness.behavior.experimental_watchRpc("crew", { input: { captainId } });
     await settle();
@@ -560,19 +527,9 @@ describe("watching", () => {
 
 describe("the sidebar's Needs you count", () => {
   test("needsYou counts each live Captain's banner items in one call, and 0 for other threads", async () => {
-    const { host, captainId, as, rpc } = await bannerHost();
+    const { host, captainId, rpc, blockCrew } = await bannerHost();
     const quiet = await newCaptain(host, ["--name", "Rampage", "--repo", "rampage"]);
-    const blocked = await dispatched(as, "BBPLUGINS-2");
-    host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [
-      {
-        id: "int_2",
-        threadId: blocked,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "Approve", data: null },
-      },
-    ]);
+    const blocked = await blockCrew("BBPLUGINS-2", "int_2");
     // One open ask and one crew thread paused on an interaction: the banner's "1 of 2".
     expect(await rpc("needsYou", { keys: [captainId, quiet, blocked, "thr_other"] })).toEqual({
       [captainId]: 2,
@@ -601,8 +558,8 @@ describe("the sidebar's Needs you count", () => {
   });
 
   test("a crew thread's new interaction refreshes its Captain's crew read", async () => {
-    const { host, captainId, as, invalidations } = await bannerHost();
-    const blocked = await dispatched(as, "BBPLUGINS-2");
+    const { host, captainId, dispatch, invalidations } = await bannerHost();
+    const blocked = await dispatch("BBPLUGINS-2");
     const before = invalidations().length;
     await host.harness.behavior.emitThreadEvent("interaction.pending", {
       thread: makeThreadResponse({ id: blocked, parentThreadId: captainId }),
@@ -657,28 +614,37 @@ describe("the Overview's routines", () => {
     schedule: { cron: "0 9 * * 1-5", timezone: "UTC" },
   };
   async function routinesHost() {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
-    clearRoutines(host, captainId);
-    const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
+    const session = await captainSession({ clearRoutines: true });
+    const { captainId, rpc } = session;
     const list = async () =>
-      (
-        (await rpc("routines", { captainId })) as {
-          routines: RoutineRow[];
-          serverTimezone: string;
-        }
-      ).routines;
+      (await rpc<{ routines: RoutineRow[]; serverTimezone: string }>("routines", { captainId }))
+        .routines;
     const save = (routine: unknown, routineId?: string) =>
-      rpc("saveRoutine", {
-        captainId,
-        routine,
-        ...(routineId === undefined ? {} : { routineId }),
-      }) as Promise<{
+      rpc<{
         ok: boolean;
         routine?: { id: string; updatedAt: number };
         blockers?: { reason: string }[];
-      }>;
-    return { host, captainId, rpc, list, save };
+      }>("saveRoutine", {
+        captainId,
+        routine,
+        ...(routineId === undefined ? {} : { routineId }),
+      });
+    return { ...session, list, save };
+  }
+
+  function holdAutomationsGet(host: CaptainHost) {
+    const old = deferred();
+    const followup = deferred();
+    let reads = 0;
+    const call = host.automations.call;
+    host.automations.call = async (method, input) => {
+      const read = method === "automations_get" ? ++reads : 0;
+      const result = await call(method, input);
+      if (read === 1) await old.promise;
+      if (read >= 3) await followup.promise;
+      return result;
+    };
+    return { old, followup, reads: () => reads };
   }
 
   test("saveRoutine creates, then lists it with its schedule in words and live state", async () => {
@@ -861,30 +827,17 @@ describe("the Overview's routines", () => {
   });
 
   test("a cold Active sample cannot publish after a successful CLI pause", async () => {
-    const { host, captainId, list } = await routinesHost();
-    const captain = host.server.store.captain(captainId)!;
-    await host.server.routines.create(captain, SWEEP);
-    const old = deferred();
-    const followup = deferred();
-    let reads = 0;
-    const call = host.automations.call;
-    host.automations.call = async (method, input) => {
-      const read = method === "automations_get" ? ++reads : 0;
-      const result = await call(method, input);
-      if (read === 1) await old.promise;
-      if (read >= 3) await followup.promise;
-      return result;
-    };
+    const { host, captainId, as, list } = await routinesHost();
+    await host.server.routines.create(host.server.store.captain(captainId)!, SWEEP);
+    const { old, followup, reads } = holdAutomationsGet(host);
     try {
       expect((await list())[0]?.scheduleLoading).toBe(true);
-      const pause = await host.harness.behavior.runCli(["routine", "pause", "r1"], {
-        threadId: captainId,
-      });
+      const pause = await as(["routine", "pause", "r1"]);
       expect(pause.exitCode).toBe(0);
       expect([...host.automations.rows.values()][0]?.enabled).toBe(false);
       await list();
       old.resolve();
-      await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+      await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
       expect((await list())[0]?.automation?.enabled).not.toBe(true);
       followup.resolve();
       await vi.waitFor(async () => expect((await list())[0]?.automation?.enabled).toBe(false));
@@ -897,24 +850,14 @@ describe("the Overview's routines", () => {
   test("a delayed Active read cannot overwrite a newer pause", async () => {
     const { host, captainId, list, rpc, save } = await routinesHost();
     await save(SWEEP);
-    const old = deferred();
-    const followup = deferred();
-    let reads = 0;
-    const call = host.automations.call;
-    host.automations.call = async (method, input) => {
-      const read = method === "automations_get" ? ++reads : 0;
-      const result = await call(method, input);
-      if (read === 1) await old.promise;
-      if (read >= 3) await followup.promise;
-      return result;
-    };
+    const { old, followup, reads } = holdAutomationsGet(host);
     await list();
-    await vi.waitFor(() => expect(reads).toBe(1));
+    await vi.waitFor(() => expect(reads()).toBe(1));
     try {
       await rpc("routineAction", { captainId, routineId: "r1", action: "pause" });
       expect((await list())[0]?.automation?.enabled).toBe(false);
       old.resolve();
-      await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+      await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
       expect((await list())[0]?.automation?.enabled).toBe(false);
     } finally {
       old.resolve();
@@ -1061,16 +1004,16 @@ describe("the Overview's routines", () => {
 
 describe("crewRoster", () => {
   test("returns Captain identity and live crew sorted by attention priority, excluding archived crew", async () => {
-    const { host, captainId, as, rpc } = await bannerHost();
+    const { host, captainId, dispatch, rpc } = await bannerHost();
     host.addTask("BBPLUGINS-3", { title: "Audit permissions" });
     host.addTask("BBPLUGINS-4", { title: "Clean up logs" });
     host.addTask("BBPLUGINS-5", { title: "Old archived task" });
 
-    const idleCrew = await dispatched(as, "BBPLUGINS-1");
-    const workingCrew = await dispatched(as, "BBPLUGINS-2");
-    const erroredCrew = await dispatched(as, "BBPLUGINS-3");
-    const blockedCrew = await dispatched(as, "BBPLUGINS-4");
-    const archivedCrew = await dispatched(as, "BBPLUGINS-5");
+    const idleCrew = await dispatch("BBPLUGINS-1");
+    const workingCrew = await dispatch("BBPLUGINS-2");
+    const erroredCrew = await dispatch("BBPLUGINS-3");
+    const blockedCrew = await dispatch("BBPLUGINS-4");
+    const archivedCrew = await dispatch("BBPLUGINS-5");
 
     host.updateThread(idleCrew, { status: "idle", updatedAt: 5_000 });
     host.updateThread(workingCrew, { status: "active", updatedAt: 4_000 });
@@ -1112,8 +1055,8 @@ describe("crewRoster", () => {
   });
 
   test("degrades gracefully when Tasks is down and rejects non-Captain ids", async () => {
-    const { host, captainId, as, rpc } = await bannerHost();
-    const crewId = await dispatched(as, "BBPLUGINS-1");
+    const { host, captainId, dispatch, rpc } = await bannerHost();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "active", updatedAt: 5_000 });
     host.tasks.down = true;
 
@@ -1133,8 +1076,8 @@ describe("crewRoster", () => {
   });
 
   test("shares the in-flight crew read when called concurrently with crew", async () => {
-    const { host, captainId, as, rpc } = await bannerHost();
-    await dispatched(as, "BBPLUGINS-1");
+    const { host, captainId, dispatch, rpc } = await bannerHost();
+    await dispatch("BBPLUGINS-1");
     const hold = deferred();
     host.crewSnapshotHold.gate = hold.promise;
     const before = host.threadLists.length;

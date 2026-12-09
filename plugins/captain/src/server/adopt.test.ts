@@ -1,40 +1,35 @@
 import { describe, expect, test } from "vitest";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import { captainHost, newCaptain } from "../../test/test-host.ts";
-
-type Host = Awaited<ReturnType<typeof captainHost>>;
+import { captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
 
 /** A Captain over bb-plugins with one open and one done task, and a thread to adopt. */
 async function adoptHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  host.addTask("BBPLUGINS-2", { title: "Old work", status: "done" });
+  const session = await captainSession({
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images" },
+      { key: "BBPLUGINS-2", title: "Old work", status: "done" },
+    ],
+  });
+  const { host, captainId, rpc, as: cli } = session;
   host.addThread({ id: "thr_side", status: "idle", title: "Fix the sidebar flicker" });
-  const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-  const adopt = async (input: Record<string, unknown>) =>
-    (await rpc("adopt", {
-      captainId,
-      threadId: "thr_side",
-      role: "implement",
-      ...input,
-    })) as AdoptResult;
-  const options = async (threadId = "thr_side") =>
-    (await rpc("adoptOptions", { threadId, open: 1 })) as AdoptOptions;
-  const cli = (args: string[]) => host.harness.behavior.runCli(args, { threadId: captainId });
+  const adopt = (input: Record<string, unknown>) =>
+    rpc<AdoptResult>("adopt", { captainId, threadId: "thr_side", role: "implement", ...input });
+  const options = (threadId = "thr_side") =>
+    rpc<AdoptOptions>("adoptOptions", { threadId, open: 1 });
   const status = () => cli(["status", "--all"]);
-  return { host, captainId, rpc, adopt, options, status, cli };
+  return { ...session, adopt, options, status, cli };
 }
 
 const NEW = { kind: "new", projectKey: "BBPLUGINS", title: "Fix the sidebar flicker" };
 const EXISTING = { kind: "existing", key: "BBPLUGINS-1" };
-const creates = (host: Host) => host.tasks.calls.filter((call) => call.method === "createTask");
-const attaches = (host: Host) =>
+const creates = (host: CaptainHost) =>
+  host.tasks.calls.filter((call) => call.method === "createTask");
+const attaches = (host: CaptainHost) =>
   host.tasks.calls.filter((call) => call.method === "taskThreadsAttach");
 const reasons = (result: AdoptResult) => (result.ok ? [] : result.blockers.map((b) => b.reason));
 
 /** Make the next call of one Tasks method fail, as a timeout or refusal would, until disarmed. */
-function failTasksMethod(host: Host, method: string): () => void {
+function failTasksMethod(host: CaptainHost, method: string): () => void {
   const calls = host.tasks.calls;
   const push = calls.push.bind(calls);
   let armed = true;

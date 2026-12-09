@@ -4,15 +4,15 @@ import { describe, expect, test } from "vitest";
 import { captainSlug, syncCaptainFolders, type ProjectDeps } from "./captain-project.ts";
 import {
   captainHost,
+  captainSession,
   MAC_HOST,
   newCaptain,
+  parseCliJson as json,
   SERVER_HOST,
   type CaptainHost,
   type FakeOptions,
 } from "../../test/test-host.ts";
 
-type Json = { results: Record<string, unknown>[] };
-const json = (stdout: string) => JSON.parse(stdout) as Json;
 const run = (host: CaptainHost, argv: string[], threadId?: string) =>
   host.runCli(argv, threadId === undefined ? {} : { threadId });
 const folderPaths = (host: CaptainHost, projectId: string) =>
@@ -144,28 +144,28 @@ describe("each Captain in its own project", () => {
   });
 
   test("repo add adds the repo's folder and repo remove removes it; other folders stay", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const { host, as } = await captainSession();
     const before = folderPaths(host, "proj_cap_plugins");
 
-    const added = await run(host, ["repo", "add", "rampage"], captainId);
+    const added = await as(["repo", "add", "rampage"]);
     expect(added.exitCode, added.stderr).toBe(0);
     expect(folderPaths(host, "proj_cap_plugins")).toEqual([...before, checkout(host, "rampage")]);
 
     // The recorded path is removed even after the checkout moved.
     host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
-    const removed = await run(host, ["repo", "remove", "rampage"], captainId);
+    const removed = await as(["repo", "remove", "rampage"]);
     expect(removed.exitCode, removed.stderr).toBe(0);
     expect(folderPaths(host, "proj_cap_plugins")).toEqual(before);
   });
 
   // Finding 6: the record stays until bb confirms the folder is gone.
   test("repo remove keeps the repo and its folder record when the folder removal fails", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
+    const { host, captainId, as } = await captainSession({
+      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
+    });
 
     host.sdkFailing.add("folders.remove");
-    const failed = await run(host, ["repo", "remove", "rampage"], captainId);
+    const failed = await as(["repo", "remove", "rampage"]);
     expect(failed.exitCode).toBe(1);
     expect(failed.stderr).toContain("still a folder of the Captain's project");
     expect(host.server.store.repoFolder(captainId, "proj_rampage")?.path).toBe(
@@ -174,7 +174,7 @@ describe("each Captain in its own project", () => {
     expect(host.server.registry.get(captainId)?.repos).toHaveLength(2);
 
     host.sdkFailing.delete("folders.remove");
-    const retried = await run(host, ["repo", "remove", "rampage"], captainId);
+    const retried = await as(["repo", "remove", "rampage"]);
     expect(retried.exitCode, retried.stderr).toBe(0);
     expect(retried.stdout).toContain("removed");
     expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
@@ -182,11 +182,10 @@ describe("each Captain in its own project", () => {
 
   // Finding 12: folders go to the source on the Captain's machine, and removal uses the recorded one.
   test("folders use the project source on the server's machine, even when another is the default", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const { host, captainId, as } = await captainSession();
     host.projectSources.set("proj_cap_plugins", [{ hostId: MAC_HOST, isDefault: true }]);
 
-    const added = await run(host, ["repo", "add", "rampage"], captainId);
+    const added = await as(["repo", "add", "rampage"]);
     expect(added.exitCode, added.stderr).toBe(0);
     expect(host.server.store.repoFolder(captainId, "proj_rampage")).toEqual({
       path: checkout(host, "rampage"),
@@ -197,44 +196,49 @@ describe("each Captain in its own project", () => {
     );
     expect(new Set(sources)).toEqual(new Set(["src_proj_cap_plugins"]));
 
-    const removed = await run(host, ["repo", "remove", "rampage"], captainId);
+    const removed = await as(["repo", "remove", "rampage"]);
     expect(removed.exitCode, removed.stderr).toBe(0);
     expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
   });
 
   // Finding 13: a moved checkout's old folder is removed before the new one is recorded.
   test("when a repo's checkout moves, sync removes the old folder and records the new one", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
+    const {
+      host,
+      captainId,
+      run: runCli,
+      as,
+    } = await captainSession({
+      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
+    });
     const moved = join(host.root, "elsewhere", "rampage");
     host.projectSources.set("proj_rampage", [
       { hostId: SERVER_HOST, isDefault: true, path: moved } as never,
     ]);
 
-    const rerun = await run(host, ["new", "--name", "Plugins", "--repo", "bb-plugins"]);
+    const rerun = await runCli(["new", "--name", "Plugins", "--repo", "bb-plugins"]);
     expect(rerun.exitCode, rerun.stderr).toBe(0);
     expect(folderPaths(host, "proj_cap_plugins")).toContain(moved);
     expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
     expect(host.server.store.repoFolder(captainId, "proj_rampage")?.path).toBe(moved);
 
-    const removed = await run(host, ["repo", "remove", "rampage"], captainId);
+    const removed = await as(["repo", "remove", "rampage"]);
     expect(removed.exitCode, removed.stderr).toBe(0);
     expect(folderPaths(host, "proj_cap_plugins")).not.toContain(moved);
   });
 
   // Finding 14: a repo already linked still gets its folder.
   test("repo add on a linked repo adds the folder an earlier add left off", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const { host, captainId, as } = await captainSession();
 
     host.sdkFailing.add("folders.add");
-    const first = await run(host, ["repo", "add", "rampage"], captainId);
+    const first = await as(["repo", "add", "rampage"]);
     expect(first.exitCode).toBe(0);
     expect(first.stderr).toContain("not added");
     expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
 
     host.sdkFailing.delete("folders.add");
-    const again = await run(host, ["repo", "add", "rampage"], captainId);
+    const again = await as(["repo", "add", "rampage"]);
     expect(again.exitCode, again.stderr).toBe(0);
     expect(again.stdout).toContain("exists");
     expect(folderPaths(host, "proj_cap_plugins")).toContain(checkout(host, "rampage"));
@@ -245,11 +249,10 @@ describe("each Captain in its own project", () => {
 
   // Finding 15: bb's folder limit is a 409 too, but not a duplicate.
   test("a project at bb's folder limit warns and records no folder", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const { host, captainId, as } = await captainSession();
     host.setFolderLimit(2);
 
-    const added = await run(host, ["repo", "add", "rampage"], captainId);
+    const added = await as(["repo", "add", "rampage"]);
     expect(added.exitCode).toBe(0);
     expect(added.stderr).toContain("can have at most 2 folders");
     expect(host.server.store.repoFolder(captainId, "proj_rampage")).toBeNull();
@@ -257,20 +260,18 @@ describe("each Captain in its own project", () => {
 
   // Finding 17: one project list per command, and the Drive syncs without it.
   test("repo add reads the project list once and no project", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const { host, as } = await captainSession();
     const lists = host.projectLists.count;
     const gets = host.sdkReads.projectsGet;
 
-    const added = await run(host, ["repo", "add", "rampage"], captainId);
+    const added = await as(["repo", "add", "rampage"]);
     expect(added.exitCode, added.stderr).toBe(0);
     expect(host.projectLists.count - lists).toBe(1);
     expect(host.sdkReads.projectsGet - gets).toBe(0);
   });
 
   test("the Drive folder is added when the project list fails", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
+    const { host, captainId } = await captainSession();
     host.projectFolders.clear();
     host.sdkFailing.add("projects.list");
     const captain = host.server.registry.get(captainId);

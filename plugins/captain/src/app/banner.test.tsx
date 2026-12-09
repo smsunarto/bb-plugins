@@ -11,11 +11,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
-import {
-  toShipPreview,
-  type ShipDiffResult,
-  type ShipReviewResult,
-} from "../contract/ship.ts";
+import type { ShipDiffResult, ShipReviewResult } from "../contract/ship.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { planReserve, useNow } from "./banner.tsx";
@@ -28,6 +24,7 @@ import {
   loadCaptainSlots,
   makeAsk,
   makeBlocked,
+  makeShipAsk,
   makeShipSummary,
   makeTaskItem,
   renderCaptainBanner,
@@ -68,7 +65,10 @@ afterEach(() => {
 });
 
 const NOW = Date.now();
-const decision: QueueItem = makeAsk({ options: ["Redis", "SQLite", "No cache"], since: NOW - 40 * 60_000 });
+const decision: QueueItem = makeAsk({
+  options: ["Redis", "SQLite", "No cache"],
+  since: NOW - 40 * 60_000,
+});
 const access: QueueItem = {
   ...decision,
   key: "ask:a2",
@@ -85,6 +85,13 @@ type ActiveTasksListing = {
   crewError: string | null;
   unavailable: string[];
 };
+
+const fileChange = (
+  path: string,
+  additions: number,
+  deletions: number,
+  status: "added" | "modified" = "modified",
+) => ({ path, previousPath: null, status, additions, deletions, binary: false });
 
 function render(
   threadId: string,
@@ -407,22 +414,8 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     reviewRounds: 1,
     commits: [{ sha: head, subject: "fix(captain): address direct-ship follow-ups" }],
     files: [
-      {
-        path: "plugins/captain/skills/captain-ship/SKILL.md",
-        previousPath: null,
-        status: "modified",
-        additions: 3,
-        deletions: 3,
-        binary: false,
-      },
-      {
-        path: "plugins/captain/skills/captain-ship/scripts/direct-ship.mjs",
-        previousPath: null,
-        status: "modified",
-        additions: 132,
-        deletions: 39,
-        binary: false,
-      },
+      fileChange("plugins/captain/skills/captain-ship/SKILL.md", 3, 3),
+      fileChange("plugins/captain/skills/captain-ship/scripts/direct-ship.mjs", 132, 39),
     ],
     totalAdditions: 135,
     totalDeletions: 42,
@@ -436,17 +429,12 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     },
     checksCapturedAt: NOW - 60_000,
   });
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
+  const shipItem = makeShipAsk(summary, {
+    task: "PLUG-8",
+    since: decision.since,
     text: "Ship BBP-155: Direct-ship script follow-ups",
     detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "pr",
-    ship: toShipPreview(summary),
-  };
+  });
   const { slot, of } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
     shipDiff: ({ path }) => ({
@@ -797,26 +785,22 @@ test("the next item starts collapsed, whatever the last one showed", async () =>
 });
 
 test("a collapsed detail shows its first lines again, however the open one was scrolled", async () => {
-  const layout = layOut({ lines: 2, content: 12 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
-    let scrollTop = 0;
-    Object.defineProperty(box, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = value;
-      },
-    });
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    scrollTop = 120;
-    act(() => slot.getByRole("button", { name: "Less" }).click());
-    expect(scrollTop).toBe(0);
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 12 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
+  let scrollTop = 0;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  scrollTop = 120;
+  act(() => slot.getByRole("button", { name: "Less" }).click());
+  expect(scrollTop).toBe(0);
 });
 
 /**
@@ -856,35 +840,27 @@ function focusHiddenLink(
 }
 
 test("Tab onto a link hidden in the collapsed detail opens it", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    focusHiddenLink(card, "keyboard");
-    expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  focusHiddenLink(card, "keyboard");
+  expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
 });
 
 test("a click on a chip in the collapsed detail acts and leaves the detail as it was", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const { link, scrollTop } = focusHiddenLink(card, "pointer");
-    const clicks: Event[] = [];
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      clicks.push(event);
-    });
-    act(() => link.click());
-    expect(clicks).toHaveLength(1);
-    expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
-    expect(scrollTop()).toBe(0);
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const { link, scrollTop } = focusHiddenLink(card, "pointer");
+  const clicks: Event[] = [];
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    clicks.push(event);
+  });
+  act(() => link.click());
+  expect(clicks).toHaveLength(1);
+  expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
+  expect(scrollTop()).toBe(0);
 });
 
 const planDecision = {
@@ -1099,7 +1075,9 @@ test.each([
     {
       open: true,
       selectedKey: "info",
-      tabs: [{ key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } }],
+      tabs: [
+        { key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } },
+      ],
     },
   ],
   ["closed is never opened", { open: false, selectedKey: null, tabs: [] }],
@@ -1155,16 +1133,7 @@ test.each([
       pr: null,
       reviewRounds: status === "passed" ? 2 : null,
       commits: [{ sha: head, subject: "feat: direct ship change" }],
-      files: [
-        {
-          path: "src/index.ts",
-          previousPath: null,
-          status: "modified",
-          additions: 5,
-          deletions: 1,
-          binary: false,
-        },
-      ],
+      files: [fileChange("src/index.ts", 5, 1)],
       totalAdditions: 5,
       totalDeletions: 1,
       checks: {
@@ -1181,15 +1150,7 @@ test.each([
       },
       checksCapturedAt: NOW - 30_000,
     });
-    const shipItem: QueueItem = {
-      ...decision,
-      askKind: "ship",
-      options: ["Ship", "Hold"],
-      head,
-      verdict: "passed",
-      shipPath: "direct",
-      ship: toShipPreview(summary),
-    };
+    const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
     const { slot } = render(CAPTAIN, [shipItem], {
       shipReview: () => ({ summary, unavailableReason: null }),
     });
@@ -1231,18 +1192,8 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
     mergeBase: "0".repeat(40),
     crewBranch: "scott/moved",
     pr: null,
-    reviewRounds: 1,
     commits: [{ sha: head, subject: "reviewed commit" }],
-    files: [
-      {
-        path: "src/reviewed.ts",
-        previousPath: null,
-        status: "added",
-        additions: 12,
-        deletions: 0,
-        binary: false,
-      },
-    ],
+    files: [fileChange("src/reviewed.ts", 12, 0, "added")],
     totalAdditions: 12,
     totalDeletions: 0,
     checks: {
@@ -1257,15 +1208,7 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
     checksStale: true,
     headMoved: { currentHead: moved, source: "branch" },
   });
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    ship: toShipPreview(summary),
-  };
+  const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
   const { slot } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
   });
@@ -1289,30 +1232,12 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
     mergeBase: "1".repeat(40),
     crewBranch: "crew/m7",
     pr: null,
-    reviewRounds: 1,
     note: "Ships PR #999 into main.",
     commits: [
       { sha: head, subject: "feat: first" },
       { sha: "3".repeat(40), subject: "feat: second" },
     ],
-    files: [
-      {
-        path: "src/a.ts",
-        previousPath: null,
-        status: "modified",
-        additions: 5,
-        deletions: 1,
-        binary: false,
-      },
-      {
-        path: "src/b.ts",
-        previousPath: null,
-        status: "added",
-        additions: 10,
-        deletions: 0,
-        binary: false,
-      },
-    ],
+    files: [fileChange("src/a.ts", 5, 1), fileChange("src/b.ts", 10, 0, "added")],
     totalAdditions: 15,
     totalDeletions: 1,
     checks: {
@@ -1325,15 +1250,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
     },
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
   });
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    ship: toShipPreview(summary),
-  };
+  const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
   let rejectGate!: (error: Error) => void;
   const pending = new Promise<never>((_resolve, reject) => {
     rejectGate = reject;
@@ -1378,33 +1295,15 @@ test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retr
     mergeBase: "3".repeat(40),
     crewBranch: "crew/no-ci",
     pr: null,
-    reviewRounds: 1,
     commits: [{ sha: head, subject: "chore: no-ci repo change" }],
-    files: [
-      {
-        path: "src/no-ci.ts",
-        previousPath: null,
-        status: "modified",
-        additions: 3,
-        deletions: 1,
-        binary: false,
-      },
-    ],
+    files: [fileChange("src/no-ci.ts", 3, 1)],
     totalAdditions: 3,
     totalDeletions: 1,
     checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
     checksStale: true,
   });
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    ship: toShipPreview(summary),
-  };
+  const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
   const { slot } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
   });
@@ -1474,46 +1373,34 @@ test("two in-flight answers each have a selectable Sending panel until delivered
 });
 
 test("a short plain line has neither fade nor More", async () => {
-  const layout = layOut({ lines: 1, content: 1 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    expect(card.querySelector("[data-preview-fade]")).toBeNull();
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 1, content: 1 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  expect(card.querySelector("[data-preview-fade]")).toBeNull();
 });
 
 test.each([
   ["Mermaid", "<div><div><button>Expand diagram</button></div></div>"],
   ["code", "<button>Copy</button><pre><code>bun test</code></pre>"],
 ])("a single-line %s preview that hides part of the block offers More", async (_kind, markup) => {
-  const layout = layOut({ lines: 1, content: 1 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const frame = document.createElement("div");
-    frame.innerHTML = markup;
-    card.querySelector("[data-detail-box]")!.append(frame);
-    layout.relayout({ lines: 1, content: 1 });
-    expect(slot.getByRole("button", { name: "More" })).toBeDefined();
-    expect(card.querySelector("[data-preview-fade]")).toBeNull();
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 1, content: 1 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const frame = document.createElement("div");
+  frame.innerHTML = markup;
+  card.querySelector("[data-detail-box]")!.append(frame);
+  layout.relayout({ lines: 1, content: 1 });
+  expect(slot.getByRole("button", { name: "More" })).toBeDefined();
+  expect(card.querySelector("[data-preview-fade]")).toBeNull();
 });
 
 test("a single line clipped horizontally offers More", async () => {
-  const layout = layOut({ lines: 1, content: 1, horizontalOverflow: true });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    fireEvent.click(slot.getByRole("button", { name: "More" }));
-    expect(slot.getByRole("button", { name: "Less" })).toBeDefined();
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 1, content: 1, horizontalOverflow: true });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  fireEvent.click(slot.getByRole("button", { name: "More" }));
+  expect(slot.getByRole("button", { name: "Less" })).toBeDefined();
 });
 
 test("Remind me later and Dismiss come before the accessible pen button and Other replaces the action row", async () => {
@@ -2725,22 +2612,18 @@ test("an option's detail is in its tooltip, and each tab previews its whole line
 
 test("in the banner a working crew shows its elapsed time and a reported crew waits on the Captain", async () => {
   const tasks: CaptainTaskItem[] = [
-    {
+    makeTaskItem({
       key: "BBP-301",
       title: "Port the build",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_w", role: "Implement", state: "working", since: Date.now() - 125_000 },
       updatedAt: NOW,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-302",
       title: "Fix the flake",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_r", role: "Review", state: "idle", since: NOW, reportedAt: NOW },
       updatedAt: NOW,
-    },
+    }),
   ];
   const { slot } = render(CAPTAIN, [], { tasks });
   const list = await slot.findByTestId("captain-in-progress-list");
@@ -2756,7 +2639,7 @@ test("each in-progress row is one line: key beside title, a short status, full w
   const long =
     "Convex P0: foundations, auth bridge, and the schema migration that every later Convex task waits on";
   const tasks: CaptainTaskItem[] = [
-    {
+    makeTaskItem({
       key: "GAMESTUDIO-37",
       title: long,
       status: "in_review",
@@ -2767,12 +2650,10 @@ test("each in-progress row is one line: key beside title, a short status, full w
         { number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" },
         { number: 378, url: "https://github.com/smsunarto/bb-plugins/pull/378" },
       ],
-    },
-    {
+    }),
+    makeTaskItem({
       key: "GAMESTUDIO-13",
       title: "Agents can obtain a provider key without the user pasting it",
-      status: "in_progress",
-      ready: false,
       crew: {
         threadId: "thr_cap",
         role: "Implement",
@@ -2781,7 +2662,7 @@ test("each in-progress row is one line: key beside title, a short status, full w
         reportedAt: NOW - 6 * 86_400_000,
       },
       updatedAt: NOW,
-    },
+    }),
   ];
   const { slot } = render(CAPTAIN, [], { tasks });
   const list = await slot.findByTestId("captain-in-progress-list");
@@ -3004,20 +2885,15 @@ describe("a plan ask", () => {
 });
 
 describe("a crew thread's plan-mode request", () => {
-  const planReview: QueueItem = {
-    kind: "blocked",
+  const planReview: QueueItem = makeBlocked({
     key: "blocked:pint_plan",
-    threadId: "thr_crew",
     title: "approval: plan",
     interactionKind: "approval",
     plan: "## Plan\n\n1. Read the brief.\n2. Write the code.",
     task: "BBP-268",
-    role: "Implement",
     since: NOW - 5 * 60_000,
     formIndex: 0,
-    snoozedUntil: null,
-    skipOrder: null,
-  };
+  });
 
   test("shows the plan inline with a button to the thread's own form, and no answers", async () => {
     const { slot, of } = render(CAPTAIN, [], { crew: [planReview] });
