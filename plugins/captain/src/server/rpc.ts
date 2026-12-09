@@ -51,9 +51,7 @@ import {
   crewRoster,
   deferItem,
   dismissRow,
-  markSeen,
   needsYouCount,
-  sinceYouLeft,
   type CrewReads,
   type CrewSnapshot,
 } from "./queue.ts";
@@ -239,10 +237,6 @@ export function registerRpc(
       live(captainId);
       return driveFiles(deps, primaryHost, captainId);
     },
-    sinceYouLeft: ({ captainId }) => {
-      live(captainId);
-      return sinceYouLeft(deps, captainId);
-    },
     resolveAsk: async ({ askId, answer, feedback }, { experimental_caller: caller }) => {
       try {
         // The banner is a bb client, the user's; another plugin never answers for them.
@@ -276,10 +270,6 @@ export function registerRpc(
     defer: ({ captainId, key, action, until }) => {
       live(captainId);
       return deferItem(deps, captainId, key, action, until);
-    },
-    markSeen: ({ captainId, client }) => {
-      live(captainId);
-      return markSeen(deps, captainId, client);
     },
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
@@ -329,15 +319,6 @@ export function registerRpc(
         return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
       }
       return deps.ship.review(deps, captain, ask);
-    },
-    shipTaskTitle: async ({ captainId, askId }) => {
-      live(captainId);
-      const ask = deps.store.ask(askId);
-      if (ask === null || ask.captainId !== captainId || ask.kind !== "ship")
-        return { title: null };
-      if (ask.taskKey === null) return { title: null };
-      const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
-      return { title: task?.title ?? null };
     },
     shipDiff: async ({ captainId, askId, path }) => {
       live(captainId);

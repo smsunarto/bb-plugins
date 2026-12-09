@@ -15,7 +15,6 @@ import type { ReactNode } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import {
-  buildReviewLink,
   buildShipLinks,
   sourceControlLinkTitle,
   threadMessageUrl,
@@ -29,36 +28,19 @@ import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 
-/**
- * Derives immediate first-render links from cached `AskItem`/`ShipPreview` data
- * before `shipReview` resolves, and reconciles with `liveLinks` once loaded
- * without letting a stale pre-persist `liveLinks` clobber `item.messageSeq`.
- */
+/** Derives displayed Source Control + review links from `AskItem` and `ShipSummary`/`ShipPreview`. */
 export function resolveDisplayedShipLinks(input: {
   captainId: string;
   item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task">;
   preview: ShipSummary | ShipPreview | null;
-  liveLinks: ShipLinks | undefined;
 }): ShipLinks {
-  if (input.liveLinks === undefined) {
-    return buildShipLinks({
-      captainId: input.captainId,
-      captainProjectId: input.item.captainProjectId,
-      messageSeq: input.item.messageSeq,
-      taskKey: input.item.task,
-      summary: input.preview,
-    });
-  }
-  const review =
-    input.item.messageSeq != null && input.liveLinks.review?.kind !== "message"
-      ? buildReviewLink({
-          captainId: input.captainId,
-          captainProjectId: input.item.captainProjectId,
-          messageSeq: input.item.messageSeq,
-          taskKey: input.item.task,
-        })
-      : input.liveLinks.review;
-  return { sourceControl: input.liveLinks.sourceControl, review };
+  return buildShipLinks({
+    captainId: input.captainId,
+    captainProjectId: input.item.captainProjectId,
+    messageSeq: input.item.messageSeq,
+    taskKey: input.item.task,
+    summary: input.preview,
+  });
 }
 
 /**
@@ -226,18 +208,15 @@ export function ShipLinkGroup({
   captainId,
   item,
   preview,
-  liveLinks,
 }: {
   captainId: string;
   item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task" | "shipPath">;
   preview: ShipSummary | ShipPreview | null;
-  liveLinks: ShipLinks | undefined;
 }) {
   const { sourceControl, review } = resolveDisplayedShipLinks({
     captainId,
     item,
     preview,
-    liveLinks,
   });
   if (sourceControl === null && review === null) return null;
   const isPr =

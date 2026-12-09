@@ -1,5 +1,4 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { sinceTag } from "../contract/rpc.ts";
 import { ANSWER_MAX_ATTEMPTS, deliverAnswer } from "./asks.ts";
 import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -396,13 +395,6 @@ async function checkCaptain(
   signal.throwIfAborted();
   await releaseFallbackHolds(deps, threads, signal, fallbackOptions);
   signal.throwIfAborted();
-  for (const thread of threads) {
-    if (thread.status !== "error") continue;
-    // A failure first seen now is a Since you left transition.
-    if (deps.store.noticeFirstSeen(NOTICE.failed(thread.id), now) === now) {
-      deps.bb.rpc.experimental_invalidate([sinceTag(captain.threadId)]);
-    }
-  }
   const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
   signal.throwIfAborted();
 

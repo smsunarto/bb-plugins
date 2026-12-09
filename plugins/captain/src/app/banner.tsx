@@ -1535,7 +1535,6 @@ function ShipFooterFrame({
         captainId={captainId}
         item={item}
         preview={model.shipReview.data?.summary ?? item.ship ?? null}
-        liveLinks={model.shipReview.data?.links}
       />
     </div>
   );
@@ -2472,11 +2471,9 @@ function Heading({
       {isShip ? (
         <ShipTitle
           key={item.key}
-          captainId={ship.captainId}
-          askId={item.id}
           text={item.text}
           taskKey={item.task}
-          activeTitle={ship.activeTitle}
+          activeTitle={ship.activeTitle ?? item.ship?.taskTitle}
           onToggleGone={ship.onToggleGone}
           keyAfter={taskKey}
         />

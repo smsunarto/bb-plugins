@@ -77,7 +77,6 @@ function makeSummary(overrides: Partial<ShipSummary> = {}): ShipSummary {
 
 function renderShipBanner(options: {
   summary: ShipSummary | null;
-  links?: ShipLinks;
   itemOverrides?: Partial<Extract<QueueItem, { kind: "ask" }>>;
   routeProjectId?: string;
   pendingReview?: boolean;
@@ -121,7 +120,6 @@ function renderShipBanner(options: {
           : {
               summary,
               unavailableReason: summary === null ? "ship snapshot unavailable" : null,
-              ...(options.links === undefined ? {} : { links: options.links }),
             },
     },
   });
@@ -176,21 +174,7 @@ describe("the ship ask's links in its action row", () => {
       crewBranch: "scott/direct-fix",
     });
     const compareHref = `https://github.com/smsunarto/bb-plugins/compare/release%2F1.0...${HEAD}`;
-    const slot = renderShipBanner({
-      summary,
-      links: {
-        sourceControl: {
-          kind: "external",
-          href: compareHref,
-          label: `release/1.0...${HEAD.slice(0, 7)}`,
-        },
-        review: {
-          kind: "task",
-          taskKey: "BBP-185",
-          href: "/plugins/scott-tasks/tasks/task/BBP-185",
-        },
-      },
-    });
+    const slot = renderShipBanner({ summary });
 
     const scLink = await slot.findByTestId("ship-source-control-link");
     expect(scLink.getAttribute("data-link-kind")).toBe("external");
@@ -213,22 +197,21 @@ describe("the ship ask's links in its action row", () => {
     ]);
   });
 
-  test("shows GitHub heading (not GitHub compare) for PR ask even when preview is null (unavailable snapshot)", async () => {
+  test("shows GitHub heading (not GitHub compare) for PR ask without Source Control key, and GitHub compare for direct ship", async () => {
+    const basePr = makeSummary().pr!;
     const prSlot = renderShipBanner({
-      summary: null,
+      summary: makeSummary({
+        sourceControlKey: null,
+        pr: {
+          number: basePr.number,
+          title: basePr.title,
+          url: basePr.url,
+          state: basePr.state,
+          baseBranch: basePr.baseBranch,
+          headSha: basePr.headSha,
+        },
+      }),
       itemOverrides: { shipPath: "pr" },
-      links: {
-        sourceControl: {
-          kind: "external",
-          href: "https://github.com/smsunarto/bb-plugins/pull/297",
-          label: "PR #297",
-        },
-        review: {
-          kind: "task",
-          taskKey: "BBP-185",
-          href: "/plugins/scott-tasks/tasks/task/BBP-185",
-        },
-      },
     });
 
     const prLink = await prSlot.findByTestId("ship-source-control-link");
@@ -238,20 +221,8 @@ describe("the ship ask's links in its action row", () => {
     cleanup();
 
     const directSlot = renderShipBanner({
-      summary: null,
+      summary: makeSummary({ path: "direct", pr: null, sourceControlKey: null }),
       itemOverrides: { shipPath: "direct" },
-      links: {
-        sourceControl: {
-          kind: "external",
-          href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
-          label: `main...${HEAD.slice(0, 7)}`,
-        },
-        review: {
-          kind: "task",
-          taskKey: "BBP-185",
-          href: "/plugins/scott-tasks/tasks/task/BBP-185",
-        },
-      },
     });
 
     const directLink = await directSlot.findByTestId("ship-source-control-link");
@@ -259,19 +230,10 @@ describe("the ship ask's links in its action row", () => {
     expect(directLink.getAttribute("title")).toBe(`Compare main...${HEAD.slice(0, 7)} on GitHub`);
   });
 
-  test("omits the review link when null, and either link when both are null", async () => {
-    const summary = makeSummary();
+  test("omits the review link when task and messageSeq are absent, and omits both links when summary is unavailable", async () => {
     const onlySc = renderShipBanner({
-      summary,
-      itemOverrides: { task: null },
-      links: {
-        sourceControl: {
-          kind: "external",
-          href: "https://github.com/smsunarto/bb-plugins/pull/297",
-          label: "PR #297",
-        },
-        review: null,
-      },
+      summary: makeSummary({ sourceControlKey: null }),
+      itemOverrides: { task: null, messageSeq: null },
     });
     await onlySc.findByTestId("ship-path-line");
     expect(onlySc.getByTestId("ship-source-control-link")).toBeTruthy();
@@ -279,16 +241,12 @@ describe("the ship ask's links in its action row", () => {
     cleanup();
 
     const none = renderShipBanner({
-      summary,
-      itemOverrides: { task: null },
-      links: { sourceControl: null, review: null },
+      summary: null,
+      itemOverrides: { task: null, messageSeq: null },
     });
-    await none.findByTestId("ship-path-line");
-    await waitFor(() => {
-      expect(none.queryByTestId("ship-source-control-link")).toBeNull();
-      expect(none.queryByTestId("ship-jump-to-review")).toBeNull();
-    });
-    // Later still closes the row.
-    expect(none.getByRole("button", { name: "Remind me later" })).toBeTruthy();
+    // Later still closes the row, and neither ship link renders.
+    expect(await none.findByRole("button", { name: "Remind me later" })).toBeTruthy();
+    expect(none.queryByTestId("ship-source-control-link")).toBeNull();
+    expect(none.queryByTestId("ship-jump-to-review")).toBeNull();
   });
 });

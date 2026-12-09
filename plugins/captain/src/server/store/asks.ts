@@ -24,8 +24,6 @@ export const NOTICE = {
   stall: (threadId: string, dueSince: number) => `stall:${threadId}:${dueSince}`,
   /** The first pass that saw a crew thread idle with only background commands running. */
   command: (threadId: string, dueSince: number) => `command:${threadId}:${dueSince}`,
-  /** A crew thread seen in `error`, for Since you left. */
-  failed: (threadId: string) => `failed:${threadId}`,
   /** The Captain's wake line for one fallback, claimed before it is sent. */
   fallbackWake: (threadId: string) => `fallback:${threadId}`,
   /** A crew failure read and judged not to need a fallback, at the thread's last update. */
@@ -445,14 +443,6 @@ export function asksTables(db: Database) {
         }
       }
       throw new Error(`the progress of ${id} kept changing; try again`);
-    },
-    /** Persist a captured ship-review snapshot for a ship ask if none is stored yet; true when it wrote. */
-    setAskShipData(id: string, shipData: string): boolean {
-      return (
-        db
-          .prepare("UPDATE asks SET ship_data = ? WHERE id = ? AND ship_data IS NULL")
-          .run(shipData, id).changes > 0
-      );
     },
     /**
      * Persist the Captain thread message seq for an ask once; returns true only

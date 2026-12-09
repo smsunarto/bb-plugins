@@ -1,5 +1,4 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
-import { askAdvice } from "../ask-advice.ts";
 import {
   ASK_OPTION_COLUMNS,
   askItem,
@@ -139,12 +138,7 @@ export function askCommand(deps: CommandDeps) {
           ...action,
           steps,
         });
-        // Advice for a new ask only; a rerun keeps the ask as first written.
-        const tip =
-          item.state === "open" && typeof detail === "string" && kind !== "plan"
-            ? askAdvice(input.positionals.text, detail, options, { steps: steps !== null })
-            : null;
-        return render([item], json, tip === null ? notes : [...notes, `tip: ${tip}`]);
+        return render([item], json, notes);
       });
     },
   });

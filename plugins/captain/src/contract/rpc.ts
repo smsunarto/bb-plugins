@@ -186,20 +186,10 @@ const blockedItem = z
   })
   .strict();
 
-/** A task or thread a Since you left count opens. */
-const changeRef = z
-  .object({
-    task: z.string().nullable(),
-    title: z.string().nullable(),
-    threadId: threadId.nullable(),
-  })
-  .strict();
-
 export const asksTag = (captainId: string) => `asks:${captainId}`;
 export const crewTag = (captainId: string) => `crew:${captainId}`;
 export const notesTag = (captainId: string) => `notes:${captainId}`;
 export const activeTasksTag = (captainId: string) => `active-tasks:${captainId}`;
-export const sinceTag = (captainId: string) => `since:${captainId}`;
 export const driveTag = (captainId: string) => `drive:${captainId}`;
 export const CAPTAINS_TAG = "captains";
 export const iconTag = (captainId: string) => `icon:${captainId}`;
@@ -635,19 +625,6 @@ export const captainContract = defineRpcContract({
       .strict(),
     tags: ({ captainId }) => [driveTag(captainId)],
   },
-  /** What changed since the stored last-seen time: transitions after it, not current state. */
-  sinceYouLeft: {
-    input: z.object({ captainId: threadId }).strict(),
-    output: z
-      .object({
-        cutoff: z.number().nullable(),
-        done: z.array(changeRef),
-        ready: z.array(changeRef),
-        failed: z.array(changeRef),
-      })
-      .strict(),
-    tags: ({ captainId }) => [sinceTag(captainId)],
-  },
   /** Answer an ask through the path `bb captain ask resolve` takes. */
   resolveAsk: {
     experimental_description:
@@ -760,11 +737,6 @@ export const captainContract = defineRpcContract({
   seeNote: {
     input: z.object({ captainId: threadId, noteId }).strict(),
     output: z.object({ seenAt: z.number().nullable() }).strict(),
-  },
-  /** Advance the Since you left cutoff: on Mark seen, or when the pane is hidden. */
-  markSeen: {
-    input: z.object({ captainId: threadId, client: z.string().min(1).max(64) }).strict(),
-    output: z.object({ at: z.number() }).strict(),
   },
   /**
    * How many items each Captain's Needs you banner holds, for a thread list's
@@ -933,16 +905,6 @@ export const captainContract = defineRpcContract({
     output: shipReviewResultSchema,
     tags: ({ captainId }) => [asksTag(captainId)],
   },
-  /**
-   * A ship ask's whole task title, read once from Tasks, for a banner whose
-   * ask text the 80-character cut ended and whose task is not in its
-   * `activeTasks` read. Null when the ask is not this Captain's ship ask, has
-   * no task, or Tasks cannot be read.
-   */
-  shipTaskTitle: {
-    input: z.object({ captainId: threadId, askId }).strict(),
-    output: z.object({ title: z.string().nullable() }).strict(),
-  },
   /** Unified file patch(es) for one ship ask at its exact recorded head: one file when `path` is named, or all files when null. */
   shipDiff: {
     input: z
@@ -961,7 +923,6 @@ export type AdoptOptions = z.infer<typeof adoptOptionsSchema>;
 export type RoutinePreset = z.infer<typeof routinePresetSchema>;
 export type AdoptInput = z.infer<typeof adoptInputSchema>;
 export type AdoptResult = z.infer<typeof adoptResultSchema>;
-export type ChangeRef = z.infer<typeof changeRef>;
 export type CaptainTaskItem = z.infer<typeof captainTask>;
 
 /**

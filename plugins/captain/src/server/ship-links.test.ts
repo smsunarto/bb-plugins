@@ -985,13 +985,21 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     const ask = host.server.store.ask("a1")!;
     expect(ask.messageSeq).toBeNull();
 
-    // Before Captain finishes replying, shipReview falls back to task detail page with 0 timeline reads.
+    // Before Captain finishes replying, links fall back to task detail page with 0 timeline reads.
     const beforeIdle = (await host.callRpc("shipReview", {
       captainId,
       askId: "a1",
     })) as ShipReviewResult;
     const expectedKey = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-185";
-    expect(beforeIdle.links).toEqual({
+    expect(
+      buildShipLinks({
+        captainId,
+        captainProjectId: captainHomeProject,
+        messageSeq: null,
+        taskKey: "BBPLUGINS-10",
+        summary: beforeIdle.summary,
+      }),
+    ).toEqual({
       sourceControl: {
         kind: "change",
         key: expectedKey,
@@ -1060,18 +1068,7 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(host.timelineCalls[0]?.signal).toBeInstanceOf(AbortSignal);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(12);
 
-    const afterIdle = (await host.callRpc("shipReview", {
-      captainId,
-      askId: "a1",
-    })) as ShipReviewResult;
-    expect(afterIdle.links?.review).toEqual({
-      kind: "message",
-      projectId: captainHomeProject,
-      threadId: captainId,
-      seq: 12,
-    });
-
-    // Queue item also exposes messageSeq and captainProjectId.
+    // Queue item exposes messageSeq and captainProjectId so the client links to the message.
     const asks = (await host.callRpc("asks", { captainId })) as {
       items: { id: string; messageSeq?: number | null; captainProjectId?: string | null }[];
     };
@@ -1149,20 +1146,11 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(host.timelineCalls).toHaveLength(1);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(MESSAGE_SEQ_NONE);
 
-    // Public asks + shipReview RPCs expose task-page fallback, never -1.
+    // Public asks RPC exposes task-page fallback (undefined), never -1.
     const asks = (await host.callRpc("asks", { captainId })) as {
       items: { id: string; messageSeq?: number | null }[];
     };
     expect(asks.items[0]?.messageSeq).toBeUndefined();
-    const review = (await host.callRpc("shipReview", {
-      captainId,
-      askId: "a1",
-    })) as ShipReviewResult;
-    expect(review.links?.review).toEqual({
-      kind: "task",
-      taskKey: "BBPLUGINS-13",
-      href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-13",
-    });
 
     // Later unrelated turn mentions BBPLUGINS-13 -> must NOT rescan or relink!
     host.timelines.get(captainId)!.rows.push(
@@ -1308,7 +1296,15 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
       captainId,
       askId: "a1",
     })) as ShipReviewResult;
-    expect(review.links).toEqual({
+    expect(
+      buildShipLinks({
+        captainId,
+        captainProjectId: null,
+        messageSeq: null,
+        taskKey: "BBPLUGINS-11",
+        summary: review.summary,
+      }),
+    ).toEqual({
       sourceControl: {
         kind: "external",
         href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
@@ -1412,26 +1408,21 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     } as never);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(33);
 
-    // A fresh shipReview immediately after idle starts a new request (does NOT join staleInFlight)
-    // and resolves with the persisted message link.
+    // A fresh shipReview immediately after idle starts a new request (does NOT join staleInFlight).
     const freshReview = (await host.callRpc("shipReview", {
       captainId,
       askId: "a1",
     })) as ShipReviewResult;
-    expect(freshReview.links?.review).toEqual({
-      kind: "message",
-      projectId: captainHomeProject,
-      threadId: captainId,
-      seq: 33,
-    });
+    expect(checksCallCount).toBe(3);
+    expect(freshReview.summary?.checks.status).toBe("passed");
 
-    // Now finish the stale first in-flight request; it must NOT overwrite reviewCache.
+    // Finishing the stale first in-flight request does NOT overwrite reviewCache.
     resolveDeferredChecks({
       status: "passed",
-      passed: 2,
+      passed: 99,
       pending: 0,
       failed: 0,
-      total: 2,
+      total: 99,
       items: [],
     });
     await staleInFlight;
@@ -1440,11 +1431,6 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
       captainId,
       askId: "a1",
     })) as ShipReviewResult;
-    expect(cachedAfterStaleSettled.links?.review).toEqual({
-      kind: "message",
-      projectId: captainHomeProject,
-      threadId: captainId,
-      seq: 33,
-    });
+    expect(cachedAfterStaleSettled.summary?.checks.passed).toBe(2);
   });
 });

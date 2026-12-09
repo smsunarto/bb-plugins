@@ -14,7 +14,7 @@ import { type CrewThread, crewThreadState, isActive, joinCrew, taskPrefix } from
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
-import { parseStoredShipLinkSource } from "./ship-data.ts";
+import { parseStoredShipSummary } from "./ship-data.ts";
 import { ACTIVE_STATUSES, OPEN_STATUSES, TASK_IDS_MAX } from "./tasks-client.ts";
 import { isStaleTasksCursor, type TaskFieldValue, type TasksTask } from "./tasks-client.ts";
 
@@ -155,7 +155,7 @@ function withSourceControl(
   return tasks.map((task) => {
     const head = heads.get(task.key);
     if (head === undefined || !snapshots.has(task.key)) return task;
-    const source = parseStoredShipLinkSource(snapshots.get(task.key) ?? null, head);
+    const source = parseStoredShipSummary(snapshots.get(task.key) ?? null, head);
     const sourceControl = buildSourceControlLink(source);
     const pr = source !== null && source.path !== "direct" ? source.pr : null;
     if (sourceControl === null && pr === null) return task;

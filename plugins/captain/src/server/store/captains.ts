@@ -158,23 +158,6 @@ export function captainsTables(db: Database) {
         bbProjectId,
       );
     },
-    /** Record that a client last had this Captain open at `at`. */
-    setLastSeen(captainId: string, client: string, at: number): void {
-      db.prepare(
-        `INSERT INTO last_seen (captain_id, client, at) VALUES (?, ?, ?)
-         ON CONFLICT (captain_id, client) DO UPDATE SET at = MAX(last_seen.at, excluded.at)`,
-      ).run(captainId, client, at);
-    },
-    /** The newest time any client last had this Captain open, or null before the first. */
-    lastSeen(captainId: string): number | null {
-      return (
-        db
-          .prepare<[string], { at: number | null }>(
-            "SELECT MAX(at) AS at FROM last_seen WHERE captain_id = ?",
-          )
-          .get(captainId)?.at ?? null
-      );
-    },
     /** A role's saved ladder as stored JSON, or null for the default. */
     ladderJson(role: string): string | null {
       return (

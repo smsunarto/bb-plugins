@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { crewTag, sinceTag } from "../../contract/rpc.ts";
+import { crewTag } from "../../contract/rpc.ts";
 import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
 import { actingFor } from "../caller.ts";
 import { firstLine, resolveTask, tasksOrRefuse } from "../crew.ts";
@@ -306,11 +306,7 @@ export function taskStatusCommand(deps: CommandDeps) {
         }
         // A closed task has nothing left to ship.
         notes.push(...(await supersedeShipAsksOnClose(deps, captain, task, status)));
-        deps.bb.rpc.experimental_invalidate(
-          status === "done"
-            ? [crewTag(captain.threadId), sinceTag(captain.threadId)]
-            : [crewTag(captain.threadId)],
-        );
+        deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
         return render(
           [
             {

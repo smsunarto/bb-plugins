@@ -11,8 +11,6 @@ import {
 import {
   asksTag,
   crewTag,
-  sinceTag,
-  type ChangeRef,
   type CrewRoster,
   type CrewRosterMember,
   type CrewState,
@@ -33,7 +31,7 @@ import {
   type Pending,
 } from "./crew.ts";
 import { openSessionsOf, type ThreadSessions } from "./links.ts";
-import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
+import { ROLE_SPECS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
@@ -534,47 +532,6 @@ export async function needsYouCount(deps: QueueDeps, captainId: string): Promise
   return orderQueue(items, now).length + deps.notes.openBlockerCount(captainId);
 }
 
-export type SinceYouLeft = {
-  cutoff: number | null;
-  done: ChangeRef[];
-  ready: ChangeRef[];
-  failed: ChangeRef[];
-};
-
-/**
- * Transitions after the stored last-seen time: a task whose status became
- * `done`, a task whose review verdict became passed or skipped, and a crew
- * thread first seen failed. One crew read of what changed since then, over
- * every thread this Captain ever ran, so archived crew still count.
- */
-export async function sinceYouLeft(deps: QueueDeps, captainId: string): Promise<SinceYouLeft> {
-  const cutoff = deps.store.lastSeen(captainId);
-  const empty: SinceYouLeft = { cutoff, done: [], ready: [], failed: [] };
-  if (cutoff === null) return empty;
-  const ids = deps.store.crewRolesOf(captainId).map((crew) => crew.threadId);
-  if (ids.length === 0) return empty;
-  const rows = await deps.issues.read(ids, new Date(cutoff).toISOString());
-  const done = new Map<string, ChangeRef>();
-  const ready = new Map<string, ChangeRef>();
-  for (const row of rows) {
-    const ref = { task: row.task.key, title: row.task.title, threadId: null };
-    if (row.task.status === "done" && ms(row.task.statusChangedAt ?? row.task.updatedAt) > cutoff) {
-      done.set(row.task.key, ref);
-    }
-    const review = row.fields.find((field) => field.key === "review");
-    if (review && SHIP_READY_REVIEWS.has(review.value) && ms(review.writtenAt) > cutoff) {
-      ready.set(row.task.key, ref);
-    }
-  }
-  const failed = ids.flatMap((threadId): ChangeRef[] => {
-    const seen = deps.store.noticeSeenAt(NOTICE.failed(threadId));
-    if (seen === null || seen <= cutoff) return [];
-    const row = rows.find((entry) => entry.threadId === threadId);
-    return [{ task: row?.task.key ?? null, title: row?.task.title ?? null, threadId }];
-  });
-  return { cutoff, done: [...done.values()], ready: [...ready.values()], failed };
-}
-
 /**
  * Later hides a row until `until` (an hour when omitted) and a null `until`
  * shows it again; Skip moves it behind every other row. A `until` outside the
@@ -609,18 +566,6 @@ export function deferItem(
   deps.store.deferNotice(key, now, patch);
   deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
   return deps.store.noticeDefer(key);
-}
-
-/** Move the Since you left cutoff to now. */
-export function markSeen(
-  deps: Pick<QueueDeps, "bb" | "store" | "now">,
-  captainId: string,
-  client: string,
-): { at: number } {
-  const at = deps.now();
-  deps.store.setLastSeen(captainId, client, at);
-  deps.bb.rpc.experimental_invalidate([sinceTag(captainId)]);
-  return { at };
 }
 
 /**

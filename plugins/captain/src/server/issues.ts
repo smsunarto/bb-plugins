@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { activeTasksTag, crewTag, sinceTag } from "../contract/rpc.ts";
+import { activeTasksTag, crewTag } from "../contract/rpc.ts";
 import { presetRung } from "./ladder.ts";
 import { roleOfPreset, ROLE_SPECS } from "./roles.ts";
 import {
@@ -342,16 +342,12 @@ export function createIssues(deps: IssuesDeps) {
     disposed = true;
   });
 
-  /** Refresh every live Captain's crew, task and Since you left reads; never throws. */
+  /** Refresh every live Captain's crew and active-task reads; never throws. */
   function refreshReads(): void {
     try {
       const tags = deps.store
         .liveCaptains()
-        .flatMap((captain) => [
-          crewTag(captain.threadId),
-          activeTasksTag(captain.threadId),
-          sinceTag(captain.threadId),
-        ]);
+        .flatMap((captain) => [crewTag(captain.threadId), activeTasksTag(captain.threadId)]);
       if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
     } catch (error) {
       if (!disposed) deps.bb.log.warn(`issue reads not refreshed: ${(error as Error).message}`);
