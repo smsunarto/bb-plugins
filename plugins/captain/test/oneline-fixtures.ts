@@ -10,10 +10,23 @@ import type {
   NoteItem,
   QueueItem,
 } from "../src/contract/queue.ts";
-import { noteExpiresAt } from "../src/contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem, RoutineRow } from "../src/contract/rpc.ts";
 import { toShipPreview, type ShipSummary } from "../src/contract/ship.ts";
 import type { Step } from "../src/contract/steps.ts";
+import {
+  EMPTY_TASKS as emptyTasks,
+  SHIP_HEAD as HEAD,
+  makeAsk,
+  makeBlocked,
+  makeDriveFile,
+  makeNote,
+  makeRoutine,
+  makeShipAsk,
+  makeShipSummary,
+  makeTaskItem,
+} from "./app-fixtures.ts";
+
+export { emptyTasks, HEAD };
 
 export const CAPTAIN = "thr_oneline_captain";
 export const NOW = Date.now();
@@ -41,18 +54,8 @@ export const base = {
   skipOrder: null,
 } as const;
 
-export const ask = (id: string, overrides: Partial<AskItem>): AskItem => ({
-  kind: "ask",
-  key: `ask:${id}`,
-  id,
-  askKind: "decision",
-  text: ASK,
-  detail: DETAIL,
-  options: OPTIONS,
-  answer: null,
-  ...base,
-  ...overrides,
-});
+export const ask = (id: string, overrides: Partial<AskItem>): AskItem =>
+  makeAsk({ id, text: ASK, detail: DETAIL, options: OPTIONS, ...base, ...overrides });
 
 export const decision = ask("a1", {});
 export const access = ask("a2", {
@@ -104,12 +107,7 @@ export const STEPS: Step[] = [
 ];
 export const steps = ask("a5", { askKind: "access", options: [], steps: STEPS });
 
-export const HEAD = "a".repeat(40);
-export const shipSummary: ShipSummary = {
-  path: "pr",
-  head: HEAD,
-  mergeBase: "b".repeat(40),
-  targetBranch: "main",
+export const shipSummary: ShipSummary = makeShipSummary({
   repo: "smsunarto/game-studio-production-monorepo",
   crewBranch: "scott/gamestudio-137-convex-p0-foundations-auth-bridge-schema",
   pr: {
@@ -122,9 +120,6 @@ export const shipSummary: ShipSummary = {
     headBranch: "scott/gamestudio-137-convex-p0-foundations-auth-bridge-schema",
     headOwner: "smsunarto",
   },
-  verdict: "passed",
-  reviewRounds: 2,
-  note: null,
   commits: [
     {
       sha: "c".repeat(40),
@@ -132,7 +127,6 @@ export const shipSummary: ShipSummary = {
     },
     { sha: "d".repeat(40), subject: "refactor(schema): move the shared schema into one package" },
   ],
-  commitsTruncated: false,
   files: Array.from({ length: 4 }, (_, index) => ({
     path: `apps/game-studio/src/convex/foundations/auth-bridge/very-long-module-name-${index}.ts`,
     previousPath: null,
@@ -141,7 +135,6 @@ export const shipSummary: ShipSummary = {
     deletions: index,
     binary: false,
   })),
-  filesTruncated: false,
   totalAdditions: 12_953,
   totalDeletions: 1_078,
   checks: {
@@ -153,11 +146,7 @@ export const shipSummary: ShipSummary = {
     items: [{ name: "Build, lint, test and React Doctor", state: "passed", url: null }],
   },
   checksCapturedAt: NOW - 10_000,
-  checksStale: false,
-  headMoved: null,
-  unavailableReason: null,
-  diffAvailable: true,
-};
+});
 /** Two named checks failed: the badge lists them in its one-line label. */
 export const failedChecksSummary: ShipSummary = {
   ...shipSummary,
@@ -174,28 +163,20 @@ export const failedChecksSummary: ShipSummary = {
   },
 };
 
-export const ship = ask("a6", {
-  askKind: "ship",
+export const ship = makeShipAsk(shipSummary, {
+  id: "a6",
   text: `Ship ${KEY}: ${TASK_TITLE}`.slice(0, 80),
-  options: ["Ship", "Hold"],
-  detail: "Review passed.",
-  head: HEAD,
-  verdict: "passed",
-  shipPath: "pr",
+  ...base,
   ship: toShipPreview(shipSummary),
-  captainProjectId: "proj_home",
 });
 
-export const blocked = (key: string, overrides: Partial<BlockedItem>): BlockedItem => ({
-  kind: "blocked",
-  key: `blocked:${key}`,
-  threadId: "thr_crew",
-  title: "Approve running the production database migration for every studio",
-  interactionKind: "approval",
-  role: "Implement",
-  ...base,
-  ...overrides,
-});
+export const blocked = (key: string, overrides: Partial<BlockedItem>): BlockedItem =>
+  makeBlocked({
+    key: `blocked:${key}`,
+    title: "Approve running the production database migration for every studio",
+    ...base,
+    ...overrides,
+  });
 export const secret = blocked("pint_secret", {
   interactionKind: "plugin",
   title: "Secrets for CONVEX_PRODUCTION_DEPLOY_KEY",
@@ -237,10 +218,8 @@ export const note = (
   id: string,
   noteKind: NoteItem["noteKind"],
   overrides: Partial<NoteItem> = {},
-) =>
-  ({
-    kind: "note",
-    key: `note:${id}`,
+): NoteItem =>
+  makeNote({
     id,
     noteKind,
     text: NOTE,
@@ -249,22 +228,17 @@ export const note = (
     since: NOW - 30 * MINUTE,
     messageSeq: 42,
     captainProjectId: "proj_home",
-    seenAt: null,
-    expiresAt: noteExpiresAt(noteKind, NOW - 30 * MINUTE, null),
-    snoozedUntil: null,
-    skipOrder: null,
     ...overrides,
-  }) satisfies NoteItem;
+  });
 
-export const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem => ({
-  key: KEY,
-  title: TASK_TITLE,
-  status: "in_progress",
-  ready: false,
-  crew: { threadId: "thr_crew", role: "Implement", state: "idle", since: NOW - 6 * DAY },
-  updatedAt: NOW,
-  ...overrides,
-});
+export const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
+  makeTaskItem({
+    key: KEY,
+    title: TASK_TITLE,
+    crew: { threadId: "thr_crew", role: "Implement", state: "idle", since: NOW - 6 * DAY },
+    updatedAt: NOW,
+    ...overrides,
+  });
 export const TASKS: CaptainTaskItem[] = [
   task({
     status: "in_review",
@@ -275,42 +249,24 @@ export const TASKS: CaptainTaskItem[] = [
   task({ key: "GAMESTUDIO-139", crew: null, status: "todo" }),
 ];
 
-export const driveFile = (path: string): DriveFileItem => {
-  const segments = path.split("/");
-  return {
-    path,
-    name: segments.at(-1)!,
-    folder: segments.length > 1 ? segments.slice(0, -1).join("/") : null,
-    modifiedAt: NOW,
-    excerpt: `# ${TASK_TITLE}\n\n${DETAIL}`,
-  };
-};
+export const driveFile = (path: string): DriveFileItem =>
+  makeDriveFile(path, `# ${TASK_TITLE}\n\n${DETAIL}`, { modifiedAt: NOW });
 export const FILES = [
   driveFile("CAPTAIN.md"),
   driveFile("briefs/gamestudio-137-convex-p0-foundations-auth-bridge-and-schema.md"),
   driveFile("crew/gamestudio-137-convex-production-deploy-steps.json"),
 ];
 
-export const routine = (overrides: Partial<RoutineRow>): RoutineRow => ({
-  id: "r1",
-  captainId: CAPTAIN,
-  name: "Stalled crew sweep across every studio repo and the shared build runners",
-  instruction: "Nudge each crew thread stalled over two hours.",
-  schedule: { cron: "0 9 * * 1-5", timezone: "America/Argentina/ComodRivadavia" },
-  automationId: "auto_1",
-  createdAt: NOW,
-  updatedAt: NOW,
-  firedAt: null,
-  deliveredAt: null,
-  when: "Every weekday at 9:00 AM",
-  automation: { enabled: true, nextRunAt: NOW + HOUR, lastRunAt: NOW - DAY },
-  automationError: null,
-  done: false,
-  missed: false,
-  lastRun: null,
-  scheduleLoading: false,
-  ...overrides,
-});
+export const routine = (overrides: Partial<RoutineRow>): RoutineRow =>
+  makeRoutine({
+    captainId: CAPTAIN,
+    name: "Stalled crew sweep across every studio repo and the shared build runners",
+    schedule: { cron: "0 9 * * 1-5", timezone: "America/Argentina/ComodRivadavia" },
+    createdAt: NOW,
+    updatedAt: NOW,
+    automation: { enabled: true, nextRunAt: NOW + HOUR, lastRunAt: NOW - DAY },
+    ...overrides,
+  });
 export const ROUTINES = [
   routine({}),
   routine({
@@ -319,14 +275,6 @@ export const ROUTINES = [
     automation: { enabled: false, nextRunAt: null, lastRunAt: null },
   }),
 ];
-
-export const emptyTasks = {
-  tasks: [] as CaptainTaskItem[],
-  total: 0,
-  truncated: false,
-  crewError: null,
-  unavailable: [],
-};
 
 /** Every read the banner and the Overview make, over the given queue. */
 export const PRESETS = [

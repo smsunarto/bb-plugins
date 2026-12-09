@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { routinesTag, type RoutineRun } from "../contract/routines.ts";
 import { captainContract, type RoutineRow, type SaveRoutineResult } from "../contract/rpc.ts";
+import {
+  EMPTY_DRIVE,
+  EMPTY_TASKS,
+  loadCaptainSlots,
+  makeRoutine,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const tab = app.tabs.find((each) => each.id === "overview")!;
+const { overview: tab } = await loadCaptainSlots();
 
 beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
@@ -18,26 +23,13 @@ let captains = 0;
 /** A fresh Captain per test: the Routines UI state is kept per Captain for the page's life. */
 const nextCaptain = () => `thr_captain${++captains}`;
 
-const routine = (overrides: Partial<RoutineRow> = {}): RoutineRow => ({
-  id: "r1",
-  captainId: "thr_captain",
-  name: "Stalled crew sweep",
-  instruction: "Nudge each crew thread stalled over two hours.",
-  schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Berlin" },
-  automationId: "auto_1",
-  createdAt: NOW,
-  updatedAt: NOW,
-  firedAt: null,
-  deliveredAt: null,
-  when: "Every weekday at 9:00 AM",
-  automation: { enabled: true, nextRunAt: NOW + 3_600_000, lastRunAt: null },
-  automationError: null,
-  done: false,
-  missed: false,
-  lastRun: null,
-  scheduleLoading: false,
-  ...overrides,
-});
+const routine = (overrides: Partial<RoutineRow> = {}): RoutineRow =>
+  makeRoutine({
+    createdAt: NOW,
+    updatedAt: NOW,
+    automation: { enabled: true, nextRunAt: NOW + 3_600_000, lastRunAt: null },
+    ...overrides,
+  });
 
 /** A routine as a save returns it: the view without the list's loading flag. */
 const saved = (overrides: Partial<RoutineRow>) => {
@@ -92,14 +84,8 @@ function render(
     rpc: {
       captains: () => ({ ids: [captainId] }),
       asks: () => ({ items: [] }),
-      tasks: () => ({
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-      }),
-      drive: () => ({ total: 0, truncated: false, files: [], folder: null }),
+      tasks: () => EMPTY_TASKS,
+      drive: () => EMPTY_DRIVE,
       routines: () => ({ routines: state.routines, serverTimezone: "UTC" }),
       routinePresets: () => ({ presets: PRESETS }),
       routineRuns: (input: unknown) => (log("routineRuns", input), { runs: state.runs ?? [] }),

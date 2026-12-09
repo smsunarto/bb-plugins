@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { QueueItem } from "../contract/queue.ts";
 import {
   asksTag,
@@ -13,9 +13,16 @@ import {
 import type { RoutineView } from "../contract/routines.ts";
 import { resetDraftCache } from "./other-drafts.ts";
 import { revealSnoozed } from "./snooze.tsx";
+import {
+  CAPTAIN,
+  loadCaptainSlots,
+  makeAsk,
+  makeDriveFile,
+  makeTaskItem,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const tab = app.tabs.find((each) => each.id === "overview")!;
+const { banner, overview: tab } = await loadCaptainSlots();
 const useVisible = tab.useVisible as (props: { threadId: string; environment: null }) => boolean;
 
 beforeEach(() => {
@@ -24,23 +31,12 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
-
-const decision: QueueItem = {
-  kind: "ask",
-  key: "ask:a1",
-  id: "a1",
-  askKind: "decision",
-  text: "Pick the cache backend",
+const decision: QueueItem = makeAsk({
   detail: "Builds re-download deps.",
-  options: ["Redis", "SQLite"],
   task: "BBP-43",
   since: NOW - 3 * 86_400_000,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 const ship: QueueItem = {
   ...decision,
   key: "ask:a2",
@@ -50,27 +46,10 @@ const ship: QueueItem = {
   options: ["Ship it", "Hold"],
   task: "BBP-44",
 };
-
-const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem => ({
-  key: "GAME-5",
-  title: "Verify Unity builds",
-  status: "in_progress",
-  ready: false,
-  crew: { threadId: "thr_crew1", role: "Implement", state: "idle" },
-  updatedAt: NOW - 3 * 86_400_000,
-  ...overrides,
-});
-
-const file = (path: string, excerpt: string | null = `# ${path}\n\nBody`): DriveFileItem => {
-  const segments = path.split("/");
-  return {
-    path,
-    name: segments.at(-1)!,
-    folder: segments.length > 1 ? segments.slice(0, -1).join("/") : null,
-    modifiedAt: NOW,
-    excerpt,
-  };
-};
+const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
+  makeTaskItem({ updatedAt: NOW - 3 * 86_400_000, ...overrides });
+const file = (path: string, excerpt: string | null = `# ${path}\n\nBody`): DriveFileItem =>
+  makeDriveFile(path, excerpt, { modifiedAt: NOW });
 
 type State = {
   asks: QueueItem[];
@@ -819,19 +798,7 @@ test("Unsnooze all brings every snoozed item back", async () => {
 });
 
 test("the banner's Other… draft shows in the Overview's Other…, live", async () => {
-  const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
-  const bar = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
-    rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: [decision] }),
-      crew: () => ({ items: [] }),
-      notes: () => ({ items: [] }),
-      activeTasks: () => ({ tasks: [], crewError: null, unavailable: [] }),
-    } as never,
-  });
+  const { slot: bar } = renderCaptainBanner(banner, { asks: [decision] });
   await bar.findByTestId("captain-needs-you");
   act(() => within(bar.container).getByRole("button", { name: "Other…" }).click());
   fireEvent.change(within(bar.container).getByRole("textbox", { name: "Your answer" }), {

@@ -5,52 +5,31 @@
  * its own, in every ship path and loading state. Also the whole-title helper
  * and the ship row's quiet Later.
  */
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
-import type { QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
-import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
+import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import { shipAskTitle } from "./ship-ask.tsx";
+import {
+  SHIP_HEAD as HEAD,
+  loadCaptainSlots,
+  makeShipAsk,
+  makeShipSummary,
+  makeTaskItem,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+const { banner } = await loadCaptainSlots();
 
 const CAPTAIN = "thr_captain1";
-const HEAD = "a".repeat(40);
 const TASK = "BBP-282";
 const LONG_TITLE =
   "Convex P0: foundations, auth bridge, CI wiring and size centralisation for every studio surface that reads the new layout";
 
 afterEach(cleanup);
 
-function summary(overrides: Partial<ShipSummary> = {}): ShipSummary {
-  return {
-    path: "pr",
-    head: HEAD,
-    mergeBase: "b".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
-    crewBranch: "scott/bbp-282",
-    pr: {
-      number: 402,
-      title: "fix(captain): clean up the ship ask banner",
-      url: "https://github.com/smsunarto/bb-plugins/pull/402",
-      state: "open",
-      baseBranch: "main",
-      headSha: HEAD,
-      headBranch: "scott/bbp-282",
-      headOwner: "smsunarto",
-    },
-    verdict: "passed",
-    reviewRounds: 2,
-    note: null,
-    commits: [
-      { sha: "c".repeat(40), subject: "feat(captain): flatten the ship ask" },
-      { sha: "d".repeat(40), subject: "test(captain): no nested surfaces" },
-    ],
-    commitsTruncated: false,
+const summary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
+  makeShipSummary({
     files: Array.from({ length: 8 }, (_, index) => ({
       path: `plugins/captain/src/app/file-${index}.tsx`,
       previousPath: null,
@@ -59,25 +38,10 @@ function summary(overrides: Partial<ShipSummary> = {}): ShipSummary {
       deletions: index,
       binary: false,
     })),
-    filesTruncated: false,
     totalAdditions: 2953,
     totalDeletions: 78,
-    checks: {
-      status: "passed",
-      passed: 3,
-      pending: 0,
-      failed: 0,
-      total: 3,
-      items: [{ name: "Test", state: "passed", url: null }],
-    },
-    checksCapturedAt: Date.now() - 10_000,
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
     ...overrides,
-  };
-}
+  });
 
 const DIRECT: Partial<ShipSummary> = { path: "direct", pr: null };
 
@@ -95,60 +59,29 @@ function renderShip(
     answer?: string;
   } = {},
 ) {
-  const item: QueueItem = {
-    kind: "ask",
-    key: "ask:a1",
-    id: "a1",
-    askKind: "ship",
+  const item = makeShipAsk(options.legacy ? null : data, {
     text,
-    detail: "Review passed.",
-    options: ["Ship", "Hold"],
     task: TASK,
-    since: Date.now() - 60_000,
     answer: options.answer ?? null,
-    head: HEAD,
-    verdict: "passed",
     shipPath: data.path,
-    ship: options.legacy ? null : toShipPreview(data),
-    captainProjectId: "proj_home",
-    snoozedUntil: null,
-    skipOrder: null,
-  };
-  return renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
+  });
+  return renderCaptainBanner(banner, {
+    threadId: CAPTAIN,
+    captains: [CAPTAIN],
+    asks: [item],
+    tasks:
+      taskTitle === undefined
+        ? []
+        : [makeTaskItem({ key: TASK, title: taskTitle, status: "in_review", ready: true, crew: null })],
     context: { projectId: "proj_home", threadId: CAPTAIN },
-    openUrl: () => true,
     rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: [item] }),
-      crew: () => ({ items: [] }),
-      activeTasks: () => ({
-        tasks:
-          taskTitle === undefined
-            ? []
-            : [
-                {
-                  key: TASK,
-                  title: taskTitle,
-                  status: "in_review",
-                  ready: true,
-                  crew: null,
-                  updatedAt: Date.now(),
-                },
-              ],
-        total: taskTitle === undefined ? 0 : 1,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-      }),
       shipReview: review,
       shipTaskTitle: () => {
         titleReads += 1;
         return { title: options.readTitle ?? null };
       },
     },
-  });
+  }).slot;
 }
 
 let titleReads = 0;

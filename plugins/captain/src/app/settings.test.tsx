@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rung } from "../contract/ladder.ts";
 import { captainContract } from "../contract/rpc.ts";
+import { loadCaptainSlots } from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const section = app.settingsSections.find((each) => each.id === "crew-models")!;
+const { crewModels: section } = await loadCaptainSlots();
 
 afterEach(cleanup);
 

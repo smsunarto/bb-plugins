@@ -4,62 +4,31 @@ import { join } from "node:path";
 import { act, cleanup, render as rtlRender, waitFor } from "@testing-library/react";
 import ts from "typescript";
 import { afterEach, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { noteExpiresAt, type NoteItem, type QueueItem } from "../contract/queue.ts";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import {
   BANNER_REVEAL_DURATION_MS,
   BANNER_REVEAL_EASING,
   BannerLoadingPlaceholder,
 } from "./banner-loading.tsx";
+import {
+  CAPTAIN,
+  EMPTY_TASKS,
+  loadCaptainSlots,
+  makeAsk,
+  makeNote,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
-const crewModels = app.settingsSections.find((each) => each.id === "crew-models")!;
-const captainIcons = app.settingsSections.find((each) => each.id === "captain-icons")!;
-
-const CAPTAIN = "thr_captain";
+const { banner, crewModels, captainIcons } = await loadCaptainSlots();
 const NOW = Date.now();
 
-const EMPTY_TASKS = {
-  tasks: [],
-  total: 0,
-  truncated: false,
-  crewError: null,
-  unavailable: [],
-};
-
-const decision: QueueItem = {
-  kind: "ask",
-  key: "ask:a1",
-  id: "a1",
-  askKind: "decision",
-  text: "Pick the cache backend",
-  detail: "Builds re-download deps. Redis is shared.",
-  options: ["Redis", "SQLite"],
-  task: "PLUG-8",
-  since: NOW - 5 * 60_000,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-};
-
-const sampleNote: NoteItem = {
-  kind: "note",
-  key: "note:n1",
-  id: "n1",
-  noteKind: "answer",
+const decision: QueueItem = makeAsk({ since: NOW - 5 * 60_000 });
+const sampleNote: NoteItem = makeNote({
   text: "Only note in queue",
   detail: "Notes loaded last.",
-  task: null,
   since: NOW - 2 * 60_000,
-  messageSeq: null,
-  captainProjectId: "proj_cap",
-  seenAt: null,
-  expiresAt: noteExpiresAt("answer", NOW - 2 * 60_000, null),
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

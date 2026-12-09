@@ -1,19 +1,26 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import {
   DISMISS_UNDO_MS,
-  noteExpiresAt,
   type NoteItem,
   type NoteKind,
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract, notesTag } from "../contract/rpc.ts";
+import {
+  CAPTAIN,
+  EMPTY_DRIVE,
+  EMPTY_TASKS,
+  createRpcRecorder,
+  loadCaptainSlots,
+  makeAsk,
+  makeNote,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
-const overview = app.tabs.find((each) => each.id === "overview")!;
+const { banner, overview } = await loadCaptainSlots();
 
 // jsdom has no scrollIntoView; tests spy on this stand-in.
 Element.prototype.scrollIntoView ??= () => undefined;
@@ -34,44 +41,10 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
-
-const decision: QueueItem = {
-  kind: "ask",
-  key: "ask:a1",
-  id: "a1",
-  askKind: "decision",
-  text: "Pick the cache backend",
-  detail: "Builds re-download deps.",
-  options: ["Redis", "SQLite"],
-  task: "PLUG-8",
-  since: NOW - 40 * 60_000,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-};
-
-function note(id: string, kind: NoteKind, text: string, extra: Partial<NoteItem> = {}): NoteItem {
-  const since = extra.since ?? NOW - 5 * 60_000;
-  return {
-    kind: "note",
-    key: `note:${id}`,
-    id,
-    noteKind: kind,
-    text,
-    detail: "",
-    task: null,
-    since,
-    messageSeq: null,
-    captainProjectId: "proj_cap",
-    seenAt: null,
-    expiresAt: noteExpiresAt(kind, since, null),
-    snoozedUntil: null,
-    skipOrder: null,
-    ...extra,
-  };
-}
+const decision: QueueItem = makeAsk({ detail: "Builds re-download deps.", since: NOW - 40 * 60_000 });
+const note = (id: string, noteKind: NoteKind, text: string, extra: Partial<NoteItem> = {}) =>
+  makeNote({ id, noteKind, text, since: extra.since ?? NOW - 5 * 60_000, ...extra });
 
 const answer = note("n1", "answer", "Tasks reads use one index", {
   detail: "The Overview and the banner share **one** crew read.",
@@ -90,29 +63,16 @@ const results = (count: number) =>
     }),
   );
 
-function rpcFor(asks: QueueItem[], notes: NoteItem[], calls: { method: string; input: unknown }[]) {
-  const log =
-    <T,>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const tasks = {
-    tasks: [],
-    total: 0,
-    truncated: false,
-    crewError: null,
-    unavailable: [],
-  };
+function rpcFor(asks: QueueItem[], notes: NoteItem[], log: ReturnType<typeof createRpcRecorder>["log"]) {
   return {
     captains: log("captains", () => ({ ids: [CAPTAIN] })),
     asks: log("asks", () => ({ items: asks })),
     crew: log("crew", () => ({ items: [] })),
     notes: log("notes", () => ({ items: notes })),
-    activeTasks: log("activeTasks", () => tasks),
-    tasks: log("tasks", () => tasks),
+    activeTasks: log("activeTasks", () => EMPTY_TASKS),
+    tasks: log("tasks", () => EMPTY_TASKS),
     routines: log("routines", () => ({ routines: [] })),
-    drive: log("drive", () => ({ total: 0, truncated: false, files: [], folder: null })),
+    drive: log("drive", () => EMPTY_DRIVE),
     dismissNote: log("dismissNote", ({ noteId }: { noteId: string }) => {
       const index = notes.findIndex((each) => each.id === noteId);
       if (index !== -1) notes.splice(index, 1);
@@ -126,17 +86,20 @@ function rpcFor(asks: QueueItem[], notes: NoteItem[], calls: { method: string; i
 }
 
 function render(asks: QueueItem[], notes: NoteItem[]) {
-  const calls: { method: string; input: unknown }[] = [];
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
-    rpc: rpcFor(asks, notes, calls) as never,
+  const { slot, inputsOf } = renderCaptainBanner(banner, {
+    asks,
+    notes,
+    rpc: {
+      dismissNote: ({ noteId }: { noteId: string }) => {
+        const index = notes.findIndex((each) => each.id === noteId);
+        if (index !== -1) notes.splice(index, 1);
+        return { dismissedAt: NOW };
+      },
+      seeNote: () => ({ seenAt: NOW }),
+      shipReview: () => ({ summary: null, unavailableReason: "none" }),
+    },
   });
-  return {
-    slot,
-    of: (method: string) => calls.filter((call) => call.method === method).map((c) => c.input),
-  };
+  return { slot, of: inputsOf };
 }
 
 /** A tab's title, without its age. */
@@ -368,11 +331,11 @@ test("an expired answer is not shown", async () => {
 });
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
-  const calls: { method: string; input: unknown }[] = [];
+  const { log, inputsOf } = createRpcRecorder();
   const slot = renderSlot(overview as never, { threadId: CAPTAIN, environment: null } as never, {
     experimental_rpcContract: captainContract,
     pluginId: "captain",
-    rpc: rpcFor([decision], [answer, blocker], calls) as never,
+    rpc: rpcFor([decision], [answer, blocker], log) as never,
   });
   const section = await slot.findByTestId("captain-overview");
   await waitFor(() => expect(section.textContent).toContain("Dev Mac is offline"));
@@ -381,9 +344,7 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   act(() => slot.getByRole("button", { name: /Dev Mac is offline/u }).click());
   act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
   await waitFor(() =>
-    expect(calls.filter((call) => call.method === "dismissNote").map((c) => c.input)).toEqual([
-      { captainId: CAPTAIN, noteId: "n3" },
-    ]),
+    expect(inputsOf("dismissNote")).toEqual([{ captainId: CAPTAIN, noteId: "n3" }]),
   );
 });
 

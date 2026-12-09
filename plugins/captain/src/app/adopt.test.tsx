@@ -1,21 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { captainContract, type AdoptOptions, type AdoptResult } from "../contract/rpc.ts";
 import { adoptItem, adoptedDetail, openAdopt, type AdoptData } from "./adopt.tsx";
+import { CAPTAIN, loadCaptainSlots } from "../../test/app-fixtures.ts";
 
 Element.prototype.scrollIntoView ??= () => {};
 Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.releasePointerCapture ??= () => {};
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const overlay = app.appOverlays.find((each) => each.id === "adopt")!;
-const registration = app.threadActions.find((each) => each.id === "adopt")!;
+const { adoptOverlay: overlay, adoptAction: registration } = await loadCaptainSlots();
 
 afterEach(cleanup);
-
-const CAPTAIN = "thr_captain";
 const target = (overrides: Record<string, unknown> = {}) =>
   ({
     id: "thr_side",

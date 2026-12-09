@@ -8,23 +8,28 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
-import { activeTasksTag, asksTag, captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
+import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
 import {
   toShipPreview,
   type ShipDiffResult,
   type ShipReviewResult,
-  type ShipSummary,
 } from "../contract/ship.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
+import {
+  CAPTAIN,
+  cleanupBannerTest,
+  loadCaptainSlots,
+  makeAsk,
+  makeShipSummary,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
 // Wrap the SDK's UrlLink, keeping its behavior, so a test can tell it from a plain anchor.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
@@ -40,7 +45,7 @@ function isSdkUrlLink(element: HTMLElement): boolean {
   return element.tagName === "A" && element.hasAttribute("data-sdk-url-link");
 }
 
-const app = await loadPluginApp(() => import("./app.tsx"));
+const { banner } = await loadCaptainSlots();
 
 /** Open a Remind me later menu from the keyboard and pick one of its presets. */
 function snoozeWith(trigger: HTMLElement, preset: string): void {
@@ -52,34 +57,11 @@ function snoozeWith(trigger: HTMLElement, preset: string): void {
   if (item === undefined) throw new Error(`no ${preset} in the snooze menu`);
   fireEvent.click(item);
 }
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
 
-afterEach(() => {
-  stopFormPoll();
-  cleanup();
-  window.sessionStorage.clear();
-  clearSessionNotes();
-  window.localStorage.clear();
-  resetDraftCache();
-});
+afterEach(cleanupBannerTest);
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
-
-const decision: QueueItem = {
-  kind: "ask",
-  key: "ask:a1",
-  id: "a1",
-  askKind: "decision",
-  text: "Pick the cache backend",
-  detail: "Builds re-download deps. Redis is shared.",
-  options: ["Redis", "SQLite", "No cache"],
-  task: "PLUG-8",
-  since: NOW - 40 * 60_000,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-};
+const decision: QueueItem = makeAsk({ options: ["Redis", "SQLite", "No cache"], since: NOW - 40 * 60_000 });
 const access: QueueItem = {
   ...decision,
   key: "ask:a2",
@@ -88,8 +70,6 @@ const access: QueueItem = {
   text: "Grant the crew a deploy key",
   options: ["Grant read-only", "Grant read-write"],
 };
-
-type Calls = { method: string; input: unknown }[];
 
 type ActiveTasksListing = {
   tasks: CaptainTaskItem[];
@@ -126,27 +106,19 @@ function render(
     }) => ShipDiffResult | Promise<ShipDiffResult>;
   } = {},
 ) {
-  const calls: Calls = [];
-  const log =
-    <T,>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId } },
-    experimental_panel: { openTab: () => true },
-    // bb handles every link it is handed, so jsdom never navigates.
-    openUrl: () => true,
+  const { slot, calls, of } = renderCaptainBanner(banner, {
+    threadId,
+    captains: options.captains,
+    asks,
+    tasks: options.tasks,
+    sdk: options.sdk,
+    panelTabs: options.panelTabs,
     rpc: {
-      captains: log("captains", () => ({ ids: options.captains ?? [CAPTAIN] })),
-      asks: log("asks", () => ({ items: typeof asks === "function" ? asks() : asks })),
-      crew: log("crew", () => {
+      crew: () => {
         if (options.crewFails) throw new Error("bb did not answer");
         return { items: options.crew ?? [] };
-      }),
-      activeTasks: log("activeTasks", () => {
+      },
+      activeTasks: () => {
         if (options.tasksListing) return options.tasksListing();
         const fails =
           typeof options.tasksFails === "function" ? options.tasksFails() : options.tasksFails;
@@ -159,34 +131,13 @@ function render(
           crewError: null,
           unavailable: [],
         };
-      }),
-      resolveAsk: log(
-        "resolveAsk",
-        (input) => options.resolve?.(input) ?? { state: "answered", warnings: [] },
-      ),
-      defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-      shipReview: log(
-        "shipReview",
-        (input) =>
-          options.shipReview?.(input) ?? { summary: null, unavailableReason: "no test fixture" },
-      ),
-      shipDiff: log(
-        "shipDiff",
-        (input) =>
-          options.shipDiff?.(input) ?? {
-            head: null,
-            files: [],
-            truncated: false,
-            unavailableReason: "no diff fixture",
-          },
-      ),
-    } as never,
-    ...(options.sdk === undefined ? {} : { sdk: options.sdk as never }),
-    ...(options.panelTabs === undefined
-      ? {}
-      : { experimental_panelTabs: options.panelTabs as never }),
+      },
+      ...(options.resolve === undefined ? {} : { resolveAsk: options.resolve }),
+      ...(options.shipReview === undefined ? {} : { shipReview: options.shipReview }),
+      ...(options.shipDiff === undefined ? {} : { shipDiff: options.shipDiff }),
+    },
   });
-  return { slot, calls, of: (method: string) => calls.filter((call) => call.method === method) };
+  return { slot, calls, of };
 }
 
 test("on a thread that is not a Captain, the banner reads only the Captain list and draws nothing", async () => {
@@ -434,12 +385,9 @@ test("an answer the Captain does not have yet shows Sending… and no answer but
 
 test("a ship ask offers no Other…, shows its reviewable work, and opens diffs in bb", async () => {
   const head = "99067ca2ac4a992b01eaef221a8728122aad0213";
-  const summary: ShipSummary = {
-    path: "pr",
+  const summary = makeShipSummary({
     head,
     mergeBase: "0".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "scott/bbp-155",
     pr: {
       number: 285,
@@ -449,11 +397,8 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
       baseBranch: "main",
       headSha: head,
     },
-    verdict: "passed",
     reviewRounds: 1,
-    note: null,
     commits: [{ sha: head, subject: "fix(captain): address direct-ship follow-ups" }],
-    commitsTruncated: false,
     files: [
       {
         path: "plugins/captain/skills/captain-ship/SKILL.md",
@@ -472,7 +417,6 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
         binary: false,
       },
     ],
-    filesTruncated: false,
     totalAdditions: 135,
     totalDeletions: 42,
     checks: {
@@ -484,11 +428,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
       items: [{ name: "Test", state: "passed", url: null }],
     },
     checksCapturedAt: NOW - 60_000,
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-  };
+  });
   const shipItem: QueueItem = {
     ...decision,
     askKind: "ship",
@@ -1100,6 +1040,7 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
     "asks",
     "captains",
     "crew",
+    "notes",
   ]);
 });
 
@@ -1237,19 +1178,14 @@ test.each([
   "ship ask says CI only when it is not a clean pass ($status) and demotes Ship on failure",
   async ({ status, expectedText, variantStatus }) => {
     const head = "a".repeat(40);
-    const summary: ShipSummary = {
+    const summary = makeShipSummary({
       path: "direct",
       head,
       mergeBase: "0".repeat(40),
-      targetBranch: "main",
-      repo: "smsunarto/bb-plugins",
       crewBranch: "scott/direct",
       pr: null,
-      verdict: "passed",
       reviewRounds: status === "passed" ? 2 : null,
-      note: null,
       commits: [{ sha: head, subject: "feat: direct ship change" }],
-      commitsTruncated: false,
       files: [
         {
           path: "src/index.ts",
@@ -1260,7 +1196,6 @@ test.each([
           binary: false,
         },
       ],
-      filesTruncated: false,
       totalAdditions: 5,
       totalDeletions: 1,
       checks: {
@@ -1276,11 +1211,7 @@ test.each([
         ],
       },
       checksCapturedAt: NOW - 30_000,
-      checksStale: false,
-      headMoved: null,
-      unavailableReason: null,
-      diffAvailable: true,
-    };
+    });
     const shipItem: QueueItem = {
       ...decision,
       askKind: "ship",
@@ -1325,19 +1256,14 @@ test.each([
 test("ship ask labels stale snapshot checks and demotes Ship when head moved", async () => {
   const head = "1".repeat(40);
   const moved = "9".repeat(40);
-  const summary: ShipSummary = {
+  const summary = makeShipSummary({
     path: "direct",
     head,
     mergeBase: "0".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "scott/moved",
     pr: null,
-    verdict: "passed",
     reviewRounds: 1,
-    note: null,
     commits: [{ sha: head, subject: "reviewed commit" }],
-    commitsTruncated: false,
     files: [
       {
         path: "src/reviewed.ts",
@@ -1348,7 +1274,6 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
         binary: false,
       },
     ],
-    filesTruncated: false,
     totalAdditions: 12,
     totalDeletions: 0,
     checks: {
@@ -1362,9 +1287,7 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
     checksStale: true,
     headMoved: { currentHead: moved, source: "branch" },
-    unavailableReason: null,
-    diffAvailable: true,
-  };
+  });
   const shipItem: QueueItem = {
     ...decision,
     askKind: "ship",
@@ -1391,22 +1314,18 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
 
 test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, reserves skeleton rows, and hides free-text note", async () => {
   const head = "2".repeat(40);
-  const summary: ShipSummary = {
+  const summary = makeShipSummary({
     path: "direct",
     head,
     mergeBase: "1".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "crew/m7",
     pr: null,
-    verdict: "passed",
     reviewRounds: 1,
     note: "Ships PR #999 into main.",
     commits: [
       { sha: head, subject: "feat: first" },
       { sha: "3".repeat(40), subject: "feat: second" },
     ],
-    commitsTruncated: false,
     files: [
       {
         path: "src/a.ts",
@@ -1425,7 +1344,6 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
         binary: false,
       },
     ],
-    filesTruncated: false,
     totalAdditions: 15,
     totalDeletions: 1,
     checks: {
@@ -1437,11 +1355,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
       items: [{ name: "Test", state: "passed", url: null }],
     },
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-  };
+  });
   const shipItem: QueueItem = {
     ...decision,
     askKind: "ship",
@@ -1489,19 +1403,14 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
 
 test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship", async () => {
   const head = "4".repeat(40);
-  const summary: ShipSummary = {
+  const summary = makeShipSummary({
     path: "direct",
     head,
     mergeBase: "3".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "crew/no-ci",
     pr: null,
-    verdict: "passed",
     reviewRounds: 1,
-    note: null,
     commits: [{ sha: head, subject: "chore: no-ci repo change" }],
-    commitsTruncated: false,
     files: [
       {
         path: "src/no-ci.ts",
@@ -1512,16 +1421,12 @@ test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retr
         binary: false,
       },
     ],
-    filesTruncated: false,
     totalAdditions: 3,
     totalDeletions: 1,
     checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
     checksStale: true,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-  };
+  });
   const shipItem: QueueItem = {
     ...decision,
     askKind: "ship",
@@ -1949,16 +1854,9 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
     resolveCrew = resolve;
   });
   let currentAsks: QueueItem[] = [decision];
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
-    rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: currentAsks }),
-      crew: () => crewPromise,
-      defer: () => ({ snoozedUntil: null, skipOrder: null }),
-    } as never,
+  const { slot } = renderCaptainBanner(banner, {
+    asks: () => currentAsks,
+    rpc: { crew: () => crewPromise },
   });
 
   // Ask renders while crew is still pending, mounting Queue and setting root.

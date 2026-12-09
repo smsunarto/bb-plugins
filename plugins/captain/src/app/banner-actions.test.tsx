@@ -1,45 +1,32 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../contract/queue.ts";
+import { directActions, formSelector, openLink } from "./banner-actions.tsx";
 import {
-  noteExpiresAt,
-  type BlockedItem,
-  type BrowserSessionRef,
-  type NoteItem,
-  type QueueItem,
-} from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
-import {
-  clearSessionNotes,
-  directActions,
-  formSelector,
-  openLink,
-  stopFormPoll,
-} from "./banner-actions.tsx";
+  CAPTAIN,
+  cleanupBannerTest,
+  loadCaptainSlots,
+  makeAsk,
+  makeBlocked,
+  makeNote,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+const { banner } = await loadCaptainSlots();
 
 Element.prototype.scrollIntoView ??= () => undefined;
 
 afterEach(() => {
-  stopFormPoll();
-  cleanup();
-  window.sessionStorage.clear();
-  clearSessionNotes();
+  cleanupBannerTest();
   vi.restoreAllMocks();
-  window.localStorage.clear();
   document.body.querySelectorAll("[data-test-form]").forEach((node) => node.remove());
 });
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
 const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 
-const signIn: QueueItem = {
-  kind: "ask",
-  key: "ask:a7",
+const signIn: QueueItem = makeAsk({
   id: "a7",
   askKind: "access",
   text: "Sign in to Linear for the issue sync",
@@ -47,47 +34,31 @@ const signIn: QueueItem = {
   options: ["Done", "Can't now"],
   task: null,
   since: NOW - 60_000,
-  answer: null,
   link: { url: "https://linear.app/login", label: "Sign in to Linear", bbBrowser: false },
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 const { link: _link, ...plainAccess } = signIn;
 
-function blockerNote(extra: Partial<NoteItem> = {}): NoteItem {
-  const since = NOW - 60_000;
-  return {
-    kind: "note",
-    key: "note:n4",
+const blockerNote = (extra: Partial<NoteItem> = {}): NoteItem =>
+  makeNote({
     id: "n4",
     noteKind: "blocker",
     text: "Sign in to expo.dev on Dev Mac",
     detail: "1. Open it.\n2. Sign in.",
-    task: null,
-    since,
-    messageSeq: null,
-    captainProjectId: "proj_cap",
-    seenAt: null,
-    expiresAt: noteExpiresAt("blocker", since, null),
-    snoozedUntil: null,
-    skipOrder: null,
+    since: NOW - 60_000,
     ...extra,
-  };
-}
+  });
 
-const secretRow = (threadId: string, role: string | null): BlockedItem => ({
-  kind: "blocked",
-  key: `blocked:pint_${threadId}`,
-  threadId,
-  title: "Add secrets",
-  interactionKind: "plugin",
-  secret: { names: ["LINEAR_API_KEY", "LINEAR_TEAM"], purpose: "Linear API access for the sync" },
-  task: role === "Captain" ? null : "PLUG-19",
-  role,
-  since: NOW - 30_000,
-  snoozedUntil: null,
-  skipOrder: null,
-});
+const secretRow = (threadId: string, role: string | null): BlockedItem =>
+  makeBlocked({
+    key: `blocked:pint_${threadId}`,
+    threadId,
+    title: "Add secrets",
+    interactionKind: "plugin",
+    secret: { names: ["LINEAR_API_KEY", "LINEAR_TEAM"], purpose: "Linear API access for the sync" },
+    task: role === "Captain" ? null : "PLUG-19",
+    role,
+    since: NOW - 30_000,
+  });
 
 function render(
   items: {
@@ -102,41 +73,19 @@ function render(
     layout?: { panes: { paneId: string; threadId: string | null; isFocused: boolean }[] };
   } = {},
 ) {
-  const calls: { method: string; input: unknown }[] = [];
-  const log =
-    <T,>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const tasks = {
-    tasks: [],
-    total: 0,
-    truncated: false,
-    crewError: null,
-    unavailable: [],
-  };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
+  const { slot, inputsOf } = renderCaptainBanner(banner, {
+    asks: items.asks,
+    notes: items.notes,
     rpc: {
-      captains: log("captains", () => ({ ids: [CAPTAIN] })),
-      asks: log("asks", () => ({ items: items.asks ?? [] })),
-      crew: log("crew", () => ({
+      crew: () => ({
         items: items.crew ?? [],
         ...(items.sessions === undefined ? {} : { sessions: items.sessions }),
-      })),
-      reopenBrowser: log("reopenBrowser", () => ({ state: "sent" })),
-      notes: log("notes", () => ({ items: items.notes ?? [] })),
-      activeTasks: log("activeTasks", () => tasks),
-      resolveAsk: log("resolveAsk", () => ({ state: "answered", warnings: [] })),
-      defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-      seeNote: log("seeNote", () => ({ seenAt: NOW })),
-      dismissNote: log("dismissNote", () => ({ dismissedAt: NOW })),
-    } as never,
-    ...(options.sdk === undefined ? {} : { sdk: options.sdk as never }),
-    ...(options.openUrl === undefined ? {} : { openUrl: options.openUrl }),
+      }),
+      seeNote: () => ({ seenAt: NOW }),
+      dismissNote: () => ({ dismissedAt: NOW }),
+    },
+    sdk: options.sdk,
+    openUrl: options.openUrl,
     ...(options.layout === undefined
       ? {}
       : {
@@ -148,10 +97,7 @@ function render(
           },
         }),
   });
-  return {
-    slot,
-    of: (method: string) => calls.filter((c) => c.method === method).map((c) => c.input),
-  };
+  return { slot, of: inputsOf };
 }
 
 const buttonNames = (root: HTMLElement) =>
