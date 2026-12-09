@@ -42,7 +42,10 @@ afterEach(() => {
 });
 
 const NOW = Date.now();
-const decision: QueueItem = makeAsk({ detail: "Builds re-download deps.", since: NOW - 40 * 60_000 });
+const decision: QueueItem = makeAsk({
+  detail: "Builds re-download deps.",
+  since: NOW - 40 * 60_000,
+});
 const note = (id: string, noteKind: NoteKind, text: string, extra: Partial<NoteItem> = {}) =>
   makeNote({ id, noteKind, text, since: extra.since ?? NOW - 5 * 60_000, ...extra });
 
@@ -63,7 +66,11 @@ const results = (count: number) =>
     }),
   );
 
-function rpcFor(asks: QueueItem[], notes: NoteItem[], log: ReturnType<typeof createRpcRecorder>["log"]) {
+function rpcFor(
+  asks: QueueItem[],
+  notes: NoteItem[],
+  log: ReturnType<typeof createRpcRecorder>["log"],
+) {
   return {
     captains: log("captains", () => ({ ids: [CAPTAIN] })),
     asks: log("asks", () => ({ items: asks })),

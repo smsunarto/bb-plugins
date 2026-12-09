@@ -429,9 +429,9 @@ async function waitForGate(gate: Promise<void>, signal: AbortSignal | undefined)
   }
 }
 
-export function deferred() {
-  let resolve = () => {};
-  const promise = new Promise<void>((done) => {
+export function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => {
     resolve = done;
   });
   return { promise, resolve };

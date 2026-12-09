@@ -5,11 +5,9 @@ import { DISMISSED_ANSWER, isShipApproval } from "../contract/ship.ts";
 import { ANSWER_BACKOFF_MS } from "./asks.ts";
 import { NOTICE } from "./store.ts";
 import { dismissedAskSql } from "./store/asks.ts";
-import { captainHost, newCaptain } from "../../test/test-host.ts";
+import { captainSession, newCaptain, parseCliJson as json } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
-type Json = { results: Record<string, unknown>[] };
-const json = (stdout: string) => JSON.parse(stdout) as Json;
 
 const head = "a".repeat(40);
 const ASK_ON_TASK = ["ask", "--task", "BBPLUGINS-1", "--detail", "x"];
@@ -30,14 +28,17 @@ const WAKE = "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend";
 
 /** A Captain with one decision ask, a1, on BBPLUGINS-1, and a PR there for a ship ask. */
 async function dismissHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  const task = host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+  const session = await captainSession({
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images" },
+      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+    ],
+  });
+  const { host, captainId, run, as, rpc } = session;
   const reposDir = join(host.storageRoot, captainId, "repos");
   mkdirSync(reposDir, { recursive: true });
   writeFileSync(join(reposDir, "BBPLUGINS.md"), "Repo: get-bb/bb-plugins\n");
-  host.tasks.pullRequests.set(task.id, [
+  host.tasks.pullRequests.set(host.tasks.tasks[0]!.id, [
     {
       url: "https://github.com/get-bb/bb-plugins/pull/42",
       number: 42,
@@ -46,18 +47,16 @@ async function dismissHost() {
       threadIds: [],
     },
   ]);
-  const as = (argv: string[]) => host.harness.behavior.runCli(argv, { threadId: captainId });
-  const user = (argv: string[]) => host.harness.behavior.runCli(argv);
-  const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-  const asks = async () => ((await rpc("asks", { captainId })) as Items).items;
-  const crew = async () => ((await rpc("crew", { captainId })) as Items).items;
+  const user = (argv: string[]) => run(argv);
+  const asks = async () => (await rpc<Items>("asks", { captainId })).items;
+  const crew = async () => (await rpc<Items>("crew", { captainId })).items;
   const wakes = (match = "a1 dismissed") =>
     host.sent
       .filter((sent) => sent.threadId === captainId && sent.text.includes(match))
       .map((sent) => sent.text);
   const opened = await as(askArgs);
   if (opened.exitCode !== 0) throw new Error(opened.stderr);
-  return { host, captainId, as, user, rpc, asks, crew, wakes };
+  return { ...session, user, asks, crew, wakes };
 }
 
 describe("Dismiss on an ask", () => {

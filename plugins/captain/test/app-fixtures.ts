@@ -41,7 +41,7 @@ export type RpcCall = { method: string; input: unknown };
 export function createRpcRecorder() {
   const calls: RpcCall[] = [];
   const log =
-    <T,>(method: string, result: (input: never) => T) =>
+    <T>(method: string, result: (input: never) => T) =>
     (input: never) => {
       calls.push({ method, input });
       return result(input);
@@ -270,7 +270,7 @@ export type RenderBannerOptions = {
   captains?: string[];
   asks?: QueueItem[] | (() => QueueItem[]);
   crew?: QueueItem[] | (() => QueueItem[]);
-  notes?: NoteItem[] | (() => NoteItem[]);
+  notes?: QueueItem[] | (() => QueueItem[]);
   tasks?: CaptainTaskItem[] | (() => CaptainTaskItem[]);
   rpc?: Record<string, (...args: never[]) => unknown>;
   sdk?: unknown;
@@ -281,26 +281,20 @@ export type RenderBannerOptions = {
   pluginId?: string;
 };
 
-export function renderCaptainBanner(
-  banner: CaptainSlots["banner"],
-  options: RenderBannerOptions = {},
+const readList = <T>(source?: T[] | (() => T[])): T[] =>
+  typeof source === "function" ? source() : (source ?? []);
+
+function buildBannerRpc(
+  log: ReturnType<typeof createRpcRecorder>["log"],
+  options: RenderBannerOptions,
 ) {
-  const threadId = options.threadId ?? CAPTAIN;
-  const recorder = createRpcRecorder();
-  const { log } = recorder;
-  const defaultRpc: Record<string, (...args: never[]) => unknown> = {
+  const rpc: Record<string, (...args: never[]) => unknown> = {
     captains: log("captains", () => ({ ids: options.captains ?? [CAPTAIN] })),
-    asks: log("asks", () => ({
-      items: typeof options.asks === "function" ? options.asks() : (options.asks ?? []),
-    })),
-    crew: log("crew", () => ({
-      items: typeof options.crew === "function" ? options.crew() : (options.crew ?? []),
-    })),
-    notes: log("notes", () => ({
-      items: typeof options.notes === "function" ? options.notes() : (options.notes ?? []),
-    })),
+    asks: log("asks", () => ({ items: readList(options.asks) })),
+    crew: log("crew", () => ({ items: readList(options.crew) })),
+    notes: log("notes", () => ({ items: readList(options.notes) })),
     activeTasks: log("activeTasks", () => {
-      const list = typeof options.tasks === "function" ? options.tasks() : (options.tasks ?? []);
+      const list = readList(options.tasks);
       return {
         tasks: list,
         total: list.length,
@@ -315,10 +309,7 @@ export function renderCaptainBanner(
     seeNote: log("seeNote", () => ({ seenAt: Date.now() })),
     dismissNote: log("dismissNote", () => ({ dismissedAt: Date.now() })),
     reopenBrowser: log("reopenBrowser", () => ({ state: "sent" })),
-    shipReview: log("shipReview", () => ({
-      summary: null,
-      unavailableReason: "no test fixture",
-    })),
+    shipReview: log("shipReview", () => ({ summary: null, unavailableReason: "no test fixture" })),
     shipDiff: log("shipDiff", () => ({
       head: null,
       files: [],
@@ -326,25 +317,32 @@ export function renderCaptainBanner(
       unavailableReason: "no diff fixture",
     })),
   };
-  const mergedRpc: Record<string, (...args: never[]) => unknown> = { ...defaultRpc };
   for (const [method, handler] of Object.entries(options.rpc ?? {})) {
-    mergedRpc[method] = log(method, handler);
+    rpc[method] = log(method, handler);
+  }
+  return rpc;
+}
+
+export function renderCaptainBanner(
+  banner: CaptainSlots["banner"],
+  options: RenderBannerOptions = {},
+) {
+  const recorder = createRpcRecorder();
+  const extra: Record<string, unknown> = {};
+  if (options.pluginId !== undefined) extra["pluginId"] = options.pluginId;
+  if (options.context !== undefined) extra["context"] = options.context;
+  if (options.sdk !== undefined) extra["sdk"] = options.sdk;
+  if (options.panelTabs !== undefined) extra["experimental_panelTabs"] = options.panelTabs;
+  if (options.sidebarSplitLayout !== undefined) {
+    extra["sidebarSplitLayout"] = options.sidebarSplitLayout;
   }
   const slot = renderSlot(banner as never, {} as never, {
     experimental_rpcContract: captainContract,
-    ...(options.pluginId === undefined ? {} : { pluginId: options.pluginId }),
-    composer: { scope: { kind: "thread", threadId } },
-    ...(options.context === undefined ? {} : { context: options.context }),
+    composer: { scope: { kind: "thread", threadId: options.threadId ?? CAPTAIN } },
     experimental_panel: { openTab: () => true },
     openUrl: options.openUrl ?? (() => true),
-    rpc: mergedRpc as never,
-    ...(options.sdk === undefined ? {} : { sdk: options.sdk as never }),
-    ...(options.panelTabs === undefined
-      ? {}
-      : { experimental_panelTabs: options.panelTabs as never }),
-    ...(options.sidebarSplitLayout === undefined
-      ? {}
-      : { sidebarSplitLayout: options.sidebarSplitLayout as never }),
+    rpc: buildBannerRpc(recorder.log, options) as never,
+    ...extra,
   });
   return { slot, ...recorder };
 }

@@ -960,7 +960,9 @@ describe("in-progress phone row layout", () => {
           const smallTargets = [...li.querySelectorAll("a, button")]
             .filter((target) => {
               const rect = target.getBoundingClientRect();
-              return (rect.width > 0 || rect.height > 0) && (rect.width < 43.5 || rect.height < 43.5);
+              return (
+                (rect.width > 0 || rect.height > 0) && (rect.width < 43.5 || rect.height < 43.5)
+              );
             })
             .map((target) => {
               const rect = target.getBoundingClientRect();
@@ -1070,9 +1072,14 @@ describe("ship ask placeholders reserve the loaded height", () => {
     state: "loading" | "loaded",
     cached: boolean,
   ): Promise<string> {
-    const item = makeShipAsk(cached ? data : null, { text: "Ship BBP-282: Heights", shipPath: data.path });
+    const item = makeShipAsk(cached ? data : null, {
+      text: "Ship BBP-282: Heights",
+      shipPath: data.path,
+    });
     const review = (): ShipReviewResult | Promise<ShipReviewResult> =>
-      state === "loading" ? new Promise<never>(() => {}) : { summary: data, unavailableReason: null };
+      state === "loading"
+        ? new Promise<never>(() => {})
+        : { summary: data, unavailableReason: null };
     const { slot } = renderCaptainBanner(banner, {
       asks: [item],
       context: { projectId: "proj_home", threadId: CAPTAIN },
@@ -1095,7 +1102,13 @@ describe("ship ask placeholders reserve the loaded height", () => {
   }
 
   type Device = { name: string; width: number; height: number; touch: boolean; askWidth: number };
-  const PHONE: Device = { name: "phone touch", width: 393, height: 852, touch: true, askWidth: 341 };
+  const PHONE: Device = {
+    name: "phone touch",
+    width: 393,
+    height: 852,
+    touch: true,
+    askWidth: 341,
+  };
   const LANDSCAPE: Device = {
     name: "landscape touch",
     width: 844,

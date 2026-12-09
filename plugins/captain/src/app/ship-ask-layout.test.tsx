@@ -72,7 +72,15 @@ function renderShip(
     tasks:
       taskTitle === undefined
         ? []
-        : [makeTaskItem({ key: TASK, title: taskTitle, status: "in_review", ready: true, crew: null })],
+        : [
+            makeTaskItem({
+              key: TASK,
+              title: taskTitle,
+              status: "in_review",
+              ready: true,
+              crew: null,
+            }),
+          ],
     context: { projectId: "proj_home", threadId: CAPTAIN },
     rpc: {
       shipReview: review,

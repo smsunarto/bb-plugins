@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { checkLinkLabel, checkLinkUrl } from "../contract/link.ts";
 import type { QueueItem } from "../contract/queue.ts";
-import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import {
+  captainSession,
+  newCaptain,
+  parseCliJson,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 import { DEFAULT_LINK_LABEL, parseLink } from "./links.ts";
 import { openNotes } from "./notes.ts";
 import { ownPendingShape } from "./rpc.ts";
@@ -12,27 +17,19 @@ import { ensureUnnumberedTables } from "./store/migrations.ts";
 
 type Run = Awaited<ReturnType<CaptainHost["runCli"]>>;
 type Items = { items: QueueItem[] };
-const json = (result: Run) =>
-  JSON.parse(result.stdout) as {
-    ok: boolean;
-    results: ({ id: string; state: string; data?: Record<string, unknown> } & Record<
-      string,
-      unknown
-    >)[];
-    blockers?: { reason: string; fix: string }[];
-  };
+const json = (result: Run) => parseCliJson(result.stdout);
 
 const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 
 async function setup() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  const as = (argv: string[]) => host.runCli(argv, { threadId: captainId });
-  const asks = async () => ((await host.callRpc("asks", { captainId })) as Items).items;
-  const notes = async () => ((await host.callRpc("notes", { captainId })) as Items).items;
-  const crew = async () => ((await host.callRpc("crew", { captainId })) as Items).items;
-  return { host, captainId, as, asks, notes, crew };
+  const session = await captainSession({
+    tasks: [{ key: "BBPLUGINS-1", title: "Render PR images" }],
+  });
+  const { captainId, rpc } = session;
+  const asks = async () => (await rpc<Items>("asks", { captainId })).items;
+  const notes = async () => (await rpc<Items>("notes", { captainId })).items;
+  const crew = async () => (await rpc<Items>("crew", { captainId })).items;
+  return { ...session, asks, notes, crew };
 }
 
 const access = (...extra: string[]) => [

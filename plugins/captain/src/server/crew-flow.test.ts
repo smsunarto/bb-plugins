@@ -111,7 +111,9 @@ describe("crew flow end to end", () => {
         thread: implThreadId,
       });
 
-      const whileWorkingBody = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
+      const whileWorkingBody = parseCliJson<StatusJson>(
+        (await as(["status", "--all", "--json"])).stdout,
+      );
       expect(whileWorkingBody.counts).toMatchObject({ working: 1, stalled: 0, ready: 0 });
       expect(whileWorkingBody.rows).toContainEqual(
         expect.objectContaining({
@@ -133,14 +135,25 @@ describe("crew flow end to end", () => {
 
       // 3. Record Implement's Final: report and confirm status shows it on the crew row.
       host.setNow(20_000);
-      await sendReport(taskKey, implThreadId, `Final: implemented tracker seam\n\nHead: ${HEAD_SHA}`);
+      await sendReport(
+        taskKey,
+        implThreadId,
+        `Final: implemented tracker seam\n\nHead: ${HEAD_SHA}`,
+      );
       host.updateThread(implThreadId, { status: "idle", updatedAt: 20_000 });
 
       host.setNow(25_000);
-      const afterImplBody = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
+      const afterImplBody = parseCliJson<StatusJson>(
+        (await as(["status", "--all", "--json"])).stdout,
+      );
       expect(afterImplBody.counts).toMatchObject({ idle: 1, stalled: 0, ready: 0 });
       const implRow = afterImplBody.rows.find((row) => row.thread === implThreadId);
-      expect(implRow).toMatchObject({ id: taskKey, state: "idle", role: "Implement", task: taskKey });
+      expect(implRow).toMatchObject({
+        id: taskKey,
+        state: "idle",
+        role: "Implement",
+        task: taskKey,
+      });
       expect(implRow?.note).toMatch(/reported .+ ago/u);
       expect(implRow?.note).toContain("in_progress");
 
@@ -161,7 +174,9 @@ describe("crew flow end to end", () => {
       });
       expect(typeof reviewBody.results[0]?.["baseBranch"]).toBe("string");
 
-      const duringReviewBody = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
+      const duringReviewBody = parseCliJson<StatusJson>(
+        (await as(["status", "--all", "--json"])).stdout,
+      );
       expect(duringReviewBody.rows).toContainEqual(
         expect.objectContaining({
           id: taskKey,
@@ -201,7 +216,9 @@ describe("crew flow end to end", () => {
 
       const readyStatusBody = parseCliJson<StatusJson>((await as(["status", "--json"])).stdout);
       expect(readyStatusBody.counts).toMatchObject({ ready: 1, stalled: 0 });
-      const readyRow = readyStatusBody.rows.find((row) => row.state === "ready" && row.task === taskKey);
+      const readyRow = readyStatusBody.rows.find(
+        (row) => row.state === "ready" && row.task === taskKey,
+      );
       expect(readyRow).toMatchObject({ id: taskKey, state: "ready", thread: null, head: HEAD_SHA });
       expect(readyRow?.note).toContain(`review passed @${HEAD_SHA}`);
       expect(readyRow?.note).toContain("in_review");
@@ -209,8 +226,11 @@ describe("crew flow end to end", () => {
       if (reportVia === "captain-report") {
         const shown = await as(["task", "show", taskKey, "--json"]);
         expect(shown.exitCode).toBe(0);
-        const reports = (JSON.parse(shown.stdout) as { reports: Record<string, unknown>[] }).reports;
-        expect(reports.map((report) => [report["threadId"], report["firstLine"], report["notify"]])).toEqual([
+        const reports = (JSON.parse(shown.stdout) as { reports: Record<string, unknown>[] })
+          .reports;
+        expect(
+          reports.map((report) => [report["threadId"], report["firstLine"], report["notify"]]),
+        ).toEqual([
           [implThreadId, "Final: implemented tracker seam", true],
           [reviewThreadId, `Final: review passed at ${HEAD_SHA}`, true],
         ]);

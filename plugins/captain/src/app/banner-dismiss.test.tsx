@@ -23,7 +23,10 @@ afterEach(() => {
 });
 
 const NOW = Date.now();
-const decision: QueueItem = makeAsk({ detail: "Builds re-download deps.", since: NOW - 40 * 60_000 });
+const decision: QueueItem = makeAsk({
+  detail: "Builds re-download deps.",
+  since: NOW - 40 * 60_000,
+});
 const note = (id: string, noteKind: NoteKind, text: string) =>
   makeNote({ id, noteKind, text, since: NOW - 5 * 60_000 });
 const blocked = (extra: Partial<QueueItem & { kind: "blocked" }> = {}): QueueItem =>

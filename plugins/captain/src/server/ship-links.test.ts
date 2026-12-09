@@ -44,7 +44,12 @@ const SAMPLE_PR: ShipPullRequest = {
 
 function makeProvider(overrides: Partial<ShipDataProvider> = {}): ShipDataProvider {
   return {
-    readRepoInfo: async (repo) => ({ nameWithOwner: repo, isFork: false, parent: null, defaultBranch: "main" }),
+    readRepoInfo: async (repo) => ({
+      nameWithOwner: repo,
+      isFork: false,
+      parent: null,
+      defaultBranch: "main",
+    }),
     readPullRequest: async () => null,
     findPullRequestForHead: async () => null,
     readCompare: async () => ({
@@ -67,7 +72,14 @@ function makeProvider(overrides: Partial<ShipDataProvider> = {}): ShipDataProvid
       patches: new Map(),
     }),
     readFilePatch: async () => null,
-    readChecks: async () => ({ status: "passed", passed: 2, pending: 0, failed: 0, total: 2, items: [] }),
+    readChecks: async () => ({
+      status: "passed",
+      passed: 2,
+      pending: 0,
+      failed: 0,
+      total: 2,
+      items: [],
+    }),
     readBranchHead: async () => HEAD,
     ...overrides,
   };
@@ -81,7 +93,10 @@ const turnRow = (
   seqEnd: number,
   startedAt: number,
   completedAt: number | null,
-  extra: { status?: "completed" | "error" | "interrupted" | "pending"; children?: unknown[] | null } = {},
+  extra: {
+    status?: "completed" | "error" | "interrupted" | "pending";
+    children?: unknown[] | null;
+  } = {},
 ): Row => ({
   id: `root:thr_cap:${turnId}:turn`,
   kind: "turn",
@@ -190,7 +205,16 @@ async function shipAskSession(opts: {
     environmentBranchName: opts.branch,
   });
   host.attach(task.id, impl.id, "Implement");
-  const verdict = await as(["verdict", opts.key, "review", "passed", "--head", HEAD, "--ship", "--json"]);
+  const verdict = await as([
+    "verdict",
+    opts.key,
+    "review",
+    "passed",
+    "--head",
+    HEAD,
+    "--ship",
+    "--json",
+  ]);
   expect(verdict.exitCode).toBe(0);
   const ask = host.server.store.ask("a1")!;
   return { ...session, ask };
@@ -213,7 +237,11 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
   });
 
   test("derivePrChangeKey requires explicit pr.headOwner and pr.headBranch and never guesses", () => {
-    const sameRepo: ShipPullRequest = { ...SAMPLE_PR, headBranch: "Scott/BBP-185", headOwner: "SmSunarto" };
+    const sameRepo: ShipPullRequest = {
+      ...SAMPLE_PR,
+      headBranch: "Scott/BBP-185",
+      headOwner: "SmSunarto",
+    };
     expect(derivePrChangeKey({ repo: "SmSunarto/BB-Plugins", pr: sameRepo })).toBe(
       "gh:smsunarto/bb-plugins:smsunarto:Scott/BBP-185",
     );
@@ -316,24 +344,33 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     expect(githubCompareUrl("smsunarto/bb-plugins", "release/1.0", HEAD)).toBe(
       `https://github.com/smsunarto/bb-plugins/compare/release%2F1.0...${HEAD}`,
     );
-    for (const args of [
+    for (const [repo, base, head] of [
       ["owner/repo/../../settings", "main", HEAD],
       ["owner/..", "main", HEAD],
       ["smsunarto/bb-plugins", "", HEAD],
       ["smsunarto/bb-plugins", "main", ""],
     ] as const) {
-      expect(githubCompareUrl(...args)).toBeNull();
+      expect(githubCompareUrl(repo, base, head)).toBeNull();
     }
     expect(isSafeRepo("smsunarto/bb-plugins")).toBe(true);
     expect(isSafeRepo("owner/repo/../../settings")).toBe(false);
     expect(isSafeRepo("-owner/repo")).toBe(false);
 
-    expect(threadMessageUrl("proj_a/b", "thr_cap#1", 42)).toBe("/projects/proj_a%2Fb/threads/thr_cap%231#msg=42");
+    expect(threadMessageUrl("proj_a/b", "thr_cap#1", 42)).toBe(
+      "/projects/proj_a%2Fb/threads/thr_cap%231#msg=42",
+    );
     expect(threadMessageUrl("proj_personal", "thr_cap1", 7)).toBe("/threads/thr_cap1#msg=7");
     expect(threadMessageUrl(null, "thr_cap1", 0)).toBe("/threads/thr_cap1#msg=0");
     expect(taskDetailUrl("BBP/185#1")).toBe("/plugins/scott-tasks/tasks/task/BBP%2F185%231");
 
-    const checks = { status: "none" as const, passed: 0, pending: 0, failed: 0, total: 0, items: [] };
+    const checks = {
+      status: "none" as const,
+      passed: 0,
+      pending: 0,
+      failed: 0,
+      total: 0,
+      items: [],
+    };
     const shared = {
       path: "direct" as const,
       head: HEAD,
@@ -354,15 +391,35 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       diffAvailable: true,
     };
     expect(
-      shipSummarySchema.safeParse({ ...shared, mergeBase: MERGE_BASE, crewBranch: "scott/fix", note: null, commits: [], files: [] }).success,
+      shipSummarySchema.safeParse({
+        ...shared,
+        mergeBase: MERGE_BASE,
+        crewBranch: "scott/fix",
+        note: null,
+        commits: [],
+        files: [],
+      }).success,
     ).toBe(false);
-    expect(shipPreviewSchema.safeParse({ ...shared, commitCount: 0, fileCount: 0 }).success).toBe(false);
+    expect(shipPreviewSchema.safeParse({ ...shared, commitCount: 0, fileCount: 0 }).success).toBe(
+      false,
+    );
   });
 
   test("buildSourceControlLink and buildReviewLink handle PR, fallbacks, direct compare, message, none marker, task, and null", () => {
-    const pr: ShipPullRequest = { ...SAMPLE_PR, number: 300, url: "https://github.com/smsunarto/bb-plugins/pull/300" };
+    const pr: ShipPullRequest = {
+      ...SAMPLE_PR,
+      number: 300,
+      url: "https://github.com/smsunarto/bb-plugins/pull/300",
+    };
     expect(
-      buildSourceControlLink({ path: "pr", head: HEAD, targetBranch: "main", repo: "smsunarto/bb-plugins", pr, sourceControlKey: null }),
+      buildSourceControlLink({
+        path: "pr",
+        head: HEAD,
+        targetBranch: "main",
+        repo: "smsunarto/bb-plugins",
+        pr,
+        sourceControlKey: null,
+      }),
     ).toEqual({
       kind: "change",
       key: "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-185",
@@ -375,7 +432,14 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       ["smsunarto/bb-plugins", { headBranch: null }],
     ] as const) {
       expect(
-        buildSourceControlLink({ path: "pr", head: HEAD, targetBranch: "main", repo, pr: { ...pr, ...patch }, sourceControlKey: null }),
+        buildSourceControlLink({
+          path: "pr",
+          head: HEAD,
+          targetBranch: "main",
+          repo,
+          pr: { ...pr, ...patch },
+          sourceControlKey: null,
+        }),
       ).toEqual({ kind: "external", href: pr.url, label: "PR #300" });
     }
 
@@ -394,7 +458,14 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       label: `release/1.0...${HEAD.slice(0, 7)}`,
     });
 
-    expect(buildReviewLink({ captainId: "thr_cap", captainProjectId: "proj_cap", messageSeq: 12, taskKey: "BBP-185" })).toEqual({
+    expect(
+      buildReviewLink({
+        captainId: "thr_cap",
+        captainProjectId: "proj_cap",
+        messageSeq: 12,
+        taskKey: "BBP-185",
+      }),
+    ).toEqual({
       kind: "message",
       projectId: "proj_cap",
       threadId: "thr_cap",
@@ -404,18 +475,41 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     expect(visibleMessageSeq(null)).toBeNull();
     expect(visibleMessageSeq(0)).toBe(0);
     expect(
-      buildReviewLink({ captainId: "thr_cap", captainProjectId: "proj_cap", messageSeq: MESSAGE_SEQ_NONE, taskKey: "BBP-185" }),
-    ).toEqual({ kind: "task", taskKey: "BBP-185", href: "/plugins/scott-tasks/tasks/task/BBP-185" });
-    expect(buildShipLinks({ captainId: "thr_cap", captainProjectId: "proj_cap", messageSeq: null, taskKey: null, summary: null })).toEqual({
+      buildReviewLink({
+        captainId: "thr_cap",
+        captainProjectId: "proj_cap",
+        messageSeq: MESSAGE_SEQ_NONE,
+        taskKey: "BBP-185",
+      }),
+    ).toEqual({
+      kind: "task",
+      taskKey: "BBP-185",
+      href: "/plugins/scott-tasks/tasks/task/BBP-185",
+    });
+    expect(
+      buildShipLinks({
+        captainId: "thr_cap",
+        captainProjectId: "proj_cap",
+        messageSeq: null,
+        taskKey: null,
+        summary: null,
+      }),
+    ).toEqual({
       sourceControl: null,
       review: null,
     });
   });
 
   test("matchesAskMessage enforces word boundaries", () => {
-    expect(matchesAskMessage("Ready to ship BBP-185 (ask a1).", { askId: "a1", taskKey: "BBP-185" })).toBe(true);
-    expect(matchesAskMessage("Ask a10 is waiting", { askId: "a1", taskKey: "BBP-185" })).toBe(false);
-    expect(matchesAskMessage("See BBP-1850 for context", { askId: "a1", taskKey: "BBP-185" })).toBe(false);
+    expect(
+      matchesAskMessage("Ready to ship BBP-185 (ask a1).", { askId: "a1", taskKey: "BBP-185" }),
+    ).toBe(true);
+    expect(matchesAskMessage("Ask a10 is waiting", { askId: "a1", taskKey: "BBP-185" })).toBe(
+      false,
+    );
+    expect(matchesAskMessage("See BBP-1850 for context", { askId: "a1", taskKey: "BBP-185" })).toBe(
+      false,
+    );
   });
 });
 
@@ -432,7 +526,9 @@ describe("timeline-based message resolution", () => {
           workKind: "delegation",
           childRows: [assistantRow("turn_sub", 13, 1_050, "Delegation child BBP-185 summary")],
         }),
-        assistantRow("turn_1", 14, 1_060, "Subagent top-level leaked BBP-185", { parentToolCallId: "tc_sub" }),
+        assistantRow("turn_1", 14, 1_060, "Subagent top-level leaked BBP-185", {
+          parentToolCallId: "tc_sub",
+        }),
         assistantRow("turn_1", 16, 1_150, "Ready to ship BBP-185 (PR #300)."),
       ],
     };
@@ -444,7 +540,9 @@ describe("timeline-based message resolution", () => {
       {
         rows: [
           turnRow("turn_1", 10, 12, 900, 1_200),
-          assistantRow("turn_1", 13, 1_100, "Subagent report for BBP-185", { parentToolCallId: "tc_sub" }),
+          assistantRow("turn_1", 13, 1_100, "Subagent report for BBP-185", {
+            parentToolCallId: "tc_sub",
+          }),
         ],
       },
       {
@@ -472,7 +570,10 @@ describe("timeline-based message resolution", () => {
       rows: [
         turnRow("turn_1", 10, 19, 900, 1_300),
         assistantRow("turn_1", 20, 1_200, "Ready to ship BBP-185."),
-        systemRow("turn_1", 21, 1_250, "operation", { operationKind: "reasoning", status: "completed" }),
+        systemRow("turn_1", 21, 1_250, "operation", {
+          operationKind: "reasoning",
+          status: "completed",
+        }),
         workRow("turn_1", 22, 1_260, { suppress: true }),
         assistantRow("turn_1", 23, 1_270, "Suppressed trailing note", { suppress: true }),
       ],
@@ -530,7 +631,9 @@ describe("timeline-based message resolution", () => {
 
     const collapseWithFailedTool: TimelineSnapshotLike = {
       rows: [
-        turnRow("turn_1", 10, 13, 950, 1_100, { children: [workRow("turn_1", 11, 1_030, { status: "error" })] }),
+        turnRow("turn_1", 10, 13, 950, 1_100, {
+          children: [workRow("turn_1", 11, 1_030, { status: "error" })],
+        }),
         workRow("turn_1", 12, 1_050, { status: "error" }),
         assistantRow("turn_1", 14, 1_090, "Ready to ship BBP-185 (PR #305)."),
         turnRow("turn_2", 20, 21, 5_000, 5_100),
@@ -563,20 +666,32 @@ describe("timeline-based message resolution", () => {
 });
 
 describe("ship-ask link persistence, coalescing, signal, and evict race", () => {
-  type AskItem = { id: string; task: string | null; messageSeq?: number | null; captainProjectId?: string | null };
+  type AskItem = {
+    id: string;
+    task: string | null;
+    messageSeq?: number | null;
+    captainProjectId?: string | null;
+  };
 
   test("PR path derives deterministic ChangeKey, falls back to task page before idle, persists seq once on idle, and never rescans", async () => {
     const { host, captainId, rpc, ask } = await shipAskSession({
       key: "BBPLUGINS-10",
       title: "Add ship links",
       branch: "scott/bbp-185",
-      provider: { readPullRequest: async () => SAMPLE_PR, findPullRequestForHead: async () => SAMPLE_PR },
+      provider: {
+        readPullRequest: async () => SAMPLE_PR,
+        findPullRequestForHead: async () => SAMPLE_PR,
+      },
     });
     const captainHomeProject = host.server.store.captain(captainId)!.homeProjectId;
     expect(ask.messageSeq).toBeNull();
 
     const itemBefore = (await rpc<{ items: AskItem[] }>("asks", { captainId })).items[0]!;
-    expect(itemBefore).toMatchObject({ id: "a1", task: "BBPLUGINS-10", captainProjectId: captainHomeProject });
+    expect(itemBefore).toMatchObject({
+      id: "a1",
+      task: "BBPLUGINS-10",
+      captainProjectId: captainHomeProject,
+    });
     expect(itemBefore.messageSeq).toBeUndefined();
     const beforeIdle = await rpc<ShipReviewResult>("shipReview", { captainId, askId: "a1" });
     const expectedKey = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-185";
@@ -589,8 +704,17 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
         summary: beforeIdle.summary,
       }),
     ).toEqual({
-      sourceControl: { kind: "change", key: expectedKey, href: sourceControlReviewUrl(expectedKey), label: "PR #297" },
-      review: { kind: "task", taskKey: "BBPLUGINS-10", href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-10" },
+      sourceControl: {
+        kind: "change",
+        key: expectedKey,
+        href: sourceControlReviewUrl(expectedKey),
+        label: "PR #297",
+      },
+      review: {
+        kind: "task",
+        taskKey: "BBPLUGINS-10",
+        href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-10",
+      },
     });
     expect(host.timelineCalls).toHaveLength(0);
 
@@ -602,7 +726,10 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
           children: [assistantRow("turn_sub", 9, ask.askedAt + 10, "Subagent BBPLUGINS-10")],
         }),
         assistantRow("turn_present", 12, ask.askedAt + 50, "Ready to ship BBPLUGINS-10 (PR #297)."),
-        systemRow("turn_present", 13, ask.askedAt + 55, "operation", { operationKind: "reasoning", status: "completed" }),
+        systemRow("turn_present", 13, ask.askedAt + 55, "operation", {
+          operationKind: "reasoning",
+          status: "completed",
+        }),
       ],
     });
     await emitIdle(host, captainId, "Ready to ship BBPLUGINS-10 (PR #297).");
@@ -626,10 +753,17 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     ).toEqual({ kind: "message", projectId: captainHomeProject, threadId: captainId, seq: 12 });
 
     // Subsequent unrelated thread.idle NEVER rescans or overwrites seq 12.
-    host.timelines.get(captainId)!.rows.push(
-      turnRow("turn_later", 20, 21, ask.askedAt + 5_000, ask.askedAt + 5_200),
-      assistantRow("turn_later", 22, ask.askedAt + 5_100, "Later routine mentioning BBPLUGINS-10"),
-    );
+    host.timelines
+      .get(captainId)!
+      .rows.push(
+        turnRow("turn_later", 20, 21, ask.askedAt + 5_000, ask.askedAt + 5_200),
+        assistantRow(
+          "turn_later",
+          22,
+          ask.askedAt + 5_100,
+          "Later routine mentioning BBPLUGINS-10",
+        ),
+      );
     await emitIdle(host, captainId, "Later routine mentioning BBPLUGINS-10");
     expect(host.timelineCalls).toHaveLength(1);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(12);
@@ -651,12 +785,21 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     await emitIdle(host, captainId);
     expect(host.timelineCalls).toHaveLength(1);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(MESSAGE_SEQ_NONE);
-    expect((await rpc<{ items: AskItem[] }>("asks", { captainId })).items[0]?.messageSeq).toBeUndefined();
+    expect(
+      (await rpc<{ items: AskItem[] }>("asks", { captainId })).items[0]?.messageSeq,
+    ).toBeUndefined();
 
-    host.timelines.get(captainId)!.rows.push(
-      turnRow("turn_2", 30, 31, ask.askedAt + 10_000, ask.askedAt + 10_100),
-      assistantRow("turn_2", 32, ask.askedAt + 10_080, "Routine: BBPLUGINS-13 is still snoozed; moving on."),
-    );
+    host.timelines
+      .get(captainId)!
+      .rows.push(
+        turnRow("turn_2", 30, 31, ask.askedAt + 10_000, ask.askedAt + 10_100),
+        assistantRow(
+          "turn_2",
+          32,
+          ask.askedAt + 10_080,
+          "Routine: BBPLUGINS-13 is still snoozed; moving on.",
+        ),
+      );
     await emitIdle(host, captainId);
     expect(host.timelineCalls).toHaveLength(1);
     expect(host.server.store.ask("a1")?.messageSeq).toBe(MESSAGE_SEQ_NONE);
@@ -731,7 +874,11 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
         href: `https://github.com/smsunarto/bb-plugins/compare/main...${HEAD}`,
         label: `main...${HEAD.slice(0, 7)}`,
       },
-      review: { kind: "task", taskKey: "BBPLUGINS-11", href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-11" },
+      review: {
+        kind: "task",
+        taskKey: "BBPLUGINS-11",
+        href: "/plugins/scott-tasks/tasks/task/BBPLUGINS-11",
+      },
     });
   });
 
@@ -780,9 +927,19 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(checksCallCount).toBe(3);
     expect(freshReview.summary?.checks.status).toBe("passed");
 
-    deferredChecks.resolve({ status: "passed", passed: 99, pending: 0, failed: 0, total: 99, items: [] });
+    deferredChecks.resolve({
+      status: "passed",
+      passed: 99,
+      pending: 0,
+      failed: 0,
+      total: 99,
+      items: [],
+    });
     await staleInFlight;
 
-    expect((await rpc<ShipReviewResult>("shipReview", { captainId, askId: "a1" })).summary?.checks.passed).toBe(2);
+    expect(
+      (await rpc<ShipReviewResult>("shipReview", { captainId, askId: "a1" })).summary?.checks
+        .passed,
+    ).toBe(2);
   });
 });

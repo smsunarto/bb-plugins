@@ -7,17 +7,10 @@ import { planReviewOf } from "./crew.ts";
 import { MIGRATIONS } from "./store.ts";
 import { addActionColumns } from "./store/action.ts";
 import { ensureUnnumberedTables } from "./store/migrations.ts";
-import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, parseCliJson as json, type CaptainHost } from "../../test/test-host.ts";
 
 const run = (host: CaptainHost, argv: string[], threadId?: string) =>
   host.harness.behavior.runCli(argv, threadId === undefined ? {} : { threadId });
-
-type Json = {
-  ok: boolean;
-  results: Record<string, unknown>[];
-  blockers: { reason: string; fix: string }[];
-};
-const json = (stdout: string) => JSON.parse(stdout) as Json;
 
 const PLAN = "## Plan\n\n1. Add the `plan` kind.\n2. Render it in the banner.\n";
 /** A plan that opens with a four-space indented code block, which trimming would break. */
@@ -25,9 +18,8 @@ const CODE_PLAN =
   "    bb captain ask --kind plan\n    bb captain ask resolve a1\n\nThen ship it.\n";
 
 async function planHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Plan approval" });
+  const session = await captainSession({ tasks: [{ key: "BBPLUGINS-1", title: "Plan approval" }] });
+  const { host, as } = session;
   host.pushes.length = 0;
   const dir = join(host.storageRoot, "plans");
   mkdirSync(dir, { recursive: true });
@@ -37,7 +29,6 @@ async function planHost() {
     writeFileSync(path, content);
     return path;
   };
-  const as = (argv: string[]) => run(host, argv, captainId);
   const openPlan = (path: string, ...extra: string[]) =>
     as([
       "ask",
@@ -51,7 +42,7 @@ async function planHost() {
       "--json",
       ...extra,
     ]);
-  return { host, captainId, as, file, openPlan };
+  return { ...session, file, openPlan };
 }
 
 describe("bb captain ask --kind plan", () => {

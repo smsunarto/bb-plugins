@@ -5,23 +5,14 @@ import { DRIVE_FILE_MAX_BYTES } from "./drive.ts";
 import { NOTE_KEEP_MS, resolveNoteMessageFromTimeline } from "./notes.ts";
 import type { TimelineTurn } from "./ship-links.ts";
 import { MESSAGE_SEQ_NONE } from "./store.ts";
-import { captainHost, newCaptain } from "../../test/test-host.ts";
-
-const json = (stdout: string) =>
-  JSON.parse(stdout) as {
-    ok: boolean;
-    results: ({ id: string; state: string } & Record<string, unknown>)[];
-    blockers: { reason: string; fix: string }[];
-  };
+import { captainSession, newCaptain, parseCliJson as json } from "../../test/test-host.ts";
 
 async function setup() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  const as = (argv: string[]) => host.runCli(argv, { threadId: captainId });
+  const session = await captainSession();
   const banner = async () =>
-    ((await host.callRpc("notes", { captainId })) as { items: NoteItem[] }).items;
+    (await session.rpc<{ items: NoteItem[] }>("notes", { captainId: session.captainId })).items;
   const ids = async () => (await banner()).map((item) => item.id);
-  return { host, captainId, as, banner, ids };
+  return { ...session, banner, ids };
 }
 
 const post = (kind: string, text: string, ...extra: string[]) => [

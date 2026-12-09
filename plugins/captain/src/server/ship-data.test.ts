@@ -1063,7 +1063,13 @@ describe("fail-closed verdict --ship classification", () => {
         key: "BBPLUGINS-33",
         setup: (host, _captainId, taskId) => {
           host.tasks.pullRequests.set(taskId, [
-            { url: "https://github.com/other/repo/pull/5", number: 5, title: "Wrong repo", state: "open", threadIds: [] },
+            {
+              url: "https://github.com/other/repo/pull/5",
+              number: 5,
+              title: "Wrong repo",
+              state: "open",
+              threadIds: [],
+            },
           ]);
         },
         expectedErr: "belongs to other/repo, not smsunarto/bb-plugins",
@@ -1079,7 +1085,13 @@ describe("fail-closed verdict --ship classification", () => {
         },
         setup: (host, _captainId, taskId) => {
           host.tasks.pullRequests.set(taskId, [
-            { url: "https://github.com/smsunarto/bb-plugins/pull/12", number: 12, title: "Unverified", state: "open", threadIds: [] },
+            {
+              url: "https://github.com/smsunarto/bb-plugins/pull/12",
+              number: 12,
+              title: "Unverified",
+              state: "open",
+              threadIds: [],
+            },
           ]);
         },
         expectedErr: "gh pr view #12 on smsunarto/bb-plugins failed",
@@ -1093,7 +1105,8 @@ describe("fail-closed verdict --ship classification", () => {
             throw new Error("404 commit not found on remote");
           },
         },
-        setup: (host, captainId, taskId) => attachImplement(host, captainId, taskId, "thr_impl_cmp_fail", "crew/cmp-fail"),
+        setup: (host, captainId, taskId) =>
+          attachImplement(host, captainId, taskId, "thr_impl_cmp_fail", "crew/cmp-fail"),
         expectedErr: "cannot capture ship snapshot",
       },
       {
@@ -1150,16 +1163,26 @@ describe("fail-closed verdict --ship classification", () => {
       },
     ];
 
-    test.each(cases)("$name", async ({ key, repoFile = "Repo: smsunarto/bb-plugins\n", description = "Remote: direct ship\n", provider, setup, expectedErr }) => {
-      const { host, captainId, as } = await captainSession({ shipData: makeProvider(provider) });
-      if (repoFile !== null) writeRepoFile(host, captainId, "BBPLUGINS", repoFile);
-      const task = host.addTask(key, description ? { description } : {});
-      setup?.(host, captainId, task.id);
-      const res = await as(["verdict", key, "review", "passed", "--head", head, "--ship"]);
-      expect(res.exitCode, key).toBe(1);
-      expect(res.stderr, key).toContain(expectedErr);
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
+    test.each(cases)(
+      "$name",
+      async ({
+        key,
+        repoFile = "Repo: smsunarto/bb-plugins\n",
+        description = "Remote: direct ship\n",
+        provider,
+        setup,
+        expectedErr,
+      }) => {
+        const { host, captainId, as } = await captainSession({ shipData: makeProvider(provider) });
+        if (repoFile !== null) writeRepoFile(host, captainId, "BBPLUGINS", repoFile);
+        const task = host.addTask(key, description ? { description } : {});
+        setup?.(host, captainId, task.id);
+        const res = await as(["verdict", key, "review", "passed", "--head", head, "--ship"]);
+        expect(res.exitCode, key).toBe(1);
+        expect(res.stderr, key).toContain(expectedErr);
+        expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+        expectVerdictUntouched(host);
+      },
+    );
   });
 });

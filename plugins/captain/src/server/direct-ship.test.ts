@@ -37,7 +37,12 @@ afterAll(() => {
 });
 
 type RunResult = { status: number; stdout: string; stderr: string };
-type RunOpts = { cwd?: string; env?: NodeJS.ProcessEnv; allowFailure?: boolean; scriptPath?: string };
+type RunOpts = {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  allowFailure?: boolean;
+  scriptPath?: string;
+};
 
 /** Clean environment for git and script subprocesses: strip inherited GIT_* hook vars and isolate global config. */
 function cleanEnv(globalConfig: string, baseUrl?: string, storageDir?: string): NodeJS.ProcessEnv {
@@ -153,7 +158,10 @@ function makeGitShimEnv(
   mkdirSync(shimDir, { recursive: true });
   const shimPath = join(shimDir, "git");
   const pathExport = isolated ? `export PATH=${JSON.stringify(env["PATH"] ?? "")}\n` : "";
-  writeFileSync(shimPath, `#!/bin/sh\nREAL_GIT=${JSON.stringify(findRealGit())}\n${pathExport}${body}\n`);
+  writeFileSync(
+    shimPath,
+    `#!/bin/sh\nREAL_GIT=${JSON.stringify(findRealGit())}\n${pathExport}${body}\n`,
+  );
   chmodSync(shimPath, 0o755);
   return { ...env, PATH: isolated ? shimDir : `${shimDir}${delimiter}${env["PATH"] ?? ""}` };
 }
@@ -195,7 +203,10 @@ function forgeLooseCommitParent(
   }
   const loosePath = join(bareDir, "objects", targetSha.slice(0, 2), targetSha.slice(2));
   const raw = inflateSync(readFileSync(loosePath));
-  const lines = raw.subarray(raw.indexOf(0) + 1).toString("utf8").split("\n");
+  const lines = raw
+    .subarray(raw.indexOf(0) + 1)
+    .toString("utf8")
+    .split("\n");
   lines.splice(1, 0, `parent ${forgedParentSha}`);
   const forgedBody = Buffer.from(lines.join("\n"), "utf8");
   const forgedObj = Buffer.concat([Buffer.from(`commit ${forgedBody.length}\0`), forgedBody]);
@@ -229,7 +240,8 @@ function forgeCommitGraphParent(
       cdatOff = off;
     }
   }
-  if (oidLookupOff < 0 || cdatOff < 0) throw new Error("missing OIDL or CDAT chunk in commit-graph");
+  if (oidLookupOff < 0 || cdatOff < 0)
+    throw new Error("missing OIDL or CDAT chunk in commit-graph");
   const commitCount = (oidLookupEnd - oidLookupOff) / 20;
   let targetIdx = -1;
   let parentIdx = -1;
@@ -245,7 +257,10 @@ function forgeCommitGraphParent(
   const genTimeOff = cdatOff + targetIdx * 36 + 28;
   const orig = buf.readBigUInt64BE(genTimeOff);
   buf.writeBigUInt64BE((orig & ((1n << 34n) - 1n)) | (10n << 34n), genTimeOff);
-  createHash("sha1").update(buf.subarray(0, buf.length - 20)).digest().copy(buf, buf.length - 20);
+  createHash("sha1")
+    .update(buf.subarray(0, buf.length - 20))
+    .digest()
+    .copy(buf, buf.length - 20);
   chmodSync(graphPath, 0o644);
   writeFileSync(graphPath, buf);
 }
@@ -295,14 +310,29 @@ function makeDirectShipFixture() {
   const env = cleanEnv(globalConfig, baseUrl, storageDir);
   const crewDir = join(root, "crew");
   const crewConfig = join(crewDir, ".git", "config");
-  writeFileSync(crewConfig, readFileSync(crewConfig, "utf8").replaceAll(scratchTemplate.root, root));
+  writeFileSync(
+    crewConfig,
+    readFileSync(crewConfig, "utf8").replaceAll(scratchTemplate.root, root),
+  );
   const base = scratchTemplate.base;
 
-  const git = (args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; allowFailure?: boolean } = {}) =>
-    runGit(args, { cwd: opts.cwd ?? crewDir, env: opts.env ?? env, allowFailure: opts.allowFailure });
+  const git = (
+    args: string[],
+    opts: { cwd?: string; env?: NodeJS.ProcessEnv; allowFailure?: boolean } = {},
+  ) =>
+    runGit(args, {
+      cwd: opts.cwd ?? crewDir,
+      env: opts.env ?? env,
+      allowFailure: opts.allowFailure,
+    });
 
   const script = (args: string[], opts: RunOpts = {}) =>
-    runScript(args, { cwd: opts.cwd, env: opts.env ?? env, allowFailure: opts.allowFailure, scriptPath: opts.scriptPath });
+    runScript(args, {
+      cwd: opts.cwd,
+      env: opts.env ?? env,
+      allowFailure: opts.allowFailure,
+      scriptPath: opts.scriptPath,
+    });
 
   const commit = (file: string, content: string, message: string) => {
     writeFileSync(join(crewDir, file), content);
@@ -323,10 +353,12 @@ function makeDirectShipFixture() {
     return sha;
   };
 
-  const originHead = () => git(["--git-dir", originDir, "rev-parse", "refs/heads/main"], { cwd: root }).stdout;
+  const originHead = () =>
+    git(["--git-dir", originDir, "rev-parse", "refs/heads/main"], { cwd: root }).stdout;
   const setMain = (sha: string) =>
     git(["--git-dir", originDir, "update-ref", "refs/heads/main", sha], { cwd: root });
-  const writeGlobalConfig = (extra = "") => writeFileSync(globalConfig, `${BASE_GITCONFIG}${extra}`);
+  const writeGlobalConfig = (extra = "") =>
+    writeFileSync(globalConfig, `${BASE_GITCONFIG}${extra}`);
   const writeOriginHook = (name: string, body: string) => {
     const hookPath = join(originDir, "hooks", name);
     writeFileSync(hookPath, body);
@@ -343,7 +375,10 @@ function makeDirectShipFixture() {
       bareDir,
       common,
       clone: (opts?: RunOpts) => script(["clone", ...common], opts),
-      verify: (sha: string, opts?: RunOpts & { target?: string; branch?: string; extra?: string[] }) =>
+      verify: (
+        sha: string,
+        opts?: RunOpts & { target?: string; branch?: string; extra?: string[] },
+      ) =>
         script(
           [
             "verify",
@@ -359,13 +394,27 @@ function makeDirectShipFixture() {
           opts,
         ),
       push: (sha: string, opts?: RunOpts & { target?: string; extra?: string[] }) =>
-        script(["push", ...common, "--target", opts?.target ?? "main", "--sha", sha, ...(opts?.extra ?? [])], opts),
+        script(
+          [
+            "push",
+            ...common,
+            "--target",
+            opts?.target ?? "main",
+            "--sha",
+            sha,
+            ...(opts?.extra ?? []),
+          ],
+          opts,
+        ),
       confirm: (sha: string, opts?: RunOpts & { target?: string }) =>
         script(["confirm", ...common, "--target", opts?.target ?? "main", "--sha", sha], opts),
       cleanup: (opts?: RunOpts) => script(["cleanup", "--dir", dir], opts),
       cloneAndVerify: (sha: string, opts?: RunOpts) => {
         script(["clone", ...common], opts);
-        return script(["verify", ...common, "--target", "main", "--branch", "crew", "--sha", sha], opts);
+        return script(
+          ["verify", ...common, "--target", "main", "--branch", "crew", "--sha", sha],
+          opts,
+        );
       },
     };
   };
@@ -397,9 +446,13 @@ function makeDirectShipFixture() {
 // them passing under load without raising the suite-wide default.
 describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
   test("buildRepoUrl constructs GitHub URLs from --repo alone", () => {
-    expect(buildRepoUrl("smsunarto/bb-plugins")).toBe("https://github.com/smsunarto/bb-plugins.git");
+    expect(buildRepoUrl("smsunarto/bb-plugins")).toBe(
+      "https://github.com/smsunarto/bb-plugins.git",
+    );
     expect(buildRepoUrl("smsunarto/.github")).toBe("https://github.com/smsunarto/.github.git");
-    expect(buildRepoUrl("smsunarto/bb-plugins", { ssh: true })).toBe("git@github.com:smsunarto/bb-plugins.git");
+    expect(buildRepoUrl("smsunarto/bb-plugins", { ssh: true })).toBe(
+      "git@github.com:smsunarto/bb-plugins.git",
+    );
   });
 
   test("CLI rejects --base-url, omits it from --help, and enforces tightened --repo and git check-ref-format ref validation", () => {
@@ -433,7 +486,18 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const validSha = "a".repeat(40);
     const verifyRef = (ref: string) =>
       fx.script(
-        ["verify", "--repo", REPO_SLUG, "--dir", join(fx.root, "nonexistent"), `--target=${ref}`, "--branch", "crew", "--sha", validSha],
+        [
+          "verify",
+          "--repo",
+          REPO_SLUG,
+          "--dir",
+          join(fx.root, "nonexistent"),
+          `--target=${ref}`,
+          "--branch",
+          "crew",
+          "--sha",
+          validSha,
+        ],
         { allowFailure: true },
       );
 
@@ -442,7 +506,17 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     expect(leadingDash.status).not.toBe(0);
     expect(leadingDash.stderr).toContain("invalid --target");
 
-    for (const badRef of ["a//b", "x.lock", "a/x.lock/b", ".hidden", "a/.hidden", "trailing.", "a..b", "/leading", "trailing/"]) {
+    for (const badRef of [
+      "a//b",
+      "x.lock",
+      "a/x.lock/b",
+      ".hidden",
+      "a/.hidden",
+      "trailing.",
+      "a..b",
+      "/leading",
+      "trailing/",
+    ]) {
       const res = verifyRef(badRef);
       expect(res.status, `expected ref ${badRef} to be rejected`).not.toBe(0);
       expect(res.stderr).toContain("rejected by git check-ref-format");
@@ -460,7 +534,19 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     expect(autoDir.startsWith(fx.storageDir)).toBe(true);
     expect(existsSync(join(autoDir, "bare.git"))).toBe(true);
 
-    fx.script(["verify", "--repo", REPO_SLUG, "--dir", autoDir, "--target", "main", "--branch", "crew", "--sha", sha]);
+    fx.script([
+      "verify",
+      "--repo",
+      REPO_SLUG,
+      "--dir",
+      autoDir,
+      "--target",
+      "main",
+      "--branch",
+      "crew",
+      "--sha",
+      sha,
+    ]);
 
     // Extra file in workdir: cleanup removes clones, preserves marker, prints status: partially-cleaned.
     writeFileSync(join(autoDir, "extra.log"), "kept\n");
@@ -480,7 +566,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     // Pre-existing empty dir is refused by clone and untouched by cleanup.
     const existingEmpty = join(fx.root, "preexisting-empty");
     mkdirSync(existingEmpty);
-    const cloneExisting = fx.script(["clone", "--repo", REPO_SLUG, "--dir", existingEmpty], { allowFailure: true });
+    const cloneExisting = fx.script(["clone", "--repo", REPO_SLUG, "--dir", existingEmpty], {
+      allowFailure: true,
+    });
     expect(cloneExisting.status).not.toBe(0);
     expect(cloneExisting.stderr).toContain("already exists");
     expect(existsSync(existingEmpty)).toBe(true);
@@ -495,12 +583,37 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     mkdirSync(join(foreignDir, "checks"), { recursive: true });
     mkdirSync(join(foreignDir, "bare.git"), { recursive: true });
     writeFileSync(join(foreignDir, "checks", "keep.txt"), "important\n");
-    writeFileSync(join(foreignDir, "verified.json"), JSON.stringify({ repo: REPO_SLUG, ssh: false, sha, target: "main", target_sha: sha }));
-    expect(fx.script(["clone", "--repo", REPO_SLUG, "--dir", foreignDir], { allowFailure: true }).status).not.toBe(0);
-    expect(fx.script(["push", "--repo", REPO_SLUG, "--dir", foreignDir, "--target", "main", "--sha", sha], { allowFailure: true }).status).not.toBe(0);
+    writeFileSync(
+      join(foreignDir, "verified.json"),
+      JSON.stringify({ repo: REPO_SLUG, ssh: false, sha, target: "main", target_sha: sha }),
+    );
+    expect(
+      fx.script(["clone", "--repo", REPO_SLUG, "--dir", foreignDir], { allowFailure: true }).status,
+    ).not.toBe(0);
+    expect(
+      fx.script(
+        ["push", "--repo", REPO_SLUG, "--dir", foreignDir, "--target", "main", "--sha", sha],
+        { allowFailure: true },
+      ).status,
+    ).not.toBe(0);
     rmSync(join(foreignDir, "checks"), { recursive: true });
     expect(
-      fx.script(["verify", "--repo", REPO_SLUG, "--dir", foreignDir, "--target", "main", "--branch", "crew", "--sha", sha], { allowFailure: true }).status,
+      fx.script(
+        [
+          "verify",
+          "--repo",
+          REPO_SLUG,
+          "--dir",
+          foreignDir,
+          "--target",
+          "main",
+          "--branch",
+          "crew",
+          "--sha",
+          sha,
+        ],
+        { allowFailure: true },
+      ).status,
     ).not.toBe(0);
     expect(existsSync(join(foreignDir, "bare.git"))).toBe(true);
     expect(fx.script(["cleanup", "--dir", foreignDir], { allowFailure: true }).status).not.toBe(0);
@@ -511,7 +624,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     realWd.clone();
     const symlinkWorkdir = join(fx.root, "symlink-workdir");
     symlinkSync(realWd.dir, symlinkWorkdir);
-    expect(fx.script(["cleanup", "--dir", symlinkWorkdir], { allowFailure: true }).status).not.toBe(0);
+    expect(fx.script(["cleanup", "--dir", symlinkWorkdir], { allowFailure: true }).status).not.toBe(
+      0,
+    );
     expect(existsSync(realWd.bareDir)).toBe(true);
     realWd.cleanup();
     expect(existsSync(realWd.dir)).toBe(false);
@@ -524,7 +639,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     fx.git(["checkout", "-b", "evil-branch", fx.base]);
     const evil = fx.commit("backdoor.ts", "export const evil = true;\n", "task: feature");
     fx.git(["push", "origin", `${evil}:refs/replace/${sha}`]);
-    expect(fx.git(["--git-dir", fx.originDir, "for-each-ref", "refs/replace"]).stdout).toContain(`refs/replace/${sha}`);
+    expect(fx.git(["--git-dir", fx.originDir, "for-each-ref", "refs/replace"]).stdout).toContain(
+      `refs/replace/${sha}`,
+    );
 
     const wd = fx.workdir("ship-run");
     wd.clone();
@@ -535,13 +652,19 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       .filter((line) => line.startsWith("?"));
     expect(missingBlobs.length).toBeGreaterThan(0);
     expect(fx.git(["-C", wd.bareDir, "for-each-ref", "refs/replace"]).stdout).toBe("");
-    expect(fx.git(["-C", wd.bareDir, "config", "--get-all", "remote.origin.fetch"], { allowFailure: true }).stdout).toBe("");
+    expect(
+      fx.git(["-C", wd.bareDir, "config", "--get-all", "remote.origin.fetch"], {
+        allowFailure: true,
+      }).stdout,
+    ).toBe("");
     expect(fx.git(["-C", wd.bareDir, "rev-parse", "--is-shallow-repository"]).stdout).toBe("false");
 
     // Control: --mirror imports refs/replace/* from origin, which is why the script never uses it.
     const mirrorDir = join(fx.root, "mirror.git");
     fx.git(["clone", "--mirror", fx.originUrl, mirrorDir]);
-    expect(fx.git(["-C", mirrorDir, "for-each-ref", "refs/replace"]).stdout).toContain(`refs/replace/${sha}`);
+    expect(fx.git(["-C", mirrorDir, "for-each-ref", "refs/replace"]).stdout).toContain(
+      `refs/replace/${sha}`,
+    );
 
     wd.cleanup();
     expect(existsSync(wd.dir)).toBe(false);
@@ -600,7 +723,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     wd1.cleanup();
 
     // Even if ambiguity warnings are suppressed in global config, `^{commit}` resolves `<sha>` as an object.
-    fx.writeGlobalConfig("[core]\n\twarnAmbiguousRefs = false\n[advice]\n\tobjectNameWarning = false\n");
+    fx.writeGlobalConfig(
+      "[core]\n\twarnAmbiguousRefs = false\n[advice]\n\tobjectNameWarning = false\n",
+    );
     const wd2 = fx.workdir("ship-peel");
     wd2.cloneAndVerify(sha);
     wd2.push(sha);
@@ -629,7 +754,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     // Confirm the shallow boundary hides E1 in the crew repo.
     const shallowPath = fx.git(["rev-parse", "--git-path", "shallow"]).stdout;
     writeFileSync(join(fx.crewDir, shallowPath), `${e2}\n`);
-    expect(fx.git(["log", "--format=%s", `refs/remotes/origin/main..${mergeSha}`]).stdout.split("\n")).not.toContain("E1 hidden");
+    expect(
+      fx.git(["log", "--format=%s", `refs/remotes/origin/main..${mergeSha}`]).stdout.split("\n"),
+    ).not.toContain("E1 hidden");
 
     // direct-ship.mjs verify lists all four commits including E1.
     const wd = fx.workdir("ship-shallow");
@@ -657,7 +784,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
 
     const wd = fx.workdir("ship-ctrl");
     const verified = wd.cloneAndVerify(sha);
-    expect(verified.stdout).toContain("hidden unreviewed\\rtask \\x1b[31m\\x07\\x7f\\x9b31m\\u202erev\\u2066iso");
+    expect(verified.stdout).toContain(
+      "hidden unreviewed\\rtask \\x1b[31m\\x07\\x7f\\x9b31m\\u202erev\\u2066iso",
+    );
     const hasRawUnsafe = Array.from(verified.stdout).some((ch) => {
       const code = ch.charCodeAt(0);
       return (
@@ -676,7 +805,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const fx = makeDirectShipFixture();
     const sha = fx.makeCrewCommit("work.txt", "work\n", "task: work");
     fx.git(["push", "origin", `${sha}:refs/heads/a/refs/heads/main`]);
-    expect(fx.git(["ls-remote", fx.originUrl, "refs/heads/main"]).stdout.split("\n")).toHaveLength(2);
+    expect(fx.git(["ls-remote", fx.originUrl, "refs/heads/main"]).stdout.split("\n")).toHaveLength(
+      2,
+    );
 
     const wd = fx.workdir("ship-ls-remote");
     expect(wd.cloneAndVerify(sha).stdout).toContain("status: ready");
@@ -696,14 +827,21 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const fsmLog = join(fx.root, "fsmonitor.log");
     const fsmScript = join(fx.root, "fsmonitor.sh");
     mkdirSync(hooksDir);
-    for (const name of ["pre-push", "post-checkout", "post-index-change", "reference-transaction"]) {
+    for (const name of [
+      "pre-push",
+      "post-checkout",
+      "post-index-change",
+      "reference-transaction",
+    ]) {
       const hookPath = join(hooksDir, name);
       writeFileSync(hookPath, `#!/bin/sh\necho "${name}:$PWD" >> "${hookLog}"\n`);
       chmodSync(hookPath, 0o755);
     }
     writeFileSync(fsmScript, `#!/bin/sh\necho "fsmonitor:$PWD" >> "${fsmLog}"\nprintf '/\\0'\n`);
     chmodSync(fsmScript, 0o755);
-    fx.writeGlobalConfig(`[core]\n\thooksPath = ${hooksDir}\n\tfsmonitor = ${fsmScript}\n\tfsmonitorHookVersion = 1\n`);
+    fx.writeGlobalConfig(
+      `[core]\n\thooksPath = ${hooksDir}\n\tfsmonitor = ${fsmScript}\n\tfsmonitorHookVersion = 1\n`,
+    );
 
     const wd = fx.workdir("ship-hooks");
     wd.cloneAndVerify(sha);
@@ -712,7 +850,8 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
 
     const readLines = (path: string) =>
       existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean) : [];
-    const readClientHookLogs = () => readLines(hookLog).filter((line) => !line.endsWith(`:${fx.originDir}`));
+    const readClientHookLogs = () =>
+      readLines(hookLog).filter((line) => !line.endsWith(`:${fx.originDir}`));
     expect(readClientHookLogs()).toEqual([]);
     expect(readLines(fsmLog)).toEqual([]);
 
@@ -727,7 +866,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     for (const prefix of ["post-checkout:", "reference-transaction:", "pre-push:"]) {
       expect(firedHooks.some((line) => line.startsWith(prefix))).toBe(true);
     }
-    expect(readLines(fsmLog).some((line) => line.startsWith(`fsmonitor:${controlClone}`))).toBe(true);
+    expect(readLines(fsmLog).some((line) => line.startsWith(`fsmonitor:${controlClone}`))).toBe(
+      true,
+    );
     wd.cleanup();
   });
 
@@ -755,7 +896,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     wd.confirm(sha, { cwd: linkedWt });
     wd.cleanup({ cwd: linkedWt });
     expect(fx.originHead()).toBe(sha);
-    expect(fx.git(["--git-dir", evilOriginDir, "rev-parse", "--verify", "refs/heads/main"], { allowFailure: true }).status).not.toBe(0);
+    expect(
+      fx.git(["--git-dir", evilOriginDir, "rev-parse", "--verify", "refs/heads/main"], {
+        allowFailure: true,
+      }).status,
+    ).not.toBe(0);
 
     fx.setMain(fx.base);
 
@@ -786,7 +931,16 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdMulti = fx.workdir("ship-multi-url");
     wdMulti.clone();
     fx.git(["-C", wdMulti.bareDir, "remote", "set-url", "--add", "--push", "origin", fx.originUrl]);
-    fx.git(["-C", wdMulti.bareDir, "remote", "set-url", "--add", "--push", "origin", `file://${evilOriginDir}`]);
+    fx.git([
+      "-C",
+      wdMulti.bareDir,
+      "remote",
+      "set-url",
+      "--add",
+      "--push",
+      "origin",
+      `file://${evilOriginDir}`,
+    ]);
     const rejectedMulti = wdMulti.verify(sha, { allowFailure: true });
     expect(rejectedMulti.status).not.toBe(0);
     expect(rejectedMulti.stderr).toContain("remote get-url --push --all origin");
@@ -802,7 +956,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     expect(existsSync(wdPush.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
     expect(fx.originHead()).toBe(fx.base);
-    expect(fx.git(["--git-dir", evilOriginDir, "rev-parse", "--verify", "refs/heads/main"], { allowFailure: true }).status).not.toBe(0);
+    expect(
+      fx.git(["--git-dir", evilOriginDir, "rev-parse", "--verify", "refs/heads/main"], {
+        allowFailure: true,
+      }).status,
+    ).not.toBe(0);
   });
 
   test("running the script through a symlinked directory with spaces and percent-encoding invokes the CLI", () => {
@@ -833,7 +991,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       "clarify\n",
       "fix: clarify ambiguous wording that matches more than one case",
     );
-    fx.writeOriginHook("post-receive", "#!/bin/sh\necho \"warning: refname 'main' is ambiguous\" >&2\nexit 0\n");
+    fx.writeOriginHook(
+      "post-receive",
+      "#!/bin/sh\necho \"warning: refname 'main' is ambiguous\" >&2\nexit 0\n",
+    );
 
     const wd = fx.workdir("ambiguous-workdir");
     const verified = wd.cloneAndVerify(sha);
@@ -906,7 +1067,17 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdMismatch = fx.workdir("ship-mismatch");
     wdMismatch.cloneAndVerify(c2);
     for (const args of [
-      ["push", "--repo", "smsunarto/other-repo", "--dir", wdMismatch.dir, "--target", "main", "--sha", c2],
+      [
+        "push",
+        "--repo",
+        "smsunarto/other-repo",
+        "--dir",
+        wdMismatch.dir,
+        "--target",
+        "main",
+        "--sha",
+        c2,
+      ],
       ["push", ...wdMismatch.common, "--target", "main", "--sha", c2, "--ssh"],
       ["push", ...wdMismatch.common, "--target", "main", "--sha", c1],
       ["push", ...wdMismatch.common, "--target", "other", "--sha", c2],
@@ -970,7 +1141,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
 
     // 3d. Remote pre-receive hook rejects push: exit 1 with `status: refused`.
     fx.setMain(fx.base);
-    const preReceive = fx.writeOriginHook("pre-receive", "#!/bin/sh\necho 'protected branch rule' >&2\nexit 1\n");
+    const preReceive = fx.writeOriginHook(
+      "pre-receive",
+      "#!/bin/sh\necho 'protected branch rule' >&2\nexit 1\n",
+    );
     const wdRefused = fx.workdir("ship-refused");
     wdRefused.cloneAndVerify(c2);
     const refused = wdRefused.push(c2, { allowFailure: true });
@@ -1005,9 +1179,30 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wd = fx.workdir("ship-lifecycle");
     wd.clone();
     for (const [args, expectedErr] of [
-      [["verify", ...wd.common, "--target", "mian", "--branch", "crew", "--sha", sha], "refs/heads/mian"],
-      [["verify", "--repo", "smsunarto/other-repo", "--dir", wd.dir, "--target", "main", "--branch", "crew", "--sha", sha], "does not match cloned workdir"],
-      [["verify", ...wd.common, "--target", "main", "--branch", "crew", "--sha", sha, "--ssh"], "does not match cloned workdir"],
+      [
+        ["verify", ...wd.common, "--target", "mian", "--branch", "crew", "--sha", sha],
+        "refs/heads/mian",
+      ],
+      [
+        [
+          "verify",
+          "--repo",
+          "smsunarto/other-repo",
+          "--dir",
+          wd.dir,
+          "--target",
+          "main",
+          "--branch",
+          "crew",
+          "--sha",
+          sha,
+        ],
+        "does not match cloned workdir",
+      ],
+      [
+        ["verify", ...wd.common, "--target", "main", "--branch", "crew", "--sha", sha, "--ssh"],
+        "does not match cloned workdir",
+      ],
     ] as const) {
       const res = fx.script([...args], { allowFailure: true });
       expect(res.status).toBe(1);
@@ -1113,7 +1308,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       if (verifiedFirst) w.cloneAndVerify(sha);
       else w.clone();
       rmSync(w.bareDir, { recursive: true });
-      const res = verifiedFirst ? w.push(sha, { allowFailure: true }) : w.verify(sha, { allowFailure: true });
+      const res = verifiedFirst
+        ? w.push(sha, { allowFailure: true })
+        : w.verify(sha, { allowFailure: true });
       expect(res.status).toBe(1);
       expect(res.stderr).toContain("cleanup, then clone");
       expect(res.stderr).not.toContain("run clone first");
@@ -1131,7 +1328,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       fx.env,
       'for arg in "$@"; do if [ "$arg" = "checkout" ]; then echo "simulated checkout failure" >&2; exit 1; fi; done\nexec "$REAL_GIT" "$@"',
     );
-    const failedAfterChecks = wdAfterChecks.verify(sha, { env: failCheckoutEnv, allowFailure: true });
+    const failedAfterChecks = wdAfterChecks.verify(sha, {
+      env: failCheckoutEnv,
+      allowFailure: true,
+    });
     expect(failedAfterChecks.status).toBe(1);
     expect(failedAfterChecks.stderr).toContain("simulated checkout failure");
     expect(existsSync(join(wdAfterChecks.dir, "checks"))).toBe(false);
@@ -1185,7 +1385,12 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdLoose = fx.workdir("ship-loose-forge");
     wdLoose.cloneAndVerify(sha);
     forgeLooseCommitParent(wdLoose.bareDir, fx.base, sha, fx.env);
-    expect(fx.git(["--git-dir", wdLoose.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"], { allowFailure: true }).status).toBe(0);
+    expect(
+      fx.git(
+        ["--git-dir", wdLoose.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"],
+        { allowFailure: true },
+      ).status,
+    ).toBe(0);
     fx.git(["--git-dir", wdLoose.bareDir, "config", "push.gpgSign", "true"]);
     writeFileSync(
       join(wdLoose.dir, "verified.json"),
@@ -1201,13 +1406,33 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     expect(fx.originHead()).toBe(fx.base);
 
     // Vector (b): commit-graph forge + pre-receive rejection on origin.
-    const preReceive = fx.writeOriginHook("pre-receive", "#!/bin/sh\necho 'rejected for test' >&2\nexit 1\n");
+    const preReceive = fx.writeOriginHook(
+      "pre-receive",
+      "#!/bin/sh\necho 'rejected for test' >&2\nexit 1\n",
+    );
     const wdGraph = fx.workdir("ship-graph-forge");
     wdGraph.cloneAndVerify(sha);
     forgeCommitGraphParent(wdGraph.bareDir, fx.base, sha, fx.env);
-    expect(fx.git(["--git-dir", wdGraph.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"], { allowFailure: true }).status).toBe(0);
     expect(
-      fx.git(["-c", "core.commitGraph=false", "--git-dir", wdGraph.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"], { allowFailure: true }).status,
+      fx.git(
+        ["--git-dir", wdGraph.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"],
+        { allowFailure: true },
+      ).status,
+    ).toBe(0);
+    expect(
+      fx.git(
+        [
+          "-c",
+          "core.commitGraph=false",
+          "--git-dir",
+          wdGraph.bareDir,
+          "merge-base",
+          "--is-ancestor",
+          sha,
+          "refs/heads/main",
+        ],
+        { allowFailure: true },
+      ).status,
     ).toBe(1);
     const pushGraph = wdGraph.push(sha, { allowFailure: true });
     expect(pushGraph.status).toBe(1);
@@ -1241,7 +1466,12 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdRerun = fx.workdir("ship-rerun-verify-forge");
     wdRerun.cloneAndVerify(sha);
     forgeLooseCommitParent(wdRerun.bareDir, fx.base, sha, fx.env);
-    expect(fx.git(["--git-dir", wdRerun.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"], { allowFailure: true }).status).toBe(0);
+    expect(
+      fx.git(
+        ["--git-dir", wdRerun.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"],
+        { allowFailure: true },
+      ).status,
+    ).toBe(0);
 
     const expectVerifyRefused = () => {
       const res = wdRerun.verify(sha, { allowFailure: true });
@@ -1266,7 +1496,9 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdFirst = fx.workdir("ship-first-verify-forge");
     wdFirst.clone();
     forgeLooseCommitParent(wdFirst.bareDir, fx.base, sha, fx.env);
-    expect(wdFirst.verify(sha, { allowFailure: true }).stdout).not.toContain("status: already-landed");
+    expect(wdFirst.verify(sha, { allowFailure: true }).stdout).not.toContain(
+      "status: already-landed",
+    );
     wdFirst.cleanup();
 
     // Invalid verified.json advises cleanup + re-clone.
