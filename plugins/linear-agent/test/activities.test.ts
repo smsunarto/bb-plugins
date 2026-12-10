@@ -151,6 +151,28 @@ describe("thread events to activities", () => {
       expect(out).not.toContain(leaked);
     }
     expect(out).toContain("OPENAI_API_KEY=[redacted]");
+    expect(out).toContain("Authorization: Bearer [redacted]");
+  });
+
+  test("authorization schemes redact credentials, never prose", () => {
+    for (const [text, leaked] of [
+      ["Proxy-Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="],
+      ['headers: { auth: "Bearer abcdefghijkl" }', "abcdefghijkl"],
+      ["curl -H 'X-Auth-Token: token abcdefghijklmnop'", "abcdefghijklmnop"],
+      ["the header was Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="],
+      ["send bearer eyJhbGciOiJIUzI1NiJ9.e30.sig0123", "eyJhbGciOiJIUzI1NiJ9.e30.sig0123"],
+    ] as const) {
+      expect(redact(text)).not.toContain(leaked);
+    }
+    for (const prose of [
+      "Add basic pagination",
+      "basic authentication flow",
+      "bearer of bad news",
+      "Note: basic pagination for the token refresher",
+      "A token refreshed meanwhile keeps working.",
+    ]) {
+      expect(redact(prose)).toBe(prose);
+    }
   });
 
   test("long text is clipped to Linear-friendly sizes", () => {

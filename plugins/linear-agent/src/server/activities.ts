@@ -37,8 +37,12 @@ export const LIMITS = {
 } as const;
 
 const SECRET_PATTERNS: RegExp[] = [
-  // Authorization headers and bearer tokens.
-  /\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  // Authorization schemes: after an auth-named header or key (Authorization:,
+  // Proxy-Authorization:, auth=), or anywhere when the value looks like a
+  // credential: for Basic, base64 of 16+ characters with a digit or one of
+  // +/=; for Bearer and token, 16+ token characters. Prose such as "basic
+  // pagination" or "bearer of bad news" is neither.
+  /(\b[A-Za-z0-9_-]*auth[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?)(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}|\b(basic)\s+(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/=]{16,}|\b(bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi,
   // Well-known token prefixes: GitHub, Slack, OpenAI/Anthropic, AWS, Linear, Stripe, npm, Google.
   /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|lin_(?:api|oauth)_[A-Za-z0-9]{16,}|[rs]k_live_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,})\b/g,
   // KEY=value and "key": "value" where the name says secret.
@@ -58,7 +62,11 @@ export function redact(text: string, known: readonly string[] = []): string {
   for (const secret of known) {
     if (secret.length >= 8) out = out.split(secret).join("[redacted]");
   }
-  out = out.replace(SECRET_PATTERNS[0]!, (_m, scheme: string) => `${scheme} [redacted]`);
+  out = out.replace(
+    SECRET_PATTERNS[0]!,
+    (_m, key?: string, scheme?: string, basic?: string, bare?: string) =>
+      key === undefined ? `${basic ?? bare} [redacted]` : `${key}${scheme} [redacted]`,
+  );
   out = out.replace(SECRET_PATTERNS[1]!, "[redacted]");
   out = out.replace(
     SECRET_PATTERNS[2]!,
