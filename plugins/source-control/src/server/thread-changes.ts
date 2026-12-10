@@ -11,13 +11,16 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Cause, Effect, Fiber } from "effect";
 import {
+  branchesOf,
   changeKeyForBranch,
   EMPTY_FACET,
   findBranch,
   type ForgeAction,
   type ForgeResult,
   type Placement,
+  type PullRequest,
   type ThreadChange,
+  type WorkspaceValue,
 } from "../core/change.ts";
 import { changeThreadsTag, checkoutThreadsTag, parsePathChangeKey } from "../core/checkout-work.ts";
 import {
@@ -91,6 +94,25 @@ function threadsOnChange(
   for (const threadId of match ? store.threadsAt(match.placement.hostId, match.placement.path) : [])
     if (keyOf(threadId) === key) threads.add(threadId);
   return [...threads];
+}
+
+/** Cached pull requests for non-primary branches in the checkout's stacks, from the store only. */
+function stackForgesOf(
+  store: Store,
+  hostId: string,
+  workspace: WorkspaceValue | null,
+  primaryBranch: string | null,
+): Record<string, PullRequest> | undefined {
+  if (!workspace) return undefined;
+  let found: Record<string, PullRequest> | undefined;
+  for (const { branch: entry } of branchesOf(workspace)) {
+    if (entry.name === primaryBranch) continue;
+    const pr = store.forge(changeKeyForBranch(hostId, workspace, entry), hostId).read?.value;
+    if (!pr) continue;
+    found ??= {};
+    found[entry.name] = pr;
+  }
+  return found;
 }
 
 /** A branch of the thread's own checkout as a Change at its head, or why it is not one. */
@@ -316,17 +338,20 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     const branchName = store.branch(threadId);
     const workspace = local.read?.value ?? null;
     const branch = workspace ? findBranch(workspace, branchName) : null;
+    const primaryBranch = branch ? branchName : null;
     const key =
       workspace && branch ? changeKeyForBranch(placement.hostId, workspace, branch) : null;
+    const stackForges = stackForgesOf(store, placement.hostId, workspace, primaryBranch);
     setThreadKey(threadId, key);
     return {
       state: "checkout",
       placement,
       readAsGit: store.readAs(placement.hostId, placement.path) === "git",
-      branch: branch ? branchName : null,
+      branch: primaryBranch,
       key,
       local,
       forge: key ? store.forge(key, placement.hostId) : EMPTY_FACET,
+      ...(stackForges ? { stackForges } : {}),
     };
   }
 
@@ -360,8 +385,12 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   const beginForgeRead = createForgePublisher({
     store,
     invalidate,
-    forgeChanged: (key, threadId) =>
-      announce(threadId ? [threadId, ...showing(key)] : showing(key)),
+    forgeChanged: (key, threadId) => {
+      const stacked = store
+        .checkoutsWith(key)
+        .flatMap((place) => store.threadsAt(place.hostId, place.path));
+      announce(threadId ? [threadId, ...showing(key), ...stacked] : [...showing(key), ...stacked]);
+    },
     hostProblemChanged: (key, hostId, requester) => {
       const threads = showing(key).filter((threadId) => {
         const placement = store.placement(threadId);

@@ -452,7 +452,9 @@ function ReadyBody({
             keyOf={keyOf}
             stack={stack}
             threadBranch={row.branch}
+            checkedOut={workspace.checkedOut}
             forge={row.forge.read?.value}
+            stackForges={row.stackForges}
             behind={workspace.target?.behind ?? 0}
             targetHead={workspace.target?.head ?? null}
             native={native}

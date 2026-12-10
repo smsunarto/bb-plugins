@@ -558,6 +558,8 @@ export const threadChangeSchema = z.discriminatedUnion("state", [
       key: changeKeySchema.nullable(),
       local: facetSchema(workspaceValueSchema),
       forge: facetSchema(forgeValueSchema),
+      /** Cached pull requests for other branches in the workspace's stacks, from the store only. */
+      stackForges: z.record(z.string(), pullRequestSchema).optional(),
     })
     .strict(),
 ]);

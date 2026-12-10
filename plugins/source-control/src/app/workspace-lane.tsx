@@ -637,6 +637,7 @@ function BranchCardActions({
   branch,
   forge,
   readOnly,
+  pushOnly = false,
   ...props
 }: {
   threadId: string;
@@ -644,6 +645,8 @@ function BranchCardActions({
   branch: Branch;
   forge: ForgeValue | undefined;
   readOnly: boolean;
+  /** Lower branch in a plain-git stack: only Push / Force push are offered. */
+  pushOnly?: boolean;
   targetHead: string | null;
   landable: boolean;
   above: number;
@@ -657,13 +660,13 @@ function BranchCardActions({
 }) {
   const prAction = useMemo(
     () =>
-      reviewKey && forge?.state === "open" && !forge.isDraft ? (
+      !pushOnly && reviewKey && forge?.state === "open" && !forge.isDraft ? (
         <TabMerge changeKey={reviewKey} forge={forge} />
       ) : null,
-    [reviewKey, forge],
+    [pushOnly, reviewKey, forge],
   );
   if (readOnly) return null;
-  if (forge === null && branch.head !== null && branch.commits.length > 0) {
+  if (!pushOnly && forge === null && branch.head !== null && branch.commits.length > 0) {
     return (
       <BranchActionsWithCreatePr
         threadId={threadId}
@@ -673,7 +676,7 @@ function BranchCardActions({
       />
     );
   }
-  return <BranchActions branch={branch} prAction={prAction} {...props} />;
+  return <BranchActions branch={branch} prAction={prAction} pushOnly={pushOnly} {...props} />;
 }
 
 const BranchCard = memo(function BranchCard({
@@ -682,6 +685,8 @@ const BranchCard = memo(function BranchCard({
   branch,
   forge,
   last,
+  landable,
+  pushOnly,
   above,
   pushBlocked,
   behind,
@@ -699,10 +704,14 @@ const BranchCard = memo(function BranchCard({
   /** The branch's Change, for the jump from a commit's file to the review page. */
   reviewKey: ChangeKey | null;
   branch: Branch;
-  /** The pull request, for the thread's own branch only. */
+  /** The pull request for this branch, from the thread's forge facet or cached stack forges. */
   forge: ForgeValue | undefined;
   /** The bottom branch of its stack: its last segment runs on to the base. */
   last: boolean;
+  /** Whether Land is offered on this branch card. */
+  landable: boolean;
+  /** Lower branch in a plain-git stack: only Push / Force push are offered. */
+  pushOnly: boolean;
   /** Branches stacked above this one, which a delete moves down onto the base. */
   above: number;
   pushBlocked: boolean;
@@ -745,8 +754,9 @@ const BranchCard = memo(function BranchCard({
         branch={branch}
         forge={forge}
         readOnly={readOnly}
+        pushOnly={pushOnly}
         targetHead={targetHead}
-        landable={last}
+        landable={landable}
         above={above}
         pushBlocked={pushBlocked}
         behind={behind}
@@ -847,7 +857,9 @@ export const StackLane = memo(function StackLane({
   keyOf,
   stack,
   threadBranch,
+  checkedOut,
   forge,
+  stackForges,
   behind,
   targetHead,
   native,
@@ -865,7 +877,11 @@ export const StackLane = memo(function StackLane({
   stack: Stack;
   /** The thread's own branch name, whose card shows the pull request. */
   threadBranch: string | null;
+  /** The checked-out branch in a plain-git worktree; null in a GitButler workspace. */
+  checkedOut?: string | null;
   forge: ForgeValue | undefined;
+  /** Cached pull requests for other branches in the stack, from the server store only. */
+  stackForges?: Readonly<Record<string, PullRequest>>;
   behind: number;
   targetHead: string | null;
   native: boolean;
@@ -893,18 +909,25 @@ export const StackLane = memo(function StackLane({
       <div className="flex min-w-0 flex-col">
         {branches.map((branch, index) => {
           const last = index === branches.length - 1;
-          // A push takes the branches below along, so a conflict there holds it too.
-          const pushBlocked = branches
-            .slice(index)
-            .some((entry) => entry.commits.some((commit) => commit.conflicted));
+          const isLowerNative = native && checkedOut != null && branch.name !== checkedOut;
+          const cardForge = branch.name === threadBranch ? forge : stackForges?.[branch.name];
+          // Plain git pushes a single branch ref; GitButler takes the branches below along.
+          const pushBlocked = native
+            ? branch.commits.some((commit) => commit.conflicted)
+            : branches
+                .slice(index)
+                .some((entry) => entry.commits.some((commit) => commit.conflicted));
+          const landable = last && (!native || branches.length === 1);
           return (
             <div key={branch.name} className="contents">
               <BranchCard
                 threadId={threadId}
                 reviewKey={keyOf(branch)}
                 branch={branch}
-                forge={branch.name === threadBranch ? forge : undefined}
+                forge={cardForge}
                 last={last}
+                landable={landable}
+                pushOnly={isLowerNative}
                 above={index}
                 pushBlocked={pushBlocked}
                 behind={behind}

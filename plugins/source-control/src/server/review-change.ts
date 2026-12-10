@@ -57,25 +57,31 @@ export function localMatch(
   accepts: (placement: Placement) => boolean = () => true,
 ): LocalMatch | null {
   // Only the checkouts whose read holds the key, from the store's index: no scan of every checkout.
+  // Prefer a checkout that directly owns the branch (GitButler workspace or checked-out branch)
+  // over a linked worktree that only holds it as a lower ancestor in a stack.
+  let fallback: LocalMatch | null = null;
   for (const placement of store.checkoutsWith(key)) {
     if (!accepts(placement)) continue;
     const facet = store.local(placement.hostId, placement.path);
     if (!facet.read) continue;
-    const rows = rowsOf(store, placement, { workspace: facet.read.value });
+    const workspace = facet.read.value;
+    const rows = rowsOf(store, placement, { workspace });
     const row = rows.find((each) => each.key === key);
     if (!row) continue;
     const stack = rows.filter((each) => each.stack?.id === row.stack?.id);
-    return {
+    const match: LocalMatch = {
       placement,
-      workspace: facet.read.value,
+      workspace,
       row,
       stack,
       index: stack.indexOf(row),
       problem: facet.problem,
       at: facet.read.at,
     };
+    if (workspace.provider === "gitbutler" || workspace.checkedOut === row.branch) return match;
+    fallback ??= match;
   }
-  return null;
+  return fallback;
 }
 
 /** A pull request's base as a branch the host can find on its remote; one it cannot name safely is left to the default. */

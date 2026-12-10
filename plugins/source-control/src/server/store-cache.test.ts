@@ -9,10 +9,13 @@ import {
 } from "../core/change.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import type { ForgeSites } from "./forge-sites.ts";
-import type { LocalReads } from "./local-read.ts";
+import type { LocalReads, ThreadBranchLookup } from "./local-read.ts";
 import { localMatch } from "./review-change.ts";
 import { createReviewSources } from "./review-sources.ts";
 import { openStore } from "./store.ts";
+import { createThreadChanges } from "./thread-changes.ts";
+import type { HostCalls } from "./host-calls.ts";
+import type { WorktreeHost } from "./worktree-host.ts";
 
 function branch(name: string, head = "aaa1111"): Branch {
   return {
@@ -306,4 +309,134 @@ test("write-through cache avoids post-write SQLite reads, caches knownBranchChan
   expect(store.forge(key, "host-a").problem).toMatchObject({ kind: "failed" });
   store.forgetHost("host-a", 400);
   expect(store.forge(key, "host-a").problem).toBeNull();
+});
+
+test("localMatch prefers direct branch owner over a stacked review worktree holding it as a lower ancestor", () => {
+  const { store } = openInstrumentedStore();
+  // `/a-review` sorts earlier alphabetically than `/z-owner`, but only holds `feat/lower` as a lower branch.
+  const reviewWs: WorkspaceValue = {
+    provider: "git",
+    path: "/a-review",
+    commonDir: "/repo/.git",
+    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
+    target: { ref: "origin/main", head: "0000000", behind: 0, base: null, lastFetched: null },
+    checkedOut: "feat/review",
+    uncommitted: [],
+    moreUncommitted: 0,
+    conflicted: [],
+    stacks: [
+      {
+        key: "feat/lower",
+        branches: [branch("feat/review", "bbb2222"), branch("feat/lower", "aaa1111")],
+        assigned: [],
+      },
+    ],
+  };
+  const ownerWs: WorkspaceValue = {
+    ...workspace("/z-owner", ["feat/lower"]),
+    commonDir: "/repo/.git",
+  };
+  store.setPlacement(
+    "thr-review",
+    {
+      state: "checkout",
+      placement: { hostId: "host-a", hostName: "mac", path: "/a-review", environmentId: "env-r" },
+    },
+    100,
+  );
+  store.setLocal("host-a", "/a-review", { read: { value: reviewWs, at: 100 }, problem: null });
+
+  const lowerKey = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:feat/lower");
+  // When only the review worktree holds `feat/lower`, localMatch falls back to it.
+  expect(localMatch(store, lowerKey)?.placement.path).toBe("/a-review");
+
+  // Once a checkout directly owns `feat/lower` (checkedOut === "feat/lower"), localMatch prefers it.
+  store.setPlacement(
+    "thr-owner",
+    {
+      state: "checkout",
+      placement: { hostId: "host-a", hostName: "mac", path: "/z-owner", environmentId: "env-o" },
+    },
+    200,
+  );
+  store.setLocal("host-a", "/z-owner", { read: { value: ownerWs, at: 200 }, problem: null });
+  expect(localMatch(store, lowerKey)?.placement.path).toBe("/z-owner");
+});
+
+test("threadChanges exposes cached stackForges for lower branches without calling forge sites", () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const store = openStore(bb);
+  const reviewWs: WorkspaceValue = {
+    provider: "git",
+    path: "/wt/review",
+    commonDir: "/repo/.git",
+    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
+    target: { ref: "origin/main", head: "0000000", behind: 0, base: null, lastFetched: null },
+    checkedOut: "feat/review",
+    uncommitted: [],
+    moreUncommitted: 0,
+    conflicted: [],
+    stacks: [
+      {
+        key: "feat/bot",
+        branches: [
+          branch("feat/review", "bbb2222"),
+          branch("feat/mid", "bbb2222"),
+          branch("feat/bot", "aaa1111"),
+        ],
+        assigned: [],
+      },
+    ],
+  };
+  const placement = {
+    hostId: "host-a",
+    hostName: "mac",
+    path: "/wt/review",
+    environmentId: "env-r",
+  };
+  store.setPlacement("thr-stack", { state: "checkout", placement }, 100);
+  store.setLocal("host-a", "/wt/review", { read: { value: reviewWs, at: 100 }, problem: null });
+  store.setBranch("thr-stack", "feat/review");
+
+  const midKey = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:feat/mid");
+  const botKey = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:feat/bot");
+  store.setForge(midKey, { read: { value: pr(1243), at: 100 }, problem: null });
+  // feat/bot has no cached forge entry: must be omitted without triggering a fetch.
+
+  const sites = {
+    pullRequestVia: vi.fn(),
+    reprobe: vi.fn(),
+    list: () => [],
+  } as unknown as ForgeSites;
+  const changes = createThreadChanges({
+    bb,
+    store,
+    sites,
+    host: {} as HostCalls,
+    branches: {
+      resolve: vi.fn(),
+      renamed: vi.fn(),
+    } as unknown as ThreadBranchLookup,
+    share: (_k, work) => work,
+    now: () => 200,
+    disposed: () => false,
+    actionDeadlineMs: 10_000,
+    fork: () => {},
+    worktreeHost: {} as WorktreeHost,
+  });
+
+  const row = changes.read(["thr-stack"])["thr-stack"];
+  expect(row?.state).toBe("checkout");
+  if (row?.state === "checkout") {
+    expect(row.stackForges).toEqual({ "feat/mid": pr(1243) });
+    expect(row.stackForges?.["feat/bot"]).toBeUndefined();
+    expect(row.stackForges?.["feat/review"]).toBeUndefined();
+  }
+  expect(sites.pullRequestVia).not.toHaveBeenCalled();
+
+  // Adding a cached forge entry for feat/bot immediately surfaces in subsequent store-only reads.
+  store.setForge(botKey, { read: { value: pr(1242), at: 150 }, problem: null });
+  const updated = changes.read(["thr-stack"])["thr-stack"];
+  expect(updated?.state === "checkout" && updated.stackForges?.["feat/bot"]?.number).toBe(1242);
 });

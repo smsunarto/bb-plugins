@@ -2,12 +2,19 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import type { Branch, FileChange, VcsResult } from "../core/change.ts";
+import type { Branch, FileChange, PullRequest, Stack, VcsResult } from "../core/change.ts";
+import { changeKeySchema } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { BranchActions, UNCOMMITTED, useVcsActions } from "./branch-actions.tsx";
+import {
+  BranchActions,
+  PullStatus,
+  UNCOMMITTED,
+  WORKSPACE,
+  useVcsActions,
+} from "./branch-actions.tsx";
 import { CommitControl } from "./commit.tsx";
 import { HostGate } from "./host-gate.ts";
-import { UncommittedCard } from "./workspace-lane.tsx";
+import { StackLane, UncommittedCard } from "./workspace-lane.tsx";
 
 afterEach(cleanup);
 
@@ -208,4 +215,192 @@ test("UncommittedCard stays folded when transitioning from 0 files to 12 files, 
   expect(
     slot.getByRole("button", { name: /Uncommitted changes/ }).getAttribute("aria-expanded"),
   ).toBe("true");
+});
+
+const cachedPr = (number: number, isDraft: boolean): PullRequest => ({
+  number,
+  url: `https://github.com/smsunarto/world-engine/pull/${number}`,
+  title: `PR #${number}`,
+  state: "open",
+  isDraft,
+  headRefOid: "a".repeat(40),
+  baseRef: "main",
+  reviewDecision: null,
+  approvals: 0,
+  mergeable: "mergeable",
+  additions: 10,
+  deletions: 2,
+  changedFiles: 1,
+  commits: 1,
+  checks: { passed: 1, failed: 0, pending: 0 },
+});
+
+test("StackLane gates lower branches in a plain-git stack to Push/Force push only and shows cached PR chips", async () => {
+  const vcsAction = vi.fn(async (): Promise<VcsResult> => ({ status: "done" }));
+  const top = branch({
+    name: "scott/review",
+    head: "2".repeat(40),
+    status: "empty",
+    push: "none",
+    ahead: 0,
+    commits: [],
+  });
+  const mid = branch({
+    name: "scott/mid",
+    head: "2".repeat(40),
+    remote: { ref: "origin/scott/mid", name: "scott/mid" },
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+    commits: [
+      {
+        id: "2".repeat(40),
+        subject: "feat: mid",
+        createdAt: "2026-12-01T00:00:00Z",
+        conflicted: false,
+      },
+    ],
+  });
+  const bot = branch({
+    name: "scott/bot",
+    head: "1".repeat(40),
+    remote: { ref: "origin/scott/bot", name: "scott/bot" },
+    status: "pushed",
+    push: "none",
+    ahead: 0,
+    commits: [
+      {
+        id: "1".repeat(40),
+        subject: "feat: bot",
+        createdAt: "2026-12-01T00:00:00Z",
+        conflicted: false,
+      },
+    ],
+  });
+  const stack: Stack = { key: "scott/bot", branches: [top, mid, bot], assigned: [] };
+  const stackForges: Record<string, PullRequest> = {
+    "scott/mid": cachedPr(1243, true),
+    "scott/bot": cachedPr(1242, false),
+  };
+  const keyOf = (entry: Branch) =>
+    changeKeySchema.parse(`gh:smsunarto/world-engine:smsunarto:${entry.name}`);
+
+  function Harness() {
+    const vcs = useVcsActions("thr_stack", null);
+    return (
+      <HostGate value={null}>
+        <StackLane
+          threadId="thr_stack"
+          keyOf={keyOf}
+          stack={stack}
+          threadBranch="scott/review"
+          checkedOut="scott/review"
+          forge={null}
+          stackForges={stackForges}
+          behind={0}
+          targetHead={"0".repeat(40)}
+          native
+          outcomes={vcs.outcomes}
+          running={vcs.running}
+          busy={vcs.busy}
+          dispatch={vcs.dispatch}
+          readOnly={false}
+          expanded={null}
+          onToggleCommit={() => {}}
+        />
+      </HostGate>
+    );
+  }
+
+  const slot = renderSlot(
+    { component: Harness },
+    {},
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: { vcsAction } as Partial<Handlers> as Handlers,
+    },
+  );
+
+  expect(slot.getByText("Stack · 3 branches")).toBeTruthy();
+  const cards = slot.getAllByTestId("sc-branch");
+  expect(cards).toHaveLength(3);
+
+  // Top checked-out branch keeps Rename/Delete, hides Land.
+  expect(within(cards[0]!).getByRole("button", { name: "Rename scott/review" })).toBeTruthy();
+  expect(within(cards[0]!).getByRole("button", { name: "Delete scott/review" })).toBeTruthy();
+  expect(within(cards[0]!).queryByRole("button", { name: "Land scott/review" })).toBeNull();
+
+  // Lower ahead branch shows cached Draft PR chip + Push only (no Land/Rename/Delete/Create PR/Merge).
+  expect(within(cards[1]!).getByText("#1243 Draft")).toBeTruthy();
+  const pushMid = within(cards[1]!).getByRole("button", { name: "Push scott/mid" });
+  expect(within(cards[1]!).queryByRole("button", { name: "Rename scott/mid" })).toBeNull();
+  expect(within(cards[1]!).queryByRole("button", { name: "Delete scott/mid" })).toBeNull();
+  expect(within(cards[1]!).queryByRole("button", { name: "Land scott/mid" })).toBeNull();
+  expect(within(cards[1]!).queryByRole("button", { name: /Create PR/ })).toBeNull();
+  expect(within(cards[1]!).queryByRole("button", { name: /Merge/ })).toBeNull();
+
+  // Lower pushed branch shows cached Open PR chip, hides Merge/Rename/Delete/Land/Push (no action buttons at all).
+  expect(within(cards[2]!).getByText("#1242 Open")).toBeTruthy();
+  expect(within(cards[2]!).queryByRole("button", { name: /Push/ })).toBeNull();
+  expect(within(cards[2]!).queryByRole("button", { name: /Rename/ })).toBeNull();
+  expect(within(cards[2]!).queryByRole("button", { name: /Delete/ })).toBeNull();
+  expect(within(cards[2]!).queryByRole("button", { name: /Land/ })).toBeNull();
+  expect(within(cards[2]!).queryByRole("button", { name: /Merge/ })).toBeNull();
+
+  // Clicking Push on the lower branch sends a ref-targeted push with that branch's own head.
+  fireEvent.click(pushMid);
+  await waitFor(() => expect(vcsAction).toHaveBeenCalledTimes(1));
+  expect(vcsAction).toHaveBeenCalledWith({
+    threadId: "thr_stack",
+    action: { kind: "push", branch: "scott/mid", force: false, acceptedLoss: [] },
+    expected: { head: "2".repeat(40), target: "0".repeat(40) },
+  });
+});
+
+test("PullStatus surfaces host failure detail directly for stacked-worktree Pull refusal", async () => {
+  const refusal =
+    "Pulling a stacked worktree with plain git would orphan its lower branches. Run but pull instead.";
+  function Harness() {
+    const vcs = useVcsActions("thr_pull", null);
+    return (
+      <HostGate value={null}>
+        <button
+          type="button"
+          onClick={() =>
+            void vcs.dispatch.send(
+              { kind: "pull", accepted: null },
+              { head: null, target: "0".repeat(40) },
+            )
+          }
+        >
+          Trigger pull
+        </button>
+        <PullStatus
+          outcome={vcs.outcomes.get(WORKSPACE)}
+          targetHead={"0".repeat(40)}
+          native
+          running={vcs.running.has(WORKSPACE)}
+          busy={vcs.busy}
+          dispatch={vcs.dispatch}
+        />
+      </HostGate>
+    );
+  }
+  const slot = renderSlot(
+    { component: Harness },
+    {},
+    {
+      experimental_rpcContract: sourceControlContract,
+      pluginId: "source-control",
+      rpc: {
+        vcsAction: async (): Promise<VcsResult> => ({
+          status: "failed",
+          problem: { kind: "failed", site: "Dev PC", detail: refusal },
+        }),
+      } as Partial<Handlers> as Handlers,
+    },
+  );
+  fireEvent.click(slot.getByRole("button", { name: "Trigger pull" }));
+  await waitFor(() => expect(slot.getByRole("alert").textContent).toContain(refusal));
 });

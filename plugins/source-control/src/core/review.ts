@@ -278,7 +278,10 @@ export function workspaceRows(input: {
         mine: true,
         asked: false,
         stack: {
-          id: `${hostId}:${workspace.commonDir}:${stack.key}`,
+          id:
+            workspace.provider === "git" && kept.length > 1
+              ? `${hostId}:${workspace.commonDir}:${stack.key}:${kept[0]!.branch.name}`
+              : `${hostId}:${workspace.commonDir}:${stack.key}`,
           // Branches are listed top first; the bottom merges first.
           position: kept.length - index,
           size: kept.length,
@@ -345,7 +348,8 @@ function pickLocal(a: ChangeRow, b: ChangeRow): ChangeRow {
   const stackA = a.stack?.size ?? 0;
   const stackB = b.stack?.size ?? 0;
   if (stackA !== stackB) return stackA > stackB ? a : b;
-  return a.hostId <= b.hostId ? a : b;
+  if (a.hostId !== b.hostId) return a.hostId < b.hostId ? a : b;
+  return (a.stack?.id ?? "") <= (b.stack?.id ?? "") ? a : b;
 }
 
 function maxTimestamp(a: string | null, b: string | null): string | null {

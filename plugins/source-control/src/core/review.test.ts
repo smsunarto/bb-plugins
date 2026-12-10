@@ -384,4 +384,88 @@ describe("mergeChanges reliability", () => {
     expect("rows" in group).toBe(false);
     expect("key" in group && group.key).toBe(S2);
   });
+
+  test("forked plain-git worktrees sharing a bottom branch keep distinct StackGroups and unwrap 1-branch forks", () => {
+    const mkBranch = (name: string): Branch => ({
+      name,
+      head: "a".repeat(40),
+      remote: null,
+      status: "unpushed",
+      push: "push",
+      ahead: 1,
+      behind: 0,
+      newUpstream: 0,
+      reviewId: null,
+      commits: [
+        {
+          id: "a".repeat(40),
+          subject: `feat: ${name}`,
+          createdAt: "2026-04-01T00:00:00Z",
+          conflicted: false,
+        },
+      ],
+      moreCommits: 0,
+      upstreamCommits: [],
+    });
+    const makeGitWorkspace = (path: string, names: string[]): WorkspaceValue => ({
+      provider: "git",
+      path,
+      commonDir: "/repo/.git",
+      checkedOut: names[0]!,
+      github: { repo: { owner: "acme", name: "app" }, headOwner: "scott" },
+      uncommitted: [],
+      moreUncommitted: 0,
+      conflicted: [],
+      stacks: [{ key: names.at(-1)!, branches: names.map(mkBranch), assigned: [] }],
+      target: {
+        ref: "origin/main",
+        head: "0".repeat(40),
+        behind: 0,
+        base: null,
+        lastFetched: null,
+      },
+    });
+
+    const mainStack = workspaceRows({
+      hostId: "h1",
+      workspace: makeGitWorkspace("/wt/main", ["scott/top", "scott/mid", "scott/bot"]),
+      forgeOf: () => null,
+      listed: true,
+    });
+    const forkStack = workspaceRows({
+      hostId: "h1",
+      workspace: makeGitWorkspace("/wt/fork", ["scott/audit", "scott/bot"]),
+      forgeOf: () => null,
+      listed: true,
+    });
+
+    const ab = mergeChanges([mainStack, forkStack], "all");
+    const ba = mergeChanges([forkStack, mainStack], "all");
+    expect(ab).toEqual(ba);
+    expect(ab.shelves).toHaveLength(1);
+    const groups = ab.shelves[0]!.groups;
+    const stackGroup = groups.find((entry) => "rows" in entry);
+    const single = groups.find((entry) => !("rows" in entry));
+    expect(stackGroup && "rows" in stackGroup ? stackGroup.rows.map((r) => r.branch) : []).toEqual([
+      "scott/top",
+      "scott/mid",
+      "scott/bot",
+    ]);
+    expect(single && !("rows" in single) ? single.branch : null).toBe("scott/audit");
+
+    // Equal-size forks on the same host also merge order-independently.
+    const forkA = workspaceRows({
+      hostId: "h1",
+      workspace: makeGitWorkspace("/wt/a", ["scott/a", "scott/bot"]),
+      forgeOf: () => null,
+      listed: true,
+    });
+    const forkB = workspaceRows({
+      hostId: "h1",
+      workspace: makeGitWorkspace("/wt/b", ["scott/b", "scott/bot"]),
+      forgeOf: () => null,
+      listed: true,
+    });
+    expect(mergeChanges([forkA, forkB], "all")).toEqual(mergeChanges([forkB, forkA], "all"));
+  });
 });

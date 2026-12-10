@@ -79,7 +79,13 @@ function outcomeOf(result: VcsResult, action: VcsAction, seen: Revision): Outcom
     case "conflict":
       return { kind: "conflict" };
     case "failed":
-      return { kind: "failed", text: describeProblem(result.problem) };
+      return {
+        kind: "failed",
+        text:
+          result.problem.kind === "failed" && result.problem.detail
+            ? result.problem.detail
+            : describeProblem(result.problem),
+      };
   }
 }
 
@@ -400,8 +406,8 @@ function serverConfirmation(
       prompt: (
         <>
           {label} <Name>{branch.name}</Name>? This deletes{" "}
-          {loss.length === 1 ? "the upstream commit" : `the ${loss.length} upstream commits`} shown
-          in this stack from the remote.
+          {loss.length === 1 ? "the upstream commit" : `the ${loss.length} upstream commits`}{" "}
+          {native ? "on this branch" : "shown in this stack"} from the remote.
         </>
       ),
       label,
@@ -574,6 +580,7 @@ export const BranchActions = memo(function BranchActions({
   dispatch,
   prAction,
   prStatus,
+  pushOnly = false,
 }: {
   branch: Branch;
   /** The target head the reader saw, which every write names. */
@@ -595,6 +602,8 @@ export const BranchActions = memo(function BranchActions({
   prAction?: ReactNode;
   /** Status or error below the action row for the pull request action, so it never splits ActionRow. */
   prStatus?: ReactNode;
+  /** Lower branch in a plain-git stack: hide Land, Rename, Delete, and any PR actions. */
+  pushOnly?: boolean;
 }) {
   const [mode, setMode] = useState<Mode>(IDLE);
   const sending = useRef(false);
@@ -603,7 +612,7 @@ export const BranchActions = memo(function BranchActions({
   const pending = running !== null;
   const blocked = hostBlocked ?? (busy && !pending ? "Another action is running" : null);
   const off = busy || hostBlocked !== null;
-  const available = availableFor(branch, landable, pushBlocked);
+  const available = availableFor(branch, pushOnly ? false : landable, pushBlocked);
   const send = (action: VcsAction) => {
     if (sending.current) return;
     sending.current = true;
@@ -619,6 +628,8 @@ export const BranchActions = memo(function BranchActions({
       message: squashMessage(branch.commits.map((commit) => commit.subject)),
       seen: now,
     });
+  const showRow = !pushOnly || available.push !== "none" || Boolean(prAction);
+  if (pushOnly && !asked && !showRow && !outcome && running === null) return null;
   return (
     <div className="flex min-w-0 flex-col gap-2 border-t border-border-hairline px-3 py-2">
       {asked ? (
@@ -633,7 +644,7 @@ export const BranchActions = memo(function BranchActions({
           setMode={setMode}
           send={send}
         />
-      ) : (
+      ) : showRow ? (
         <ActionRow
           branch={branch}
           available={available}
@@ -641,12 +652,13 @@ export const BranchActions = memo(function BranchActions({
           busy={off}
           blocked={blocked}
           prAction={prAction}
+          pushOnly={pushOnly}
           onPush={(force) => send({ kind: "push", branch: branch.name, force, acceptedLoss: [] })}
           onLand={startLand}
           onDelete={() => setMode({ kind: "delete", seen: now })}
           onRename={() => setMode({ kind: "rename", name: branch.name, seen: now })}
         />
-      )}
+      ) : null}
       {!asked ? prStatus : null}
       {hostBlocked && !asked ? (
         <p className="m-0 text-xs leading-4 text-muted-foreground">{hostBlocked}</p>
@@ -858,6 +870,7 @@ function ActionRow({
   busy,
   blocked,
   prAction,
+  pushOnly = false,
   onPush,
   onLand,
   onDelete,
@@ -869,6 +882,7 @@ function ActionRow({
   busy: boolean;
   blocked: string | null;
   prAction: ReactNode;
+  pushOnly?: boolean;
   onPush: (force: boolean) => void;
   onLand: () => void;
   onDelete: () => void;
@@ -914,36 +928,38 @@ function ActionRow({
         </ReasonHint>
       ) : null}
       {prAction}
-      <ReasonHint reason={blocked} className="ms-auto flex shrink-0 items-center gap-2">
-        <CompactButton
-          size="sm"
-          variant="ghost"
-          className={cx("shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
-          disabled={busy}
-          data-host-bound="rename"
-          aria-label={`Rename ${branch.name}`}
-          onClick={onRename}
-        >
-          <Pending pending={running === "rename"} icon="Edit" />
-          Rename
-        </CompactButton>
-        {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
-        <CompactButton
-          size="sm"
-          variant="ghost"
-          className={cx(
-            "shrink-0 text-muted-foreground enabled:hover:text-destructive",
-            COARSE_TARGET_CLASS,
-          )}
-          disabled={busy}
-          data-host-bound="delete"
-          aria-label={`Delete ${branch.name}`}
-          onClick={onDelete}
-        >
-          <Pending pending={running === "delete"} icon="Trash2" />
-          Delete
-        </CompactButton>
-      </ReasonHint>
+      {pushOnly ? null : (
+        <ReasonHint reason={blocked} className="ms-auto flex shrink-0 items-center gap-2">
+          <CompactButton
+            size="sm"
+            variant="ghost"
+            className={cx("shrink-0 text-muted-foreground", COARSE_TARGET_CLASS)}
+            disabled={busy}
+            data-host-bound="rename"
+            aria-label={`Rename ${branch.name}`}
+            onClick={onRename}
+          >
+            <Pending pending={running === "rename"} icon="Edit" />
+            Rename
+          </CompactButton>
+          {/* Apart from the rest and quiet, so it is never the button a hand drifts to. */}
+          <CompactButton
+            size="sm"
+            variant="ghost"
+            className={cx(
+              "shrink-0 text-muted-foreground enabled:hover:text-destructive",
+              COARSE_TARGET_CLASS,
+            )}
+            disabled={busy}
+            data-host-bound="delete"
+            aria-label={`Delete ${branch.name}`}
+            onClick={onDelete}
+          >
+            <Pending pending={running === "delete"} icon="Trash2" />
+            Delete
+          </CompactButton>
+        </ReasonHint>
+      )}
     </div>
   );
 }
