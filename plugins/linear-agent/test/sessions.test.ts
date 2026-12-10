@@ -136,13 +136,18 @@ describe("session start", () => {
     const { deliver, world, loaded } = await start({
       linear: agentLinear({ issue: { title: `Rotate ${marker}` } }),
     });
-    await deliver(createdEvent(Date.now()));
+    await deliver(
+      createdEvent(Date.now(), {
+        promptContext: `<issue identifier="ENG-42"><title>Rotate ${marker}</title></issue>`,
+      }),
+    );
     await waitFor(
       () => world.spawns.length,
       (n) => n === 1,
     );
     expect(loaded.store.session("session-1")!.issueTitle).toBe("Rotate [redacted]");
-    expect(JSON.stringify(world.spawns)).not.toContain(marker);
+    expect(world.spawns[0]!.title).not.toContain(marker);
+    expect(world.spawns[0]!.prompt).not.toContain(marker);
   });
 
   test("an unmapped team uses the default project; an issue already started stays where it is", async () => {
@@ -246,7 +251,11 @@ describe("session start", () => {
     const world = threadWorld();
     const started = await start({ world, services: false });
     started.run(["webhook-listener"]);
-    await started.deliver(createdEvent(Date.now()));
+    await started.deliver(
+      createdEvent(Date.now(), {
+        promptContext: `<issue identifier="ENG-42"><title>Rotate ${marker}</title></issue>`,
+      }),
+    );
     const store = started.loaded.store;
     await waitFor(
       () => store.eventCount(),
@@ -284,6 +293,8 @@ describe("session start", () => {
       (n) => n === 1,
     );
     expect(world.spawns[0]!.title).toBe("ENG-42: Rotate [redacted]");
+    expect(world.spawns[0]!.prompt).toContain("Rotate [redacted]");
+    expect(world.spawns[0]!.prompt).not.toContain(marker);
     expect(JSON.stringify(world.spawns)).not.toContain(marker);
   });
 

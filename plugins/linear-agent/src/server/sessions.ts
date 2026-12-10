@@ -464,7 +464,10 @@ export function sessionWorker(deps: SessionDeps) {
         const title = titleOf(session, deps.secrets());
         const thread = await deps.sdk.threads.spawn({
           projectId,
-          prompt,
+          // Assembled from what Linear sent (the promptContext, the stored
+          // title); redacted whole, so a row or event from before titles were
+          // redacted carries nothing into bb either.
+          prompt: redact(prompt, deps.secrets()),
           title: clip(title ? `${identifier}: ${title}` : identifier, 200),
           environment: {
             type: "host",
