@@ -63,7 +63,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   const controlRef = useRef<HTMLSpanElement>(null);
   const sdk = useSdk();
   const onRefused = (requested: PermissionMode, applied: PermissionMode | null) => {
-    if (routing && providerId) notePermissionRefused(sdk, routing, providerId, requested, applied);
+    if (providerId) notePermissionRefused(sdk, routing, providerId, requested, applied);
   };
   const { error, pick } = usePermissionMode(
     composer,
@@ -76,7 +76,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   // workaround:t3-composer/thread-permission-reset end
 
   const shown = Boolean(
-    editable && routing && providerId && value && (!info || (provider && options?.length)),
+    editable && providerId && value && (!info || (provider && options?.length)),
   );
   // While this picker shows, the stylesheet hides BB's copy in the tray (see app.css).
   useLayoutEffect(

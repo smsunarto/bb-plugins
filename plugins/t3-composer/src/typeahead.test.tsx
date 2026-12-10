@@ -365,14 +365,10 @@ describe("/ command menu", () => {
   });
 
   it.each([
+    // BB's flag decides, not the name or origin.
     { origin: "builtin" as const, name: "compact", submitOnSelect: true, sends: true },
-    { origin: "builtin" as const, name: "clear", submitOnSelect: true, sends: true },
-    { origin: "builtin" as const, name: "goal", submitOnSelect: false, sends: false },
-    { origin: "builtin" as const, name: "loop", submitOnSelect: false, sends: false },
-    { origin: "user" as const, name: "review", submitOnSelect: false, sends: false },
-    // BB's flag decides, not the name: an insert-only /compact inserts, a flagged /rewind sends.
     { origin: "builtin" as const, name: "compact", submitOnSelect: false, sends: false },
-    { origin: "builtin" as const, name: "rewind", submitOnSelect: true, sends: true },
+    { origin: "user" as const, name: "review", submitOnSelect: true, sends: true },
   ])(
     "a click on a $origin /$name command (submitOnSelect $submitOnSelect) sends it: $sends",
     async ({ origin, name, submitOnSelect, sends }) => {

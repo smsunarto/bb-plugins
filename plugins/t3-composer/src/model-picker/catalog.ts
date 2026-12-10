@@ -484,10 +484,10 @@ function dropJoinedModels(
  * `RouteEligibility.requested`).
  */
 function listedProviders(
-  routing: CatalogRouting | null,
+  routing: CatalogRouting,
   selectedProviderId: string | null,
 ): readonly CatalogProvider[] | null {
-  const record = routing ? eligibility.get(routingKey(routing)) : undefined;
+  const record = eligibility.get(routingKey(routing));
   if (!record || record.epoch !== epoch) return null;
   const view = selectedProviderId ?? "";
   const cached = record.views.get(view);
@@ -549,7 +549,7 @@ const pendingEnvironments = new Set<string>();
 
 /**
  * Learns the machine a routing reads, once, so only that machine's changes re-read it. Until
- * it is known, or if the lookup fails, every machine's change does.
+ * it is known every machine's change does, and each such change retries a failed lookup.
  */
 function resolveRoutingHost(sdk: PluginBrowserBbSdk, routing: CatalogRouting) {
   if (routingHostId(routing) !== null) return;
@@ -616,6 +616,8 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
     event: "host:changed",
     callback: (event) => {
       if (!event.changes.includes("host-connected")) return;
+      // A lookup that failed is retried here, so later changes on other machines skip it.
+      for (const entry of watched.values()) resolveRoutingHost(sdk, entry.routing);
       const onHost = (routing: CatalogRouting) => {
         const hostId = routingHostId(routing);
         return hostId === null || event.id === undefined || hostId === event.id;
@@ -827,7 +829,7 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
     [sdk, routing, selectedProviderId],
   );
 
-  useRetry(sdk, enabled ? routing : null, selectedProviderId);
+  useRetry(sdk, routing, selectedProviderId);
 
   return {
     providers,
@@ -869,13 +871,12 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
  */
 function useRetry(
   sdk: PluginBrowserBbSdk,
-  routing: CatalogRouting | null,
+  routing: CatalogRouting,
   selectedProviderId: string | null,
 ) {
-  const selectedCatalog =
-    routing && selectedProviderId
-      ? catalogs.get(catalogKey(routing, selectedProviderId))
-      : undefined;
+  const selectedCatalog = selectedProviderId
+    ? catalogs.get(catalogKey(routing, selectedProviderId))
+    : undefined;
   const nextRetryAt =
     selectedCatalog?.status === "error"
       ? retryAt(selectedCatalog.fetchedAt, selectedCatalog.failures)
@@ -883,9 +884,7 @@ function useRetry(
   useEffect(() => {
     if (nextRetryAt === null) return;
     const retry = () => {
-      if (routing && selectedProviderId) {
-        load(sdk, routing, selectedProviderId, { retryErrors: true });
-      }
+      if (selectedProviderId) load(sdk, routing, selectedProviderId, { retryErrors: true });
     };
     let visibilityListener: (() => void) | null = null;
     const timer = setTimeout(() => {

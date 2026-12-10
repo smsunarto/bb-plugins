@@ -99,7 +99,7 @@ import {
   COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY,
   ComposerEditorSlot,
 } from "./ComposerEditorSlot";
-import { submitBlocker } from "./composer-submit-gate";
+import { canRunAction } from "./composer-submit-gate";
 import {
   handlePromptEditorPaste,
   promptActionCommandFromAction,
@@ -1625,16 +1625,13 @@ export function PromptBoxInternal({
     isSubmitting,
     voiceActive: showVoiceActionGroup,
     disabled: submitDisabled,
-    disabledReason: submitDisabledReason,
   };
-  const primaryBlocker = submitBlocker(primarySubmitAction, submitContext);
-  const canPrimarySubmit = primaryBlocker === null;
+  const canPrimarySubmit = canRunAction(primarySubmitAction, submitContext);
   const canSubmit = hasSubmittableInput && canPrimarySubmit;
   const canSubmitVoiceTranscript =
-    hasSubmittableInput &&
-    submitBlocker(primarySubmitAction, submitContext, { allowVoice: true }) === null;
+    hasSubmittableInput && canRunAction(primarySubmitAction, submitContext, { allowVoice: true });
   const canModifierSubmit =
-    modifierSubmitAction !== null && submitBlocker(modifierSubmitAction, submitContext) === null;
+    modifierSubmitAction !== null && canRunAction(modifierSubmitAction, submitContext);
   // bb computes run, submit and upload state itself since 0.51; the box reports only its layout.
   const composerEditorState = useMemo<ExperimentalComposerEditorState>(
     () => ({ layout: composerLayout }),

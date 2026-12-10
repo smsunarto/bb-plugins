@@ -7,8 +7,10 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerDraftSnapshot,
   ComposerSelection,
+  ExperimentalComposerEditor,
   ExperimentalComposerHistory,
   ExperimentalComposerInput,
+  ExperimentalComposerRootProps,
   ExperimentalComposerRendererApi,
   ExperimentalFailedVoiceRecordingsProps,
   PluginComposerScope,
@@ -27,12 +29,20 @@ import * as catalogStore from "./model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
 
+/** Each editor the composer hands bb's ComposerRoot, newest last. */
+const editorReports = vi.hoisted(() => [] as ExperimentalComposerEditor[]);
+
 // The SDK harness draws other plugins' actions as nothing; mark where BB's group mounts.
 // Its failed-recordings list has no buttons; draw BB's Discard so a press can reach one.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const ComposerRoot = sdk.experimental_ComposerRoot;
   return {
     ...sdk,
+    experimental_ComposerRoot: (props: ExperimentalComposerRootProps) => {
+      editorReports.push(props.editor);
+      return <ComposerRoot {...props} />;
+    },
     experimental_FailedVoiceRecordings: (props: ExperimentalFailedVoiceRecordingsProps) => (
       <ul>
         {props.recordings.map((recording) => (
@@ -198,6 +208,17 @@ describe("T3 composer SDK integration", () => {
       await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
       fireEvent.click(submit);
       expect(run).toHaveBeenCalledOnce();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("reports only its layout to bb, which computes run, submit and upload state", async () => {
+    editorReports.length = 0;
+    const { slot } = await mountComposer({}, undefined, { text: "Fix the bug" });
+    try {
+      await waitFor(() => expect(editorReports.length).toBeGreaterThan(0));
+      for (const editor of editorReports) expect(Object.keys(editor.state)).toEqual(["layout"]);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -1838,12 +1859,9 @@ describe("setting keywords", () => {
       const server = bb();
       const { slot, renderer } = await mountComposer(
         {},
-        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-        pickerOptions(OPUS_HIGH, {
-          ...server.sdk,
-          // The thread's machine, whose providers vouch for the stars a word might name.
-          threads: { get: async () => ({ id: "t1", environmentId: "env-t1" }) },
-        }),
+        // The thread's machine, whose providers vouch for the stars a word might name.
+        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: "env-t1" },
+        pickerOptions(OPUS_HIGH, server.sdk),
       );
       try {
         await listsLoad();
@@ -2679,15 +2697,11 @@ describe("providers the model picker offers", () => {
   });
 
   it("shows core's selection for an existing thread whose provider is disabled, as bb's picker does", async () => {
-    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }], {
-      threads: {
-        get: async () => ({ id: "t-on-codex", environmentId: "env-on-codex", providerId: "codex" }),
-      },
-    });
+    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
     // BB's composer hands the thread its first enabled provider instead: OPUS_HIGH.
     const { slot } = await mountComposer(
       {},
-      { kind: "thread", threadId: "t-on-codex", projectId: "p1", environmentId: null },
+      { kind: "thread", threadId: "t-on-codex", projectId: "p1", environmentId: "env-on-codex" },
       options,
     );
     try {
