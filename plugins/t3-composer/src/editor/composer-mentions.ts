@@ -85,34 +85,12 @@ export function isBuiltinHandoff(
   return isBuiltinSlashCommand(command, trigger) && command.name === "handoff";
 }
 
-/**
- * BB's standalone built-in commands that execute immediately when picked from the `/` menu,
- * for hosts older than BB 0.51.0 that do not send `submitOnSelect`.
- * Mirrors `BUILT_IN_PROVIDER_COMMANDS` in
- * `apps/server/src/services/threads/provider-command-typeahead.ts` (`clear`, `compact`) and
- * `THREAD_HANDOFF_COMMAND_SUGGESTION` in
- * `packages/client-core/src/prompt/thread-handoff-request.ts` (`handoff`).
- * Live provider slash commands (such as Claude Code's `/goal` and `/loop`) also carry
- * `origin: "builtin"` so they group under Commands, but expect the user to type after them.
- */
-const IMMEDIATE_BUILTIN_COMMANDS: ReadonlySet<string> = new Set(["clear", "compact", "handoff"]);
-
-/**
- * BB 0.51.0 (SDK 0.6.210, get-bb/bb#8304) marks each command suggestion with `submitOnSelect`.
- * The pinned SDK types predate it, so read it from the object; `undefined` means an older host.
- */
-function hostSubmitOnSelect(command: object): boolean | undefined {
-  if (!("submitOnSelect" in command)) return undefined;
-  return typeof command.submitOnSelect === "boolean" ? command.submitOnSelect : undefined;
-}
-
-export function isImmediateBuiltinCommand(
-  command: Pick<ExperimentalComposerCommandSuggestion, "name" | "origin" | "source">,
+/** Whether picking `command` from the `/` menu sends it at once, as bb's `/clear`, `/compact` and `/handoff` do. */
+export function submitsOnSelect(
+  command: Pick<ExperimentalComposerCommandSuggestion, "submitOnSelect">,
   trigger: ExperimentalComposerCommandTrigger,
 ): boolean {
-  const submitOnSelect = hostSubmitOnSelect(command);
-  if (submitOnSelect !== undefined) return trigger === "/" && submitOnSelect;
-  return isBuiltinSlashCommand(command, trigger) && IMMEDIATE_BUILTIN_COMMANDS.has(command.name);
+  return trigger === "/" && command.submitOnSelect;
 }
 
 export function commandMentionTarget(

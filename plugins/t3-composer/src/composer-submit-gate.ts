@@ -33,19 +33,3 @@ export function submitBlocker(
   if (action.requiresInput && !ctx.hasSubmittableInput) return { by: "empty" };
   return null;
 }
-
-export function describeSubmitBlocker(blocker: SubmitBlocker | null): string | null {
-  if (blocker === null) return null;
-  switch (blocker.by) {
-    case "attaching":
-      return "Uploading attachments...";
-    case "disabled":
-      return blocker.reason ?? "This composer can't submit right now.";
-    case "voice":
-      return "Finish voice input first.";
-    case "submitting":
-      return "Submitting...";
-    case "empty":
-      return "Type a message first.";
-  }
-}

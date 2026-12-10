@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ExperimentalComposerAction } from "@get-bb/plugin-sdk/app";
 import {
-  describeSubmitBlocker,
   submitBlocker,
   type ComposerSubmitContext,
+  type SubmitBlocker,
 } from "./composer-submit-gate";
 
 const send: ExperimentalComposerAction = {
@@ -32,32 +32,32 @@ const everything: ComposerSubmitContext = {
 };
 
 describe("submitBlocker", () => {
-  it.each<[string, ComposerSubmitContext, string | null]>([
+  it.each<[string, ComposerSubmitContext, SubmitBlocker | null]>([
     ["lets an idle composer with a draft submit", idle, null],
-    ["reports uploads before anything else", everything, "Uploading attachments..."],
+    ["reports uploads before anything else", everything, { by: "attaching" }],
     [
       "reports the host's reason before voice, submitting and an empty draft",
       { ...everything, isAttaching: false },
-      "Pick a project first.",
+      { by: "disabled", reason: "Pick a project first." },
     ],
     [
       "does not ask for input when the host disables without a reason",
       { ...everything, isAttaching: false, disabledReason: undefined },
-      "This composer can't submit right now.",
+      { by: "disabled", reason: undefined },
     ],
     [
       "reports voice input before submitting and an empty draft",
       { ...everything, isAttaching: false, disabled: false },
-      "Finish voice input first.",
+      { by: "voice" },
     ],
     [
       "reports submitting before an empty draft",
       { ...everything, isAttaching: false, disabled: false, voiceActive: false },
-      "Submitting...",
+      { by: "submitting" },
     ],
-    ["asks for input last", { ...idle, hasSubmittableInput: false }, "Type a message first."],
-  ])("%s", (_name, ctx, reason) => {
-    expect(describeSubmitBlocker(submitBlocker(send, ctx))).toBe(reason);
+    ["asks for input last", { ...idle, hasSubmittableInput: false }, { by: "empty" }],
+  ])("%s", (_name, ctx, blocker) => {
+    expect(submitBlocker(send, ctx)).toEqual(blocker);
   });
 
   it("lets a steer run on an empty draft", () => {
