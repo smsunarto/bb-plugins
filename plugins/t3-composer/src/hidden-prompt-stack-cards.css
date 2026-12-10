@@ -1,6 +1,7 @@
 /* The user's preference (BBP-276): hide bb's passive prompt-stack activity,
  * the background activity card (bb labels it Background agents, Background
- * commands, or Background activity) and the Active child threads card.
+ * commands, Background scripts from bb 0.52, or Background activity) and the
+ * Active child threads card.
  *
  * Workaround t3-composer/hide-prompt-stack-activity. bb 0.51 renders each card
  * as a PromptStackCard <section aria-label> and a direct child of the stack
@@ -21,6 +22,7 @@
 [data-promptbox-shell] > div:first-child > section[aria-label="Background agents"],
 [data-promptbox-shell] > div:first-child > section[aria-label="Background commands"],
 [data-promptbox-shell] > div:first-child > section[aria-label="Background activity"],
+[data-promptbox-shell] > div:first-child > section[aria-label="Background scripts"],
 [data-promptbox-shell]
   > div:first-child
   > section[aria-label="Child threads"]:not(
