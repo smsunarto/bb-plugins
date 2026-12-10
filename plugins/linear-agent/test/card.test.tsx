@@ -162,7 +162,9 @@ describe("linked-issue card", () => {
     // A sibling of the issue button, never inside it.
     expect(screen.getByTestId("linear-issue-segment").contains(retry)).toBe(false);
     fireEvent.click(retry);
-    await screen.findByText("In Progress");
+    await waitFor(() =>
+      expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress"),
+    );
     expect(segment.rpcCalls.filter((c) => c.method === "issueState").length).toBeGreaterThan(1);
   });
 
@@ -173,7 +175,9 @@ describe("linked-issue card", () => {
       pluginId: "linear-agent",
     });
     const button = await screen.findByTestId("linear-issue-segment");
-    await screen.findByText("In Progress");
+    await waitFor(() =>
+      expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress"),
+    );
     expect(button.tagName).toBe("BUTTON");
     expect(button.className).toContain("pointer-coarse:min-h-11");
     expect(button.className).not.toContain("max-md:pointer-coarse");
@@ -183,6 +187,14 @@ describe("linked-issue card", () => {
     expect(title.textContent).toBe(ISSUE.title);
     expect(title.className).toContain("truncate");
     expect(title.className).not.toMatch(/hidden/);
+    // Below md the state is its dot only; its name is the button's description and tooltip.
+    const state = screen.getByTestId("linear-issue-state");
+    expect(state.querySelector(".truncate")?.className).toContain("max-md:hidden");
+    expect(hasSlot(state)).toBe(true);
+    expect(state.className).toContain("max-md:w-[2.375rem]");
+    const described = button.getAttribute("aria-describedby")!;
+    expect(document.getElementById(described)?.textContent).toBe("In Progress");
+    expect(button.getAttribute("title")).toContain("In Progress");
     fireEvent.click(button);
     expect(segment.navigateCalls).toContainEqual(
       expect.objectContaining({ method: "openUrl", url: ISSUE.url }),

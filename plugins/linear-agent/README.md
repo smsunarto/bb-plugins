@@ -299,15 +299,16 @@ Every bb thread gets four tools once a workspace has installed the app (`src/ser
 
 - **Refused** for a thread that is archived, deleted or already linked, an issue outside the granted teams, or while another start runs for the same thread or the same issue (one at a time for each, in process).
 - **Exactly one session.** Before the create, the plugin records a claim with everything the session's row needs, the thread's last event included. One transaction checks that the thread has no session or claim and that no other thread holds a claim on the issue, then writes it, so an issue has one claim at a time. Whichever comes first, the create's answer or Linear's `created` webhook (which carries no `creatorId` for an app-created session), records the row; the other finds it there. A webhook is adopted only when the issue has exactly one claim. The start reports success only when the recorded session is the one Linear created and is on this thread.
-- **Lost answers.** A create refused for certain drops the claim. A create whose answer was lost keeps it for 7 days, so the webhook is still adopted, and the command says the session may exist (`session_may_exist`). Until then no other thread can start a session on that issue; a new start from the same thread replaces the claim.
+- **Lost answers.** A create refused for certain drops the claim. A create whose answer was lost keeps it for 7 days, so the webhook is still adopted, and the command says the session may exist (`session_may_exist`). A new start from the same thread replaces the claim, in the same transaction as its checks.
+- **Known limit: a lost answer holds the issue for 7 days.** Until its claim expires (`CLAIM_TTL_MS`), no other thread can start a session on that issue. There is no shorter TTL or takeover rule yet.
 
 ## Linked-issue card
 
-A thread linked to a session shows its issue in the thread's context card: the identifier, the title, and the issue's state with a colored dot; a click opens the issue in Linear (`src/app/linked-issue.tsx`). Above the composer, where bb shows thread segments, the same reads as one line, the title truncating; every control there is 44 px tall wherever the pointer is coarse.
+A thread linked to a session shows its issue in the thread's context card: the identifier, the title, and the issue's state with a colored dot; a click opens the issue in Linear (`src/app/linked-issue.tsx`). Above the composer, where bb shows thread segments, the same reads as one line, the title truncating; every control there is 44 px tall wherever the pointer is coarse. Below md the state shows as its colored dot only, so the title gets the room; the state's name is the button's accessible description and tooltip.
 
 - **Link.** From bb's own data, with no Linear call. A thread with no session renders nothing; bb still mounts the card row's component for it, since the SDK has no visibility gate for card rows (the banner segment has one).
 - **State.** Read from Linear when the card shows, admitted as a streamed post. One read per workspace and issue serves every thread on it, for a minute; a tool's update and the move when a session starts drop it and refresh every card on the issue. A failed read is not cached.
-- **One width.** The state sits in a fixed-width slot whether it is loading (a placeholder), loaded, stale (`(stale)` after a failed refresh) or unavailable, so nothing beside it moves. Unavailable (never read, or the RPC itself failed) offers a retry.
+- **One width.** The state sits in a fixed-width slot whether it is loading (a placeholder), loaded, stale (`(stale)` after a failed refresh) or unavailable, so nothing beside it moves. Unavailable (never read, or the RPC itself failed) offers a retry. Below md the dot's slot and its gap make 44 px, the width of the icon-only retry there.
 
 ## Development
 

@@ -26,6 +26,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@bb-plugins/ui/utils";
+import { useId } from "react";
 import { contract, type IssueStateRead, type LinkedIssue } from "../shared/contract.ts";
 
 export const ISSUE_ICON = "linear-agent/issue";
@@ -81,6 +82,14 @@ export function stateView(query: Pick<StateQuery, "data" | "error" | "isLoading"
  */
 export const STATE_SLOT = "w-[5.5rem] shrink-0";
 
+/**
+ * Below md the banner pill keeps its state to the dot, in a slot that with
+ * its gap makes 44 px, the Retry button's width, so the title keeps one
+ * width there too and gets what the state name would have taken.
+ */
+const COMPACT_SLOT = "max-md:w-[2.375rem] max-md:justify-center";
+const COMPACT_RETRY = "max-md:w-11 max-md:mx-0 max-md:justify-center";
+
 export function useLinkedIssueVisible({
   threadId,
 }: ExperimentalThreadContextSegmentInput): boolean {
@@ -91,9 +100,12 @@ export function useLinkedIssueVisible({
 export function IssueStateLabel({
   view,
   className,
+  dotBelowMd = false,
 }: {
   view: Exclude<StateView, { kind: "unavailable" }>;
   className?: string;
+  /** Below md, the dot only; the name is the caller's accessible description. */
+  dotBelowMd?: boolean;
 }) {
   if (view.kind === "loading") {
     return (
@@ -115,7 +127,7 @@ export function IssueStateLabel({
       title={read.stale ? `Last known state; ${read.error ?? "the latest read failed"}` : label}
     >
       <StatusDot tone={toneOf(read.state.type)} size="sm" />
-      <span className="truncate">{label}</span>
+      <span className={cn("truncate", dotBelowMd && "max-md:hidden")}>{label}</span>
     </span>
   );
 }
@@ -125,10 +137,13 @@ function RetryState({
   reason,
   onRetry,
   className,
+  iconBelowMd = false,
 }: {
   reason: string;
   onRetry: () => void;
   className?: string;
+  /** Below md, the icon only, in a 44 px button. */
+  iconBelowMd?: boolean;
 }) {
   return (
     <button
@@ -147,7 +162,7 @@ function RetryState({
       )}
     >
       <Icon name="RotateCcw" className="size-3.5 shrink-0" aria-hidden />
-      <span className="truncate">Retry</span>
+      <span className={cn("truncate", iconBelowMd && "max-md:hidden")}>Retry</span>
     </button>
   );
 }
@@ -206,8 +221,15 @@ export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadCon
   const issue = useLinkedIssue(threadId);
   const state = useIssueState(threadId, issue != null);
   const navigate = useBbNavigate();
+  const describedBy = useId();
   if (issue == null) return null;
   const view = stateView(state);
+  const stateText =
+    view.kind === "state"
+      ? `${view.read.state.name}${view.read.stale ? " (stale)" : ""}`
+      : view.kind === "unavailable"
+        ? "State unavailable"
+        : "Loading the state";
   return (
     <span
       data-bb-plugin="linear-agent"
@@ -220,10 +242,12 @@ export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadCon
       <button
         type="button"
         data-testid="linear-issue-segment"
-        title={`${issueLabel(issue)} — open in Linear`}
+        title={`${issueLabel(issue)} · ${stateText} — open in Linear`}
+        // Below md the state shows as a dot only; its name stays readable here.
+        aria-describedby={describedBy}
         onClick={() => navigate.openUrl(issue.url)}
         className={cn(
-          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs leading-4 whitespace-nowrap",
+          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs leading-4 whitespace-nowrap max-md:pr-0",
           "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
           // A finger needs 44 px, whatever the viewport.
           "pointer-coarse:min-h-11 pointer-coarse:text-[13px]",
@@ -239,14 +263,23 @@ export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadCon
           </span>
         ) : null}
         {view.kind === "unavailable" ? null : (
-          <IssueStateLabel view={view} className="text-muted-foreground" />
+          <IssueStateLabel
+            view={view}
+            className={cn("text-muted-foreground", COMPACT_SLOT)}
+            dotBelowMd
+          />
         )}
       </button>
+      {/* A hidden node still names the button's description. */}
+      <span id={describedBy} hidden>
+        {stateText}
+      </span>
       {view.kind === "unavailable" ? (
         <RetryState
           reason={view.reason}
           onRetry={() => void state.refetch()}
-          className="mr-2 ml-1.5 pointer-coarse:text-[13px]"
+          className={cn("mr-2 ml-1.5 pointer-coarse:text-[13px]", COMPACT_RETRY)}
+          iconBelowMd
         />
       ) : null}
     </span>
