@@ -133,7 +133,7 @@ export const KIND_LABEL: Record<EnvironmentKind, string> = {
   checkout: "Project checkout",
   worktree: "Worktree",
   "managed-worktree": "Managed worktree",
-  personal: "Personal workspace",
+  personal: "Personal folder",
   folder: "Folder",
   other: "Environment",
 };
@@ -149,7 +149,7 @@ export const LIFE_LABEL: Record<EnvironmentLife, string | null> = {
 
 /** The last segment of a workspace path ("orbit-web"), or null. */
 export function folderName(path: string | null): string | null {
-  return path?.split(/[\\/]/).filter((segment) => segment !== "").pop() ?? null;
+  return path?.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || null;
 }
 
 /** What names an environment in a row: its branch, else its name, else its folder, else its id. */
