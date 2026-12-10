@@ -19,13 +19,21 @@
  * answer may still have created the session. The claim then stays, so its
  * `created` webhook is adopted when it comes, and the caller is told the
  * session may exist.
+ *
+ * One start at a time per thread and per issue, held in process for the
+ * whole start: a second one fails at once. The claim itself is checked and
+ * written in one transaction (session-store.ts `putClaim`), and an issue
+ * holds one claim at a time, so a `created` webhook can only be adopted by
+ * the start that made it. A start reports success only when the session bb
+ * recorded is the one Linear created and is on this thread.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
-import { type IssueApi, type IssueError, issueRef } from "./issue-api.ts";
+import { redact } from "./activities.ts";
+import { type IssueApi, type IssueError, type IssueScope, issueRef } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
-import type { SessionClaim, SessionRow } from "./session-store.ts";
-import { threadUrl } from "./sessions.ts";
+import type { ClaimOutcome, SessionClaim, SessionRow } from "./session-store.ts";
+import { CLAIM_TTL_MS, threadUrl } from "./sessions.ts";
 import { bbBaseUrl, type Settings } from "./settings.ts";
 import { errorText } from "./steps.ts";
 import type { Store } from "./store.ts";
@@ -62,7 +70,15 @@ export interface OutboundDeps {
   appUrl: () => string | null;
   /** Starts mirroring a session's thread and refreshes its card (session-runtime.ts). */
   track: (session: SessionRow) => void;
+  /** Values that must never reach a caller: settings secrets and every token. */
+  secrets: () => readonly string[];
 }
+
+/** The result with Linear's text in it (the title, Linear's messages) redacted: agents run this. */
+const redacted = (result: StartResult, secrets: readonly string[]): StartResult =>
+  result.ok
+    ? { ...result, issue: { ...result.issue, title: redact(result.issue.title, secrets) } }
+    : { ...result, error: redact(result.error, secrets) };
 
 export function outboundSessions(deps: OutboundDeps) {
   const { store, issues, now } = deps;
@@ -127,6 +143,18 @@ export function outboundSessions(deps: OutboundDeps) {
     error._tag === "LinearUnauthorized" ||
     (error._tag === "LinearGraphqlError" && error.status < 500);
 
+  /** Why a claim was refused, for the caller. */
+  const claimRefusal = (outcome: Exclude<ClaimOutcome, { ok: true }>, identifier: string) => {
+    switch (outcome.reason) {
+      case "thread-linked":
+        return "This bb thread is already linked to a Linear session; a thread links to one session.";
+      case "thread-claimed":
+        return "Another start for this thread is in flight; try again shortly.";
+      case "issue-claimed":
+        return `bb thread ${outcome.other.threadId} started a Linear session on ${identifier} that Linear has not confirmed yet; bb links it to that thread if Linear announces it. Start one here once that start is settled: \`bb linear status\` shows it.`;
+    }
+  };
+
   /** Creates the session for `claim` and records it; the claim stays when the outcome is unknown. */
   const create = async (
     claim: SessionClaim,
@@ -148,9 +176,21 @@ export function outboundSessions(deps: OutboundDeps) {
     }
     const session = created.success;
     const sessionUrl = session.url ?? null;
-    store.insertOutboundSession({ sessionId: session.id, sessionUrl }, claim, now());
+    const outcome = store.insertOutboundSession(
+      { sessionId: session.id, sessionUrl },
+      claim,
+      now(),
+    );
     const row = store.session(session.id);
-    if (row?.threadId === claim.threadId) deps.track(row);
+    if (outcome === "thread-taken" || row === null || row.threadId !== claim.threadId) {
+      // Never adopted for another thread: this claim is spent either way.
+      store.dropClaim(claim.threadId);
+      return {
+        ok: false,
+        error: `Linear created the session ${session.id} on ${issue.identifier}, but bb has ${outcome === "thread-taken" ? "this thread linked to another session" : "that session on another thread"}, so it is not linked here. \`bb linear status\` shows what each thread is linked to.`,
+      };
+    }
+    if (outcome === "inserted") deps.track(row);
     return {
       ok: true,
       sessionId: session.id,
@@ -159,7 +199,11 @@ export function outboundSessions(deps: OutboundDeps) {
     };
   };
 
-  return async function start(input: StartInput, run: Run): Promise<StartResult> {
+  /** Threads and `org:issue` keys with a start running in this process. */
+  const threads = new Set<string>();
+  const issuesStarting = new Set<string>();
+
+  const startLocked = async (input: StartInput, run: Run): Promise<StartResult> => {
     const { threadId } = input;
     const checked = precheck(input);
     if ("error" in checked) return { ok: false, error: checked.error };
@@ -174,7 +218,31 @@ export function outboundSessions(deps: OutboundDeps) {
       return { ok: false, error: describeFailure(scoped.failure, false) };
     }
     const issue = scoped.success;
+    // Keyed by the issue's id, so ENG-42 and its UUID are one issue.
+    const issueKey = `${organizationId}:${issue.id}`;
+    if (issuesStarting.has(issueKey)) {
+      return {
+        ok: false,
+        error: `Another bb thread is starting a Linear session on ${issue.identifier}; try again once it finishes.`,
+      };
+    }
+    issuesStarting.add(issueKey);
+    try {
+      return await claimAndCreate(input, checked.lostClaim, organizationId, thread, issue, run);
+    } finally {
+      issuesStarting.delete(issueKey);
+    }
+  };
 
+  const claimAndCreate = async (
+    input: StartInput,
+    lostClaim: boolean,
+    organizationId: string,
+    thread: ThreadResponse,
+    issue: IssueScope,
+    run: Run,
+  ): Promise<StartResult> => {
+    const { threadId } = input;
     let cursorSeq: number;
     try {
       cursorSeq = await lastSeq(threadId);
@@ -183,7 +251,7 @@ export function outboundSessions(deps: OutboundDeps) {
     }
     // A lost earlier attempt's claim is replaced; its webhook, if it comes,
     // finds this thread linked and is left alone.
-    if (checked.lostClaim) store.dropClaim(threadId);
+    if (lostClaim) store.dropClaim(threadId);
     const claim: SessionClaim = {
       threadId,
       organizationId,
@@ -197,9 +265,23 @@ export function outboundSessions(deps: OutboundDeps) {
       cursorSeq,
       createdAt: now(),
     };
-    if (!store.putClaim(claim)) {
-      return { ok: false, error: "Another start for this thread is in flight; try again shortly." };
-    }
+    const claimed = store.putClaim(claim, now() - CLAIM_TTL_MS);
+    if (!claimed.ok) return { ok: false, error: claimRefusal(claimed, issue.identifier) };
     return create(claim, issue, run);
+  };
+
+  return async function start(input: StartInput, run: Run): Promise<StartResult> {
+    if (threads.has(input.threadId)) {
+      return {
+        ok: false,
+        error: "A Linear session start for this thread is already running; wait for it.",
+      };
+    }
+    threads.add(input.threadId);
+    try {
+      return redacted(await startLocked(input, run), deps.secrets());
+    } finally {
+      threads.delete(input.threadId);
+    }
   };
 }

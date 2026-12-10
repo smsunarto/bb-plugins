@@ -3,7 +3,8 @@
  * records each migration's hash and refuses a changed one, so every earlier
  * build's statements must stay a prefix of MIGRATIONS: main at ef3ba7d (15
  * statements) and the first phase 3 commit, 862c43e (8 more, copied below
- * verbatim).
+ * verbatim), and main before phase 5 at d31f8970b (45 statements, frozen in
+ * fixtures/migrations-p4.json).
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,11 +12,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, test } from "vitest";
 import { MIGRATIONS, openStore } from "../src/server/store.ts";
+import P4_MIGRATIONS from "./fixtures/migrations-p4.json" with { type: "json" };
 import { startPlugin } from "./session-fixtures.ts";
 
 const MAIN_COUNT = 15;
-/** Statements on main before phase 5 (BBP-327) appended its two. */
-const P4_COUNT = 45;
 const FIRST_P3 = [
   `ALTER TABLE agent_sessions ADD COLUMN inbox_due_at INTEGER`,
   `ALTER TABLE agent_sessions ADD COLUMN turn_start_seq INTEGER`,
@@ -107,8 +107,9 @@ describe("migrations upgrade in place (round 2, B8)", () => {
   });
 
   test("a phase 4 database upgrades: its sessions read as Linear's, and claims start empty", async () => {
-    expect(MIGRATIONS).toHaveLength(P4_COUNT + 2);
-    const { db, storage } = await databaseAt(MIGRATIONS.slice(0, P4_COUNT));
+    // Each phase 4 statement is still there, unchanged and in order.
+    expect(MIGRATIONS.slice(0, P4_MIGRATIONS.length)).toEqual(P4_MIGRATIONS);
+    const { db, storage } = await databaseAt(P4_MIGRATIONS);
     db.prepare(
       `INSERT INTO agent_sessions (session_id, organization_id, event_seq, webhook_timestamp,
         state, created_at, updated_at) VALUES ('s', 'org-1', 1, 1, 'running', 1, 1)`,

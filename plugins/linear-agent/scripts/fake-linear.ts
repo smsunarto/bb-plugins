@@ -12,7 +12,7 @@
  *
  * It also answers what bb threads send through the plugin (phase 5): issue
  * reads, comments, updates, creates and `agentSessionCreateOnIssue`, which
- * answers a new session id `sess-e2e-<n>`. The workspace grants its one team.
+ * answers a new session id `sess-e2e-<run>-<n>`, unique across restarts. The workspace grants its one team.
  *
  * FAKE_LINEAR_TEAM sets the issue's team key (default ENG), and
  * FAKE_LINEAR_CONFIDENCE the confidence of its one repository suggestion
@@ -32,18 +32,31 @@ let issueState = { id: "state-todo", type: "unstarted" };
 const STATES = [
   { id: "state-backlog", name: "Backlog", type: "backlog", color: "#bec2c8" },
   { id: "state-todo", name: "Todo", type: "unstarted", color: "#e2e2e2" },
-  { id: "state-progress", name: "In Progress", type: "started", color: "#f2c94c" },
+  // FAKE_LINEAR_PROGRESS_NAME: a long workflow state name, for the card's width checks.
+  {
+    id: "state-progress",
+    name: process.env.FAKE_LINEAR_PROGRESS_NAME ?? "In Progress",
+    type: "started",
+    color: "#f2c94c",
+  },
   { id: "state-review", name: "In Review", type: "started", color: "#0f783c" },
   { id: "state-done", name: "Done", type: "completed", color: "#5e6ad2" },
 ];
 const TEAM = { id: "team-eng", key: process.env.FAKE_LINEAR_TEAM ?? "ENG", name: "Engineering" };
-const ISSUE = { id: "issue-e2e", identifier: "ENG-42", title: "Fix the login redirect" };
+// FAKE_LINEAR_TITLE: a long issue title, for the card's truncation checks.
+const ISSUE = {
+  id: "issue-e2e",
+  identifier: "ENG-42",
+  title: process.env.FAKE_LINEAR_TITLE ?? "Fix the login redirect",
+};
 const URL_BASE = "https://linear.app/e2e/issue";
 const state = () => {
   const found = STATES.find((s) => s.id === issueState.id) ?? STATES[1]!;
   return { name: found.name, type: found.type, color: found.color };
 };
 let sessions = 0;
+/** Tells this run's sessions from an earlier run's, which the test instance may still hold. */
+const RUN = Date.now().toString(36);
 let created = 0;
 const comments: Array<{ id: string; body: string }> = [];
 const known = (ref: unknown) => ref === ISSUE.id || ref === ISSUE.identifier;
@@ -83,7 +96,7 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
           issue: {
             id: variables.id,
             identifier: "ENG-42",
-            title: "Fix the login redirect",
+            title: ISSUE.title,
             branchName: "e2e/eng-42-fix-login",
             state: issueState,
             labels: { nodes: [] },
@@ -132,7 +145,9 @@ function graphql(op: string, variables: Record<string, unknown>): unknown {
 function issueOp(op: string, variables: Record<string, unknown>): unknown {
   switch (op) {
     case "GrantedTeams":
-      return { data: { teams: { nodes: [TEAM] } } };
+      return {
+        data: { teams: { nodes: [TEAM], pageInfo: { hasNextPage: false, endCursor: null } } },
+      };
     case "IssueState":
       if (!known(variables.id)) return notFound;
       return { data: { issue: { ...ISSUE, url: `${URL_BASE}/ENG-42`, state: state() } } };
@@ -151,7 +166,9 @@ function issueOp(op: string, variables: Record<string, unknown>): unknown {
       return { data: { team: { ...TEAM, states: { nodes: STATES } } } };
     case "TeamLabels":
       return {
-        data: { issueLabels: { nodes: [{ id: "label-bug", name: "Bug", isGroup: false }] } },
+        data: {
+          issueLabels: { nodes: [{ id: "label-bug", name: "Bug", isGroup: false, team: null }] },
+        },
       };
     case "FindUser":
       return { data: { users: { nodes: [] } } };
@@ -172,7 +189,8 @@ function issueOp(op: string, variables: Record<string, unknown>): unknown {
             parent: null,
             children: { nodes: [], pageInfo: { hasNextPage: false } },
             comments: {
-              nodes: comments.map((c) => ({
+              // Newest first, as Linear answers `first`.
+              nodes: comments.toReversed().map((c) => ({
                 id: c.id,
                 body: c.body,
                 createdAt: new Date().toISOString(),
@@ -180,7 +198,7 @@ function issueOp(op: string, variables: Record<string, unknown>): unknown {
                 botActor: { name: "bb" },
                 parent: null,
               })),
-              pageInfo: { hasPreviousPage: false },
+              pageInfo: { hasNextPage: false },
             },
           },
         },
@@ -226,7 +244,7 @@ function issueOp(op: string, variables: Record<string, unknown>): unknown {
     }
     case "AgentSessionCreateOnIssue": {
       sessions += 1;
-      const id = `sess-e2e-${sessions}`;
+      const id = `sess-e2e-${RUN}-${sessions}`;
       return {
         data: {
           agentSessionCreateOnIssue: {

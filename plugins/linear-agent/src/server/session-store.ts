@@ -381,6 +381,12 @@ function eventQueries(db: () => Database) {
  * Claims (`SessionClaim`): sessions bb is creating on an issue for one of its
  * threads (outbound.ts), and recording the session Linear made for one.
  */
+/** Why putClaim refused: the thread is taken, or another thread holds the issue. */
+export type ClaimOutcome =
+  | { ok: true }
+  | { ok: false; reason: "thread-linked" | "thread-claimed" }
+  | { ok: false; reason: "issue-claimed"; other: SessionClaim };
+
 function claimRows(db: () => Database) {
   const claimColumns = `thread_id AS threadId, organization_id AS organizationId,
     issue_id AS issueId, issue_identifier AS issueIdentifier, issue_title AS issueTitle,
@@ -389,30 +395,52 @@ function claimRows(db: () => Database) {
 
   return {
     /**
-     * Records the session bb is about to create for `claim.threadId`. Fails
-     * (returns false) when the thread already has a claim in flight.
+     * Records the session bb is about to create for `claim.threadId`, in one
+     * transaction with the checks that make it the only one: the thread has
+     * no session and no claim, and no other thread holds a claim on the issue
+     * made at or after `since` (a create in flight, or one whose answer was
+     * lost and may still be announced). Adoption (sessions.ts) relies on
+     * that: an issue has at most one claim, the start that made it.
      */
-    putClaim(claim: SessionClaim): boolean {
-      const result = db()
-        .prepare(
-          `INSERT INTO session_claims (thread_id, organization_id, issue_id, issue_identifier,
-            issue_title, team_key, project_id, environment_id, thread_url, cursor_seq, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id) DO NOTHING`,
-        )
-        .run(
-          claim.threadId,
-          claim.organizationId,
-          claim.issueId,
-          claim.issueIdentifier,
-          claim.issueTitle,
-          claim.teamKey,
-          claim.projectId,
-          claim.environmentId,
-          claim.threadUrl,
-          claim.cursorSeq,
-          claim.createdAt,
-        );
-      return result.changes === 1;
+    putClaim(claim: SessionClaim, since: number): ClaimOutcome {
+      const conn = db();
+      return conn.transaction((): ClaimOutcome => {
+        const linked = conn
+          .prepare(`SELECT 1 FROM agent_sessions WHERE thread_id = ?`)
+          .get(claim.threadId);
+        if (linked !== undefined) return { ok: false, reason: "thread-linked" };
+        const own = conn
+          .prepare(`SELECT 1 FROM session_claims WHERE thread_id = ?`)
+          .get(claim.threadId);
+        if (own !== undefined) return { ok: false, reason: "thread-claimed" };
+        const other = conn
+          .prepare(
+            `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
+              AND created_at >= ? LIMIT 1`,
+          )
+          .get(claim.organizationId, claim.issueId, since) as SessionClaim | undefined;
+        if (other !== undefined) return { ok: false, reason: "issue-claimed", other };
+        conn
+          .prepare(
+            `INSERT INTO session_claims (thread_id, organization_id, issue_id, issue_identifier,
+              issue_title, team_key, project_id, environment_id, thread_url, cursor_seq, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            claim.threadId,
+            claim.organizationId,
+            claim.issueId,
+            claim.issueIdentifier,
+            claim.issueTitle,
+            claim.teamKey,
+            claim.projectId,
+            claim.environmentId,
+            claim.threadUrl,
+            claim.cursorSeq,
+            claim.createdAt,
+          );
+        return { ok: true };
+      })();
     },
 
     claim(threadId: string): SessionClaim | null {
@@ -423,16 +451,19 @@ function claimRows(db: () => Database) {
       );
     },
 
-    /** The newest claim on the issue made at or after `since`. */
+    /**
+     * The claim on the issue made at or after `since`, when there is exactly
+     * one (putClaim keeps it so); null for none, or for more than one, which
+     * cannot say whose a session is.
+     */
     claimForIssue(organizationId: string, issueId: string, since: number): SessionClaim | null {
-      return (
-        (db()
-          .prepare(
-            `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
-              AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
-          )
-          .get(organizationId, issueId, since) as SessionClaim | undefined) ?? null
-      );
+      const found = db()
+        .prepare(
+          `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
+            AND created_at >= ? LIMIT 2`,
+        )
+        .all(organizationId, issueId, since) as SessionClaim[];
+      return found.length === 1 ? found[0]! : null;
     },
 
     dropClaim(threadId: string): void {
@@ -443,16 +474,21 @@ function claimRows(db: () => Database) {
      * Records the session Linear created for a claim and removes the claim,
      * in one transaction. The row starts `running` on the claim's thread,
      * due for its first thought; the mirror reads after the claim's cursor.
-     * Returns false when the session was already recorded (the webhook or
-     * the create's answer got there first).
+     * Returns `exists` when the session was already recorded (the webhook or
+     * the create's answer got there first), and `thread-taken`, changing
+     * nothing, when the thread is already linked to another session.
      */
     insertOutboundSession(
       session: { sessionId: string; sessionUrl: string | null },
       claim: SessionClaim,
       now: number,
-    ): boolean {
+    ): "inserted" | "exists" | "thread-taken" {
       const conn = db();
       return conn.transaction(() => {
+        const holder = conn
+          .prepare(`SELECT session_id AS sessionId FROM agent_sessions WHERE thread_id = ?`)
+          .get(claim.threadId) as { sessionId: string } | undefined;
+        if (holder !== undefined && holder.sessionId !== session.sessionId) return "thread-taken";
         const result = conn
           .prepare(
             `INSERT INTO agent_sessions (
@@ -481,7 +517,7 @@ function claimRows(db: () => Database) {
             now,
           );
         conn.prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(claim.threadId);
-        return result.changes === 1;
+        return result.changes === 1 ? "inserted" : "exists";
       })();
     },
   };
@@ -554,6 +590,15 @@ function sessionRows(db: () => Database) {
 
     sessionByThread(threadId: string): SessionRow | null {
       return rows(`${SELECT} WHERE thread_id = ?`, threadId)[0] ?? null;
+    },
+
+    /** The sessions on one issue that have a thread: the readers of its linked-issue card. */
+    sessionsOnIssue(organizationId: string, issueId: string): SessionRow[] {
+      return rows(
+        `${SELECT} WHERE organization_id = ? AND issue_id = ? AND thread_id IS NOT NULL`,
+        organizationId,
+        issueId,
+      );
     },
 
     /** Applies `changes`; with `whenState`, only while the row is in that state. Returns whether it changed. */

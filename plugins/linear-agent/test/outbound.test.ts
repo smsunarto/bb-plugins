@@ -241,6 +241,107 @@ describe("bb linear session start", () => {
     expect(bad.stdout + bad.stderr).toMatch(/is not a Linear issue identifier/);
   });
 
+  test("two starts on one issue at once: the second fails, and the webhook goes to the first", async () => {
+    const world = worldWithHistory();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const creating: string[] = [];
+    const linear = agentLinear({
+      onSessionCreate: async (session) => {
+        creating.push(session.id);
+        await held;
+      },
+    });
+    const started = await start({ world, linear });
+    const first = cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    await waitFor(
+      () => creating.length,
+      (n) => n === 1,
+    );
+    const second = await cli(started, ["ENG-42", "--thread", "thr_two", "--json"]);
+    expect(second.stdout + second.stderr).toMatch(
+      /Another bb thread is starting a Linear session on ENG-42/,
+    );
+    // The webhook comes while the first create waits: it can only be the first start's.
+    await started.deliver(ownCreated("sess-bb-1"));
+    await waitFor(
+      () => started.loaded.store.session("sess-bb-1"),
+      (s) => s !== null,
+    );
+    release();
+    expect((await first).json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    expect(started.loaded.store.session("sess-bb-1")?.threadId).toBe("thr_bb");
+    expect(started.loaded.store.sessionByThread("thr_two")).toBeNull();
+    expect(started.loaded.store.claim("thr_two")).toBeNull();
+    expect(creating).toHaveLength(1);
+  });
+
+  test("two starts on one thread at once: the second fails and nothing more is created", async () => {
+    const world = worldWithHistory();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const creating: string[] = [];
+    const linear = agentLinear({
+      onSessionCreate: async (session) => {
+        creating.push(session.id);
+        await held;
+      },
+    });
+    const started = await start({ world, linear });
+    const first = cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    await waitFor(
+      () => creating.length,
+      (n) => n === 1,
+    );
+    const second = await cli(started, ["OPS-7", "--thread", "thr_bb", "--json"]);
+    expect(second.stdout + second.stderr).toMatch(/start for this thread is already running/);
+    release();
+    expect((await first).json).toMatchObject({ ok: true });
+    const third = await cli(started, ["ENG-42", "--thread", "thr_bb"]);
+    expect(third.stdout + third.stderr).toMatch(/already linked/);
+    expect(creating).toHaveLength(1);
+  });
+
+  test("an unconfirmed start holds the issue, so its late webhook cannot reach another thread", async () => {
+    const world = worldWithHistory();
+    const linear = agentLinear({ fail: { AgentSessionCreateOnIssue: ["lost"] } });
+    const started = await start({ world, linear });
+    const lost = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(lost.stdout + lost.stderr).toMatch(/session may exist on ENG-42/);
+    const other = await cli(started, ["ENG-42", "--thread", "thr_two", "--json"]);
+    expect(other.stdout + other.stderr).toMatch(
+      /bb thread thr_bb started a Linear session on ENG-42 that Linear has not confirmed yet/,
+    );
+    expect(started.loaded.store.claim("thr_two")).toBeNull();
+    await started.deliver(ownCreated("sess-bb-1"));
+    await waitFor(
+      () => started.loaded.store.session("sess-bb-1"),
+      (s) => s?.threadId === "thr_bb",
+    );
+    expect(linear.sessions).toHaveLength(1);
+  });
+
+  test("a create whose session bb holds for another thread reports failure, not success", async () => {
+    const world = worldWithHistory();
+    let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    const linear = agentLinear({
+      // An automation's session on the same issue is announced first and adopted.
+      onSessionCreate: async () => {
+        await deliverLater!(ownCreated("sess-automation"));
+        await sleep(300);
+      },
+    });
+    const started = await start({ world, linear });
+    deliverLater = started.deliver;
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.exitCode).not.toBe(0);
+    expect(out.stdout + out.stderr).toMatch(
+      /Linear created the session sess-bb-1 on ENG-42, but bb has this thread linked to another session/,
+    );
+    expect(started.loaded.store.session("sess-bb-1")).toBeNull();
+    expect(started.loaded.store.claim("thr_bb")).toBeNull();
+  });
+
   test("an archived thread is refused", async () => {
     const world = worldWithHistory();
     world.archived.add("thr_bb");

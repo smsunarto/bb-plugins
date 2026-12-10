@@ -12,7 +12,7 @@ INPUTS
 - `issue`: the identifier (ENG-123) or id. Leave it out in a Linear session thread for the session's own issue.
 - `body`: Markdown. Linear turns plain Linear URLs into mentions. Secret-shaped text is redacted before it is sent.
 - `as`: `auto` (default), `session` (fail rather than comment when the session cannot take it), or `comment`.
-- `workspace`: the workspace's URL key, needed only when bb is installed in several workspaces.
+- `workspace`: the workspace's URL key, needed only when bb is installed in several workspaces. A thread linked to a Linear session acts only in that session's workspace.
 
 RETURNS
 Where the message went, with the comment's URL for a comment.

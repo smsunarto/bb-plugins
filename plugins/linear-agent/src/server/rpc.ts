@@ -6,8 +6,12 @@
  *   the card knows at once whether a thread has an issue at all.
  * - `issueState` reads the issue's workflow state from Linear as the app,
  *   admitted as a streamed post (it never spends the tokens kept for a
- *   session's exactly-once writes), reused for STATE_TTL_MS, one read per
- *   thread at a time. A failed read keeps the last state, marked stale.
+ *   session's exactly-once writes). One read per workspace and issue serves
+ *   every thread on it, reused for STATE_TTL_MS. A failed read is not
+ *   cached, so a retry reaches Linear; it keeps the last state, marked stale.
+ * - `issueChanged` drops an issue's read after bb changed the issue (a tool,
+ *   or the move when a session starts) and refreshes every card on it. A read
+ *   already in flight then answers its callers but is not cached.
  */
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -40,8 +44,13 @@ export interface RpcDeps {
 
 export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
   const { store, now } = deps;
-  const states = new Map<string, { at: number; read: IssueStateRead }>();
+  /** Reads by `org:issue`: the last good state, and when it was read. */
+  const states = new Map<string, { at: number; state: NonNullable<IssueStateRead["state"]> }>();
   const inFlight = new Map<string, Promise<IssueStateRead>>();
+  /** Bumped when an issue changes, so a read that started before is not cached. */
+  const generation = new Map<string, number>();
+  const keyOf = (session: SessionRow) =>
+    `${session.organizationId}:${session.issueId ?? session.issueIdentifier}`;
 
   /** The thread's session, when it has an issue the card can show. */
   const linkedSession = (threadId: string): SessionRow | null => {
@@ -59,8 +68,8 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
     return { identifier, title: session.issueTitle, url };
   };
 
-  const readState = async (session: SessionRow): Promise<IssueStateRead> => {
-    const previous = states.get(session.threadId!)?.read.state ?? null;
+  const readState = async (session: SessionRow, key: string): Promise<IssueStateRead> => {
+    const started = generation.get(key) ?? 0;
     const result = await deps.runtime.run(
       Effect.result(
         deps.issues.issueState(
@@ -72,27 +81,34 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
         ),
       ),
     );
-    const read: IssueStateRead =
-      result._tag === "Success"
-        ? { state: result.success.state, stale: false, error: null }
-        : {
-            state: previous,
-            stale: previous !== null,
-            error: describeFailure(result.failure, false),
-          };
-    states.set(session.threadId!, { at: now(), read });
-    return read;
+    if (result._tag === "Success") {
+      if ((generation.get(key) ?? 0) === started) {
+        states.set(key, { at: now(), state: result.success.state });
+      }
+      return { state: result.success.state, stale: false, error: null };
+    }
+    const previous = states.get(key)?.state ?? null;
+    return {
+      state: previous,
+      stale: previous !== null,
+      error: describeFailure(result.failure, false),
+    };
   };
 
   const issueState = async (threadId: string): Promise<IssueStateRead> => {
     const session = linkedSession(threadId);
     if (session === null) return { state: null, stale: false, error: null };
-    const cached = states.get(threadId);
-    if (cached !== undefined && now() - cached.at < STATE_TTL_MS) return cached.read;
-    const running = inFlight.get(threadId);
+    const key = keyOf(session);
+    const cached = states.get(key);
+    if (cached !== undefined && now() - cached.at < STATE_TTL_MS) {
+      return { state: cached.state, stale: false, error: null };
+    }
+    const running = inFlight.get(key);
     if (running !== undefined) return running;
-    const read = readState(session).finally(() => inFlight.delete(threadId));
-    inFlight.set(threadId, read);
+    const read = readState(session, key).finally(() => {
+      if (inFlight.get(key) === read) inFlight.delete(key);
+    });
+    inFlight.set(key, read);
     return read;
   };
 
@@ -106,10 +122,21 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
   });
 
   return {
-    /** The thread's card reads are stale: a session linked or its state changed. */
+    /** The thread's card reads are stale: a session linked to it. */
     linked: (threadId: string) => {
-      states.delete(threadId);
       bb.rpc.experimental_invalidate([linkedTag(threadId)]);
+    },
+    /** bb changed the issue: its read is stale, and so is every card on it. */
+    issueChanged: (organizationId: string, issueId: string) => {
+      const sessions = store.sessionsOnIssue(organizationId, issueId);
+      const keys = new Set([`${organizationId}:${issueId}`, ...sessions.map(keyOf)]);
+      for (const key of keys) {
+        states.delete(key);
+        inFlight.delete(key);
+        generation.set(key, (generation.get(key) ?? 0) + 1);
+      }
+      const tags = sessions.map((session) => linkedTag(session.threadId!));
+      if (tags.length > 0) bb.rpc.experimental_invalidate(tags);
     },
   };
 }

@@ -13,6 +13,7 @@ import {
   startPlugin,
   threadWorld,
   turnEvents,
+  waitFor,
 } from "./session-fixtures.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -28,6 +29,27 @@ async function start(options: Parameters<typeof startPlugin>[0] = {}): Promise<S
 
 const rpc = (started: Started, method: string, input: unknown) =>
   started.loaded.harness.behavior.callRpc(method, input);
+
+/** A session on ENG-42 (issue-1) linked to `threadId`. */
+function link(started: Started, sessionId: string, threadId: string, now: number) {
+  started.loaded.store.insertOutboundSession(
+    { sessionId, sessionUrl: null },
+    {
+      threadId,
+      organizationId: "org-1",
+      issueId: "issue-1",
+      issueIdentifier: "ENG-42",
+      issueTitle: "Fix login redirect",
+      teamKey: "ENG",
+      projectId: "proj_1",
+      environmentId: null,
+      threadUrl: null,
+      cursorSeq: 0,
+      createdAt: now,
+    },
+    now,
+  );
+}
 
 describe("linked-issue card reads", () => {
   test("a thread without a session has no issue, and Linear is never asked", async () => {
@@ -80,6 +102,94 @@ describe("linked-issue card reads", () => {
       state: { name: "Backlog" },
       stale: true,
       error: expect.stringMatching(/Linear refused the request/),
+    });
+  });
+
+  test("threads on one issue share its read, and bb's own change refreshes every card", async () => {
+    const linear = agentLinear();
+    const clock = { now: Date.UTC(2026, 11, 8, 12) };
+    const started = await start({ linear, clock, services: false });
+    const invalidated = started.loaded.harness.inspection.experimental_rpcInvalidations;
+    link(started, "sess-1", "thr_1", clock.now);
+    link(started, "sess-2", "thr_2", clock.now);
+    await rpc(started, "issueState", { threadId: "thr_1" });
+    expect(await rpc(started, "issueState", { threadId: "thr_2" })).toMatchObject({
+      state: { name: "Backlog" },
+    });
+    expect(linear.opsNamed("IssueState")).toHaveLength(1);
+
+    const update = await started.loaded.harness.behavior.callAgentTool(
+      "linear_update_issue",
+      { issue: "ENG-42", state: "Done" },
+      { threadId: "thr_plain", projectId: "proj_1" },
+    );
+    expect(JSON.stringify(update)).toMatch(/Updated/);
+    expect(invalidated).toContainEqual(["linked:thr_1", "linked:thr_2"]);
+    expect(await rpc(started, "issueState", { threadId: "thr_2" })).toMatchObject({
+      state: { name: "Done" },
+    });
+    expect(linear.opsNamed("IssueState")).toHaveLength(2);
+  });
+
+  test("a read in flight when the issue changes is not cached, and a failed read is retried", async () => {
+    const linear = agentLinear();
+    const clock = { now: Date.UTC(2026, 11, 8, 12) };
+    const started = await start({ linear, clock, services: false });
+    link(started, "sess-1", "thr_1", clock.now);
+    let release: () => void = () => {};
+    linear.fail.IssueState = [{ hold: new Promise<void>((resolve) => (release = resolve)) }];
+    const inFlight = rpc(started, "issueState", { threadId: "thr_1" });
+    await waitFor(
+      () => linear.opsNamed("IssueState").length,
+      (n) => n === 1,
+    );
+    await started.loaded.harness.behavior.callAgentTool(
+      "linear_update_issue",
+      { issue: "ENG-42", state: "Done" },
+      { threadId: "thr_plain", projectId: "proj_1" },
+    );
+    release();
+    await inFlight;
+    await rpc(started, "issueState", { threadId: "thr_1" });
+    expect(linear.opsNamed("IssueState")).toHaveLength(2);
+
+    // A failure is not cached: the next read (the card's retry) reaches Linear.
+    clock.now += STATE_TTL_MS + 1;
+    linear.fail.IssueState = [{ status: 503 }];
+    expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
+      stale: true,
+      error: expect.stringMatching(/Linear refused/),
+    });
+    expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
+      state: { name: "Done" },
+      stale: false,
+    });
+    expect(linear.opsNamed("IssueState")).toHaveLength(4);
+  });
+
+  test("the move when a session starts refreshes the card", async () => {
+    const world = threadWorld();
+    world.events.set("thr_bb", turnEvents(1, [], "old"));
+    const linear = agentLinear();
+    const started = await start({ world, linear });
+    const invalidated = started.loaded.harness.inspection.experimental_rpcInvalidations;
+    await started.loaded.harness.behavior.runCli([
+      "session",
+      "start",
+      "ENG-42",
+      "--thread",
+      "thr_bb",
+    ]);
+    await waitFor(
+      () => linear.opsNamed("IssueMove").length,
+      (n) => n === 1,
+    );
+    await waitFor(
+      () => invalidated.filter((tags) => tags?.includes("linked:thr_bb")).length,
+      (n) => n >= 2,
+    );
+    expect(await rpc(started, "issueState", { threadId: "thr_bb" })).toMatchObject({
+      state: { name: "In Progress" },
     });
   });
 

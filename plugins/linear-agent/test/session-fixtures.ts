@@ -78,6 +78,12 @@ export interface LinearScript {
   comments?: Array<{ body: string; author: string }>;
   /** Called when a session is created on an issue, before Linear answers. */
   onSessionCreate?: (session: { id: string; issueId: string }) => void | Promise<void>;
+  /** The issue's description (a fixed sentence by default). */
+  description?: string;
+  /** Teams the app can see listed before ENG and OPS, to push them past a page. */
+  teamFiller?: number;
+  /** Workspace labels listed before Bug and Feature, to push them past a page. */
+  labelFiller?: number;
 }
 
 /** The fake workspace's teams, with their workflow states. */
@@ -93,9 +99,36 @@ const STATES = [
   { id: "state-done", name: "Done", type: "completed", color: "#5e6ad2" },
 ];
 const LABELS = [
-  { id: "label-bug", name: "Bug", isGroup: false },
-  { id: "label-feature", name: "Feature", isGroup: false },
+  { id: "label-bug", name: "Bug", isGroup: false, team: null },
+  { id: "label-feature", name: "Feature", isGroup: false, team: null },
+  { id: "label-area", name: "Area", isGroup: true, team: null },
 ];
+
+/** The `first:` a document asks of `field`, as Linear would honour it. */
+const firstOf = (query: string, field: string, fallback = 50) =>
+  Number(new RegExp(`${field}\\(first: (\\d+)`).exec(query)?.[1] ?? fallback);
+
+type LabelFilter = {
+  and?: Array<{
+    or?: Array<{ team?: { id?: { eq: string }; null?: boolean }; name?: { eqIgnoreCase: string } }>;
+    isGroup?: { eq: boolean };
+  }>;
+};
+
+/** Whether `label` passes the filter issue-api.ts builds (team or workspace, not a group, by name). */
+function labelMatches(
+  label: { name: string; isGroup: boolean; team: { id: string } | null },
+  filter: LabelFilter,
+) {
+  return (filter.and ?? []).every((clause) => {
+    if (clause.isGroup !== undefined) return label.isGroup === clause.isGroup.eq;
+    return (clause.or ?? []).some((option) => {
+      if (option.name) return label.name.toLowerCase() === option.name.eqIgnoreCase.toLowerCase();
+      if (option.team?.null) return label.team === null;
+      return label.team?.id === option.team?.id?.eq;
+    });
+  });
+}
 const USERS = [
   { id: "user-ada", name: "Ada Lovelace", displayName: "ada", email: "ada@example.com" },
   { id: "user-alan", name: "Alan Turing", displayName: "alan", email: "alan@example.com" },
@@ -105,17 +138,49 @@ const USERS = [
  * Phase 5's side of the fake (issue-api.ts): the granted teams, comments,
  * updates, created issues and sessions, and an answer per operation.
  */
-function issueWorkspace(issue: IssueModel, script: LinearScript) {
-  const granted = TEAMS.filter((team) => (script.granted ?? ["ENG", "OPS"]).includes(team.key));
-  const teamOf = (key: string) => TEAMS.find((team) => team.key === key) ?? TEAMS[0]!;
-  const comments: Array<{ id: string; issueId: string; body: string; author: string }> = (
-    script.comments ?? []
-  ).map((comment, index) => ({
+type FakeComment = {
+  id: string;
+  issueId: string;
+  body: string;
+  author: string;
+  createdAt: string;
+};
+
+/** Comment `index`'s time: one minute apart, oldest first. */
+const commentAt = (index: number) => new Date(Date.UTC(2026, 11, 4, 12, index)).toISOString();
+
+/** The teams, labels and comments the fake starts with, filler included. */
+function workspaceData(issue: IssueModel, script: LinearScript) {
+  const filler = Array.from({ length: script.teamFiller ?? 0 }, (_, index) => ({
+    id: `team-filler-${index}`,
+    key: `F${index}`,
+    name: `Filler ${index}`,
+  }));
+  const grantedKeys = script.granted ?? ["ENG", "OPS"];
+  const labelFiller = Array.from({ length: script.labelFiller ?? 0 }, (_, index) => ({
+    id: `label-filler-${index}`,
+    name: `Filler ${index}`,
+    isGroup: false,
+    team: null,
+  }));
+  const comments: FakeComment[] = (script.comments ?? []).map((comment, index) => ({
     id: `comment-${index}`,
     issueId: issue.id,
     body: comment.body,
     author: comment.author,
+    createdAt: commentAt(index),
   }));
+  return {
+    granted: [...filler, ...TEAMS.filter((team) => grantedKeys.includes(team.key))],
+    labels: [...labelFiller, ...LABELS],
+    comments,
+  };
+}
+
+function issueWorkspace(issue: IssueModel, script: LinearScript) {
+  const { granted, labels, comments } = workspaceData(issue, script);
+  const teamOf = (key: string) => TEAMS.find((team) => team.key === key) ?? TEAMS[0]!;
+  const at = commentAt;
   const updates: Array<{ id: string; input: Record<string, unknown> }> = [];
   const created: Array<Record<string, unknown>> = [];
   const sessions: Array<{ id: string; issueId: string }> = [];
@@ -141,9 +206,9 @@ function issueWorkspace(issue: IssueModel, script: LinearScript) {
   const notFound = { body: { errors: [{ message: "Entity not found: Issue" }] } };
   /** Phase 5's operations (issue-api.ts), by operation name. */
   const issueOps: Partial<
-    Record<Op, (variables: Record<string, unknown>) => Promise<Reply> | Reply>
+    Record<Op, (variables: Record<string, unknown>, query: string) => Promise<Reply> | Reply>
   > = {
-    IssueDetail: async (variables) => {
+    IssueDetail: async (variables, query) => {
       const found = findIssue(variables.id);
       if (found === null) return notFound;
       return {
@@ -153,7 +218,7 @@ function issueWorkspace(issue: IssueModel, script: LinearScript) {
               id: found.id,
               identifier: found.identifier,
               title: found.title,
-              description: "Users bounce back to /login after signing in.",
+              description: script.description ?? "Users bounce back to /login after signing in.",
               url: issueUrl(found.identifier),
               priority: 2,
               priorityLabel: "High",
@@ -172,18 +237,25 @@ function issueWorkspace(issue: IssueModel, script: LinearScript) {
                 ],
                 pageInfo: { hasNextPage: false },
               },
+              // `first` is newest first, as Linear answers it.
               comments: {
                 nodes: comments
                   .filter((comment) => comment.issueId === found.id)
+                  .toReversed()
+                  .slice(0, firstOf(query, "comments"))
                   .map((comment) => ({
                     id: comment.id,
                     body: comment.body,
-                    createdAt: "2026-12-04T12:00:00.000Z",
+                    createdAt: comment.createdAt,
                     user: { name: comment.author, displayName: comment.author },
                     botActor: null,
                     parent: null,
                   })),
-                pageInfo: { hasPreviousPage: false },
+                pageInfo: {
+                  hasNextPage:
+                    comments.filter((comment) => comment.issueId === found.id).length >
+                    firstOf(query, "comments"),
+                },
               },
             },
           },
@@ -225,16 +297,33 @@ function issueWorkspace(issue: IssueModel, script: LinearScript) {
         },
       };
     },
-    GrantedTeams: async () => {
-      return { body: { data: { teams: { nodes: granted } } } };
+    GrantedTeams: async (variables, query) => {
+      const size = firstOf(query, "teams");
+      const from = variables.after ? Number(variables.after) : 0;
+      const page = granted.slice(from, from + size);
+      const more = from + size < granted.length;
+      return {
+        body: {
+          data: {
+            teams: {
+              nodes: page,
+              pageInfo: { hasNextPage: more, endCursor: more ? String(from + size) : null },
+            },
+          },
+        },
+      };
     },
     TeamStates: async (variables) => {
       const team = TEAMS.find((candidate) => candidate.id === variables.id);
       if (team === undefined) return { body: { errors: [{ message: "Entity not found: Team" }] } };
       return { body: { data: { team: { ...team, states: { nodes: STATES } } } } };
     },
-    TeamLabels: async () => {
-      return { body: { data: { issueLabels: { nodes: LABELS } } } };
+    TeamLabels: async (variables, query) => {
+      const filter = (variables.filter ?? {}) as LabelFilter;
+      const nodes = labels
+        .filter((label) => labelMatches(label, filter))
+        .slice(0, firstOf(query, "issueLabels"));
+      return { body: { data: { issueLabels: { nodes } } } };
     },
     FindUser: async (variables) => {
       const q = String(variables.q).toLowerCase();
@@ -247,7 +336,13 @@ function issueWorkspace(issue: IssueModel, script: LinearScript) {
     CommentCreate: async (variables) => {
       const input = variables.input as { issueId: string; body: string };
       const id = `comment-${comments.length}`;
-      comments.push({ id, issueId: input.issueId, body: input.body, author: "bb" });
+      comments.push({
+        id,
+        issueId: input.issueId,
+        body: input.body,
+        author: "bb",
+        createdAt: at(comments.length),
+      });
       return {
         body: {
           data: {
@@ -351,7 +446,9 @@ function issueWorkspace(issue: IssueModel, script: LinearScript) {
  * API would.
  */
 export function agentLinear(script: LinearScript = {}) {
-  const ops: Array<{ op: string; at: number; variables: Record<string, unknown> }> = [];
+  /** Every GraphQL call, with the access token it carried (so, its workspace). */
+  const ops: Array<{ op: string; at: number; variables: Record<string, unknown>; token: string }> =
+    [];
   const activities: Array<Activity & { at: number }> = [];
   const issue: IssueModel = {
     id: "issue-1",
@@ -389,9 +486,9 @@ export function agentLinear(script: LinearScript = {}) {
     };
   };
   const linear = fakeLinear({
-    graphql: async ({ query, variables }) => {
+    graphql: async ({ query, variables, token }) => {
       const op = (/(?:query|mutation) (\w+)/.exec(query)?.[1] ?? "unknown") as Op;
-      ops.push({ op, at: Date.now(), variables });
+      ops.push({ op, at: Date.now(), variables, token });
       const field = {
         AgentActivityCreate: "agentActivityCreate",
         AgentActivity: "agentActivity",
@@ -468,7 +565,7 @@ export function agentLinear(script: LinearScript = {}) {
         default: {
           const handler = issueOps[op];
           return handler
-            ? handler(variables)
+            ? handler(variables, query)
             : { status: 400, body: { errors: [{ message: `unexpected ${op}` }] } };
         }
       }

@@ -52,9 +52,9 @@ const ISSUE_DETAIL = `query IssueDetail($id: String!) {
       nodes { identifier title state { name type color } }
       pageInfo { hasNextPage }
     }
-    comments(last: ${READ_LIMITS.comments}) {
+    comments(first: ${READ_LIMITS.comments}) {
       nodes { id body createdAt user { name displayName } botActor { name } parent { id } }
-      pageInfo { hasPreviousPage }
+      pageInfo { hasNextPage }
     }
   }
 }`;
@@ -92,7 +92,7 @@ export const IssueDetail = Schema.Struct({
           parent: Schema.optional(Schema.NullOr(Schema.Struct({ id: Schema.String }))),
         }),
       ),
-      pageInfo: Schema.Struct({ hasPreviousPage: Schema.Boolean }),
+      pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean }),
     }),
   }),
 });
@@ -140,23 +140,48 @@ const IssueScope = Schema.Struct({
 });
 export type IssueScope = (typeof IssueScope.Type)["issue"];
 
-const GRANTED_TEAMS = `query GrantedTeams { teams(first: 250) { nodes { id key name } } }`;
-const GrantedTeams = Schema.Struct({ teams: Schema.Struct({ nodes: Schema.Array(Team) }) });
+const GRANTED_TEAMS = `query GrantedTeams($after: String) {
+  teams(first: 250, after: $after) { nodes { id key name } pageInfo { hasNextPage endCursor } }
+}`;
+const GrantedTeams = Schema.Struct({
+  teams: Schema.Struct({
+    nodes: Schema.Array(Team),
+    pageInfo: Schema.Struct({
+      hasNextPage: Schema.Boolean,
+      endCursor: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  }),
+});
+/** Pages of 250 the granted-teams read follows at most (5,000 teams). */
+const TEAM_PAGES = 20;
 
 const TEAM_STATES = `query TeamStates($id: String!) {
   team(id: $id) { id key name states(first: 100) { nodes { id name type } } }
 }`;
 const TeamStates = Schema.Struct({ team: IssueScope.fields.issue.fields.team });
 
-const LABELS = `query TeamLabels($teamId: ID!) {
-  issueLabels(first: 250, filter: { or: [{ team: { id: { eq: $teamId } } }, { team: { null: true } }] }) {
-    nodes { id name isGroup }
-  }
+/** The labels named in `filter` (built by `labelFilter`), not every label of the workspace. */
+const LABELS = `query TeamLabels($filter: IssueLabelFilter!) {
+  issueLabels(first: 100, filter: $filter) { nodes { id name isGroup team { id } } }
 }`;
+
+/** The team's and the workspace's non-group labels with one of `names`, compared without case. */
+const labelFilter = (teamId: string, names: readonly string[]) => ({
+  and: [
+    { or: [{ team: { id: { eq: teamId } } }, { team: { null: true } }] },
+    { isGroup: { eq: false } },
+    { or: names.map((name) => ({ name: { eqIgnoreCase: name.trim() } })) },
+  ],
+});
 const Labels = Schema.Struct({
   issueLabels: Schema.Struct({
     nodes: Schema.Array(
-      Schema.Struct({ id: Schema.String, name: Schema.String, isGroup: Schema.Boolean }),
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        isGroup: Schema.Boolean,
+        team: Schema.optional(Schema.NullOr(Schema.Struct({ id: Schema.String }))),
+      }),
     ),
   }),
 });
@@ -291,17 +316,33 @@ export function issueApi(deps: { now: () => number }) {
     return hit !== undefined && deps.now() - hit.at < TEAMS_TTL_MS ? hit.teams : null;
   };
 
-  /** The teams the app was granted. `admission` pays for it when it is read. */
+  /**
+   * The teams the app was granted, every page. `admission` pays for the first
+   * page when it is read; a workspace with more than 250 teams pays for each
+   * further page as it reads it, so no page goes past the rate gate unpaid.
+   */
   const grantedTeams = (organizationId: string, admission: Admission) =>
     Effect.suspend(() => {
       const cached = cachedTeams(organizationId);
       if (cached !== null) return Effect.succeed(cached);
-      return request(organizationId, GRANTED_TEAMS, {}, GrantedTeams, admission).pipe(
-        Effect.map((data) => {
-          teams.set(organizationId, { at: deps.now(), teams: data.teams.nodes });
-          return data.teams.nodes as readonly Team[];
-        }),
-      );
+      return Effect.gen(function* () {
+        const all: Team[] = [];
+        let after: string | null = null;
+        for (let page = 0; page < TEAM_PAGES; page++) {
+          const data: typeof GrantedTeams.Type = yield* request(
+            organizationId,
+            GRANTED_TEAMS,
+            { after },
+            GrantedTeams,
+            page === 0 ? admission : { tokens: 1, stream: admission.stream ?? false },
+          );
+          all.push(...data.teams.nodes);
+          after = data.teams.pageInfo.endCursor ?? null;
+          if (!data.teams.pageInfo.hasNextPage || after === null) break;
+        }
+        teams.set(organizationId, { at: deps.now(), teams: all });
+        return all as readonly Team[];
+      });
     });
 
   /** Refuses a team the app was not granted, naming the ones it was. */
@@ -354,12 +395,21 @@ export function issueApi(deps: { now: () => number }) {
 
   const labelIds = (organizationId: string, teamId: string, names: readonly string[]) =>
     Effect.gen(function* () {
-      const data = yield* request(organizationId, LABELS, { teamId }, Labels, { tokens: 0 });
-      const byName = new Map(
-        data.issueLabels.nodes
-          .filter((label) => !label.isGroup)
-          .map((label) => [label.name.toLowerCase(), label.id]),
+      // Paid by the first call of the update or create (resolutionCost).
+      const data = yield* request(
+        organizationId,
+        LABELS,
+        { filter: labelFilter(teamId, names) },
+        Labels,
+        { tokens: 0 },
       );
+      // A team label wins over a workspace label of the same name.
+      const byName = new Map<string, string>();
+      for (const label of data.issueLabels.nodes) {
+        if (label.isGroup) continue;
+        const key = label.name.toLowerCase();
+        if (!byName.has(key) || label.team != null) byName.set(key, label.id);
+      }
       const ids: string[] = [];
       const missing: string[] = [];
       for (const name of names) {
@@ -369,11 +419,7 @@ export function issueApi(deps: { now: () => number }) {
       }
       if (missing.length > 0) {
         return yield* new IssueRefused({
-          message: `No label named ${missing.map((m) => `"${m}"`).join(", ")} in this team or the workspace. Existing labels: ${data.issueLabels.nodes
-            .filter((label) => !label.isGroup)
-            .map((label) => label.name)
-            .slice(0, 60)
-            .join(", ")}.`,
+          message: `No label named ${missing.map((m) => `"${m}"`).join(", ")} in this team or the workspace (names match exactly, ignoring case; label groups cannot be applied).`,
         });
       }
       return ids;
@@ -480,7 +526,7 @@ export function issueApi(deps: { now: () => number }) {
         if (!data.issueUpdate.success || !data.issueUpdate.issue) {
           return yield* refusedUnlessSuccess("issueUpdate");
         }
-        return data.issueUpdate.issue;
+        return { id: issue.id, issue: data.issueUpdate.issue };
       }),
 
     /**

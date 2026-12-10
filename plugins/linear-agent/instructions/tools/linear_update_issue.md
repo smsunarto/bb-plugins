@@ -9,10 +9,10 @@ INPUTS
 
 - `issue`: the identifier (ENG-123) or id. Leave it out in a Linear session thread for the session's own issue.
 - `state`: a workflow state of the issue's team, by name (such as "In Review"). An unknown name fails and lists the team's states.
-- `addLabels`, `removeLabels`: label names from the issue's team or the workspace. An unknown name fails and lists the labels.
+- `addLabels`, `removeLabels`: label names from the issue's team or the workspace. Names match exactly, ignoring case; an unknown name or a label group fails.
 - `assignee`: a user's email, display name or name; `null` unassigns. A name that matches several users fails; pass the email.
 - `priority`: `none`, `urgent`, `high`, `medium` or `low`.
-- `workspace`: the workspace's URL key, needed only when bb is installed in several workspaces.
+- `workspace`: the workspace's URL key, needed only when bb is installed in several workspaces. A thread linked to a Linear session acts only in that session's workspace.
 
 Pass at least one change. Names are resolved before anything is written, so a call with an unknown name changes nothing.
 

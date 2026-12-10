@@ -127,6 +127,8 @@ export interface SessionDeps {
   secrets: () => readonly string[];
   /** Tells the mirror a session now has a running thread. */
   track: (session: SessionRow) => void;
+  /** bb moved an issue: its linked-issue cards are stale (rpc.ts). */
+  issueChanged?: (organizationId: string, issueId: string) => void;
 }
 
 /** The bb thread's page, as the user's browser reaches bb. */
@@ -178,13 +180,13 @@ function adoptClaimed(
     store.dropClaim(claim.threadId);
     return existing.sessionId !== agentSession.id;
   }
-  store.insertOutboundSession(
+  const outcome = store.insertOutboundSession(
     { sessionId: agentSession.id, sessionUrl: agentSession.url ?? null },
     claim,
     now(),
   );
   const row = store.session(agentSession.id);
-  if (row !== null) deps.track(row);
+  if (outcome === "inserted" && row !== null) deps.track(row);
   promptsArrived(agentSession.id);
   return true;
 }
@@ -612,6 +614,7 @@ export function sessionWorker(deps: SessionDeps) {
           yield* moveIssue(session.organizationId, issue.id, target.id).pipe(
             Effect.mapError((error) => fromLinear(error, "moving the issue")),
           );
+          deps.issueChanged?.(session.organizationId, issue.id);
           yield* Effect.logInfo(`Moved ${issue.identifier} to ${target.name}`);
         }
       }

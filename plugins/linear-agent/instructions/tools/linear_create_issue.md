@@ -12,7 +12,7 @@ INPUTS
 - `title`: one line, at most 255 characters.
 - `description`: Markdown. Secret-shaped text is redacted before it is sent.
 - `state`, `labels`, `assignee`, `priority`: as in `linear_update_issue`, resolved in the new issue's team; `labels` are the issue's labels.
-- `workspace`: the workspace's URL key, needed only when bb is installed in several workspaces.
+- `workspace`: the workspace's URL key, needed only when bb is installed in several workspaces. A thread linked to a Linear session acts only in that session's workspace.
 
 RETURNS
 The new issue's identifier, title, URL, state and labels. Pass the identifier to `linear_comment` or `linear_update_issue` for later changes.

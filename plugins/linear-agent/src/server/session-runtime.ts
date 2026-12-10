@@ -76,6 +76,8 @@ export interface SessionRuntimeDeps {
   issues: IssueApi;
   /** The linked-issue card's read of the thread is stale (rpc.ts). */
   linked: (threadId: string) => void;
+  /** bb changed an issue (the move when a session starts): its card reads are stale (rpc.ts). */
+  issueChanged: (organizationId: string, issueId: string) => void;
 }
 
 export function registerSessions(
@@ -126,6 +128,7 @@ export function registerSessions(
     appUrl,
     secrets,
     track,
+    issueChanged: deps.issueChanged,
   });
   const startSession = outboundSessions({
     sdk: bb.sdk,
@@ -135,6 +138,7 @@ export function registerSessions(
     settings: deps.settings,
     appUrl,
     track,
+    secrets,
   });
   const inbox = sessionInbox({ sdk: bb.sdk, store, now });
   const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {

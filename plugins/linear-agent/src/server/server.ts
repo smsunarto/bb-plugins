@@ -80,23 +80,30 @@ async function redirectFor(
 function registerLinearWork(
   bb: BbPluginApi,
   runtime: PluginRuntime<Linear>,
-  deps: Omit<SessionRuntimeDeps, "issues" | "linked">,
+  deps: Omit<SessionRuntimeDeps, "issues" | "linked" | "issueChanged">,
 ) {
   const issues = issueApi({ now: deps.now });
-  // The card's reads refresh when a session links its thread (rpc.ts).
-  let linked = (_threadId: string) => {};
+  // The card's reads refresh when a session links its thread or bb changes
+  // its issue (rpc.ts); the RPC registers after the lanes it serves.
+  let card: Pick<ReturnType<typeof registerRpc>, "linked" | "issueChanged"> = {
+    linked: () => {},
+    issueChanged: () => {},
+  };
+  const issueChanged = (organizationId: string, issueId: string) =>
+    card.issueChanged(organizationId, issueId);
   const sessions = registerSessions(bb, runtime, {
     ...deps,
     issues,
-    linked: (threadId) => linked(threadId),
+    linked: (threadId) => card.linked(threadId),
+    issueChanged,
   });
-  linked = registerRpc(bb, {
+  card = registerRpc(bb, {
     runtime,
     store: deps.store,
     issues,
     now: deps.now,
     startSession: sessions.startSession,
-  }).linked;
+  });
   registerTools(bb, {
     runtime,
     store: deps.store,
@@ -104,6 +111,7 @@ function registerLinearWork(
     now: deps.now,
     secrets: sessions.secrets,
     wake: sessions.wake,
+    issueChanged,
   });
   return sessions;
 }
