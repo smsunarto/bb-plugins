@@ -4,8 +4,15 @@ import { z } from "zod";
 export const checkoutResource = z.object({
   source: z.string().min(1),
   path: z.string().min(1),
-  ref: z.string().regex(/^refs\/slopcop\/thr_[a-zA-Z0-9]+$/),
+  // Keyed by environment since provider contract v2; environments made before
+  // it keep their thread-keyed ref.
+  ref: z.string().regex(/^refs\/slopcop\/(env|thr)_[a-zA-Z0-9]+$/),
 });
+
+/** The ref a review environment pins its PR head with. */
+export function reviewRef(environmentId: string): string {
+  return `refs/slopcop/${environmentId}`;
+}
 export const reviewTarget = z.object({
   number: z.number().int().positive(),
   head: z.string().regex(/^[a-f0-9]{40}$/),

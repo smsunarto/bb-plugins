@@ -1,7 +1,12 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import path from "node:path";
 import type { z } from "zod";
-import { checkoutResource, reviewCheckoutContract, reviewTarget } from "./review-checkout-contract";
+import {
+  checkoutResource,
+  reviewCheckoutContract,
+  reviewRef,
+  reviewTarget,
+} from "./review-checkout-contract";
 
 /** Moves a review thread's worktree to a newer PR head; see `advanceCheckout` in host.ts. */
 export type AdvanceCheckout = (
@@ -12,6 +17,7 @@ export type AdvanceCheckout = (
 export function registerReviewCheckout(bb: BbPluginApi): AdvanceCheckout {
   const host = bb.hosts.experimental_client({ contract: reviewCheckoutContract });
   bb.experimental_environments.register({
+    apiVersion: 2,
     id: "slopcop-review",
     displayName: "SlopCop PR Worktree",
     description: "Review the pinned GitHub PR head, including deleted source branches.",
@@ -29,14 +35,14 @@ export function registerReviewCheckout(bb: BbPluginApi): AdvanceCheckout {
         { remote: context.gitRemote, preferred: context.projectCheckout?.path ?? null },
         { ...call, timeoutMs: 600_000 },
       );
+      // No setup(path) call: core runs setup after create returns, once the
+      // worktree exists. bb claims the returned path when create returns and
+      // fails the create if another environment holds it.
       const resource = {
         source,
         path: path.join(path.dirname(source), ".slopcop-reviews", context.pathKey),
-        ref: `refs/slopcop/${context.thread.id}`,
+        ref: reviewRef(context.environment.id),
       };
-      if (!(await context.experimental_claimPath(resource.path))) {
-        return { status: "failed", message: "Review worktree path is already owned" };
-      }
       context.report.step("Checking out the PR head");
       const prepared = await host.call(
         "prepare",
@@ -53,11 +59,16 @@ export function registerReviewCheckout(bb: BbPluginApi): AdvanceCheckout {
     },
     async remove(context) {
       if (!context.hostId || !context.resource) return { status: "removed" };
-      await host.call("remove", checkoutResource.parse(context.resource), {
-        hostId: context.hostId,
-        signal: context.signal,
-        timeoutMs: 150_000,
-      });
+      const resource = checkoutResource.parse(context.resource);
+      const call = { hostId: context.hostId, signal: context.signal, timeoutMs: 150_000 };
+      await host.call("remove", resource, call);
+      // A follow-up review advances an environment made before v2 through the
+      // environment-keyed ref, so delete that one too. The worktree is gone by
+      // now, so this call only deletes the ref.
+      const advancedRef = context.environment ? reviewRef(context.environment.id) : resource.ref;
+      if (advancedRef !== resource.ref) {
+        await host.call("remove", { ...resource, ref: advancedRef }, call);
+      }
       return { status: "removed" };
     },
   });

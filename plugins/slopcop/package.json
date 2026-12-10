@@ -3,8 +3,8 @@
   "version": "0.1.6",
   "type": "module",
   "engines": {
-    "bb": ">=0.48.0 <1.0.0",
-    "bbPluginSdk": ">=0.6.94"
+    "bb": ">=0.51.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "SlopCop",

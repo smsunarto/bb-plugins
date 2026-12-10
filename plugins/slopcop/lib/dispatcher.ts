@@ -1,5 +1,6 @@
 import { buildFollowUpPrompt, buildPrompt, buildThreadTitle } from "./dispatch";
 import { reviewWorktree } from "./review-environment";
+import { reviewRef } from "./review-checkout-contract";
 import { resolveThreadSectionId } from "./sections";
 import { messageOf, newId, sdkErrorCode, type ServerContext } from "./server-context";
 import type { Store } from "./db";
@@ -12,7 +13,14 @@ import type { GitHubTarget, PullRequest, Rule, Trigger } from "./types";
 export type ReviewThread =
   | { kind: "none" }
   | { kind: "busy"; threadId: string }
-  | { kind: "reuse"; threadId: string; hostId: string; path: string; previousHeadSha: string };
+  | {
+      kind: "reuse";
+      threadId: string;
+      environmentId: string;
+      hostId: string;
+      path: string;
+      previousHeadSha: string;
+    };
 
 export interface DispatchOptions {
   forcedReason?: string | null;
@@ -83,6 +91,7 @@ export async function findReviewThread(
   return {
     kind: "reuse",
     threadId,
+    environmentId: environment.id,
     hostId: environment.hostId,
     path: environment.path,
     previousHeadSha: previous.headSha,
@@ -101,7 +110,7 @@ async function tryContinueReviewThread(
   try {
     await ctx.advanceCheckout(reviewThread.hostId, {
       path: reviewThread.path,
-      ref: `refs/slopcop/${threadId}`,
+      ref: reviewRef(reviewThread.environmentId),
       number: target.number,
       head: target.headRefOid,
       ...(target.baseRefName ? { base: target.baseRefName } : {}),
