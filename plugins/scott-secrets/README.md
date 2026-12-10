@@ -58,8 +58,8 @@ on 2026-12-06 (latest `plugins/secrets` commit `70167bcd251d4e103f97ecfe68f6ded0
 
 ## Upstream changes held for the workspace Plugin SDK
 
-Live bb `0.51.0` ships `@get-bb/plugin-sdk` `0.6.216`, but this repository pins
-`0.6.157` in the root `bun.lock`, and these changes need a newer SDK to build:
+These need a newer `@get-bb/plugin-sdk` than this plugin's old `0.6.157` pin. The
+repository now pins BB 0.51.0's `0.6.216`, so the SDK pin no longer holds them back:
 
 - [#7796](https://github.com/get-bb/bb/pull/7796) (`343b5e83`): its
   `experimental_sliceUtf16Head` SDK import requires `bbPluginSdk >=0.6.161`;

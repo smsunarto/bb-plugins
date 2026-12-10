@@ -70,8 +70,8 @@ Held for a dependency bump in the repository's root `bun.lock`:
 - [#8847](https://github.com/get-bb/bb/pull/8847) (Hugeicons 4.4) and
   [#8820](https://github.com/get-bb/bb/pull/8820) (`@types/react` 19.3.3):
   the fork's ranges allow them, but `bun.lock` resolves 4.3.5 and 19.3.0.
-- These need a newer `@get-bb/plugin-sdk` than the pinned `0.6.157`. Live bb
-  `0.51.0` ships SDK `0.6.216`, so only the pin holds them back now:
+- These needed a newer `@get-bb/plugin-sdk` than the old `0.6.157` pin. The
+  repository now pins BB 0.51.0's `0.6.216`, so the SDK pin no longer holds them back:
   [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
   `experimental_matchesShortcutKey`, `>=0.6.160`),
   [#7749](https://github.com/get-bb/bb/pull/7749) (`53cb9701`,

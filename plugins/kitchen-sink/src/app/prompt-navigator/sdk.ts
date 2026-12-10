@@ -3,8 +3,8 @@ import * as sdkApp from "@get-bb/plugin-sdk/app";
 
 /*
  * bb 0.51 (Plugin SDK 0.6.216) added the thread rail and the hooks behind its
- * outline. The repo pins SDK 0.6.157 types (BBP-261 bumps them), so these are
- * narrow local copies of the 0.6.216 shapes this feature reads. At runtime the
+ * outline. These are narrow local copies of the 0.6.216 shapes this feature
+ * reads, written while the repo pinned 0.6.157 types. At runtime the
  * build takes `@get-bb/plugin-sdk/app` from bb, so the hooks exist on bb 0.51+;
  * on older bb they are undefined and the rail slot is never registered.
  */
