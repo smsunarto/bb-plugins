@@ -298,8 +298,8 @@ Every bb thread gets four tools once a workspace has installed the app (`src/ser
 Text that comes from Linear into bb (issue reads and tool results, the issue title bb stores or shows on the card, and a new thread's first prompt) is redacted by rules, so it is best-effort: a credential no rule recognizes reaches the thread as written. **Do not paste secrets into Linear.** The rules redact only:
 
 1. **Known token prefixes:** `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-`, `sk-`, `sk_live_`, `rk_live_`, `lin_api_`, `lin_oauth_`, AWS key ids (`AKIA…`), and JWTs (three base64url segments, the first starting with `eyJ`).
-2. **Your configured secrets** and the plugin's tokens.
-3. **The whole value of a field named Authorization** (any case, any length): a header line (`Authorization: Basic …` to the end of the line), a JSON or object pair (`"authorization": "…"`), a header entry list (`["authorization", "…"]`, as `Array.from(headers)` prints it), and `authorization=` in a query or form.
+2. **Your configured secrets**, at any length, and the plugin's tokens.
+3. **The whole value of a field named Authorization** (or `Proxy-Authorization`; any case, any length; the whole name, so `Requires-Authorization` is another field): a header line (`Authorization: Digest …` to the end of that line, quoted parameters included; an empty one changes nothing), a JSON or object pair (`"authorization": "…"`, the whole string literal, escapes included), a header entry list (`["authorization", "…"]`, as `Array.from(headers)` prints it), and `authorization=` in a query or form (a quoted value whole, an unquoted one up to `&` or whitespace).
 
 Words such as "token", "basic" or "bearer" without an Authorization field are left alone, so "Add basic pagination" reaches the thread unchanged. What bb posts to Linear is redacted separately, with the broader outbound rules (activities.ts `redact`).
 

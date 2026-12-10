@@ -45,6 +45,76 @@ describe("redactInbound", () => {
     );
   });
 
+  test("finding 1: a Digest value with quoted parameters is redacted whole in each form", () => {
+    const digest = 'Digest username="ada", realm="api", nonce="n0nce", response="6629fae49393a053"';
+    const forms = [
+      `Authorization: ${digest}\nnext line`,
+      JSON.stringify({ headers: { Authorization: digest }, after: "kept" }),
+      JSON.stringify([
+        ["authorization", digest],
+        ["accept", "*/*"],
+      ]),
+      JSON.stringify(JSON.stringify({ authorization: digest, after: "kept" })),
+    ];
+    for (const text of forms) {
+      const out = redactInbound(text);
+      expect(out, text).not.toContain("6629fae49393a053");
+      expect(out, text).not.toContain("n0nce");
+    }
+    expect(redactInbound(forms[0]!)).toBe("Authorization: [redacted]\nnext line");
+    expect(JSON.parse(redactInbound(forms[1]!))).toEqual({
+      headers: { Authorization: "[redacted]" },
+      after: "kept",
+    });
+    expect(JSON.parse(redactInbound(forms[2]!))).toEqual([
+      ["authorization", "[redacted]"],
+      ["accept", "*/*"],
+    ]);
+    expect(JSON.parse(JSON.parse(redactInbound(forms[3]!)))).toEqual({
+      authorization: "[redacted]",
+      after: "kept",
+    });
+  });
+
+  test("finding 2: a quoted authorization= value is redacted whole, spaces included", () => {
+    expect(redactInbound(`curl -d 'authorization="Bearer ${bearer}"' https://x.dev`)).toBe(
+      `curl -d 'authorization="[redacted]"' https://x.dev`,
+    );
+    expect(redactInbound(`authorization='Basic ${basic}' and more`)).toBe(
+      "authorization='[redacted]' and more",
+    );
+    expect(redactInbound(`?authorization=${bearer}&page=2 then`)).toBe(
+      "?authorization=[redacted]&page=2 then",
+    );
+    expect(redactInbound(`authorization=${bearer}`)).toBe("authorization=[redacted]");
+  });
+
+  test("finding 3: a configured secret is redacted at any length", () => {
+    expect(redactInbound("the client secret is s3cr3t7 here", ["s3cr3t7"])).toBe(
+      "the client secret is [redacted] here",
+    );
+  });
+
+  test("finding 4: an empty Authorization header leaves the next line alone", () => {
+    for (const text of [
+      "Authorization:\nAdd basic pagination",
+      "Authorization: \t\r\nAdd basic pagination",
+    ]) {
+      expect(redactInbound(text)).toBe(text);
+    }
+  });
+
+  test("finding 5: a field that only ends in Authorization is another field", () => {
+    for (const text of [
+      "Requires-Authorization: yes",
+      "X_Authorization: yes",
+      "reauthorization=yes",
+      '{"Requires-Authorization": "yes"}',
+    ]) {
+      expect(redactInbound(text)).toBe(text);
+    }
+  });
+
   test("prefixed tokens, JWTs and configured secrets are redacted", () => {
     const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
     for (const token of [

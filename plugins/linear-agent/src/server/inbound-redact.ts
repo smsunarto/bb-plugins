@@ -35,27 +35,105 @@ const PREFIXED = new RegExp(
 /** Three base64url segments, the first a JSON header (`eyJ`). */
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 
-// Authorization fields. Quotes may be escaped, as in JSON inside a string.
-const Q = `\\\\?["']`;
-/** `["authorization", "<value>"]`, as `Array.from(headers)` serializes. */
-const ENTRY = new RegExp(`(\\[\\s*${Q}authorization${Q}\\s*,\\s*${Q})[^"'\\\\]*`, "gi");
-/** `"authorization": "<value>"`. */
-const PAIR = new RegExp(`(${Q}authorization${Q}\\s*:\\s*${Q})[^"'\\\\]*`, "gi");
-/** `Authorization: <scheme> <value>` to the end of the line or the closing quote. */
-const HEADER = /(\bauthorization\s*:\s*["']?)[^\r\n"'\\]+/gi;
-/** `authorization=<value>` in a query or form. */
-const PARAM = /(\bauthorization=)[^\s&"'\\]+/gi;
+/**
+ * The field name as a whole word: at the start of a line or after a character
+ * that cannot be part of a name, so `Requires-Authorization` is another field.
+ * `Proxy-Authorization` carries the same credential, so it counts.
+ */
+const NAME = "(^|[^A-Za-z0-9_-])((?:proxy-)?authorization)";
+
+/** `Authorization: <value>`, the value to the end of its own line. */
+const HEADER = new RegExp(`${NAME}([ \\t]*:)([ \\t]*)([^\\r\\n]*)`, "gim");
+/** `authorization=` followed by a quoted value, or an unquoted one up to `&` or whitespace. */
+const PARAM = new RegExp(
+  `${NAME}(=)("(?:[^"\\\\]|\\\\.)*"?|'(?:[^'\\\\]|\\\\.)*'?|[^\\s&]*)`,
+  "gim",
+);
+/** `"authorization": <literal>`, quoted with " or ' and possibly escaped (JSON in a string). */
+const PAIR = /(\\?)(["'])(?:proxy-)?authorization\1\2[ \t]*:[ \t]*/gi;
+/** `["authorization", <literal>`, as `JSON.stringify(Array.from(headers))` prints it. */
+const ENTRY = /\[[ \t\r\n]*(\\?)(["'])(?:proxy-)?authorization\1\2[ \t\r\n]*,[ \t\r\n]*/gi;
+
+/** The literal opening at `from`: its quote, and whether it is escaped (`\"`, JSON inside a JSON string). */
+function opening(text: string, from: number): { quote: string; escaped: boolean } | null {
+  if (text[from] === "\\") return text[from + 1] === '"' ? { quote: '"', escaped: true } : null;
+  const quote = text[from];
+  return quote === '"' || quote === "'" ? { quote, escaped: false } : null;
+}
+
+/**
+ * The literal's next character from `pos`. Inside an escaped literal its
+ * characters are escaped once more, so `\\` reads as a backslash and `\"` as
+ * a quote; a bare quote there ends the outer string (`char` null).
+ */
+function nextChar(
+  text: string,
+  pos: number,
+  escaped: boolean,
+): { char: string | null; pos: number } {
+  const char = text[pos]!;
+  if (!escaped) return { char, pos: pos + 1 };
+  if (char === '"') return { char: null, pos };
+  if (char !== "\\") return { char, pos: pos + 1 };
+  const next = text[pos + 1];
+  return { char: next === "\\" || next === '"' ? next : "x", pos: pos + 2 };
+}
+
+/**
+ * Where the string literal opening at `from` ends (past its closing quote),
+ * and how it opened; null when `from` opens none. The literal's own escapes
+ * (`\"`, `\\`) are honoured. Unterminated: the end of the text.
+ */
+function literalEnd(text: string, from: number): { end: number; open: string } | null {
+  const open = opening(text, from);
+  if (open === null) return null;
+  const delimiter = open.escaped ? '\\"' : open.quote;
+  let pos = from + delimiter.length;
+  let inEscape = false;
+  while (pos < text.length) {
+    const read = nextChar(text, pos, open.escaped);
+    if (read.char === null) return { end: read.pos, open: delimiter };
+    pos = read.pos;
+    if (inEscape) inEscape = false;
+    else if (read.char === "\\") inEscape = true;
+    else if (read.char === open.quote) return { end: pos, open: delimiter };
+  }
+  return { end: text.length, open: delimiter };
+}
+
+/** Replaces the whole string literal after each `key` match with a redacted one. */
+function redactLiterals(text: string, key: RegExp): string {
+  let out = "";
+  let last = 0;
+  key.lastIndex = 0;
+  for (let match = key.exec(text); match !== null; match = key.exec(text)) {
+    const from = match.index + match[0].length;
+    const literal = literalEnd(text, from);
+    if (literal === null) continue;
+    out += `${text.slice(last, from)}${literal.open}[redacted]${literal.open}`;
+    last = literal.end;
+    key.lastIndex = literal.end;
+  }
+  return out + text.slice(last);
+}
 
 export function redactInbound(text: string, known: readonly string[] = []): string {
   let out = text;
+  // Every configured secret, whatever its length: the settings accept short ones.
   for (const secret of known) {
-    if (secret.length >= 8) out = out.split(secret).join("[redacted]");
+    if (secret.length > 0) out = out.split(secret).join("[redacted]");
   }
-  return out
-    .replace(ENTRY, "$1[redacted]")
-    .replace(PAIR, "$1[redacted]")
-    .replace(HEADER, "$1[redacted]")
-    .replace(PARAM, "$1[redacted]")
-    .replace(PREFIXED, "[redacted]")
-    .replace(JWT, "[redacted]");
+  out = redactLiterals(out, ENTRY);
+  out = redactLiterals(out, PAIR);
+  out = out.replace(
+    HEADER,
+    (whole, before: string, name: string, colon: string, gap: string, value: string) =>
+      value.trim() === "" ? whole : `${before}${name}${colon}${gap}[redacted]`,
+  );
+  out = out.replace(PARAM, (whole, before: string, name: string, eq: string, value: string) => {
+    if (value === "") return whole;
+    const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+    return `${before}${name}${eq}${quote}[redacted]${quote}`;
+  });
+  return out.replace(PREFIXED, "[redacted]").replace(JWT, "[redacted]");
 }
