@@ -81,7 +81,13 @@ describe("inline prompts", () => {
   it("leaves the @ menu unchanged", async () => {
     const { provider } = await host();
     expect(
-      await provider.search({ trigger: "@", query: "abs", projectId: null, threadId: null }),
+      await provider.search({
+        trigger: "@",
+        query: "abs",
+        projectId: null,
+        threadId: null,
+        experimental_signal: new AbortController().signal,
+      }),
     ).toEqual([]);
   });
 

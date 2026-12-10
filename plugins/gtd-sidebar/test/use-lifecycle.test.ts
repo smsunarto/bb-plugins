@@ -91,6 +91,7 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       updatedAt: 100,
       lastReadAt: 100,
       latestAttentionAt: 100,
+      experimental_statusChangedAt: 100,
     };
   }
 
@@ -208,10 +209,13 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       environmentName: null,
       environmentPath: null,
       environmentProviderId: null,
+      environmentStatus: null,
+      environmentHostLifecycle: null,
       environmentWorkspaceDisplayKind: "other",
       hasPendingInteraction: false,
       pinSortKey: null,
       queuedWork: "none",
+      statusChangedAt: 0,
     });
 
     function ReviewProbe({ subjects }: { subjects: PluginSidebarThread[] }) {

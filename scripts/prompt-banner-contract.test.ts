@@ -241,7 +241,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     // 1. Real Captain NeedsYouBanner (idle: All clear + Overview)
     const captainIdle = renderSlot(captainBanner as never, {} as never, {
       experimental_rpcContract: captainContract,
-      composer: { scope: { kind: "thread", threadId: "thr_guard_cap_idle" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "thr_guard_cap_idle",
+          projectId: "proj_guard",
+          environmentId: null,
+        },
+      },
       experimental_panel: { openTab: () => true },
       rpc: {
         captains: () => ({ ids: ["thr_guard_cap_idle"] }),
@@ -285,7 +292,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     // First render a Plan ask alone to capture the real Read plan button markup cleanly.
     const captainPlanAsk = renderSlot(captainBanner as never, {} as never, {
       experimental_rpcContract: captainContract,
-      composer: { scope: { kind: "thread", threadId: "thr_guard_cap_plan" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "thr_guard_cap_plan",
+          projectId: "proj_guard",
+          environmentId: null,
+        },
+      },
       experimental_panel: { openTab: () => true },
       rpc: {
         captains: () => ({ ids: ["thr_guard_cap_plan"] }),
@@ -311,7 +325,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
 
     const captainAsk = renderSlot(captainBanner as never, {} as never, {
       experimental_rpcContract: captainContract,
-      composer: { scope: { kind: "thread", threadId: "thr_guard_cap_ask" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "thr_guard_cap_ask",
+          projectId: "proj_guard",
+          environmentId: null,
+        },
+      },
       experimental_panel: { openTab: () => true },
       rpc: {
         captains: () => ({ ids: ["thr_guard_cap_ask"] }),
@@ -431,7 +452,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       {
         pluginId: "source-control",
         experimental_rpcContract: sourceControlContract,
-        composer: { scope: { kind: "thread", threadId: "thr_guard_pr" } },
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId: "thr_guard_pr",
+            projectId: "proj_guard",
+            environmentId: null,
+          },
+        },
         rpc: {
           prWatches: () => ({
             thr_guard_pr: {
@@ -478,7 +506,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       { component: TodoBanner },
       {},
       {
-        composer: { scope: { kind: "thread", threadId: "thr_guard_rpiv_empty" } },
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId: "thr_guard_rpiv_empty",
+            projectId: "proj_guard",
+            environmentId: null,
+          },
+        },
         sdk: { subscribe: () => () => {} },
         rpc: { getRpivTodos: () => ({ items: [], truncated: true }) },
       },
@@ -494,7 +529,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       { component: TodoBanner },
       {},
       {
-        composer: { scope: { kind: "thread", threadId: "thr_guard_rpiv_loaded" } },
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId: "thr_guard_rpiv_loaded",
+            projectId: "proj_guard",
+            environmentId: null,
+          },
+        },
         sdk: { subscribe: () => () => {} },
         rpc: {
           getRpivTodos: () => ({
@@ -521,7 +563,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
         { component: TodoBanner },
         {},
         {
-          composer: { scope: { kind: "thread", threadId: "thr_guard_rpiv_coarse" } },
+          composer: {
+            scope: {
+              kind: "thread",
+              threadId: "thr_guard_rpiv_coarse",
+              projectId: "proj_guard",
+              environmentId: null,
+            },
+          },
           sdk: { subscribe: () => () => {} },
           rpc: {
             getRpivTodos: () => ({
@@ -560,7 +609,14 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       {},
       {
         pluginId: "devin",
-        composer: { scope: { kind: "thread", threadId: "thr_guard_devin_starting" } },
+        composer: {
+          scope: {
+            kind: "thread",
+            threadId: "thr_guard_devin_starting",
+            projectId: "proj_guard",
+            environmentId: null,
+          },
+        },
         sdk: { subscribe: () => () => {} },
         rpc: { cloudSession: () => ({ state: "starting" }) },
       },

@@ -47,7 +47,7 @@ function render(
         scope:
           scope === "new-thread"
             ? { kind: "new-thread", projectId }
-            : { kind: "thread", threadId: "t1" },
+            : { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
         selection: { projectId },
       },
     },

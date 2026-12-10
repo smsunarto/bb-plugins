@@ -10,7 +10,6 @@ import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
   PluginThreadActionEntry,
-  PluginThreadActionTarget,
   PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -135,6 +134,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     await import("@testing-library/react");
   const { installTestPluginRuntime, loadPluginApp, renderSlot } =
     await import("@get-bb/plugin-sdk/testing/app");
+  const { experimental_makeActionContext: makeActionContext } =
+    await import("@get-bb/plugin-sdk/testing");
   installTestPluginRuntime();
   const { createContext, createElement, startTransition, Suspense, useContext } =
     await import("react");
@@ -382,6 +383,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       updatedAt: 100,
       lastReadAt: 100,
       latestAttentionAt: 100,
+      experimental_statusChangedAt: 100,
       ...overrides,
     };
   }
@@ -430,7 +432,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
    * plugin's Notifications choice list.
    */
   function registryEntries(
-    target: PluginThreadActionTarget,
+    target: PluginSidebarThread,
     requestRename: (threadId: string) => void,
     host: HostState,
     inbox: PluginThreadListProps,
@@ -569,7 +571,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         activeThreadId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
         ...inbox,
       },
     };
@@ -579,8 +581,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       ...options.settings,
     };
     const slot = renderSlot({ component: Inbox }, current, {
-      threadActions: (target, { requestRename }) =>
-        registryEntries(target, requestRename, current.host, current.inbox),
+      // bb hands over only the id and resolves the thread from its own list.
+      threadActions: ({ id }, { requestRename }) => {
+        const target = current.host.sidebar.threads.find((thread) => thread.id === id);
+        return target ? registryEntries(target, requestRename, current.host, current.inbox) : [];
+      },
       ...options,
       settings,
     });
@@ -2241,7 +2246,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
       // bb 0.51 always passes "" (the quick palette owns thread search); a
       // stray value must neither filter rows nor unfold a family.
-      view.updateInbox({ searchQuery: "needle" });
+      // Typed props no longer carry it, so it reaches the slot as bb's runtime sends it.
+      const stray: Partial<PluginThreadListProps> & { searchQuery: string } = {
+        searchQuery: "needle",
+      };
+      view.updateInbox(stray);
       assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
       fireEvent.click(rowButton(view.slot, "root", "Expand children of root"));
       assert.deepEqual(rowIds(view.slot), ["root", "child", "needle", "unrelated"]);
@@ -2292,7 +2301,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   function settleData(threadIds: readonly string[], compact = true) {
     const seen: ReadonlySet<string>[] = [];
     function Collector({ ids }: { ids: readonly string[] }) {
-      seen.push(settleHeaderAction.useData!({ threadIds: ids }));
+      // Settle reads only the ids.
+      seen.push(settleHeaderAction.useData!({ threadIds: ids, experimental_threads: [] }));
       return null;
     }
     function Probe({ ids, isCompact }: { ids: readonly string[]; isCompact: boolean }) {
@@ -2322,13 +2332,15 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     const target = (id: string, archivedAt: number | null = null) =>
       ({ id, projectId: "one", archivedAt }) as HeaderItemInput["thread"];
     const toCompose = mock(() => {});
-    const itemInput = <Data>(id: string, data: Data, archivedAt: number | null = null) => ({
-      thread: target(id, archivedAt),
-      data,
-      sdk: {} as HeaderItemInput["sdk"],
-      navigate: { toCompose } as unknown as HeaderItemInput["navigate"],
-      experimental_panel: {} as HeaderItemInput["experimental_panel"],
-    });
+    const itemInput = <Data>(id: string, data: Data, archivedAt: number | null = null) => {
+      const context = makeActionContext();
+      return {
+        ...context,
+        navigate: { ...context.navigate, toCompose },
+        thread: target(id, archivedAt),
+        data,
+      };
+    };
 
     it("registers New thread then Settle as header actions from the app entry", async () => {
       const app = await loadPluginApp(() => import("../app.tsx"));
@@ -4475,7 +4487,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
                 activeThreadId: null,
                 isCompactViewport: false,
                 onNavigate: () => {},
-                searchQuery: "",
+                experimental_scrollElement: document.createElement("div"),
               }),
             ),
         },

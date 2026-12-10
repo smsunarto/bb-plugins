@@ -90,7 +90,10 @@ async function mountThreadComposer(text = "") {
     composer,
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "t1" }, text },
+      composer: {
+        scope: { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+        text,
+      },
       composerRenderer: renderer,
       rpc: {
         starredModels: () => ({ models: [] }),
