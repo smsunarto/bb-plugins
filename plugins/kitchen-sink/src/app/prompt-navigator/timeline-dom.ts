@@ -1,7 +1,7 @@
-import type { OutlineItem } from "./sdk.ts";
 import {
   targetsFromTimeline,
   windowAtTop,
+  type OutlineItem,
   type PromptTargets,
   type RowBox,
   type SpacerBox,

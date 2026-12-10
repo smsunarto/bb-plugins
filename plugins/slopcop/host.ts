@@ -122,14 +122,14 @@ export async function prepareCheckout(
   // diffs against along with the pinned head.
   const refspecs = [`+refs/pull/${input.number}/head:${input.ref}`];
   if (input.base) refspecs.push(`+refs/heads/${input.base}:refs/remotes/origin/${input.base}`);
-  await runGit(input.source, ["fetch", "--no-tags", "origin", ...refspecs], signal);
-  const head = await runGit(input.source, ["rev-parse", input.ref], signal);
-  if (head !== input.head)
-    throw new Error("PR head changed before checkout; dispatch a fresh review");
-  await mkdir(path.dirname(input.path), { recursive: true });
-  // Reviewers read source, so LFS files stay pointers: smudging a large LFS repo
-  // (rampage-client: ~14k files, hundreds of MiB) outran the checkout deadline.
   try {
+    await runGit(input.source, ["fetch", "--no-tags", "origin", ...refspecs], signal);
+    const head = await runGit(input.source, ["rev-parse", input.ref], signal);
+    if (head !== input.head)
+      throw new Error("PR head changed before checkout; dispatch a fresh review");
+    await mkdir(path.dirname(input.path), { recursive: true });
+    // Reviewers read source, so LFS files stay pointers: smudging a large LFS repo
+    // (rampage-client: ~14k files, hundreds of MiB) outran the checkout deadline.
     await runGit(
       input.source,
       ["worktree", "add", "--quiet", "--detach", input.path, input.head],
@@ -138,13 +138,17 @@ export async function prepareCheckout(
       { GIT_LFS_SKIP_SMUDGE: "1" },
     );
   } catch (error) {
-    // A killed checkout already has the right HEAD but missing files, so a retry would reuse it.
+    // A killed checkout already has the right HEAD but missing files, so a retry
+    // would reuse it: remove any partial worktree. bb removes a failed or
+    // cancelled create without its resource, so drop the ref here too. Each step
+    // is a no-op when there is nothing to remove (update-ref -d exits 0).
     const cleanup = AbortSignal.timeout(30_000);
     await runGit(input.source, ["worktree", "remove", "--force", input.path], cleanup).catch(
       () => undefined,
     );
     await rm(input.path, { recursive: true, force: true });
     await runGit(input.source, ["worktree", "prune"], cleanup).catch(() => undefined);
+    await runGit(input.source, ["update-ref", "-d", input.ref], cleanup).catch(() => undefined);
     throw error;
   }
   return { path: input.path };

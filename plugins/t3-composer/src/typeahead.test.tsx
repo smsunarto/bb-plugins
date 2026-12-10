@@ -52,18 +52,17 @@ function pathMention(path: string): ExperimentalComposerMentionSuggestion {
 function command(
   name: string,
   origin: ExperimentalComposerCommandSuggestion["origin"],
-  // BB 0.51.0 sends `submitOnSelect`; the pinned SDK types predate it, and older hosts omit it.
-  submitOnSelect?: boolean,
+  submitOnSelect = false,
 ): ExperimentalComposerCommandSuggestion {
-  const suggestion: ExperimentalComposerCommandSuggestion = {
+  return {
     kind: "command",
     name,
     source: origin === "builtin" ? "command" : "skill",
     origin,
     description: null,
     argumentHint: null,
+    submitOnSelect,
   };
-  return submitOnSelect === undefined ? suggestion : Object.assign(suggestion, { submitOnSelect });
 }
 
 async function mountComposer(surface: ExperimentalComposerInput["surface"] = "new-thread") {
@@ -119,7 +118,7 @@ async function mountComposer(surface: ExperimentalComposerInput["surface"] = "ne
       composer: {
         scope:
           surface === "thread"
-            ? { kind: "thread", threadId: "t1" }
+            ? { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null }
             : { kind: "new-thread", projectId: "p1" },
         text: "",
       },
@@ -235,7 +234,7 @@ describe("/ command menu", () => {
     async (action) => {
       search.mention = searchState([]);
       search.command = searchState([
-        { key: "commands", label: "Commands", suggestions: [command("handoff", "builtin")] },
+        { key: "commands", label: "Commands", suggestions: [command("handoff", "builtin", true)] },
       ]);
       const { slot, run, type, element } = await mountComposer("thread");
       const submitted: ComposerDraftSnapshot[] = [];
@@ -276,7 +275,7 @@ describe("/ command menu", () => {
   it("sends plain text ending in /handoff after the menu is dismissed", async () => {
     search.mention = searchState([]);
     search.command = searchState([
-      { key: "commands", label: "Commands", suggestions: [command("handoff", "builtin")] },
+      { key: "commands", label: "Commands", suggestions: [command("handoff", "builtin", true)] },
     ]);
     const { slot, run, type, element } = await mountComposer("thread");
     const text = "List the flags for /handoff";
@@ -329,7 +328,7 @@ describe("/ command menu", () => {
   it.each([0, 2, 4, 13])("keeps handoff indentation at offset %i", async (offset) => {
     search.mention = searchState([]);
     search.command = searchState([
-      { key: "commands", label: "Commands", suggestions: [command("handoff", "builtin")] },
+      { key: "commands", label: "Commands", suggestions: [command("handoff", "builtin", true)] },
     ]);
     const { slot, run, type, moveCaret, replaceDraft } = await mountComposer("thread");
     const followUp = "    print(1) ";
@@ -366,16 +365,10 @@ describe("/ command menu", () => {
   });
 
   it.each([
-    { origin: "builtin" as const, name: "compact", submitOnSelect: undefined, sends: true },
-    { origin: "builtin" as const, name: "clear", submitOnSelect: undefined, sends: true },
-    { origin: "builtin" as const, name: "goal", submitOnSelect: undefined, sends: false },
-    { origin: "builtin" as const, name: "loop", submitOnSelect: undefined, sends: false },
-    { origin: "user" as const, name: "review", submitOnSelect: undefined, sends: false },
+    // BB's flag decides, not the name or origin.
     { origin: "builtin" as const, name: "compact", submitOnSelect: true, sends: true },
-    // A live provider command BB marks insert-only wins over the name-based fallback.
     { origin: "builtin" as const, name: "compact", submitOnSelect: false, sends: false },
-    { origin: "builtin" as const, name: "goal", submitOnSelect: false, sends: false },
-    { origin: "builtin" as const, name: "rewind", submitOnSelect: true, sends: true },
+    { origin: "user" as const, name: "review", submitOnSelect: true, sends: true },
   ])(
     "a click on a $origin /$name command (submitOnSelect $submitOnSelect) sends it: $sends",
     async ({ origin, name, submitOnSelect, sends }) => {

@@ -1,3 +1,4 @@
+import type { PluginMentionSearchContext } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { InstalledPluginRecord } from "./installed-catalog";
@@ -39,7 +40,13 @@ function installed(overrides: Partial<InstalledPluginRecord> = {}): InstalledPlu
   };
 }
 
-const context = { trigger: "#", query: "", projectId: null, threadId: null } as const;
+const context: PluginMentionSearchContext = {
+  trigger: "#",
+  query: "",
+  projectId: null,
+  threadId: null,
+  experimental_signal: new AbortController().signal,
+};
 afterEach(() => vi.useRealTimers());
 async function setup(plugins = [installed()]) {
   const { bb, harness } = createFakePluginHost({

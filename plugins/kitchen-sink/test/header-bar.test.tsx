@@ -114,6 +114,7 @@ function makeThread(
     updatedAt: 1000,
     lastReadAt: null,
     latestAttentionAt: 1000,
+    experimental_statusChangedAt: 1000,
     ...overrides,
   };
 }

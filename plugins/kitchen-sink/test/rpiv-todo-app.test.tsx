@@ -20,7 +20,9 @@ test("rejects stale responses across thread switches and refreshes after reconne
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "old" } },
+      composer: {
+        scope: { kind: "thread", threadId: "old", projectId: "proj_1", environmentId: null },
+      },
       sdk: { subscribe: () => () => {} },
       rpc: {
         getRpivTodos: (input: unknown) =>
@@ -30,7 +32,12 @@ test("rejects stale responses across thread switches and refreshes after reconne
       },
     },
   );
-  await slot.behavior.setComposerScope({ kind: "thread", threadId: "new" });
+  await slot.behavior.setComposerScope({
+    kind: "thread",
+    threadId: "new",
+    projectId: "proj_1",
+    environmentId: null,
+  });
   await slot.findByText("#1 Current task");
   await act(async () => resolveOld(result("Stale task")));
   expect(slot.queryByText("#1 Stale task")).toBeNull();
@@ -51,7 +58,9 @@ test("sorts active tasks first and keeps the manual collapsed state on refresh",
     {
       sdk: { subscribe: () => () => {} },
       // A side chat's ThreadChat composer reports its own thread.
-      composer: { scope: { kind: "thread", threadId: "side" } },
+      composer: {
+        scope: { kind: "thread", threadId: "side", projectId: "proj_1", environmentId: null },
+      },
       rpc: {
         getRpivTodos: () => ({
           items: [
@@ -81,7 +90,9 @@ test("an idle context clear refreshes the banner through the public SDK subscrip
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "clear-test" } },
+      composer: {
+        scope: { kind: "thread", threadId: "clear-test", projectId: "proj_1", environmentId: null },
+      },
       sdk: {
         subscribe: (input: unknown) => {
           if (
@@ -121,7 +132,14 @@ test("renders nothing on initial load failure with no tasks, and keeps loaded ta
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "empty-error" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "empty-error",
+          projectId: "proj_1",
+          environmentId: null,
+        },
+      },
       sdk: { subscribe: () => () => {} },
       rpc: {
         getRpivTodos: () => {
@@ -156,7 +174,14 @@ test("renders nothing while paging an empty truncated snapshot and shows no load
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "truncated-loading" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "truncated-loading",
+          projectId: "proj_1",
+          environmentId: null,
+        },
+      },
       sdk: { subscribe: () => () => {} },
       rpc: { getRpivTodos: () => ({ items: [], truncated: true }) },
     },
@@ -173,7 +198,14 @@ test("keeps Loading task history notice when visible tasks are truncated", async
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "truncated-visible" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "truncated-visible",
+          projectId: "proj_1",
+          environmentId: null,
+        },
+      },
       sdk: { subscribe: () => () => {} },
       rpc: {
         getRpivTodos: () => ({
@@ -194,7 +226,10 @@ test("retries automatically on an idle thread when initial RPC fails while empty
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "idle-retry" }, isRunning: false },
+      composer: {
+        scope: { kind: "thread", threadId: "idle-retry", projectId: "proj_1", environmentId: null },
+        isRunning: false,
+      },
       sdk: { subscribe: () => () => {} },
       rpc: {
         getRpivTodos: () => {
@@ -229,7 +264,9 @@ test("pressing the to-do toggle or Retry leaves focus in the composer", async ()
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "keep-focus" } },
+      composer: {
+        scope: { kind: "thread", threadId: "keep-focus", projectId: "proj_1", environmentId: null },
+      },
       sdk: { subscribe: () => () => {} },
       rpc: {
         getRpivTodos: () => {
@@ -260,7 +297,15 @@ test("an empty running thread does not poll, and a completed tool call refreshes
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "empty-running" }, isRunning: true },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "empty-running",
+          projectId: "proj_1",
+          environmentId: null,
+        },
+        isRunning: true,
+      },
       sdk: {
         subscribe: (input: unknown) => {
           if (input && typeof input === "object" && "callback" in input) {
@@ -302,7 +347,15 @@ test("a failing running thread backs off instead of retrying every 1.2s", async 
     { component: TodoBanner },
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "failing-running" }, isRunning: true },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "failing-running",
+          projectId: "proj_1",
+          environmentId: null,
+        },
+        isRunning: true,
+      },
       sdk: { subscribe: () => () => {} },
       rpc: {
         getRpivTodos: () => {

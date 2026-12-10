@@ -60,7 +60,10 @@ async function mountComposer(
     replacement,
     {},
     {
-      composer: { scope: { kind: "thread", threadId: "t1" }, ...composer },
+      composer: {
+        scope: { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+        ...composer,
+      },
       composerRenderer: renderer,
       rpc: {
         starredModels: () => ({ models: [] }),

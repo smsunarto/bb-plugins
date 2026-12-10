@@ -4,8 +4,20 @@ import { z } from "zod";
 export const checkoutResource = z.object({
   source: z.string().min(1),
   path: z.string().min(1),
-  ref: z.string().regex(/^refs\/slopcop\/thr_[a-zA-Z0-9]+$/),
+  // Keyed by bb's workspace path key: the driving thread's id (`thr_`), or the
+  // environment's (`env_`) when no thread drives it, with `-<attempt>` on a
+  // per-attempt key.
+  ref: z.string().regex(/^refs\/slopcop\/(env|thr)_[a-zA-Z0-9]+(-[0-9]+)?$/),
 });
+
+/**
+ * The ref a review worktree pins its PR head with. `pathKey` is stable across
+ * create retries, so a retry reuses the ref instead of leaving one behind, and
+ * it names the worktree directory, so a follow-up review finds it from the path.
+ */
+export function reviewRef(pathKey: string): string {
+  return `refs/slopcop/${pathKey}`;
+}
 export const reviewTarget = z.object({
   number: z.number().int().positive(),
   head: z.string().regex(/^[a-f0-9]{40}$/),

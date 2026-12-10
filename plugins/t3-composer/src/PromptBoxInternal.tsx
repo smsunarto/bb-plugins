@@ -68,7 +68,7 @@ import { areDraftsEqual } from "./composer-draft";
 import {
   commandMentionTarget,
   isBuiltinHandoff,
-  isImmediateBuiltinCommand,
+  submitsOnSelect,
   mentionInRange,
   sameMention,
   shiftMention,
@@ -99,7 +99,7 @@ import {
   COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY,
   ComposerEditorSlot,
 } from "./ComposerEditorSlot";
-import { describeSubmitBlocker, submitBlocker } from "./composer-submit-gate";
+import { canRunAction } from "./composer-submit-gate";
 import {
   handlePromptEditorPaste,
   promptActionCommandFromAction,
@@ -1625,36 +1625,17 @@ export function PromptBoxInternal({
     isSubmitting,
     voiceActive: showVoiceActionGroup,
     disabled: submitDisabled,
-    disabledReason: submitDisabledReason,
   };
-  const primaryBlocker = submitBlocker(primarySubmitAction, submitContext);
-  const canPrimarySubmit = primaryBlocker === null;
+  const canPrimarySubmit = canRunAction(primarySubmitAction, submitContext);
   const canSubmit = hasSubmittableInput && canPrimarySubmit;
   const canSubmitVoiceTranscript =
-    hasSubmittableInput &&
-    submitBlocker(primarySubmitAction, submitContext, { allowVoice: true }) === null;
+    hasSubmittableInput && canRunAction(primarySubmitAction, submitContext, { allowVoice: true });
   const canModifierSubmit =
-    modifierSubmitAction !== null && submitBlocker(modifierSubmitAction, submitContext) === null;
-  const submittingBlockedReason = describeSubmitBlocker(primaryBlocker);
+    modifierSubmitAction !== null && canRunAction(modifierSubmitAction, submitContext);
+  // bb computes run, submit and upload state itself since 0.51; the box reports only its layout.
   const composerEditorState = useMemo<ExperimentalComposerEditorState>(
-    () => ({
-      layout: composerLayout,
-      isRunning,
-      isSubmitting,
-      isSubmittingBlocked: !canPrimarySubmit,
-      submittingBlockedReason,
-      isAttaching,
-      attachmentError,
-    }),
-    [
-      attachmentError,
-      canPrimarySubmit,
-      composerLayout,
-      isAttaching,
-      isRunning,
-      isSubmitting,
-      submittingBlockedReason,
-    ],
+    () => ({ layout: composerLayout }),
+    [composerLayout],
   );
   const insertAtCursorForPlugin = useCallback(
     (draft: ComposerDraft, block: boolean) => {
@@ -1867,15 +1848,15 @@ export function PromptBoxInternal({
     submitPrompt();
   }, [pendingCommandSubmit, submitPrompt]);
 
-  // BB handles its standalone built-in commands (/clear, /compact, /handoff) on submit. BB 0.51.0
-  // flags them with `submitOnSelect`; live provider commands like /goal only insert.
+  // BB marks the commands it runs on pick (/clear, /compact, /handoff) with `submitOnSelect`;
+  // live provider commands like /goal only insert.
   const chooseSuggestion = useCallback(
     (item: TypeaheadSuggestion) => {
       applyTrigger(item);
       if (
         item.kind === "command" &&
         activeTrigger?.kind === "command" &&
-        isImmediateBuiltinCommand(item, activeTrigger.char)
+        submitsOnSelect(item, activeTrigger.char)
       ) {
         setPendingCommandSubmit(true);
       }

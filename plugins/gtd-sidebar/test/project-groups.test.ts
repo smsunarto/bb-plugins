@@ -58,6 +58,7 @@ function thread(id: string, overrides: Partial<PluginSidebarThread> = {}): Plugi
     updatedAt: 100,
     lastReadAt: 100,
     latestAttentionAt: 100,
+    experimental_statusChangedAt: 100,
     ...overrides,
   };
 }

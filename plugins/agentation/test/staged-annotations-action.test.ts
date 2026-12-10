@@ -113,7 +113,7 @@ function renderAction(options: {
       composer: {
         scope: options.newThread
           ? { kind: "new-thread", projectId: "prj_1" }
-          : { kind: "thread", threadId: THREAD_ID },
+          : { kind: "thread", threadId: THREAD_ID, projectId: "prj_1", environmentId: null },
         text: options.text ?? "",
         mentions: options.mentions ?? [],
         submittingBlockedReason: options.submittingBlockedReason,
@@ -310,7 +310,10 @@ test("a submitted draft re-reads the staged list at once", async () => {
     {},
     {
       pluginId: PLUGIN_ID,
-      composer: { scope: { kind: "thread", threadId: THREAD_ID }, text: "Ship it" },
+      composer: {
+        scope: { kind: "thread", threadId: THREAD_ID, projectId: "prj_1", environmentId: null },
+        text: "Ship it",
+      },
       rpc: {
         listStagedAnnotations: () => {
           reads += 1;

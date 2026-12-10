@@ -53,6 +53,7 @@ describe("@task mention provider", () => {
           query: "tsk-1",
           projectId: null,
           threadId: null,
+          experimental_signal: new AbortController().signal,
         }),
       ).toEqual([
         expect.objectContaining({
@@ -67,6 +68,7 @@ describe("@task mention provider", () => {
           query: "1",
           projectId: null,
           threadId: null,
+          experimental_signal: new AbortController().signal,
         }),
       ).toHaveLength(2);
 
@@ -75,6 +77,7 @@ describe("@task mention provider", () => {
         query: "keyboard",
         projectId: null,
         threadId: null,
+        experimental_signal: new AbortController().signal,
       });
       expect(recentTitleMatches.map((item) => item.id)).toEqual([otherTask.id, linkedTask.id]);
 
@@ -83,6 +86,7 @@ describe("@task mention provider", () => {
         query: "keyboard",
         projectId: "proj_linked",
         threadId: "thr_composer",
+        experimental_signal: new AbortController().signal,
       });
       expect(linkedTitleMatches.map((item) => item.id)).toEqual([linkedTask.id, otherTask.id]);
 
@@ -98,6 +102,7 @@ describe("@task mention provider", () => {
           query: "",
           projectId: null,
           threadId: null,
+          experimental_signal: new AbortController().signal,
         }),
       ).toHaveLength(10);
     } finally {

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import type { PluginComposerScope } from "@get-bb/plugin-sdk/app";
 
 installDom();
 const { act, fireEvent, screen, waitFor, within } = await import("@testing-library/react");
@@ -112,11 +113,11 @@ type Upload = { projectId: string; filename: string; type: string };
 
 function render({
   upload,
-  scope = { kind: "thread", threadId: "thr_1" },
+  scope = { kind: "thread", threadId: "thr_1", projectId: "proj_1", environmentId: null },
   context = { projectId: "proj_1", threadId: "thr_1" },
 }: {
   upload?: (args: { projectId: string; clientFile: Blob; filename: string }) => Promise<unknown>;
-  scope?: { kind: "thread"; threadId: string } | { kind: "new-thread"; projectId: string };
+  scope?: PluginComposerScope;
   context?: { projectId: string; threadId?: string };
 } = {}) {
   const uploads: Upload[] = [];

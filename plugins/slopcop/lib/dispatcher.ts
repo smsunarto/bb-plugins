@@ -1,5 +1,7 @@
+import path from "node:path";
 import { buildFollowUpPrompt, buildPrompt, buildThreadTitle } from "./dispatch";
 import { reviewWorktree } from "./review-environment";
+import { reviewRef } from "./review-checkout-contract";
 import { resolveThreadSectionId } from "./sections";
 import { messageOf, newId, sdkErrorCode, type ServerContext } from "./server-context";
 import type { Store } from "./db";
@@ -101,7 +103,8 @@ async function tryContinueReviewThread(
   try {
     await ctx.advanceCheckout(reviewThread.hostId, {
       path: reviewThread.path,
-      ref: `refs/slopcop/${threadId}`,
+      // The worktree directory is named by the ref's key; see reviewRef.
+      ref: reviewRef(path.basename(reviewThread.path)),
       number: target.number,
       head: target.headRefOid,
       ...(target.baseRefName ? { base: target.baseRefName } : {}),

@@ -2,11 +2,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import type {
-  PluginSidebarThread,
-  PluginThreadActionEntry,
-  PluginThreadActionTarget,
-} from "@get-bb/plugin-sdk/app";
+import type { PluginSidebarThread, PluginThreadActionEntry } from "@get-bb/plugin-sdk/app";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { LandedDirective } from "./landed-card.tsx";
 
@@ -51,6 +47,7 @@ function makeSidebarThread(
     updatedAt: 100,
     lastReadAt: 100,
     latestAttentionAt: 100,
+    experimental_statusChangedAt: 100,
     ...overrides,
   };
 }
@@ -100,7 +97,8 @@ function renderLanded(options: {
           get: async () => options.storedThread ?? makeStoredThread(options.threadId),
         },
       } as never,
-      threadActions: (target: PluginThreadActionTarget): PluginThreadActionEntry[] => [
+      // bb hands the resolver only the thread id.
+      threadActions: ({ id }): PluginThreadActionEntry[] => [
         {
           key: "bb--core/archive",
           group: "4_lifecycle",
@@ -108,7 +106,7 @@ function renderLanded(options: {
             label: "Archive",
             icon: "Archive",
             run: async () => {
-              archived.push(target.id);
+              archived.push(id);
             },
           },
         } as PluginThreadActionEntry,

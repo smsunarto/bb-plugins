@@ -11,17 +11,17 @@ import {
   experimental_useThreadActions as useThreadActions,
   useSdk,
   type PluginSidebarThread,
-  type PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { bbSaysPlain, drawSettles } from "../../lib/optimistic-settles";
 import { SettleOwner, type SettleBb, type SettleView } from "../../lib/settle-owner";
+import type { ThreadActionTarget } from "../../lib/thread-action-target";
 
 interface ActionRequest {
   id: number;
   actionKey: string;
-  thread: PluginThreadActionTarget;
+  thread: ThreadActionTarget;
 }
 
 type Sdk = ReturnType<typeof useSdk>;
@@ -239,7 +239,7 @@ export function useSettles(
 export function usePendingThreadActions() {
   const [requests, setRequests] = useState<readonly ActionRequest[]>([]);
   const nextId = useRef(0);
-  const runAction = useCommittedEvent((thread: PluginThreadActionTarget, actionKey: string) => {
+  const runAction = useCommittedEvent((thread: ThreadActionTarget, actionKey: string) => {
     const id = ++nextId.current;
     setRequests((current) => [...current, { id, actionKey, thread }]);
   });

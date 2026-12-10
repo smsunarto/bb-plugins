@@ -174,7 +174,12 @@ async function mountThreadComposer(options: {
   const slot = app.composers[0];
   if (!slot) throw new Error("t3-composer did not register experimental_composer");
 
-  const scope: PluginComposerScope = options.scope ?? { kind: "thread", threadId: "thr-1" };
+  const scope: PluginComposerScope = options.scope ?? {
+    kind: "thread",
+    threadId: "thr-1",
+    projectId: "p1",
+    environmentId: null,
+  };
   const composerRenderer = makeComposerRenderer(scope, options.inputOverrides);
 
   const rendered = renderSlot(
@@ -440,7 +445,12 @@ describe("t3-composer prompt suggestion UI", () => {
     });
 
     // Switch away to thr-2 and back to thr-1: exactly ONE RPC on return and no stale flash.
-    await rendered.setComposerScope({ kind: "thread", threadId: "thr-2" });
+    await rendered.setComposerScope({
+      kind: "thread",
+      threadId: "thr-2",
+      projectId: "p1",
+      environmentId: null,
+    });
     await waitFor(() => {
       expect(rendered.container.querySelector("[data-prompt-suggestion]")?.textContent).toContain(
         "thread two",
@@ -449,7 +459,12 @@ describe("t3-composer prompt suggestion UI", () => {
 
     const callsBeforeReturn = rpcSpy.mock.calls.length;
     pendingResolve = null;
-    await rendered.setComposerScope({ kind: "thread", threadId: "thr-1" });
+    await rendered.setComposerScope({
+      kind: "thread",
+      threadId: "thr-1",
+      projectId: "p1",
+      environmentId: null,
+    });
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
     await waitMacrotask();
     expect(rpcSpy.mock.calls.length - callsBeforeReturn).toBe(1);
@@ -568,7 +583,12 @@ describe("t3-composer prompt suggestion UI", () => {
       let respond: () => Promise<PromptSuggestion | null> = async () => sampleSuggestion;
       const app = await loadPluginApp(() => import("../../app"));
       const slot = app.composers[0]!;
-      const scope: PluginComposerScope = { kind: "thread", threadId: "thr-1" };
+      const scope: PluginComposerScope = {
+        kind: "thread",
+        threadId: "thr-1",
+        projectId: "p1",
+        environmentId: null,
+      };
       const composerRenderer = makeComposerRenderer(scope);
       const rpcSpy = vi.fn(async () => ({ suggestion: await respond() }));
 

@@ -7,8 +7,10 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ComposerDraftSnapshot,
   ComposerSelection,
+  ExperimentalComposerEditor,
   ExperimentalComposerHistory,
   ExperimentalComposerInput,
+  ExperimentalComposerRootProps,
   ExperimentalComposerRendererApi,
   ExperimentalFailedVoiceRecordingsProps,
   PluginComposerScope,
@@ -27,12 +29,20 @@ import * as catalogStore from "./model-picker/catalog";
 import { PHONE_MEDIA, TABLET_MEDIA, stubMatchMedia } from "../test-setup";
 import { drawerHeader, drawerRows, openDrawer, touchHold, touchTap } from "./test-touch";
 
+/** Each editor the composer hands bb's ComposerRoot, newest last. */
+const editorReports = vi.hoisted(() => [] as ExperimentalComposerEditor[]);
+
 // The SDK harness draws other plugins' actions as nothing; mark where BB's group mounts.
 // Its failed-recordings list has no buttons; draw BB's Discard so a press can reach one.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const ComposerRoot = sdk.experimental_ComposerRoot;
   return {
     ...sdk,
+    experimental_ComposerRoot: (props: ExperimentalComposerRootProps) => {
+      editorReports.push(props.editor);
+      return <ComposerRoot {...props} />;
+    },
     experimental_FailedVoiceRecordings: (props: ExperimentalFailedVoiceRecordingsProps) => (
       <ul>
         {props.recordings.map((recording) => (
@@ -203,6 +213,17 @@ describe("T3 composer SDK integration", () => {
     }
   });
 
+  it("reports only its layout to bb, which computes run, submit and upload state", async () => {
+    editorReports.length = 0;
+    const { slot } = await mountComposer({}, undefined, { text: "Fix the bug" });
+    try {
+      await waitFor(() => expect(editorReports.length).toBeGreaterThan(0));
+      for (const editor of editorReports) expect(Object.keys(editor.state)).toEqual(["layout"]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("keeps host stop behavior when a turn is running", async () => {
     const onStop = vi.fn();
     const { slot } = await mountComposer({
@@ -265,7 +286,7 @@ describe("T3 composer SDK integration", () => {
           cancel: vi.fn(),
         },
       },
-      { kind: "thread", threadId: "t1" },
+      { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
     );
     try {
       const exit = slot.getByRole("button", { name: "Exit handoff" });
@@ -1075,7 +1096,13 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
   it("keeps BB's read-only control in a queued-message editor", async () => {
     const { slot } = await mountComposer(
       {},
-      { kind: "queued-message", threadId: "t-queued", queuedMessageId: "q1" },
+      {
+        kind: "queued-message",
+        threadId: "t-queued",
+        queuedMessageId: "q1",
+        projectId: "p1",
+        environmentId: null,
+      },
       pickerOptions(OPUS_HIGH),
     );
     try {
@@ -1086,10 +1113,11 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     }
   });
 
-  it("reads a thread's models from its environment", async () => {
+  it("reads a thread's models from the environment its scope names, without reading the thread", async () => {
     const requested: unknown[] = [];
+    const threadReads: unknown[] = [];
     const options = pickerOptions(OPUS_HIGH, {
-      threads: { get: async () => ({ id: "t-env", environmentId: "env-remote" }) },
+      threads: { get: async (args: unknown) => threadReads.push(args) },
     });
     const models = (options.sdk as { providers: { models: (args: unknown) => unknown } }).providers
       .models;
@@ -1099,13 +1127,18 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       requested.push(args);
       return models(args);
     };
-    const { slot } = await mountComposer({}, { kind: "thread", threadId: "t-env" }, options);
+    const { slot } = await mountComposer(
+      {},
+      { kind: "thread", threadId: "t-env", projectId: "p1", environmentId: "env-remote" },
+      options,
+    );
     try {
       expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
       expect(requested[0]).toMatchObject({
         environmentId: "env-remote",
         providerId: "claude-code",
       });
+      expect(threadReads).toEqual([]);
     } finally {
       slot.lifecycle.unmount();
     }
@@ -1115,10 +1148,13 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     const draft = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     expect(await draft.slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
     draft.slot.lifecycle.unmount();
+    const options = pickerOptions(OPUS_HIGH);
+    (options.sdk as { providers: { models: () => Promise<never> } }).providers.models = () =>
+      new Promise(() => {});
     const { slot } = await mountComposer(
       {},
-      { kind: "thread", threadId: "t-just-sent" },
-      pickerOptions(OPUS_HIGH, { threads: { get: () => new Promise(() => {}) } }),
+      { kind: "thread", threadId: "t-just-sent", projectId: "p1", environmentId: "env-just-sent" },
+      options,
     );
     try {
       const model = await slot.findByRole("button", { name: "Opus 5.5" });
@@ -1154,9 +1190,7 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     expect(await draft.slot.findByText("GPT-6-Luna")).toBeTruthy();
     draft.slot.lifecycle.unmount();
 
-    const options = pickerOptions(OPUS_HIGH, {
-      threads: { get: async () => ({ id: threadId, environmentId: `env-${threadId}` }) },
-    });
+    const options = pickerOptions(OPUS_HIGH);
     const listed = (options.sdk as { providers: Models }).providers;
     const models = listed.models;
     let answerCodex = () => {};
@@ -1166,7 +1200,11 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
             answerCodex = () => resolve(models(args));
           })
         : models(args);
-    const { slot } = await mountComposer({}, { kind: "thread", threadId }, options);
+    const { slot } = await mountComposer(
+      {},
+      { kind: "thread", threadId, projectId: "p1", environmentId: `env-${threadId}` },
+      options,
+    );
     return { slot, answerCodex: () => answerCodex() };
   }
 
@@ -1221,59 +1259,42 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     }
   });
 
-  it("falls back to BB's picker rather than another machine when a thread lookup fails", async () => {
+  it("moves to the thread's machine when bb gives the thread an environment", async () => {
+    const requested: { environmentId?: string }[] = [];
+    const options = pickerOptions(OPUS_HIGH);
+    const sdk = options.sdk as { providers: { models: (args: object) => Promise<unknown> } };
+    const models = sdk.providers.models;
+    sdk.providers.models = (args) => {
+      requested.push(args);
+      return models(args);
+    };
     const { slot } = await mountComposer(
       {},
-      { kind: "thread", threadId: "t-offline" },
-      pickerOptions(OPUS_HIGH, {
-        threads: {
-          get: async () => {
-            throw new Error("offline");
-          },
-        },
-      }),
+      { kind: "thread", threadId: "t-provisioning", projectId: "p1", environmentId: null },
+      options,
     );
     try {
-      expect(await slot.findByText("Host model picker")).toBeTruthy();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(slot.queryByRole("button", { name: "Opus 5.5" })).toBeNull();
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("brings these pickers back once a failed thread lookup succeeds on retry", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let attempts = 0;
-    const { slot } = await mountComposer(
-      {},
-      { kind: "thread", threadId: "t-flaky-lookup" },
-      pickerOptions(OPUS_HIGH, {
-        threads: {
-          get: async () => {
-            attempts += 1;
-            if (attempts === 1) throw new Error("offline");
-            return { id: "t-flaky-lookup", environmentId: "env-flaky-lookup" };
-          },
-        },
-      }),
-    );
-    try {
-      expect(await slot.findByText("Host model picker")).toBeTruthy();
-      await vi.advanceTimersByTimeAsync(5_000);
+      // No environment yet: bb's primary machine answers.
       expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
-      expect(slot.queryByText("Host model picker")).toBeNull();
+      expect(requested.every((args) => args.environmentId === undefined)).toBe(true);
+      await slot.behavior.setComposerScope({
+        kind: "thread",
+        threadId: "t-provisioning",
+        projectId: "p1",
+        environmentId: "env-provisioned",
+      });
+      await waitFor(() =>
+        expect(requested.some((args) => args.environmentId === "env-provisioned")).toBe(true),
+      );
+      expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
     } finally {
       slot.lifecycle.unmount();
-      vi.useRealTimers();
     }
   });
 
   it("brings these pickers back once a failed model list loads on retry", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const options = pickerOptions(OPUS_HIGH, {
-      threads: { get: async () => ({ id: "t-flaky-models", environmentId: "env-flaky-models" }) },
-    });
+    const options = pickerOptions(OPUS_HIGH);
     const sdk = options.sdk as { providers: { models: (args: unknown) => Promise<unknown> } };
     const models = sdk.providers.models;
     let attempts = 0;
@@ -1284,7 +1305,12 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
     };
     const { slot } = await mountComposer(
       {},
-      { kind: "thread", threadId: "t-flaky-models" },
+      {
+        kind: "thread",
+        threadId: "t-flaky-models",
+        projectId: "p1",
+        environmentId: "env-flaky-models",
+      },
       options,
     );
     try {
@@ -1431,7 +1457,7 @@ describe("setting keywords", () => {
   it("applies several keywords in the order typed", async () => {
     const { slot } = await mountComposer(
       {},
-      { kind: "thread", threadId: "t1" },
+      { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
       pickerOptions(OPUS_HIGH),
     );
     try {
@@ -1790,7 +1816,7 @@ describe("setting keywords", () => {
       first.slot.lifecycle.unmount();
       const { slot } = await mountComposer(
         {},
-        { kind: "thread", threadId: "t1" },
+        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
         pickerOptions(OPUS_HIGH, server.sdk),
       );
       try {
@@ -1833,12 +1859,9 @@ describe("setting keywords", () => {
       const server = bb();
       const { slot, renderer } = await mountComposer(
         {},
-        { kind: "thread", threadId: "t1" },
-        pickerOptions(OPUS_HIGH, {
-          ...server.sdk,
-          // The thread's machine, whose providers vouch for the stars a word might name.
-          threads: { get: async () => ({ id: "t1", environmentId: "env-t1" }) },
-        }),
+        // The thread's machine, whose providers vouch for the stars a word might name.
+        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: "env-t1" },
+        pickerOptions(OPUS_HIGH, server.sdk),
       );
       try {
         await listsLoad();
@@ -2149,6 +2172,8 @@ describe("Save draft SDK action", () => {
         kind: "queued-message",
         threadId: "thread-1",
         queuedMessageId: "queued-1",
+        projectId: "p1",
+        environmentId: null,
       },
     );
     const slot = renderSlot(
@@ -2672,13 +2697,13 @@ describe("providers the model picker offers", () => {
   });
 
   it("shows core's selection for an existing thread whose provider is disabled, as bb's picker does", async () => {
-    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }], {
-      threads: {
-        get: async () => ({ id: "t-on-codex", environmentId: "env-on-codex", providerId: "codex" }),
-      },
-    });
+    const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
     // BB's composer hands the thread its first enabled provider instead: OPUS_HIGH.
-    const { slot } = await mountComposer({}, { kind: "thread", threadId: "t-on-codex" }, options);
+    const { slot } = await mountComposer(
+      {},
+      { kind: "thread", threadId: "t-on-codex", projectId: "p1", environmentId: "env-on-codex" },
+      options,
+    );
     try {
       expect(await slot.findByRole("button", { name: "Opus 5.5" })).toBeTruthy();
       expect(await slot.findByRole("button", { name: "Effort: High" })).toBeTruthy();

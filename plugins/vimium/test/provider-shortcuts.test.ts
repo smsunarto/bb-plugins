@@ -508,7 +508,12 @@ test("focused split composer wins over the primary route", async () => {
     {
       context: { projectId: "proj_test", threadId: "thr_primary" },
       composer: {
-        scope: { kind: "thread", threadId: "thr_child" },
+        scope: {
+          kind: "thread",
+          threadId: "thr_child",
+          projectId: "proj_test",
+          environmentId: null,
+        },
         selection: { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "medium" },
       },
       sidebarSplitLayout: {

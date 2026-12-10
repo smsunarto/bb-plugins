@@ -105,7 +105,7 @@ function headerButtonLabel(status: string): string {
 export function headerActionItem({
   thread,
   data,
-  experimental_panel,
+  panel,
 }: PluginThreadActionItemInput<HeaderAnswers>): PluginThreadAction | null {
   const fresh = data?.[thread.id];
   const answer = fresh === undefined ? lastKnown.get(thread.id) : fresh;
@@ -121,7 +121,7 @@ export function headerActionItem({
     icon: "GitBranch",
     // A second click closes the side panel while the tab is the one showing.
     run: () => {
-      experimental_panel.toggleTab({ tab: SOURCE_CONTROL_TAB });
+      panel.toggleTab({ tab: SOURCE_CONTROL_TAB });
     },
   };
 }

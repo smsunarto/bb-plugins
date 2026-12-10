@@ -1,4 +1,10 @@
-import type { OutlineItem } from "./sdk.ts";
+import type { ExperimentalConversationOutlineItem } from "@get-bb/plugin-sdk/app";
+
+/** The fields of an outline item the navigator reads. */
+export type OutlineItem = Pick<
+  ExperimentalConversationOutlineItem,
+  "id" | "messageSeq" | "senderThreadId"
+>;
 
 /** bb's outline hides below three user messages; the arrows appear and hide with it. */
 export const MIN_PROMPTS = 3;

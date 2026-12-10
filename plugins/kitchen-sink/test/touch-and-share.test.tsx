@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import type { PluginCommandContext } from "@get-bb/plugin-sdk/app";
 
 installDom();
 for (const name of ["Event", "CustomEvent", "FocusEvent", "KeyboardEvent", "PointerEvent"] as const)
@@ -9,6 +10,8 @@ for (const name of ["Event", "CustomEvent", "FocusEvent", "KeyboardEvent", "Poin
 const { act, fireEvent, render, waitFor } = await import("@testing-library/react");
 const { createElement, Fragment } = await import("react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+const { experimental_makeActionContext: makeActionContext } =
+  await import("@get-bb/plugin-sdk/testing");
 const { queryClient } = await import("../src/app/query.ts");
 const { RPIV_TODO_CHANNEL } = await import("../src/shared/rpiv-todo.ts");
 const { RowActionButton } = await import("../src/app/thread-details/rows.tsx");
@@ -309,28 +312,54 @@ describe("kitchen-sink share thread link", () => {
     slot.unmount();
   });
 
-  test("registers the Share thread link command from the active page route and gates availability", async () => {
+  test("registers the Share thread link command with bb's thread link and gates availability", async () => {
     setNavigatorShare(undefined);
     const app = (await loadPluginApp(() => import("../src/app/app.tsx"))) as unknown as {
       commandPaletteActions: Array<{
         id: string;
-        isAvailable?: (ctx: { threadId: string | null; projectId: string | null }) => boolean;
-        run: (ctx: { threadId: string | null; projectId: string | null }) => unknown;
+        isAvailable?: (ctx: PluginCommandContext) => boolean;
+        run: (ctx: PluginCommandContext) => unknown;
       }>;
     };
     const command = app.commandPaletteActions.find((entry) => entry.id === "share-thread-link");
     expect(command).toBeDefined();
-    expect(command?.isAvailable?.({ threadId: "thr_1", projectId: "proj_1" })).toBe(false);
+    const hrefs: unknown[][] = [];
+    const base = makeActionContext();
+    const context = (threadId: string | null): PluginCommandContext => ({
+      ...base,
+      navigate: {
+        ...base.navigate,
+        experimental_threadHref: (...args: [string, { messageSeq?: number }?]) => {
+          hrefs.push(args);
+          return `/projects/proj_1/threads/${args[0]}`;
+        },
+      },
+      threadId,
+      projectId: "proj_1",
+    });
+    // No share surface: unavailable.
+    expect(command?.isAvailable?.(context("thr_1"))).toBe(false);
 
     const { requests } = installFakeBridge(["share"]);
-    // Off-route: unavailable instead of guessing /threads/<id>.
-    expect(command?.isAvailable?.({ threadId: "thr_1", projectId: "proj_1" })).toBe(false);
+    expect(command?.isAvailable?.(context(null))).toBe(false);
+    // Off the thread's route (a split pane, another page): bb builds the link,
+    // and the page title, which belongs to another page, is not used.
+    window.history.replaceState({}, "", "/projects/proj_1/threads/thr_other");
+    document.title = "Other thread";
+    expect(command?.isAvailable?.(context("thr_1"))).toBe(true);
+    await command?.run(context("thr_1"));
 
     window.history.replaceState({}, "", "/projects/proj_1/threads/thr_1");
     document.title = "Active thread";
-    expect(command?.isAvailable?.({ threadId: "thr_1", projectId: "proj_1" })).toBe(true);
-    await command?.run({ threadId: "thr_1", projectId: "proj_1" });
+    await command?.run(context("thr_1"));
     expect(requests).toEqual([
+      {
+        kind: "share",
+        payload: {
+          title: "Thread",
+          url: `${window.location.origin}/projects/proj_1/threads/thr_1`,
+        },
+      },
       {
         kind: "share",
         payload: {
@@ -339,6 +368,9 @@ describe("kitchen-sink share thread link", () => {
         },
       },
     ]);
+    // Every link bb built was for the command's thread.
+    expect(hrefs.length).toBeGreaterThan(0);
+    expect(hrefs.every((args) => args.length === 1 && args[0] === "thr_1")).toBe(true);
   });
 });
 

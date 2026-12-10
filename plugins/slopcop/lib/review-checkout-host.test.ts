@@ -56,9 +56,11 @@ it("removes a checkout that git did not finish, so a retry starts clean", async 
     head: "3".repeat(40),
     base: null,
   };
+  const calls: string[][] = [];
   try {
     await expect(
       prepareCheckout(input, new AbortController().signal, async (_, args) => {
+        calls.push(args);
         if (args[0] === "rev-parse") return input.head;
         if (args[0] === "worktree" && args[1] === "add") {
           // git wrote HEAD and some files before its deadline killed it.
@@ -70,6 +72,7 @@ it("removes a checkout that git did not finish, so a retry starts clean", async 
       }),
     ).rejects.toThrow("worktree add");
     await expect(readdir(input.path)).rejects.toThrow();
+    expect(calls).toContainEqual(["update-ref", "-d", input.ref]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -95,7 +98,40 @@ it("refuses a changed PR head without creating a worktree", async () => {
         },
       ),
     ).rejects.toThrow("PR head changed");
-    expect(calls.some((args) => args[0] === "worktree")).toBe(false);
+    expect(calls.some((args) => args[0] === "worktree" && args[1] === "add")).toBe(false);
+    expect(calls).toContainEqual(["update-ref", "-d", "refs/slopcop/thr_test"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("drops the fetched ref when bb cancels the create mid-fetch", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "slopcop-checkout-"));
+  const controller = new AbortController();
+  const calls: string[][] = [];
+  try {
+    await expect(
+      prepareCheckout(
+        {
+          source: root,
+          path: path.join(root, "worktree"),
+          ref: "refs/slopcop/thr_test",
+          number: 1125,
+          head: "3".repeat(40),
+        },
+        controller.signal,
+        async (_, args, signal) => {
+          calls.push(args);
+          if (args[0] !== "fetch") return "";
+          controller.abort();
+          if (signal.aborted) throw new Error("aborted");
+          return "";
+        },
+      ),
+    ).rejects.toThrow("aborted");
+    expect(calls[0]?.[0]).toBe("fetch");
+    expect(calls.some((args) => args[0] === "worktree" && args[1] === "add")).toBe(false);
+    expect(calls.at(-1)).toEqual(["update-ref", "-d", "refs/slopcop/thr_test"]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

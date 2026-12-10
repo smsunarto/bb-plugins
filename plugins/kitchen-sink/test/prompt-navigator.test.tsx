@@ -1,13 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import type { OutlineItem } from "../src/app/prompt-navigator/sdk.ts";
-import { threadRailSlot } from "../src/app/prompt-navigator/sdk.ts";
 import {
   openingTargets,
   promptTargets,
   targetsFromTimeline,
   topSequence,
   windowAtTop,
+  type OutlineItem,
   type RowBox,
   type SpacerBox,
 } from "../src/app/prompt-navigator/targets.ts";
@@ -280,22 +279,9 @@ describe("readTimeline and locateTargets", () => {
   });
 });
 
-describe("threadRailSlot", () => {
-  test("is null where bb has no rail and binds the slot where it does", () => {
-    expect(threadRailSlot({})).toBeNull();
-    const registered: unknown[] = [];
-    const slots = {
-      list: registered,
-      experimental_threadRail(this: { list: unknown[] }, registration: unknown) {
-        this.list.push(registration);
-      },
-    };
-    threadRailSlot(slots)?.({ id: "x", component: () => null });
-    expect(registered).toHaveLength(1);
-  });
-
-  test("the app loads on an SDK without the rail", async () => {
+describe("rail registration", () => {
+  test("the app puts the navigator in bb's thread rail", async () => {
     const app = await loadPluginApp(() => import("../src/app/app.tsx"));
-    expect(app.threadHeaderRows.length).toBeGreaterThan(0);
+    expect(app.threadRails.map((rail) => rail.id)).toEqual(["prompt-navigator"]);
   });
 });

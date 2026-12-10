@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bb,
   openThread,
+  publish,
   renderControl,
   resetFakeComposer,
   setControl,
@@ -32,6 +33,8 @@ const server = {
   signedOut: new Set<string>(),
   /** How many of the next `providers.models` reads reject, as on a timeout. */
   failNext: 0,
+  /** How many of the next `environments.get` lookups reject. */
+  failEnvironmentLookups: 0,
   reads: [] as { environmentId?: string; hostId?: string; preferCached?: boolean }[],
   /** Holds the next `providers.models` answers until the test lets them go. */
   held: null as null | (() => void)[],
@@ -52,21 +55,14 @@ const PROVIDERS = [
 ];
 
 const sdk = {
-  threads: {
-    get: async ({ threadId }: { threadId: string }) => {
-      const hostId = server.threadHosts.get(threadId)!;
-      return {
-        id: threadId,
-        environmentId: `env-${hostId}`,
-        environment: { id: `env-${hostId}`, hostId },
-      };
-    },
-  },
   environments: {
-    get: async ({ environmentId }: { environmentId: string }) => ({
-      id: environmentId,
-      hostId: hostOf({ environmentId }),
-    }),
+    get: async ({ environmentId }: { environmentId: string }) => {
+      if (server.failEnvironmentLookups > 0) {
+        server.failEnvironmentLookups -= 1;
+        throw new Error("The operation timed out.");
+      }
+      return { id: environmentId, hostId: hostOf({ environmentId }) };
+    },
   },
   hosts: {
     get: async ({ hostId }: { hostId: string }) => ({
@@ -224,10 +220,14 @@ describe("ComposerPermissionControl's machine limit", () => {
       ["b", "linux"],
       ["c", "mac"],
     ]);
+    // bb names each thread's environment in its composer scope.
+    bb.environmentOf = (threadId) => `env-${server.threadHosts.get(threadId)}`;
+    publish();
     bb.defaults.set("c", "auto");
     server.disconnected = new Set();
     server.signedOut = new Set();
     server.failNext = 0;
+    server.failEnvironmentLookups = 0;
     server.reads = [];
     server.held = null;
     probe.renders = 0;
@@ -315,6 +315,20 @@ describe("ComposerPermissionControl's machine limit", () => {
     await setLimit("linux", "auto");
 
     expect(server.reads).toEqual([{ environmentId: "env-mac", hostId: undefined }]);
+  });
+
+  it("retries a failed lookup of the thread's machine when another machine changes", async () => {
+    server.failEnvironmentLookups = 1;
+    renderControl();
+    await waitFor(() => expect(server.reads).toHaveLength(1));
+
+    // The machine is unknown, so this change re-reads the thread's list and looks it up again.
+    await setLimit("linux", "auto");
+    await waitFor(() => expect(server.reads).toHaveLength(2));
+    // Known now, so the next change elsewhere reads nothing.
+    await setLimit("linux", "full");
+
+    expect(server.reads).toHaveLength(2);
   });
 
   it("follows the machine of the thread switched to", async () => {

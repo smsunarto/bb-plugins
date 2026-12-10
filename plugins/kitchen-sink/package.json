@@ -23,8 +23,8 @@
   "type": "module",
   "private": true,
   "engines": {
-    "bb": ">=0.50.0 <1.0.0",
-    "bbPluginSdk": ">=0.6.157"
+    "bb": ">=0.51.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "Kitchen Sink",
@@ -72,7 +72,7 @@
     "@bb-plugins/header-bar": "workspace:*",
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.157",
+    "@get-bb/plugin-sdk": "0.6.216",
     "@radix-ui/react-dialog": "^1.1.19",
     "@radix-ui/react-dropdown-menu": "^2.1.20",
     "@testing-library/react": "16.3.2",

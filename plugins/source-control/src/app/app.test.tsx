@@ -1476,6 +1476,8 @@ function renderStrip(row: ThreadChange, segments: { key: string; pluginId: strin
     segments: [{ key: "source-control/change", pluginId: "source-control" }, ...segments],
     isExpanded: false,
     onToggle: () => undefined,
+    toggleRef: () => undefined,
+    collapseRef: () => undefined,
   };
   const options = {
     experimental_rpcContract: sourceControlContract,
@@ -1879,7 +1881,7 @@ async function headerItems(rows: Record<string, ThreadChange>) {
   const ids = Object.keys(rows);
   const shown: { current: ReturnType<typeof useHeaderActionData> | null } = { current: null };
   function Probe() {
-    const data = useHeaderActionData({ threadIds: ids });
+    const data = useHeaderActionData({ threadIds: ids, experimental_threads: [] });
     useLayoutEffect(() => {
       shown.current = data;
     });
@@ -1899,7 +1901,7 @@ async function headerItems(rows: Record<string, ThreadChange>) {
     headerActionItem({
       thread: { id },
       data: shown.current,
-      experimental_panel: { toggleTab: (options: unknown) => opened.push(options) },
+      panel: { toggleTab: (options: unknown) => opened.push(options) },
     } as never);
   return { item, opened };
 }
@@ -2020,7 +2022,7 @@ test("a header switched to a thread it has shown keeps its action before bb publ
   const reads: string[][] = [];
   const shown: { current: ReturnType<typeof useHeaderActionData> | null } = { current: null };
   function Probe({ ids }: { ids: string[] }) {
-    const data = useHeaderActionData({ threadIds: ids });
+    const data = useHeaderActionData({ threadIds: ids, experimental_threads: [] });
     useLayoutEffect(() => {
       shown.current = data;
     });
@@ -2046,7 +2048,7 @@ test("a header switched to a thread it has shown keeps its action before bb publ
   await waitFor(() => expect(shown.current?.["thread-shown"]).toBeTruthy());
   slot.unmount();
   // The header now shows another thread; bb has not published its id yet, so data lacks it.
-  const input = (id: string) => ({ thread: { id }, data: {}, experimental_panel: {} }) as never;
+  const input = (id: string) => ({ thread: { id }, data: {}, panel: {} }) as never;
   expect(headerActionItem(input("thread-shown"))?.label).toBe("#482 · Draft");
   expect(headerActionItem(input("thread-plain"))).toBeNull();
   expect(headerActionItem(input("thread-never-shown"))).toBeNull();
@@ -2055,7 +2057,7 @@ test("a header switched to a thread it has shown keeps its action before bb publ
     headerActionItem({
       thread: { id: "thread-shown" },
       data: { "thread-shown": null },
-      experimental_panel: {},
+      panel: {},
     } as never),
   ).toBeNull();
   expect(reads.flat().toSorted()).toEqual(["thread-plain", "thread-shown"]);

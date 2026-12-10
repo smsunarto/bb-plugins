@@ -34,7 +34,14 @@ async function renderBanner(initial: CloudSessionView) {
     {},
     {
       pluginId: "devin",
-      composer: { scope: { kind: "thread", threadId: "thr_cloud" } },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "thr_cloud",
+          projectId: "prj_cloud",
+          environmentId: null,
+        },
+      },
       rpc: { cloudSession: () => view },
       sdk: {
         subscribe: (args) => {
@@ -342,7 +349,15 @@ test("a submit from the thread composer re-reads a live Cloud session", async ()
     {},
     {
       pluginId: "devin",
-      composer: { scope: { kind: "thread", threadId: "thr_cloud" }, text: "go" },
+      composer: {
+        scope: {
+          kind: "thread",
+          threadId: "thr_cloud",
+          projectId: "prj_cloud",
+          environmentId: null,
+        },
+        text: "go",
+      },
       rpc: { cloudSession: () => ({ state: "unclaimed" }) },
       sdk: { subscribe: () => () => {} },
     },

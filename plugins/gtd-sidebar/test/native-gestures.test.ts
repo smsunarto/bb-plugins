@@ -7,7 +7,6 @@ import type {
   PluginSidebarThread,
   PluginSidebarThreadsState,
   PluginThreadActionEntry,
-  PluginThreadActionTarget,
   PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
@@ -330,8 +329,12 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     };
   }
 
-  function makeThreadActions(calls: HostCalls) {
-    return (target: PluginThreadActionTarget): PluginThreadActionEntry[] => {
+  /** bb's registry for one thread: it reads only the id and resolves the thread itself. */
+  function makeThreadActions(host: HostState) {
+    const calls = host.calls;
+    return ({ id }: { id: string }): PluginThreadActionEntry[] => {
+      const target = host.sidebar.threads.find((thread) => thread.id === id);
+      if (target === undefined) return [];
       const pinned = target.pinnedAt !== null;
       return [
         {
@@ -377,7 +380,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       activeProjectId: null,
       isCompactViewport,
       onNavigate: () => {},
-      searchQuery: "",
+      experimental_scrollElement: document.createElement("div"),
     };
     return renderSlot(
       {
@@ -390,7 +393,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       },
       props,
       {
-        threadActions: makeThreadActions(host.calls),
+        threadActions: makeThreadActions(host),
         settings: { groupThreadsByProject: true },
       },
     );

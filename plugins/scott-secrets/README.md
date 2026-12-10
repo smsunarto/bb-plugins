@@ -56,10 +56,10 @@ on 2026-12-06 (latest `plugins/secrets` commit `70167bcd251d4e103f97ecfe68f6ded0
   `^19.3.3`. This package declares `@types/react` too, but the root `bun.lock` resolves
   it to `19.3.0` for every workspace, so the bump waits for a repository-wide update.
 
-## Upstream changes held for the workspace Plugin SDK
+## Upstream changes not yet adopted
 
-Live bb `0.51.0` ships `@get-bb/plugin-sdk` `0.6.216`, but this repository pins
-`0.6.157` in the root `bun.lock`, and these changes need a newer SDK to build:
+The pinned `@get-bb/plugin-sdk` (BB 0.51.0's `0.6.216`) has what these need; they
+are not ported yet:
 
 - [#7796](https://github.com/get-bb/bb/pull/7796) (`343b5e83`): its
   `experimental_sliceUtf16Head` SDK import requires `bbPluginSdk >=0.6.161`;
