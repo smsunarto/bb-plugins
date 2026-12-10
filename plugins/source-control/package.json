@@ -13,8 +13,8 @@
   },
   "type": "module",
   "engines": {
-    "bb": ">=0.50.0 <1.0.0",
-    "bbPluginSdk": ">=0.6.132"
+    "bb": ">=0.51.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "Source Control",

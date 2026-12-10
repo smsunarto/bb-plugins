@@ -15,8 +15,6 @@ import {
   useSdk,
   type PluginBrowserBbSdk,
   type PluginMessageDirectiveProps,
-  type PluginSidebarThread,
-  type PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { PullRequestLink } from "./open-pull-request.tsx";
@@ -365,21 +363,13 @@ const SettleButton = memo(function SettleButton({
       live = false;
     };
   }, [sdk, readRequest]);
-  const resolved = useMemo(
-    () =>
-      row
-        ? { thread: row, target: rowTarget(row) }
-        : stored
-          ? { thread: stored, target: storedTarget(stored) }
-          : null,
-    [row, stored],
-  );
-  if (resolved && resolved.target.archivedAt === null && isLongLivedThread(resolved.thread))
+  const resolved = row ?? stored;
+  if (resolved && resolved.archivedAt === null && isLongLivedThread(resolved))
     return <StaysOpenButton />;
-  if (resolved && resolved.target.archivedAt === null)
+  if (resolved && resolved.archivedAt === null)
     return (
       <ArchiveButton
-        target={resolved.target}
+        threadId={threadId}
         unverified={unverified}
         onDone={() => setAsked((n) => n + 1)}
       />
@@ -422,15 +412,17 @@ function StaysOpenButton() {
 
 /** Settle thread; while bb could not check that the work landed, the quieter "Settle anyway". */
 function ArchiveButton({
-  target,
+  threadId,
   unverified,
   onDone,
 }: {
-  target: PluginThreadActionTarget;
+  threadId: string;
   unverified: boolean;
   onDone: () => void;
 }) {
-  const [entry] = useThreadActions(target, { keys: ARCHIVE_KEYS });
+  // bb reads only the id and resolves the thread as its own menus do.
+  const thread = useMemo(() => ({ id: threadId }), [threadId]);
+  const [entry] = useThreadActions(thread, { keys: ARCHIVE_KEYS });
   const [running, setRunning] = useState(false);
   return (
     <CompactButton
@@ -456,38 +448,4 @@ function ArchiveButton({
       <Pending pending={running} icon="Check" />
     </CompactButton>
   );
-}
-
-/** The fields bb's thread actions read, from bb's own read of a thread the sidebar leaves out. */
-function storedTarget(thread: StoredThread): PluginThreadActionTarget {
-  return {
-    id: thread.id,
-    projectId: thread.projectId,
-    parentThreadId: thread.parentThreadId,
-    parentNotifications: thread.parentNotifications,
-    archivedAt: thread.archivedAt,
-    pinnedAt: thread.pinnedAt,
-    sectionId: thread.sectionId,
-    isUnread: false,
-    status: thread.status,
-    environment: thread.environmentId ? { id: thread.environmentId, path: null } : null,
-  };
-}
-
-/** The fields bb's thread actions read, copied from the sidebar's row. */
-function rowTarget(thread: PluginSidebarThread): PluginThreadActionTarget {
-  const environment = thread.environment;
-  return {
-    id: thread.id,
-    projectId: thread.projectId,
-    parentThreadId: thread.parentThreadId,
-    parentNotifications: thread.parentNotifications,
-    archivedAt: thread.archivedAt,
-    pinnedAt: thread.pinnedAt,
-    sectionId: thread.sectionId,
-    isUnread: thread.isUnread,
-    status: thread.status,
-    environment:
-      environment?.id == null ? null : { id: environment.id, path: environment.path ?? null },
-  };
 }
