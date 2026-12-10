@@ -15,8 +15,11 @@ Last synced with upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
 on 2026-12-06, whose latest Tasks change is
 [#8979](https://github.com/get-bb/bb/pull/8979) (`5f489995f6e84c7ff15f05fac09d735b43f297b4`).
 bb `0.51.0` ships no Tasks change after the previous base (`b0ddaad7`,
-2026-11-26). Every upstream Tasks change since that base is ported or covered,
-except the ones listed below.
+2026-11-26). bb `desktop-v0.52.0` (`d7a3c5d7`, 2026-12-10) ships two Tasks
+changes after this sync point, both under "Not yet adopted" below:
+[#9262](https://github.com/get-bb/bb/pull/9262) and
+[#9223](https://github.com/get-bb/bb/pull/9223). Every upstream Tasks change
+since that base is ported or covered, except the ones listed below.
 
 Covered by the fork's own code:
 
@@ -82,6 +85,18 @@ what they need: [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
 `PluginMentionSearchContext.experimental_signal`, `>=0.6.183`) and
 [#7956](https://github.com/get-bb/bb/pull/7956) (`29173ce7`,
 `experimental_keyScope: "pluginPage"`, `>=0.6.183`).
+
+Not yet adopted, and needing bb 0.52:
+
+- [#9262](https://github.com/get-bb/bb/pull/9262) (`1e3c4437`) finds a task
+  thread's pull requests through the environments it worked in, a thread's
+  `workEnvironmentIds`, which needs `bbPluginSdk >=0.6.233`. It also dedupes the
+  thread IDs a task-thread link merges.
+- [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`) swaps
+  `animate-spin` and `animate-pulse` for bb's `ActivityMotion`, which stops
+  drawing while off screen. bb publishes it as the `@bb/activity-motion`
+  registry item, not through the plugin SDK, so the port needs an
+  `@bb-plugins/ui` copy first.
 
 The fork also fixes three bugs from upstream's incremental loading
 ([#4442](https://github.com/get-bb/bb/pull/4442)):
