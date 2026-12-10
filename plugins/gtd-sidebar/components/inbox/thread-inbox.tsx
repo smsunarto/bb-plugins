@@ -22,7 +22,6 @@ import {
   useSettings,
   type PluginSidebarThread,
   type PluginSidebarThreadsState,
-  type PluginThreadActionTarget,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
@@ -60,7 +59,7 @@ import {
   ARCHIVE_ACTION_KEY,
   PIN_ACTION_KEY,
   READ_ACTION_KEY,
-  toThreadActionTarget,
+  type ThreadActionTarget,
 } from "../../lib/thread-action-target";
 import {
   SETTLE_WAIT_REASON,
@@ -660,10 +659,10 @@ function useDrawnThreads(
   sidebarThreads: readonly PluginSidebarThread[],
   bbThreads: readonly PluginSidebarThread[],
   now: number,
-  runAction: (thread: PluginThreadActionTarget, actionKey: string) => void,
+  runAction: (thread: ThreadActionTarget, actionKey: string) => void,
 ) {
   const settles = useSettles(sidebarThreads, bbThreads, (thread) =>
-    runAction(toThreadActionTarget(thread), ARCHIVE_ACTION_KEY),
+    runAction({ id: thread.id }, ARCHIVE_ACTION_KEY),
   );
   const threads = useMemo(
     () => settles.threads.filter((thread) => isShelvedThread(thread, now)),
@@ -1217,7 +1216,7 @@ function useRowCommands({
    */
   settleOwner: SettleOwner;
   /** Runs any bb thread-action registry entry (pin, read, archive) for a row. */
-  runAction: (thread: PluginThreadActionTarget, actionKey: string) => void;
+  runAction: (thread: ThreadActionTarget, actionKey: string) => void;
   openNewCaptain: () => void;
 }) {
   const navigate = useBbNavigate();
@@ -1384,10 +1383,10 @@ function runActionIfPresent(
   threads: readonly PluginSidebarThread[],
   threadId: string,
   actionKey: string,
-  runAction: (thread: PluginThreadActionTarget, key: string) => void,
+  runAction: (thread: ThreadActionTarget, key: string) => void,
 ): void {
   const thread = threads.find((entry) => entry.id === threadId);
-  if (thread !== undefined) runAction(toThreadActionTarget(thread), actionKey);
+  if (thread !== undefined) runAction({ id: thread.id }, actionKey);
 }
 
 function useInboxTree(

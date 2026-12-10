@@ -16,11 +16,7 @@ import {
 import { Icon } from "../hugeicon";
 import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
-import {
-  ARCHIVE_ACTION_KEY,
-  SHEET_HIDDEN_ACTION_KEYS,
-  toThreadActionTarget,
-} from "../../lib/thread-action-target";
+import { ARCHIVE_ACTION_KEY, SHEET_HIDDEN_ACTION_KEYS } from "../../lib/thread-action-target";
 import type { ThreadActionPlan } from "./thread-actions";
 import { MenuSeparator, MenuSubSurface } from "./menu-surface";
 
@@ -52,7 +48,7 @@ function useThreadMenuGroups(
   plan: ThreadActionPlan,
   requestRename: () => void,
 ): MenuRow[][] {
-  const entries = useThreadActions(toThreadActionTarget(thread), { requestRename });
+  const entries = useThreadActions({ id: thread.id }, { requestRename });
   return menuGroups(plan, entries);
 }
 
