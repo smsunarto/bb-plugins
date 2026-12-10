@@ -87,5 +87,7 @@ merge, run `git fetch` and check the PR again. Never merge when it is BEHIND or
 DIRTY, or when base commits that landed after the last green run touch this
 PR's files. Rebase, push, and wait for green again.
 
-After the PR merges, call `source_control_share_landed` with all of the thread's
-pull requests and pushed commits, and include its directive in your reply.
+After the PR merges, write a `::source-control-landed` directive listing all of
+the thread's pull requests and pushed commits on its own line in your final
+reply. Call `source_control_share_landed` instead only when you need the result
+in this turn.

@@ -86,8 +86,7 @@ export const CODE_WORK_INSTRUCTIONS = instructionText.read("code-work", {
  * - The prose-only exemption is about the reply's content (a few sentences
  *   with nothing to see), not the question: worded as "short or conceptual
  *   questions", Haiku filed recommendations, calculations and histories under
- *   it and answered half the prompts that call for UI in prose. "In doubt,
- *   add the block" settles the rest.
+ *   it and answered half the prompts that call for UI in prose.
  * - "Read in BB, not a terminal" answers Claude Code's own system prompt,
  *   which says replies are shown as markdown in a terminal.
  * - The shape list names a component for every kind of content; components

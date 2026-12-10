@@ -119,7 +119,7 @@ Save everything under `$EV`, which survives cleanup and `down`:
 
 - Open and inspect each screenshot. A successful command is not visual proof.
 - Prove side effects through a second view: read stored state back with `"$TB" … --json` or reopen the surface after a reload.
-- For a match or alignment claim, measure the same property on the reference and the result with one `eval` probe, as AGENTS.md **Verification** requires.
+- For a match or alignment claim, measure the same property on the reference and the result with one `eval` probe.
 - Write `$EV/result.md` with the feature and entry point, the expected and observed result, the bb version, `RUN`, and any unreachable path with its missing precondition.
 - Hand phone-edge, sub-pixel, and resize checks to `scripts/phone-shot.ts`, `scripts/webkit-shot.ts`, and AGENTS.md **Resizable thread side-panel tabs**.
 

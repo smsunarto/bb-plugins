@@ -79,9 +79,9 @@ Apply one edit at a time (`upsert` or `delete`):
 bb plugin rpc call kitchen-sink saveProjectScript --input-file "$TMP_DIR/project-scripts-edit.json" --json
 ```
 
-After all edits, call `projectScripts` again to confirm every intended `id`, `name`, `command`, and deletion persisted. If a write's outcome is uncertain, re-read before retrying with the same `id`. Remove this run's temporary input files.
+Each `saveProjectScript` call returns the project's full saved list; check the last one for every intended `id`, `name`, `command`, and deletion. If a write's outcome is uncertain, re-read with `projectScripts` before retrying with the same `id`. Remove this run's temporary input files.
 
-**Done when:** the re-read script list matches the reconciled set and temporary files are removed.
+**Done when:** the last returned script list matches the reconciled set and temporary files are removed.
 
 ## 4. Verify and report
 
