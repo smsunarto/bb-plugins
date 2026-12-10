@@ -52,10 +52,21 @@ const poolSecretSchema = z.object({
 });
 
 /**
+ * Where the pool keeps account secrets, newest layout first. Account Pooler and
+ * Account Pooler Plus keep them in their storage directory, `<dataDir>/plugins/<id>/files`
+ * (bb `plugins/account-pool/src/server.ts`, `bb.storage.experimental_directory()`), and
+ * move files from the older `secrets/accounts` there on start.
+ */
+const POOL_SECRET_DIRS = [
+  ["files", "accounts"],
+  ["secrets", "accounts"],
+] as const;
+
+/**
  * Account Pooler's stored OAuth token for one account. This reads its private
- * secret layout (`<dataDir>/plugins/account-pool/secrets/accounts/account-<id>.json`,
- * bb `plugins/account-pool/src/store.ts`). If that layout changes, extras for pool
- * accounts silently disappear while quota keeps working.
+ * secret layout (`accounts/account-<id>.json`, bb `plugins/account-pool/src/store.ts`).
+ * If that layout changes, extras for pool accounts silently disappear while quota
+ * keeps working.
  */
 export async function poolToken(
   dataDir: string,
@@ -64,15 +75,12 @@ export async function poolToken(
 ): Promise<string | null> {
   if (!/^[a-z0-9_-]+$/iu.test(accountId)) return null;
   if (!/^[a-z0-9-]+$/iu.test(pluginId)) return null;
-  const path = join(
-    dataDir,
-    "plugins",
-    pluginId,
-    "secrets",
-    "accounts",
-    `account-${accountId}.json`,
-  );
-  const secret = poolSecretSchema.safeParse(await readJson(path)).data;
+  let secret: z.infer<typeof poolSecretSchema> | undefined;
+  for (const dir of POOL_SECRET_DIRS) {
+    const path = join(dataDir, "plugins", pluginId, ...dir, `account-${accountId}.json`);
+    secret = poolSecretSchema.safeParse(await readJson(path)).data;
+    if (secret) break;
+  }
   if (!secret) return null;
   const now = Date.now();
   if (secret.expiresAt !== null && secret.expiresAt <= now) return null;

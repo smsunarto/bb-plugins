@@ -19,3 +19,24 @@ test("credential paths accept real account IDs and reject traversal", async () =
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("pool tokens load from the pool's storage directory first, then its old secrets layout", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "usage-bar-secrets-"));
+  const pool = join(dir, "plugins/account-pool");
+  const secret = (accessToken: string) =>
+    JSON.stringify({ kind: "oauth", accessToken, expiresAt: null });
+  try {
+    await mkdir(join(pool, "files/accounts"), { recursive: true });
+    await mkdir(join(pool, "secrets/accounts"), { recursive: true });
+    await writeFile(join(pool, "files/accounts/account-moved.json"), secret("files-token"));
+    await writeFile(join(pool, "secrets/accounts/account-old.json"), secret("secrets-token"));
+    await writeFile(join(pool, "files/accounts/account-both.json"), secret("files-both"));
+    await writeFile(join(pool, "secrets/accounts/account-both.json"), secret("secrets-both"));
+    expect(await poolToken(dir, "moved")).toBe("files-token");
+    expect(await poolToken(dir, "old")).toBe("secrets-token");
+    expect(await poolToken(dir, "both")).toBe("files-both");
+    expect(await poolToken(dir, "missing")).toBeNull();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

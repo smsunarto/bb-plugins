@@ -45,6 +45,11 @@ const accountSummarySchema = z.object({
   heldUntil: timestampSchema,
   error: z.string().nullable(),
   inFlight: z.number().int().min(0).catch(0),
+  /**
+   * Whether the pool would start a new conversation on this account (bb 0.52+,
+   * `plugins/account-pool/src/hub.ts` `newConversationAccounts`). Absent before 0.52.
+   */
+  active: z.boolean().optional().catch(undefined),
   status: z.enum(["disabled", "ready", "held", "exhausted", "error"]),
 });
 
@@ -265,13 +270,19 @@ function planName(account: AccountSummary): string | null {
 }
 
 /**
- * The pool keeps routing to its current fallback until that account is unavailable,
- * but it does not expose which one that is, and affinity can pin threads elsewhere.
+ * The pool's own answer when it gives one: the account it marks `active`, the first
+ * by priority when `spread` marks several. `accounts` is already in priority order.
+ *
+ * Before bb 0.52 the pool sends no `active` flag, and under `stay` before first use
+ * it marks none, so the guess stands in: the pool keeps routing to its current
+ * fallback until that account is unavailable, and affinity can pin threads elsewhere.
  * An account with requests in flight is in use now. Otherwise the latest recorded
  * use stands in, though the pool throttles `lastUsedAt` writes to once a minute.
  * Before any use, the first enabled account in priority order stands in.
  */
 function currentAccountId(accounts: AccountSummary[]): string | null {
+  const active = accounts.find((account) => account.active === true);
+  if (active !== undefined) return active.id;
   const enabled = accounts.filter((account) => account.enabled);
   const busy = enabled.filter((account) => account.inFlight > 0);
   const candidates = busy.length > 0 ? busy : enabled;
