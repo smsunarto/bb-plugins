@@ -83,12 +83,15 @@ const Created = Schema.Struct({
   type: Schema.Literal("AgentSessionEvent"),
   action: Schema.Literal("created"),
   organizationId: Schema.String,
+  appUserId: Schema.optional(Schema.NullOr(Schema.String)),
   webhookTimestamp: Schema.Number,
   promptContext: Schema.optional(Schema.NullOr(Schema.String)),
   guidance: Schema.optional(Schema.NullOr(Schema.Array(GuidanceRule))),
   agentSession: Schema.Struct({
     id: Schema.String,
     url: Schema.optional(Schema.NullOr(Schema.String)),
+    /** The user who started the session; none, or the app itself, when an app created it. */
+    creatorId: Schema.optional(Schema.NullOr(Schema.String)),
     issueId: Schema.optional(Schema.NullOr(Schema.String)),
     issue: Schema.optional(
       Schema.NullOr(
@@ -146,18 +149,26 @@ function newSession(event: PendingEvent, created: Created, secrets: readonly str
 
 const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the issue";
 
+/** The stored title, redacted again: rows a previous version wrote kept it as Linear sent it. */
+const titleOf = (session: SessionRow, secrets: readonly string[]) =>
+  session.issueTitle === null ? null : redact(session.issueTitle, secrets);
+
 /**
  * A `created` event for an issue bb is creating a session on (outbound.ts)
- * waits, unprocessed, until that create ends: until then bb cannot tell the
- * session it asked for from anyone else's. The create links its own session
- * by the id Linear answers, so this event then finds it recorded
- * (`duplicate`), and every other one goes the usual way. A session already
- * recorded is a duplicate at once and never waits.
+ * waits, unprocessed, until that create ends, when bb cannot tell it from the
+ * session it asked for: an app created it, or no creator is named. The
+ * create links its own session by the id Linear answers, so this event then
+ * finds it recorded (`duplicate`), and every other one goes the usual way. A
+ * session a person started (its `creatorId` is not the app) is never bb's
+ * own, so it goes at once, and so does a session already recorded.
  */
 function heldForCreate(store: Store, created: Created): boolean {
   const issueId = created.agentSession.issue?.id ?? created.agentSession.issueId ?? null;
+  const creator = created.agentSession.creatorId ?? null;
+  const byPerson = creator !== null && creator !== (created.appUserId ?? null);
   return (
     issueId !== null &&
+    !byPerson &&
     store.session(created.agentSession.id) === null &&
     store.creatingOn(created.organizationId, issueId)
   );
@@ -450,13 +461,11 @@ export function sessionWorker(deps: SessionDeps) {
         if (!source?.hostId) throw new Error(`project ${projectId} has no checkout on a machine`);
         const settings = deps.settings();
         const identifier = identifierOf(session);
+        const title = titleOf(session, deps.secrets());
         const thread = await deps.sdk.threads.spawn({
           projectId,
           prompt,
-          title: clip(
-            session.issueTitle ? `${identifier}: ${session.issueTitle}` : identifier,
-            200,
-          ),
+          title: clip(title ? `${identifier}: ${title}` : identifier, 200),
           environment: {
             type: "host",
             hostId: source.hostId,
@@ -486,7 +495,7 @@ export function sessionWorker(deps: SessionDeps) {
         if (Option.isNone(created)) throw new Error("its created event is missing");
         return threadPrompt({
           identifier: identifierOf(session),
-          title: session.issueTitle,
+          title: titleOf(session, deps.secrets()),
           branchName: session.branchName,
           promptContext: created.value.promptContext ?? null,
           guidance: created.value.guidance ?? [],

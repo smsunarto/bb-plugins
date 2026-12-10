@@ -12,6 +12,7 @@ import {
   agentLinear,
   appendEvent,
   createdEvent,
+  sessionServices,
   sleep,
   type Started,
   startPlugin,
@@ -62,8 +63,15 @@ const ownCreated = (sessionId: string) => {
   return JSON.stringify(body);
 };
 
-/** A person's follow-up in a session. */
-const prompted = (sessionId: string, activityId: string, body: string) => {
+/** A session a person started on ENG-42: its creator is not the app. */
+const humanCreated = (sessionId: string) => {
+  const body = JSON.parse(createdEvent(Date.now(), { sessionId })) as Record<string, any>;
+  body.agentSession.creatorId = "user-7";
+  return JSON.stringify(body);
+};
+
+/** A person's follow-up in a session, or with `stop`, their stop. */
+const prompted = (sessionId: string, activityId: string, body: string, stop = false) => {
   const at = Date.now();
   return JSON.stringify({
     type: "AgentSessionEvent",
@@ -81,6 +89,8 @@ const prompted = (sessionId: string, activityId: string, body: string) => {
       createdAt: new Date(at).toISOString(),
       body,
       content: { type: "prompt", body },
+      ...(stop ? { signal: "stop" } : {}),
+      user: { id: "user-7", name: "Jane Doe" },
     },
   });
 };
@@ -216,6 +226,105 @@ describe("bb linear session start", () => {
     );
     expect(send).toMatchObject({ threadId: "thr_bb" });
     expect(send!.text).toContain("Also check the logout page.");
+  });
+
+  test("a stop sent before the answer silences the session from the moment it links", async () => {
+    const world = worldWithHistory();
+    let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    const linear = agentLinear({
+      onSessionCreate: async (session) => {
+        await deliverLater!(ownCreated(session.id));
+        await deliverLater!(prompted(session.id, "act-stop", "Stop", true));
+        await sleep(300);
+      },
+    });
+    const started = await start({ world, linear });
+    deliverLater = started.deliver;
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    expect(started.loaded.store.session("sess-bb-1")!.stopAt).not.toBeNull();
+    await waitFor(
+      () => world.stops,
+      (stops) => stops.includes("thr_bb"),
+    );
+    // The thread answers after the stop: nothing of it reaches Linear.
+    for (const event of turnEvents(4, [], "Still working on it.")) {
+      appendEvent(world, "thr_bb", { ...event });
+    }
+    await started.loaded.harness.behavior.emitThreadEvent("experimental_thread.events", {
+      thread: thread(),
+      sequence: 7,
+    } as never);
+    await sleep(500);
+    expect(JSON.stringify(linear.of("sess-bb-1"))).not.toContain("Still working on it.");
+  });
+
+  test("a scheduler restarted mid-create keeps the claim, so the create still links its session", async () => {
+    const world = worldWithHistory();
+    let restart: (() => Promise<void>) | null = null;
+    let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    const linear = agentLinear({
+      onSessionCreate: async (session) => {
+        await deliverLater!(ownCreated(session.id));
+        await restart!();
+        await sleep(300);
+        expect(started.loaded.store.claim("thr_bb")).not.toBeNull();
+      },
+    });
+    const started = await start({ world, linear, services: false });
+    const { harness } = started.loaded;
+    const others = sessionServices(harness).filter((name) => name !== "session-scheduler");
+    started.run(others);
+    let scheduler = harness.behavior.runService("session-scheduler");
+    cleanups.push(async () => {
+      scheduler.controller.abort();
+      await Promise.allSettled([scheduler.done]);
+    });
+    restart = async () => {
+      scheduler.controller.abort();
+      await Promise.allSettled([scheduler.done]);
+      scheduler = harness.behavior.runService("session-scheduler");
+    };
+    deliverLater = started.deliver;
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    await waitFor(
+      () => outcomes(started),
+      (o) => o[0] !== null,
+    );
+    expect(outcomes(started)).toEqual(["duplicate"]);
+    expect(world.spawns).toHaveLength(0);
+  });
+
+  test("a person's session on the issue is acknowledged at once, while a create waits", async () => {
+    const world = worldWithHistory();
+    let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    let duringCreate: number | null = null;
+    const linear = agentLinear({
+      onSessionCreate: async (session) => {
+        await deliverLater!(ownCreated(session.id));
+        await deliverLater!(humanCreated("sess-human"));
+        const acked = await waitFor(
+          () => linear.of("sess-human"),
+          (a) => a.length >= 1,
+        );
+        duringCreate = acked.length;
+        // The app's own webhook still waits for the answer.
+        expect(started.loaded.store.session(session.id)).toBeNull();
+      },
+    });
+    const started = await start({ world, linear });
+    deliverLater = started.deliver;
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    expect(duringCreate).toBeGreaterThanOrEqual(1);
+    expect(started.loaded.store.session("sess-human")).toMatchObject({ origin: "linear" });
+    expect(started.loaded.store.session("sess-bb-1")).toMatchObject({ threadId: "thr_bb" });
+    await waitFor(
+      () => outcomes(started),
+      (o) => o.every((outcome) => outcome !== null),
+    );
+    expect(outcomes(started)).toEqual(["duplicate", "recorded"]);
   });
 
   test("an automation's session announced before B's answer gets its own thread; B links only its own", async () => {

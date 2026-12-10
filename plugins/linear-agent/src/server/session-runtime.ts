@@ -130,6 +130,10 @@ export function registerSessions(
     track,
     issueChanged: deps.issueChanged,
   });
+  // A create a previous run of the plugin had in flight has an unknown
+  // outcome: hold nothing for it. Here, before any start is admitted, and not
+  // in the scheduler, which bb restarts on its own while creates run.
+  store.dropAllClaims();
   const startSession = outboundSessions({
     sdk: bb.sdk,
     store,
@@ -274,8 +278,6 @@ export function registerSessions(
       // Nothing is replayed to a plugin that was not running: every running
       // session reads its thread again.
       store.wakeOnStart(now());
-      // A create a previous run had in flight has an unknown outcome: hold nothing for it.
-      store.dropAllClaims();
       for (const id of store.runningThreadIds()) runningThreads.add(id);
       while (true) {
         while (worker.ingest() > 0) {}

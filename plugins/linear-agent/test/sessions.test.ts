@@ -241,6 +241,52 @@ describe("session start", () => {
     );
   });
 
+  test("a spawn resumed from a row an older version wrote redacts its stored title", async () => {
+    const marker = `ghp_${"W".repeat(36)}`;
+    const world = threadWorld();
+    const started = await start({ world, services: false });
+    started.run(["webhook-listener"]);
+    await started.deliver(createdEvent(Date.now()));
+    const store = started.loaded.store;
+    await waitFor(
+      () => store.eventCount(),
+      (n) => n === 1,
+    );
+    // As the version before titles were redacted left it: read, unredacted, not spawned yet.
+    store.insertSession(
+      {
+        sessionId: "session-1",
+        organizationId: "org-1",
+        eventSeq: 1,
+        webhookTimestamp: Date.now(),
+        sessionUrl: null,
+        issueId: "issue-1",
+        issueIdentifier: "ENG-42",
+        issueTitle: `Rotate ${marker}`,
+        teamKey: "ENG",
+      },
+      Date.now(),
+    );
+    store.patchSession(
+      "session-1",
+      {
+        state: "starting",
+        issueRead: true,
+        projectId: "proj_eng",
+        ackAt: Date.now(),
+        startDueAt: Date.now(),
+      },
+      Date.now(),
+    );
+    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
+    await waitFor(
+      () => world.spawns.length,
+      (n) => n === 1,
+    );
+    expect(world.spawns[0]!.title).toBe("ENG-42: Rotate [redacted]");
+    expect(JSON.stringify(world.spawns)).not.toContain(marker);
+  });
+
   test("a restart mid-spawn whose spawn never reached bb spawns exactly once", async () => {
     const world = threadWorld({
       existing: [{ id: "thr_other", projectId: "proj_eng", sessionId: "session-9" }],

@@ -466,7 +466,12 @@ function claimRows(db: () => Database) {
       db().prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(threadId);
     },
 
-    /** Claims a previous run left: their creates' outcome is unknown, so nothing is held for them. */
+    /**
+     * Claims a previous run of the plugin left: their creates' outcome is
+     * unknown, so nothing is held for them. Called once, when the plugin
+     * starts and before it admits a start; never from a service that bb may
+     * restart while a create runs.
+     */
     dropAllClaims(): void {
       db().prepare(`DELETE FROM session_claims`).run();
     },
@@ -517,6 +522,18 @@ function claimRows(db: () => Database) {
             now,
             now,
           );
+        // A stop Linear sent before this answer found no row to silence: the
+        // row starts silenced, before the thread is tracked.
+        if (result.changes === 1) {
+          conn
+            .prepare(
+              `UPDATE agent_sessions SET stop_at = (SELECT MAX(linear_at) FROM session_prompts
+                WHERE session_id = ? AND kind = 'stop' AND status != 'done')
+              WHERE session_id = ? AND EXISTS (SELECT 1 FROM session_prompts
+                WHERE session_id = ? AND kind = 'stop' AND status != 'done')`,
+            )
+            .run(session.sessionId, session.sessionId, session.sessionId);
+        }
         conn.prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(claim.threadId);
         return result.changes === 1 ? "inserted" : "exists";
       })();
