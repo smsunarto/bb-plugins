@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import type { BbNavigate } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import {
   canShare,
@@ -29,30 +30,45 @@ export function threadSharePayload({
   };
 }
 
-function pageHrefForThread(threadId: string): string | undefined {
-  if (typeof window === "undefined") return undefined;
-  const encoded = encodeURIComponent(threadId);
+/** The page title, when the page's route is `threadId`'s; another thread's title would mislabel the link. */
+function pageTitleForThread(threadId: string): string | undefined {
+  if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+  const suffix = `/threads/${encodeURIComponent(threadId)}`;
   const { pathname } = window.location;
-  const suffix = `/threads/${encoded}`;
-  if (pathname.endsWith(suffix) || pathname.endsWith(`${suffix}/`)) return pathname;
-  return undefined;
+  if (!pathname.endsWith(suffix) && !pathname.endsWith(`${suffix}/`)) return undefined;
+  return document.title || undefined;
 }
 
-/** Resolve a command-palette share payload from the active page thread route. */
-export function resolveCommandThreadSharePayload(threadId: string): SharePayload | null {
-  const pageHref = pageHrefForThread(threadId);
-  if (pageHref === undefined) return null;
-  const title = typeof document !== "undefined" ? document.title || undefined : undefined;
-  const payload = threadSharePayload({ href: pageHref, title });
+/**
+ * Resolve a command-palette share payload for `threadId`, with bb's own link
+ * for it, so it works for the thread in view on any surface, a split pane
+ * included.
+ */
+export function resolveCommandThreadSharePayload(
+  threadId: string,
+  navigate: Pick<BbNavigate, "experimental_threadHref">,
+): SharePayload | null {
+  const payload = threadSharePayload({
+    href: navigate.experimental_threadHref(threadId),
+    title: pageTitleForThread(threadId),
+  });
   return payload === null ? null : fitSharePayload(payload);
 }
 
-export function canShareCommandThread(threadId: string | null): boolean {
-  return threadId !== null && canShare() && resolveCommandThreadSharePayload(threadId) !== null;
+export function canShareCommandThread(
+  threadId: string | null,
+  navigate: Pick<BbNavigate, "experimental_threadHref">,
+): boolean {
+  return (
+    threadId !== null && canShare() && resolveCommandThreadSharePayload(threadId, navigate) !== null
+  );
 }
 
-export function shareCommandThreadLink(threadId: string): Promise<boolean> {
-  const payload = resolveCommandThreadSharePayload(threadId);
+export function shareCommandThreadLink(
+  threadId: string,
+  navigate: Pick<BbNavigate, "experimental_threadHref">,
+): Promise<boolean> {
+  const payload = resolveCommandThreadSharePayload(threadId, navigate);
   return payload === null ? Promise.resolve(false) : share(payload).then(reportShareResult);
 }
 

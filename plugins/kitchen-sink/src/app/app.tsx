@@ -69,9 +69,9 @@ export default definePluginApp((app) => {
   app.commands.register({
     id: "share-thread-link",
     title: "Share thread link",
-    isAvailable: ({ threadId }) => canShareCommandThread(threadId),
-    run: ({ threadId }) => {
-      if (threadId !== null) void shareCommandThreadLink(threadId);
+    isAvailable: ({ threadId, navigate }) => canShareCommandThread(threadId, navigate),
+    run: ({ threadId, navigate }) => {
+      if (threadId !== null) void shareCommandThreadLink(threadId, navigate);
     },
   });
   app.composer.customize({

@@ -23,8 +23,8 @@
   "type": "module",
   "private": true,
   "engines": {
-    "bb": ">=0.50.0 <1.0.0",
-    "bbPluginSdk": ">=0.6.157"
+    "bb": ">=0.51.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.216"
   },
   "bb": {
     "name": "Kitchen Sink",
