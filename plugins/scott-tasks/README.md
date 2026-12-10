@@ -70,18 +70,18 @@ Held for a dependency bump in the repository's root `bun.lock`:
 - [#8847](https://github.com/get-bb/bb/pull/8847) (Hugeicons 4.4) and
   [#8820](https://github.com/get-bb/bb/pull/8820) (`@types/react` 19.3.3):
   the fork's ranges allow them, but `bun.lock` resolves 4.3.5 and 19.3.0.
-- These needed a newer `@get-bb/plugin-sdk` than the old `0.6.157` pin. The
-  repository now pins BB 0.51.0's `0.6.216`, so the SDK pin no longer holds them back:
-  [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
-  `experimental_matchesShortcutKey`, `>=0.6.160`),
-  [#7749](https://github.com/get-bb/bb/pull/7749) (`53cb9701`,
-  `experimental_thread.settled` and the spawn event-ordering gate,
-  `>=0.6.160`), [#7875](https://github.com/get-bb/bb/pull/7875) (`bce7015f`,
-  `experimental_BbHttpError`, `>=0.6.173`),
-  [#8047](https://github.com/get-bb/bb/pull/8047) (`1c8e7434`,
-  `PluginMentionSearchContext.experimental_signal`, `>=0.6.183`) and
-  [#7956](https://github.com/get-bb/bb/pull/7956) (`29173ce7`,
-  `experimental_keyScope: "pluginPage"`, `>=0.6.183`).
+
+Not yet adopted, though the pinned `@get-bb/plugin-sdk` (BB 0.51.0's `0.6.216`) has
+what they need: [#7786](https://github.com/get-bb/bb/pull/7786) (`cb14a40d`,
+`experimental_matchesShortcutKey`, `>=0.6.160`),
+[#7749](https://github.com/get-bb/bb/pull/7749) (`53cb9701`,
+`experimental_thread.settled` and the spawn event-ordering gate,
+`>=0.6.160`), [#7875](https://github.com/get-bb/bb/pull/7875) (`bce7015f`,
+`experimental_BbHttpError`, `>=0.6.173`),
+[#8047](https://github.com/get-bb/bb/pull/8047) (`1c8e7434`,
+`PluginMentionSearchContext.experimental_signal`, `>=0.6.183`) and
+[#7956](https://github.com/get-bb/bb/pull/7956) (`29173ce7`,
+`experimental_keyScope: "pluginPage"`, `>=0.6.183`).
 
 The fork also fixes three bugs from upstream's incremental loading
 ([#4442](https://github.com/get-bb/bb/pull/4442)):
