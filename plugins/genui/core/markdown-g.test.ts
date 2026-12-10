@@ -85,7 +85,7 @@ describe("toMarkdown: project components", () => {
 _… and 1 more commit_`);
   });
 
-  it("renders Threads as a list with status, agent and activity; unknown ids say so", () => {
+  it("renders Threads as a list with status, agent, activity and another project's name; unknown ids say so", () => {
     const text = markdown(`Threads(["thr_aaaa1", "thr_other"])`, () => ({
       ok: true,
       mode: "ids",
@@ -98,6 +98,7 @@ _… and 1 more commit_`);
           needsInput: false,
           archived: false,
           provider: { id: "claude-code", name: "Claude Code", logoUrl: null },
+          project: { id: "proj_engine", name: "world-engine" },
           model: "opus",
           reasoning: null,
           updatedAt: NOW - 5 * 60_000,
@@ -112,7 +113,7 @@ _… and 1 more commit_`);
     }));
     expect(text).toBe(`**Threads**
 
-- **Build G** (@thread:thr_aaaa1) — Running · Claude Code, opus · 5 min ago
+- **Build G** (@thread:thr_aaaa1) · in world-engine — Running · Claude Code, opus · 5 min ago
 - \`thr_other\` — not found`);
   });
 
@@ -121,6 +122,7 @@ _… and 1 more commit_`);
       found: true,
       archived: false,
       provider: { id: "claude-code", name: "Claude Code", logoUrl: null },
+      project: null,
       model: "opus",
       reasoning: "high",
       updatedAt: NOW - 2 * 60_000,

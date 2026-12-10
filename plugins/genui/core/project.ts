@@ -220,6 +220,8 @@ export interface ThreadInfo {
   readonly needsInput: boolean;
   readonly archived: boolean;
   readonly provider: { readonly id: string; readonly name: string | null; readonly logoUrl: string | null };
+  /** The project it lives in when that isn't the reply's thread's project; null in the same project. Name null: BB couldn't say. */
+  readonly project: { readonly id: string; readonly name: string | null } | null;
   readonly model: string | null;
   /** The reasoning level BB runs the thread with ("high"); null when unknown or "none". */
   readonly reasoning: string | null;

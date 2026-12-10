@@ -104,6 +104,13 @@ function fakeBb(overrides: Fake = {}) {
       events: { list: async () => [{ createdAt: 50 }] },
     },
     providers: { list: async () => [{ id: "claude-code", displayName: "Claude Code", logoUrl: null }] },
+    projects: {
+      get: async ({ projectId }: { projectId: string }) => {
+        calls.push({ method: "projects.get", args: projectId });
+        if (projectId !== "proj_b") throw new Error("404");
+        return { id: "proj_b", name: "world-engine" };
+      },
+    },
     environments: {
       get: async () => ({ isGitRepo: true, mergeBaseBranch: null, defaultBranch: "main", branchName: "feat" }),
     },
@@ -251,8 +258,8 @@ describe("Threads", () => {
       mode: "subthreads",
       truncated: false,
       threads: [
-        { found: true, id: "thr_child0", title: "First message", status: "active", model: "opus", provider: { name: "Claude Code" }, updatedAt: 50 },
-        { found: true, id: "thr_away00", status: "idle", lastMessage: { text: "Ported the runtime." } },
+        { found: true, id: "thr_child0", title: "First message", status: "active", model: "opus", provider: { name: "Claude Code" }, project: null, updatedAt: 50 },
+        { found: true, id: "thr_away00", status: "idle", project: { id: "proj_b", name: "world-engine" }, lastMessage: { text: "Ported the runtime." } },
       ],
     });
   });
@@ -280,6 +287,20 @@ describe("Threads", () => {
         needsInput: true,
       },
     ]);
+  });
+
+  it("names another project with one read a minute, and labels it without a name when BB can't read it", async () => {
+    const { source, calls, threads } = fakeBb();
+    threads.thr_lost00 = thread("thr_lost00", "proj_gone", "idle");
+    const view = await source.threads("thr_mine00", ["thr_other0", "thr_away00", "thr_lost00", "thr_idle00"]);
+    expect(view.ok && view.threads.map((entry) => entry.found && entry.project)).toEqual([
+      { id: "proj_b", name: "world-engine" },
+      { id: "proj_b", name: "world-engine" },
+      { id: "proj_gone", name: null },
+      null,
+    ]);
+    await source.threads("thr_mine00", ["thr_other0"]);
+    expect(calls.filter((call) => call.method === "projects.get" && call.args === "proj_b")).toHaveLength(1);
   });
 
   it("answers not found for unknown, deleted and malformed ids alike", async () => {

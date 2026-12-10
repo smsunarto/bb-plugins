@@ -5,7 +5,8 @@
 // reads threads in any project: a parent often spawns its workers in other
 // projects, and BB gives every client of this server every project's threads
 // (the CLI and BB's own sidebar included), so a project fence would hide
-// nothing. Deleted threads are "not found"; the subthread list leaves out
+// nothing. A thread in another project carries that project's name, for a
+// label. Deleted threads are "not found"; the subthread list leaves out
 // hidden ones as BB's list does. Environments has its own source
 // (environments.ts), scoped to the thread's project.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -315,6 +316,20 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     return providers.names;
   }
 
+  /** Other projects' names, read at most once per CACHE_MS; rows read together share one read. */
+  const projectNames = new LruMap<string, { at: number; name: Promise<string | null> }>(THREAD_CACHE);
+  function projectName(projectId: string): Promise<string | null> {
+    const cached = projectNames.get(projectId);
+    if (cached !== undefined && Date.now() - cached.at < CACHE_MS) return cached.name;
+    const name = sdk.projects
+      .get({ projectId })
+      .then((project) => project.name.trim() || null)
+      // A failed read keeps the name read before.
+      .catch(() => cached?.name ?? null);
+    projectNames.set(projectId, { at: Date.now(), name });
+    return name;
+  }
+
   const models = new LruMap<string, { at: number; model: string | null; reasoning: string | null }>(THREAD_CACHE);
   async function threadModel(threadId: string): Promise<{ model: string | null; reasoning: string | null }> {
     const cached = models.get(threadId);
@@ -370,6 +385,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
 
   interface ThreadFields {
     readonly id: string;
+    readonly projectId: string;
     readonly title: string | null;
     readonly titleFallback: string | null;
     readonly runtime: { readonly displayStatus: ThreadDisplayStatus };
@@ -391,11 +407,13 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     return Math.max(thread.updatedAt, latest?.createdAt ?? 0);
   }
 
-  async function threadInfo(thread: ThreadFields, workers: ReadonlyMap<string, number>): Promise<ThreadInfo> {
+  /** `homeProject`: the reply's thread's project, where a thread needs no project label. */
+  async function threadInfo(thread: ThreadFields, workers: ReadonlyMap<string, number>, homeProject: string): Promise<ThreadInfo> {
     const archived = thread.archivedAt !== null;
     const flagged = thread.hasPendingInteraction;
-    const [providers, options, activity, pending] = await Promise.all([
+    const [providers, project, options, activity, pending] = await Promise.all([
       providerNames(),
+      thread.projectId === homeProject ? null : projectName(thread.projectId).then((name) => ({ id: thread.projectId, name })),
       threadModel(thread.id),
       lastActivity(thread).then(async (at) => ({ at, message: await latestMessage(thread.id, at) })),
       // Undefined: BB couldn't list the interactions.
@@ -413,6 +431,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
       needsInput: flagged ?? (pending !== null && pending !== undefined),
       archived,
       provider: { id: thread.providerId, name: provider?.name ?? null, logoUrl: provider?.logoUrl ?? null },
+      project,
       model: options.model,
       reasoning: options.reasoning,
       updatedAt: activity.at,
@@ -483,8 +502,9 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     async threads(threadId, ids) {
       if (!THREAD_ID.test(threadId)) return failure("invalid", `"${threadId}" is not a thread id`);
       try {
+        let own;
         try {
-          await sdk.threads.get({ threadId });
+          own = await sdk.threads.get({ threadId });
         } catch {
           return failure("not-found", "BB has no such thread");
         }
@@ -497,7 +517,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
           return {
             ok: true,
             mode: "subthreads",
-            threads: await Promise.all(children.slice(0, MAX_SUBTHREADS).map((thread) => threadInfo(thread, workers))),
+            threads: await Promise.all(children.slice(0, MAX_SUBTHREADS).map((thread) => threadInfo(thread, workers, own.projectId))),
             // BB listed more than asked for: a deleted row dropped here doesn't make the list whole.
             truncated: listed.length > MAX_SUBTHREADS,
             fetchedAt: Date.now(),
@@ -510,7 +530,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
             if (!THREAD_ID.test(id)) return missing;
             const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
             if (thread === null || thread.deletedAt !== null) return missing;
-            return threadInfo(thread, await workers);
+            return threadInfo(thread, await workers, own.projectId);
           }),
         );
         return { ok: true, mode: "ids", threads, truncated: false, fetchedAt: Date.now() };

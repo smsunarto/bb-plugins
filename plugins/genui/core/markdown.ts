@@ -1358,7 +1358,8 @@ function threadsMarkdown(view: ThreadsView): string {
       .filter((part) => part !== null)
       .join(", ");
     // `@thread:` is BB's project-aware link: it opens the thread in its own project.
-    const row = [`- **${thread.title}** (@thread:${thread.id}) — ${threadActivityLabel(thread)} · ${agent} · ${relativeTime(thread.updatedAt, view.fetchedAt)}`];
+    const project = thread.project === null ? "" : ` · in ${thread.project.name ?? "another project"}`;
+    const row = [`- **${thread.title}** (@thread:${thread.id})${project} — ${threadActivityLabel(thread)} · ${agent} · ${relativeTime(thread.updatedAt, view.fetchedAt)}`];
     const pending = thread.pending;
     if (pending !== null) {
       const asked = pending.text === null ? "" : pending.code && !pending.text.includes("`") ? `: \`${pending.text}\`` : `: ${plainMarkdown(pending.text)}`;

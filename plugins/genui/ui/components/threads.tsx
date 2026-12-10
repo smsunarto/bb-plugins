@@ -1,6 +1,6 @@
 // Threads: live status of BB threads (project_threads): the reply's thread's
 // subthreads, or the ids the spec names, in any project (an unknown or deleted
-// id says it isn't found). Each row says what the thread is doing: its
+// id says it isn't found; a thread in another project is labelled with it). Each row says what the thread is doing: its
 // status (an idle parent of running workers waits on them), the question or
 // approval it waits on, and its latest message (two lines, expandable). A row
 // opens the thread in BB, in its own project. It polls, with backoff, only while visible and while
@@ -207,7 +207,10 @@ function ThreadRow({ thread, now }: { thread: ThreadInfo; now: number }) {
       >
         <LiveDot tone={tone} live={RUNNING[thread.status] || waiting} />
         <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="truncate text-[13px] font-medium leading-5 text-foreground">{thread.title}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-foreground">{thread.title}</span>
+            {thread.project === null ? null : <ProjectLabel name={thread.project.name} />}
+          </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1 text-[11px] leading-4 text-muted-foreground">
             <span className={cn("shrink-0 font-medium", TONE_TEXT[tone])}>{threadActivityLabel(thread)}</span>
             <span aria-hidden>·</span>
@@ -346,6 +349,20 @@ function LatestMessage({ threadId, message, onOpen }: { threadId: string; messag
         )}
       </div>
     </div>
+  );
+}
+
+/** The project a thread lives in, when it isn't the reply's: one line, at most half the row, the full name on hover. */
+function ProjectLabel({ name }: { name: string | null }) {
+  const label = name ?? "Another project";
+  return (
+    <span
+      title={`In project ${label}`}
+      className="flex max-w-[50%] shrink-0 items-center gap-1 rounded border border-border px-1.5 text-[11px] leading-4 text-muted-foreground"
+    >
+      <Icon name="Folder" aria-hidden className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{label}</span>
+    </span>
   );
 }
 
