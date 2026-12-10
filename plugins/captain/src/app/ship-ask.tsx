@@ -10,7 +10,7 @@ import {
   experimental_Diff as HostDiff,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
@@ -48,6 +48,7 @@ import {
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 
 const COMMITS_PREVIEW = 4;
@@ -256,6 +257,10 @@ export function ShipAskBody({
   const head = preview?.head ?? item.head ?? null;
   const verdict = preview?.verdict ?? item.verdict ?? null;
 
+  const onRetry = () => void review.refetch();
+  const counts = preview === null ? null : previewCounts(summary, preview);
+  const hasChanges = counts !== null && (counts.commitCount > 0 || counts.fileCount > 0);
+
   return (
     <div
       className="col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1"
@@ -264,144 +269,98 @@ export function ShipAskBody({
     >
       {loading ? (
         <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
-      ) : preview !== null ? (
-        <ShipAskLoaded
-          captainId={captainId}
-          item={item}
-          preview={preview}
-          summary={summary}
-          errorMessage={errorMessage}
-          caution={caution}
-          showAllCommits={showAllCommits}
-          showAllFiles={showAllFiles}
-          diffTarget={diffTarget}
-          viewDiffRef={viewDiffRef}
-          onToggleCommits={() => setShowAllCommits((value) => !value)}
-          onToggleFiles={() => setShowAllFiles((value) => !value)}
-          onSelectDiff={selectDiff}
-          onRetry={() => void review.refetch()}
-          onAnswer={onAnswer}
-          disabled={disabled}
-        />
+      ) : preview !== null && counts !== null ? (
+        <>
+          <div className={GROUP} data-ship-group="where">
+            <ShipHeaderLine summary={preview} />
+          </div>
+          <div className={GROUP} data-ship-group="evidence">
+            <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+            {preview.headMoved !== null ? (
+              <HeadMovedNote
+                moved={preview.headMoved}
+                head={preview.head}
+                hasFiles={counts.fileCount > 0}
+              />
+            ) : null}
+            {hasChanges ? (
+              <WorkSummaryRow
+                commitCount={counts.commitCount}
+                fileCount={counts.fileCount}
+                filesTruncated={preview.filesTruncated}
+                totalAdditions={preview.totalAdditions}
+                totalDeletions={preview.totalDeletions}
+                diffAvailable={preview.diffAvailable}
+                viewDiffRef={viewDiffRef}
+                onOpenAll={() => selectDiff({ kind: "all" })}
+                onOpenCommits={() => selectDiff({ kind: "commits" })}
+              />
+            ) : errorMessage !== null ? (
+              <UnavailableRow message={errorMessage} detail={item.detail} onRetry={onRetry} />
+            ) : (
+              <p className="m-0 text-xs leading-snug text-muted-foreground">
+                No file changes between <code className="font-mono">{preview.targetBranch}</code>{" "}
+                and <code className="font-mono">{shortSha(preview.head)}</code>.
+              </p>
+            )}
+          </div>
+          {hasChanges ? (
+            summary !== null ? (
+              <DesktopWorkList
+                summary={summary}
+                showAllCommits={showAllCommits}
+                showAllFiles={showAllFiles}
+                onToggleCommits={() => setShowAllCommits((value) => !value)}
+                onToggleFiles={() => setShowAllFiles((value) => !value)}
+                onOpenFile={(path) => selectDiff({ kind: "file", path })}
+              />
+            ) : errorMessage !== null ? (
+              <div
+                className={cn(
+                  DESKTOP_LISTS,
+                  "flex-row items-center justify-between gap-2 text-xs text-muted-foreground",
+                )}
+                data-testid="ship-worklist-error"
+              >
+                <span className="min-w-0 break-words">
+                  Couldn’t load commits and files: {errorMessage}
+                </span>
+                <RetryGhostButton onRetry={onRetry} className="-mr-1.5" />
+              </div>
+            ) : (
+              <DesktopWorkListSkeleton
+                commitCount={counts.commitCount}
+                fileCount={counts.fileCount}
+                filesTruncated={preview.filesTruncated}
+                diffAvailable={preview.diffAvailable}
+              />
+            )
+          ) : null}
+          {diffTarget !== null ? (
+            <ShipDiffDialog
+              captainId={captainId}
+              askId={item.id}
+              summary={summary}
+              preview={preview}
+              errorMessage={errorMessage}
+              caution={caution}
+              target={diffTarget}
+              onSelectTarget={selectDiff}
+              onClose={() => selectDiff(null)}
+              onRetry={onRetry}
+              onAnswer={onAnswer}
+              disabled={disabled}
+            />
+          ) : null}
+        </>
       ) : (
         <UnavailableRow
           message={errorMessage ?? "Ship review details unavailable"}
           detail={item.detail}
-          onRetry={() => void review.refetch()}
+          onRetry={onRetry}
         />
       )}
     </div>
-  );
-}
-
-/**
- * The ask reads top to bottom as where the work goes (path and sha), then the
- * evidence (review, CI trouble, what changed), then the banner's actions
- * below, which also hold the Source Control and review links.
- * Nothing here draws its own box: the banner card is the one surface, and
- * groups part by spacing and, on desktop, one hairline above the lists.
- */
-function ShipAskLoaded({
-  captainId,
-  item,
-  preview,
-  summary,
-  errorMessage,
-  caution,
-  showAllCommits,
-  showAllFiles,
-  diffTarget,
-  viewDiffRef,
-  onToggleCommits,
-  onToggleFiles,
-  onSelectDiff,
-  onRetry,
-  onAnswer,
-  disabled,
-}: {
-  captainId: string;
-  item: AskItem;
-  preview: ShipSummary | ShipPreview;
-  summary: ShipSummary | null;
-  errorMessage: string | null;
-  caution: boolean;
-  showAllCommits: boolean;
-  showAllFiles: boolean;
-  diffTarget: DiffTarget | null;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
-  onToggleCommits: () => void;
-  onToggleFiles: () => void;
-  onSelectDiff: (target: DiffTarget | null) => void;
-  onRetry: () => void;
-  onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
-  disabled?: boolean;
-}) {
-  const { commitCount, fileCount } = previewCounts(summary, preview);
-  const hasChanges = commitCount > 0 || fileCount > 0;
-  const openAll = () => onSelectDiff({ kind: "all" });
-  return (
-    <>
-      <div className={GROUP} data-ship-group="where">
-        <ShipHeaderLine summary={preview} />
-      </div>
-      <div className={GROUP} data-ship-group="evidence">
-        <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
-        {preview.headMoved !== null ? (
-          <HeadMovedNote moved={preview.headMoved} head={preview.head} hasFiles={fileCount > 0} />
-        ) : null}
-        {hasChanges ? (
-          <WorkSummaryRow
-            commitCount={commitCount}
-            fileCount={fileCount}
-            filesTruncated={preview.filesTruncated}
-            totalAdditions={preview.totalAdditions}
-            totalDeletions={preview.totalDeletions}
-            diffAvailable={preview.diffAvailable}
-            viewDiffRef={viewDiffRef}
-            onOpenAll={openAll}
-            onOpenCommits={() => onSelectDiff({ kind: "commits" })}
-          />
-        ) : errorMessage !== null ? (
-          <UnavailableRow message={errorMessage} detail={item.detail} onRetry={onRetry} />
-        ) : (
-          <p className="m-0 text-xs leading-snug text-muted-foreground">
-            No file changes between <code className="font-mono">{preview.targetBranch}</code> and{" "}
-            <code className="font-mono">{shortSha(preview.head)}</code>.
-          </p>
-        )}
-      </div>
-      {hasChanges ? (
-        <DesktopWorkArea
-          preview={preview}
-          summary={summary}
-          commitCount={commitCount}
-          fileCount={fileCount}
-          errorMessage={errorMessage}
-          showAllCommits={showAllCommits}
-          showAllFiles={showAllFiles}
-          onToggleCommits={onToggleCommits}
-          onToggleFiles={onToggleFiles}
-          onOpenFile={(path) => onSelectDiff({ kind: "file", path })}
-          onRetry={onRetry}
-        />
-      ) : null}
-      {diffTarget !== null ? (
-        <ShipDiffDialog
-          captainId={captainId}
-          askId={item.id}
-          summary={summary}
-          preview={preview}
-          errorMessage={errorMessage}
-          caution={caution}
-          target={diffTarget}
-          onSelectTarget={onSelectDiff}
-          onClose={() => onSelectDiff(null)}
-          onRetry={onRetry}
-          onAnswer={onAnswer}
-          disabled={disabled}
-        />
-      ) : null}
-    </>
   );
 }
 
@@ -414,53 +373,18 @@ const GROUP = "flex min-w-0 flex-col gap-1";
  */
 const DESKTOP_LISTS = cn(surface.divider, "flex min-w-0 flex-col gap-2 pt-2 max-sm:hidden");
 
-function DesktopWorkArea({
-  preview,
-  summary,
-  commitCount,
-  fileCount,
-  errorMessage,
-  showAllCommits,
-  showAllFiles,
-  onToggleCommits,
-  onToggleFiles,
-  onOpenFile,
-  onRetry,
-}: {
-  preview: ShipSummary | ShipPreview;
-  summary: ShipSummary | null;
-  commitCount: number;
-  fileCount: number;
-  errorMessage: string | null;
-  showAllCommits: boolean;
-  showAllFiles: boolean;
-  onToggleCommits: () => void;
-  onToggleFiles: () => void;
-  onOpenFile: (path: string) => void;
-  onRetry: () => void;
-}) {
-  if (summary !== null) {
-    return (
-      <DesktopWorkList
-        summary={summary}
-        showAllCommits={showAllCommits}
-        showAllFiles={showAllFiles}
-        onToggleCommits={onToggleCommits}
-        onToggleFiles={onToggleFiles}
-        onOpenFile={onOpenFile}
-      />
-    );
-  }
-  if (errorMessage !== null) {
-    return <DesktopWorkListError errorMessage={errorMessage} onRetry={onRetry} />;
-  }
+function RetryGhostButton({ onRetry, className }: { onRetry: () => void; className?: string }) {
   return (
-    <DesktopWorkListSkeleton
-      commitCount={commitCount}
-      fileCount={fileCount}
-      filesTruncated={preview.filesTruncated}
-      diffAvailable={preview.diffAvailable}
-    />
+    <CompactButton
+      type="button"
+      size="xs"
+      variant="ghost"
+      tone="muted"
+      className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "h-6 shrink-0 px-1.5", className)}
+      onClick={onRetry}
+    >
+      Retry
+    </CompactButton>
   );
 }
 
@@ -568,37 +492,6 @@ function WorkSummaryRow({
           <span>View diff</span>
         </CompactButton>
       ) : null}
-    </div>
-  );
-}
-
-/** Desktop lists' error line when `shipReview` fails while a preview exists (never stays on a skeleton). */
-function DesktopWorkListError({
-  errorMessage,
-  onRetry,
-}: {
-  errorMessage: string;
-  onRetry: () => void;
-}) {
-  return (
-    <div
-      className={cn(
-        DESKTOP_LISTS,
-        "flex-row items-center justify-between gap-2 text-xs text-muted-foreground",
-      )}
-      data-testid="ship-worklist-error"
-    >
-      <span className="min-w-0 break-words">Couldn’t load commits and files: {errorMessage}</span>
-      <CompactButton
-        type="button"
-        size="xs"
-        variant="ghost"
-        tone="muted"
-        className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "-mr-1.5 h-6 shrink-0 px-1.5")}
-        onClick={onRetry}
-      >
-        Retry
-      </CompactButton>
     </div>
   );
 }
@@ -893,18 +786,7 @@ function VerificationStrip({
             <span className="min-w-0 truncate">{checkStatus.label}</span>
           </span>
         ) : null}
-        {showRetry ? (
-          <CompactButton
-            type="button"
-            size="xs"
-            variant="ghost"
-            tone="muted"
-            className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "-ml-1.5 h-6 px-1.5")}
-            onClick={onRetry}
-          >
-            Retry
-          </CompactButton>
-        ) : null}
+        {showRetry ? <RetryGhostButton onRetry={onRetry} className="-ml-1.5" /> : null}
       </div>
       {errorMessage !== null ? (
         <p className="m-0 text-xs leading-snug text-warning-text" data-testid="ship-error-reason">
@@ -1146,22 +1028,7 @@ function FileRow({
           {name}
         </span>
       </span>
-      {file.binary ? (
-        <span className="shrink-0 font-mono text-2xs text-muted-foreground">binary</span>
-      ) : (
-        <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
-          <span
-            className={file.additions === 0 ? "text-muted-foreground" : "text-success-foreground"}
-          >
-            +{file.additions}
-          </span>
-          <span
-            className={file.deletions === 0 ? "text-muted-foreground" : "text-destructive-text"}
-          >
-            −{file.deletions}
-          </span>
-        </span>
-      )}
+      <FileDiffStats file={file} className="gap-1.5" dimZero />
       {diffAvailable ? (
         <Icon name="ChevronRight" aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       ) : null}
@@ -1274,16 +1141,7 @@ function UnavailableRow({
           />
           <span className="break-words">{message}</span>
         </span>
-        <CompactButton
-          type="button"
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          className={cn(TAP, surface.bannerHover, TEXT_ACTION_PRESS, "-mr-1.5 h-6 shrink-0 px-1.5")}
-          onClick={onRetry}
-        >
-          Retry
-        </CompactButton>
+        <RetryGhostButton onRetry={onRetry} className="-mr-1.5" />
       </div>
       {detail.trim() !== "" ? (
         <p className="m-0 text-xs leading-snug text-muted-foreground">{detail}</p>
@@ -1457,6 +1315,36 @@ function ShipDiffDialog({
   );
 }
 
+function DiffTab({
+  active,
+  title,
+  className,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  title?: string;
+  className?: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <CompactButton
+      type="button"
+      role="tab"
+      size="xs"
+      variant={active ? "default" : "ghost"}
+      tone={active ? "default" : "muted"}
+      aria-selected={active}
+      title={title}
+      className={cn(TAP, "shrink-0", className)}
+      onClick={onClick}
+    >
+      {children}
+    </CompactButton>
+  );
+}
+
 function DiffFileTabs({
   files,
   fileCount,
@@ -1482,54 +1370,30 @@ function DiffFileTabs({
       aria-label="Diff views"
     >
       {diffAvailable && fileCount > 0 ? (
-        <CompactButton
-          type="button"
-          role="tab"
-          size="xs"
-          variant={target.kind === "all" ? "default" : "ghost"}
-          tone={target.kind === "all" ? "default" : "muted"}
-          aria-selected={target.kind === "all"}
-          className={cn(TAP, "shrink-0")}
-          onClick={() => onSelectTarget({ kind: "all" })}
-        >
+        <DiffTab active={target.kind === "all"} onClick={() => onSelectTarget({ kind: "all" })}>
           All files ({fileCount})
-        </CompactButton>
+        </DiffTab>
       ) : null}
       {commitCount > 0 ? (
-        <CompactButton
-          type="button"
-          role="tab"
-          size="xs"
-          variant={target.kind === "commits" ? "default" : "ghost"}
-          tone={target.kind === "commits" ? "default" : "muted"}
-          aria-selected={target.kind === "commits"}
-          className={cn(TAP, "shrink-0")}
+        <DiffTab
+          active={target.kind === "commits"}
           onClick={() => onSelectTarget({ kind: "commits" })}
         >
           Commits ({commitCount})
-        </CompactButton>
+        </DiffTab>
       ) : null}
       {diffAvailable
-        ? files.map((file) => {
-            const active = target.kind === "file" && target.path === file.path;
-            const { name } = splitFilePath(file.path);
-            return (
-              <CompactButton
-                key={file.path}
-                type="button"
-                role="tab"
-                size="xs"
-                variant={active ? "default" : "ghost"}
-                tone={active ? "default" : "muted"}
-                aria-selected={active}
-                title={file.path}
-                className={cn(TAP, "max-w-52 shrink-0 font-mono")}
-                onClick={() => onSelectTarget({ kind: "file", path: file.path })}
-              >
-                <span className="truncate">{name}</span>
-              </CompactButton>
-            );
-          })
+        ? files.map((file) => (
+            <DiffTab
+              key={file.path}
+              active={target.kind === "file" && target.path === file.path}
+              title={file.path}
+              className="max-w-52 font-mono"
+              onClick={() => onSelectTarget({ kind: "file", path: file.path })}
+            >
+              <span className="truncate">{splitFilePath(file.path).name}</span>
+            </DiffTab>
+          ))
         : null}
     </div>
   );
@@ -1561,8 +1425,8 @@ function DiffCommitsList({
     }
     return (
       <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading commits">
-        <div className="h-5 w-48 animate-pulse rounded bg-muted motion-reduce:animate-none" />
-        <div className="h-5 w-72 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+        <Skeleton className="h-5 w-48 motion-reduce:animate-none" />
+        <Skeleton className="h-5 w-72 motion-reduce:animate-none" />
       </div>
     );
   }
@@ -1636,8 +1500,8 @@ function DiffDialogBody({
   if (diff.data === undefined) {
     return (
       <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading diff">
-        <div className="h-6 w-64 animate-pulse rounded bg-muted motion-reduce:animate-none" />
-        <div className="h-48 w-full animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
+        <Skeleton className="h-6 w-64 motion-reduce:animate-none" />
+        <Skeleton className="h-48 w-full motion-reduce:animate-none" />
       </div>
     );
   }
@@ -1812,16 +1676,7 @@ function DiffFileCard({ file, onOpenSingle }: { file: ShipFilePatch; onOpenSingl
             <span className="shrink-0 text-foreground">{name}</span>
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-2 font-mono text-2xs tabular-nums">
-          {file.binary ? (
-            <span className="text-muted-foreground">binary</span>
-          ) : (
-            <>
-              <span className="text-success">+{file.additions}</span>
-              <span className="text-destructive">−{file.deletions}</span>
-            </>
-          )}
-        </div>
+        <FileDiffStats file={file} className="gap-2" />
       </header>
       <DiffFileBody file={file} onOpenSingle={onOpenSingle} />
     </section>
@@ -1865,6 +1720,46 @@ function DiffFileBody({ file, onOpenSingle }: { file: ShipFilePatch; onOpenSingl
     <p className="m-0 px-3 py-2 text-xs text-muted-foreground">
       No line changes (mode or rename only).
     </p>
+  );
+}
+
+function FileDiffStats({
+  file,
+  className,
+  dimZero = false,
+}: {
+  file: Pick<ShipFile, "binary" | "additions" | "deletions">;
+  className?: string;
+  dimZero?: boolean;
+}) {
+  if (file.binary) {
+    return <span className="shrink-0 font-mono text-2xs text-muted-foreground">binary</span>;
+  }
+  return (
+    <span className={cn("flex shrink-0 items-center font-mono text-2xs tabular-nums", className)}>
+      <span
+        className={
+          dimZero
+            ? file.additions === 0
+              ? "text-muted-foreground"
+              : "text-success-foreground"
+            : "text-success"
+        }
+      >
+        +{file.additions}
+      </span>
+      <span
+        className={
+          dimZero
+            ? file.deletions === 0
+              ? "text-muted-foreground"
+              : "text-destructive-text"
+            : "text-destructive"
+        }
+      >
+        −{file.deletions}
+      </span>
+    </span>
   );
 }
 
