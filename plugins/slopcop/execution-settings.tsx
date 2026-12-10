@@ -109,45 +109,37 @@ function AgentSummary({
   );
 }
 
-/**
- * The rule's agent settings. The caller owns whether the section is open, so the
- * choice survives bb remounting the panel, and owns the save-time `error`.
- */
-export function ExecutionSettings({
-  fieldId,
-  value,
-  savedRequest,
-  open: editing,
-  onOpenChange: setEditing,
-  error: validationError,
-  errorId,
-  onChange,
-}: {
-  /** Prefix for control ids; the project picker is `${fieldId}-project`. */
-  fieldId: string;
-  value: ThreadRequest;
-  /** The saved rule's settings, whose folder an unchanged project keeps. */
-  savedRequest: ThreadRequest | null;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  error?: string;
-  errorId: string;
-  onChange: (value: ThreadRequest) => void;
-}) {
+type Machines = Awaited<ReturnType<ReturnType<typeof useSdk>["hosts"]["list"]>>;
+type Projects = Awaited<ReturnType<ReturnType<typeof useSdk>["projects"]["list"]>>;
+type Routing = ExperimentalProviderModelPickerRouting | undefined;
+
+/** Every agent setting counts as chosen once the user or project defaults set it. */
+function explicitInputSources(): ThreadRequest["executionInputSources"] {
+  return {
+    providerId: "explicit",
+    model: "explicit",
+    reasoningLevel: "explicit",
+    serviceTier: "explicit",
+    permissionMode: "explicit",
+  };
+}
+
+function machineName(machines: Machines, hostId: string, fallback: string): string {
+  return machines.find((machine) => machine.id === hostId)?.name ?? fallback;
+}
+
+/** A host target names its machine, so two machines' worktrees read apart. */
+function labelTarget(routing: Routing, label: string, machines: Machines): string {
+  if (routing?.kind !== "host" || !["Fresh worktree", "Saved folder"].includes(label)) return label;
+  return `${label} · ${machineName(machines, routing.hostId, "Selected machine")}`;
+}
+
+/** Machines and projects, loaded each time the section opens. */
+function usePickerData(editing: boolean) {
   const sdk = useSdk();
-  const [machines, setMachines] = useState<Awaited<ReturnType<typeof sdk.hosts.list>>>([]);
-  const [projects, setProjects] = useState<Awaited<ReturnType<typeof sdk.projects.list>>>([]);
+  const [machines, setMachines] = useState<Machines>([]);
+  const [projects, setProjects] = useState<Projects>([]);
   const [error, setError] = useState<string | null>(null);
-  const [loadingDefaults, setLoadingDefaults] = useState(false);
-  const generation = useRef(0);
-  const { routing, label } = describeTarget(value.environment);
-  const targetLabel =
-    routing?.kind === "host" && ["Fresh worktree", "Saved folder"].includes(label)
-      ? `${label} · ${machines.find((machine) => machine.id === routing.hostId)?.name ?? "Selected machine"}`
-      : label;
-  const project = projects.find((item) => item.id === value.projectId);
-  const hosts = [...new Set(project?.sources.map((source) => source.hostId) ?? [])];
-  if (project?.kind === "personal") hosts.push(...machines.map((machine) => machine.id));
 
   useEffect(() => {
     if (!editing) return;
@@ -171,6 +163,22 @@ export function ExecutionSettings({
       });
     return () => controller.abort();
   }, [sdk, editing]);
+
+  return { machines, projects, error, setError };
+}
+
+/**
+ * Choosing a project clears its folder and model, then fills in the project's
+ * agent defaults. A later project or folder choice discards a slower answer.
+ */
+function useProjectDefaults(
+  value: ThreadRequest,
+  onChange: (value: ThreadRequest) => void,
+  setError: (error: string | null) => void,
+) {
+  const sdk = useSdk();
+  const [loadingDefaults, setLoadingDefaults] = useState(false);
+  const generation = useRef(0);
 
   useEffect(
     () => () => {
@@ -196,13 +204,7 @@ export function ExecutionSettings({
           ...next,
           ...defaults,
           sessionOptions: undefined,
-          executionInputSources: {
-            providerId: "explicit",
-            model: "explicit",
-            reasoningLevel: "explicit",
-            serviceTier: "explicit",
-            permissionMode: "explicit",
-          },
+          executionInputSources: explicitInputSources(),
         });
       else setError("This project has no saved agent defaults. Choose a model below.");
     } catch {
@@ -215,7 +217,216 @@ export function ExecutionSettings({
     }
   }
 
+  /** A folder choice supersedes any defaults still loading. */
+  function cancelDefaults() {
+    generation.current++;
+    setLoadingDefaults(false);
+  }
+
+  return { loadingDefaults, changeProject, cancelDefaults };
+}
+
+function ProjectField({
+  fieldId,
+  value,
+  projects,
+  validationError,
+  errorId,
+  onSelect,
+}: {
+  fieldId: string;
+  value: ThreadRequest;
+  projects: Projects;
+  validationError: string | undefined;
+  errorId: string;
+  onSelect: (projectId: string) => void;
+}) {
   const projectName = projects.find((item) => item.id === value.projectId)?.name ?? value.projectId;
+  const savedElsewhere =
+    Boolean(value.projectId) && !projects.some((item) => item.id === value.projectId);
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <Label htmlFor={`${fieldId}-project`} className="text-xs font-medium">
+        Project
+      </Label>
+      <Select value={value.projectId || undefined} onValueChange={onSelect}>
+        <SelectTrigger
+          id={`${fieldId}-project`}
+          className="min-w-0"
+          aria-invalid={validationError !== undefined && !value.projectId}
+          aria-describedby={validationError === undefined ? undefined : errorId}
+        >
+          <SelectValue placeholder="Choose a project" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {savedElsewhere ? (
+              <SelectItem value={value.projectId}>{projectName} (saved)</SelectItem>
+            ) : null}
+            {projects.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.name}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function FolderField({
+  fieldId,
+  disabled,
+  targetLabel,
+  hosts,
+  machines,
+  onPickHost,
+}: {
+  fieldId: string;
+  disabled: boolean;
+  targetLabel: string;
+  hosts: readonly string[];
+  machines: Machines;
+  onPickHost: (hostId: string) => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <Label htmlFor={`${fieldId}-workspace`} className="text-xs font-medium">
+        Folder
+      </Label>
+      <Select
+        value="saved"
+        disabled={disabled}
+        onValueChange={(hostId) => {
+          if (hostId !== "saved") onPickHost(hostId);
+        }}
+      >
+        <SelectTrigger id={`${fieldId}-workspace`} className="min-w-0">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            <SelectItem value="saved">{targetLabel}</SelectItem>
+            {hosts.map((hostId) => (
+              <SelectItem key={hostId} value={hostId}>
+                Fresh worktree · {machineName(machines, hostId, "Saved project machine")}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function AgentPickers({
+  value,
+  routing,
+  disabled,
+  onChange,
+}: {
+  value: ThreadRequest;
+  routing: Routing;
+  disabled: boolean;
+  onChange: (value: ThreadRequest) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <p className="text-xs font-medium">Model &amp; reasoning</p>
+        <ProviderModelPicker
+          disabled={disabled}
+          routing={routing}
+          value={{
+            providerId: value.providerId,
+            model: value.model,
+            reasoningLevel: reasoningSchema.catch("high").parse(value.reasoningLevel),
+            ...(typeof value.serviceTier === "string" ? { serviceTier: value.serviceTier } : {}),
+          }}
+          onChange={(next) =>
+            onChange({
+              ...value,
+              ...next,
+              serviceTier: next.serviceTier,
+              ...(next.providerId !== value.providerId
+                ? { sessionOptions: undefined, permissionMode: "auto" }
+                : {}),
+              executionInputSources: explicitInputSources(),
+            })
+          }
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <p className="text-xs font-medium">Permissions</p>
+        <PermissionModePicker
+          routing={routing}
+          disabled={disabled}
+          providerId={value.providerId}
+          value={permissionSchema.catch("auto").parse(value.permissionMode)}
+          onChange={(permissionMode) =>
+            onChange({
+              ...value,
+              permissionMode,
+              executionInputSources: explicitInputSources(),
+            })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The rule's agent settings. The caller owns whether the section is open, so the
+ * choice survives bb remounting the panel, and owns the save-time `error`.
+ */
+export function ExecutionSettings({
+  fieldId,
+  value,
+  savedRequest,
+  open: editing,
+  onOpenChange: setEditing,
+  error: validationError,
+  errorId,
+  onChange,
+}: {
+  /** Prefix for control ids; the project picker is `${fieldId}-project`. */
+  fieldId: string;
+  value: ThreadRequest;
+  /** The saved rule's settings, whose folder an unchanged project keeps. */
+  savedRequest: ThreadRequest | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  error?: string;
+  errorId: string;
+  onChange: (value: ThreadRequest) => void;
+}) {
+  const { machines, projects, error, setError } = usePickerData(editing);
+  const { loadingDefaults, changeProject, cancelDefaults } = useProjectDefaults(
+    value,
+    onChange,
+    setError,
+  );
+  const { routing, label } = describeTarget(value.environment);
+  const targetLabel = labelTarget(routing, label, machines);
+  const project = projects.find((item) => item.id === value.projectId);
+  const hosts = [...new Set(project?.sources.map((source) => source.hostId) ?? [])];
+  if (project?.kind === "personal") hosts.push(...machines.map((machine) => machine.id));
+
+  function pickHost(hostId: string) {
+    cancelDefaults();
+    const environment = {
+      type: "host",
+      hostId: hostId,
+      workspace:
+        project?.kind === "personal"
+          ? { type: "personal" }
+          : { type: "managed-worktree", baseBranch: { kind: "default" } },
+    };
+    onChange({ ...value, environment });
+  }
+
   return (
     <section
       className="flex min-w-0 flex-col gap-3 border-t border-border pt-4"
@@ -237,137 +448,34 @@ export function ExecutionSettings({
       {editing ? (
         <div className="flex flex-col gap-3">
           <div className="grid min-w-0 grid-cols-1 gap-3 @min-[480px]:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1">
-              <Label htmlFor={`${fieldId}-project`} className="text-xs font-medium">
-                Project
-              </Label>
-              <Select
-                value={value.projectId || undefined}
-                onValueChange={(projectId) => void changeProject(projectId)}
-              >
-                <SelectTrigger
-                  id={`${fieldId}-project`}
-                  className="min-w-0"
-                  aria-invalid={validationError !== undefined && !value.projectId}
-                  aria-describedby={validationError === undefined ? undefined : errorId}
-                >
-                  <SelectValue placeholder="Choose a project" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {value.projectId && !projects.some((item) => item.id === value.projectId) ? (
-                      <SelectItem value={value.projectId}>{projectName} (saved)</SelectItem>
-                    ) : null}
-                    {projects.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {item.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex min-w-0 flex-col gap-1">
-              <Label htmlFor={`${fieldId}-workspace`} className="text-xs font-medium">
-                Folder
-              </Label>
-              <Select
-                value="saved"
-                disabled={!value.projectId}
-                onValueChange={(hostId) => {
-                  if (hostId === "saved") return;
-                  generation.current++;
-                  setLoadingDefaults(false);
-                  const environment = {
-                    type: "host",
-                    hostId: hostId,
-                    workspace:
-                      project?.kind === "personal"
-                        ? { type: "personal" }
-                        : { type: "managed-worktree", baseBranch: { kind: "default" } },
-                  };
-                  onChange({ ...value, environment });
-                }}
-              >
-                <SelectTrigger id={`${fieldId}-workspace`} className="min-w-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="saved">{targetLabel}</SelectItem>
-                    {hosts.map((hostId) => (
-                      <SelectItem key={hostId} value={hostId}>
-                        Fresh worktree ·{" "}
-                        {machines.find((machine) => machine.id === hostId)?.name ??
-                          "Saved project machine"}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
+            <ProjectField
+              fieldId={fieldId}
+              value={value}
+              projects={projects}
+              validationError={validationError}
+              errorId={errorId}
+              onSelect={(projectId) => void changeProject(projectId)}
+            />
+            <FolderField
+              fieldId={fieldId}
+              disabled={!value.projectId}
+              targetLabel={targetLabel}
+              hosts={hosts}
+              machines={machines}
+              onPickHost={pickHost}
+            />
           </div>
           <p className="text-xs text-muted-foreground">
             {value.projectId
               ? "Saved checkout settings are preserved. Fresh worktrees create a separate checkout for each review."
               : "Choose a project first. Folder, model, and permissions depend on it."}
           </p>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex min-w-0 flex-col gap-1">
-              <p className="text-xs font-medium">Model &amp; reasoning</p>
-              <ProviderModelPicker
-                disabled={loadingDefaults || !value.projectId || !routing}
-                routing={routing}
-                value={{
-                  providerId: value.providerId,
-                  model: value.model,
-                  reasoningLevel: reasoningSchema.catch("high").parse(value.reasoningLevel),
-                  ...(typeof value.serviceTier === "string"
-                    ? { serviceTier: value.serviceTier }
-                    : {}),
-                }}
-                onChange={(next) =>
-                  onChange({
-                    ...value,
-                    ...next,
-                    serviceTier: next.serviceTier,
-                    ...(next.providerId !== value.providerId
-                      ? { sessionOptions: undefined, permissionMode: "auto" }
-                      : {}),
-                    executionInputSources: {
-                      providerId: "explicit",
-                      model: "explicit",
-                      reasoningLevel: "explicit",
-                      serviceTier: "explicit",
-                      permissionMode: "explicit",
-                    },
-                  })
-                }
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <p className="text-xs font-medium">Permissions</p>
-              <PermissionModePicker
-                routing={routing}
-                disabled={loadingDefaults || !value.projectId || !routing}
-                providerId={value.providerId}
-                value={permissionSchema.catch("auto").parse(value.permissionMode)}
-                onChange={(permissionMode) =>
-                  onChange({
-                    ...value,
-                    permissionMode,
-                    executionInputSources: {
-                      providerId: "explicit",
-                      model: "explicit",
-                      reasoningLevel: "explicit",
-                      serviceTier: "explicit",
-                      permissionMode: "explicit",
-                    },
-                  })
-                }
-              />
-            </div>
-          </div>
+          <AgentPickers
+            value={value}
+            routing={routing}
+            disabled={loadingDefaults || !value.projectId || !routing}
+            onChange={onChange}
+          />
           {error ? (
             <p role="alert" className="text-xs text-destructive-text">
               {error}
