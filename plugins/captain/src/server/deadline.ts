@@ -94,3 +94,40 @@ export function httpStatus(error: unknown): number | null {
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+/** Resolves after `ms`, or immediately when `signal` aborts. */
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * Poll `read` every `ms` until `signal` aborts, calling `onChange` whenever the
+ * non-null signature differs from the previous one (the first non-null read
+ * establishes the baseline without firing `onChange`).
+ */
+export async function pollSignature(
+  ms: number,
+  signal: AbortSignal,
+  read: () => Promise<string | null>,
+  onChange: (signature: string) => void,
+): Promise<void> {
+  let last: string | null = null;
+  while (!signal.aborted) {
+    const next = await read();
+    if (signal.aborted) return;
+    if (next !== null) {
+      if (last !== null && next !== last) onChange(next);
+      last = next;
+    }
+    await sleep(ms, signal);
+  }
+}

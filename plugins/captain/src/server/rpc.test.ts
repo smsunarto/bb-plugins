@@ -734,12 +734,14 @@ describe("the Overview's routines", () => {
         automationRunId: test.runId,
       }),
     ]);
-    expect(await rpc("routineRun", { captainId, routineId: "r1", runId: test.runId })).toEqual({
-      run: (await runs())[0],
+    expect(await rpc("routineRuns", { captainId, routineId: "r1", runId: test.runId })).toEqual({
+      runs: [(await runs())[0]],
     });
-    expect(await rpc("routineRun", { captainId, routineId: "r1", runId: "arun_missing" })).toEqual({
-      run: null,
-    });
+    expect(await rpc("routineRuns", { captainId, routineId: "r1", runId: "arun_missing" })).toEqual(
+      {
+        runs: [],
+      },
+    );
     await rpc("routineAction", { captainId, routineId: "r1", action: "delete" });
     expect(await list()).toEqual([]);
     expect(host.automations.rows.size).toBe(0);

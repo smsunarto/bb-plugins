@@ -149,10 +149,6 @@ function render(
         take(key);
         return { dismissedAt: NOW };
       },
-      dismissNote: ({ noteId }: { noteId: string }) => {
-        take(`note:${noteId}`);
-        return { dismissedAt: NOW };
-      },
     },
   });
   const of = (method: string) =>
@@ -290,14 +286,14 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     expect(of("resolveAsk")).toEqual([]);
   });
 
-  test("a note's Dismiss keeps its own RPC, sent once the window passes", async () => {
+  test("a note's Dismiss sends once the window passes", async () => {
     fakeTimers();
     const { slot, of } = render([KINDS["result note"]!]);
     fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
     await slot.findByRole("status");
-    expect(of("dismissNote")).toEqual([]);
+    expect(of("dismiss")).toEqual([]);
     await passWindow();
-    await waitFor(() => expect(of("dismissNote")).toEqual([{ captainId: CAPTAIN, noteId: "n2" }]));
+    await waitFor(() => expect(of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "note:n2" }]));
   });
 
   test("navigating away inside the window still sends it, and the item is gone on return (round 2, finding 1)", async () => {

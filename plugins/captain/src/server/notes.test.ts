@@ -133,7 +133,7 @@ describe("bb captain post", () => {
   test("the same line after a dismiss posts a new note", async () => {
     const { host, captainId, as, ids } = await setup();
     await as(post("answer", "Same line"));
-    await host.callRpc("dismissNote", { captainId, noteId: "n1" });
+    await host.callRpc("dismiss", { captainId, key: "note:n1" });
     const again = await as(post("answer", "Same line"));
     expect(json(again.stdout).results[0]).toMatchObject({ id: "n2", state: "posted" });
     expect(await ids()).toEqual(["n2"]);
@@ -208,7 +208,7 @@ describe("the banner's notes", () => {
     await as(post("answer", "One"));
     await as(post("result", "Two"));
 
-    await host.callRpc("dismissNote", { captainId, noteId: "n1" });
+    await host.callRpc("dismiss", { captainId, key: "note:n1" });
     expect(await ids()).toEqual(["n2"]);
 
     await host.reload();
@@ -220,8 +220,8 @@ describe("the banner's notes", () => {
     await as(post("answer", "One"));
     const caller = { experimental_caller: { kind: "plugin", pluginId: "other" } } as never;
     await expect(
-      host.harness.behavior.callRpc("dismissNote", { captainId, noteId: "n1" }, caller),
-    ).rejects.toThrow("only the user can dismiss a note");
+      host.harness.behavior.callRpc("dismiss", { captainId, key: "note:n1" }, caller),
+    ).rejects.toThrow("only the user can dismiss a banner item");
     await expect(
       host.harness.behavior.callRpc("seeNote", { captainId, noteId: "n1" }, caller),
     ).rejects.toThrow("only the user can see a note");
@@ -259,7 +259,7 @@ describe("the banner's notes", () => {
     const { host, captainId, as, ids } = await setup();
     await as(post("blocker", "Old blocker"));
     await as(post("answer", "Old answer"));
-    await host.callRpc("dismissNote", { captainId, noteId: "n2" });
+    await host.callRpc("dismiss", { captainId, key: "note:n2" });
     host.setNow(host.now() + NOTE_KEEP_MS + 1);
     await as(post("result", "New result"));
 
@@ -283,14 +283,14 @@ describe("the banner's notes", () => {
     const needsYou = asksTag(captainId);
 
     expect(await after(() => as(post("answer", "Yes")))).toEqual([notesTag(captainId)]);
-    expect(await after(() => host.callRpc("dismissNote", { captainId, noteId: "n1" }))).toEqual([
+    expect(await after(() => host.callRpc("dismiss", { captainId, key: "note:n1" }))).toEqual([
       notesTag(captainId),
     ]);
     expect(await after(() => as(post("blocker", "Dev Mac is offline")))).toContain(needsYou);
     expect(
       await after(() => as(post("blocker", "Dev Mac is offline", "--detail", "Rebooting."))),
     ).toContain(needsYou);
-    expect(await after(() => host.callRpc("dismissNote", { captainId, noteId: "n2" }))).toContain(
+    expect(await after(() => host.callRpc("dismiss", { captainId, key: "note:n2" }))).toContain(
       needsYou,
     );
     await as(post("blocker", "Tasks DB locked"));

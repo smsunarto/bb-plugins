@@ -75,8 +75,8 @@ function rpcFor(asks: QueueItem[], notes: NoteItem[]) {
     tasks: () => EMPTY_TASKS,
     routines: () => ({ routines: [] }),
     drive: () => EMPTY_DRIVE,
-    dismissNote: ({ noteId }: { noteId: string }) => {
-      const index = notes.findIndex((each) => each.id === noteId);
+    dismiss: ({ key }: { key: string }) => {
+      const index = notes.findIndex((each) => each.key === key);
       if (index !== -1) notes.splice(index, 1);
       return { dismissedAt: NOW };
     },
@@ -92,8 +92,8 @@ function render(asks: QueueItem[], notes: NoteItem[]) {
     asks,
     notes,
     rpc: {
-      dismissNote: ({ noteId }: { noteId: string }) => {
-        const index = notes.findIndex((each) => each.id === noteId);
+      dismiss: ({ key }: { key: string }) => {
+        const index = notes.findIndex((each) => each.key === key);
         if (index !== -1) notes.splice(index, 1);
         return { dismissedAt: NOW };
       },
@@ -185,14 +185,14 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
   await waitFor(() => expect(slot.queryByRole("tab")).toBeNull());
   expect(slot.getByTestId("captain-needs-you").textContent).toContain("Pick the cache backend");
   // Each is sent once its own Undo window has passed.
-  expect(of("dismissNote")).toEqual([]);
+  expect(of("dismiss")).toEqual([]);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10);
   });
-  expect(of("dismissNote")).toEqual([
-    { captainId: CAPTAIN, noteId: "n2" },
-    { captainId: CAPTAIN, noteId: "n3" },
-    { captainId: CAPTAIN, noteId: "n1" },
+  expect(of("dismiss")).toEqual([
+    { captainId: CAPTAIN, key: "note:n2" },
+    { captainId: CAPTAIN, key: "note:n3" },
+    { captainId: CAPTAIN, key: "note:n1" },
   ]);
 });
 
@@ -347,9 +347,9 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   await waitFor(() =>
     expect(
       slot.inspection.rpcCalls
-        .filter((call) => call.method === "dismissNote")
+        .filter((call) => call.method === "dismiss")
         .map((call) => call.input),
-    ).toEqual([{ captainId: CAPTAIN, noteId: "n3" }]),
+    ).toEqual([{ captainId: CAPTAIN, key: "note:n3" }]),
   );
 });
 

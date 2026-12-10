@@ -1010,10 +1010,10 @@ function TestOutcome({
   const { runId, outcome } = test;
   const result = useRpcQuery({
     contract: captainContract,
-    method: "routineRun",
+    method: "routineRuns",
     input: { captainId, routineId, runId },
     enabled: visible && outcome === null,
-  }).data?.run;
+  }).data?.runs[0];
   const match = result?.automationRunId === runId ? result : undefined;
   useEffect(() => {
     const tests = uiStates.get(captainId)?.tests;

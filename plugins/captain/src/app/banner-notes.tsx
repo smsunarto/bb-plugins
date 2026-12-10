@@ -25,10 +25,10 @@ export function useDismissNote(
 ) {
   const dismiss = useRpcMutation({
     contract: captainContract,
-    method: "dismissNote",
-    optimistic({ noteId }, cache) {
+    method: "dismiss",
+    optimistic({ key }, cache) {
       cache.update("notes", { captainId }, (current) => ({
-        items: current.items.filter((item) => item.id !== noteId),
+        items: current.items.filter((item) => item.key !== key),
       }));
     },
   });
@@ -37,7 +37,7 @@ export function useDismissNote(
     if (root?.contains(document.activeElement)) root.focus();
     setError(null);
     void dismiss
-      .mutate({ captainId, noteId })
+      .mutate({ captainId, key: `note:${noteId}` })
       .catch((failure: unknown) => setError((failure as Error).message));
   };
 }

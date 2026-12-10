@@ -113,21 +113,14 @@ export function useDismiss(
     method: "dismiss",
     optimistic: ({ key }, cache) => remove(key, cache),
   });
-  const dismissNote = useRpcMutation({
-    contract: captainContract,
-    method: "dismissNote",
-    optimistic: ({ noteId }, cache) => remove(`note:${noteId}`, cache),
-  });
   const state = useDismissState(captainId);
   // The calls are taken at the press, so they still send once the banner is gone.
   const send = (item: QueueItem) =>
-    item.kind === "note"
-      ? dismissNote.mutate({ captainId, noteId: item.id })
-      : dismissItem.mutate({
-          captainId,
-          key: item.key,
-          ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
-        });
+    dismissItem.mutate({
+      captainId,
+      key: item.key,
+      ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
+    });
   const dismiss = (list: readonly QueueItem[]) =>
     dismissItems(captainId, list, {
       send,
