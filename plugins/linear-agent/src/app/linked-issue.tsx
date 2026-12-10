@@ -140,8 +140,9 @@ export function IssueStateLabel({
   }
   const { read } = view;
   const tone = toneOf(read.state.type);
-  // Stale reads in the slot's width: a hollow dot and a dimmed name. "(stale)"
-  // is for screen readers and the tooltip, since the slot would clip it.
+  // Stale reads in the slot's width as a hollow dot; the name keeps its
+  // contrast. "(stale)" is for screen readers and the tooltip, since the slot
+  // would clip it.
   return (
     <span
       data-testid="linear-issue-state"
@@ -156,7 +157,7 @@ export function IssueStateLabel({
         size="sm"
         className={read.stale ? cn("bg-transparent ring-1 ring-inset", HOLLOW[tone]) : undefined}
       />
-      <span className={cn("truncate", read.stale && "opacity-60", dotBelowMd && "max-md:hidden")}>
+      <span className={cn("truncate", dotBelowMd && "max-md:hidden")}>
         {read.state.name}
         {read.stale ? <span className="sr-only"> (stale)</span> : null}
       </span>

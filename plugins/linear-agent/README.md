@@ -308,7 +308,7 @@ A thread linked to a session shows its issue in the thread's context card: the i
 
 - **Link.** From bb's own data, with no Linear call. A thread with no session renders nothing; bb still mounts the card row's component for it, since the SDK has no visibility gate for card rows (the banner segment has one).
 - **State.** Read from Linear when the card shows, admitted as a streamed post. One read per workspace and issue serves every thread on it, for a minute; a tool's update and the move when a session starts drop it and refresh every card on the issue. A failed read is not cached.
-- **One width.** The state sits in a fixed-width slot whether it is loading (a placeholder), loaded, stale (after a failed refresh: a hollow dot and a dimmed name, with "(stale)" in the tooltip and for screen readers) or unavailable, so nothing beside it moves. Unavailable (never read, or the RPC itself failed) offers a retry. Below md the dot's slot and its gap make 44 px, the width of the icon-only retry there.
+- **One width.** The state sits in a fixed-width slot whether it is loading (a placeholder), loaded, stale (after a failed refresh: a hollow dot, the name unchanged, with "(stale)" in the tooltip and for screen readers) or unavailable, so nothing beside it moves. Unavailable (never read, or the RPC itself failed) offers a retry. Below md the dot's slot and its gap make 44 px, the width of the icon-only retry there.
 
 ## Development
 
