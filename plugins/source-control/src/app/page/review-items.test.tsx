@@ -3,7 +3,23 @@ import { noThreadIn, pathChangeKey, reviewedByThreadIn } from "../../core/checko
 import { EMPTY_GUIDE_VIEW } from "../../core/guide.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import {
+  makeChangeDetail,
+  makeChangeFile,
+  makeChangeReview,
+  makeChangeRow,
+  makeDraft,
+  makeFilePatch,
+  makePatch,
+  makeReviewItem,
+  mapKeys,
+} from "../../../test/builders.ts";
+import { installJsdomShims } from "../../../test/jsdom.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
 import { useMemo, useState } from "react";
 import { changeKeySchema, reviewTag, type ChangeKey } from "../../core/ids.ts";
 import type {
@@ -14,134 +30,66 @@ import type {
   DraftInput,
   ReviewItem,
 } from "../../core/items.ts";
-import {
-  reviewPath,
-  type ChangeDetail,
-  type ChangeRow,
-  type ReviewLocation,
-} from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
+import { reviewPath, type ChangeDetail, type ReviewLocation } from "../../core/review.ts";
 import { ChangeDirective } from "../chat-card.tsx";
 import { FindingsCard } from "../findings-card.tsx";
-import { resetPendingWrites } from "../review-data.ts";
 import { ReviewPanel } from "../review-entry.tsx";
 import { patchLines } from "../review-model.ts";
 import { annotationProbe } from "./annotations.tsx";
 import { ReviewHostContext } from "./hooks.ts";
-import { resetComposerDrafts } from "./composer-drafts.ts";
-import { resetNavStores } from "./sources.ts";
-import { resetPatchStores } from "./patches.ts";
 
-// Pierre's diff element adopts a constructed stylesheet; jsdom has no `replaceSync`.
-const sheet = CSSStyleSheet.prototype as unknown as { replaceSync?: (text: string) => void };
-sheet.replaceSync ??= () => {};
-// Pierre's diff watches its own size; jsdom has no ResizeObserver, and nothing here is laid out.
-globalThis.ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-} as unknown as typeof ResizeObserver;
-// A pick scrolls the diff column; jsdom lays nothing out and has no element scrolling.
-Element.prototype.scrollTo ??= () => {};
+installJsdomShims();
 
 const KEY: ChangeKey = changeKeySchema.parse("local:host-a:/work/.git:scott/local");
 const HEAD = "c0ffee1";
 const PATH = "src/a.ts";
-const PATCH = [
-  "diff --git a/src/a.ts b/src/a.ts",
-  "--- a/src/a.ts",
-  "+++ b/src/a.ts",
-  "@@ -1,3 +1,4 @@",
-  " one",
-  "-two",
-  "+TWO",
-  "+three",
-  " four",
-  "",
-].join("\n");
+const PATCH = makePatch(PATH);
 
-const ROW: ChangeRow = {
+const ROW = makeChangeRow({
   key: KEY,
   repo: "bb-plugins",
   title: "A local change",
   branch: "scott/local",
-  baseRef: "main",
-  number: null,
-  url: null,
-  author: "smsunarto",
   state: "local",
-  mine: true,
-  asked: false,
-  stack: null,
   hostId: "host-a",
   line: "Local",
-  chips: [],
-  sort: 6,
-  updatedAt: new Date().toISOString(),
-};
+});
 
 // A Change with no pull request: its files come from the checkout host.
-const DETAIL: ChangeDetail = {
-  state: "change",
+const DETAIL: ChangeDetail = makeChangeDetail({
   row: ROW,
   head: HEAD,
-  files: 1,
-  additions: 2,
-  deletions: 1,
   revision: { head: HEAD, base: "b0", source: { kind: "host", hostId: "host-a", path: "/work" } },
-  stack: null,
-  canMarkReady: false,
-  ship: [],
   status: { label: "Pushed", tone: "pushed", number: null, noPullRequest: true },
-  problem: null,
-  at: Date.now(),
-};
+});
 
-function finding(n: number, line: number): ReviewItem {
-  return {
+const finding = (n: number, line: number): ReviewItem =>
+  makeReviewItem({
     id: `bb:thread-r:${n}`,
-    origin: { kind: "bb", threadId: "thread-r" },
     priority: n === 1 ? 0 : 2,
     title: `Finding ${n}`,
     body: `Body of finding ${n}.`,
     anchor: { path: PATH, line, startLine: null, side: "RIGHT", head: HEAD },
-    state: "open",
-    url: null,
-    createdAt: new Date().toISOString(),
-    replies: [],
-  };
-}
+  });
 
 /** A GitHub thread's item, which a reader answers with Reply. */
-function comment(n: number, line: number): ReviewItem {
-  return {
+const comment = (n: number, line: number): ReviewItem =>
+  makeReviewItem({
     ...finding(n, line),
     id: `gh:thread-${n}`,
     origin: { kind: "forge", author: "mira", bot: false, slopcop: false },
     priority: null,
     title: null,
     body: `Comment ${n}.`,
-  };
-}
+  });
 
 /** The server's review store, as the handlers below keep it. */
 function reviewServer(items: ReviewItem[], extra: Partial<ChangeReview> = {}) {
-  const state: ChangeReview = {
-    items,
-    drafts: [],
-    selected: [],
-    runs: [],
-    forge: { at: null, problem: null },
-    batches: [],
-    tray: { destination: "agent", target: null },
-    viewer: null,
-    ...extra,
-  };
+  const state = makeChangeReview({ items, ...extra });
   const saved: DraftInput[] = [];
   const sent: BatchInput[] = [];
   const handlers: Partial<Handlers> = {
-    reviewForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, structuredClone(state)])),
+    reviewForChange: ({ keys }) => mapKeys(keys, () => structuredClone(state)),
     setSelected: ({ ids, selected }) => {
       const set = new Set(state.selected);
       for (const id of ids) {
@@ -197,8 +145,6 @@ function reviewServer(items: ReviewItem[], extra: Partial<ChangeReview> = {}) {
   return { state, saved, sent, handlers };
 }
 
-type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
-
 /** The review page and the thread tab's card, both on screen, as when the page is split beside a thread. */
 function Both() {
   return (
@@ -224,60 +170,24 @@ function PhoneReview() {
   );
 }
 
-function render(review: Partial<Handlers>, detail: ChangeDetail = DETAIL, component = Both) {
-  return renderSlot(
-    { component },
+const render = (review: Partial<Handlers>, detail: ChangeDetail = DETAIL, component = Both) =>
+  renderSourceControl(
+    component,
     {},
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        changeDetail: ({ keys }) => Object.fromEntries(keys.map((key) => [key, detail])),
-        checksForChange: ({ keys }) =>
-          Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
-        changeFiles: () => ({
-          ok: true as const,
-          files: [
-            {
-              path: PATH,
-              kind: "modified" as const,
-              previousPath: null,
-              additions: 2,
-              deletions: 1,
-              binary: false,
-            },
-          ],
-          more: false,
-        }),
-        changePatches: () => ({
-          ok: true as const,
-          value: {
-            files: [
-              {
-                path: PATH,
-                kind: "modified" as const,
-                previousPath: null,
-                patch: PATCH,
-                truncated: false,
-              },
-            ],
-          },
-        }),
-        startReview: () => ({ ok: true as const, threadId: "thread-r", reused: false }),
-        ...review,
-      } as Handlers,
+      changeDetail: ({ keys }) => mapKeys(keys, detail),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [makeChangeFile(PATH)], more: false }),
+      changePatches: () => ({ ok: true as const, value: { files: [makeFilePatch(PATH, PATCH)] } }),
+      startReview: () => ({ ok: true as const, threadId: "thread-r", reused: false }),
+      ...review,
     },
   );
-}
 
 const checked = (element: Element) => String(element.getAttribute("aria-checked"));
 
 beforeEach(() => {
-  localStorage.clear();
-  resetNavStores();
-  resetPendingWrites();
-  resetPatchStores();
-  resetComposerDrafts();
+  resetReviewStores();
   annotationProbe.onRender = null;
 });
 const width = window.innerWidth;
@@ -755,18 +665,13 @@ function renderCard(
   rpc: Partial<Handlers>,
   attributes: Record<string, string> = { key: encodeURIComponent(KEY), revision: HEAD },
 ) {
-  return renderSlot(
-    { component: ChangeDirective },
+  return renderSourceControl(
+    ChangeDirective,
     { attributes, source: "", message: MESSAGE, openWorkspaceFile: null },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        checksForChange: ({ keys }) =>
-          Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
-        ...reviewServer([finding(1, 2)]).handlers,
-        ...rpc,
-      } as Handlers,
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      ...reviewServer([finding(1, 2)]).handlers,
+      ...rpc,
     },
   );
 }
@@ -1069,15 +974,7 @@ test("the rail lists the reader's drafts and sent comments in one group, marked 
     title: null,
     body: "What is worldState?",
   };
-  const draft: Draft = {
-    id: "d-2",
-    anchor: { path: PATH, line: 3, startLine: null, side: "RIGHT", head: HEAD },
-    body: "Not sent yet.",
-    replyTo: null,
-    state: "pending",
-    createdAt: 1,
-    updatedAt: 1,
-  };
+  const draft = makeDraft({ id: "d-2", body: "Not sent yet." });
   const server = reviewServer([sent], { drafts: [draft] });
   const slot = render(server.handlers);
   const rail = await slot.findByTestId("sc-rail-review");
@@ -1094,15 +991,7 @@ test("the rail lists the reader's drafts and sent comments in one group, marked 
 
 test("switching review tabs keeps an excluded draft out of the send", async () => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
-  const drafts = ["first", "second"].map((id): Draft => ({
-    id,
-    anchor: { path: PATH, line: 3, startLine: null, side: "RIGHT", head: HEAD },
-    body: id,
-    replyTo: null,
-    state: "pending",
-    createdAt: 1,
-    updatedAt: 1,
-  }));
+  const drafts = ["first", "second"].map((id) => makeDraft({ id, body: id }));
   const server = reviewServer([], { drafts });
   const slot = render(server.handlers, DETAIL, PhoneReview);
   fireEvent.click(await slot.findByRole("button", { name: "Send 2" }));

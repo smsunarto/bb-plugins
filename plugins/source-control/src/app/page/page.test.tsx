@@ -2,7 +2,24 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import {
+  deferred,
+  makeChangeDetail,
+  makeChangeFile,
+  makeChangeRow,
+  makeFilePatch,
+  makeHostRows,
+  makeKey,
+  makeSourceRows,
+  mapKeys,
+  PENDING_HOST_ROWS,
+} from "../../../test/builders.ts";
+import { stubMatchMedia } from "../../../test/jsdom.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
 import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
 import {
   parseReviewPath,
@@ -13,48 +30,27 @@ import {
   type PageSources,
   type ReviewRevision,
   type CheckoutProblem,
-  type HostRows,
-  type SourceRows,
 } from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
 import { shipPath } from "../../core/status.ts";
 import { ReviewPanel as ReviewPage, ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
-import { resetComposerDrafts } from "./composer-drafts.ts";
-import { chooseFilter, resetNavStores } from "./sources.ts";
-import { resetPatchStores } from "./patches.ts";
+import { chooseFilter } from "./sources.ts";
 import { OVERSCAN } from "./use-window.ts";
 
-const key = (branch: string, repo = "smsunarto/bb-plugins") =>
-  changeKeySchema.parse(`gh:${repo}:smsunarto:${branch}`);
+const key = (branch: string, repo = "smsunarto/bb-plugins") => makeKey(branch, repo);
 
-function row(branch: string, overrides: Partial<ChangeRow> = {}): ChangeRow {
-  return {
+const row = (branch: string, overrides: Partial<ChangeRow> = {}): ChangeRow =>
+  makeChangeRow({
     key: key(branch),
-    repo: "smsunarto/bb-plugins",
-    title: `Title of ${branch}`,
     branch,
-    baseRef: "main",
-    number: null,
-    url: null,
-    author: "smsunarto",
-    state: "open",
-    mine: true,
-    asked: false,
-    stack: null,
-    hostId: null,
     line: "Review requested",
-    chips: [],
-    sort: 6,
     updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
     ...overrides,
-  };
-}
+  });
 
-const read = (rows: ChangeRow[]): SourceRows => ({ read: { rows, at: Date.now() }, problem: null });
-const PENDING: SourceRows = { read: null, problem: null };
+const read = makeSourceRows;
 /** A host's rows: no checkout of it in trouble. */
-const hostRead = (rows: ChangeRow[]): HostRows => ({ ...read(rows), checkouts: [] });
-const HOST_PENDING: HostRows = { ...PENDING, checkouts: [] };
+const hostRead = makeHostRows;
+const HOST_PENDING = PENDING_HOST_ROWS;
 
 const SOURCES: PageSources = {
   hosts: [
@@ -70,54 +66,26 @@ const revision = (head: string): ReviewRevision => ({
   source: { kind: "forge", number: 1 },
 });
 
-function detail(
+const detail = (
   r: ChangeRow,
   overrides: Partial<Extract<ChangeDetail, { state: "change" }>> = {},
-): ChangeDetail {
-  return {
-    state: "change",
+): ChangeDetail =>
+  makeChangeDetail({
     row: r,
     head: `${r.branch}-head`,
     files: 2,
     additions: 10,
     deletions: 2,
     revision: revision(`${r.branch}-head`),
-    stack: null,
-    canMarkReady: false,
-    ship: [],
     status: { label: "Draft", tone: "draft", number: r.number, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
     ...overrides,
-  };
-}
+  });
 
-const file = (path: string): ChangeFile => ({
-  path,
-  kind: "modified",
-  previousPath: null,
-  additions: 3,
-  deletions: 1,
-  binary: false,
-});
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => (resolve = settle));
-  return { promise, resolve };
-}
+const file = (path: string): ChangeFile => makeChangeFile(path, { additions: 3, deletions: 1 });
 
 const emptyPatches = (paths: string[]) => ({
   ok: true as const,
-  value: {
-    files: paths.map((path) => ({
-      path,
-      kind: "modified" as const,
-      previousPath: null,
-      patch: "",
-      truncated: false,
-    })),
-  },
+  value: { files: paths.map((path) => makeFilePatch(path, "")) },
 });
 
 /** The page and its sidebar, as bb mounts them for one route, with a subPath tests can move. */
@@ -143,29 +111,21 @@ function Route() {
   );
 }
 
-type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
-
 function render(rpc: Partial<Handlers>, start = "") {
   subPath = start;
-  return renderSlot(
-    { component: Route },
+  return renderSourceControl(
+    Route,
     {},
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        pageSources: () => SOURCES,
-        inbox: ({ keys }) => Object.fromEntries(keys.map((login) => [login, read([])])),
-        hostChanges: ({ keys }) => Object.fromEntries(keys.map((id) => [id, hostRead([])])),
-        changeDetail: ({ keys }) =>
-          Object.fromEntries(keys.map((k) => [k, { state: "missing", problem: null }])),
-        checksForChange: ({ keys }) =>
-          Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
-        changeFiles: () => ({ ok: true as const, files: [], more: false }),
-        changePatches: ({ paths }) => emptyPatches(paths),
-        changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-        ...rpc,
-      } as Handlers,
+      pageSources: () => SOURCES,
+      inbox: ({ keys }) => mapKeys(keys, read([])),
+      hostChanges: ({ keys }) => mapKeys(keys, hostRead([])),
+      changeDetail: ({ keys }) => mapKeys(keys, { state: "missing" as const, problem: null }),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      changePatches: ({ paths }) => emptyPatches(paths),
+      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+      ...rpc,
     },
   );
 }
@@ -173,12 +133,7 @@ function render(rpc: Partial<Handlers>, start = "") {
 const navRows = (slot: ReturnType<typeof render>) =>
   slot.queryAllByTestId("sc-nav-row").map((element) => element.getAttribute("data-key"));
 
-beforeEach(() => {
-  localStorage.clear();
-  resetNavStores();
-  resetPatchStores();
-  resetComposerDrafts();
-});
+beforeEach(resetReviewStores);
 afterEach(cleanup);
 
 test("with one host's read hung, the selected change is usable and that host stays pending", async () => {
@@ -278,7 +233,7 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   expect(line.textContent).toMatch(/^studio-mac slow · not read yet · verify-cold/);
   checkouts = [slow("/w/verify-cold", Date.now() - 20_000), failed];
   cleanup();
-  resetNavStores();
+  resetReviewStores();
   const mixed = render({
     hostChanges: ({ keys }) =>
       Object.fromEntries(
@@ -292,7 +247,7 @@ test("a slow checkout never read yet is still reading, not an error; a failure b
   // Under a minute old, slow shows no age rather than one that sounds fresh.
   checkouts = [slow("/w/verify-cold", Date.now() - 20_000)];
   cleanup();
-  resetNavStores();
+  resetReviewStores();
   const fresh = render({
     hostChanges: ({ keys }) =>
       Object.fromEntries(
@@ -312,7 +267,7 @@ test("a host's checkout line shows an age only when every checkout it counts has
   });
   const lineFor = async (checkouts: CheckoutProblem[]) => {
     cleanup();
-    resetNavStores();
+    resetReviewStores();
     const slot = render({
       hostChanges: ({ keys }) =>
         Object.fromEntries(
@@ -864,7 +819,7 @@ test("a lockfile starts collapsed and its patch is not read", async () => {
   ]);
 });
 
-test("Fix sends the failing checks the reader kept to a composed thread", async () => {
+function mountFixChecks(extra: Partial<Handlers> = {}) {
   const selected = row("scott/forge-host", { number: 482, title: "Checks fail" });
   const head = "abc1234def";
   const check = (name: string, outcome: "passed" | "failed", job: number) => ({
@@ -880,28 +835,23 @@ test("Fix sends the failing checks the reader kept to a composed thread", async 
   const slot = render(
     {
       inbox: () => ({ smsunarto: read([selected]) }),
-      changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
+      changeDetail: ({ keys }) => mapKeys(keys, detail(selected)),
       checksForChange: ({ keys }) =>
-        Object.fromEntries(
-          keys.map((k) => [
-            k,
-            {
-              read: {
-                value: {
-                  head,
-                  rows: [
-                    check("lint", "failed", 11),
-                    check("test", "failed", 12),
-                    check("build", "passed", 13),
-                  ],
-                  more: false,
-                },
-                at: Date.now(),
-              },
-              problem: null,
+        mapKeys(keys, {
+          read: {
+            value: {
+              head,
+              rows: [
+                check("lint", "failed", 11),
+                check("test", "failed", 12),
+                check("build", "passed", 13),
+              ],
+              more: false,
             },
-          ]),
-        ),
+            at: Date.now(),
+          },
+          problem: null,
+        }),
       fixChecksPrompt: ({ head: at, checks }) => {
         prompts.push({ head: at, checks });
         return {
@@ -922,15 +872,25 @@ test("Fix sends the failing checks the reader kept to a composed thread", async 
         started.push({ head: at, projectId: request.projectId });
         return { ok: true as const, threadId: "thr_fix" };
       },
+      ...extra,
     },
     reviewPath({ key: selected.key }),
   );
+  return { selected, head, prompts, started, slot };
+}
+
+async function openLintFix(slot: ReturnType<typeof render>) {
   expect((await slot.findByTestId("sc-fix-checks")).textContent).toBe("Fix 2 checks");
   // Leaving one out: Fix takes the rest.
   fireEvent.click(slot.getByRole("checkbox", { name: "Include test (CI) in Fix" }));
   expect(slot.getByTestId("sc-fix-checks").textContent).toBe("Fix");
   fireEvent.click(slot.getByTestId("sc-fix-checks"));
-  const composer = await slot.findByTestId("bb-new-thread-composer");
+  return slot.findByTestId("bb-new-thread-composer");
+}
+
+test("Fix sends the failing checks the reader kept to a composed thread", async () => {
+  const { selected, head, prompts, started, slot } = mountFixChecks();
+  const composer = await openLintFix(slot);
   expect(prompts).toEqual([{ head, checks: ["CI:lint"] }]);
   expect(composer.getAttribute("data-default-project-id")).toBe("proj_1");
   expect(composer.getAttribute("data-draft-key")).toBe(
@@ -948,84 +908,10 @@ test("Fix sends the failing checks the reader kept to a composed thread", async 
 
 test("Fix opens as a sheet on a phone", async () => {
   // bb's compact query: the shared Dialog turns into a drawer with no Radix root under it.
-  const matchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("max-width: 767px"),
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
+  const restore = stubMatchMedia((query) => query.includes("max-width: 767px"));
   try {
-    const selected = row("scott/forge-host", { number: 482, title: "Checks fail" });
-    const head = "abc1234def";
-    const check = (name: string, outcome: "passed" | "failed", job: number) => ({
-      name,
-      workflow: "CI",
-      outcome,
-      url: `https://github.com/smsunarto/bb-plugins/actions/runs/1/job/${job}`,
-      startedAt: null,
-      completedAt: null,
-    });
-    const prompts: { head: string; checks: string[] }[] = [];
-    const started: { head: string; projectId: string }[] = [];
-    const slot = render(
-      {
-        inbox: () => ({ smsunarto: read([selected]) }),
-        changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
-        checksForChange: ({ keys }) =>
-          Object.fromEntries(
-            keys.map((k) => [
-              k,
-              {
-                read: {
-                  value: {
-                    head,
-                    rows: [
-                      check("lint", "failed", 11),
-                      check("test", "failed", 12),
-                      check("build", "passed", 13),
-                    ],
-                    more: false,
-                  },
-                  at: Date.now(),
-                },
-                problem: null,
-              },
-            ]),
-          ),
-        fixChecksPrompt: ({ head: at, checks }) => {
-          prompts.push({ head: at, checks });
-          return {
-            ok: true as const,
-            prompt: "Fix the failing checks",
-            projectId: "proj_1",
-            environment: {
-              type: "host" as const,
-              hostId: "host-a",
-              workspace: {
-                type: "managed-worktree" as const,
-                baseBranch: { kind: "default" as const },
-              },
-            },
-          };
-        },
-        startFix: ({ head: at, request }) => {
-          started.push({ head: at, projectId: request.projectId });
-          return { ok: true as const, threadId: "thr_fix" };
-        },
-      },
-      reviewPath({ key: selected.key }),
-    );
-    expect((await slot.findByTestId("sc-fix-checks")).textContent).toBe("Fix 2 checks");
-    // Leaving one out: Fix takes the rest.
-    fireEvent.click(slot.getByRole("checkbox", { name: "Include test (CI) in Fix" }));
-    expect(slot.getByTestId("sc-fix-checks").textContent).toBe("Fix");
-    fireEvent.click(slot.getByTestId("sc-fix-checks"));
-    const composer = await slot.findByTestId("bb-new-thread-composer");
+    const { selected, head, prompts, slot } = mountFixChecks();
+    const composer = await openLintFix(slot);
     expect(prompts).toEqual([{ head, checks: ["CI:lint"] }]);
     expect(composer.getAttribute("data-default-project-id")).toBe("proj_1");
     expect(composer.getAttribute("data-draft-key")).toBe(
@@ -1033,49 +919,38 @@ test("Fix opens as a sheet on a phone", async () => {
     );
     expect(slot.getByTestId("sc-fix-dialog").textContent).toContain("failing logs of lint");
   } finally {
-    window.matchMedia = matchMedia;
+    restore();
   }
 });
 
 test("Fix says so when the checks moved, and starts nothing", async () => {
-  const selected = row("scott/forge-host", { number: 482, title: "Checks fail" });
-  const slot = render(
-    {
-      inbox: () => ({ smsunarto: read([selected]) }),
-      changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail(selected)])),
-      checksForChange: ({ keys }) =>
-        Object.fromEntries(
-          keys.map((k) => [
-            k,
-            {
-              read: {
-                value: {
-                  head: "abc1234def",
-                  rows: [
-                    {
-                      name: "lint",
-                      workflow: null,
-                      outcome: "failed" as const,
-                      url: null,
-                      startedAt: null,
-                      completedAt: null,
-                    },
-                  ],
-                  more: false,
-                },
-                at: Date.now(),
+  const { slot } = mountFixChecks({
+    checksForChange: ({ keys }) =>
+      mapKeys(keys, {
+        read: {
+          value: {
+            head: "abc1234def",
+            rows: [
+              {
+                name: "lint",
+                workflow: null,
+                outcome: "failed" as const,
+                url: null,
+                startedAt: null,
+                completedAt: null,
               },
-              problem: null,
-            },
-          ]),
-        ),
-      fixChecksPrompt: () => ({
-        ok: false as const,
-        message: "The pull request has a new head since you looked.",
+            ],
+            more: false,
+          },
+          at: Date.now(),
+        },
+        problem: null,
       }),
-    },
-    reviewPath({ key: selected.key }),
-  );
+    fixChecksPrompt: () => ({
+      ok: false as const,
+      message: "The pull request has a new head since you looked.",
+    }),
+  });
   fireEvent.click(await slot.findByTestId("sc-fix-checks"));
   const dialog = await slot.findByTestId("sc-fix-dialog");
   await waitFor(() => expect(dialog.textContent).toContain("has a new head"));

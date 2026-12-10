@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../test/builders.ts";
 import type { ThreadChange } from "../core/change.ts";
-import { changeKeySchema } from "../core/ids.ts";
 import type { ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { StripAction, stripParts } from "./composer-strip.tsx";
@@ -16,21 +16,16 @@ type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
 test("stripParts uses singular '1 finding' rather than '1 findings'", () => {
   const summary: ChangeSummary = {
-    key: changeKeySchema.parse("gh:acme/api:scott:scott/fix"),
-    branch: {
+    key: makeKey("scott/fix", "acme/api", "scott"),
+    branch: makeBranch({
       name: "scott/fix",
       head: "a".repeat(40),
       remote: { ref: "origin/scott/fix", name: "scott/fix" },
       status: "pushed",
       push: "none",
       ahead: 0,
-      behind: 0,
-      newUpstream: 0,
-      reviewId: null,
       commits: [],
-      moreCommits: 0,
-      upstreamCommits: [],
-    },
+    }),
     pullRequest: null,
     onGitHub: true,
     uncommitted: 0,
@@ -41,61 +36,47 @@ test("stripParts uses singular '1 finding' rather than '1 findings'", () => {
 });
 
 test("StripShip resets status when switching from thread A to thread B", async () => {
-  const rowFor = (threadId: string): ThreadChange => ({
-    state: "checkout",
-    placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env-1" },
-    readAsGit: false,
-    branch: `scott/${threadId}`,
-    key: changeKeySchema.parse(`gh:acme/api:scott:scott/${threadId}`),
-    local: {
-      read: {
-        at: 1000,
-        value: {
-          provider: "gitbutler",
-          path: "/w",
-          commonDir: "/w/.git",
-          checkedOut: `scott/${threadId}`,
-          github: { repo: { owner: "acme", name: "api" }, headOwner: "scott" },
-          target: {
-            ref: "origin/main",
-            head: "b".repeat(40),
-            behind: 0,
-            base: null,
-            lastFetched: null,
-          },
-          uncommitted: [],
-          moreUncommitted: 0,
-          conflicted: [],
-          stacks: [
-            {
-              key: "s1",
-              assigned: [],
-              branches: [
-                {
-                  name: `scott/${threadId}`,
-                  head: "a".repeat(40),
-                  remote: { ref: `origin/scott/${threadId}`, name: `scott/${threadId}` },
-                  status: "pushed",
-                  push: "none",
-                  ahead: 0,
-                  behind: 0,
-                  newUpstream: 0,
-                  reviewId: null,
-                  commits: [
-                    { id: "a".repeat(40), subject: "work", createdAt: null, conflicted: false },
-                  ],
-                  moreCommits: 0,
-                  upstreamCommits: [],
-                },
-              ],
-            },
-          ],
+  const rowFor = (threadId: string): ThreadChange => {
+    const name = `scott/${threadId}`;
+    return makeCheckoutChange({
+      placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env-1" },
+      branch: name,
+      key: makeKey(name, "acme/api", "scott"),
+      localAt: 1000,
+      forgeAt: 1000,
+      workspace: makeWorkspace({
+        path: "/w",
+        checkedOut: name,
+        github: { repo: { owner: "acme", name: "api" }, headOwner: "scott" },
+        target: {
+          ref: "origin/main",
+          head: "b".repeat(40),
+          behind: 0,
+          base: null,
+          lastFetched: null,
         },
-      },
-      problem: null,
-    },
-    forge: { read: { at: 1000, value: null }, problem: null },
-  });
+        stacks: [
+          {
+            key: "s1",
+            assigned: [],
+            branches: [
+              makeBranch({
+                name,
+                head: "a".repeat(40),
+                remote: { ref: `origin/${name}`, name },
+                status: "pushed",
+                push: "none",
+                ahead: 0,
+                commits: [
+                  { id: "a".repeat(40), subject: "work", createdAt: null, conflicted: false },
+                ],
+              }),
+            ],
+          },
+        ],
+      }),
+    });
+  };
 
   const Action = StripAction as unknown as ComponentType<{
     threadId: string;

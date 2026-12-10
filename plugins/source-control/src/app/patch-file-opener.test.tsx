@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PluginFileOpenerSource } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { installJsdomShims } from "../../test/jsdom.ts";
 import { readPatchFixture, readPatchFixtureBytes } from "../../test/patch-fixtures.ts";
 import { readPatchFile } from "../core/patch-file.ts";
 import {
@@ -13,9 +14,7 @@ import {
   undrawableFile,
 } from "./patch-file-opener.tsx";
 
-// Pierre's diff element adopts a constructed stylesheet; jsdom has no `replaceSync`.
-const sheet = CSSStyleSheet.prototype as unknown as { replaceSync?: (text: string) => void };
-sheet.replaceSync ??= () => {};
+installJsdomShims({ resizeObserver: false });
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const opener = app.fileOpeners.find((registration) => registration.id === "patch")!;

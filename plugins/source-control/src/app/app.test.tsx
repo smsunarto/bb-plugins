@@ -8,8 +8,20 @@ import {
   mountPluginContentScripts,
   renderSlot,
 } from "@get-bb/plugin-sdk/testing/app";
+import {
+  deferred,
+  makeBranch,
+  makeChangeDetail,
+  makeChangeRow,
+  makeCheckoutChange,
+  makeKey,
+  makePullRequest,
+  makeWorkspace,
+  mapKeys,
+} from "../../test/builders.ts";
+import { installJsdomShims } from "../../test/jsdom.ts";
 import type { Branch, ForgeResult, ThreadChange, WorkspaceValue } from "../core/change.ts";
-import { changeKeySchema } from "../core/ids.ts";
+import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
 import { reviewPath } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { offlineReason } from "./host-gate.ts";
@@ -51,17 +63,11 @@ const tab = app.tabs.find((registration) => registration.id === "changes") as un
 const NOW = Date.now();
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
 
-function branchOf(name: string, overrides: Partial<Branch> = {}): Branch {
-  return {
+const branchOf = (name: string, overrides: Partial<Branch> = {}): Branch =>
+  makeBranch({
     name,
-    head: "c0ffee1",
     remote: { ref: `origin/${name}`, name },
     status: "ahead",
-    push: "push",
-    ahead: 1,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
     commits: [
       {
         id: "c0ffee1",
@@ -70,23 +76,14 @@ function branchOf(name: string, overrides: Partial<Branch> = {}): Branch {
         conflicted: false,
       },
     ],
-    moreCommits: 0,
-    upstreamCommits: [],
     ...overrides,
-  };
-}
+  });
 
-function local(branch: string, overrides: Partial<WorkspaceValue> = {}): WorkspaceValue {
-  return {
-    provider: "gitbutler",
+const local = (branch: string, overrides: Partial<WorkspaceValue> = {}): WorkspaceValue =>
+  makeWorkspace({
     path: `/work/${branch}`,
-    commonDir: `/work/${branch}/.git`,
-    checkedOut: null,
-    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
     uncommitted: [{ path: "src/host/host.ts", kind: "modified" }],
-    moreUncommitted: 0,
-    conflicted: [],
-    stacks: [{ key: branch, branches: [branchOf(branch)], assigned: [] }],
+    branch: branchOf(branch),
     target: {
       ref: "origin/main",
       head: "a41c9e2ffff",
@@ -95,60 +92,21 @@ function local(branch: string, overrides: Partial<WorkspaceValue> = {}): Workspa
       lastFetched: null,
     },
     ...overrides,
-  };
-}
+  });
 
-function checkout(
+const checkout = (
   branch: string,
   title: string | null,
   overrides: Partial<Extract<ThreadChange, { state: "checkout" }>> = {},
-): ThreadChange {
-  return {
-    state: "checkout",
-    placement: {
-      hostId: "host-a",
-      hostName: "studio-mac",
-      path: `/work/${branch}`,
-      environmentId: "env",
-    },
-    readAsGit: false,
+): ThreadChange =>
+  makeCheckoutChange({
     branch,
-    key: changeKeySchema.parse(`gh:smsunarto/bb-plugins:smsunarto:${branch}`),
-    local: { read: { value: local(branch), at: Date.now() - 12 * 60_000 }, problem: null },
-    forge: {
-      read: {
-        value: title
-          ? {
-              number: 482,
-              url: "https://github.com/smsunarto/bb-plugins/pull/482",
-              title,
-              state: "open",
-              isDraft: true,
-              headRefOid: "c0ffee",
-              baseRef: "main",
-              reviewDecision: null,
-              approvals: 0,
-              mergeable: "mergeable",
-              additions: 412,
-              deletions: 96,
-              changedFiles: 14,
-              commits: 3,
-              checks: { passed: 4, failed: 0, pending: 0 },
-            }
-          : null,
-        at: Date.now(),
-      },
-      problem: null,
-    },
+    key: makeKey(branch),
+    workspace: local(branch),
+    localAt: Date.now() - 12 * 60_000,
+    pullRequest: title ? makePullRequest({ title }) : null,
     ...overrides,
-  };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => (resolve = settle));
-  return { promise, resolve };
-}
+  });
 
 beforeEach(() => {
   localStorage.clear();
@@ -252,21 +210,22 @@ test("switching from A to B shows B reading, never A's Change", async () => {
   expect(await slot.findByText("Change B")).toBeTruthy();
 });
 
-test("offline keeps the last read and says which host is not answering", async () => {
-  const row = checkout("scott/route-gh", "Route gh through the checkout host", {});
-  if (row.state !== "checkout") throw new Error("fixture");
-  row.local.problem = { kind: "host-offline", host: "studio-mac" };
-  const slot = renderSlot(
+function renderTab(row: ThreadChange, refreshThread = () => ({ ok: true as const })) {
+  return renderSlot(
     tab,
     { threadId: "thread-a", environment: { id: "env" } },
     {
       experimental_rpcContract: sourceControlContract,
-      rpc: {
-        changeForThread: () => ({ "thread-a": row }),
-        refreshThread: () => ({ ok: true as const }),
-      },
+      rpc: { changeForThread: () => ({ "thread-a": row }), refreshThread },
     },
   );
+}
+
+test("offline keeps the last read and says which host is not answering", async () => {
+  const row = checkout("scott/route-gh", "Route gh through the checkout host", {});
+  if (row.state !== "checkout") throw new Error("fixture");
+  row.local.problem = { kind: "host-offline", host: "studio-mac" };
+  const slot = renderTab(row);
   expect((await slot.findByTestId("sc-stale")).textContent).toContain(
     "studio-mac is not answering",
   );
@@ -276,10 +235,8 @@ test("offline keeps the last read and says which host is not answering", async (
 
 test("a failed first read says what broke and retries only when asked", async () => {
   let refreshes = 0;
-  const row: ThreadChange = {
-    state: "checkout",
+  const row = makeCheckoutChange({
     placement: { hostId: "host-b", hostName: "build-linux", path: "/w", environmentId: "env" },
-    readAsGit: false,
     branch: null,
     key: null,
     local: {
@@ -292,18 +249,8 @@ test("a failed first read says what broke and retries only when asked", async ()
       },
     },
     forge: { read: null, problem: null },
-  };
-  const slot = renderSlot(
-    tab,
-    { threadId: "thread-a", environment: { id: "env" } },
-    {
-      experimental_rpcContract: sourceControlContract,
-      rpc: {
-        changeForThread: () => ({ "thread-a": row }),
-        refreshThread: () => (refreshes++, { ok: true as const }),
-      },
-    },
-  );
+  });
+  const slot = renderTab(row, () => (refreshes++, { ok: true as const }));
   expect((await slot.findByTestId("sc-failed")).textContent).toContain("build-linux has no git");
   expect(refreshes).toBe(0);
   await act(async () => slot.getByRole("button", { name: "Try again" }).click());
@@ -311,41 +258,27 @@ test("a failed first read says what broke and retries only when asked", async ()
 });
 
 test("a first read that finds the host asleep does not claim a last read", async () => {
-  const row: ThreadChange = {
-    state: "checkout",
+  const row = makeCheckoutChange({
     placement: { hostId: "host-a", hostName: "dev-pc", path: "/w", environmentId: "env" },
-    readAsGit: false,
     branch: null,
     key: null,
     local: { read: null, problem: { kind: "host-offline", host: "dev-pc" } },
     forge: { read: null, problem: null },
-  };
-  const slot = renderSlot(
-    tab,
-    { threadId: "thread-a", environment: { id: "env" } },
-    {
-      experimental_rpcContract: sourceControlContract,
-      rpc: {
-        changeForThread: () => ({ "thread-a": row }),
-        refreshThread: () => ({ ok: true as const }),
-      },
-    },
-  );
+  });
+  const slot = renderTab(row);
   const failed = await slot.findByTestId("sc-failed");
   expect(failed.textContent).toContain("dev-pc is not answering.");
   expect(failed.textContent).not.toContain("last read");
 });
 
 test("a first read that runs past its deadline is still reading, not an error", async () => {
-  const row: ThreadChange = {
-    state: "checkout",
+  const row = makeCheckoutChange({
     placement: {
       hostId: "host-a",
       hostName: "dev-pc",
       path: "/w/rampage-client",
       environmentId: "env",
     },
-    readAsGit: false,
     branch: null,
     key: null,
     local: {
@@ -353,18 +286,8 @@ test("a first read that runs past its deadline is still reading, not an error", 
       problem: { kind: "host-slow", host: "dev-pc", path: "/w/rampage-client", seconds: 30 },
     },
     forge: { read: null, problem: null },
-  };
-  const slot = renderSlot(
-    tab,
-    { threadId: "thread-a", environment: { id: "env" } },
-    {
-      experimental_rpcContract: sourceControlContract,
-      rpc: {
-        changeForThread: () => ({ "thread-a": row }),
-        refreshThread: () => ({ ok: true as const }),
-      },
-    },
-  );
+  });
+  const slot = renderTab(row);
   const failed = await slot.findByTestId("sc-failed");
   expect(failed.textContent).toContain("Still reading this checkout");
   expect(failed.textContent).toContain("dev-pc took longer than 30 s to read rampage-client.");
@@ -460,7 +383,7 @@ function readyToMerge(): ThreadChange {
 }
 
 // jsdom lacks what Radix Select calls as it opens and scrolls to the chosen option.
-Element.prototype.scrollIntoView ??= function () {};
+installJsdomShims({ resizeObserver: false });
 Element.prototype.hasPointerCapture ??= () => false;
 
 /** Picks `name` from a Select, as a keyboard reader does: Enter opens it, Enter on the option chooses. */
@@ -1113,37 +1036,23 @@ function renderCard(
   overrides: Record<string, unknown>,
 ) {
   const detail = {
-    state: "change" as const,
-    row: {
-      key,
-      repo: "smsunarto/bb-plugins",
-      title: "Route gh through the checkout host",
-      branch: "scott/forge-host",
-      baseRef: "main",
-      number: 482,
-      url: null,
-      author: null,
-      mine: true,
-      asked: false,
-      state: "open" as const,
-      stack: null,
-      hostId: "host-a",
-      line: "",
-      chips: [],
-      sort: 0,
-      updatedAt: null,
-    },
-    head: "c0ffee",
-    files: null,
-    additions: null,
-    deletions: null,
-    revision: null,
-    stack: null,
-    canMarkReady: false,
-    ship: [],
-    status: { label: "Open", tone: "open", number: 482, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
+    ...makeChangeDetail({
+      row: makeChangeRow({
+        key: key as ChangeKey,
+        title: "Route gh through the checkout host",
+        branch: "scott/forge-host",
+        number: 482,
+        author: null,
+        hostId: "host-a",
+        sort: 0,
+        updatedAt: null,
+      }),
+      head: "c0ffee",
+      files: null,
+      additions: null,
+      deletions: null,
+      status: { label: "Open", tone: "open", number: 482, noPullRequest: false },
+    }),
     ...overrides,
   };
   return renderSlot(
@@ -1767,39 +1676,24 @@ test("the chat card's chip and the composer strip say the same thing from one su
     const summary = summarize(row)!;
     const strip = renderStrip(row);
     expect((await strip.summary.findByTestId("sc-strip")).firstChild?.textContent).toBe(lead);
-    const detail = {
-      state: "change" as const,
-      row: {
+    const detail = makeChangeDetail({
+      row: makeChangeRow({
         key: row.key!,
-        repo: "smsunarto/bb-plugins",
         title: "A change",
         branch: row.branch!,
-        baseRef: "main",
         number: summary.pullRequest?.number ?? null,
-        url: null,
         author: null,
-        mine: true,
-        asked: false,
-        state: summary.pullRequest ? ("draft" as const) : ("local" as const),
-        stack: null,
+        state: summary.pullRequest ? "draft" : "local",
         hostId: "host-a",
-        line: "",
-        chips: [],
         sort: 0,
         updatedAt: null,
-      },
+      }),
       head: "c0ffee",
       files: null,
       additions: null,
       deletions: null,
-      revision: null,
-      stack: null,
-      canMarkReady: false,
-      ship: [],
       status: changeState(summary),
-      problem: null,
-      at: Date.now(),
-    };
+    });
     const card = renderSlot(
       { component: ChangeDirective },
       {
@@ -1812,10 +1706,9 @@ test("the chat card's chip and the composer strip say the same thing from one su
         experimental_rpcContract: sourceControlContract,
         pluginId: "source-control",
         rpc: {
-          changeDetail: ({ keys }: { keys: string[] }) =>
-            Object.fromEntries(keys.map((key) => [key, detail])),
+          changeDetail: ({ keys }: { keys: string[] }) => mapKeys(keys, detail),
           checksForChange: ({ keys }: { keys: string[] }) =>
-            Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
+            mapKeys(keys, { read: null, problem: null }),
           reviewForChange: () => ({}),
         } as never,
       },

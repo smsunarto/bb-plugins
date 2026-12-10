@@ -2,8 +2,7 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema } from "../core/ids.ts";
-import type { ChangeReview } from "../core/items.ts";
+import { makeChangeReview, makeKey } from "../../test/builders.ts";
 import type { GuideView } from "../core/guide.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { resetPendingWrites, useChangeReview, useReviewActions } from "./review-data.ts";
@@ -25,20 +24,11 @@ afterEach(() => {
   toastErrors.length = 0;
 });
 
-const KEY_A = changeKeySchema.parse("gh:acme/api:scott:scott/a");
-const KEY_B = changeKeySchema.parse("gh:acme/api:scott:scott/b");
+const KEY_A = makeKey("scott/a", "acme/api", "scott");
+const KEY_B = makeKey("scott/b", "acme/api", "scott");
 type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
-const emptyReview = (): ChangeReview => ({
-  items: [],
-  drafts: [],
-  selected: [],
-  batches: [],
-  runs: [],
-  tray: { destination: "agent", target: null },
-  forge: { at: null, problem: null },
-  viewer: null,
-});
+const emptyReview = () => makeChangeReview();
 
 test("rapid check -> uncheck -> check preserves newer write when older write fails, and isolates subscribers per ChangeKey", async () => {
   const deferred: { resolve: () => void; reject: (err: Error) => void }[] = [];

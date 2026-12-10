@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ComponentType } from "react";
-import type { ChangeKey } from "../core/ids.ts";
+import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   loadPluginApp,
   renderSlot,
   type PluginRpcTestHandlers,
 } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema } from "../core/ids.ts";
+import { makeChangeDetail, makeChangeRow, makeKey, mapKeys } from "../../test/builders.ts";
 import type { ChangeDetail, ChangeRow } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { requestPlace, resetPlaces, setPlace, useOpenReview } from "./open-review.ts";
@@ -20,32 +20,18 @@ type ActionTab = {
 };
 const reviewTab = app.tabs.find((tab) => tab.id === "review") as unknown as ActionTab;
 
-const key = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:scott/panel");
-const sibling = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:scott/panel-top");
-const row: ChangeRow = {
+const key = makeKey("scott/panel");
+const sibling = makeKey("scott/panel-top");
+const row = makeChangeRow({
   key,
-  repo: "smsunarto/bb-plugins",
   title: "Review beside the thread",
   branch: "scott/panel",
-  baseRef: "main",
   number: 12,
-  url: null,
-  author: "smsunarto",
-  state: "open",
-  mine: true,
-  asked: false,
-  stack: null,
-  hostId: null,
-  line: "",
-  chips: [],
   sort: 0,
-  updatedAt: new Date().toISOString(),
-};
-const detail: ChangeDetail = {
-  state: "change",
+});
+const detail: ChangeDetail = makeChangeDetail({
   row,
   head: "c0ffee",
-  files: 1,
   additions: 1,
   deletions: 0,
   revision: { head: "c0ffee", base: "base0000", source: { kind: "forge", number: 12 } },
@@ -60,19 +46,14 @@ const detail: ChangeDetail = {
     },
     { key, branch: "scott/panel", number: 12, state: "open", commits: 2, current: true },
   ],
-  canMarkReady: false,
-  ship: [],
   status: { label: "Open", tone: "open", number: 12, noPullRequest: false },
-  problem: null,
-  at: Date.now(),
-};
+});
 
 type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
 const RPC = {
-  changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail])),
-  checksForChange: ({ keys }) =>
-    Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
+  changeDetail: ({ keys }) => mapKeys(keys, detail),
+  checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
   changeFiles: () => ({ ok: true as const, files: [], more: false }),
   changePatches: () => ({ ok: true as const, value: { files: [] } }),
   changeCommits: () => ({ ok: true as const, commits: [], more: false }),

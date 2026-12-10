@@ -1,73 +1,41 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import {
+  makeBranch,
+  makeChangeDetail,
+  makeChangeRow,
+  makeCheckoutChange,
+  makeKey,
+  makeWorkspace,
+  mapKeys,
+  type CheckoutChange as Checkout,
+} from "../../test/builders.ts";
+import { renderSourceControl } from "../../test/review-harness.ts";
 import type { Branch, ThreadChange, WorkspaceValue } from "../core/change.ts";
-import { changeKeySchema } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { canShip, changeState, summarize } from "../core/status.ts";
-import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
 
 afterEach(cleanup);
 
 const BRANCH = "scott/forge-host";
-const KEY = changeKeySchema.parse(`gh:smsunarto/bb-plugins:smsunarto:${BRANCH}`);
-type Checkout = Extract<ThreadChange, { state: "checkout" }>;
+const KEY = makeKey(BRANCH);
 
-function branch(overrides: Partial<Branch> = {}): Branch {
-  return {
-    name: BRANCH,
-    head: "c0ffee1",
-    remote: null,
-    status: "unpushed",
-    push: "push",
-    ahead: 1,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
-    commits: [
-      { id: "c0ffee1", subject: "Move gh to the host", createdAt: null, conflicted: false },
-    ],
-    moreCommits: 0,
-    upstreamCommits: [],
-    ...overrides,
-  };
-}
+const branch = (overrides: Partial<Branch> = {}): Branch =>
+  makeBranch({ name: BRANCH, ...overrides });
 
-function workspace(overrides: Partial<WorkspaceValue> = {}): WorkspaceValue {
-  return {
-    provider: "gitbutler",
-    path: "/work/bb-plugins",
-    commonDir: "/work/bb-plugins/.git",
-    checkedOut: null,
-    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
-    uncommitted: [],
-    moreUncommitted: 0,
-    conflicted: [],
-    stacks: [{ key: BRANCH, branches: [branch()], assigned: [] }],
-    target: { ref: "origin/main", head: "a41c9e2", behind: 0, base: null, lastFetched: null },
-    ...overrides,
-  };
-}
+const workspace = (overrides: Partial<WorkspaceValue> = {}): WorkspaceValue =>
+  makeWorkspace({ branch: branch(), ...overrides });
 
 /** A thread's row: on its branch, or with no branch of its own when `own` is false. */
-function row(value: WorkspaceValue, own = true, pullRequest: unknown = null): Checkout {
-  return {
-    state: "checkout",
-    placement: {
-      hostId: "host-a",
-      hostName: "studio-mac",
-      path: "/work/bb-plugins",
-      environmentId: "env",
-    },
-    readAsGit: false,
+const row = (value: WorkspaceValue, own = true, pullRequest: unknown = null): Checkout =>
+  makeCheckoutChange({
     branch: own ? BRANCH : null,
     key: own ? KEY : null,
-    local: { read: { value, at: Date.now() }, problem: null },
-    forge: { read: { value: pullRequest as never, at: Date.now() }, problem: null },
-  };
-}
+    workspace: value,
+    pullRequest: pullRequest as never,
+  });
 
 const files = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
@@ -75,47 +43,29 @@ const files = (count: number) =>
     kind: "modified" as const,
   }));
 
-function detailOf(thread: Checkout): ChangeDetail {
-  return {
-    state: "change",
-    row: {
+const detailOf = (thread: Checkout): ChangeDetail =>
+  makeChangeDetail({
+    row: makeChangeRow({
       key: KEY,
-      repo: "smsunarto/bb-plugins",
       title: "Move gh to the host",
       branch: BRANCH,
-      baseRef: "main",
-      number: null,
-      url: null,
       author: null,
-      mine: true,
-      asked: false,
       state: "local",
-      stack: null,
       hostId: "host-a",
-      line: "",
-      chips: [],
       sort: 0,
       updatedAt: null,
-    },
-    head: "c0ffee1",
+    }),
     files: null,
     additions: null,
     deletions: null,
-    revision: null,
-    stack: null,
-    canMarkReady: false,
-    ship: [],
     status: changeState(summarize(thread)!),
-    problem: null,
-    at: Date.now(),
-  } as ChangeDetail;
-}
+  });
 
 /** `::source-control` alone in a reply of `thread-a`, whose row is `thread`. */
 function renderThread(thread: ThreadChange, attributes: Record<string, string> = {}) {
   const shipped: unknown[] = [];
-  const slot = renderSlot(
-    { component: ChangeDirective },
+  const slot = renderSourceControl(
+    ChangeDirective,
     {
       attributes,
       source: "::source-control",
@@ -123,32 +73,28 @@ function renderThread(thread: ThreadChange, attributes: Record<string, string> =
       openWorkspaceFile: null,
     },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        changeForThread: () => ({ "thread-a": thread }),
-        changeDetail: ({ keys }: { keys: string[] }) =>
-          Object.fromEntries(
-            keys.map((key) => [key, thread.state === "checkout" ? detailOf(thread) : null]),
-          ),
-        checksForChange: ({ keys }: { keys: string[] }) =>
-          Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
-        reviewForChange: () => ({}),
-        legacyChange: ({ keys }: { keys: string[] }) =>
-          Object.fromEntries(
-            keys.map((key) => [
-              key,
-              key === "pr:smsunarto/bb-plugins#482"
-                ? { key: KEY, problem: null }
-                : { key: null, problem: "GitHub has no such pull request." },
-            ]),
-          ),
-        shipThread: (input: unknown) => {
-          shipped.push(input);
-          return { ok: true };
-        },
-      } as never,
-    },
+      changeForThread: () => ({ "thread-a": thread }),
+      changeDetail: ({ keys }: { keys: readonly string[] }) =>
+        mapKeys(
+          keys,
+          thread.state === "checkout"
+            ? detailOf(thread)
+            : { state: "missing" as const, problem: null },
+        ),
+      checksForChange: ({ keys }: { keys: readonly string[] }) =>
+        mapKeys(keys, { read: null, problem: null }),
+      reviewForChange: () => ({}),
+      legacyChange: ({ keys }: { keys: readonly string[] }) =>
+        mapKeys(keys, (key) =>
+          key === "pr:smsunarto/bb-plugins#482"
+            ? { key: KEY, problem: null }
+            : { key: null, problem: "GitHub has no such pull request." },
+        ),
+      shipThread: (input: unknown) => {
+        shipped.push(input);
+        return { ok: true as const };
+      },
+    } as never,
   );
   return { slot, shipped };
 }

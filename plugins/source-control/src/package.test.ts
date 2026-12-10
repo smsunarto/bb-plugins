@@ -8,6 +8,8 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     // A public SDK subpath the scanner does not list by default; gitbutler and code-review use it too.
     allow: [
       /^@get-bb\/plugin-sdk\/process$/,
+      // Shared app test harness in test/review-harness.ts.
+      /^@get-bb\/plugin-sdk\/testing\/app$/,
       /^vitest(\/config)?$/,
       /^@testing-library\//,
       // Parses the built stylesheet in css.test.ts.

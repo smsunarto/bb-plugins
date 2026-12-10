@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { makeBranch as buildBranch, makeChangeFile } from "../../test/builders.ts";
 import type { Branch, Placement, WorkspaceValue } from "../core/change.ts";
 import { changeKeySchema, stackSummaryTag } from "../core/ids.ts";
 import { workspaceRows, type ChangeFile } from "../core/review.ts";
@@ -17,17 +18,13 @@ import { openStore } from "./store.ts";
 
 const blob = (tag: string) => tag.repeat(40).slice(0, 40);
 
-function makeBranch(name: string, head: string | null, commits: number, moreCommits = 0): Branch {
-  return {
+const makeBranch = (name: string, head: string | null, commits: number, moreCommits = 0): Branch =>
+  buildBranch({
     name,
     head,
-    remote: null,
     status: commits > 0 ? "pushed" : "empty",
     push: "none",
     ahead: 0,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
     commits: Array.from({ length: commits }, (_, index) => ({
       id: `${head ?? "0"}${index}`,
       subject: `${name} commit ${index}`,
@@ -35,27 +32,22 @@ function makeBranch(name: string, head: string | null, commits: number, moreComm
       conflicted: false,
     })),
     moreCommits,
-    upstreamCommits: [],
-  };
-}
+  });
 
-function makeFile(
+const makeFile = (
   path: string,
   tag: string,
   additions: number,
   deletions = 0,
   kind: ChangeFile["kind"] = "modified",
-): ChangeFile {
-  return {
-    path,
+): ChangeFile =>
+  makeChangeFile(path, {
     kind,
     previousPath: kind === "renamed" ? `old/${path}` : null,
     additions,
     deletions,
-    binary: false,
     blob: blob(tag),
-  };
-}
+  });
 
 const KEY_TOP = changeKeySchema.parse("gh:acme/engine:scott:scott/stack-review");
 const KEY_02 = changeKeySchema.parse("gh:acme/engine:scott:scott/02-wire");

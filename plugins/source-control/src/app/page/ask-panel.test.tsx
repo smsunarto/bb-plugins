@@ -2,86 +2,57 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema } from "../../core/ids.ts";
-import { reviewPath, type ChangeDetail, type ChangeRow } from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
+import { makeChangeDetail, makeChangeRow, makeKey, mapKeys } from "../../../test/builders.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
+import { reviewPath, type ChangeDetail } from "../../core/review.ts";
 import { ReviewPanel as ReviewPage } from "../review-entry.tsx";
-import { resetComposerDrafts } from "./composer-drafts.ts";
-import { resetNavStores } from "./sources.ts";
-import { resetPatchStores } from "./patches.ts";
 
-const KEY = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:scott/forge-host");
+const KEY = makeKey("scott/forge-host");
 
-const ROW: ChangeRow = {
+const ROW = makeChangeRow({
   key: KEY,
-  repo: "smsunarto/bb-plugins",
   title: "Route gh through the checkout host",
   branch: "scott/forge-host",
-  baseRef: "main",
   number: 482,
-  url: null,
-  author: "smsunarto",
-  state: "open",
-  mine: true,
-  asked: false,
-  stack: null,
   hostId: "host-a",
-  line: "",
-  chips: [],
-  sort: 6,
-  updatedAt: new Date().toISOString(),
-};
+});
 
-function detail(overrides: Partial<Extract<ChangeDetail, { state: "change" }>> = {}): ChangeDetail {
-  return {
-    state: "change",
+const detail = (
+  overrides: Partial<Extract<ChangeDetail, { state: "change" }>> = {},
+): ChangeDetail =>
+  makeChangeDetail({
     row: ROW,
     head: "c0ffee",
     files: 0,
     additions: 0,
     deletions: 0,
     revision: { head: "c0ffee", base: "aaa111", source: { kind: "forge", number: 482 } },
-    stack: null,
-    canMarkReady: false,
-    ship: [],
     status: { label: "Open", tone: "open", number: 482, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
     ...overrides,
-  };
-}
+  });
 
-type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
-
-function render(rpc: Partial<Handlers>) {
-  return renderSlot(
-    { component: ReviewPage },
+const render = (rpc: Partial<Handlers>) =>
+  renderSourceControl(
+    ReviewPage,
     { subPath: reviewPath({ key: KEY }) },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail()])),
-        checksForChange: ({ keys }) =>
-          Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
-        changeFiles: () => ({ ok: true as const, files: [], more: false }),
-        changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-        askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: null }])),
-        ...rpc,
-      } as Handlers,
+      changeDetail: ({ keys }) => mapKeys(keys, detail()),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+      askForChange: ({ keys }) => mapKeys(keys, { threadId: null }),
+      ...rpc,
     },
   );
-}
 
 const panelOf = (slot: ReturnType<typeof render>) =>
   slot.getByTestId("sc-ask-panel") as HTMLDialogElement;
 
-beforeEach(() => {
-  resetNavStores();
-  resetPatchStores();
-  resetComposerDrafts();
-});
+beforeEach(resetReviewStores);
 afterEach(cleanup);
 
 test("nothing mounts or is asked until the first open; the panel opens on the composer and stays mounted when closed", async () => {
@@ -212,14 +183,8 @@ test("before the Ask thread exists, a host away disables the first question", as
 });
 
 test("error and sending state are scoped per ChangeKey when switching Changes", async () => {
-  const KEY_B = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:scott/other");
-  const ROW_B: ChangeRow = {
-    ...ROW,
-    key: KEY_B,
-    branch: "scott/other",
-    number: 483,
-    title: "Other",
-  };
+  const KEY_B = makeKey("scott/other");
+  const ROW_B = { ...ROW, key: KEY_B, branch: "scott/other", number: 483, title: "Other" };
   let resolveA!: (value: { ok: false; message: string }) => void;
   let setSubPath!: (next: string) => void;
   function NavHarness() {
@@ -229,30 +194,23 @@ test("error and sending state are scoped per ChangeKey when switching Changes", 
     }, []);
     return <ReviewPage subPath={subPath} />;
   }
-  const rpc: Partial<Handlers> = {
-    changeDetail: ({ keys }) =>
-      Object.fromEntries(keys.map((k) => [k, detail({ row: k === KEY_B ? ROW_B : ROW })])),
-    checksForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
-    changeFiles: () => ({ ok: true as const, files: [], more: false }),
-    changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-    askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: null }])),
-    ask: ({ key }) => {
-      if (key === KEY) {
-        return new Promise((resolve) => {
-          resolveA = resolve;
-        });
-      }
-      return { ok: true, threadId: "ask-b" };
-    },
-  };
-  const slot = renderSlot(
-    { component: NavHarness },
+  const slot = renderSourceControl(
+    NavHarness,
     {},
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: rpc as Handlers,
+      changeDetail: ({ keys }) => mapKeys(keys, (k) => detail({ row: k === KEY_B ? ROW_B : ROW })),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+      askForChange: ({ keys }) => mapKeys(keys, { threadId: null }),
+      ask: ({ key }) => {
+        if (key === KEY) {
+          return new Promise((resolve) => {
+            resolveA = resolve;
+          });
+        }
+        return { ok: true, threadId: "ask-b" };
+      },
     },
   );
   fireEvent.click(await slot.findByTestId("sc-ask-agent"));
