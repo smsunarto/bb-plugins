@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   LinkedIssueRow,
   LinkedIssueSummary,
+  STATE_SLOT,
   useLinkedIssueVisible,
 } from "../src/app/linked-issue.tsx";
 import { contract, type IssueStateRead, type LinkedIssue } from "../src/shared/contract.ts";
@@ -39,13 +40,20 @@ const segmentProps = {
   collapseRef: () => {},
 };
 
-/** Handlers for the card's two reads; `state` may hold the answer back. */
-function rpc(linked: LinkedIssue, state: IssueStateRead | Promise<IssueStateRead> = STARTED) {
+/** Handlers for the card's two reads; `state` may hold the answer back, or be a function. */
+function rpc(
+  linked: LinkedIssue,
+  state: IssueStateRead | Promise<IssueStateRead> | (() => Promise<IssueStateRead>) = STARTED,
+) {
   return {
     linkedIssue: async () => linked,
-    issueState: async () => state,
+    issueState: async () => (typeof state === "function" ? state() : state),
   };
 }
+
+/** The slot's width classes, which every view of the state must carry. */
+const slotClasses = STATE_SLOT.split(" ");
+const hasSlot = (element: Element) => slotClasses.every((name) => element.classList.contains(name));
 
 describe("linked-issue card", () => {
   test("registers one context item with a card row and a banner segment", async () => {
@@ -102,9 +110,11 @@ describe("linked-issue card", () => {
     });
     await screen.findByText("ENG-42");
     expect(screen.getByText(ISSUE.title!, { exact: false })).toBeTruthy();
-    expect(screen.getByTestId("linear-issue-state-loading")).toBeTruthy();
+    const loading = screen.getByTestId("linear-issue-state-loading");
+    expect(hasSlot(loading.parentElement!)).toBe(true);
     await act(async () => answer(STARTED));
     await screen.findByText("In Progress");
+    expect(hasSlot(screen.getByTestId("linear-issue-state"))).toBe(true);
     expect(screen.queryByTestId("linear-issue-state-loading")).toBeNull();
     // The label truncates on one line; the full text is the tooltip.
     const label = screen.getByText("ENG-42").parentElement!;
@@ -131,9 +141,32 @@ describe("linked-issue card", () => {
     });
     const unavailable = await screen.findByText("State unavailable");
     expect(unavailable.getAttribute("title")).toBe("Linear is not installed in bb");
+    expect(hasSlot(unavailable)).toBe(true);
   });
 
-  test("the banner segment is one button with a 44 px target on phones", async () => {
+  test("an RPC that fails shows unavailable with a retry, never an endless placeholder", async () => {
+    let calls = 0;
+    const segment = renderSlot({ component: LinkedIssueSummary }, segmentProps, {
+      rpc: rpc(ISSUE, async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("bb server unreachable");
+        return STARTED;
+      }),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    const retry = await screen.findByTestId("linear-issue-state-retry");
+    expect(screen.queryByTestId("linear-issue-state-loading")).toBeNull();
+    expect(hasSlot(retry)).toBe(true);
+    expect(retry.className).toContain("pointer-coarse:min-h-11");
+    // A sibling of the issue button, never inside it.
+    expect(screen.getByTestId("linear-issue-segment").contains(retry)).toBe(false);
+    fireEvent.click(retry);
+    await screen.findByText("In Progress");
+    expect(segment.rpcCalls.filter((c) => c.method === "issueState").length).toBeGreaterThan(1);
+  });
+
+  test("the banner segment shows the title, and is 44 px tall wherever the pointer is coarse", async () => {
     const segment = renderSlot({ component: LinkedIssueSummary }, segmentProps, {
       rpc: rpc(ISSUE),
       experimental_rpcContract: contract,
@@ -142,8 +175,14 @@ describe("linked-issue card", () => {
     const button = await screen.findByTestId("linear-issue-segment");
     await screen.findByText("In Progress");
     expect(button.tagName).toBe("BUTTON");
-    expect(button.className).toContain("max-md:pointer-coarse:min-h-11");
+    expect(button.className).toContain("pointer-coarse:min-h-11");
+    expect(button.className).not.toContain("max-md:pointer-coarse");
     expect(button.className).toContain("whitespace-nowrap");
+    // The title shows at every width and truncates; nothing hides it on phones.
+    const title = screen.getByTestId("linear-issue-title");
+    expect(title.textContent).toBe(ISSUE.title);
+    expect(title.className).toContain("truncate");
+    expect(title.className).not.toMatch(/hidden/);
     fireEvent.click(button);
     expect(segment.navigateCalls).toContainEqual(
       expect.objectContaining({ method: "openUrl", url: ISSUE.url }),

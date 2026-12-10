@@ -7,9 +7,10 @@
  *   (no Linear call), so a thread without a link never shows or reserves a
  *   row, and one with a link shows its identifier and title at once.
  * - The state comes from `issueState`, read from Linear and cached by the
- *   server; until it answers, a fixed-width placeholder holds its place, so
- *   nothing moves when it lands. A failed read keeps the last state, marked
- *   stale, or says the state is unavailable.
+ *   server. It sits in a slot of one fixed width whether it is loading,
+ *   loaded or unavailable, so nothing beside it moves when it changes. A
+ *   failed read keeps the last state, marked stale; with none, or when the
+ *   RPC itself fails, the slot offers a retry.
  * - The link opens Linear's issue page; bb builds its URL from the
  *   workspace's key and the identifier, never from text Linear supplied.
  */
@@ -51,50 +52,103 @@ function useIssueState(threadId: string, enabled: boolean) {
   return experimental_useRpcQuery({ contract, method: "issueState", input: { threadId }, enabled });
 }
 
+type StateQuery = ReturnType<typeof useIssueState>;
+
+/** What the state slot shows: the state, a placeholder while it loads, or a retry. */
+type StateView =
+  | { kind: "loading" }
+  | { kind: "state"; read: IssueStateRead & { state: NonNullable<IssueStateRead["state"]> } }
+  | { kind: "unavailable"; reason: string };
+
+/**
+ * The slot's view. The RPC failing (`query.error` before any value) and
+ * Linear failing with no earlier state both read as unavailable, with a
+ * retry; only a read in flight shows the placeholder.
+ */
+export function stateView(query: Pick<StateQuery, "data" | "error" | "isLoading">): StateView {
+  const read = query.data;
+  if (read?.state != null) return { kind: "state", read: { ...read, state: read.state } };
+  if (read !== undefined && read.error !== null) return { kind: "unavailable", reason: read.error };
+  if (query.error !== null && !query.isLoading) {
+    return { kind: "unavailable", reason: query.error.message };
+  }
+  return { kind: "loading" };
+}
+
+/**
+ * The state slot's width in every view, so nothing beside it moves when the
+ * state lands, fails or comes back; a longer state name truncates.
+ */
+export const STATE_SLOT = "w-[5.5rem] shrink-0";
+
 export function useLinkedIssueVisible({
   threadId,
 }: ExperimentalThreadContextSegmentInput): boolean {
   return useLinkedIssue(threadId) != null;
 }
 
-/** "In Progress", a placeholder while it loads, or why it is missing; one line. */
+/** The state in the fixed-width slot: "In Progress", or the placeholder while it loads. */
 export function IssueStateLabel({
-  read,
-  loading,
+  view,
   className,
 }: {
-  read: IssueStateRead | undefined;
-  loading: boolean;
+  view: Exclude<StateView, { kind: "unavailable" }>;
   className?: string;
 }) {
-  if (read === undefined || (loading && read.state === null)) {
+  if (view.kind === "loading") {
     return (
-      <Skeleton
-        data-testid="linear-issue-state-loading"
-        aria-label="Loading the issue state"
-        className={cn("h-3 w-16 shrink-0", className)}
-      />
-    );
-  }
-  if (read.state === null) {
-    return (
-      <span
-        className={cn("shrink-0 truncate text-muted-foreground", className)}
-        title={read.error ?? undefined}
-      >
-        State unavailable
+      <span className={cn(STATE_SLOT, "flex items-center", className)}>
+        <Skeleton
+          data-testid="linear-issue-state-loading"
+          aria-label="Loading the issue state"
+          className="h-3 w-full"
+        />
       </span>
     );
   }
+  const { read } = view;
   const label = read.stale ? `${read.state.name} (stale)` : read.state.name;
   return (
     <span
-      className={cn("flex max-w-32 min-w-0 shrink-0 items-center gap-1.5", className)}
+      data-testid="linear-issue-state"
+      className={cn(STATE_SLOT, "flex min-w-0 items-center gap-1.5", className)}
       title={read.stale ? `Last known state; ${read.error ?? "the latest read failed"}` : label}
     >
       <StatusDot tone={toneOf(read.state.type)} size="sm" />
       <span className="truncate">{label}</span>
     </span>
+  );
+}
+
+/** Reads the state again; stands in the state slot when it could not be read. */
+function RetryState({
+  reason,
+  onRetry,
+  className,
+}: {
+  reason: string;
+  onRetry: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      data-bb-plugin="linear-agent"
+      data-testid="linear-issue-state-retry"
+      title={`State unavailable: ${reason}`}
+      aria-label="Issue state unavailable; read it again"
+      onClick={onRetry}
+      className={cn(
+        STATE_SLOT,
+        "flex min-h-6 items-center gap-1 rounded-md px-1 text-xs leading-4 whitespace-nowrap text-muted-foreground",
+        "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
+        "pointer-coarse:min-h-11",
+        className,
+      )}
+    >
+      <Icon name="RotateCcw" className="size-3.5 shrink-0" aria-hidden />
+      <span className="truncate">Retry</span>
+    </button>
   );
 }
 
@@ -107,6 +161,7 @@ export function LinkedIssueRow({ threadId }: ExperimentalThreadContextCardProps)
   const state = useIssueState(threadId, issue != null);
   const navigate = useBbNavigate();
   if (issue == null) return null;
+  const view = stateView(state);
   return (
     <ThreadContextCardRow
       leading={<Icon name={ISSUE_ICON} className="size-4" aria-hidden />}
@@ -117,49 +172,83 @@ export function LinkedIssueRow({ threadId }: ExperimentalThreadContextCardProps)
         </span>
       }
       title={`${issueLabel(issue)} — open in Linear`}
-      trailing={<IssueStateLabel read={state.data} loading={state.isLoading} />}
+      trailing={
+        view.kind === "unavailable" ? (
+          <span
+            data-bb-plugin="linear-agent"
+            data-testid="linear-issue-state-unavailable"
+            className={cn(STATE_SLOT, "truncate text-muted-foreground")}
+            title={view.reason}
+          >
+            State unavailable
+          </span>
+        ) : (
+          <IssueStateLabel view={view} />
+        )
+      }
+      // Shown in place of the state on hover and always on touch screens.
+      action={
+        view.kind === "unavailable" ? (
+          <RetryState reason={view.reason} onRetry={() => void state.refetch()} />
+        ) : undefined
+      }
       onClick={() => navigate.openUrl(issue.url)}
     />
   );
 }
 
-/** The banner segment: the same, in one line above the composer. */
+/**
+ * The banner segment: the same in one line above the composer. The title
+ * takes what the identifier and the fixed state slot leave and truncates;
+ * every control is 44 px tall wherever the pointer is coarse.
+ */
 export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadContextSegmentProps) {
   const issue = useLinkedIssue(threadId);
   const state = useIssueState(threadId, issue != null);
   const navigate = useBbNavigate();
   if (issue == null) return null;
+  const view = stateView(state);
   return (
-    <button
-      type="button"
+    <span
       data-bb-plugin="linear-agent"
-      data-testid="linear-issue-segment"
-      title={`${issueLabel(issue)} — open in Linear`}
-      onClick={() => navigate.openUrl(issue.url)}
       className={cn(
-        "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs leading-4 whitespace-nowrap",
-        "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
-        // A finger needs 44 px; the row holds it on phones.
-        "max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:text-[13px]",
+        "flex max-w-full min-w-0 items-center",
+        // Leaves bb's other segments (the branch) room to stay readable.
         segments.length > 1 && "max-w-2/3",
       )}
     >
-      <Icon name={ISSUE_ICON} className="size-3.5 shrink-0" aria-hidden />
-      <span className="shrink-0 font-medium text-foreground">{issue.identifier}</span>
-      {issue.title ? (
-        // A phone's pill has room for the identifier and state only; the
-        // button's title (its accessible description) still names the issue.
-        <span className="min-w-0 shrink-[100] truncate text-muted-foreground max-md:hidden">
-          {issue.title}
-        </span>
+      <button
+        type="button"
+        data-testid="linear-issue-segment"
+        title={`${issueLabel(issue)} — open in Linear`}
+        onClick={() => navigate.openUrl(issue.url)}
+        className={cn(
+          "flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1 text-xs leading-4 whitespace-nowrap",
+          "hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-ring",
+          // A finger needs 44 px, whatever the viewport.
+          "pointer-coarse:min-h-11 pointer-coarse:text-[13px]",
+          // The retry beside it takes the gap and padding the slot had, so the title keeps its width.
+          view.kind === "unavailable" && "pr-0",
+        )}
+      >
+        <Icon name={ISSUE_ICON} className="size-3.5 shrink-0" aria-hidden />
+        <span className="shrink-0 font-medium text-foreground">{issue.identifier}</span>
+        {issue.title ? (
+          <span data-testid="linear-issue-title" className="min-w-0 truncate text-muted-foreground">
+            {issue.title}
+          </span>
+        ) : null}
+        {view.kind === "unavailable" ? null : (
+          <IssueStateLabel view={view} className="text-muted-foreground" />
+        )}
+      </button>
+      {view.kind === "unavailable" ? (
+        <RetryState
+          reason={view.reason}
+          onRetry={() => void state.refetch()}
+          className="mr-2 ml-1.5 pointer-coarse:text-[13px]"
+        />
       ) : null}
-      <IssueStateLabel
-        read={state.data}
-        loading={state.isLoading}
-        // Gives up width only once the title has none left (flexbox freezes the title at
-        // zero, then takes the rest from here), and truncates rather than clipping.
-        className="shrink-[0.001] text-muted-foreground"
-      />
-    </button>
+    </span>
   );
 }
