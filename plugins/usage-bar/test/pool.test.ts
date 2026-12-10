@@ -89,6 +89,7 @@ test("Codex windows read as Session then Weekly, skipping the empty header place
           statusUntil: null,
           restriction: null,
           current: true,
+          lastUsed: false,
           lastUsedAt: null,
           observedAt: null,
           heldUntil: null,
@@ -242,6 +243,39 @@ test("with no account marked active, or no flag at all, the guess stands in", ()
   expect(poolProviders(parsed)[0]?.accounts[0]?.current).toBe(true);
   // A malformed flag reads as absent instead of failing the whole list.
   expect(accountListSchema.parse([{ ...legacy, active: "yes" }])[0]?.active).toBeUndefined();
+});
+
+test("a disabled account the pool still marks active is never current", () => {
+  // Under `stay`, disabling the account in use keeps its `active` mark (bb 0.52 hub.ts:564-567).
+  const parsed = accountListSchema.parse([
+    {
+      ...account({ id: "off", priority: 1, lastUsedAt: 90, active: true }),
+      enabled: false,
+      status: "disabled",
+    },
+    { ...account({ id: "ready", priority: 2, lastUsedAt: 10 }), active: false },
+  ]);
+  const accounts = poolProviders(parsed)[0]?.accounts ?? [];
+  expect(accounts.map(({ id, current }) => [id, current])).toEqual([
+    ["off", false],
+    ["ready", true],
+  ]);
+});
+
+test("Last used follows the latest use, apart from where the next conversation goes", () => {
+  const accounts =
+    poolProviders([
+      account({ id: "first", priority: 1, lastUsedAt: 10, active: true }),
+      account({ id: "recent", priority: 2, lastUsedAt: 90, active: true }),
+      account({ id: "never", priority: 3, lastUsedAt: null, active: true }),
+      account({ id: "off", priority: 4, lastUsedAt: 999, enabled: false, status: "disabled" }),
+    ])[0]?.accounts ?? [];
+  expect(accounts.map(({ id, current, lastUsed }) => [id, current, lastUsed])).toEqual([
+    ["first", true, false],
+    ["recent", false, true],
+    ["never", false, false],
+    ["off", false, false],
+  ]);
 });
 
 test("invalid timestamps and fractional native integers preserve valid quota without crashing", () => {

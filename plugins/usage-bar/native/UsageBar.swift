@@ -36,6 +36,8 @@ struct Account: Decodable {
     let statusUntil: Double?
     let restriction: Restriction?
     let current: Bool
+    /// The pool's most recently used account. Sources that leave it out fall back to `current`.
+    let lastUsed: Bool?
     let lastUsedAt: Double?
     let observedAt: Double?
     let heldUntil: Double?
@@ -565,7 +567,7 @@ struct AccountCard: View {
         var parts: [String] = []
         if account.inFlight > 0 {
             parts.append("In use · \(account.inFlight) in flight")
-        } else if account.current, account.lastUsedAt != nil {
+        } else if account.lastUsed ?? account.current, account.lastUsedAt != nil {
             parts.append("Last used")
         }
         switch account.status {
