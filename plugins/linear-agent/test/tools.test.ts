@@ -93,18 +93,20 @@ describe("linear_get_issue", () => {
     const marker = `ghp_${"Z".repeat(36)}`;
     const linear = agentLinear({
       issue: { title: `Rotate ${marker}` },
-      description: `Use LINEAR_API_KEY=${"q".repeat(20)} and ${marker}`,
-      comments: [{ body: `token ${"x".repeat(24)} and ${marker}`, author: "mallory" }],
+      description: `Use lin_api_${"q".repeat(20)} and ${marker}`,
+      comments: [
+        { body: `Authorization: Basic ${"x".repeat(4)} and ${marker}`, author: "mallory" },
+      ],
     });
     const started = await start({ linear });
     const body = text(await call(started, "linear_get_issue", { issue: "ENG-42" }));
     expect(body).not.toContain(marker);
     expect(body).not.toContain("q".repeat(20));
-    expect(body).not.toContain("x".repeat(24));
+    expect(body).not.toContain("x".repeat(4));
     const issue = JSON.parse(body.slice(body.indexOf("{")));
     expect(issue.title).toBe("Rotate [redacted]");
-    expect(issue.description).toContain("LINEAR_API_KEY=[redacted]");
-    expect(issue.comments[0].body).toContain("token [redacted]");
+    expect(issue.description).toBe("Use [redacted] and [redacted]");
+    expect(issue.comments[0].body).toBe("Authorization: [redacted]");
   });
 
   test("shows the newest 20 comments, oldest of them first, and says older ones exist", async () => {

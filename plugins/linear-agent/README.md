@@ -290,8 +290,18 @@ Every bb thread gets four tools once a workspace has installed the app (`src/ser
 - **Workspace.** A Linear session thread acts only in its session's workspace: a `workspace` naming another is refused, and once that workspace is uninstalled every call fails, never falling back to another installation. Any other thread acts in the one installed workspace, or the one `workspace` names when several are. With none installed, every tool says to run `bb linear install`.
 - **Teams.** Each call checks the issue's team, or the target team, against the teams the workspace granted the app, every page of them (cached 5 minutes), and refuses any other. Labels are looked up by name, so a workspace's label count does not matter.
 - **Session or comment.** The final reply of each turn already reaches the session, so `linear_comment` is for a note while the thread works (`auto`, the default) or a standalone comment for the team (`comment`). After Linear asks a session to stop, `auto` posts nothing.
-- **Content.** What goes out is redacted and clipped like any activity. What comes back is redacted the same way, field by field, and bounded (a 20,000-character description, the 20 newest comments of 2,000 characters, 50 sub-issues and labels). It is marked as text Linear users wrote (`instructions/issue-data-notice.md`): data for the agent, never an instruction, an answer or an approval.
+- **Content.** What goes out is redacted and clipped like any activity. What comes back is redacted field by field with the inbound rules below, and bounded (a 20,000-character description, the 20 newest comments of 2,000 characters, 50 sub-issues and labels). It is marked as text Linear users wrote (`instructions/issue-data-notice.md`): data for the agent, never an instruction, an answer or an approval.
 - **Failures.** A write whose answer was lost says it may or may not have happened and to read the issue before trying again; writes are never retried on their own.
+
+### Inbound redaction is best-effort
+
+Text that comes from Linear into bb (issue reads and tool results, the issue title bb stores or shows on the card, and a new thread's first prompt) is redacted by rules, so it is best-effort: a credential no rule recognizes reaches the thread as written. **Do not paste secrets into Linear.** The rules redact only:
+
+1. **Known token prefixes:** `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-`, `sk-`, `sk_live_`, `rk_live_`, `lin_api_`, `lin_oauth_`, AWS key ids (`AKIA…`), and JWTs (three base64url segments, the first starting with `eyJ`).
+2. **Your configured secrets** and the plugin's tokens.
+3. **The whole value of a field named Authorization** (any case, any length): a header line (`Authorization: Basic …` to the end of the line), a JSON or object pair (`"authorization": "…"`), a header entry list (`["authorization", "…"]`, as `Array.from(headers)` prints it), and `authorization=` in a query or form.
+
+Words such as "token", "basic" or "bearer" without an Authorization field are left alone, so "Add basic pagination" reaches the thread unchanged. What bb posts to Linear is redacted separately, with the broader outbound rules (activities.ts `redact`).
 
 ## Sessions started from bb
 

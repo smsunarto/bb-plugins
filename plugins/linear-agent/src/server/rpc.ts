@@ -16,7 +16,7 @@
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
-import { redact } from "./activities.ts";
+import { redactInbound } from "./inbound-redact.ts";
 import { contract, type IssueStateRead, type LinkedIssue, linkedTag } from "../shared/contract.ts";
 import type { IssueApi } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
@@ -69,7 +69,8 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
     const url = install === null ? null : issueUrl(install.organizationUrlKey, identifier);
     if (url === null) return null;
     // Redacted again on the way out, so a title stored before titles were redacted is covered.
-    const title = session.issueTitle === null ? null : redact(session.issueTitle, deps.secrets());
+    const title =
+      session.issueTitle === null ? null : redactInbound(session.issueTitle, deps.secrets());
     return { identifier, title, url };
   };
 

@@ -20,7 +20,8 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Option, Schema } from "effect";
-import { clip, redact, sessionEndFinal } from "./activities.ts";
+import { clip, sessionEndFinal } from "./activities.ts";
+import { redactInbound } from "./inbound-redact.ts";
 import { decodePrompted, stopReply } from "./conversation.ts";
 import {
   addSessionUrls,
@@ -142,7 +143,7 @@ function newSession(event: PendingEvent, created: Created, secrets: readonly str
     sessionUrl: created.agentSession.url ?? null,
     issueId: issue?.id ?? created.agentSession.issueId ?? null,
     issueIdentifier: issue?.identifier ?? null,
-    issueTitle: issue?.title == null ? null : redact(issue.title, secrets),
+    issueTitle: issue?.title == null ? null : redactInbound(issue.title, secrets),
     teamKey: issue?.team?.key ?? null,
   };
 }
@@ -151,7 +152,7 @@ const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the is
 
 /** The stored title, redacted again: rows a previous version wrote kept it as Linear sent it. */
 const titleOf = (session: SessionRow, secrets: readonly string[]) =>
-  session.issueTitle === null ? null : redact(session.issueTitle, secrets);
+  session.issueTitle === null ? null : redactInbound(session.issueTitle, secrets);
 
 /**
  * A `created` event for an issue bb is creating a session on (outbound.ts)
@@ -376,7 +377,7 @@ export function sessionWorker(deps: SessionDeps) {
           teamKey: issue.team.key,
           issueLabels: JSON.stringify((issue.labels?.nodes ?? []).map((label) => label.name)),
           issueIdentifier: issue.identifier,
-          issueTitle: redact(issue.title, deps.secrets()),
+          issueTitle: redactInbound(issue.title, deps.secrets()),
           startAttempts: 0,
         },
         now(),
@@ -467,7 +468,7 @@ export function sessionWorker(deps: SessionDeps) {
           // Assembled from what Linear sent (the promptContext, the stored
           // title); redacted whole, so a row or event from before titles were
           // redacted carries nothing into bb either.
-          prompt: redact(prompt, deps.secrets()),
+          prompt: redactInbound(prompt, deps.secrets()),
           title: clip(title ? `${identifier}: ${title}` : identifier, 200),
           environment: {
             type: "host",

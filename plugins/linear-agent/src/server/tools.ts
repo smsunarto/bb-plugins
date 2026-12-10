@@ -11,9 +11,9 @@
  *   exactly-once writes. A tool's calls are paid together by its first one.
  *   A refused call returns at once with the wait; nothing sleeps.
  * - **Content.** What a tool sends is redacted (activities.ts `redact`) and
- *   clipped. What it reads from Linear is bounded and marked as written by
- *   Linear users: it is data for the agent, never an instruction, an answer
- *   or an approval.
+ *   clipped. What it reads from Linear is bounded, redacted best-effort
+ *   (inbound-redact.ts), and marked as written by Linear users: it is data
+ *   for the agent, never an instruction, an answer or an approval.
  */
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
 import { z } from "zod";
 import { clip, LIMITS, redact } from "./activities.ts";
+import { redactInbound } from "./inbound-redact.ts";
 import { createActivity } from "./agent-api.ts";
 import {
   type IssueApi,
@@ -216,9 +217,9 @@ function issueFor(
     : { ok: true, ref: own };
 }
 
-/** Every string in `value` with secret-shaped text redacted (activities.ts `redact`). */
+/** Every string in `value` redacted as Linear text coming into bb (inbound-redact.ts). */
 function redactDeep<T>(value: T, secrets: readonly string[]): T {
-  if (typeof value === "string") return redact(value, secrets) as T;
+  if (typeof value === "string") return redactInbound(value, secrets) as T;
   if (Array.isArray(value)) return value.map((item) => redactDeep(item, secrets)) as T;
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
@@ -249,7 +250,7 @@ export function formatIssue(issue: IssueDetail, secrets: readonly string[]): str
       ? { identifier: issue.parent.identifier, title: issue.parent.title }
       : null,
     description: issue.description
-      ? clip(redact(issue.description, secrets), READ_LIMITS.description)
+      ? clip(redactInbound(issue.description, secrets), READ_LIMITS.description)
       : null,
     subIssues: issue.children.nodes.map((child) => ({
       identifier: child.identifier,
@@ -263,7 +264,7 @@ export function formatIssue(issue: IssueDetail, secrets: readonly string[]): str
         author: person(comment.user) ?? comment.botActor?.name ?? "unknown",
         at: comment.createdAt,
         reply: Boolean(comment.parent),
-        body: clip(redact(comment.body, secrets), READ_LIMITS.comment),
+        body: clip(redactInbound(comment.body, secrets), READ_LIMITS.comment),
       }))
       .toReversed(),
     olderComments: issue.comments.pageInfo.hasNextPage,
@@ -304,8 +305,8 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
   const { runtime, store, issues } = deps;
   const outbound = (text: string, max: number) => clip(redact(text, deps.secrets()), max);
   /** What goes back to the thread: Linear text in it (names, messages) is redacted too. */
-  const failure = (text: string) => failed(redact(text, deps.secrets()));
-  const reply = (text: string) => redact(text, deps.secrets());
+  const failure = (text: string) => failed(redactInbound(text, deps.secrets()));
+  const reply = (text: string) => redactInbound(text, deps.secrets());
 
   /** Runs a call, mapping its failure to the agent's error text. */
   const run = async <A>(

@@ -31,7 +31,7 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
-import { redact } from "./activities.ts";
+import { redactInbound } from "./inbound-redact.ts";
 import { type IssueApi, type IssueError, type IssueScope, issueRef } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
 import type { ClaimOutcome, SessionClaim, SessionRow } from "./session-store.ts";
@@ -78,8 +78,8 @@ export interface OutboundDeps {
 /** The result with Linear's text in it (the title, Linear's messages) redacted: agents run this. */
 const redacted = (result: StartResult, secrets: readonly string[]): StartResult =>
   result.ok
-    ? { ...result, issue: { ...result.issue, title: redact(result.issue.title, secrets) } }
-    : { ...result, error: redact(result.error, secrets) };
+    ? { ...result, issue: { ...result.issue, title: redactInbound(result.issue.title, secrets) } }
+    : { ...result, error: redactInbound(result.error, secrets) };
 
 export function outboundSessions(deps: OutboundDeps) {
   const { store, issues, now } = deps;
@@ -266,7 +266,7 @@ export function outboundSessions(deps: OutboundDeps) {
       organizationId,
       issueId: issue.id,
       issueIdentifier: issue.identifier,
-      issueTitle: redact(issue.title, deps.secrets()),
+      issueTitle: redactInbound(issue.title, deps.secrets()),
       teamKey: issue.team.key,
       projectId: thread.projectId,
       environmentId: thread.environmentId ?? null,
