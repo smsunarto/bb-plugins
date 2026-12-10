@@ -244,9 +244,9 @@ export const MIGRATIONS = [
   // (its `created` event). `bb`: `bb linear session start` linked an
   // existing thread (outbound.ts), with no `created` event (event_seq 0).
   `ALTER TABLE agent_sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'linear'`,
-  // A session bb is creating on an issue, recorded before Linear's answer, so
-  // a `created` webhook that comes first is adopted for this thread instead
-  // of spawning another (outbound.ts). Removed once the session row exists.
+  // A session bb is creating on an issue, recorded before Linear's answer.
+  // While it exists, ingest holds the issue's `created` webhooks
+  // (outbound.ts); it is dropped once the create ends.
   `CREATE TABLE session_claims (
     thread_id TEXT PRIMARY KEY,
     organization_id TEXT NOT NULL,

@@ -131,6 +131,20 @@ describe("session start", () => {
     expect(out.sessions.list[0]).toMatchObject({ issue: "ENG-42", threadId: "thr_1" });
   });
 
+  test("a title carrying a credential is redacted before the session stores it", async () => {
+    const marker = `ghp_${"Z".repeat(36)}`;
+    const { deliver, world, loaded } = await start({
+      linear: agentLinear({ issue: { title: `Rotate ${marker}` } }),
+    });
+    await deliver(createdEvent(Date.now()));
+    await waitFor(
+      () => world.spawns.length,
+      (n) => n === 1,
+    );
+    expect(loaded.store.session("session-1")!.issueTitle).toBe("Rotate [redacted]");
+    expect(JSON.stringify(world.spawns)).not.toContain(marker);
+  });
+
   test("an unmapped team uses the default project; an issue already started stays where it is", async () => {
     const linear = agentLinear({ issue: { stateType: "started", teamKey: "WEB" } });
     const { deliver, world } = await start({ linear });

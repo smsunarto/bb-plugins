@@ -62,6 +62,29 @@ const ownCreated = (sessionId: string) => {
   return JSON.stringify(body);
 };
 
+/** A person's follow-up in a session. */
+const prompted = (sessionId: string, activityId: string, body: string) => {
+  const at = Date.now();
+  return JSON.stringify({
+    type: "AgentSessionEvent",
+    action: "prompted",
+    organizationId: "org-1",
+    oauthClientId: "client-123",
+    appUserId: "app-user-1",
+    createdAt: new Date(at).toISOString(),
+    webhookTimestamp: at,
+    webhookId: `webhook-${activityId}`,
+    agentSession: { id: sessionId, status: "active" },
+    agentActivity: {
+      id: activityId,
+      agentSessionId: sessionId,
+      createdAt: new Date(at).toISOString(),
+      body,
+      content: { type: "prompt", body },
+    },
+  });
+};
+
 /** How ingest handled each logged webhook. */
 const outcomes = (started: Started) =>
   (
@@ -170,6 +193,29 @@ describe("bb linear session start", () => {
     );
     expect(outcomes(started)).toEqual(["duplicate"]);
     expect(world.spawns).toHaveLength(0);
+  });
+
+  test("a follow-up for the session being created, sent before the answer, reaches the thread once it links", async () => {
+    const world = worldWithHistory();
+    let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    const linear = agentLinear({
+      onSessionCreate: async (session) => {
+        await deliverLater!(ownCreated(session.id));
+        await deliverLater!(prompted(session.id, "act-early", "Also check the logout page."));
+        await sleep(300);
+        expect(world.sends).toHaveLength(0);
+      },
+    });
+    const started = await start({ world, linear });
+    deliverLater = started.deliver;
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    const [send] = await waitFor(
+      () => world.sends,
+      (s) => s.length === 1,
+    );
+    expect(send).toMatchObject({ threadId: "thr_bb" });
+    expect(send!.text).toContain("Also check the logout page.");
   });
 
   test("an automation's session announced before B's answer gets its own thread; B links only its own", async () => {

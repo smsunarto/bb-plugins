@@ -313,8 +313,8 @@ const PENDING_SQL = `(final_key IS NOT NULL OR ((state = 'new' OR origin = 'bb')
 /**
  * A session bb is creating on an issue for one of its threads
  * (outbound.ts): everything its row will hold, recorded before Linear
- * answers, so a `created` webhook that arrives first is adopted for the
- * thread instead of spawning another.
+ * answers. While it exists, ingest holds every `created` webhook for the
+ * issue; it is dropped once the create ends, however it ends.
  */
 export interface SessionClaim {
   threadId: string;

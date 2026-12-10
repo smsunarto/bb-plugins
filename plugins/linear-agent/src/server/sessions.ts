@@ -365,7 +365,7 @@ export function sessionWorker(deps: SessionDeps) {
           teamKey: issue.team.key,
           issueLabels: JSON.stringify((issue.labels?.nodes ?? []).map((label) => label.name)),
           issueIdentifier: issue.identifier,
-          issueTitle: issue.title,
+          issueTitle: redact(issue.title, deps.secrets()),
           startAttempts: 0,
         },
         now(),
