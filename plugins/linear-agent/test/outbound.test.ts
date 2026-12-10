@@ -342,6 +342,40 @@ describe("bb linear session start", () => {
     expect(started.loaded.store.claim("thr_bb")).toBeNull();
   });
 
+  test("a refused replacement keeps the thread's lost claim for its late webhook", async () => {
+    const started = await start({ world: worldWithHistory() });
+    const { store } = started.loaded;
+    const claim = (threadId: string, issueId: string, createdAt: number) => ({
+      threadId,
+      organizationId: "org-1",
+      issueId,
+      issueIdentifier: issueId === "issue-1" ? "ENG-42" : "ENG-7",
+      issueTitle: null,
+      teamKey: "ENG",
+      projectId: "proj_1",
+      environmentId: null,
+      threadUrl: null,
+      cursorSeq: 0,
+      createdAt,
+    });
+    expect(store.putClaim(claim("thr_a", "issue-1", 1), 0)).toEqual({ ok: true });
+    expect(store.putClaim(claim("thr_b", "issue-7", 2), 0)).toEqual({ ok: true });
+    // thr_a tries issue-7, which thr_b holds: refused, and its own claim stays.
+    expect(store.putClaim(claim("thr_a", "issue-7", 3), 0, true)).toMatchObject({
+      ok: false,
+      reason: "issue-claimed",
+    });
+    expect(store.claim("thr_a")).toMatchObject({ issueId: "issue-1", createdAt: 1 });
+    // Without replaceOwn the thread's claim is never overwritten.
+    expect(store.putClaim(claim("thr_a", "issue-1", 4), 0)).toEqual({
+      ok: false,
+      reason: "thread-claimed",
+    });
+    // Its own issue again: replaced in one step.
+    expect(store.putClaim(claim("thr_a", "issue-1", 5), 0, true)).toEqual({ ok: true });
+    expect(store.claim("thr_a")).toMatchObject({ issueId: "issue-1", createdAt: 5 });
+  });
+
   test("an archived thread is refused", async () => {
     const world = worldWithHistory();
     world.archived.add("thr_bb");

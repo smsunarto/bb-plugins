@@ -400,9 +400,12 @@ function claimRows(db: () => Database) {
      * no session and no claim, and no other thread holds a claim on the issue
      * made at or after `since` (a create in flight, or one whose answer was
      * lost and may still be announced). Adoption (sessions.ts) relies on
-     * that: an issue has at most one claim, the start that made it.
+     * that: an issue has at most one claim, the start that made it. With
+     * `replaceOwn`, the thread's own lost claim is replaced in the same
+     * transaction, and only when every check passes, so a refusal leaves it
+     * in place for its late webhook.
      */
-    putClaim(claim: SessionClaim, since: number): ClaimOutcome {
+    putClaim(claim: SessionClaim, since: number, replaceOwn = false): ClaimOutcome {
       const conn = db();
       return conn.transaction((): ClaimOutcome => {
         const linked = conn
@@ -412,14 +415,18 @@ function claimRows(db: () => Database) {
         const own = conn
           .prepare(`SELECT 1 FROM session_claims WHERE thread_id = ?`)
           .get(claim.threadId);
-        if (own !== undefined) return { ok: false, reason: "thread-claimed" };
+        if (own !== undefined && !replaceOwn) return { ok: false, reason: "thread-claimed" };
         const other = conn
           .prepare(
             `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
-              AND created_at >= ? LIMIT 1`,
+              AND created_at >= ? AND thread_id != ? LIMIT 1`,
           )
-          .get(claim.organizationId, claim.issueId, since) as SessionClaim | undefined;
+          .get(claim.organizationId, claim.issueId, since, claim.threadId) as
+          | SessionClaim
+          | undefined;
         if (other !== undefined) return { ok: false, reason: "issue-claimed", other };
+        // Every check passed: only now does the thread's own lost claim go.
+        conn.prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(claim.threadId);
         conn
           .prepare(
             `INSERT INTO session_claims (thread_id, organization_id, issue_id, issue_identifier,

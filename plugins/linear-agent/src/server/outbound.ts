@@ -249,9 +249,6 @@ export function outboundSessions(deps: OutboundDeps) {
     } catch (error) {
       return { ok: false, error: `Could not read the thread's events: ${errorText(error)}` };
     }
-    // A lost earlier attempt's claim is replaced; its webhook, if it comes,
-    // finds this thread linked and is left alone.
-    if (lostClaim) store.dropClaim(threadId);
     const claim: SessionClaim = {
       threadId,
       organizationId,
@@ -265,7 +262,9 @@ export function outboundSessions(deps: OutboundDeps) {
       cursorSeq,
       createdAt: now(),
     };
-    const claimed = store.putClaim(claim, now() - CLAIM_TTL_MS);
+    // A lost earlier attempt's claim is replaced, in the same transaction; its
+    // webhook, if it comes, finds this thread linked and is left alone.
+    const claimed = store.putClaim(claim, now() - CLAIM_TTL_MS, lostClaim);
     if (!claimed.ok) return { ok: false, error: claimRefusal(claimed, issue.identifier) };
     return create(claim, issue, run);
   };
