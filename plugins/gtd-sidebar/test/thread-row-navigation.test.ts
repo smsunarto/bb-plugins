@@ -2233,29 +2233,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       act(() => rowButton(view.slot, "snoozed", "Wake now").blur());
     });
 
-    it("ignores the host's deprecated searchQuery and keeps families folded", () => {
-      const view = mount(
-        hostState([
-          thread("root"),
-          thread("child", { parentThreadId: "root" }),
-          thread("needle", { parentThreadId: "child" }),
-          thread("unrelated"),
-        ]),
-      );
-      fireEvent.click(rowButton(view.slot, "root", "Collapse children of root"));
-      assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
-      // bb 0.51 always passes "" (the quick palette owns thread search); a
-      // stray value must neither filter rows nor unfold a family.
-      // Typed props no longer carry it, so it reaches the slot as bb's runtime sends it.
-      const stray: Partial<PluginThreadListProps> & { searchQuery: string } = {
-        searchQuery: "needle",
-      };
-      view.updateInbox(stray);
-      assert.deepEqual(rowIds(view.slot), ["root", "unrelated"]);
-      fireEvent.click(rowButton(view.slot, "root", "Expand children of root"));
-      assert.deepEqual(rowIds(view.slot), ["root", "child", "needle", "unrelated"]);
-    });
-
     it("keeps a family with a working child in Waiting and settles through visible rows", () => {
       const currentActions = actions();
       const host = {

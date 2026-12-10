@@ -1,3 +1,5 @@
+import type { PluginThreadActionTarget } from "@get-bb/plugin-sdk/app";
+
 /**
  * bb's own Archive. Settle stands in for it on every row, so the row menus
  * leave it out and the settle dispatcher runs it, confirmation included.
@@ -23,10 +25,5 @@ export const SHEET_HIDDEN_ACTION_KEYS: ReadonlySet<string> = new Set([
   "push-notifications/notifications",
 ]);
 
-/**
- * The thread a bb thread action runs on. bb 0.51 resolves the rest from the id,
- * as its own menus do.
- */
-export interface ThreadActionTarget {
-  readonly id: string;
-}
+/** The thread a bb thread action runs on: bb resolves the rest from the id, as its menus do. */
+export type ThreadActionTarget = Pick<PluginThreadActionTarget, "id">;

@@ -421,8 +421,7 @@ function ArchiveButton({
   onDone: () => void;
 }) {
   // bb reads only the id and resolves the thread as its own menus do.
-  const thread = useMemo(() => ({ id: threadId }), [threadId]);
-  const [entry] = useThreadActions(thread, { keys: ARCHIVE_KEYS });
+  const [entry] = useThreadActions({ id: threadId }, { keys: ARCHIVE_KEYS });
   const [running, setRunning] = useState(false);
   return (
     <CompactButton
