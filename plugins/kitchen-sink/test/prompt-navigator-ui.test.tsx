@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { useSyncExternalStore } from "react";
 import { installDom } from "@bb-plugins/testing";
 import type {
-  OutlineItem,
-  ThreadRailProps,
-  TimelineViewport,
-} from "../src/app/prompt-navigator/sdk.ts";
+  ExperimentalThreadRailProps as ThreadRailProps,
+  ExperimentalTimelineViewport as TimelineViewport,
+} from "@get-bb/plugin-sdk/app";
+import type { OutlineItem } from "../src/app/prompt-navigator/targets.ts";
 
 installDom();
 
@@ -39,8 +39,10 @@ const subscribe = (listener: () => void) => {
   hooks.listeners.add(listener);
   return () => hooks.listeners.delete(listener);
 };
-void mock.module("../src/app/prompt-navigator/sdk.ts", () => ({
-  useConversationOutline: (
+const sdk = { ...(await import("@get-bb/plugin-sdk/app")) };
+void mock.module("@get-bb/plugin-sdk/app", () => ({
+  ...sdk,
+  experimental_useConversationOutline: (
     _threadId: string,
     role: "user" | "assistant",
     options?: { enabled?: boolean },
@@ -51,7 +53,7 @@ void mock.module("../src/app/prompt-navigator/sdk.ts", () => ({
     // A failed whole-thread read still reports the replies bb loaded in the pane.
     return { status, items: status === "loading" ? [] : REPLIES };
   },
-  useTimelineViewport: () => {
+  experimental_useTimelineViewport: () => {
     hooks.viewportCalls += 1;
     return hooks.viewport;
   },

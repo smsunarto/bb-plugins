@@ -17,11 +17,14 @@ import { canShareCommandThread, shareCommandThreadLink } from "./lib/share-threa
 import { AnnotatorOverlay } from "./image-annotator/Annotator.tsx";
 import { mountImageAnnotator } from "./image-annotator/mount.ts";
 import { PromptNavigator } from "./prompt-navigator/prompt-navigator.tsx";
-import { threadRailSlot } from "./prompt-navigator/sdk.ts";
 
 export default definePluginApp((app) => {
-  // Previous/next prompt arrows under bb's thread outline (bb 0.51+).
-  threadRailSlot(app.slots)?.({ id: "prompt-navigator", order: 0, component: PromptNavigator });
+  // Previous/next prompt arrows under bb's thread outline.
+  app.slots.experimental_threadRail({
+    id: "prompt-navigator",
+    order: 0,
+    component: PromptNavigator,
+  });
   app.slots.experimental_appOverlay({ id: "completion-sound", component: CompletionSound });
   app.slots.experimental_threadHeaderRow({
     id: "header-status-bar",

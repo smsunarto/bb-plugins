@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_Icon as Icon,
+  experimental_useConversationOutline as useConversationOutline,
+  experimental_useTimelineViewport as useTimelineViewport,
+  useBbNavigate,
+  type ExperimentalThreadRailProps,
+} from "@get-bb/plugin-sdk/app";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
-  useConversationOutline,
-  useTimelineViewport,
+  MIN_PROMPTS,
+  openingTargets,
+  sameTargets,
   type OutlineItem,
-  type RevealMessage,
-  type ThreadRailProps,
-} from "./sdk.ts";
-import { MIN_PROMPTS, openingTargets, sameTargets, type PromptTargets } from "./targets.ts";
+  type PromptTargets,
+} from "./targets.ts";
 import { NO_REPLIES, locateTargets, scrollerBeside, type Replies } from "./timeline-dom.ts";
 
 /** Re-check the ends this long after scrolling stops, as bb's viewport does. */
@@ -83,7 +88,7 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
       readReplies ? { items: assistant.items, complete: assistant.status === "ready" } : NO_REPLIES,
     [readReplies, assistant.items, assistant.status],
   );
-  const navigate = useBbNavigate() as unknown as { toThread: RevealMessage };
+  const navigate = useBbNavigate();
   const navRef = useRef<HTMLElement>(null);
   const [targets, setTargets] = useState<PromptTargets>(() => openingTargets(users));
 
@@ -161,7 +166,7 @@ function ShownNavigator({ threadId, users }: { threadId: string; users: readonly
  * Up and down arrows above and below bb's thread outline that move to the person's own
  * prompt just above or below the top of the view.
  */
-export function PromptNavigator({ threadId, visible }: ThreadRailProps) {
+export function PromptNavigator({ threadId, visible }: ExperimentalThreadRailProps) {
   const users = useConversationOutline(threadId, "user", { enabled: visible }).items;
   if (!visible || users.length < MIN_PROMPTS) return null;
   return <ShownNavigator threadId={threadId} users={users} />;

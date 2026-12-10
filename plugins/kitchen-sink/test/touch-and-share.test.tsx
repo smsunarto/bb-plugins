@@ -368,7 +368,8 @@ describe("kitchen-sink share thread link", () => {
         },
       },
     ]);
-    expect(hrefs.every(([threadId]) => threadId === "thr_1")).toBe(true);
+    // One link for the availability check, one for each share.
+    expect(hrefs).toEqual([["thr_1"], ["thr_1"], ["thr_1"]]);
   });
 });
 
