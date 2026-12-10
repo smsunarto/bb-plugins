@@ -75,12 +75,7 @@ import {
 } from "./banner-actions.tsx";
 import { NoteFooter, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import { DismissButton, UndoBar, useDismiss, type ItemRead } from "./banner-dismiss.tsx";
-import {
-  GuidedSteps,
-  isStepsAsk,
-  StepRequestsProvider,
-  type StepRequests,
-} from "./banner-steps.tsx";
+import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import {
   BannerLoadingPlaceholder,
   PreConfirmationPlaceholder,
@@ -107,17 +102,16 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-pl
 import {
   activeTaskNoticeItems,
   CAPTAIN_OVERVIEW_TAB,
-  degradedCueOf,
   InProgressBanner,
   InProgressLoadingRow,
   OverviewButton,
   useInProgressBannerState,
-  type ActiveTasksDegradedCue,
   type ActiveTasksNotices,
   type InProgressBannerState,
 } from "./in-progress-tasks.tsx";
 export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
+import { NO_INPUT } from "./collapsed-storage.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody, ShipTitle } from "./ship-ask.tsx";
 import { ShipLinkGroup } from "./ship-links-card.tsx";
@@ -125,7 +119,6 @@ import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
 
-const NO_INPUT = {};
 const NO_UNAVAILABLE: readonly string[] = [];
 /** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
 const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
@@ -235,7 +228,6 @@ type ActiveTasksRead = {
   initialError: string | null;
   ready: boolean;
   notices: ActiveTasksNotices | undefined;
-  degradedCue: ActiveTasksDegradedCue | null;
 };
 
 function buildActiveTasksRead(
@@ -266,7 +258,6 @@ function buildActiveTasksRead(
     initialError,
     ready: data !== undefined || unmockedInHarness,
     notices,
-    degradedCue: degradedCueOf(initialError, notices),
   };
 }
 
@@ -300,21 +291,7 @@ function Banner({
     );
   }, [asks.data, crew.data, notes.data, now]);
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
-  // Steps read their bound secret requests from this crew read, never one of their own.
-  const stepRequests = useMemo<StepRequests>(
-    () => ({
-      // Loaded with none bound is an empty list; not loaded yet is undefined, so a step says checking.
-      secretSteps: crew.data === undefined ? undefined : (crew.data.secretSteps ?? []),
-      failed: crew.error !== null,
-      // A handed-over value settles on the server: read the step's request and its progress again.
-      refetch: () => {
-        void crew.refetch();
-        void asks.refetch();
-      },
-    }),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- refetch is stable per query
-    [crew.data, crew.error],
-  );
+  const stepRequests = useStepRequests(crew, asks);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const inProgress = useInProgressBannerState(
     captainId,
@@ -679,18 +656,14 @@ function FormRequestBody({ item }: { item: BlockedItem }) {
  * the session has ended, so a dead session never looks actionable.
  */
 function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) {
+  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const browser = itemBrowser(item);
   if (browser === null) return null;
   const ended = model.sessionState === "ended";
   return (
     <>
       {browser.backend === "local" ? (
-        <BrowserPreview
-          key={browser.sessionId}
-          session={browser}
-          ended={ended}
-          compact={model.isPhone}
-        />
+        <BrowserPreview key={browser.sessionId} session={browser} ended={ended} compact={isPhone} />
       ) : null}
       {ended ? (
         <output className="m-0 block text-xs text-muted-foreground">
@@ -792,7 +765,6 @@ function useAskCardModel({
   id,
   tabs,
   item,
-  isPhone,
   laterCount,
   hiddenNotes,
   root,
@@ -805,16 +777,12 @@ function useAskCardModel({
   id: string;
   tabs: readonly QueueItem[];
   item: QueueItem | undefined;
-  isPhone: boolean;
   laterCount: number;
-  /** Notes folded behind `+N more`, whose toggle lives in the header. */
   hiddenNotes: number;
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
-  /** The user acted on this item; a note counts as seen. */
   onSee: (item: QueueItem | undefined) => void;
-  /** Dismiss the given items, or the item on show. */
   dismiss: (items?: readonly QueueItem[]) => void;
 }) {
   const navigate = useBbNavigate();
@@ -919,72 +887,7 @@ function useAskCardModel({
     onKeyDown,
     onTogglePlan,
     captainId,
-    isPhone,
     sessionState: direct.session.state as SessionState,
-  };
-}
-
-/**
- * Dismiss and Undo as the banner offers them: Dismiss takes the given items
- * (the item on show when omitted) and lets the queue pick what shows next;
- * Undo shows the first item it brought back. Both keep focus in the banner,
- * since the button pressed goes away.
- */
-function useBannerDismiss(
-  dismissal: ReturnType<typeof useDismiss>,
-  {
-    item,
-    root,
-    onDismissed,
-    onRestored,
-  }: {
-    item: QueueItem | undefined;
-    root: HTMLElement | null;
-    onDismissed: (item: QueueItem) => void;
-    onRestored: (items: readonly QueueItem[]) => void;
-  },
-) {
-  const keepFocus = () => {
-    if (root?.contains(document.activeElement)) root.focus();
-  };
-  return {
-    dismiss: (items: readonly QueueItem[] = item === undefined ? [] : [item]) => {
-      if (items.length === 0) return;
-      for (const each of items) onDismissed(each);
-      keepFocus();
-      dismissal.dismiss(items);
-    },
-    undo: () => {
-      keepFocus();
-      onRestored(dismissal.undo());
-    },
-  };
-}
-
-/**
- * What the queue shows after a Dismiss and after its Undo: the next note
- * after a dismissed note, else the queue's first item; the restored item.
- */
-function dismissSelection(
-  waiting: readonly QueueItem[],
-  tabs: readonly QueueItem[],
-  setSelected: (key: string | null) => void,
-  scrollTo: (key: string) => void,
-) {
-  return {
-    onDismissed: (gone: QueueItem) => {
-      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
-      setSelected(next);
-      // With no note left, the queue's first item shows; bring its tab into view too.
-      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
-      if (shown !== undefined) scrollTo(shown);
-    },
-    onRestored: (back: readonly QueueItem[]) => {
-      const first = back[0];
-      if (first === undefined) return;
-      setSelected(first.key);
-      scrollTo(first.key);
-    },
   };
 }
 
@@ -1089,7 +992,6 @@ function Queue({
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
-  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const dismissal = useDismiss(captainId, items, { labelOf: title, refetch });
   const queue = useQueueTabs(dismissal.shown, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
@@ -1097,17 +999,32 @@ function Queue({
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
-  const { dismiss, undo } = useBannerDismiss(dismissal, {
-    item,
-    root,
-    ...dismissSelection(waiting, tabs, setSelected, scrollTo),
-  });
+  const keepFocus = () => {
+    if (root?.contains(document.activeElement)) root.focus();
+  };
+  const dismiss = (goneItems: readonly QueueItem[] = item === undefined ? [] : [item]) => {
+    if (goneItems.length === 0) return;
+    for (const gone of goneItems) {
+      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
+      setSelected(next);
+      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
+      if (shown !== undefined) scrollTo(shown);
+    }
+    keepFocus();
+    dismissal.dismiss(goneItems);
+  };
+  const undo = () => {
+    keepFocus();
+    const first = dismissal.undo()[0];
+    if (first === undefined) return;
+    setSelected(first.key);
+    scrollTo(first.key);
+  };
   const model = useAskCardModel({
     captainId,
     id,
     tabs,
     item,
-    isPhone,
     laterCount,
     hiddenNotes: queue.hiddenNotes,
     root,
@@ -1451,93 +1368,58 @@ function QueueAskSections({
   );
 }
 
-/**
- * The banner's open answer box: a plan ask's Request changes feedback, else
- * Other…. Cancel gives focus back to the button that opened it; a sent answer
- * shows as Sending… once the server takes it.
- */
-function BannerAnswerEditor({
+/** The open answer box shared by Banner and Overview: PlanFeedback for plan asks, else OtherAnswer. */
+export function ItemAnswerEditor({
   item,
-  model,
-  recordAnswer,
-  plan,
+  value,
+  pending,
+  compact = true,
+  className,
+  plan = null,
+  onChange,
+  onCancel,
+  onRefused,
+  onSend,
 }: {
   item: AskItem;
-  model: AskCardModel;
-  recordAnswer: (askId: string, answer: string) => void;
-  plan: { id: string; open: boolean; toggle: () => void } | null;
+  value: string;
+  pending: boolean;
+  compact?: boolean;
+  className?: string;
+  plan?: { id: string; open: boolean; toggle: () => void } | null;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+  onRefused: (reason: string) => void;
+  onSend: (text: string, feedback?: string) => void;
 }) {
-  const cancel = () => {
-    model.markRestoreOtherFocus();
-    model.setOther(null);
-  };
-  const send = (text: string, feedback?: string) => {
-    void model.answer(item.id, text, feedback).then((accepted) => {
-      if (accepted) {
-        recordAnswer(item.id, text);
-        model.sent();
-      }
-      return accepted;
-    });
-  };
   if (isPlanAsk(item)) {
     return (
       <PlanFeedback
-        value={model.other ?? ""}
-        pending={model.pending}
-        onChange={model.setOther}
-        onCancel={cancel}
-        onSubmit={(feedback) => send(PLAN_CHANGES, feedback)}
+        value={value}
+        pending={pending}
+        compact={compact}
+        className={className}
+        onChange={onChange}
+        onCancel={onCancel}
+        onSubmit={(feedback) => onSend(PLAN_CHANGES, feedback)}
         plan={plan}
       />
     );
   }
   return (
     <OtherAnswer
-      value={model.other ?? ""}
-      pending={model.pending}
-      showCancel
-      onChange={model.setOther}
-      onCancel={cancel}
+      value={value}
+      pending={pending}
+      showCancel={compact}
+      className={className}
+      onChange={onChange}
+      onCancel={onCancel}
       onSubmit={(text) => {
         const refused = typedAnswerProblem(item, text);
-        if (refused === null) send(text);
-        else model.setError(refused);
+        if (refused === null) onSend(text);
+        else onRefused(refused);
       }}
     />
-  );
-}
-
-/**
- * A ship ask's footer: its answer area (the row, the answer box, or Sending…)
- * and then its Source Control and review links, which stay mounted while the
- * answer area swaps. The links read the same review as the ask's body. Other
- * asks' footers are the answer area alone.
- */
-function ShipFooterFrame({
-  captainId,
-  item,
-  model,
-  children,
-}: {
-  captainId: string;
-  item: QueueItem;
-  model: AskCardModel;
-  children: ReactNode;
-}) {
-  if (model.kind !== "ship" || item.kind !== "ask") return children;
-  return (
-    <div
-      data-captain-ship-footer=""
-      className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1"
-    >
-      {children}
-      <ShipLinkGroup
-        captainId={captainId}
-        item={item}
-        preview={model.shipReview.data?.summary ?? item.ship ?? null}
-      />
-    </div>
   );
 }
 
@@ -1560,6 +1442,49 @@ function QueueAskFooter({
   const planControl = model.plan
     ? { id: `${id}-plan`, open: model.planOpen, toggle: model.onTogglePlan }
     : null;
+  const answerContent = editing ? (
+    <div
+      key={item.key}
+      ref={focusReturnRef}
+      data-captain-answer-row=""
+      className={cn(ANSWER_ROW, "basis-full")}
+    >
+      <ItemAnswerEditor
+        item={item}
+        value={model.other ?? ""}
+        pending={model.pending}
+        plan={planControl}
+        onChange={model.setOther}
+        onCancel={() => {
+          model.markRestoreOtherFocus();
+          model.setOther(null);
+        }}
+        onRefused={model.setError}
+        onSend={(text, feedback) => {
+          void model.answer(item.id, text, feedback).then((accepted) => {
+            if (accepted) {
+              recordAnswer(item.id, text);
+              model.sent();
+            }
+            return accepted;
+          });
+        }}
+      />
+    </div>
+  ) : (
+    <AnswerRow
+      item={item}
+      kind={model.kind}
+      actions={model.actions}
+      pending={model.pending}
+      later={model.later}
+      onDismiss={() => model.dismiss()}
+      openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
+      hasDraft={model.draft !== null}
+      focusOther={model.focusOther}
+      plan={planControl}
+    />
+  );
   return (
     <>
       {item.kind === "note" ? (
@@ -1586,38 +1511,20 @@ function QueueAskFooter({
           onDismiss={() => model.dismiss()}
           onError={model.setError}
         />
+      ) : model.kind === "ship" && item.kind === "ask" ? (
+        <div
+          data-captain-ship-footer=""
+          className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1"
+        >
+          {answerContent}
+          <ShipLinkGroup
+            captainId={captainId}
+            item={item}
+            preview={model.shipReview.data?.summary ?? item.ship ?? null}
+          />
+        </div>
       ) : (
-        <ShipFooterFrame captainId={captainId} item={item} model={model}>
-          {editing ? (
-            <div
-              key={item.key}
-              ref={focusReturnRef}
-              data-captain-answer-row=""
-              // In a ship footer the answer box takes the whole line; the links wrap below.
-              className={cn(ANSWER_ROW, "basis-full")}
-            >
-              <BannerAnswerEditor
-                item={item}
-                model={model}
-                recordAnswer={recordAnswer}
-                plan={planControl}
-              />
-            </div>
-          ) : (
-            <AnswerRow
-              item={item}
-              kind={model.kind}
-              actions={model.actions}
-              pending={model.pending}
-              later={model.later}
-              onDismiss={() => model.dismiss()}
-              openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
-              hasDraft={model.draft !== null}
-              focusOther={model.focusOther}
-              plan={planControl}
-            />
-          )}
-        </ShipFooterFrame>
+        answerContent
       )}
       {model.error ? (
         <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
@@ -1858,7 +1765,6 @@ function SecondaryActions({
   focusOther,
 }: {
   showOther: boolean;
-  /** Other… holds a typed answer, from here or the Overview. */
   hasDraft: boolean;
   compactShipRow: boolean;
   later: (until?: number) => void;
@@ -1866,31 +1772,18 @@ function SecondaryActions({
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
-  const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
-  const dismissButton = (
-    <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
-  );
-  // The ship row's quiet actions sit at its end; on a phone they take the row below.
-  if (compactShipRow) {
-    return (
-      <div
-        data-captain-secondary-actions=""
-        className="ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
-      >
-        {laterButton}
-        {dismissButton}
-      </div>
-    );
-  }
-  // On a phone Later and Dismiss share a row; Other… takes the row below.
   return (
     <div
       data-captain-secondary-actions=""
-      className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+      className={
+        compactShipRow
+          ? "ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
+          : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+      }
     >
-      {laterButton}
-      {dismissButton}
-      {showOther ? (
+      <LaterButton later={later} quiet={compactShipRow} />
+      <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
+      {!compactShipRow && showOther ? (
         <CompactButton
           ref={focusOther}
           type="button"

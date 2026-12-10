@@ -10,8 +10,8 @@
  *      using the Captain thread's own project id.
  *    - Falls back to opening the task detail page in Tasks when no message is persisted.
  */
-import { UrlLink } from "@get-bb/plugin-sdk/app";
-import type { ReactNode } from "react";
+import { UrlLink, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
+import type { ReactNode, Ref } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import {
@@ -19,6 +19,7 @@ import {
   sourceControlLinkTitle,
   threadMessageUrl,
   type ShipPreview,
+  type ShipPullRequestLink,
   type ShipReviewLink,
   type ShipSourceControlLink,
   type ShipSummary,
@@ -232,4 +233,35 @@ export function ShipLinkGroup({
       ) : null}
     </div>
   );
+}
+
+/** A link to a PR's page on GitHub, opened in the browser rather than inside bb. */
+export function GithubPrLink({
+  pr,
+  title,
+  children,
+  ref,
+  ...anchor
+}: Omit<UrlLinkProps, "href" | "target" | "title" | "children"> & {
+  pr: ShipPullRequestLink;
+  title?: string;
+  children?: ReactNode;
+  ref?: Ref<HTMLAnchorElement>;
+  "data-testid"?: string;
+}) {
+  const name = githubPrLinkName(pr.number);
+  const props = {
+    "aria-label": name,
+    ...anchor,
+    href: pr.url,
+    target: "_blank",
+    title: title ?? name,
+    ref,
+  } as UrlLinkProps;
+  return <UrlLink {...props}>{children ?? `PR #${pr.number}`}</UrlLink>;
+}
+
+/** The accessible name every GitHub PR link carries. */
+export function githubPrLinkName(number: number): string {
+  return `Open PR #${number} on GitHub`;
 }

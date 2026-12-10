@@ -43,7 +43,7 @@ import {
   TAP,
   TEXT_ACTION_PRESS,
 } from "./banner-tokens.ts";
-import { GithubPrLink } from "./pr-link.tsx";
+import { GithubPrLink } from "./ship-links-card.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {
