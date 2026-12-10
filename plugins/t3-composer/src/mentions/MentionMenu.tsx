@@ -66,7 +66,8 @@ function getPathSectionLabel(item: PathMentionSuggestion): string {
   if (item.mention.source === "thread-storage") {
     return "Thread storage";
   }
-  return "Workspace";
+  // bb 0.52 names the checkout's files "Folder" (it said "Workspace" through 0.51).
+  return "Folder";
 }
 
 function directoryFromPath(path: string): string {
