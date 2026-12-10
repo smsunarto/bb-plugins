@@ -429,9 +429,9 @@ async function waitForGate(gate: Promise<void>, signal: AbortSignal | undefined)
   }
 }
 
-export function deferred() {
-  let resolve = () => {};
-  const promise = new Promise<void>((done) => {
+export function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => {
     resolve = done;
   });
   return { promise, resolve };
@@ -1811,7 +1811,7 @@ export async function captainHost(options: FakeOptions = {}) {
     /** Call an RPC on the current plugin instance, the reloaded one after `reload`. */
     callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),
     /** Run a CLI command on the current plugin instance, the reloaded one after `reload`. */
-    runCli: (argv: string[], options: { threadId?: string } = {}) =>
+    runCli: (argv: string[], options: { threadId?: string; cwd?: string } = {}) =>
       current.harness.behavior.runCli(argv, options),
     /** Add a thread to the fake bb, such as a crew child of a Captain. */
     addThread: (overrides: Partial<Thread> & { id: string }) => addFakeThread(state, overrides),
@@ -1981,4 +1981,72 @@ export function clearRoutines(host: CaptainHost, captainId: string): void {
     host.bb.storage.database().prepare("DELETE FROM sqlite_sequence WHERE name = 'routines'").run();
   }
   host.automations.calls.length = 0;
+}
+
+type CliJson = {
+  ok: boolean;
+  results: Record<string, unknown>[];
+  blockers: { reason: string; fix: string }[];
+};
+
+export function parseCliJson<T = CliJson>(stdout: string): T {
+  return JSON.parse(stdout) as T;
+}
+
+type SessionTaskSpec = string | ({ key: string } & Partial<Omit<FakeTask, "key">>);
+
+/**
+ * Start a fake Captain host, spawn a Captain, optionally seed tasks/clear
+ * default routines, and return bound CLI/RPC/dispatch shortcuts.
+ */
+export async function captainSession(
+  options: FakeOptions & {
+    captainArgs?: string[];
+    tasks?: SessionTaskSpec[];
+    clearRoutines?: boolean;
+  } = {},
+) {
+  const { captainArgs, tasks, clearRoutines: dropRoutines, ...hostOptions } = options;
+  const host = await captainHost(hostOptions);
+  const captainId = await newCaptain(host, captainArgs);
+  if (dropRoutines) clearRoutines(host, captainId);
+  for (const task of tasks ?? []) {
+    if (typeof task === "string") host.addTask(task);
+    else {
+      const { key, ...overrides } = task;
+      host.addTask(key, overrides);
+    }
+  }
+  const run = (argv: string[], threadId?: string, cwd?: string) =>
+    host.runCli(argv, {
+      ...(threadId !== undefined ? { threadId } : {}),
+      ...(cwd !== undefined ? { cwd } : {}),
+    });
+  const as = (argv: string[]) => run(argv, captainId);
+  const rpc = <T = unknown>(method: string, input: unknown = {}) =>
+    host.callRpc(method, input) as Promise<T>;
+  const dispatch = async (key: string, role = "Implement", extra: string[] = []) => {
+    const result = await as(["dispatch", key, "--role", role, ...extra, "--json"]);
+    if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}${result.stderr}`);
+    const thread = String(parseCliJson(result.stdout).results[0]?.["thread"] ?? "");
+    if (!thread) throw new Error(`dispatch returned no thread: ${result.stdout}`);
+    return thread;
+  };
+  const invalidations = () => host.rpcInvalidations().flat();
+  return { host, captainId, run, as, rpc, dispatch, invalidations };
+}
+
+/** The crew thread Captain spawned last. */
+export const lastCrew = (host: CaptainHost) =>
+  [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
+
+/** A pending plugin interaction row for `host.interactions.set(...)`. */
+export function pendingInteraction(threadId: string, id: string, title = "Approve") {
+  return {
+    id,
+    threadId,
+    status: "pending",
+    createdAt: 1_000,
+    payload: { kind: "plugin", title, data: null },
+  };
 }

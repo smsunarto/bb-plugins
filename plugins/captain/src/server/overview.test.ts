@@ -24,7 +24,14 @@ import {
 import type { ShipSummary } from "../contract/ship.ts";
 import { readInside } from "./drive.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
-import { captainHost, newCaptain, SERVER_HOST } from "../../test/test-host.ts";
+import {
+  captainHost,
+  captainSession,
+  deferred,
+  newCaptain,
+  pendingInteraction,
+  SERVER_HOST,
+} from "../../test/test-host.ts";
 
 type Listing = {
   tasks: {
@@ -46,13 +53,10 @@ type Drive = {
 };
 
 async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
-  const host = await captainHost(options);
-  const captainId = await newCaptain(host);
-  const as = (argv: string[]) => host.harness.behavior.runCli(argv, { threadId: captainId });
-  const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-  const invalidations = () => host.harness.inspection.experimental_rpcInvalidations.flat();
-  const tasks = async () => (await rpc("tasks", { captainId })) as Listing;
-  const drive = async () => (await rpc("drive", { captainId })) as Drive;
+  const session = await captainSession(options);
+  const { host, captainId, rpc } = session;
+  const tasks = () => rpc<Listing>("tasks", { captainId });
+  const drive = () => rpc<Drive>("drive", { captainId });
   const driveDir = join(host.storageRoot, captainId);
   /** A task this Captain created: the Overview lists only its own tasks. */
   const own = (
@@ -77,7 +81,7 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
     }
     return task;
   };
-  return { host, captainId, as, rpc, tasks, drive, driveDir, invalidations, own };
+  return { ...session, tasks, drive, driveDir, own };
 }
 
 /** A second Captain on the same host, with two repos. */
@@ -95,18 +99,6 @@ async function overviewHostWithRepos(host: Awaited<ReturnType<typeof captainHost
   return Object.assign(tasks, { captainId });
 }
 
-async function dispatch(
-  as: (
-    argv: string[],
-  ) => ReturnType<Awaited<ReturnType<typeof captainHost>>["harness"]["behavior"]["runCli"]>,
-  key: string,
-  role = "Implement",
-): Promise<string> {
-  const result = await as(["dispatch", key, "--role", role, "--json"]);
-  if (result.exitCode !== 0) throw new Error(result.stdout);
-  return (JSON.parse(result.stdout) as { results: { thread: string }[] }).results[0]?.thread ?? "";
-}
-
 const settle = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
 const SCAN_MS = 40;
 /** A scan's baseline, kept as the registry keeps it. */
@@ -122,7 +114,7 @@ const scanBaseline = () => {
 
 describe("tasks", () => {
   test("open tasks of the Captain's repos, waiting on the user first, with their crew", async () => {
-    const { host, as, tasks, own } = await overviewHost();
+    const { host, dispatch, tasks, own } = await overviewHost();
     const passed = { value: "passed", head: null, writtenAt: new Date(0).toISOString() };
     own("BBPLUGINS-1", { status: "backlog", updatedAt: "2026-01-05T00:00:00.000Z" });
     own("BBPLUGINS-2", { status: "todo", updatedAt: "2026-01-04T00:00:00.000Z" });
@@ -136,8 +128,8 @@ describe("tasks", () => {
     host.addTask("BBPLUGINS-7", { status: "done" });
     host.addTask("BBPLUGINS-8", { status: "canceled" });
     host.addTask("OTHER-1", { status: "in_review" });
-    const busy = await dispatch(as, "BBPLUGINS-3");
-    const errored = await dispatch(as, "BBPLUGINS-5");
+    const busy = await dispatch("BBPLUGINS-3");
+    const errored = await dispatch("BBPLUGINS-5");
     host.updateThread(busy, { status: "active" });
     host.updateThread(errored, { status: "error" });
 
@@ -162,10 +154,10 @@ describe("tasks", () => {
   });
 
   test("each crew carries when its stretch began and when it last reported", async () => {
-    const { host, as, tasks, own } = await overviewHost();
+    const { host, dispatch, tasks, own } = await overviewHost();
     own("BBPLUGINS-1", { status: "in_progress" });
     host.setNow(10_000);
-    const crew = await dispatch(as, "BBPLUGINS-1");
+    const crew = await dispatch("BBPLUGINS-1");
     // Dispatch alone starts the clock.
     let listing = await tasks();
     expect(listing.tasks[0]?.crew).toMatchObject({ since: expect.any(Number) });
@@ -223,9 +215,9 @@ describe("tasks", () => {
   });
 
   test("a failed crewSnapshot keeps the tasks and says the crew is unavailable", async () => {
-    const { host, as, tasks } = await overviewHost();
+    const { host, dispatch, tasks } = await overviewHost();
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    await dispatch(as, "BBPLUGINS-1");
+    await dispatch("BBPLUGINS-1");
     expect((await tasks()).tasks[0]?.crew).not.toBeNull();
     host.tasks.failing.add("crewSnapshot");
     const listing = await tasks();
@@ -251,9 +243,9 @@ describe("tasks", () => {
   });
 
   test("an archived crew thread leaves its task without crew", async () => {
-    const { host, as, tasks } = await overviewHost();
+    const { host, dispatch, tasks } = await overviewHost();
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    const thread = await dispatch(as, "BBPLUGINS-1");
+    const thread = await dispatch("BBPLUGINS-1");
     host.updateThread(thread, { archivedAt: 5_000 });
     expect((await tasks()).tasks).toEqual([expect.objectContaining({ crew: null })]);
   });
@@ -313,9 +305,9 @@ describe("drive", () => {
 
 describe("crew status changes", () => {
   test("a crew thread going active refreshes the read, which then shows it working", async () => {
-    const { host, as, captainId, tasks, invalidations } = await overviewHost();
+    const { host, dispatch, captainId, tasks, invalidations } = await overviewHost();
     host.addTask("BBPLUGINS-2", { status: "in_progress" });
-    const second = await dispatch(as, "BBPLUGINS-2");
+    const second = await dispatch("BBPLUGINS-2");
     host.updateThread(second, { status: "idle" });
     const state = async () => (await tasks()).tasks[0]?.crew?.state;
     expect(await state()).toBe("idle");
@@ -332,23 +324,13 @@ describe("crew status changes", () => {
 
 describe("the shared crew read", () => {
   test("the banner's interaction read starts while Tasks answers, and the Overview shares the crew read", async () => {
-    const { host, captainId, as, rpc, tasks } = await overviewHost();
+    const { host, captainId, dispatch, rpc, tasks } = await overviewHost();
     host.addTask("BBPLUGINS-2");
-    const blocked = await dispatch(as, "BBPLUGINS-2");
+    const blocked = await dispatch("BBPLUGINS-2");
     host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
-    host.interactions.set(blocked, [
-      {
-        id: "int_1",
-        threadId: blocked,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "Approve", data: null },
-      },
-    ]);
-    let release = () => undefined as void;
-    host.crewSnapshotHold.gate = new Promise((resolve) => {
-      release = resolve;
-    });
+    host.interactions.set(blocked, [pendingInteraction(blocked, "int_1")]);
+    const hold = deferred();
+    host.crewSnapshotHold.gate = hold.promise;
     host.interactionReads.length = 0;
     const snapshots = () =>
       host.tasks.calls.filter((call) => call.method === "crewSnapshot").length;
@@ -359,7 +341,7 @@ describe("the shared crew read", () => {
     // Tasks has not answered, yet the read that needs only the threads ran.
     expect(host.interactionReads).toEqual([blocked]);
     host.crewSnapshotHold.gate = null;
-    release();
+    hold.resolve();
     const items = ((await banner) as { items: { kind: string; task: string | null }[] }).items;
     expect(items).toEqual([expect.objectContaining({ kind: "blocked", task: "BBPLUGINS-2" })]);
     expect((await overview).tasks).toEqual([
@@ -391,9 +373,9 @@ describe("the Tasks recheck", () => {
   });
 
   test("refreshes the missing crew link when crewSnapshot alone recovers", async () => {
-    const { host, as, captainId, tasks, invalidations } = await overviewHost();
+    const { host, dispatch, captainId, tasks, invalidations } = await overviewHost();
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    const threadId = await dispatch(as, "BBPLUGINS-1");
+    const threadId = await dispatch("BBPLUGINS-1");
     host.tasks.failing.add("crewSnapshot");
     expect(await tasks()).toMatchObject({ crewError: expect.stringContaining("crewSnapshot") });
     const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
@@ -412,11 +394,11 @@ describe("the Tasks recheck", () => {
   });
 
   test("a successful Retry broadcasts recovery to other watchers", async () => {
-    const { host, as, captainId, tasks, invalidations } = await overviewHost({
+    const { host, dispatch, captainId, tasks, invalidations } = await overviewHost({
       tasksPollMs: 60_000,
     });
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    const threadId = await dispatch(as, "BBPLUGINS-1");
+    const threadId = await dispatch("BBPLUGINS-1");
     host.tasks.failing.add("crewSnapshot");
     expect(await tasks()).toMatchObject({ crewError: expect.stringContaining("crewSnapshot") });
     const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
@@ -437,18 +419,15 @@ describe("the Tasks recheck", () => {
   });
 
   test("publishes task edits while a recovery probe is held and shares that probe", async () => {
-    const { host, as, captainId, tasks, invalidations } = await overviewHost({
+    const { host, dispatch, captainId, tasks, invalidations } = await overviewHost({
       crewPollMs: 60_000,
     });
     const task = host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    const threadId = await dispatch(as, task.key);
+    const threadId = await dispatch(task.key);
     host.tasks.failing.add("crewSnapshot");
     expect(await tasks()).toMatchObject({ crewError: expect.stringContaining("crewSnapshot") });
     const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const gate = deferred();
     const snapshots = () =>
       host.tasks.calls.filter((call) => call.method === "crewSnapshot").length;
     const pages = () => host.tasks.calls.filter((call) => call.method === "listTasks").length;
@@ -457,7 +436,7 @@ describe("the Tasks recheck", () => {
       await settle();
       const before = invalidations().length;
       const held = snapshots() + 1;
-      host.crewSnapshotHold.gate = gate;
+      host.crewSnapshotHold.gate = gate.promise;
       host.tasks.failing.delete("crewSnapshot");
       task.title = "Edited while crew is unavailable";
       await vi.waitFor(() => {
@@ -471,7 +450,7 @@ describe("the Tasks recheck", () => {
       const refreshed = tasks();
       await vi.waitFor(() => expect(pages()).toBeGreaterThan(beforeRefresh));
       expect(snapshots()).toBe(held);
-      release();
+      gate.resolve();
       expect(await refreshed).toMatchObject({
         crewError: null,
         tasks: [
@@ -485,29 +464,26 @@ describe("the Tasks recheck", () => {
       expect(invalidations().slice(before)).toEqual([tag, tag, tag]);
     } finally {
       stop();
-      release();
+      gate.resolve();
     }
   });
 
   test("refreshes from a new snapshot when a task edit overtakes an ordinary crew read", async () => {
-    const { host, as, captainId, tasks, invalidations, own } = await overviewHost({
+    const { host, dispatch, captainId, tasks, invalidations, own } = await overviewHost({
       crewPollMs: 60_000,
     });
     host.addTask("BBPLUGINS-1", { status: "in_progress" });
-    const threadId = await dispatch(as, "BBPLUGINS-1");
+    const threadId = await dispatch("BBPLUGINS-1");
     expect(await tasks()).toMatchObject({ crewError: null });
     const stop = host.harness.behavior.experimental_watchRpc("tasks", { input: { captainId } });
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = deferred();
     const snapshots = () =>
       host.tasks.calls.filter((call) => call.method === "crewSnapshot").length;
     try {
       await settle();
       const before = snapshots();
       const notice = invalidations().length;
-      host.crewSnapshotHold.afterCapture = held;
+      host.crewSnapshotHold.afterCapture = held.promise;
       const original = tasks();
       await vi.waitFor(() => expect(snapshots()).toBe(before + 1));
       host.crewSnapshotHold.afterCapture = null;
@@ -517,14 +493,14 @@ describe("the Tasks recheck", () => {
 
       const refreshed = tasks();
       await vi.waitFor(() => expect(snapshots()).toBe(before + 2));
-      release();
+      held.resolve();
       const listing = await refreshed;
       expect(listing.crewError).toBeNull();
       expect(listing.tasks.find((task) => task.key === added.key)?.crew?.threadId).toBe(threadId);
       await original;
     } finally {
       stop();
-      release();
+      held.resolve();
     }
   });
 
@@ -835,7 +811,7 @@ describe("Drive scan", () => {
 
 describe("activeTasks banner read", () => {
   test("queries only in_progress and in_review statuses and ranks errored and needs-input first", async () => {
-    const { host, as, captainId, rpc, own } = await overviewHost();
+    const { host, dispatch, captainId, rpc, own } = await overviewHost();
     const passed = { value: "passed", head: "h1", writtenAt: "2026-04-01T00:00:00.000Z" };
     own("BBPLUGINS-1", { status: "backlog" });
     own("BBPLUGINS-2", { status: "todo" });
@@ -844,11 +820,11 @@ describe("activeTasks banner read", () => {
     own("BBPLUGINS-5", { status: "in_review", fields: new Map([["review", passed]]) });
     own("BBPLUGINS-6", { status: "in_progress" });
 
-    const working = await dispatch(as, "BBPLUGINS-3");
+    const working = await dispatch("BBPLUGINS-3");
     host.updateThread(working, { status: "active" });
-    const needsInput = await dispatch(as, "BBPLUGINS-4");
+    const needsInput = await dispatch("BBPLUGINS-4");
     host.updateThread(needsInput, { status: "idle", hasPendingInteraction: true });
-    const errored = await dispatch(as, "BBPLUGINS-6");
+    const errored = await dispatch("BBPLUGINS-6");
     host.updateThread(errored, { status: "error" });
 
     const callsBefore = host.tasks.calls.length;
@@ -873,7 +849,7 @@ describe("activeTasks banner read", () => {
   });
 
   test("a ready task carries the link to its change from the newest ship ask at its reviewed head", async () => {
-    const { host, captainId, as, rpc, tasks, own } = await overviewHost();
+    const { host, captainId, dispatch, rpc, tasks, own } = await overviewHost();
     const HEAD = "a".repeat(40);
     const OLD = "b".repeat(40);
     const reviewed = (head: string | null) => ({
@@ -974,7 +950,7 @@ describe("activeTasks banner read", () => {
     // Ready, but its crew is still working: not waiting on ship, so no link.
     own("BBPLUGINS-10", { status: "in_review", ...reviewed(HEAD) });
     shipAsk(captainId, "BBPLUGINS-10", HEAD, snapshot(HEAD, pr(49, "scott/ten")));
-    host.updateThread(await dispatch(as, "BBPLUGINS-10"), { status: "active" });
+    host.updateThread(await dispatch("BBPLUGINS-10"), { status: "active" });
 
     const listing = (await rpc("activeTasks", { captainId })) as {
       tasks: (Listing["tasks"][number] & { sourceControl?: unknown; pullRequests?: unknown })[];

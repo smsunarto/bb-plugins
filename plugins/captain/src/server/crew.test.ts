@@ -5,70 +5,54 @@ import { describe, expect, test } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
 import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import {
-  captainHost,
+  captainSession,
   crewSpawns,
+  lastCrew,
   newCaptain,
+  parseCliJson as json,
+  pendingInteraction,
   SERVER_HOST,
-  type CaptainHost,
   type FakeOptions,
 } from "../../test/test-host.ts";
 
-const run = (host: CaptainHost, argv: string[], threadId?: string) =>
-  host.harness.behavior.runCli(argv, threadId === undefined ? {} : { threadId });
-
-type Json = {
-  ok: boolean;
-  results: Record<string, unknown>[];
-  blockers: { reason: string; fix: string }[];
-};
-const json = (stdout: string) => JSON.parse(stdout) as Json;
-
-/** The crew thread Captain spawned last. */
-const lastSpawned = (host: CaptainHost) =>
-  [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
-
 /** A Captain over bb-plugins (Tasks key BBPLUGINS) with two tasks, and its presets created by `new`. */
 async function crewHost(options: FakeOptions = {}) {
-  const host = await captainHost(options);
-  const captainId = await newCaptain(host);
-  const task1 = host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  const task2 = host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+  const session = await captainSession({
+    ...options,
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images" },
+      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+    ],
+  });
+  const { host, captainId } = session;
   const reposDir = join(host.storageRoot, captainId, "repos");
   mkdirSync(reposDir, { recursive: true });
   writeFileSync(join(reposDir, "BBPLUGINS.md"), "Repo: get-bb/bb-plugins\n");
-  host.tasks.pullRequests.set(task1.id, [
-    {
-      url: "https://github.com/get-bb/bb-plugins/pull/42",
-      number: 42,
-      title: "Render PR images",
-      state: "open",
-      threadIds: [],
-    },
-  ]);
-  host.tasks.pullRequests.set(task2.id, [
-    {
-      url: "https://github.com/get-bb/bb-plugins/pull/43",
-      number: 43,
-      title: "Fix the sidebar",
-      state: "open",
-      threadIds: [],
-    },
-  ]);
+  for (const [index, number] of [42, 43].entries()) {
+    const task = host.tasks.tasks[index]!;
+    host.tasks.pullRequests.set(task.id, [
+      {
+        url: `https://github.com/get-bb/bb-plugins/pull/${number}`,
+        number,
+        title: task.title,
+        state: "open",
+        threadIds: [],
+      },
+    ]);
+  }
   host.pushes.length = 0;
-  const as = (argv: string[]) => run(host, argv, captainId);
-  return { host, captainId, as };
+  return session;
 }
 
-/** Dispatch one role and return the new thread id. */
-async function dispatched(
-  as: (argv: string[]) => ReturnType<typeof run>,
-  key: string,
-  role: string,
-) {
-  const result = await as(["dispatch", key, "--role", role, "--json"]);
-  if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}${result.stderr}`);
-  return String(json(result.stdout).results[0]?.["thread"]);
-}
+const cacheAskArgs = (...options: string[]) => [
+  "ask",
+  "Pick the cache backend",
+  "--task",
+  "BBPLUGINS-1",
+  ...options.flatMap((option) => ["--option", option]),
+  "--detail",
+  "Builds re-download deps.",
+];
 
 describe("bb captain dispatch", () => {
   test("spawns directly with the Captain as parent, stuck, the rung's execution, report contract and role contract", async () => {
@@ -133,8 +117,8 @@ describe("bb captain dispatch", () => {
   });
 
   test("crew stay agent-facing: neither dispatch nor a reload marks them for GenUI", async () => {
-    const { host, captainId, as } = await crewHost();
-    const crewId = await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, captainId, dispatch } = await crewHost();
+    const crewId = await dispatch("BBPLUGINS-1", "Implement");
 
     await host.reload();
 
@@ -187,8 +171,8 @@ describe("bb captain dispatch", () => {
   });
 
   test("Review starts from its Implement thread's worktree branch; --base-branch overrides it", async () => {
-    const { host, as } = await crewHost();
-    const implementer = await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    const implementer = await dispatch("BBPLUGINS-1", "Implement");
     const branch = host.threads.get(implementer)?.environmentBranchName;
 
     const review = await as(["dispatch", "BBPLUGINS-1", "--role", "Review"]);
@@ -273,8 +257,8 @@ describe("bb captain dispatch", () => {
   });
 
   test("a rerun reports the live thread as exists; --again starts another", async () => {
-    const { host, as } = await crewHost();
-    const first = await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    const first = await dispatch("BBPLUGINS-1", "Implement");
 
     const again = await as(["dispatch", "BBPLUGINS-1", "--role", "implement", "--json"]);
     const forced = await as([
@@ -310,7 +294,7 @@ describe("bb captain dispatch", () => {
 
     const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
 
-    const spawned = lastSpawned(host);
+    const spawned = lastCrew(host);
     expect(result.exitCode).toBe(0);
     expect(json(result.stdout).results[0]).toMatchObject({ state: "started", thread: spawned });
     expect(result.stderr).toContain(`found its new thread ${spawned}`);
@@ -322,7 +306,7 @@ describe("bb captain dispatch", () => {
     host.tasks.attachMode = "hang-unattached";
 
     const first = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const late = lastSpawned(host);
+    const late = lastCrew(host);
     const roleAfterFailure = host.server.store.crewRole(late);
     // Tasks attaches the thread after its attach call timed out.
     host.attach(host.tasks.tasks[0]?.id ?? "", late, "Implement");
@@ -351,7 +335,7 @@ describe("bb captain dispatch", () => {
   });
 
   test("a session built before spawn returns gets the pending role; the entry is gone afterwards", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, dispatch } = await crewHost();
     const firstSessions: (string | null | undefined)[] = [];
     host.spawn.onSpawn = async (threadId) => {
       const resolved = await host.harness.behavior.resolveAgentConfiguration(
@@ -362,7 +346,7 @@ describe("bb captain dispatch", () => {
       firstSessions.push(resolved.instructions);
     };
 
-    await dispatched(as, "BBPLUGINS-1", "Implement");
+    await dispatch("BBPLUGINS-1", "Implement");
     const stranger = await host.harness.behavior.resolveAgentConfiguration(
       makePluginAgentConfigurationContext({
         thread: { id: "thr_other", parentThreadId: captainId },
@@ -375,9 +359,9 @@ describe("bb captain dispatch", () => {
   });
 
   test("overlapping Review dispatches on two tasks: the first child keeps its contract and lenses", async () => {
-    const { host, captainId, as } = await crewHost();
-    await dispatched(as, "BBPLUGINS-1", "Implement");
-    await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, captainId, as, dispatch } = await crewHost();
+    await dispatch("BBPLUGINS-1", "Implement");
+    await dispatch("BBPLUGINS-2", "Implement");
     let first: string | null = null;
     const pending: { second?: ReturnType<typeof as> } = {};
     const firstSessions: { skills: unknown; instructions: string | null | undefined }[] = [];
@@ -420,8 +404,8 @@ describe("bb captain dispatch", () => {
 
 describe("with Tasks unavailable", () => {
   test("dispatch, verdict and status refuse with the fix, and nothing spawns", async () => {
-    const { host, as } = await crewHost();
-    await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    await dispatch("BBPLUGINS-2", "Implement");
     host.tasks.down = true;
 
     const results = await Promise.all([
@@ -840,55 +824,17 @@ describe("bb captain verdict", () => {
     const { host, captainId, as } = await crewHost();
     const head = "c".repeat(40);
 
-    const skipped = await as([
-      "verdict",
-      "BBPLUGINS-1",
-      "review",
-      "skipped",
-      "--head",
-      head,
-      "--reason",
-      "Docs only",
-      "--ship",
-      "--json",
-    ]);
+    const shipVerdict = (value: string, ...extra: string[]) =>
+      as(["verdict", "BBPLUGINS-1", "review", value, "--head", head, ...extra, "--ship", "--json"]);
+    const skipped = await shipVerdict("skipped", "--reason", "Docs only");
     // Retitle and rerun skipped at the same head: still one open ship ask.
     host.tasks.tasks[0]!.title = "Render PR images (retitled)";
-    const skippedAgain = await as([
-      "verdict",
-      "BBPLUGINS-1",
-      "review",
-      "skipped",
-      "--head",
-      head,
-      "--reason",
-      "Docs only",
-      "--ship",
-      "--json",
-    ]);
+    const skippedAgain = await shipVerdict("skipped", "--reason", "Docs only");
     // A passed review at the same head supersedes the skipped ask and opens a passed one.
-    const passed = await as([
-      "verdict",
-      "BBPLUGINS-1",
-      "review",
-      "passed",
-      "--head",
-      head,
-      "--ship",
-      "--json",
-    ]);
+    const passed = await shipVerdict("passed");
     // Retitle again and rerun passed at the same head: reuses a2, never opens a third.
     host.tasks.tasks[0]!.title = "Render PR images (v3)";
-    const passedAgain = await as([
-      "verdict",
-      "BBPLUGINS-1",
-      "review",
-      "passed",
-      "--head",
-      head,
-      "--ship",
-      "--json",
-    ]);
+    const passedAgain = await shipVerdict("passed");
 
     expect(json(skipped.stdout).results[1]).toMatchObject({
       id: "a1",
@@ -941,7 +887,7 @@ describe("bb captain verdict", () => {
   });
 
   test("ship ask head is stored on the row, printed in status, --json and the answer line, and null-head rows are superseded", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     const head = "d".repeat(40);
     // A null-head row (such as a short-SHA legacy row left null by migration): prose names `head`, row does not.
     host.server.store.openAsk({
@@ -968,14 +914,14 @@ describe("bb captain verdict", () => {
     const statusJson = await as(["status", "--json"]);
     // Also exercise undelivered and past-cap health status rows for a ship ask.
     host.sendFails.add(captainId);
-    await run(host, ["ask", "resolve", "a2", "--answer", "Ship"]);
+    await run(["ask", "resolve", "a2", "--answer", "Ship"]);
     const undeliveredStatus = await as(["status"]);
     for (let attempt = 1; attempt < 6; attempt += 1) {
-      await run(host, ["ask", "resolve", "a2", "--answer", "Ship"]);
+      await run(["ask", "resolve", "a2", "--answer", "Ship"]);
     }
     const healthStatus = await as(["status"]);
     host.sendFails.delete(captainId);
-    const resolved = await run(host, ["ask", "resolve", "a2", "--answer", "Ship", "--json"]);
+    const resolved = await run(["ask", "resolve", "a2", "--answer", "Ship", "--json"]);
 
     // Null-head a1 was superseded even though its prose detail named `head`.
     expect(host.server.store.ask("a1")).toMatchObject({ head: null, answer: "Superseded" });
@@ -1001,7 +947,7 @@ describe("bb captain verdict", () => {
   });
 
   test("a terminal Ship with outer whitespace is Ship: stored as typed, matched trimmed", async () => {
-    const { host, as } = await crewHost();
+    const { host, run, as } = await crewHost();
     const head = "c".repeat(40);
     const ship = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head, "--ship", "--json"];
     const opened = await as(ship);
@@ -1010,12 +956,12 @@ describe("bb captain verdict", () => {
         ?.id;
     const id = askOf(opened.stdout) ?? "";
     expect(id).toBe("a1");
-    const answered = await run(host, ["ask", "resolve", id, "--answer", "Ship "]);
+    const answered = await run(["ask", "resolve", id, "--answer", "Ship "]);
     expect(answered.exitCode).toBe(0);
     expect(host.server.store.ask(id)?.answer).toBe("Ship ");
     expect(isShipApproval(host.server.store.ask(id)?.answer)).toBe(true);
     // Retyped without the space it is the same answer: a retry, not a second one.
-    expect((await run(host, ["ask", "resolve", id, "--answer", "Ship"])).exitCode).toBe(0);
+    expect((await run(["ask", "resolve", id, "--answer", "Ship"])).exitCode).toBe(0);
     // The approved head keeps its one ship ask: the lookup trims as the rule does.
     const again = await as(ship);
     expect(askOf(again.stdout)).toBe(id);
@@ -1023,7 +969,7 @@ describe("bb captain verdict", () => {
   });
 
   test("supersede is atomic: a user answer recorded mid-supersede is neither marked delivered nor commented Superseded", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     const first = "a".repeat(40);
     const second = "b".repeat(40);
     await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", first, "--ship"]);
@@ -1045,7 +991,7 @@ describe("bb captain verdict", () => {
     host.tasks.onComment = async (body) => {
       if (!raced && body.startsWith("Superseded: a1")) {
         raced = true;
-        await run(host, ["ask", "resolve", "a2", "--answer", "Ship"]);
+        await run(["ask", "resolve", "a2", "--answer", "Ship"]);
       }
     };
 
@@ -1186,7 +1132,7 @@ describe("bb captain ask", () => {
   });
 
   test("resolve records the answer, posts it, and delivers it to the Captain; a failed send is retried by a rerun", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     await as([
       "ask",
       "Pick an account",
@@ -1203,11 +1149,11 @@ describe("bb captain ask", () => {
     host.setNow(5_000);
 
     // The user's shell has no thread: resolve needs none.
-    const failed = await run(host, ["ask", "resolve", "a1", "--answer", "Studio", "--json"]);
-    const conflicting = await run(host, ["ask", "resolve", "a1", "--answer", "Personal"]);
+    const failed = await run(["ask", "resolve", "a1", "--answer", "Studio", "--json"]);
+    const conflicting = await run(["ask", "resolve", "a1", "--answer", "Personal"]);
     host.sendFails.delete(captainId);
     host.setNow(6_000);
-    const retried = await run(host, ["ask", "resolve", "A1", "--answer", "Studio"]);
+    const retried = await run(["ask", "resolve", "A1", "--answer", "Studio"]);
 
     expect(json(failed.stdout).results[0]).toMatchObject({
       state: "undelivered",
@@ -1273,7 +1219,7 @@ describe("bb captain ask", () => {
   });
 
   test("an open ask stored before the cap still reads, answers, and retries its push on a rerun", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, as, rpc } = await crewHost();
     const long = "Keep the in-memory cache for now";
     host.server.store.openAsk({
       captainId,
@@ -1284,17 +1230,7 @@ describe("bb captain ask", () => {
       options: [long, "Move to Redis"],
       askedAt: 1_000,
     });
-    const rerun = (...options: string[]) =>
-      as([
-        "ask",
-        "Pick the cache backend",
-        "--task",
-        "BBPLUGINS-1",
-        ...options.flatMap((option) => ["--option", option]),
-        "--detail",
-        "Builds re-download deps.",
-      ]);
-    const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
+    const rerun = (...options: string[]) => as(cacheAskArgs(...options));
 
     const same = await rerun(long, "Move to Redis");
     const changed = await rerun("Keep", "Redis");
@@ -1387,22 +1323,13 @@ describe("bb captain ask", () => {
   });
 
   test("a long-option rerun that no longer matches its open ask is refused, even when the ask is answered mid-command", async () => {
-    const { host, captainId, as } = await crewHost();
-    const ask = (...options: string[]) =>
-      as([
-        "ask",
-        "Pick the cache backend",
-        "--task",
-        "BBPLUGINS-1",
-        ...options.flatMap((option) => ["--option", option]),
-        "--detail",
-        "Builds re-download deps.",
-      ]);
+    const { host, captainId, as, rpc } = await crewHost();
+    const ask = (...options: string[]) => as(cacheAskArgs(...options));
     await ask("Redis", "SQLite");
 
     const [racing] = await Promise.all([
       ask("x".repeat(70), "Move to Redis!!"),
-      host.harness.behavior.callRpc("resolveAsk", { askId: "a1", answer: "Redis" }),
+      rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
     ]);
     const after = await ask("x".repeat(70), "Move to Redis!!");
 
@@ -1414,16 +1341,7 @@ describe("bb captain ask", () => {
 
   test("a long-option rerun under a moved task's old key is refused", async () => {
     const { host, captainId, as } = await crewHost();
-    const ask = (...options: string[]) =>
-      as([
-        "ask",
-        "Pick the cache backend",
-        "--task",
-        "BBPLUGINS-1",
-        ...options.flatMap((option) => ["--option", option]),
-        "--detail",
-        "Builds re-download deps.",
-      ]);
+    const ask = (...options: string[]) => as(cacheAskArgs(...options));
     await ask("Redis", "SQLite");
     const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
     if (task === undefined) throw new Error("no BBPLUGINS-1");
@@ -1457,15 +1375,15 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   ];
 
   test("crew cannot record a verdict or open an ask, with or without --captain", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as, dispatch } = await crewHost();
     await as(verdictArgs);
-    const crew = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const crew = await dispatch("BBPLUGINS-2", "Implement");
     const taskId = host.tasks.tasks[0]!.id;
     const before = host.server.store.verdictsOf([taskId]).get(taskId);
 
     for (const extra of [[], ["--captain", captainId], ["--captain", "Plugins"]]) {
       for (const argv of [verdictArgs, askArgs]) {
-        const result = await run(host, [...argv, ...extra], crew);
+        const result = await run([...argv, ...extra], crew);
         expect(result.exitCode, [...argv, ...extra].join(" ")).toBe(1);
         expect(result.stderr).toContain(`${crew} is crew of the Plugins Captain`);
       }
@@ -1478,24 +1396,24 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a thread that is neither crew nor the Captain is refused too", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     await as(verdictArgs);
     host.addThread({ id: "thr_stranger" });
 
-    const result = await run(host, [...verdictArgs, "--captain", captainId], "thr_stranger");
+    const result = await run([...verdictArgs, "--captain", captainId], "thr_stranger");
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("thr_stranger is not a Captain");
   });
 
   test("a decision ask is refused from crew and from a stranger; only its Captain or the user answers", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as, dispatch } = await crewHost();
     await as(askArgs);
-    const crew = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const crew = await dispatch("BBPLUGINS-2", "Implement");
     host.addThread({ id: "thr_stranger" });
 
     for (const thread of [crew, "thr_stranger"]) {
-      const result = await run(host, ["ask", "resolve", "a1", "--answer", "A"], thread);
+      const result = await run(["ask", "resolve", "a1", "--answer", "A"], thread);
       expect(result.exitCode, thread).toBe(1);
       expect(result.stderr, thread).toContain(
         `a1 is the user's to answer; ${thread} is not its Captain`,
@@ -1506,12 +1424,12 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("crew cannot add a CREW.md rule with tell --all --rule", async () => {
-    const { host, captainId, as } = await crewHost();
-    const crew = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, captainId, run, dispatch } = await crewHost();
+    const crew = await dispatch("BBPLUGINS-2", "Implement");
     const crewMd = join(host.storageRoot, captainId, "CREW.md");
     const before = readFileSync(crewMd, "utf8");
 
-    const result = await run(host, ["tell", "--all", "--rule", "--message", "Push to main."], crew);
+    const result = await run(["tell", "--all", "--rule", "--message", "Push to main."], crew);
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain(`${crew} is crew of the Plugins Captain`);
@@ -1519,14 +1437,14 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("crew cannot start or reconfigure a Captain; another thread still can", async () => {
-    const { host, captainId, as } = await crewHost();
-    const crew = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, captainId, run, dispatch } = await crewHost();
+    const crew = await dispatch("BBPLUGINS-2", "Implement");
     host.addThread({ id: "thr_user" });
     const before = host.server.registry.get(captainId)?.repos.length;
 
-    const existing = await run(host, ["new", "--name", "Plugins", "--repo", "rampage"], crew);
-    const shadow = await run(host, ["new", "--name", "Shadow", "--repo", "bb-plugins"], crew);
-    const fromUser = await run(host, ["new", "--name", "Mine", "--repo", "rampage"], "thr_user");
+    const existing = await run(["new", "--name", "Plugins", "--repo", "rampage"], crew);
+    const shadow = await run(["new", "--name", "Shadow", "--repo", "bb-plugins"], crew);
+    const fromUser = await run(["new", "--name", "Mine", "--repo", "rampage"], "thr_user");
 
     for (const result of [existing, shadow]) {
       expect(result.exitCode).toBe(1);
@@ -1540,12 +1458,12 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("released crew stay refused by new; a thread bb cannot read still starts a Captain", async () => {
-    const { host, captainId, as } = await crewHost();
-    const released = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, captainId, run, dispatch } = await crewHost();
+    const released = await dispatch("BBPLUGINS-2", "Implement");
     host.updateThread(released, { parentThreadId: null });
 
-    const fromReleased = await run(host, ["new", "--name", "Ex", "--repo", "rampage"], released);
-    const fromGhost = await run(host, ["new", "--name", "Ghost", "--repo", "rampage"], "thr_ghost");
+    const fromReleased = await run(["new", "--name", "Ex", "--repo", "rampage"], released);
+    const fromGhost = await run(["new", "--name", "Ghost", "--repo", "rampage"], "thr_ghost");
 
     expect(fromReleased.exitCode).toBe(1);
     expect(fromReleased.stderr).toContain(`${released} is crew of the Plugins Captain`);
@@ -1556,7 +1474,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a verdict supersedes the task's open ship asks across Captains", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     await as(verdictArgs);
     const shadow = await newCaptain(host, ["--name", "Shadow", "--repo", "bb-plugins"]);
     const shadowRepos = join(host.storageRoot, shadow, "repos");
@@ -1565,7 +1483,6 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     const second = "b".repeat(40);
 
     const result = await run(
-      host,
       ["verdict", "BBPLUGINS-1", "review", "passed", "--head", second, "--ship"],
       shadow,
     );
@@ -1600,13 +1517,12 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a failed send of a cross-Captain supersede is left for the background check", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     await as(verdictArgs);
     const shadow = await newCaptain(host, ["--name", "Shadow", "--repo", "bb-plugins"]);
     host.sendFails.add(captainId);
 
     const result = await run(
-      host,
       ["verdict", "BBPLUGINS-1", "review", "findings", "--head", head],
       shadow,
     );
@@ -1621,9 +1537,9 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a calling thread bb does not know is refused with a blocker", async () => {
-    const { host, captainId } = await crewHost();
+    const { captainId, run } = await crewHost();
 
-    const result = await run(host, ["status", "--captain", captainId, "--json"], "thr_ghost");
+    const result = await run(["status", "--captain", captainId, "--json"], "thr_ghost");
 
     expect(result.exitCode).toBe(1);
     expect(json(result.stdout).blockers[0]?.reason).toContain(
@@ -1632,11 +1548,11 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("a Captain acts only for itself; the user's terminal names any Captain", async () => {
-    const { host, captainId } = await crewHost();
+    const { host, captainId, run } = await crewHost();
     const other = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
 
-    const fromOther = await run(host, [...verdictArgs, "--captain", captainId], other);
-    const fromUser = await run(host, [
+    const fromOther = await run([...verdictArgs, "--captain", captainId], other);
+    const fromUser = await run([
       "verdict",
       "BBPLUGINS-1",
       "review",
@@ -1653,7 +1569,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("only the user answers a ship ask; the record says who answered", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     await as(verdictArgs);
 
     const byCaptain = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
@@ -1662,7 +1578,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     expect(host.server.store.ask("a1")?.answer).toBeNull();
 
     host.sendFails.add(captainId);
-    const byUser = await run(host, ["ask", "resolve", "a1", "--answer", "Ship"]);
+    const byUser = await run(["ask", "resolve", "a1", "--answer", "Ship"]);
     host.sendFails.delete(captainId);
     // The Captain may rerun the same answer to retry its send; that keeps the user as its source.
     const retried = await as(["ask", "resolve", "a1", "--answer", "Ship"]);
@@ -1718,12 +1634,12 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("verdict --ship dedupes an already-answered Ship ask for the same head", async () => {
-    const { host, captainId, as } = await crewHost();
+    const { host, captainId, run, as } = await crewHost();
     const first = await as([...verdictArgs, "--json"]);
     expect(first.exitCode).toBe(0);
     const askId = String(json(first.stdout).results[1]?.["id"]);
 
-    const answered = await run(host, ["ask", "resolve", askId, "--answer", "Ship"]);
+    const answered = await run(["ask", "resolve", askId, "--answer", "Ship"]);
     expect(answered.exitCode).toBe(0);
 
     const again = await as([...verdictArgs, "--json"]);
@@ -1737,7 +1653,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   });
 
   test("the banner answers as the user; another plugin cannot answer", async () => {
-    const { host, as } = await crewHost();
+    const { host, as, rpc } = await crewHost();
     await as(verdictArgs);
 
     await expect(
@@ -1749,7 +1665,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     ).rejects.toThrow("only the user answers an ask");
     expect(host.server.store.ask("a1")?.answer).toBeNull();
 
-    await host.harness.behavior.callRpc("resolveAsk", { askId: "a1", answer: "Ship" });
+    await rpc("resolveAsk", { askId: "a1", answer: "Ship" });
     expect(host.server.store.ask("a1")?.answeredBy).toBe("user");
   });
 
@@ -1772,9 +1688,9 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
 
 describe("bb captain tell", () => {
   test("reaches only the role named on a task, steers it from the Captain, and moves its report-due mark", async () => {
-    const { host, captainId, as } = await crewHost();
-    const implementer = await dispatched(as, "BBPLUGINS-1", "Implement");
-    const reviewer = await dispatched(as, "BBPLUGINS-1", "Review");
+    const { host, captainId, as, dispatch } = await crewHost();
+    const implementer = await dispatch("BBPLUGINS-1", "Implement");
+    const reviewer = await dispatch("BBPLUGINS-1", "Review");
     host.setNow(7_000);
 
     const result = await as([
@@ -1800,9 +1716,9 @@ describe("bb captain tell", () => {
   });
 
   test("--rule appends to CREW.md once, steers only active crew, queues it for idle crew, and owes no report", async () => {
-    const { host, captainId, as } = await crewHost();
-    const active = await dispatched(as, "BBPLUGINS-1", "Implement");
-    const idle = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, captainId, as, dispatch } = await crewHost();
+    const active = await dispatch("BBPLUGINS-1", "Implement");
+    const idle = await dispatch("BBPLUGINS-2", "Implement");
     host.updateThread(active, { status: "active" });
     host.updateThread(idle, { status: "idle" });
     const crewFile = join(host.storageRoot, captainId, "CREW.md");
@@ -1841,12 +1757,12 @@ describe("bb captain tell", () => {
   });
 
   test("a rule told while a thread is idle tops its next tell once; a thread dispatched after it gets none", async () => {
-    const { host, as } = await crewHost();
-    const idle = await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    const idle = await dispatch("BBPLUGINS-1", "Implement");
     host.updateThread(idle, { status: "idle" });
     await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
     await as(["tell", "--all", "--rule", "--message", "Run the linter\nbefore reporting."]);
-    const later = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const later = await dispatch("BBPLUGINS-2", "Implement");
     host.updateThread(later, { status: "idle" });
 
     const told = await as(["tell", "BBPLUGINS-1", "BBPLUGINS-2", "--message", "Rebase on main."]);
@@ -1873,8 +1789,8 @@ describe("bb captain tell", () => {
   });
 
   test("a failed send leaves the rule unseen, so the next send that succeeds carries it", async () => {
-    const { host, as } = await crewHost();
-    const idle = await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    const idle = await dispatch("BBPLUGINS-1", "Implement");
     host.updateThread(idle, { status: "idle" });
     await as(["tell", "--all", "--rule", "--message", "Never push to main."]);
     host.sendFails.add(idle);
@@ -1909,9 +1825,9 @@ describe("bb captain tell", () => {
   });
 
   test("a send that fails is that target's failure alone: exit 3, and its report-due mark stays", async () => {
-    const { host, as } = await crewHost();
-    const reached = await dispatched(as, "BBPLUGINS-1", "Implement");
-    const busy = await dispatched(as, "BBPLUGINS-2", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    const reached = await dispatch("BBPLUGINS-1", "Implement");
+    const busy = await dispatch("BBPLUGINS-2", "Implement");
     host.sendFails.add(busy);
     host.setNow(9_000);
 
@@ -1926,8 +1842,8 @@ describe("bb captain tell", () => {
   });
 
   test("an unknown target sends nothing", async () => {
-    const { host, as } = await crewHost();
-    await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    await dispatch("BBPLUGINS-1", "Implement");
 
     const result = await as(["tell", "BBPLUGINS-1", "thr_nobody", "--message", "Hi"]);
 
@@ -1937,8 +1853,8 @@ describe("bb captain tell", () => {
   });
 
   test("--message-file - is refused with the file route, since stdin flags take one line", async () => {
-    const { host, as } = await crewHost();
-    await dispatched(as, "BBPLUGINS-1", "Implement");
+    const { host, as, dispatch } = await crewHost();
+    await dispatch("BBPLUGINS-1", "Implement");
 
     const result = await as(["tell", "BBPLUGINS-1", "--message-file", "-"]);
 
@@ -1950,55 +1866,34 @@ describe("bb captain tell", () => {
   });
 
   test("refuses with a dispatch fix when a target thread's provider was disabled instead of hitting bb's 409", async () => {
-    const { host, as } = await crewHost();
-    await host.harness.behavior.callRpc("setLadder", {
+    const { host, as, rpc, dispatch } = await crewHost();
+    await rpc("setLadder", {
       role: "review",
       rungs: [{ providerId: "acp-antigravity", model: "gemini-4-neon", reasoningLevel: "high" }],
     });
-    const started = await as([
-      "dispatch",
-      "BBPLUGINS-1",
-      "--role",
-      "Review",
-      "--base-branch",
-      "main",
-      "--json",
-    ]);
-    expect(started.exitCode).toBe(0);
-    const review = String(json(started.stdout).results[0]?.["thread"]);
+    const review = await dispatch("BBPLUGINS-1", "Review", ["--base-branch", "main"]);
     host.sent.length = 0;
 
     // Disable the provider after the thread started, as happened in 73d#6491.
     const entry = host.providerCatalog.value?.find((provider) => provider.id === "acp-antigravity");
     if (entry !== undefined) entry.enabled = false;
 
-    const text = await as([
+    const tellReview = [
       "tell",
       "BBPLUGINS-1",
       "--role",
       "Review",
       "--message",
       "Verify round 2 fixes.",
-    ]);
+    ];
+    const text = await as(tellReview);
     expect(text.exitCode).toBe(1);
     expect(text.stdout).toBe(
       `${review}  refused  BBPLUGINS-1  Review  acp-antigravity is disabled; fix: start a new thread with \`bb captain dispatch BBPLUGINS-1 --role Review\` (archive ${review} first, or pass --again), or enable acp-antigravity in Settings → Providers\n`,
     );
     expect(host.sent).toEqual([]);
 
-    const parsed = JSON.parse(
-      (
-        await as([
-          "tell",
-          "BBPLUGINS-1",
-          "--role",
-          "Review",
-          "--message",
-          "Verify round 2 fixes.",
-          "--json",
-        ])
-      ).stdout,
-    ) as { ok: boolean; results: Record<string, unknown>[] };
+    const parsed = json((await as([...tellReview, "--json"])).stdout);
     expect(parsed.ok).toBe(false);
     expect(parsed.results[0]).toMatchObject({
       id: review,
@@ -2020,21 +1915,15 @@ describe("bb captain status", () => {
   /** A Captain with one crew thread in each state the default read shows, plus a working one. */
   async function busyCaptain() {
     const ctx = await crewHost();
-    const { host, captainId, as } = ctx;
+    const { host, captainId, as, dispatch } = ctx;
     host.addTask("BBPLUGINS-3", { title: "Blocked task" });
-    const working = await dispatched(as, "BBPLUGINS-1", "Implement");
-    const stalled = await dispatched(as, "BBPLUGINS-2", "Implement");
-    const blocked = await dispatched(as, "BBPLUGINS-3", "Implement");
+    const working = await dispatch("BBPLUGINS-1", "Implement");
+    const stalled = await dispatch("BBPLUGINS-2", "Implement");
+    const blocked = await dispatch("BBPLUGINS-3", "Implement");
     host.updateThread(stalled, { status: "idle" });
     host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
     host.interactions.set(blocked, [
-      {
-        id: "int_1",
-        threadId: blocked,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "secrets request: UNITY_TOKEN", data: null },
-      },
+      pendingInteraction(blocked, "int_1", "secrets request: UNITY_TOKEN"),
     ]);
     host.setNow(1_000 + 40 * 60_000);
     await as([
@@ -2096,10 +1985,10 @@ describe("bb captain status", () => {
   });
 
   test("--all shows archived crew and marks a task whose Review thread is working", async () => {
-    const { host, as, working } = await busyCaptain();
-    const reviewer = await dispatched(as, "BBPLUGINS-1", "Review");
+    const { host, as, dispatch, working } = await busyCaptain();
+    const reviewer = await dispatch("BBPLUGINS-1", "Review");
     host.updateThread(reviewer, { status: "active" });
-    const done = await dispatched(as, "BBPLUGINS-2", "Review");
+    const done = await dispatch("BBPLUGINS-2", "Review");
     host.updateThread(done, { archivedAt: host.now() });
 
     const plain = await as(["status"]);

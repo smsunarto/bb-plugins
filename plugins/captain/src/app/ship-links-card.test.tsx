@@ -1,29 +1,26 @@
 // @vitest-environment jsdom
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import type { QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
-import { sourceControlReviewUrl, toShipPreview, type ShipSummary } from "../contract/ship.ts";
+import { sourceControlReviewUrl, type ShipSummary } from "../contract/ship.ts";
+import {
+  SHIP_HEAD as HEAD,
+  loadCaptainSlots,
+  makeShipAsk,
+  makeShipSummary,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+const { banner } = await loadCaptainSlots();
 
 const CAPTAIN = "thr_captain1";
 const CAPTAIN_PROJECT = "proj_captain_home";
 const OTHER_SPLIT_PROJECT = "proj_other_split";
-const HEAD = "a".repeat(40);
-const MERGE_BASE = "b".repeat(40);
 
 afterEach(cleanup);
 
-function makeSummary(overrides: Partial<ShipSummary> = {}): ShipSummary {
-  return {
-    path: "pr",
-    head: HEAD,
-    mergeBase: MERGE_BASE,
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
+const makeSummary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
+  makeShipSummary({
     crewBranch: "scott/bbp-185",
     pr: {
       number: 297,
@@ -35,11 +32,8 @@ function makeSummary(overrides: Partial<ShipSummary> = {}): ShipSummary {
       headBranch: "scott/bbp-185",
       headOwner: "smsunarto",
     },
-    verdict: "passed",
     reviewRounds: 1,
-    note: null,
     commits: [{ sha: HEAD, subject: "feat(captain): add ship-ask links" }],
-    commitsTruncated: false,
     files: [
       {
         path: "plugins/captain/src/app/ship-links-card.tsx",
@@ -50,25 +44,10 @@ function makeSummary(overrides: Partial<ShipSummary> = {}): ShipSummary {
         binary: false,
       },
     ],
-    filesTruncated: false,
     totalAdditions: 120,
     totalDeletions: 0,
-    checks: {
-      status: "passed",
-      passed: 3,
-      pending: 0,
-      failed: 0,
-      total: 3,
-      items: [{ name: "Test", state: "passed", url: null }],
-    },
-    checksCapturedAt: Date.now() - 10_000,
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
     ...overrides,
-  };
-}
+  });
 
 function renderShipBanner(options: {
   summary: ShipSummary | null;
@@ -77,38 +56,18 @@ function renderShipBanner(options: {
   pendingReview?: boolean;
 }) {
   const summary = options.summary;
-  const item: QueueItem = {
-    kind: "ask",
-    key: "ask:a1",
-    id: "a1",
-    askKind: "ship",
+  const item = makeShipAsk(summary, {
     text: "Ship BBP-185?",
-    detail: "Review passed.",
-    options: ["Ship", "Hold"],
     task: "BBP-185",
-    since: Date.now() - 60_000,
-    answer: null,
-    head: HEAD,
-    verdict: "passed",
-    shipPath: summary?.path ?? "pr",
-    ship: summary === null ? null : toShipPreview(summary),
     captainProjectId: CAPTAIN_PROJECT,
-    snoozedUntil: null,
-    skipOrder: null,
     ...options.itemOverrides,
-  };
-  return renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    context: {
-      projectId: options.routeProjectId ?? OTHER_SPLIT_PROJECT,
-      threadId: CAPTAIN,
-    },
-    openUrl: () => true,
+  });
+  return renderCaptainBanner(banner, {
+    threadId: CAPTAIN,
+    captains: [CAPTAIN],
+    asks: [item],
+    context: { projectId: options.routeProjectId ?? OTHER_SPLIT_PROJECT, threadId: CAPTAIN },
     rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: [item] }),
-      crew: () => ({ items: [] }),
       shipReview: () =>
         options.pendingReview
           ? new Promise(() => {})
@@ -117,7 +76,7 @@ function renderShipBanner(options: {
               unavailableReason: summary === null ? "ship snapshot unavailable" : null,
             },
     },
-  });
+  }).slot;
 }
 
 describe("the ship ask's links in its action row", () => {

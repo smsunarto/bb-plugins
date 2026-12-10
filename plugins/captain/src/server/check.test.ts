@@ -5,7 +5,7 @@ import { REFUSED_MAX_ATTEMPTS, STALL_WAKE_AFTER_MS } from "./check.ts";
 import { fingerprint } from "./served.ts";
 import { COMMAND_ALLOWANCE_MS } from "./status.ts";
 import { NOTICE } from "./store.ts";
-import { captainHost, deferred, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, deferred, type CaptainHost } from "../../test/test-host.ts";
 
 const MINUTE = 60_000;
 
@@ -14,18 +14,17 @@ const run = (host: CaptainHost, argv: string[], threadId?: string) =>
 
 /** A Captain over bb-plugins with two tasks; its clock starts at 1s. */
 async function checkHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+  const session = await captainSession({
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images" },
+      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+    ],
+  });
+  const { host, captainId, as, dispatch } = session;
   host.pushes.length = 0;
-  const as = (argv: string[]) => run(host, argv, captainId);
   /** Dispatch one role, then let its first turn end: the thread is idle and owes a report. */
   async function idleCrew(key: string, role = "Implement"): Promise<string> {
-    const result = await as(["dispatch", key, "--role", role, "--json"]);
-    if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}`);
-    const parsed = JSON.parse(result.stdout) as { results: { thread: string }[] };
-    const thread = parsed.results[0]?.thread ?? "";
+    const thread = await dispatch(key, role);
     host.updateThread(thread, { status: "idle" });
     return thread;
   }
@@ -42,7 +41,7 @@ async function checkHost() {
         rows: { id: string; state: string; thread: string | null; note: string }[];
       }
     ).rows;
-  return { host, captainId, as, idleCrew, passAt, rows };
+  return { ...session, idleCrew, passAt, rows };
 }
 
 describe("the stall wake", () => {
@@ -513,8 +512,7 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
   });
 
   test("poke() debounces a burst of crew thread events into one follow-up pass", async () => {
-    const host = await captainHost({ pokeDebounceMs: 40 });
-    const captainId = await newCaptain(host);
+    const { host, captainId } = await captainSession({ pokeDebounceMs: 40 });
     const service = host.harness.behavior.runService("check");
     try {
       // Wait for initial pass to settle into idle sleep.

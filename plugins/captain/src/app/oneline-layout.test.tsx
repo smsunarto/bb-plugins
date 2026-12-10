@@ -19,11 +19,18 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
-import { captainContract, type AdoptOptions } from "../contract/rpc.ts";
-import { toShipPreview } from "../contract/ship.ts";
+import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
+import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
+import {
+  loadCaptainSlots,
+  makeShipAsk,
+  makeShipSummary,
+  makeTaskItem,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 import {
   access,
   ask,
@@ -97,12 +104,13 @@ window.matchMedia = ((query: string) => ({
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const require = createRequire(import.meta.url);
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
-const tab = app.tabs.find((each) => each.id === "overview")!;
-const crewModels = app.settingsSections.find((each) => each.id === "crew-models")!;
-const captainIcons = app.settingsSections.find((each) => each.id === "captain-icons")!;
-const overlay = app.appOverlays.find((each) => each.id === "adopt")!;
+const {
+  banner,
+  overview: tab,
+  crewModels,
+  captainIcons,
+  adoptOverlay: overlay,
+} = await loadCaptainSlots();
 
 const sdk = {
   experimental_rpcContract: captainContract,
@@ -813,5 +821,391 @@ describe("the probe and the ship title's More", () => {
     expect(result!.text).toBe(OFF_BY_ONE);
     expect(result!.scrollWidth).toBe(result!.clientWidth + 1);
     expect(result!.clipped).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// In-progress phone row layout & 44px touch targets (folded from in-progress-layout.test.tsx)
+// ---------------------------------------------------------------------------
+describe("in-progress phone row layout", () => {
+  const pr = (number: number) => ({
+    number,
+    url: `https://github.com/smsunarto/bb-plugins/pull/${number}`,
+  });
+  const IP_TASKS: CaptainTaskItem[] = [
+    makeTaskItem({
+      key: "GAMESTUDIO-137",
+      title: TASK_TITLE,
+      status: "in_review",
+      ready: true,
+      crew: { threadId: "thr_a", role: "Implement", state: "idle", since: NOW, reportedAt: NOW },
+      pullRequests: [pr(1234), pr(1235)],
+      updatedAt: NOW,
+    }),
+    makeTaskItem({
+      key: "GAMESTUDIO-138",
+      title: TASK_TITLE,
+      status: "in_review",
+      ready: true,
+      crew: null,
+      pullRequests: [pr(1236)],
+      updatedAt: NOW,
+    }),
+    makeTaskItem({
+      key: "GAMESTUDIO-139",
+      title: TASK_TITLE,
+      crew: {
+        threadId: "thr_c",
+        role: "Implement",
+        state: "idle",
+        since: NOW - 6 * DAY,
+        reportedAt: NOW - 6 * DAY,
+      },
+      updatedAt: NOW,
+    }),
+    makeTaskItem({
+      key: "GAMESTUDIO-140",
+      title: TASK_TITLE,
+      status: "in_review",
+      crew: { threadId: "thr_d", role: "Review", state: "working", since: NOW - 3_725_000 },
+      updatedAt: NOW,
+    }),
+    makeTaskItem({
+      key: "GAMESTUDIO-141",
+      title: TASK_TITLE,
+      crew: { threadId: "thr_e", role: "Implement", state: "needs-input" },
+      updatedAt: NOW,
+    }),
+    makeTaskItem({ key: "GAMESTUDIO-142", title: TASK_TITLE, crew: null, updatedAt: NOW }),
+  ];
+  const LONG_KEY_TASKS: CaptainTaskItem[] = [
+    makeTaskItem({
+      key: "WORKSPACEMOBILEAPP-1234",
+      title: TASK_TITLE,
+      crew: {
+        threadId: "thr_f",
+        role: "Implement",
+        state: "idle",
+        since: NOW - 6 * DAY,
+        reportedAt: NOW - 6 * DAY,
+      },
+      updatedAt: NOW,
+    }),
+    makeTaskItem({
+      key: "WORKSPACEMOBILEAPP-1235",
+      title: TASK_TITLE,
+      status: "in_review",
+      crew: { threadId: "thr_g", role: "Review", state: "working", since: NOW - 43_500_000 },
+      updatedAt: NOW,
+    }),
+  ];
+
+  async function renderList(tasks: CaptainTaskItem[]): Promise<string> {
+    const { slot } = renderCaptainBanner(banner, { tasks });
+    const list = await slot.findByTestId("captain-in-progress-list");
+    const html = list.outerHTML;
+    slot.unmount();
+    cleanup();
+    return html;
+  }
+
+  let listHtml = "";
+  let longKeyHtml = "";
+  let listCss = "";
+  beforeAll(async () => {
+    listHtml = await renderList(IP_TASKS);
+    longKeyHtml = await renderList(LONG_KEY_TASKS);
+    listCss =
+      (await compileCss(listHtml + longKeyHtml)) +
+      readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
+  }, 120_000);
+
+  async function measureRows(width: number, list = listHtml) {
+    const context = await browser.newContext({
+      viewport: { width: width + 32, height: 900 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    try {
+      const page = await context.newPage();
+      await page.setContent(
+        `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${listCss}${TOUCH_TYPE}</style></head>
+         <body style="margin:0;padding:16px;font-family:sans-serif">
+           <div style="width:${width}px" data-bb-plugin="captain">${list}</div>
+         </body></html>`,
+      );
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      return await page.evaluate(() =>
+        [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map((li) => {
+          const box = li.getBoundingClientRect();
+          const line = li.querySelector("[data-testid=captain-task-row-line]")!;
+          const [key, title] = [...line.children] as HTMLElement[];
+          const probe = document.createElement("span");
+          probe.style.font = getComputedStyle(title!).font;
+          probe.style.whiteSpace = "pre";
+          probe.style.position = "absolute";
+          probe.textContent = title!.textContent!.slice(0, 10);
+          document.body.append(probe);
+          const titlePrefixWidth = probe.getBoundingClientRect().width;
+          probe.remove();
+          const parts = [...li.children].filter((child) => {
+            const rect = child.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          });
+          const boxes = [...parts, key!, title!].map((child) => child.getBoundingClientRect());
+          const crewButton = [...li.querySelectorAll("button")].find((button) =>
+            (button.getAttribute("aria-label") ?? "").endsWith(" thread"),
+          );
+          const crewRect = crewButton?.getBoundingClientRect();
+          const smallTargets = [...li.querySelectorAll("a, button")]
+            .filter((target) => {
+              const rect = target.getBoundingClientRect();
+              return (
+                (rect.width > 0 || rect.height > 0) && (rect.width < 43.5 || rect.height < 43.5)
+              );
+            })
+            .map((target) => {
+              const rect = target.getBoundingClientRect();
+              return `${target.textContent} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+            });
+          return {
+            key: key!.textContent!,
+            height: box.height,
+            sharedBand:
+              Math.min(...boxes.map((rect) => rect.bottom)) -
+              Math.max(...boxes.map((rect) => rect.top)),
+            crew:
+              crewButton === undefined || crewRect === undefined || crewRect.width === 0
+                ? null
+                : {
+                    width: crewRect.width,
+                    height: crewRect.height,
+                    name: crewButton.getAttribute("aria-label")!,
+                    title: crewButton.getAttribute("title")!,
+                  },
+            overflow: li.scrollWidth - li.clientWidth,
+            keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
+            titleWidth: title!.getBoundingClientRect().width,
+            titlePrefixWidth,
+            smallTargets,
+          };
+        }),
+      );
+    } finally {
+      await context.close();
+    }
+  }
+
+  function expectReadableRows(
+    rows: Awaited<ReturnType<typeof measureRows>>,
+    tasks: CaptainTaskItem[],
+  ): void {
+    expect(rows.map((row) => row.key)).toEqual(tasks.map((each) => each.key));
+    for (const [index, row] of rows.entries()) {
+      expect(row.sharedBand, `${row.key} sits on one line`).toBeGreaterThan(4);
+      expect(row.height, `${row.key} is one 44px row`).toBeLessThan(50);
+      expect(row.overflow, `${row.key} overflows its row`).toBeLessThanOrEqual(0);
+      expect(row.keyClipped, `${row.key} key is whole`).toBe(false);
+      expect(
+        row.titleWidth,
+        `${row.key} title shows its first ten characters (${row.titlePrefixWidth}px)`,
+      ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
+      expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
+      if (tasks[index]!.crew === null) continue;
+      expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
+      expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
+      expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
+    }
+  }
+
+  test.each([
+    ["320px phone", 288],
+    ["iPhone SE", 343],
+    ["iPhone 16", 361],
+    ["iPhone 17 Pro Max", 408],
+  ] as const)(
+    "on a %s every in-progress row is one line with a readable title and 44px targets",
+    async (_label, width) => {
+      expectReadableRows(await measureRows(width), IP_TASKS);
+    },
+    60_000,
+  );
+
+  test.each([
+    ["iPhone SE", 343],
+    ["iPhone 16", 361],
+  ] as const)(
+    "on a %s a long key keeps ten title characters and the state label gives way",
+    async (_label, width) => {
+      expectReadableRows(await measureRows(width, longKeyHtml), LONG_KEY_TASKS);
+    },
+    60_000,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Ship ask loading placeholder heights (folded from ship-ask-heights.test.tsx)
+// ---------------------------------------------------------------------------
+describe("ship ask placeholders reserve the loaded height", () => {
+  afterEach(() => cleanup());
+
+  const heightSummary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
+    makeShipSummary({
+      commits: [
+        { sha: "c".repeat(40), subject: "feat(captain): flatten" },
+        { sha: "d".repeat(40), subject: "test(captain): heights" },
+      ],
+      files: Array.from({ length: 3 }, (_, index) => ({
+        path: `src/f${index}.ts`,
+        previousPath: null,
+        status: "modified" as const,
+        additions: 1,
+        deletions: 1,
+        binary: false,
+      })),
+      totalAdditions: 3,
+      totalDeletions: 3,
+      checks: { status: "passed", passed: 1, pending: 0, failed: 0, total: 1, items: [] },
+      ...overrides,
+    });
+
+  async function askMarkup(
+    data: ShipSummary,
+    state: "loading" | "loaded",
+    cached: boolean,
+  ): Promise<string> {
+    const item = makeShipAsk(cached ? data : null, {
+      text: "Ship BBP-282: Heights",
+      shipPath: data.path,
+    });
+    const review = (): ShipReviewResult | Promise<ShipReviewResult> =>
+      state === "loading"
+        ? new Promise<never>(() => {})
+        : { summary: data, unavailableReason: null };
+    const { slot } = renderCaptainBanner(banner, {
+      asks: [item],
+      context: { projectId: "proj_home", threadId: CAPTAIN },
+      rpc: { shipReview: review },
+    });
+    const el = await slot.findByTestId("captain-ship-ask");
+    if (state === "loaded") {
+      await waitFor(() =>
+        expect(el.querySelector("[data-testid=ship-work-summary]")).not.toBeNull(),
+      );
+      if (data.files.length > 0) await slot.findByText("feat(captain): flatten");
+    } else if (!cached) {
+      await slot.findByTestId("ship-loading");
+    } else {
+      await slot.findByTestId("ship-worklist-skeleton");
+    }
+    const html = el.outerHTML;
+    cleanup();
+    return html;
+  }
+
+  type Device = { name: string; width: number; height: number; touch: boolean; askWidth: number };
+  const PHONE: Device = {
+    name: "phone touch",
+    width: 393,
+    height: 852,
+    touch: true,
+    askWidth: 341,
+  };
+  const LANDSCAPE: Device = {
+    name: "landscape touch",
+    width: 844,
+    height: 390,
+    touch: true,
+    askWidth: 760,
+  };
+  const DESKTOP: Device = {
+    name: "desktop mouse",
+    width: 1280,
+    height: 900,
+    touch: false,
+    askWidth: 720,
+  };
+  const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
+
+  async function layOut<T = undefined>(
+    device: Device,
+    html: string,
+    probeFn?: () => T,
+  ): Promise<{ height: number; probe: T | undefined }> {
+    const context = await browser.newContext(
+      device.touch
+        ? {
+            viewport: { width: device.width, height: device.height },
+            hasTouch: true,
+            isMobile: true,
+            deviceScaleFactor: 3,
+          }
+        : { viewport: { width: device.width, height: device.height } },
+    );
+    try {
+      const page = await context.newPage();
+      await page.setContent(
+        `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await compileCss(html)}</style><style>${CONTROLS_CSS}</style><div style="width:${device.askWidth}px;font-family:sans-serif">${html}</div>`,
+      );
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(device.touch);
+      const height = await page.evaluate(
+        () =>
+          document.querySelector("[data-testid=captain-ship-ask]")!.getBoundingClientRect().height,
+      );
+      return { height, probe: probeFn === undefined ? undefined : await page.evaluate(probeFn) };
+    } finally {
+      await context.close();
+    }
+  }
+
+  test.each([
+    ["a PR", heightSummary()],
+    ["a direct ship", heightSummary({ path: "direct", pr: null })],
+  ])(
+    "%s without a cached preview: the phone placeholder matches the loaded ask",
+    async (_name, data) => {
+      const loading = await askMarkup(data, "loading", false);
+      const loaded = await askMarkup(data, "loaded", false);
+      const reserved = await layOut(PHONE, loading);
+      const drawn = await layOut(PHONE, loaded);
+      expect(reserved.height).toBeGreaterThan(100);
+      expect(Math.abs(reserved.height - drawn.height), PHONE.name).toBeLessThanOrEqual(1);
+    },
+  );
+
+  test("a cached preview's commit and file placeholders match the loaded lists, on touch and mouse", async () => {
+    const data = heightSummary();
+    const loading = await askMarkup(data, "loading", true);
+    const loaded = await askMarkup(data, "loaded", true);
+    for (const device of [LANDSCAPE, DESKTOP, PHONE]) {
+      const reserved = await layOut(device, loading);
+      const drawn = await layOut(device, loaded);
+      expect(Math.abs(reserved.height - drawn.height), device.name).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("landscape touch: Show all sits inside its heading and clears the first file row", async () => {
+    const files = Array.from({ length: 8 }, (_, index) => ({
+      path: `src/f${index}.ts`,
+      previousPath: null,
+      status: "modified" as const,
+      additions: 1,
+      deletions: 1,
+      binary: false,
+    }));
+    const loaded = await askMarkup(heightSummary({ files }), "loaded", true);
+    const { probe: result } = await layOut(LANDSCAPE, loaded, () => {
+      const list = document.querySelector("[data-testid=ship-files]")!;
+      const heading = list.firstElementChild!.getBoundingClientRect();
+      const toggle = list.firstElementChild!.querySelector("button")!.getBoundingClientRect();
+      const firstRow = list.querySelector("ul button")!.getBoundingClientRect();
+      return {
+        toggleHeight: toggle.height,
+        inside: toggle.top >= heading.top - 0.5 && toggle.bottom <= heading.bottom + 0.5,
+        clearsRow: toggle.bottom <= firstRow.top + 0.5,
+        rowHeight: firstRow.height,
+      };
+    });
+    expect(result).toEqual({ toggleHeight: 44, inside: true, clearsRow: true, rowHeight: 44 });
   });
 });

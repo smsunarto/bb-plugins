@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { routinesTag, type RoutineRun } from "../contract/routines.ts";
 import { captainContract, type RoutineRow, type SaveRoutineResult } from "../contract/rpc.ts";
+import {
+  EMPTY_DRIVE,
+  EMPTY_TASKS,
+  deferred,
+  loadCaptainSlots,
+  makeRoutine,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const tab = app.tabs.find((each) => each.id === "overview")!;
+const { overview: tab } = await loadCaptainSlots();
 
 beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
@@ -18,26 +24,48 @@ let captains = 0;
 /** A fresh Captain per test: the Routines UI state is kept per Captain for the page's life. */
 const nextCaptain = () => `thr_captain${++captains}`;
 
-const routine = (overrides: Partial<RoutineRow> = {}): RoutineRow => ({
-  id: "r1",
-  captainId: "thr_captain",
-  name: "Stalled crew sweep",
-  instruction: "Nudge each crew thread stalled over two hours.",
-  schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Berlin" },
-  automationId: "auto_1",
-  createdAt: NOW,
-  updatedAt: NOW,
-  firedAt: null,
-  deliveredAt: null,
-  when: "Every weekday at 9:00 AM",
-  automation: { enabled: true, nextRunAt: NOW + 3_600_000, lastRunAt: null },
-  automationError: null,
-  done: false,
-  missed: false,
-  lastRun: null,
-  scheduleLoading: false,
+const routine = (overrides: Partial<RoutineRow> = {}): RoutineRow =>
+  makeRoutine({
+    createdAt: NOW,
+    updatedAt: NOW,
+    automation: { enabled: true, nextRunAt: NOW + 3_600_000, lastRunAt: null },
+    ...overrides,
+  });
+
+const makeRun = (overrides: Partial<RoutineRun> = {}): RoutineRun => ({
+  id: 1,
+  routineId: "r1",
+  trigger: "test",
+  status: "sent",
+  reason: null,
+  at: REQUESTED,
   ...overrides,
 });
+
+const refusedSave = (reason: string, fix = "x", stale = false): SaveRoutineResult => ({
+  ok: false,
+  stale,
+  blockers: [{ reason, fix }],
+});
+
+async function openNewRoutine(section: HTMLElement) {
+  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
+  return within(section).findByRole("form", { name: "New routine" });
+}
+
+async function submitNewRoutine(section: HTMLElement, name: string, instruction: string) {
+  const form = await openNewRoutine(section);
+  fireEvent.change(within(form).getByLabelText("Name"), { target: { value: name } });
+  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: instruction } });
+  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  return form;
+}
+
+async function openEditRoutine(section: HTMLElement, name = "Stalled crew sweep") {
+  fireEvent.click(await within(section).findByRole("button", { name: new RegExp(name, "u") }));
+  fireEvent.click(await within(section).findByRole("button", { name: "Edit" }));
+  return within(section).findByRole("form", { name: `Edit ${name}` });
+}
 
 /** A routine as a save returns it: the view without the list's loading flag. */
 const saved = (overrides: Partial<RoutineRow>) => {
@@ -92,14 +120,8 @@ function render(
     rpc: {
       captains: () => ({ ids: [captainId] }),
       asks: () => ({ items: [] }),
-      tasks: () => ({
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-      }),
-      drive: () => ({ total: 0, truncated: false, files: [], folder: null }),
+      tasks: () => EMPTY_TASKS,
+      drive: () => EMPTY_DRIVE,
       routines: () => ({ routines: state.routines, serverTimezone: "UTC" }),
       routinePresets: () => ({ presets: PRESETS }),
       routineRuns: (input: unknown) => (log("routineRuns", input), { runs: state.runs ?? [] }),
@@ -182,15 +204,14 @@ test("an opened routine shows its instruction, when to run and last runs", async
   const { routinesSection, calls } = render(captainId, {
     routines: [routine()],
     runs: [
-      { id: 2, routineId: "r1", trigger: "test", status: "sent", reason: null, at: NOW - 60_000 },
-      {
+      makeRun({ id: 2, at: NOW - 60_000 }),
+      makeRun({
         id: 1,
-        routineId: "r1",
         trigger: "schedule",
         status: "skipped",
         reason: "previous run still queued",
         at: NOW - 86_400_000,
-      },
+      }),
     ],
   });
   const section = await routinesSection();
@@ -211,7 +232,7 @@ test("Test shows requested until its run is recorded, then that run's result", a
   const { routinesSection, slot, state } = render(captainId, {
     routines: [routine()],
     // An older test run must not count as this one's result.
-    runs: [{ id: 1, routineId: "r1", trigger: "test", status: "sent", reason: null, at: NOW }],
+    runs: [makeRun({ at: NOW })],
   });
   const section = await routinesSection();
   fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
@@ -219,29 +240,17 @@ test("Test shows requested until its run is recorded, then that run's result", a
   fireEvent.click(within(panel).getByRole("button", { name: "Test run · starts agent" }));
   const outcome = await within(panel).findByTestId("captain-routine-test");
   expect(outcome.textContent).toBe("Test requested · waiting for it to reach the Captain");
-  const other = {
-    id: 9,
-    routineId: "r1",
-    trigger: "test" as const,
-    status: "sent" as const,
-    reason: null,
-    at: REQUESTED,
-    automationRunId: "arun_other",
-  };
-  state.runs = [other, ...(state.runs ?? [])];
+  state.runs = [makeRun({ id: 9, automationRunId: "arun_other" }), ...(state.runs ?? [])];
   await slot.behavior.experimental_invalidateRpc([routinesTag(captainId)]);
   await within(panel).findByText(/Test · Sent/u, { selector: "li:nth-child(2)" });
   expect(outcome.textContent).toBe("Test requested · waiting for it to reach the Captain");
   state.runs = [
-    {
+    makeRun({
       id: 2,
-      routineId: "r1",
-      trigger: "test",
       status: "skipped",
       reason: "previous run still queued",
-      at: REQUESTED,
       automationRunId: "arun_1",
-    },
+    }),
     ...(state.runs ?? []),
   ];
   await slot.behavior.experimental_invalidateRpc([routinesTag(captainId)]);
@@ -254,15 +263,7 @@ test("Test shows requested until its run is recorded, then that run's result", a
 
 test("a Test keeps its observed outcome after newer runs replace its history row", async () => {
   const captainId = nextCaptain();
-  const observed: RoutineRun = {
-    id: 1,
-    routineId: "r1",
-    trigger: "test",
-    status: "sent",
-    reason: null,
-    at: REQUESTED,
-    automationRunId: "arun_1",
-  };
+  const observed = makeRun({ automationRunId: "arun_1" });
   const { routinesSection, slot, state } = render(captainId, {
     routines: [routine()],
     runs: [observed],
@@ -272,14 +273,15 @@ test("a Test keeps its observed outcome after newer runs replace its history row
   const panel = await within(section).findByTestId("captain-routine-panel");
   fireEvent.click(within(panel).getByRole("button", { name: "Test run · starts agent" }));
   await within(panel).findByText(/^Test sent/u);
-  state.runs = Array.from({ length: 5 }, (_, index) => ({
-    ...observed,
-    id: index + 2,
-    at: REQUESTED + index + 1,
-    automationRunId: `arun_${index + 2}`,
-    status: "skipped",
-    reason: `newer run ${index + 1}`,
-  }));
+  state.runs = Array.from({ length: 5 }, (_, index) =>
+    makeRun({
+      id: index + 2,
+      at: REQUESTED + index + 1,
+      automationRunId: `arun_${index + 2}`,
+      status: "skipped",
+      reason: `newer run ${index + 1}`,
+    }),
+  );
   await slot.behavior.experimental_invalidateRpc([routinesTag(captainId)]);
   await within(panel).findByText(/Skipped: newer run 5/u);
   expect(within(panel).getByTestId("captain-routine-test").textContent).toMatch(/^Test sent/u);
@@ -299,22 +301,15 @@ test("reopening Routines finds the requested Test outside the visible history", 
   const toggle = within(section).getByRole("button", { name: /^Routines/u });
   fireEvent.click(toggle);
   expect(within(section).queryByTestId("captain-routine-test")).toBeNull();
-  const completed: RoutineRun = {
-    id: 1,
-    routineId: "r1",
-    trigger: "test",
-    status: "sent",
-    reason: null,
-    at: REQUESTED,
-    automationRunId: "arun_1",
-  };
-  state.runs = Array.from({ length: 5 }, (_, index) => ({
-    ...completed,
-    id: index + 2,
-    at: REQUESTED + index + 1,
-    automationRunId: `arun_${index + 2}`,
-    status: "skipped",
-  }));
+  const completed = makeRun({ automationRunId: "arun_1" });
+  state.runs = Array.from({ length: 5 }, (_, index) =>
+    makeRun({
+      id: index + 2,
+      at: REQUESTED + index + 1,
+      automationRunId: `arun_${index + 2}`,
+      status: "skipped",
+    }),
+  );
   state.testRuns = [completed, ...state.runs];
   fireEvent.click(toggle);
   await within(section).findByText(/^Test sent/u);
@@ -381,10 +376,7 @@ test("Edit prefills the routine, shows a custom cron in words as typed, and save
     when: "Monthly on the 1st at 8:30 AM",
   });
   const { routinesSection, calls } = render(captainId, { routines: [custom] });
-  const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
-  fireEvent.click(await within(section).findByRole("button", { name: "Edit" }));
-  const form = await within(section).findByRole("form", { name: "Edit Stalled crew sweep" });
+  const form = await openEditRoutine(await routinesSection());
   expect((within(form).getByLabelText("Time zone") as HTMLInputElement).value).toBe("Asia/Tokyo");
   const cron = within(form).getByLabelText("Cron") as HTMLInputElement;
   expect(cron.value).toBe("30 8 1 * *");
@@ -412,23 +404,12 @@ test("Edit prefills the routine, shows a custom cron in words as typed, and save
 test("a refused save shows the server's reasons and keeps what was typed", async () => {
   const { routinesSection } = render(nextCaptain(), {
     routines: [routine()],
-    save: () => ({
-      ok: false,
-      stale: false,
-      blockers: [
-        { reason: 'routine r1 is already named "Stalled crew sweep"', fix: "pick another --name" },
-      ],
-    }),
+    save: () =>
+      refusedSave('routine r1 is already named "Stalled crew sweep"', "pick another --name"),
   });
   const section = await routinesSection();
   await within(section).findByText("Stalled crew sweep");
-  fireEvent.click(within(section).getByRole("button", { name: "New routine" }));
-  const form = await within(section).findByRole("form", { name: "New routine" });
-  fireEvent.change(within(form).getByLabelText("Name"), {
-    target: { value: "Stalled crew sweep" },
-  });
-  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: "Again." } });
-  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  const form = await submitNewRoutine(section, "Stalled crew sweep", "Again.");
   const alert = await within(form).findByRole("alert");
   expect(alert.textContent).toBe('Not saved · routine r1 is already named "Stalled crew sweep"');
   expect((within(form).getByLabelText("Name") as HTMLInputElement).value).toBe(
@@ -437,20 +418,13 @@ test("a refused save shows the server's reasons and keeps what was typed", async
 });
 
 test("collapsing Routines while saving keeps the restored draft locked", async () => {
-  let finish = (_result: SaveRoutineResult) => {};
-  const pending = new Promise<SaveRoutineResult>((resolve) => {
-    finish = resolve;
-  });
+  const pending = deferred<SaveRoutineResult>();
   const { routinesSection, calls } = render(nextCaptain(), {
     routines: [routine()],
-    save: () => pending,
+    save: () => pending.promise,
   });
   const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
-  const form = await within(section).findByRole("form", { name: "New routine" });
-  fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "New sweep" } });
-  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: "Sweep" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  await submitNewRoutine(section, "New sweep", "Sweep");
   const toggle = within(section).getByRole("button", { name: /^Routines/u });
   fireEvent.click(toggle);
   fireEvent.click(toggle);
@@ -462,7 +436,7 @@ test("collapsing Routines while saving keeps the restored draft locked", async (
     );
     expect(calls.filter((call) => call.method === "saveRoutine")).toHaveLength(1);
   } finally {
-    finish({ ok: true, routine: saved({ id: "r9", name: "New sweep" }) });
+    pending.resolve({ ok: true, routine: saved({ id: "r9", name: "New sweep" }) });
   }
   await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
 });
@@ -470,9 +444,10 @@ test("collapsing Routines while saving keeps the restored draft locked", async (
 test("the form keeps its text, focus and caret when bb remounts the tab", async () => {
   const captainId = nextCaptain();
   const first = render(captainId, { routines: [] });
-  const section = await first.routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
-  const instruction = (await within(section).findByLabelText("Instruction")) as HTMLTextAreaElement;
+  await openNewRoutine(await first.routinesSection());
+  const instruction = (await within(await first.routinesSection()).findByLabelText(
+    "Instruction",
+  )) as HTMLTextAreaElement;
   instruction.focus();
   fireEvent.change(instruction, { target: { value: "Half typed" } });
   instruction.setSelectionRange(4, 4);
@@ -492,19 +467,19 @@ test("a closed row shows its last run, a failure in red", async () => {
   const { routinesSection } = render(nextCaptain(), {
     routines: [
       routine({
-        lastRun: {
+        lastRun: makeRun({
           id: 3,
-          routineId: "r1",
           trigger: "schedule",
           status: "skipped",
           reason: "previous run still queued",
           at: NOW - 60_000,
-        },
+        }),
       }),
     ],
   });
-  const section = await routinesSection();
-  await within(section).findByText(/^Last run .* · Skipped: previous run still queued$/u);
+  await within(await routinesSection()).findByText(
+    /^Last run .* · Skipped: previous run still queued$/u,
+  );
 });
 
 test("a refused switch says why under the closed row", async () => {
@@ -529,10 +504,7 @@ test("editing a one-shot's name sends its stored time back to the millisecond", 
   const { routinesSection, calls } = render(captainId, {
     routines: [routine({ schedule: { at }, when: "Once" })],
   });
-  const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
-  fireEvent.click(await within(section).findByRole("button", { name: "Edit" }));
-  const form = await within(section).findByRole("form", { name: "Edit Stalled crew sweep" });
+  const form = await openEditRoutine(await routinesSection());
   fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Renamed" } });
   fireEvent.click(within(form).getByRole("button", { name: "Save" }));
   await waitFor(() =>
@@ -559,16 +531,10 @@ test("a stale edit is refused with Reload, which starts again from the routine a
   const captainId = nextCaptain();
   const { routinesSection, calls, state, slot } = render(captainId, {
     routines: [routine()],
-    save: () => ({
-      ok: false,
-      stale: true,
-      blockers: [{ reason: "this routine changed elsewhere", fix: "reload" }],
-    }),
+    save: () => refusedSave("this routine changed elsewhere", "reload", true),
   });
   const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: /Stalled crew sweep/u }));
-  fireEvent.click(await within(section).findByRole("button", { name: "Edit" }));
-  const form = await within(section).findByRole("form", { name: "Edit Stalled crew sweep" });
+  const form = await openEditRoutine(section);
   fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Renamed" } });
   fireEvent.click(within(form).getByRole("button", { name: "Save" }));
   await waitFor(() =>
@@ -591,22 +557,18 @@ test("a stale edit is refused with Reload, which starts again from the routine a
 });
 
 test("a save that finishes after its draft was replaced leaves the new draft alone", async () => {
-  let finish: (result: SaveRoutineResult) => void = () => {};
+  const pending = deferred<SaveRoutineResult>();
   const { routinesSection } = render(nextCaptain(), {
     routines: [],
-    save: () => new Promise<SaveRoutineResult>((resolve) => (finish = resolve)),
+    save: () => pending.promise,
   });
   const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
-  let form = await within(section).findByRole("form", { name: "New routine" });
-  fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Draft A" } });
-  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: "A" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  let form = await submitNewRoutine(section, "Draft A", "A");
   fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
   fireEvent.click(within(section).getAllByRole("button", { name: "New routine" })[0]!);
   form = await within(section).findByRole("form", { name: "New routine" });
   fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Draft B" } });
-  finish({ ok: true, routine: saved({ id: "r9", name: "Draft A" }) });
+  pending.resolve({ ok: true, routine: saved({ id: "r9", name: "Draft A" }) });
   await new Promise((settle) => setTimeout(settle, 50));
   form = within(section).getByRole("form", { name: "New routine" });
   expect((within(form).getByLabelText("Name") as HTMLInputElement).value).toBe("Draft B");
@@ -616,19 +578,10 @@ test("a refusal stays with its draft when bb remounts the tab", async () => {
   const captainId = nextCaptain();
   const refusing = {
     routines: [] as RoutineRow[],
-    save: (): SaveRoutineResult => ({
-      ok: false,
-      stale: false,
-      blockers: [{ reason: "a Captain has at most 20 routines", fix: "remove one" }],
-    }),
+    save: () => refusedSave("a Captain has at most 20 routines", "remove one"),
   };
   const first = render(captainId, refusing);
-  const section = await first.routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
-  const form = await within(section).findByRole("form", { name: "New routine" });
-  fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "One more" } });
-  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: "x" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  const form = await submitNewRoutine(await first.routinesSection(), "One more", "x");
   await within(form).findByRole("alert");
   cleanup();
   const again = render(captainId, refusing);
@@ -644,8 +597,7 @@ test("typing in the form re-renders no row", async () => {
   const { routinesSection } = render(captainId, { routines: many });
   const section = await routinesSection();
   await within(section).findByText("Routine 20");
-  fireEvent.click(within(section).getAllByRole("button", { name: "New routine" })[0]!);
-  const form = await within(section).findByRole("form", { name: "New routine" });
+  const form = await openNewRoutine(section);
   // `format` is a getter on the prototype; count each read of it.
   const proto = Intl.DateTimeFormat.prototype;
   const original = Object.getOwnPropertyDescriptor(proto, "format")!;
@@ -669,42 +621,24 @@ test("typing in the form re-renders no row", async () => {
 test("editing a field clears the last refusal", async () => {
   const { routinesSection } = render(nextCaptain(), {
     routines: [],
-    save: () => ({
-      ok: false,
-      stale: false,
-      blockers: [{ reason: 'routine r1 is already named "Sweep"', fix: "rename" }],
-    }),
+    save: () => refusedSave('routine r1 is already named "Sweep"', "rename"),
   });
-  const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
-  const form = await within(section).findByRole("form", { name: "New routine" });
-  fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Sweep" } });
-  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: "x" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  const form = await submitNewRoutine(await routinesSection(), "Sweep", "x");
   await within(form).findByRole("alert");
   fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Sweep 2" } });
   await waitFor(() => expect(within(form).queryByRole("alert")).toBeNull());
 });
 
 test("the form's fields lock while its save is on its way", async () => {
-  let finish: (result: SaveRoutineResult) => void = () => {};
+  const pending = deferred<SaveRoutineResult>();
   const { routinesSection } = render(nextCaptain(), {
     routines: [],
-    save: () => new Promise<SaveRoutineResult>((resolve) => (finish = resolve)),
+    save: () => pending.promise,
   });
-  const section = await routinesSection();
-  fireEvent.click(await within(section).findByRole("button", { name: "New routine" }));
-  const form = await within(section).findByRole("form", { name: "New routine" });
-  fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Sweep" } });
-  fireEvent.change(within(form).getByLabelText("Instruction"), { target: { value: "x" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Create routine" }));
+  const form = await submitNewRoutine(await routinesSection(), "Sweep", "x");
   const instruction = within(form).getByLabelText("Instruction") as HTMLTextAreaElement;
   await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(true));
-  finish({
-    ok: false,
-    stale: false,
-    blockers: [{ reason: "refused", fix: "x" }],
-  });
+  pending.resolve(refusedSave("refused"));
   await waitFor(() => expect(instruction.closest("fieldset")?.disabled).toBe(false));
 });
 

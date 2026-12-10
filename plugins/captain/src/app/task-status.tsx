@@ -156,7 +156,7 @@ const ROW_PR_LINK =
  *    which the crew button's merge glyph repeats, and the gaps beside its
  *    44px controls, so the crew button stays.
  * Every step keeps 44px touch targets and the whole key;
- * in-progress-layout.test.tsx measures it in Chromium.
+ * oneline-layout.test.tsx measures it in Chromium.
  */
 const NARROW = {
   hideOverflow: "@max-[25rem]:hidden",

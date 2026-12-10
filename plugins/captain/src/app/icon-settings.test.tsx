@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract } from "../contract/rpc.ts";
+import { CAPTAIN, loadCaptainSlots } from "../../test/app-fixtures.ts";
 
 // The upload's decode, held open so a test can finish it after a newer edit.
 const decode = vi.hoisted(() => ({ finish: (_src: string) => {} }));
@@ -14,12 +15,10 @@ vi.mock("./icon-image.ts", () => ({
     }),
 }));
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const section = app.settingsSections.find((each) => each.id === "captain-icons")!;
+const { captainIcons: section } = await loadCaptainSlots();
 
 afterEach(cleanup);
 
-const CAPTAIN = "thr_captain";
 const PNG_URL = "data:image/png;base64,AAAA";
 
 function render(setIcon: (input: { icon: unknown }) => unknown) {

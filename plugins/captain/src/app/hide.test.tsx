@@ -2,14 +2,12 @@
 import { useState } from "react";
 import { expect, test, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { HIDE_ICON, HIDE_LABEL, UNHIDE_ICON, UNHIDE_LABEL, type HideData } from "./hide.tsx";
 import { gtdSidebarEnabled, useShelvedSidebar } from "./shelved-sidebar.ts";
+import { CAPTAIN, loadCaptainSlots } from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const registration = app.threadActions.find((each) => each.id === "hide")!;
-
-const CAPTAIN = "thr_captain";
+const { hideAction: registration } = await loadCaptainSlots();
 const target = (overrides: Record<string, unknown> = {}) =>
   ({
     id: CAPTAIN,

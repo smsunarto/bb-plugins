@@ -8,23 +8,27 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
-import { activeTasksTag, asksTag, captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
-import {
-  toShipPreview,
-  type ShipDiffResult,
-  type ShipReviewResult,
-  type ShipSummary,
-} from "../contract/ship.ts";
+import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
+import type { ShipDiffResult, ShipReviewResult } from "../contract/ship.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
-import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { ANSWER_CASES } from "../../test/answer-cases.ts";
+import {
+  CAPTAIN,
+  cleanupBannerTest,
+  loadCaptainSlots,
+  makeAsk,
+  makeBlocked,
+  makeShipAsk,
+  makeShipSummary,
+  makeTaskItem,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
 // Wrap the SDK's UrlLink, keeping its behavior, so a test can tell it from a plain anchor.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
@@ -40,7 +44,7 @@ function isSdkUrlLink(element: HTMLElement): boolean {
   return element.tagName === "A" && element.hasAttribute("data-sdk-url-link");
 }
 
-const app = await loadPluginApp(() => import("./app.tsx"));
+const { banner } = await loadCaptainSlots();
 
 /** Open a Remind me later menu from the keyboard and pick one of its presets. */
 function snoozeWith(trigger: HTMLElement, preset: string): void {
@@ -52,34 +56,19 @@ function snoozeWith(trigger: HTMLElement, preset: string): void {
   if (item === undefined) throw new Error(`no ${preset} in the snooze menu`);
   fireEvent.click(item);
 }
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+
+const layoutCleanups: (() => void)[] = [];
 
 afterEach(() => {
-  stopFormPoll();
-  cleanup();
-  window.sessionStorage.clear();
-  clearSessionNotes();
-  window.localStorage.clear();
-  resetDraftCache();
+  while (layoutCleanups.length > 0) layoutCleanups.pop()!();
+  cleanupBannerTest();
 });
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
-
-const decision: QueueItem = {
-  kind: "ask",
-  key: "ask:a1",
-  id: "a1",
-  askKind: "decision",
-  text: "Pick the cache backend",
-  detail: "Builds re-download deps. Redis is shared.",
+const decision: QueueItem = makeAsk({
   options: ["Redis", "SQLite", "No cache"],
-  task: "PLUG-8",
   since: NOW - 40 * 60_000,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 const access: QueueItem = {
   ...decision,
   key: "ask:a2",
@@ -89,8 +78,6 @@ const access: QueueItem = {
   options: ["Grant read-only", "Grant read-write"],
 };
 
-type Calls = { method: string; input: unknown }[];
-
 type ActiveTasksListing = {
   tasks: CaptainTaskItem[];
   total: number;
@@ -98,6 +85,13 @@ type ActiveTasksListing = {
   crewError: string | null;
   unavailable: string[];
 };
+
+const fileChange = (
+  path: string,
+  additions: number,
+  deletions: number,
+  status: "added" | "modified" = "modified",
+) => ({ path, previousPath: null, status, additions, deletions, binary: false });
 
 function render(
   threadId: string,
@@ -126,27 +120,19 @@ function render(
     }) => ShipDiffResult | Promise<ShipDiffResult>;
   } = {},
 ) {
-  const calls: Calls = [];
-  const log =
-    <T,>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId } },
-    experimental_panel: { openTab: () => true },
-    // bb handles every link it is handed, so jsdom never navigates.
-    openUrl: () => true,
+  const { slot, calls, of } = renderCaptainBanner(banner, {
+    threadId,
+    captains: options.captains,
+    asks,
+    tasks: options.tasks,
+    sdk: options.sdk,
+    panelTabs: options.panelTabs,
     rpc: {
-      captains: log("captains", () => ({ ids: options.captains ?? [CAPTAIN] })),
-      asks: log("asks", () => ({ items: typeof asks === "function" ? asks() : asks })),
-      crew: log("crew", () => {
+      crew: () => {
         if (options.crewFails) throw new Error("bb did not answer");
         return { items: options.crew ?? [] };
-      }),
-      activeTasks: log("activeTasks", () => {
+      },
+      activeTasks: () => {
         if (options.tasksListing) return options.tasksListing();
         const fails =
           typeof options.tasksFails === "function" ? options.tasksFails() : options.tasksFails;
@@ -159,34 +145,13 @@ function render(
           crewError: null,
           unavailable: [],
         };
-      }),
-      resolveAsk: log(
-        "resolveAsk",
-        (input) => options.resolve?.(input) ?? { state: "answered", warnings: [] },
-      ),
-      defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-      shipReview: log(
-        "shipReview",
-        (input) =>
-          options.shipReview?.(input) ?? { summary: null, unavailableReason: "no test fixture" },
-      ),
-      shipDiff: log(
-        "shipDiff",
-        (input) =>
-          options.shipDiff?.(input) ?? {
-            head: null,
-            files: [],
-            truncated: false,
-            unavailableReason: "no diff fixture",
-          },
-      ),
-    } as never,
-    ...(options.sdk === undefined ? {} : { sdk: options.sdk as never }),
-    ...(options.panelTabs === undefined
-      ? {}
-      : { experimental_panelTabs: options.panelTabs as never }),
+      },
+      ...(options.resolve === undefined ? {} : { resolveAsk: options.resolve }),
+      ...(options.shipReview === undefined ? {} : { shipReview: options.shipReview }),
+      ...(options.shipDiff === undefined ? {} : { shipDiff: options.shipDiff }),
+    },
   });
-  return { slot, calls, of: (method: string) => calls.filter((call) => call.method === method) };
+  return { slot, calls, of };
 }
 
 test("on a thread that is not a Captain, the banner reads only the Captain list and draws nothing", async () => {
@@ -434,12 +399,9 @@ test("an answer the Captain does not have yet shows Sending… and no answer but
 
 test("a ship ask offers no Other…, shows its reviewable work, and opens diffs in bb", async () => {
   const head = "99067ca2ac4a992b01eaef221a8728122aad0213";
-  const summary: ShipSummary = {
-    path: "pr",
+  const summary = makeShipSummary({
     head,
     mergeBase: "0".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "scott/bbp-155",
     pr: {
       number: 285,
@@ -449,30 +411,12 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
       baseBranch: "main",
       headSha: head,
     },
-    verdict: "passed",
     reviewRounds: 1,
-    note: null,
     commits: [{ sha: head, subject: "fix(captain): address direct-ship follow-ups" }],
-    commitsTruncated: false,
     files: [
-      {
-        path: "plugins/captain/skills/captain-ship/SKILL.md",
-        previousPath: null,
-        status: "modified",
-        additions: 3,
-        deletions: 3,
-        binary: false,
-      },
-      {
-        path: "plugins/captain/skills/captain-ship/scripts/direct-ship.mjs",
-        previousPath: null,
-        status: "modified",
-        additions: 132,
-        deletions: 39,
-        binary: false,
-      },
+      fileChange("plugins/captain/skills/captain-ship/SKILL.md", 3, 3),
+      fileChange("plugins/captain/skills/captain-ship/scripts/direct-ship.mjs", 132, 39),
     ],
-    filesTruncated: false,
     totalAdditions: 135,
     totalDeletions: 42,
     checks: {
@@ -484,22 +428,13 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
       items: [{ name: "Test", state: "passed", url: null }],
     },
     checksCapturedAt: NOW - 60_000,
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-  };
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
+  });
+  const shipItem = makeShipAsk(summary, {
+    task: "PLUG-8",
+    since: decision.since,
     text: "Ship BBP-155: Direct-ship script follow-ups",
     detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "pr",
-    ship: toShipPreview(summary),
-  };
+  });
   const { slot, of } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
     shipDiff: ({ path }) => ({
@@ -677,37 +612,35 @@ function layOut(layout: { lines: number; content: number; horizontalOverflow?: b
   };
 }
 
+function autoLayOut(initial: Parameters<typeof layOut>[0]) {
+  const layout = layOut(initial);
+  layoutCleanups.push(() => layout.restore());
+  return layout;
+}
+
 test("More shows only when the two-line box cuts the detail off, and follows new content", async () => {
-  const layout = layOut({ lines: 2, content: 2 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    // The detail shows collapsed, with nothing to open.
-    expect(card.textContent).toContain("Builds re-download deps.");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    // Content grows under a box that stays two lines tall.
-    layout.relayout({ lines: 2, content: 4 });
-    const more = slot.getByRole("button", { name: "More" });
-    act(() => more.click());
-    expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
-    expect(card.textContent).toContain("Redis is shared.");
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 2, content: 2 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  // The detail shows collapsed, with nothing to open.
+  expect(card.textContent).toContain("Builds re-download deps.");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // Content grows under a box that stays two lines tall.
+  layout.relayout({ lines: 2, content: 4 });
+  const more = slot.getByRole("button", { name: "More" });
+  act(() => more.click());
+  expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
+  expect(card.textContent).toContain("Redis is shared.");
 });
 
 test("More shows in the same paint as the clipped text: the measure itself shows it", async () => {
-  const layout = layOut({ lines: 0, content: 0 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    // bb's renderer fills the box after the first commit; the browser measures before it paints.
-    layout.measure({ lines: 2, content: 4 });
-    expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 0, content: 0 });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // bb's renderer fills the box after the first commit; the browser measures before it paints.
+  layout.measure({ lines: 2, content: 4 });
+  expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
 });
 
 test("with nothing to measure the detail by, More stays hidden", async () => {
@@ -747,108 +680,88 @@ test("a code block, diagram, table or image in two lines that fit still offers M
 });
 
 test("new detail text under a box that keeps its size is measured afresh", async () => {
-  const layout = layOut({ lines: 2, content: 2 });
+  const layout = autoLayOut({ lines: 2, content: 2 });
   let detail = decision.detail;
-  try {
-    const { slot } = render(CAPTAIN, () => [{ ...decision, detail } as QueueItem]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    // A refetch brings a longer detail for the same ask; the two-line box stays two lines tall.
-    detail =
-      "Builds re-download deps. Redis is shared. SQLite is per runner, and it needs no network.";
-    layout.resize({ lines: 2, content: 4 });
-    await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-    await waitFor(() => expect(card.textContent).toContain("needs no network"));
-    expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
-  } finally {
-    layout.restore();
-  }
+  const { slot } = render(CAPTAIN, () => [{ ...decision, detail } as QueueItem]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  // A refetch brings a longer detail for the same ask; the two-line box stays two lines tall.
+  detail =
+    "Builds re-download deps. Redis is shared. SQLite is per runner, and it needs no network.";
+  layout.resize({ lines: 2, content: 4 });
+  await slot.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+  await waitFor(() => expect(card.textContent).toContain("needs no network"));
+  expect(slot.getByRole("button", { name: "More" })).not.toBeNull();
 });
 
 test("scrolling the open detail keeps its place", async () => {
-  const layout = layOut({ lines: 2, content: 12 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
-    let scrollTop = 0;
-    Object.defineProperty(box, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = value;
-      },
-    });
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    scrollTop = 48;
-    fireEvent.scroll(box);
-    expect(scrollTop).toBe(48);
-    expect(slot.getByRole("button", { name: "Less" })).not.toBeNull();
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 12 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
+  let scrollTop = 0;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  scrollTop = 48;
+  fireEvent.scroll(box);
+  expect(scrollTop).toBe(48);
+  expect(slot.getByRole("button", { name: "Less" })).not.toBeNull();
 });
 
 test("Less keeps focus: the open detail fits its box, yet the toggle stays and reads More", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    // Open, the box holds every line, as it does in a browser.
-    layout.relayout({ lines: 2, content: 4 });
-    const less = slot.getByRole("button", { name: "Less" });
-    act(() => less.focus());
-    act(() => less.click());
-    expect(document.activeElement).toBe(less);
-    expect(less.textContent).toBe("More");
-    expect(less.getAttribute("aria-expanded")).toBe("false");
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  // Open, the box holds every line, as it does in a browser.
+  layout.relayout({ lines: 2, content: 4 });
+  const less = slot.getByRole("button", { name: "Less" });
+  act(() => less.focus());
+  act(() => less.click());
+  expect(document.activeElement).toBe(less);
+  expect(less.textContent).toBe("More");
+  expect(less.getAttribute("aria-expanded")).toBe("false");
 });
 
 test("More is a plain text disclosure at the text's start: hover lightens, a press dims and never fills", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    const more = slot.getByRole("button", { name: "More" });
-    const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
-    for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
-    // Not the old centred, full-width row.
-    expect(more.classList.contains("w-full")).toBe(false);
-    expect(more.textContent).toBe("More");
-    const box = document.getElementById(more.getAttribute("aria-controls")!);
-    expect(box?.hasAttribute("data-detail-box")).toBe(true);
-    act(() => more.click());
-    expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(more.textContent).toBe("Less");
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  const more = slot.getByRole("button", { name: "More" });
+  const tokens = `${DISCLOSURE_TOGGLE} ${TEXT_ACTION_PRESS} ${TAP} ${surface.bannerHover}`;
+  for (const token of tokens.split(" ")) expect(more.classList.contains(token)).toBe(true);
+  // Not the old centred, full-width row.
+  expect(more.classList.contains("w-full")).toBe(false);
+  expect(more.textContent).toBe("More");
+  const box = document.getElementById(more.getAttribute("aria-controls")!);
+  expect(box?.hasAttribute("data-detail-box")).toBe(true);
+  act(() => more.click());
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  expect(more.textContent).toBe("Less");
 });
 
 test("when Less finds the preview now fits, More goes and focus moves to the banner", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot, of } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    // Wider while open, or shorter after a refetch: two lines now hold it all.
-    layout.relayout({ lines: 4, content: 4 });
-    const less = slot.getByRole("button", { name: "Less" });
-    act(() => less.focus());
-    act(() => less.click());
-    expect(slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
-    expect(document.activeElement).toBe(card);
-    // The next Enter was meant for the toggle: it answers nothing.
-    fireEvent.keyDown(card, { key: "Enter" });
-    await new Promise((settle) => setTimeout(settle, 30));
-    expect(of("resolveAsk")).toEqual([]);
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 2, content: 4 });
+  const { slot, of } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  // Wider while open, or shorter after a refetch: two lines now hold it all.
+  layout.relayout({ lines: 4, content: 4 });
+  const less = slot.getByRole("button", { name: "Less" });
+  act(() => less.focus());
+  act(() => less.click());
+  expect(slot.queryByRole("button", { name: /More|Less/u })).toBeNull();
+  expect(document.activeElement).toBe(card);
+  // The next Enter was meant for the toggle: it answers nothing.
+  fireEvent.keyDown(card, { key: "Enter" });
+  await new Promise((settle) => setTimeout(settle, 30));
+  expect(of("resolveAsk")).toEqual([]);
 });
 
 test("a held Enter that repeats onto the banner answers nothing", async () => {
@@ -861,41 +774,33 @@ test("a held Enter that repeats onto the banner answers nothing", async () => {
 });
 
 test("the next item starts collapsed, whatever the last one showed", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision, access]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(card.textContent).toContain("Grant the crew a deploy key");
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    act(() => slot.getByRole("tab", { name: /Pick the cache backend/u }).click());
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision, access]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(card.textContent).toContain("Grant the crew a deploy key");
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  act(() => slot.getByRole("tab", { name: /Pick the cache backend/u }).click());
+  await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
+  expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
 });
 
 test("a collapsed detail shows its first lines again, however the open one was scrolled", async () => {
-  const layout = layOut({ lines: 2, content: 12 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
-    let scrollTop = 0;
-    Object.defineProperty(box, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = value;
-      },
-    });
-    act(() => slot.getByRole("button", { name: "More" }).click());
-    scrollTop = 120;
-    act(() => slot.getByRole("button", { name: "Less" }).click());
-    expect(scrollTop).toBe(0);
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 12 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const box = card.querySelector<HTMLElement>("[data-detail-box]")!;
+  let scrollTop = 0;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+  act(() => slot.getByRole("button", { name: "More" }).click());
+  scrollTop = 120;
+  act(() => slot.getByRole("button", { name: "Less" }).click());
+  expect(scrollTop).toBe(0);
 });
 
 /**
@@ -935,35 +840,27 @@ function focusHiddenLink(
 }
 
 test("Tab onto a link hidden in the collapsed detail opens it", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    focusHiddenLink(card, "keyboard");
-    expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  focusHiddenLink(card, "keyboard");
+  expect(slot.getByRole("button", { name: "Less" }).getAttribute("aria-expanded")).toBe("true");
 });
 
 test("a click on a chip in the collapsed detail acts and leaves the detail as it was", async () => {
-  const layout = layOut({ lines: 2, content: 4 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const { link, scrollTop } = focusHiddenLink(card, "pointer");
-    const clicks: Event[] = [];
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      clicks.push(event);
-    });
-    act(() => link.click());
-    expect(clicks).toHaveLength(1);
-    expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
-    expect(scrollTop()).toBe(0);
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 2, content: 4 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const { link, scrollTop } = focusHiddenLink(card, "pointer");
+  const clicks: Event[] = [];
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    clicks.push(event);
+  });
+  act(() => link.click());
+  expect(clicks).toHaveLength(1);
+  expect(slot.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
+  expect(scrollTop()).toBe(0);
 });
 
 const planDecision = {
@@ -1100,6 +997,7 @@ test("an empty queue is one clear line with an action that opens Captain Overvie
     "asks",
     "captains",
     "crew",
+    "notes",
   ]);
 });
 
@@ -1111,18 +1009,11 @@ test("unavailable crew does not report All clear", async () => {
 });
 
 test("a blocked crew row opens its thread", async () => {
-  const blocked: QueueItem = {
-    kind: "blocked",
-    key: "blocked:int_1",
-    threadId: "thr_crew",
+  const blocked = makeBlocked({
     title: "secrets request: UNITY_TOKEN",
     interactionKind: "plugin",
-    task: "PLUG-19",
-    role: "Implement",
     since: NOW,
-    snoozedUntil: null,
-    skipOrder: null,
-  };
+  });
   const { slot } = render(CAPTAIN, [decision], { crew: [blocked] });
   await slot.findByRole("button", { name: "Open thread" });
   act(() => slot.getByRole("button", { name: /Open thread/u }).click());
@@ -1178,23 +1069,20 @@ test("an errored Captain thread's Retry re-submits its failed turn", async () =>
   await waitFor(() => expect(retried).toEqual([{ threadId: CAPTAIN }]));
 });
 
-const infoOpen = {
-  open: true,
-  selectedKey: "info",
-  tabs: [{ key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } }],
-};
-
-test("a Captain's panel already open at mount keeps its tab: that open was before the banner", async () => {
-  const { slot, of } = render(CAPTAIN, [decision], { panelTabs: infoOpen });
-  await waitFor(() => expect(of("asks").length).toBeGreaterThan(0));
-  await new Promise((settle) => setTimeout(settle, 30));
-  expect(slot.inspection.experimental_panelCalls).toEqual([]);
-});
-
-test("a Captain's closed panel is never opened by the banner", async () => {
-  const { slot, of } = render(CAPTAIN, [decision], {
-    panelTabs: { open: false, selectedKey: null, tabs: [] },
-  });
+test.each([
+  [
+    "already open at mount keeps its tab",
+    {
+      open: true,
+      selectedKey: "info",
+      tabs: [
+        { key: "info", title: "Info", status: null, closable: false, detail: { kind: "info" } },
+      ],
+    },
+  ],
+  ["closed is never opened", { open: false, selectedKey: null, tabs: [] }],
+])("a Captain's panel %s", async (_label, panelTabs) => {
+  const { slot, of } = render(CAPTAIN, [decision], { panelTabs });
   await waitFor(() => expect(of("asks").length).toBeGreaterThan(0));
   await new Promise((settle) => setTimeout(settle, 30));
   expect(slot.inspection.experimental_panelCalls).toEqual([]);
@@ -1237,30 +1125,15 @@ test.each([
   "ship ask says CI only when it is not a clean pass ($status) and demotes Ship on failure",
   async ({ status, expectedText, variantStatus }) => {
     const head = "a".repeat(40);
-    const summary: ShipSummary = {
+    const summary = makeShipSummary({
       path: "direct",
       head,
       mergeBase: "0".repeat(40),
-      targetBranch: "main",
-      repo: "smsunarto/bb-plugins",
       crewBranch: "scott/direct",
       pr: null,
-      verdict: "passed",
       reviewRounds: status === "passed" ? 2 : null,
-      note: null,
       commits: [{ sha: head, subject: "feat: direct ship change" }],
-      commitsTruncated: false,
-      files: [
-        {
-          path: "src/index.ts",
-          previousPath: null,
-          status: "modified",
-          additions: 5,
-          deletions: 1,
-          binary: false,
-        },
-      ],
-      filesTruncated: false,
+      files: [fileChange("src/index.ts", 5, 1)],
       totalAdditions: 5,
       totalDeletions: 1,
       checks: {
@@ -1276,20 +1149,8 @@ test.each([
         ],
       },
       checksCapturedAt: NOW - 30_000,
-      checksStale: false,
-      headMoved: null,
-      unavailableReason: null,
-      diffAvailable: true,
-    };
-    const shipItem: QueueItem = {
-      ...decision,
-      askKind: "ship",
-      options: ["Ship", "Hold"],
-      head,
-      verdict: "passed",
-      shipPath: "direct",
-      ship: toShipPreview(summary),
-    };
+    });
+    const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
     const { slot } = render(CAPTAIN, [shipItem], {
       shipReview: () => ({ summary, unavailableReason: null }),
     });
@@ -1325,30 +1186,14 @@ test.each([
 test("ship ask labels stale snapshot checks and demotes Ship when head moved", async () => {
   const head = "1".repeat(40);
   const moved = "9".repeat(40);
-  const summary: ShipSummary = {
+  const summary = makeShipSummary({
     path: "direct",
     head,
     mergeBase: "0".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "scott/moved",
     pr: null,
-    verdict: "passed",
-    reviewRounds: 1,
-    note: null,
     commits: [{ sha: head, subject: "reviewed commit" }],
-    commitsTruncated: false,
-    files: [
-      {
-        path: "src/reviewed.ts",
-        previousPath: null,
-        status: "added",
-        additions: 12,
-        deletions: 0,
-        binary: false,
-      },
-    ],
-    filesTruncated: false,
+    files: [fileChange("src/reviewed.ts", 12, 0, "added")],
     totalAdditions: 12,
     totalDeletions: 0,
     checks: {
@@ -1362,18 +1207,8 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
     checksStale: true,
     headMoved: { currentHead: moved, source: "branch" },
-    unavailableReason: null,
-    diffAvailable: true,
-  };
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    ship: toShipPreview(summary),
-  };
+  });
+  const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
   const { slot } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
   });
@@ -1391,41 +1226,18 @@ test("ship ask labels stale snapshot checks and demotes Ship when head moved", a
 
 test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, reserves skeleton rows, and hides free-text note", async () => {
   const head = "2".repeat(40);
-  const summary: ShipSummary = {
+  const summary = makeShipSummary({
     path: "direct",
     head,
     mergeBase: "1".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "crew/m7",
     pr: null,
-    verdict: "passed",
-    reviewRounds: 1,
     note: "Ships PR #999 into main.",
     commits: [
       { sha: head, subject: "feat: first" },
       { sha: "3".repeat(40), subject: "feat: second" },
     ],
-    commitsTruncated: false,
-    files: [
-      {
-        path: "src/a.ts",
-        previousPath: null,
-        status: "modified",
-        additions: 5,
-        deletions: 1,
-        binary: false,
-      },
-      {
-        path: "src/b.ts",
-        previousPath: null,
-        status: "added",
-        additions: 10,
-        deletions: 0,
-        binary: false,
-      },
-    ],
-    filesTruncated: false,
+    files: [fileChange("src/a.ts", 5, 1), fileChange("src/b.ts", 10, 0, "added")],
     totalAdditions: 15,
     totalDeletions: 1,
     checks: {
@@ -1437,20 +1249,8 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
       items: [{ name: "Test", state: "passed", url: null }],
     },
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
-    checksStale: false,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-  };
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    ship: toShipPreview(summary),
-  };
+  });
+  const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
   let rejectGate!: (error: Error) => void;
   const pending = new Promise<never>((_resolve, reject) => {
     rejectGate = reject;
@@ -1489,48 +1289,21 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
 
 test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship", async () => {
   const head = "4".repeat(40);
-  const summary: ShipSummary = {
+  const summary = makeShipSummary({
     path: "direct",
     head,
     mergeBase: "3".repeat(40),
-    targetBranch: "main",
-    repo: "smsunarto/bb-plugins",
     crewBranch: "crew/no-ci",
     pr: null,
-    verdict: "passed",
-    reviewRounds: 1,
-    note: null,
     commits: [{ sha: head, subject: "chore: no-ci repo change" }],
-    commitsTruncated: false,
-    files: [
-      {
-        path: "src/no-ci.ts",
-        previousPath: null,
-        status: "modified",
-        additions: 3,
-        deletions: 1,
-        binary: false,
-      },
-    ],
-    filesTruncated: false,
+    files: [fileChange("src/no-ci.ts", 3, 1)],
     totalAdditions: 3,
     totalDeletions: 1,
     checks: { status: "none", passed: 0, pending: 0, failed: 0, total: 0, items: [] },
     checksCapturedAt: Date.UTC(2026, 10, 28, 14, 30),
     checksStale: true,
-    headMoved: null,
-    unavailableReason: null,
-    diffAvailable: true,
-  };
-  const shipItem: QueueItem = {
-    ...decision,
-    askKind: "ship",
-    options: ["Ship", "Hold"],
-    head,
-    verdict: "passed",
-    shipPath: "direct",
-    ship: toShipPreview(summary),
-  };
+  });
+  const shipItem = makeShipAsk(summary, { task: "PLUG-8", since: decision.since });
   const { slot } = render(CAPTAIN, [shipItem], {
     shipReview: () => ({ summary, unavailableReason: null }),
   });
@@ -1600,46 +1373,34 @@ test("two in-flight answers each have a selectable Sending panel until delivered
 });
 
 test("a short plain line has neither fade nor More", async () => {
-  const layout = layOut({ lines: 1, content: 1 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    expect(slot.queryByRole("button", { name: "More" })).toBeNull();
-    expect(card.querySelector("[data-preview-fade]")).toBeNull();
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 1, content: 1 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  expect(slot.queryByRole("button", { name: "More" })).toBeNull();
+  expect(card.querySelector("[data-preview-fade]")).toBeNull();
 });
 
 test.each([
   ["Mermaid", "<div><div><button>Expand diagram</button></div></div>"],
   ["code", "<button>Copy</button><pre><code>bun test</code></pre>"],
 ])("a single-line %s preview that hides part of the block offers More", async (_kind, markup) => {
-  const layout = layOut({ lines: 1, content: 1 });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    const card = await slot.findByTestId("captain-needs-you");
-    const frame = document.createElement("div");
-    frame.innerHTML = markup;
-    card.querySelector("[data-detail-box]")!.append(frame);
-    layout.relayout({ lines: 1, content: 1 });
-    expect(slot.getByRole("button", { name: "More" })).toBeDefined();
-    expect(card.querySelector("[data-preview-fade]")).toBeNull();
-  } finally {
-    layout.restore();
-  }
+  const layout = autoLayOut({ lines: 1, content: 1 });
+  const { slot } = render(CAPTAIN, [decision]);
+  const card = await slot.findByTestId("captain-needs-you");
+  const frame = document.createElement("div");
+  frame.innerHTML = markup;
+  card.querySelector("[data-detail-box]")!.append(frame);
+  layout.relayout({ lines: 1, content: 1 });
+  expect(slot.getByRole("button", { name: "More" })).toBeDefined();
+  expect(card.querySelector("[data-preview-fade]")).toBeNull();
 });
 
 test("a single line clipped horizontally offers More", async () => {
-  const layout = layOut({ lines: 1, content: 1, horizontalOverflow: true });
-  try {
-    const { slot } = render(CAPTAIN, [decision]);
-    await slot.findByTestId("captain-needs-you");
-    fireEvent.click(slot.getByRole("button", { name: "More" }));
-    expect(slot.getByRole("button", { name: "Less" })).toBeDefined();
-  } finally {
-    layout.restore();
-  }
+  autoLayOut({ lines: 1, content: 1, horizontalOverflow: true });
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  fireEvent.click(slot.getByRole("button", { name: "More" }));
+  expect(slot.getByRole("button", { name: "Less" })).toBeDefined();
 });
 
 test("Remind me later and Dismiss come before the accessible pen button and Other replaces the action row", async () => {
@@ -1949,16 +1710,9 @@ test("clearing the final ask while crew is still loading leaves only an empty fr
     resolveCrew = resolve;
   });
   let currentAsks: QueueItem[] = [decision];
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
-    rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: currentAsks }),
-      crew: () => crewPromise,
-      defer: () => ({ snoozedUntil: null, skipOrder: null }),
-    } as never,
+  const { slot } = renderCaptainBanner(banner, {
+    asks: () => currentAsks,
+    rpc: { crew: () => crewPromise },
   });
 
   // Ask renders while crew is still pending, mounting Queue and setting root.
@@ -2049,38 +1803,34 @@ test("useNow gates its 30s interval on document.visibilityState and active flag"
 });
 
 const activeTasksFixture: CaptainTaskItem[] = [
-  {
+  makeTaskItem({
     key: "BBP-155",
     title: "Direct-ship script follow-ups",
     status: "in_review",
     ready: true,
     crew: null,
     updatedAt: NOW - 10_000,
-  },
-  {
+  }),
+  makeTaskItem({
     key: "BBP-158",
     title: "Ship asks show reviewable work",
     status: "in_review",
-    ready: false,
     crew: { threadId: "thr_review_158", role: "Review", state: "working" },
     updatedAt: NOW - 20_000,
-  },
-  {
+  }),
+  makeTaskItem({
     key: "BBP-162",
     title: "Captain banner mobile layout",
-    status: "in_progress",
-    ready: false,
     crew: { threadId: "thr_impl_162", role: "Implement", state: "working" },
     updatedAt: NOW - 30_000,
-  },
-  {
+  }),
+  makeTaskItem({
     key: "BBP-170",
     title: "Backlog item stays out of banner",
     status: "todo",
-    ready: false,
     crew: null,
     updatedAt: NOW - 40_000,
-  },
+  }),
 ];
 
 test("with no open ask and only todo/backlog tasks, the banner still reads All clear", async () => {
@@ -2364,7 +2114,7 @@ test("the row's PR link takes the banner's text-action press and hover, and the 
   expect(pr.classList.contains("shrink-0")).toBe(true);
   const title = slot.getByText("BBP-333 waits on ship");
   expect(title.classList.contains("truncate")).toBe(true);
-  // How much of the title stays on a narrow row is measured in Chromium: in-progress-layout.test.tsx.
+  // How much of the title stays on a narrow row is measured in Chromium: oneline-layout.test.tsx.
 });
 
 test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link and keep their click", async () => {
@@ -2495,46 +2245,38 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
 
 test("active tasks preserve server order and label errored, needs-input, ship, and working states", async () => {
   const orderedFromServer: CaptainTaskItem[] = [
-    {
+    makeTaskItem({
       key: "BBP-205",
       title: "Errored crew run",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_err", role: "Implement", state: "errored" },
       updatedAt: NOW - 5_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-204",
       title: "Needs user input",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_ni", role: "Implement", state: "needs-input" },
       updatedAt: NOW - 4_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-203",
       title: "Ready to ship",
       status: "in_review",
       ready: true,
       crew: null,
       updatedAt: NOW - 3_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-202",
       title: "Implement running",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_w", role: "Implement", state: "working" },
       updatedAt: NOW - 2_000,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-201",
       title: "Plain in progress",
-      status: "in_progress",
-      ready: false,
       crew: null,
       updatedAt: NOW - 1_000,
-    },
+    }),
   ];
   const { slot } = render(CAPTAIN, [], { tasks: orderedFromServer });
   const list = await slot.findByTestId("captain-in-progress-list");
@@ -2667,18 +2409,14 @@ test("a focused task row unmounting returns focus to the banner frame", async ()
 });
 
 test("blocked crew item exposes Open thread and Remind me later without Other", async () => {
-  const blocked: QueueItem = {
-    kind: "blocked",
+  const blocked = makeBlocked({
     key: "blocked:int_mobile",
     threadId: "thr_crew_m",
     title: "secrets request: API_KEY",
     interactionKind: "secret",
     task: "BBP-162",
-    role: "Implement",
     since: NOW - 10_000,
-    snoozedUntil: null,
-    skipOrder: null,
-  };
+  });
   const { slot, calls } = render(CAPTAIN, [], { crew: [blocked] });
   await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
@@ -2874,22 +2612,18 @@ test("an option's detail is in its tooltip, and each tab previews its whole line
 
 test("in the banner a working crew shows its elapsed time and a reported crew waits on the Captain", async () => {
   const tasks: CaptainTaskItem[] = [
-    {
+    makeTaskItem({
       key: "BBP-301",
       title: "Port the build",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_w", role: "Implement", state: "working", since: Date.now() - 125_000 },
       updatedAt: NOW,
-    },
-    {
+    }),
+    makeTaskItem({
       key: "BBP-302",
       title: "Fix the flake",
-      status: "in_progress",
-      ready: false,
       crew: { threadId: "thr_r", role: "Review", state: "idle", since: NOW, reportedAt: NOW },
       updatedAt: NOW,
-    },
+    }),
   ];
   const { slot } = render(CAPTAIN, [], { tasks });
   const list = await slot.findByTestId("captain-in-progress-list");
@@ -2905,7 +2639,7 @@ test("each in-progress row is one line: key beside title, a short status, full w
   const long =
     "Convex P0: foundations, auth bridge, and the schema migration that every later Convex task waits on";
   const tasks: CaptainTaskItem[] = [
-    {
+    makeTaskItem({
       key: "GAMESTUDIO-37",
       title: long,
       status: "in_review",
@@ -2916,12 +2650,10 @@ test("each in-progress row is one line: key beside title, a short status, full w
         { number: 377, url: "https://github.com/smsunarto/bb-plugins/pull/377" },
         { number: 378, url: "https://github.com/smsunarto/bb-plugins/pull/378" },
       ],
-    },
-    {
+    }),
+    makeTaskItem({
       key: "GAMESTUDIO-13",
       title: "Agents can obtain a provider key without the user pasting it",
-      status: "in_progress",
-      ready: false,
       crew: {
         threadId: "thr_cap",
         role: "Implement",
@@ -2930,7 +2662,7 @@ test("each in-progress row is one line: key beside title, a short status, full w
         reportedAt: NOW - 6 * 86_400_000,
       },
       updatedAt: NOW,
-    },
+    }),
   ];
   const { slot } = render(CAPTAIN, [], { tasks });
   const list = await slot.findByTestId("captain-in-progress-list");
@@ -2939,7 +2671,7 @@ test("each in-progress row is one line: key beside title, a short status, full w
     `GAMESTUDIO-37${long}`,
     "GAMESTUDIO-13Agents can obtain a provider key without the user pasting it",
   ]);
-  // Whether they fit on one line is measured in Chromium: in-progress-layout.test.tsx.
+  // Whether they fit on one line is measured in Chromium: oneline-layout.test.tsx.
   // Each control's name starts with its visible label; the full wording is its tooltip.
   const ship = within(list).getByRole("button", {
     name: "Ready: open GAMESTUDIO-37's Implement thread",
@@ -3153,20 +2885,15 @@ describe("a plan ask", () => {
 });
 
 describe("a crew thread's plan-mode request", () => {
-  const planReview: QueueItem = {
-    kind: "blocked",
+  const planReview: QueueItem = makeBlocked({
     key: "blocked:pint_plan",
-    threadId: "thr_crew",
     title: "approval: plan",
     interactionKind: "approval",
     plan: "## Plan\n\n1. Read the brief.\n2. Write the code.",
     task: "BBP-268",
-    role: "Implement",
     since: NOW - 5 * 60_000,
     formIndex: 0,
-    snoozedUntil: null,
-    skipOrder: null,
-  };
+  });
 
   test("shows the plan inline with a button to the thread's own form, and no answers", async () => {
     const { slot, of } = render(CAPTAIN, [], { crew: [planReview] });

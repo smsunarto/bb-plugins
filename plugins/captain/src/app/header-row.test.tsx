@@ -6,7 +6,7 @@ import {
 } from "@bb-plugins/header-bar";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CaptainIcon } from "../contract/icon.ts";
 import { captainContract, type CrewRoster, type CrewRosterMember } from "../contract/rpc.ts";
@@ -15,9 +15,9 @@ import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compac
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
+import { loadCaptainSlots } from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const headerRow = app.threadHeaderRows.find((each) => each.id === "captain-crew")!;
+const { headerRow } = await loadCaptainSlots();
 
 afterEach(() => {
   cleanup();

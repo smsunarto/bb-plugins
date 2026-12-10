@@ -1,6 +1,6 @@
 import { makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, test } from "vitest";
-import { captainHost, newCaptain } from "../../test/test-host.ts";
+import { captainSession, pendingInteraction } from "../../test/test-host.ts";
 
 /**
  * Data written before the Plan role was removed: a crew row, a fallback, a
@@ -8,15 +8,15 @@ import { captainHost, newCaptain } from "../../test/test-host.ts";
  * through the `Plan` and `Captain Plan · 2` presets. Each reads as no role.
  */
 async function retiredHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Render PR images" });
-  host.addTask("BBPLUGINS-2", { title: "Split the sidebar" });
-  host.addTask("BBPLUGINS-3", { title: "Old rung" });
-  const as = (argv: string[]) => host.harness.behavior.runCli(argv, { threadId: captainId });
-  const rpc = (method: string, input: unknown) => host.harness.behavior.callRpc(method, input);
-  const db = () => host.bb.storage.database();
-  return { host, captainId, as, rpc, db };
+  const session = await captainSession({
+    tasks: [
+      { key: "BBPLUGINS-1", title: "Render PR images" },
+      { key: "BBPLUGINS-2", title: "Split the sidebar" },
+      { key: "BBPLUGINS-3", title: "Old rung" },
+    ],
+  });
+  const db = () => session.host.bb.storage.database();
+  return { ...session, db };
 }
 
 /** Dispatch Implement, then rewrite its records as a Plan thread's, with the given preset. */
@@ -25,11 +25,8 @@ async function planThread(
   key: string,
   presetName: string,
 ): Promise<string> {
-  const { host, captainId, as, db } = ctx;
-  const result = await as(["dispatch", key, "--role", "Implement", "--json"]);
-  if (result.exitCode !== 0) throw new Error(result.stdout);
-  const thread =
-    (JSON.parse(result.stdout) as { results: { thread: string }[] }).results[0]?.thread ?? "";
+  const { host, captainId, dispatch, db } = ctx;
+  const thread = await dispatch(key);
   const task = host.tasks.tasks.find((entry) => entry.key === key);
   if (task === undefined) throw new Error(`no task ${key}`);
   host.attach(task.id, thread, presetName);
@@ -83,13 +80,7 @@ describe("a retired Plan role in stored data", () => {
     host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(rung);
     host.updateThread(planned, { hasPendingInteraction: true });
     host.interactions.set(planned, [
-      {
-        id: "int_plan",
-        threadId: planned,
-        status: "pending",
-        createdAt: 1_000,
-        payload: { kind: "plugin", title: "secrets request: TOKEN", data: null },
-      },
+      pendingInteraction(planned, "int_plan", "secrets request: TOKEN"),
     ]);
 
     const status = await as(["status", "--all"]);
@@ -119,32 +110,14 @@ describe("a retired Plan role in stored data", () => {
     );
   });
 
-  test("a plan crew row's session gets no role contract, even while a dispatch is pending", async () => {
-    const ctx = await retiredHost();
-    const { host, captainId, as } = ctx;
-    const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
-    const sessions: (string | null | undefined)[] = [];
-    host.spawn.onSpawn = async () => {
-      const resolved = await host.harness.behavior.resolveAgentConfiguration(
-        makePluginAgentConfigurationContext({
-          thread: { id: planned, parentThreadId: captainId },
-        }),
-      );
-      sessions.push(resolved.instructions);
-    };
-
-    const dispatched = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
-
-    expect(dispatched.exitCode).toBe(0);
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]).not.toContain("# Role:");
-  });
-
-  test("an old Plan child with no crew row, only its Plan attachment, gets no Implement contract", async () => {
+  test.each([
+    { label: "plan crew row", deleteRow: false },
+    { label: "plan attachment without row", deleteRow: true },
+  ])("$label: gets no role contract while dispatch is pending", async ({ deleteRow }) => {
     const ctx = await retiredHost();
     const { host, captainId, as, db } = ctx;
     const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
-    db().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(planned);
+    if (deleteRow) db().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(planned);
     const sessions: (string | null | undefined)[] = [];
     host.spawn.onSpawn = async () => {
       const resolved = await host.harness.behavior.resolveAgentConfiguration(

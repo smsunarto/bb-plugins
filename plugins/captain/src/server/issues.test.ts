@@ -2,24 +2,21 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createIssues, DETACHED } from "./issues.ts";
 import { openStore } from "./store.ts";
-import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, deferred, parseCliJson, type CaptainHost } from "../../test/test-host.ts";
 
 const HEAD = "c".repeat(40);
 
 async function issuesHost() {
-  const host = await captainHost();
-  host.setNow(1_000);
-  const captainId = await newCaptain(host);
-  const as = (argv: string[]) => host.runCli(argv, { threadId: captainId });
-  const task = host.addTask("BBPLUGINS-1", { title: "Bind me", status: "todo" });
-  return { host, captainId, as, task };
-}
-
-async function dispatch(as: (argv: string[]) => Promise<{ stdout: string }>, role = "Implement") {
-  const result = await as(["dispatch", "BBPLUGINS-1", "--role", role, "--json"]);
-  return String(
-    (JSON.parse(result.stdout) as { results: { thread: string }[] }).results[0]?.thread,
-  );
+  const session = await captainSession({
+    tasks: [{ key: "BBPLUGINS-1", title: "Bind me", status: "todo" }],
+  });
+  session.host.setNow(1_000);
+  const task = session.host.tasks.tasks.find((t) => t.key === "BBPLUGINS-1")!;
+  return {
+    ...session,
+    task,
+    dispatchOne: (role = "Implement") => session.dispatch("BBPLUGINS-1", role),
+  };
 }
 
 type StatusJson = {
@@ -37,9 +34,9 @@ const readyOf = async (host: CaptainHost, captainId: string) =>
 
 describe("writes keep Tasks in step and fill Captain's tables", () => {
   test("dispatch attaches the thread in Tasks and binds it in issue_threads with role and rung", async () => {
-    const { host, captainId, as, task } = await issuesHost();
+    const { host, captainId, dispatchOne, task } = await issuesHost();
     host.setNow(2_000);
-    const threadId = await dispatch(as);
+    const threadId = await dispatchOne();
 
     expect(host.tasks.taskThreads).toContainEqual(
       expect.objectContaining({ taskId: task.id, threadId, presetName: "Captain Implement · 1" }),
@@ -89,8 +86,8 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
   });
 
   test("verdict records the tuple in issue_verdicts, moves the task to in_review, and stays authoritative over Tasks fields", async () => {
-    const { host, captainId, as, task } = await issuesHost();
-    await dispatch(as);
+    const { host, captainId, as, dispatchOne, task } = await issuesHost();
+    await dispatchOne();
     host.setNow(3_000);
     const review = await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD]);
     expect(review.exitCode, review.stdout).toBe(0);
@@ -119,7 +116,7 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
       },
     ]);
 
-    const status = JSON.parse((await as(["status", "--json"])).stdout) as StatusJson;
+    const status = parseCliJson<StatusJson>((await as(["status", "--json"])).stdout);
     expect(status.rows).toContainEqual(expect.objectContaining({ state: "ready", head: HEAD }));
     expect(await readyOf(host, captainId)).toEqual({ "BBPLUGINS-1": true });
 
@@ -138,13 +135,13 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
   });
 
   test("a --notify-parent report lands in crew_reports, follows its delivery state, and gets its first line on task show", async () => {
-    const { host, captainId, as, task } = await issuesHost();
-    const threadId = await dispatch(as);
+    const { host, as, dispatchOne, task } = await issuesHost();
+    const threadId = await dispatchOne();
     host.updateThread(threadId, { status: "idle" });
     host.setNow(6_000);
     const comment = host.report("BBPLUGINS-1", threadId, "\nBlocked: need a token\n\nDetail.");
 
-    const status = JSON.parse((await as(["status", "--all", "--json"])).stdout) as StatusJson;
+    const status = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
     expect(status.rows.find((row) => row.thread === threadId)?.note).toMatch(/^reported /u);
     expect(host.server.store.latestReports([threadId])).toEqual([
       expect.objectContaining({
@@ -167,9 +164,7 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
         delivery: { state: "undeliverable", reason: "parent archived" },
       }),
     ]);
-    const after = JSON.parse(
-      (await host.runCli(["status", "--json"], { threadId: captainId })).stdout,
-    ) as StatusJson;
+    const after = parseCliJson<StatusJson>((await as(["status", "--json"])).stdout);
     expect(after.rows).toContainEqual(
       expect.objectContaining({
         state: "undeliverable",
@@ -180,11 +175,11 @@ describe("writes keep Tasks in step and fill Captain's tables", () => {
   });
 
   test("a thread Tasks detaches stays bound but off the task", async () => {
-    const { host, as } = await issuesHost();
-    const threadId = await dispatch(as);
+    const { host, as, dispatchOne } = await issuesHost();
+    const threadId = await dispatchOne();
     host.tasks.taskThreads = host.tasks.taskThreads.filter((row) => row.threadId !== threadId);
 
-    const status = JSON.parse((await as(["status", "--all", "--json"])).stdout) as StatusJson;
+    const status = parseCliJson<StatusJson>((await as(["status", "--all", "--json"])).stdout);
     expect(status.rows.find((row) => row.thread === threadId)?.note).toContain("on no task");
     expect(host.server.store.issueThreadsOf([threadId])).toEqual([
       expect.objectContaining({ liveStatus: DETACHED, role: "implement" }),
@@ -201,10 +196,8 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
     await host.server.issues.read(["thr_side"]);
     expect(host.server.store.issueThreadsOf(["thr_side"])[0]).toMatchObject({ rung: 2 });
 
-    let release = () => {};
-    host.crewSnapshotHold.afterCapture = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = deferred();
+    host.crewSnapshotHold.afterCapture = held.promise;
     const snapshots = () =>
       host.tasks.calls.filter((call) => call.method === "crewSnapshot").length;
     const before = snapshots();
@@ -220,7 +213,7 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
       "thr_side",
       "--json",
     ]);
-    release();
+    held.resolve();
     await pending;
     expect(adopt.exitCode, adopt.stdout).toBe(0);
     expect(host.server.store.issueThreadsOf(["thr_side"])).toEqual([
@@ -323,19 +316,19 @@ describe("issue table invariants: concurrency, adoption, unchanged reads, and ch
   });
 
   test("status --since shows a verdict recorded after the cursor", async () => {
-    const { host, as, task } = await issuesHost();
+    const { host, as, dispatchOne, task } = await issuesHost();
     host.setNow(20_000);
     task.status = "in_review";
-    const threadId = await dispatch(as);
+    const threadId = await dispatchOne();
     host.updateThread(threadId, { status: "idle" });
-    const { cursor } = JSON.parse((await as(["status", "--json"])).stdout) as { cursor: string };
+    const { cursor } = parseCliJson<{ cursor: string }>((await as(["status", "--json"])).stdout);
     host.setNow(30_000);
     expect(
       (await as(["verdict", "BBPLUGINS-1", "review", "passed", "--head", HEAD])).exitCode,
     ).toBe(0);
-    const since = JSON.parse((await as(["status", "--since", cursor, "--json"])).stdout) as {
-      rows: { state: string; task: string | null }[];
-    };
+    const since = parseCliJson<{ rows: { state: string; task: string | null }[] }>(
+      (await as(["status", "--since", cursor, "--json"])).stdout,
+    );
     expect(since.rows).toContainEqual(
       expect.objectContaining({ state: "ready", task: "BBPLUGINS-1" }),
     );

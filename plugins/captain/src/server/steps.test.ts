@@ -15,7 +15,7 @@ import {
   startProgress,
   type Step,
 } from "../contract/steps.ts";
-import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import { captainSession, type CaptainHost } from "../../test/test-host.ts";
 import { Refusal } from "./output.ts";
 import { shellWord } from "./asks.ts";
 import { bindProgress, moveProgress, parseSteps, settleProgress, stepsAnswer } from "./steps.ts";
@@ -238,16 +238,13 @@ describe("steps progress", () => {
 const VALUE = "cvx-deploy-SENTINEL-9f3a71";
 
 async function stepsHost() {
-  const host = await captainHost();
-  const captainId = await newCaptain(host);
-  host.addTask("BBPLUGINS-1", { title: "Set up Convex" });
+  const session = await captainSession({ tasks: [{ key: "BBPLUGINS-1", title: "Set up Convex" }] });
+  const { host, captainId, as, rpc } = session;
   const dir = join(host.storageRoot, "steps");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "convex.json");
   writeFileSync(path, JSON.stringify(CONVEX));
-  const as = (argv: string[]) => host.runCli(argv, { threadId: captainId });
-  const asks = async () =>
-    ((await host.callRpc("asks", { captainId })) as { items: QueueItem[] }).items;
+  const asks = async () => (await rpc<{ items: QueueItem[] }>("asks", { captainId })).items;
   const open = (...extra: string[]) =>
     as([
       "ask",
@@ -263,7 +260,7 @@ async function stepsHost() {
       ...extra,
       "--json",
     ]);
-  return { host, captainId, as, asks, open, path };
+  return { ...session, asks, open, path };
 }
 
 describe("bb captain ask --steps-file", () => {

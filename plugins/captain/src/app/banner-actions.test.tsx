@@ -1,45 +1,42 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import type { BlockedItem, BrowserSessionRef, NoteItem, QueueItem } from "../contract/queue.ts";
+import { directActions, formSelector, openLink } from "./banner-actions.tsx";
 import {
-  noteExpiresAt,
-  type BlockedItem,
-  type BrowserSessionRef,
-  type NoteItem,
-  type QueueItem,
-} from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
-import {
-  clearSessionNotes,
-  directActions,
-  formSelector,
-  openLink,
-  stopFormPoll,
-} from "./banner-actions.tsx";
+  CAPTAIN,
+  cleanupBannerTest,
+  loadCaptainSlots,
+  makeAsk,
+  makeBlocked,
+  makeNote,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+const { banner } = await loadCaptainSlots();
 
 Element.prototype.scrollIntoView ??= () => undefined;
 
 afterEach(() => {
-  stopFormPoll();
-  cleanup();
-  window.sessionStorage.clear();
-  clearSessionNotes();
+  vi.useRealTimers();
+  cleanupBannerTest();
   vi.restoreAllMocks();
-  window.localStorage.clear();
   document.body.querySelectorAll("[data-test-form]").forEach((node) => node.remove());
 });
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
 const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+const browserRef = (backend: "desktop" | "local" = "local"): BrowserSessionRef => ({
+  sessionId: SESSION,
+  threadId: "thr_crew",
+  hostId: "host_dev",
+  backend,
+});
+const CREW_PANE = {
+  layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] },
+};
 
-const signIn: QueueItem = {
-  kind: "ask",
-  key: "ask:a7",
+const signIn: QueueItem = makeAsk({
   id: "a7",
   askKind: "access",
   text: "Sign in to Linear for the issue sync",
@@ -47,47 +44,46 @@ const signIn: QueueItem = {
   options: ["Done", "Can't now"],
   task: null,
   since: NOW - 60_000,
-  answer: null,
   link: { url: "https://linear.app/login", label: "Sign in to Linear", bbBrowser: false },
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 const { link: _link, ...plainAccess } = signIn;
+const localAsk = (backend: "desktop" | "local" = "local") =>
+  ({ ...plainAccess, browser: browserRef(backend) }) as QueueItem;
 
-function blockerNote(extra: Partial<NoteItem> = {}): NoteItem {
-  const since = NOW - 60_000;
-  return {
-    kind: "note",
-    key: "note:n4",
+const frameReply = (sequence: number, expiresAt = Date.now() + 60_000) => ({
+  session: { state: "ready", backend: "local", expiresAt },
+  frame: {
+    sequence,
+    mimeType: "image/jpeg",
+    data: "AAAA",
+    width: 640,
+    height: 360,
+    url: "https://expo.dev/login",
+    title: "Log in — Expo",
+  },
+});
+
+const blockerNote = (extra: Partial<NoteItem> = {}): NoteItem =>
+  makeNote({
     id: "n4",
     noteKind: "blocker",
     text: "Sign in to expo.dev on Dev Mac",
     detail: "1. Open it.\n2. Sign in.",
-    task: null,
-    since,
-    messageSeq: null,
-    captainProjectId: "proj_cap",
-    seenAt: null,
-    expiresAt: noteExpiresAt("blocker", since, null),
-    snoozedUntil: null,
-    skipOrder: null,
+    since: NOW - 60_000,
     ...extra,
-  };
-}
+  });
 
-const secretRow = (threadId: string, role: string | null): BlockedItem => ({
-  kind: "blocked",
-  key: `blocked:pint_${threadId}`,
-  threadId,
-  title: "Add secrets",
-  interactionKind: "plugin",
-  secret: { names: ["LINEAR_API_KEY", "LINEAR_TEAM"], purpose: "Linear API access for the sync" },
-  task: role === "Captain" ? null : "PLUG-19",
-  role,
-  since: NOW - 30_000,
-  snoozedUntil: null,
-  skipOrder: null,
-});
+const secretRow = (threadId: string, role: string | null): BlockedItem =>
+  makeBlocked({
+    key: `blocked:pint_${threadId}`,
+    threadId,
+    title: "Add secrets",
+    interactionKind: "plugin",
+    secret: { names: ["LINEAR_API_KEY", "LINEAR_TEAM"], purpose: "Linear API access for the sync" },
+    task: role === "Captain" ? null : "PLUG-19",
+    role,
+    since: NOW - 30_000,
+  });
 
 function render(
   items: {
@@ -102,41 +98,19 @@ function render(
     layout?: { panes: { paneId: string; threadId: string | null; isFocused: boolean }[] };
   } = {},
 ) {
-  const calls: { method: string; input: unknown }[] = [];
-  const log =
-    <T,>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const tasks = {
-    tasks: [],
-    total: 0,
-    truncated: false,
-    crewError: null,
-    unavailable: [],
-  };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
+  const { slot, inputsOf } = renderCaptainBanner(banner, {
+    asks: items.asks,
+    notes: items.notes,
     rpc: {
-      captains: log("captains", () => ({ ids: [CAPTAIN] })),
-      asks: log("asks", () => ({ items: items.asks ?? [] })),
-      crew: log("crew", () => ({
+      crew: () => ({
         items: items.crew ?? [],
         ...(items.sessions === undefined ? {} : { sessions: items.sessions }),
-      })),
-      reopenBrowser: log("reopenBrowser", () => ({ state: "sent" })),
-      notes: log("notes", () => ({ items: items.notes ?? [] })),
-      activeTasks: log("activeTasks", () => tasks),
-      resolveAsk: log("resolveAsk", () => ({ state: "answered", warnings: [] })),
-      defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-      seeNote: log("seeNote", () => ({ seenAt: NOW })),
-      dismissNote: log("dismissNote", () => ({ dismissedAt: NOW })),
-    } as never,
-    ...(options.sdk === undefined ? {} : { sdk: options.sdk as never }),
-    ...(options.openUrl === undefined ? {} : { openUrl: options.openUrl }),
+      }),
+      seeNote: () => ({ seenAt: NOW }),
+      dismissNote: () => ({ dismissedAt: NOW }),
+    },
+    sdk: options.sdk,
+    openUrl: options.openUrl,
     ...(options.layout === undefined
       ? {}
       : {
@@ -148,10 +122,7 @@ function render(
           },
         }),
   });
-  return {
-    slot,
-    of: (method: string) => calls.filter((c) => c.method === method).map((c) => c.input),
-  };
+  return { slot, of: inputsOf };
 }
 
 const buttonNames = (root: HTMLElement) =>
@@ -334,10 +305,7 @@ test("a crew's secret request names its variables and purpose, and focuses its f
     "plugin-request-banner",
     "scott-secrets/secret-request",
   );
-  const { slot } = render(
-    { crew: [secretRow("thr_crew", "Implement")] },
-    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
-  );
+  const { slot } = render({ crew: [secretRow("thr_crew", "Implement")] }, CREW_PANE);
   const card = await slot.findByTestId("captain-needs-you");
   expect(card.textContent).toContain("Implement needs secrets: LINEAR_API_KEY, LINEAR_TEAM");
   expect(card.textContent).toContain("Linear API access for the sync");
@@ -393,10 +361,7 @@ test("a sudo approval shows its command and machine, and goes to its form", asyn
   };
   const composer = pane("pane-2");
   const { input } = pendingForm(composer, "plugin-request-banner", "scott-secrets/sudo-request");
-  const { slot } = render(
-    { crew: [row] },
-    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
-  );
+  const { slot } = render({ crew: [row] }, CREW_PANE);
   const card = await slot.findByTestId("captain-needs-you");
   expect(card.textContent).toContain("Implement needs sudo: systemctl restart caddy");
   expect(card.textContent).toContain("on Dev PC");
@@ -436,24 +401,9 @@ test("a headless browser session shows its live frame, and its preview can colla
   const sdk = browserSdk(
     () => [listed("local")],
     {},
-    () => ({
-      session: { state: "ready", backend: "local", expiresAt: NOW + 60_000 },
-      frame: {
-        sequence: 3,
-        mimeType: "image/jpeg",
-        data: "AAAA",
-        width: 640,
-        height: 360,
-        url: "https://expo.dev/login",
-        title: "Log in — Expo",
-      },
-    }),
+    () => frameReply(3, NOW + 60_000),
   );
-  const ask = {
-    ...plainAccess,
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "local" },
-  } as QueueItem;
-  const { slot } = render({ asks: [ask] }, { sdk });
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
   const image = await slot.findByRole("img", { name: "Live view of Log in — Expo" });
   expect(image.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
   expect(slot.getByRole("figure").textContent).toContain("Live");
@@ -480,11 +430,7 @@ test("a preview that keeps failing stops after five reads and offers Retry", asy
       throw new Error("down");
     },
   );
-  const ask = {
-    ...plainAccess,
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "local" },
-  } as QueueItem;
-  const { slot } = render({ asks: [ask] }, { sdk });
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
   await slot.findByTestId("captain-needs-you");
   for (let step = 0; step < 6; step += 1) await act(() => vi.advanceTimersByTimeAsync(20_000));
   expect(reads).toBe(5);
@@ -492,15 +438,11 @@ test("a preview that keeps failing stops after five reads and offers Retry", asy
   act(() => slot.getByRole("button", { name: "Retry" }).click());
   await act(() => vi.advanceTimersByTimeAsync(100));
   expect(reads).toBe(6);
-  vi.useRealTimers();
 });
 
 test("an ended session says so, drops Open browser, and asks its crew to reopen", async () => {
   const sdk = browserSdk(() => [listed("local", "closed")]);
-  const note = blockerNote({
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "local" },
-  });
-  const { slot, of } = render({ notes: [note] }, { sdk });
+  const { slot, of } = render({ notes: [blockerNote({ browser: browserRef() })] }, { sdk });
   const card = await slot.findByTestId("captain-needs-you");
   await waitFor(() => expect(card.textContent).toContain("The browser session ended"));
   expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
@@ -555,10 +497,7 @@ test("a desktop session reveals only the one tab tied to it", async () => {
   const sdk = browserSdk(() => [listed("desktop")], {
     experimental_desktopBrowsers: { ...desktopTabs(1), revealTab },
   });
-  const note = blockerNote({
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "desktop" },
-  });
-  const { slot } = render({ notes: [note] }, { sdk });
+  const { slot } = render({ notes: [blockerNote({ browser: browserRef("desktop") })] }, { sdk });
   await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("figure")).toBeNull();
   act(() => slot.getByRole("button", { name: "Open browser" }).click());
@@ -581,10 +520,7 @@ test("a desktop tab that cannot be tied to the session is not guessed; the banne
   const sdk = browserSdk(() => [listed("desktop")], {
     experimental_desktopBrowsers: { ...desktopTabs(2), revealTab },
   });
-  const note = blockerNote({
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "desktop" },
-  });
-  const { slot } = render({ notes: [note] }, { sdk });
+  const { slot } = render({ notes: [blockerNote({ browser: browserRef("desktop") })] }, { sdk });
   const card = await slot.findByTestId("captain-needs-you");
   act(() => slot.getByRole("button", { name: "Open browser" }).click());
   await waitFor(() => expect(card.textContent).toContain("could not be tied to this session"));
@@ -595,20 +531,7 @@ test("an access ask about a task offers the browser session its crew holds", asy
   const sdk = browserSdk(() => [listed("desktop")]);
   const ask = { ...plainAccess, task: "PLUG-19" } as QueueItem;
   const { slot } = render(
-    {
-      asks: [ask],
-      sessions: [
-        {
-          task: "PLUG-19",
-          browser: {
-            sessionId: SESSION,
-            threadId: "thr_crew",
-            hostId: "host_dev",
-            backend: "desktop",
-          },
-        },
-      ],
-    },
+    { asks: [ask], sessions: [{ task: "PLUG-19", browser: browserRef("desktop") }] },
     { sdk },
   );
   await slot.findByTestId("captain-needs-you");
@@ -637,25 +560,6 @@ test("a long look-alike host renders its full host text and title tooltip", asyn
   const chip = document.querySelector<HTMLElement>("[data-captain-link-host]")!;
   expect(chip.textContent).toBe("linear.app.accounts-signin.verify.example-evil.com");
   expect(chip.getAttribute("title")).toBe("linear.app.accounts-signin.verify.example-evil.com");
-});
-
-const localAsk = (backend: "desktop" | "local" = "local") =>
-  ({
-    ...plainAccess,
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend },
-  }) as QueueItem;
-
-const frameReply = (sequence: number, expiresAt = Date.now() + 60_000) => ({
-  session: { state: "ready", backend: "local", expiresAt },
-  frame: {
-    sequence,
-    mimeType: "image/jpeg",
-    data: "AAAA",
-    width: 640,
-    height: 360,
-    url: "https://expo.dev/login",
-    title: "Log in — Expo",
-  },
 });
 
 /** An SDK whose `list` and `preview` answer at once, counting the preview reads. */
@@ -783,56 +687,44 @@ test("a session still ready but past its lease counts as ended on the client", a
 
 test("the preview reads at most every 400 ms while frames arrive at once", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: false });
-  try {
-    let sequence = 0;
-    const { sdk, reads } = countingSdk(() => frameReply((sequence += 1)));
-    const { slot } = render({ asks: [localAsk()] }, { sdk });
-    await act(() => vi.advanceTimersByTimeAsync(50));
-    expect(slot.getByRole("figure").textContent).toContain("Live");
-    const before = reads.length;
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(reads.length - before).toBeGreaterThanOrEqual(4);
-    expect(reads.length - before).toBeLessThanOrEqual(5);
-  } finally {
-    vi.useRealTimers();
-  }
+  let sequence = 0;
+  const { sdk, reads } = countingSdk(() => frameReply((sequence += 1)));
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(slot.getByRole("figure").textContent).toContain("Live");
+  const before = reads.length;
+  await act(() => vi.advanceTimersByTimeAsync(2_000));
+  expect(reads.length - before).toBeGreaterThanOrEqual(4);
+  expect(reads.length - before).toBeLessThanOrEqual(5);
 });
 
 test("a failing preview backs off 2 s, then 4 s, and says it is no longer live", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: false });
-  try {
-    const { sdk, reads } = countingSdk(() => {
-      throw new Error("down");
-    });
-    const { slot } = render({ asks: [localAsk()] }, { sdk });
-    await act(() => vi.advanceTimersByTimeAsync(50));
-    expect(reads).toHaveLength(1);
-    expect(slot.getByRole("figure").textContent).toContain("Reconnecting…");
-    await act(() => vi.advanceTimersByTimeAsync(1_900));
-    expect(reads).toHaveLength(1);
-    await act(() => vi.advanceTimersByTimeAsync(200));
-    expect(reads).toHaveLength(2);
-    await act(() => vi.advanceTimersByTimeAsync(3_800));
-    expect(reads).toHaveLength(2);
-    await act(() => vi.advanceTimersByTimeAsync(300));
-    expect(reads).toHaveLength(3);
-  } finally {
-    vi.useRealTimers();
-  }
+  const { sdk, reads } = countingSdk(() => {
+    throw new Error("down");
+  });
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(reads).toHaveLength(1);
+  expect(slot.getByRole("figure").textContent).toContain("Reconnecting…");
+  await act(() => vi.advanceTimersByTimeAsync(1_900));
+  expect(reads).toHaveLength(1);
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(reads).toHaveLength(2);
+  await act(() => vi.advanceTimersByTimeAsync(3_800));
+  expect(reads).toHaveLength(2);
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  expect(reads).toHaveLength(3);
 });
 
 test("a preview past its lease ends the session for the buttons too", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: false });
-  try {
-    const { sdk } = countingSdk(() => frameReply(1, Date.now() - 1));
-    const { slot } = render({ asks: [localAsk()] }, { sdk });
-    await act(() => vi.advanceTimersByTimeAsync(50));
-    expect(slot.queryByRole("figure")).toBeNull();
-    expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
-    expect(slot.getByRole("button", { name: "Ask crew to reopen" })).toBeTruthy();
-  } finally {
-    vi.useRealTimers();
-  }
+  const { sdk } = countingSdk(() => frameReply(1, Date.now() - 1));
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(slot.queryByRole("figure")).toBeNull();
+  expect(slot.queryByRole("button", { name: "Open browser" })).toBeNull();
+  expect(slot.getByRole("button", { name: "Ask crew to reopen" })).toBeTruthy();
 });
 
 test("a hidden page reads no frames, and leaving aborts the read in flight", async () => {
@@ -918,10 +810,7 @@ test("Open thread focuses the row's own form among several, by its place", async
   const composer = pane("pane-2");
   const firstForm = pendingForm(composer, "approval-banner");
   const secondForm = pendingForm(composer, "approval-banner");
-  const { slot } = render(
-    { crew: [row(1)] },
-    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
-  );
+  const { slot } = render({ crew: [row(1)] }, CREW_PANE);
   await slot.findByTestId("captain-needs-you");
   act(() => slot.getByRole("button", { name: "Open thread" }).click());
   await waitFor(() => expect(document.activeElement).toBe(secondForm.input));
@@ -931,10 +820,7 @@ test("Open thread focuses the row's own form among several, by its place", async
 test("a secret row never takes another plugin's look-alike secret form", async () => {
   const composer = pane("pane-2");
   const lookalike = pendingForm(composer, "plugin-request-banner", "evil-secrets/secret-request");
-  const { slot } = render(
-    { crew: [secretRow("thr_crew", "Implement")] },
-    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
-  );
+  const { slot } = render({ crew: [secretRow("thr_crew", "Implement")] }, CREW_PANE);
   await slot.findByTestId("captain-needs-you");
   act(() => slot.getByRole("button", { name: "Go to secret form" }).click());
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -944,10 +830,7 @@ test("a secret row never takes another plugin's look-alike secret form", async (
 
 test("the wait for a form stops once no banner is mounted", async () => {
   const composer = pane("pane-2");
-  const { slot } = render(
-    { crew: [secretRow("thr_crew", "Implement")] },
-    { layout: { panes: [{ paneId: "pane-2", threadId: "thr_crew", isFocused: true }] } },
-  );
+  const { slot } = render({ crew: [secretRow("thr_crew", "Implement")] }, CREW_PANE);
   await slot.findByTestId("captain-needs-you");
   act(() => slot.getByRole("button", { name: "Go to secret form" }).click());
   cleanup();
@@ -965,11 +848,7 @@ test("BrowserPreview toggle and Retry text actions expose press states and reduc
       throw new Error("down");
     },
   );
-  const ask = {
-    ...plainAccess,
-    browser: { sessionId: SESSION, threadId: "thr_crew", hostId: "host_dev", backend: "local" },
-  } as QueueItem;
-  const { slot } = render({ asks: [ask] }, { sdk });
+  const { slot } = render({ asks: [localAsk()] }, { sdk });
   await slot.findByTestId("captain-needs-you");
   for (let step = 0; step < 6; step += 1) await act(() => vi.advanceTimersByTimeAsync(20_000));
   const toggle = slot.getByRole("button", { name: /Headless browser/u });
@@ -983,7 +862,6 @@ test("BrowserPreview toggle and Retry text actions expose press states and reduc
     expect(control.className).toContain("banner-hover");
     expect(control.className).not.toContain("animate-pulse");
   }
-  vi.useRealTimers();
 });
 
 describe("the form a plan-mode row opens", () => {

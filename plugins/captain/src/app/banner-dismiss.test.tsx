@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { DISMISS_UNDO_MS, type NoteKind, type QueueItem } from "../contract/queue.ts";
 import {
-  DISMISS_UNDO_MS,
-  noteExpiresAt,
-  type NoteItem,
-  type NoteKind,
-  type QueueItem,
-} from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
+  CAPTAIN,
+  loadCaptainSlots,
+  makeAsk,
+  makeBlocked,
+  makeNote,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+const { banner } = await loadCaptainSlots();
 
 Element.prototype.scrollIntoView ??= () => undefined;
 
@@ -23,57 +22,15 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
-
-const decision: QueueItem = {
-  kind: "ask",
-  key: "ask:a1",
-  id: "a1",
-  askKind: "decision",
-  text: "Pick the cache backend",
+const decision: QueueItem = makeAsk({
   detail: "Builds re-download deps.",
-  options: ["Redis", "SQLite"],
-  task: "PLUG-8",
   since: NOW - 40 * 60_000,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-};
-
-function note(id: string, kind: NoteKind, text: string): NoteItem {
-  const since = NOW - 5 * 60_000;
-  return {
-    kind: "note",
-    key: `note:${id}`,
-    id,
-    noteKind: kind,
-    text,
-    detail: "",
-    task: null,
-    since,
-    messageSeq: null,
-    captainProjectId: "proj_cap",
-    seenAt: null,
-    expiresAt: noteExpiresAt(kind, since, null),
-    snoozedUntil: null,
-    skipOrder: null,
-  };
-}
-
-const blocked = (extra: Partial<QueueItem & { kind: "blocked" }> = {}): QueueItem => ({
-  kind: "blocked",
-  key: "blocked:int_1",
-  threadId: "thr_crew",
-  title: "approval: command execution",
-  interactionKind: "approval",
-  task: "PLUG-19",
-  role: "Implement",
-  since: NOW,
-  snoozedUntil: null,
-  skipOrder: null,
-  ...extra,
 });
+const note = (id: string, noteKind: NoteKind, text: string) =>
+  makeNote({ id, noteKind, text, since: NOW - 5 * 60_000 });
+const blocked = (extra: Partial<QueueItem & { kind: "blocked" }> = {}): QueueItem =>
+  makeBlocked({ since: NOW, ...extra });
 
 /** One item of each kind the banner shows, by name. */
 const KINDS: Record<string, { item: QueueItem; read: "asks" | "crew" | "notes" }> = {
@@ -181,23 +138,11 @@ function render(
       server[read] = server[read].filter((each) => each.key !== key);
     }
   };
-  const tasks = {
-    tasks: [],
-    total: 0,
-    truncated: false,
-    crewError: null,
-    unavailable: [],
-  };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
+  const { slot } = renderCaptainBanner(banner, {
+    asks: () => [...server.asks],
+    crew: () => [...server.crew],
+    notes: () => [...server.notes],
     rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: [...server.asks] }),
-      crew: () => ({ items: [...server.crew] }),
-      notes: () => ({ items: [...server.notes] }),
-      activeTasks: () => tasks,
       shipReview: () => ({ summary: null, unavailableReason: "none" }),
       seeNote: () => ({ seenAt: NOW }),
       dismiss: ({ key }: { key: string }) => {
@@ -208,7 +153,7 @@ function render(
         take(`note:${noteId}`);
         return { dismissedAt: NOW };
       },
-    } as never,
+    },
   });
   const of = (method: string) =>
     slot.inspection.rpcCalls.filter((call) => call.method === method).map((call) => call.input);

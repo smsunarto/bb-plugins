@@ -1,27 +1,20 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { AskItem, BlockedItem, QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
 import type { SecretStepState, Step, StepProgress } from "../contract/steps.ts";
-import { clearSessionNotes, stopFormPoll } from "./banner-actions.tsx";
 import { RECHECK_MS } from "./banner-steps.tsx";
-import { resetDraftCache } from "./other-drafts.ts";
+import {
+  cleanupBannerTest,
+  loadCaptainSlots,
+  makeAsk,
+  makeBlocked,
+  renderCaptainBanner,
+} from "../../test/app-fixtures.ts";
 
-const app = await loadPluginApp(() => import("./app.tsx"));
-const banner = app.composerCustomizations.find((each) => each.id === "needs-you")!.banners![0]!;
+const { banner } = await loadCaptainSlots();
+afterEach(cleanupBannerTest);
 
-afterEach(() => {
-  stopFormPoll();
-  cleanup();
-  window.sessionStorage.clear();
-  window.localStorage.clear();
-  clearSessionNotes();
-  resetDraftCache();
-});
-
-const CAPTAIN = "thr_captain";
 const NOW = Date.now();
 /** What the user types into the secret box; it must reach only the secret request. */
 const VALUE = "cvx-deploy-SENTINEL-9f3a71";
@@ -40,27 +33,21 @@ const STEPS: Step[] = [
   },
 ];
 
-const stepsAsk = (progress?: StepProgress): AskItem => ({
-  kind: "ask",
-  key: "ask:a7",
-  id: "a7",
-  askKind: "access",
-  text: "Set up the Convex team, project and deploy key",
-  detail: "GAMESTUDIO-37 needs a Convex project before it can deploy.",
-  options: [],
-  task: "GAMESTUDIO-37",
-  since: NOW - 60_000,
-  answer: null,
-  steps: STEPS,
-  ...(progress === undefined ? {} : { stepProgress: progress }),
-  snoozedUntil: null,
-  skipOrder: null,
-});
+const stepsAsk = (progress?: StepProgress): AskItem =>
+  makeAsk({
+    id: "a7",
+    askKind: "access",
+    text: "Set up the Convex team, project and deploy key",
+    detail: "GAMESTUDIO-37 needs a Convex project before it can deploy.",
+    options: [],
+    task: "GAMESTUDIO-37",
+    since: NOW - 60_000,
+    steps: STEPS,
+    ...(progress === undefined ? {} : { stepProgress: progress }),
+  });
 
-const secretRequest: BlockedItem = {
-  kind: "blocked",
+const secretRequest: BlockedItem = makeBlocked({
   key: "blocked:pint_key",
-  threadId: "thr_crew",
   title: "Secrets for CONVEX_DEPLOY_KEY",
   interactionKind: "plugin",
   secret: {
@@ -72,11 +59,8 @@ const secretRequest: BlockedItem = {
   // Bound to step 4 of a7, so the crew read folds it into the step.
   claim: { askId: "a7", step: 3 },
   task: "GAMESTUDIO-37",
-  role: "Implement",
   since: NOW - 30_000,
-  snoozedUntil: null,
-  skipOrder: null,
-};
+});
 
 type MoveInput = { at: number; mark?: { index: number; outcome: { kind: string } } };
 
@@ -107,7 +91,6 @@ function render(
   crew: QueueItem[] = [],
   options: { secretSteps?: SecretStepState[]; moveFails?: (input: MoveInput) => boolean } = {},
 ) {
-  const calls: { method: string; input: unknown }[] = [];
   const responds: unknown[] = [];
   const server = {
     progress: item.stepProgress ?? { at: 0, outcomes: STEPS.map(() => null) },
@@ -116,40 +99,19 @@ function render(
     /** What the server does once the bound request is submitted: it reads it sent. */
     onRespond: () => {},
   };
-  const log =
-    <T,>(method: string, result: (input: never) => T) =>
-    (input: never) => {
-      calls.push({ method, input });
-      return result(input);
-    };
-  const slot = renderSlot(banner as never, {} as never, {
-    experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: CAPTAIN } },
-    experimental_panel: { openTab: () => true },
-    openUrl: () => true,
+  const { slot, calls, of } = renderCaptainBanner(banner, {
+    asks: () => [{ ...item, stepProgress: server.progress }],
     rpc: {
-      captains: log("captains", () => ({ ids: [CAPTAIN] })),
-      asks: log("asks", () => ({ items: [{ ...item, stepProgress: server.progress }] })),
-      crew: log("crew", () => ({ items: server.crew, secretSteps: server.secretSteps })),
-      notes: log("notes", () => ({ items: [] })),
-      activeTasks: log("activeTasks", () => ({
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-      })),
-      moveSteps: log("moveSteps", async (input: MoveInput) => {
+      crew: () => ({ items: server.crew, secretSteps: server.secretSteps }),
+      moveSteps: async (input: MoveInput) => {
         if (options.moveFails?.(input)) throw new Error("Captain did not answer");
         const outcomes = [...server.progress.outcomes];
         if (input.mark) outcomes[input.mark.index] = input.mark.outcome as never;
         server.progress = { ...server.progress, at: input.at, outcomes };
         return { progress: server.progress };
-      }),
-      finishSteps: log("finishSteps", () => ({ state: "answered", warnings: [] })),
-      defer: log("defer", () => ({ snoozedUntil: null, skipOrder: null })),
-      resolveAsk: log("resolveAsk", () => ({ state: "answered", warnings: [] })),
-    } as never,
+      },
+      finishSteps: () => ({ state: "answered", warnings: [] }),
+    },
     sdk: {
       threads: {
         interactions: {
@@ -162,13 +124,7 @@ function render(
       },
     } as never,
   });
-  return {
-    slot,
-    calls,
-    responds,
-    server,
-    of: (method: string) => calls.filter((call) => call.method === method),
-  };
+  return { slot, calls, responds, server, of };
 }
 
 /** The server reading the bound request submitted: the step's outcome and the crew read say sent. */
