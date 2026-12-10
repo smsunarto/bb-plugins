@@ -517,9 +517,9 @@
  * Opening shows the panel's ground at once and fades its contents
  * in from 4px right over 150ms. Fading the whole panel flickered: it is
  * darker than the page, so the page showed through and the panel ghosted in.
- * The fade is scaled from bb's --panel-collapse-duration (220ms), so it stays
- * still wherever bb sets that to 0ms: before its transitions are ready on
- * load, and while dragging.
+ * The fade stays still before bb's transitions are ready on load, and while
+ * dragging: bb 0.51 sets --panel-collapse-duration (220ms, scaled here) to
+ * 0ms then; 0.52 marks the panel and the resize handle instead.
  * Closing is instant. Compact viewports keep bb's drawer and shelf motion. */
 @media (min-width: 768px) {
   /* Linear's sidebar slide (BBP-310): a critically damped spring, about
@@ -596,6 +596,14 @@
   .dark [id^="thread-detail-secondary-panel"] > aside[aria-hidden="true"] > div {
     opacity: 0;
     translate: 4px 0;
+    transition: none;
+  }
+
+  /* bb 0.52 sets no --panel-collapse-duration. It marks the panel duration-0
+   * until its transitions are ready, and marks the resize handle before it
+   * data-dragging while the user drags. */
+  .dark [id^="thread-detail-secondary-panel"].duration-0 > aside[aria-hidden="false"] > div,
+  .dark [data-dragging="true"] + [id^="thread-detail-secondary-panel"] > aside[aria-hidden="false"] > div {
     transition: none;
   }
 
@@ -1037,9 +1045,12 @@
  * and square controls keep four even one-pixel edges: a button, field, radio,
  * or checkbox with a border-border (or /60), input, sidebar, hairline, or seam
  * colour, and a round primary one, such as a radio's circle. bb's Input
- * carries file:border-0, which the variant guard would read as a border
- * variant, so it is named on its own. Breakpoint border variants still opt
- * out, even when the Input carries that file-button class. Only controls: tables,
+ * carries file:border-0, and from bb 0.52 Input and Textarea carry
+ * focus-visible:border-ring; the variant guard would read either as a border
+ * variant, so they are named on their own. Under the ring the focus border
+ * has no width; bb's focus ring-1 still draws in the shadow stack.
+ * Breakpoint border variants still opt out, even when the Input carries that
+ * file-button class. Only controls: tables,
  * code blocks, message bubbles, toasts, and sheets restyle their own edges, and
  * a ring keyed on a utility class would draw over those rules. Every other
  * border keeps --hairline-width, two device pixels at 3x. --hairline-rings opts
@@ -1102,8 +1113,8 @@
         .border-primary.rounded-full
       ):is(
         :not([class*=":border-"]),
-        input.border-input[class~="file:border-0"]:not(
-          [class*="focus-visible:border-"],
+        :is(input, textarea).border-input:is([class~="file:border-0"], [class~="focus-visible:border-ring"]):not(
+          :where([class*="focus-visible:border-"]):not([class~="focus-visible:border-ring"]),
           [class*="hover:border-"],
           [class*="invalid:border-"],
           [class*="xs:border"],
@@ -2916,6 +2927,27 @@
     width: 20px;
     height: 20px;
   }
+
+  /* bb 0.52 portals a page's own actions into this group
+   * ([data-testid="page-header-actions"]), such as Settings' "Add a project".
+   * A labelled button there stays a 44px pill in the group's ring, sized to
+   * its text, with the same 4px inset fill; its outline, the outline
+   * adapter's resting fill, and the 3x ring give way to the group's, while
+   * hover and open fills still draw. Icon-only actions carry an aria-label
+   * and stay circles. */
+  .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div [data-testid="page-header-actions"] button:not([aria-label]) {
+    --monokai-edge: transparent;
+    width: auto;
+    padding: 0 12px;
+    --control-background: transparent;
+    border: 4px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .dark :not([data-split-pane-id]) > header > [data-testid="app-page-header-content-row"] > div + div [data-testid="page-header-actions"] button:not([aria-label]) [data-icon-root] {
+    width: revert-layer;
+    height: revert-layer;
+  }
 }
 
 /* Diagram fences describe structure rather than source code, but sugar-high
@@ -3461,7 +3493,10 @@ diffs-container {
 .dark .bb-markdown-prose,
 .dark .canvas-prose [data-markdown-preview] {
   --agent-md-rem: calc(var(--agent-fluid-size) / 0.875);
+  /* bb 0.51 reads --md-table-start-offset; 0.52 renamed it for every wide
+   * block (wide-block.tsx). Drop the old name once live runs 0.52. */
   --md-table-start-offset: 0px;
+  --md-wide-block-start-offset: 0px;
   font-weight: 400;
   line-height: 1.625;
 }
@@ -3632,22 +3667,14 @@ diffs-container {
   font-style: normal;
 }
 
-/* The stream sets --md-table-start-offset above for BB's newer table layout.
- * BB 0.46.1 and earlier centre a flex wrapper instead; keep this fallback so
- * those tables also start at the column edge and break out to the right. */
-.dark [data-message-column].group\/message [data-markdown-preview] .my-2.flex.justify-center,
-.dark .bb-markdown-prose .my-2.flex.justify-center,
+/* A table's breakout wrapper takes the block gap. The start-offset variables
+ * above put the table at the column edge: bb 0.51 marks the wrapper only by
+ * its inline style; 0.52 renders it as a [data-wide-block]. */
 .dark [data-message-column].group\/message [data-markdown-preview] .my-2[style*="--md-table-start-offset"],
-.dark .bb-markdown-prose .my-2[style*="--md-table-start-offset"] {
-  justify-content: flex-start;
+.dark .bb-markdown-prose .my-2[style*="--md-table-start-offset"],
+.dark [data-message-column].group\/message [data-markdown-preview] .my-2[data-wide-block],
+.dark .bb-markdown-prose .my-2[data-wide-block] {
   margin-block: calc(var(--agent-md-rem) * 0.65);
-}
-
-.dark [data-message-column].group\/message [data-markdown-preview] .my-2.flex.justify-center > div,
-.dark .bb-markdown-prose .my-2.flex.justify-center > div {
-  --agent-md-table-shift: max(0px, calc((100% - var(--md-content-w, 100%)) / 2));
-  max-width: calc(100% - var(--agent-md-table-shift));
-  margin-inline-start: var(--agent-md-table-shift);
 }
 
 /* BB's services grid uses row borders in the collapsed model. WebKit rounds
@@ -3905,7 +3932,8 @@ diffs-container {
 /* MessageScrollerButton: circular floating control, 36px desktop / 44px phone.
  * At 3x DPR, keep the inset hairline ring alongside --shadow-sm so the edge
  * never vanishes when @layer utilities sets border-width: 0. Clear bb's
- * alpha-mask shine sweep while active so the arrow stays at full --foreground. */
+ * alpha-mask shine sweep while active so the arrow stays at full --foreground
+ * (.animate-shine-icon on bb 0.51, ActivityMotion's .bb-motion-shine on 0.52). */
 .dark button[aria-label="Scroll to latest event"] {
   width: 36px;
   height: 36px;
@@ -3915,7 +3943,8 @@ diffs-container {
   box-shadow: var(--shadow-sm);
 }
 
-.dark button[aria-label="Scroll to latest event"] .animate-shine-icon {
+.dark button[aria-label="Scroll to latest event"] .animate-shine-icon,
+.dark button[aria-label="Scroll to latest event"] .bb-motion-shine {
   -webkit-mask-image: none;
   mask-image: none;
   will-change: auto;
@@ -4123,11 +4152,20 @@ diffs-container {
 }
 
 /* Reasoning detail (both finished Thought rows and live TimelineWorkingIndicator):
- * drop bb's inner duplicate border so only Trace's single thin left rail renders. */
-.dark .group\/timeline-row + div[aria-hidden="false"] .border-l.border-border-seam.pl-3.text-sm.leading-relaxed.text-muted-foreground {
+ * drop bb's inner duplicate border so only Trace's single thin left rail renders.
+ * bb 0.51 sets the text on the rail itself; 0.52 drops the text classes and
+ * renders a MarkdownPreview inside it, which sets its own size. */
+.dark .group\/timeline-row + div[aria-hidden="false"] .border-l.border-border-seam.pl-3.text-sm.leading-relaxed.text-muted-foreground,
+.dark .group\/timeline-row + div[aria-hidden="false"] .max-h-80.border-l.border-border-seam.pl-3 {
   margin-inline-start: 0;
   border-inline-start-width: 0;
   padding-inline-start: 0;
+  font-size: var(--agent-fluid-size);
+  line-height: 1.625;
+  color: var(--muted-foreground);
+}
+
+.dark .group\/timeline-row + div[aria-hidden="false"] .max-h-80.border-l.border-border-seam.pl-3 > [data-markdown-preview] {
   font-size: var(--agent-fluid-size);
   line-height: 1.625;
   color: var(--muted-foreground);
