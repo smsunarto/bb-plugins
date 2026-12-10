@@ -519,7 +519,11 @@
   [data-option-display],
 :is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
   > :is([data-follow-up-composer-footer], [data-new-thread-footer])
-  span:has(> svg[data-icon="Laptop"]) {
+  span:has(> svg[data-icon="Laptop"]),
+/* bb 0.52 draws the host's own machine icon (laptop, desktop, server, cloud). */
+:is([data-follow-up-composer], [data-app-composer])[data-t3-composer-host][data-t3-composer-host]
+  > :is([data-follow-up-composer-footer], [data-new-thread-footer])
+  span:has(> svg[data-machine-kind]) {
   display: inline-flex;
   align-items: center;
   height: 28px;
@@ -938,14 +942,25 @@
   }
 
   /* Its lines plus the editor's 4px padding above and below: one line on tablets,
-     two on phones (below). */
+     two on phones (below). When bb caps the composer pane (bb 0.52 caps it to the
+     timeline above an open keyboard, through --composer-editor-available-height), the
+     lines yield to that cap down to one, and the draft scrolls inside, as bb's own
+     composer does (ComposerEditorSlot.tsx:60-62 at desktop-v0.52.0). Unset, the
+     variable leaves the full height. */
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact]) [data-promptbox-editor-scroll],
   [data-follow-up-composer]
     [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
     [data-promptbox-input-region]
     [data-promptbox-editor-scroll] {
-    min-height: calc(
-      var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px
+    min-height: min(
+      calc(var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px),
+      max(
+        calc(var(--t3-composer-editor-line-height) + 8px),
+        var(
+          --composer-editor-available-height,
+          calc(var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px)
+        )
+      )
     ) !important;
   }
 
@@ -955,8 +970,20 @@
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
     [data-promptbox-editor-content]
     .ProseMirror {
-    min-height: calc(
-      var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height)
+    min-height: min(
+      calc(var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height)),
+      max(
+        var(--t3-composer-editor-line-height),
+        calc(
+          var(
+              --composer-editor-available-height,
+              calc(
+                var(--t3-composer-editor-min-lines, 1) * var(--t3-composer-editor-line-height) + 8px
+              )
+            ) -
+            8px
+        )
+      )
     );
   }
 
@@ -1238,8 +1265,15 @@
     [data-t3-composer][data-t3-composer][data-promptbox]:not([data-promptbox-compact])
     [data-promptbox-input-region]
     [data-promptbox-editor-scroll] {
-    min-height: calc(
-      var(--t3-composer-editor-min-lines) * var(--t3-composer-editor-line-height) + 8px
+    min-height: min(
+      calc(var(--t3-composer-editor-min-lines) * var(--t3-composer-editor-line-height) + 8px),
+      max(
+        calc(var(--t3-composer-editor-line-height) + 8px),
+        var(
+          --composer-editor-available-height,
+          calc(var(--t3-composer-editor-min-lines) * var(--t3-composer-editor-line-height) + 8px)
+        )
+      )
     ) !important;
     max-height: min(
       calc(var(--bb-shell-height, 100dvh) * 0.4),
