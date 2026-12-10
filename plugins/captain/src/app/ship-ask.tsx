@@ -10,15 +10,7 @@ import {
   experimental_Diff as HostDiff,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
@@ -42,6 +34,7 @@ import {
   HORIZONTAL_SCROLL,
   TAP,
   TEXT_ACTION_PRESS,
+  useDisclosureToggle,
 } from "./banner-tokens.ts";
 import { GithubPrLink } from "./ship-links-card.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
@@ -148,57 +141,32 @@ export function ShipTitle({
   const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromKnown;
   const [open, setOpen] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
-  const toggleRef = useRef<HTMLButtonElement>(null);
+  const toggleRef = useDisclosureToggle(titleRef, open, shown, onToggleGone, shipTitleClipped);
   const id = useId();
-  useLayoutEffect(() => {
-    const node = titleRef.current;
-    const toggle = toggleRef.current;
-    if (node === null || toggle === null || open) return;
-    if (typeof ResizeObserver === "undefined") return;
-    const sizes = new ResizeObserver(() => {
-      const fits = !shipTitleClipped(node);
-      if (fits && toggle.contains(document.activeElement)) onToggleGone();
-      toggle.hidden = fits;
-    });
-    sizes.observe(node);
-    return () => sizes.disconnect();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new title is measured afresh.
-  }, [open, shown, onToggleGone]);
+  const titleNode = (
+    <p
+      ref={titleRef}
+      id={id}
+      dir="auto"
+      data-testid="ship-title"
+      // More, below, shows the whole title.
+      data-captain-disclosed=""
+      className={cn(
+        "m-0 text-xs leading-snug font-medium text-foreground",
+        keyAfter === null ? "w-full" : "min-w-0",
+        open ? "wrap-anywhere" : "truncate",
+      )}
+    >
+      {shown}
+    </p>
+  );
   return (
     <div className="flex min-w-0 flex-col items-start">
       {keyAfter === null ? (
-        <p
-          ref={titleRef}
-          id={id}
-          dir="auto"
-          data-testid="ship-title"
-          // More, below, shows the whole title.
-          data-captain-disclosed=""
-          className={cn(
-            "m-0 text-xs leading-snug font-medium text-foreground",
-            keyAfter === null ? "w-full" : "min-w-0",
-            open ? "wrap-anywhere" : "truncate",
-          )}
-        >
-          {shown}
-        </p>
+        titleNode
       ) : (
         <div className="flex w-full min-w-0 items-baseline gap-1.5" data-testid="captain-title-row">
-          <p
-            ref={titleRef}
-            id={id}
-            dir="auto"
-            data-testid="ship-title"
-            // More, below, shows the whole title.
-            data-captain-disclosed=""
-            className={cn(
-              "m-0 text-xs leading-snug font-medium text-foreground",
-              keyAfter === null ? "w-full" : "min-w-0",
-              open ? "wrap-anywhere" : "truncate",
-            )}
-          >
-            {shown}
-          </p>
+          {titleNode}
           <span
             data-testid="captain-task-key"
             className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"

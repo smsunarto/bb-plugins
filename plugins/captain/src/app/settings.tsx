@@ -17,9 +17,10 @@ import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
+import { NO_INPUT } from "./collapsed-storage.ts";
 
-const NO_INPUT = {};
 /** A phone or touch screen gets 44px targets, Apple's minimum. */
 const TOUCH = "max-md:size-11 pointer-coarse:size-11";
 
@@ -59,10 +60,7 @@ export function CrewModelsSettings() {
       <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
         {ladders.error === null ? (
           [0, 1, 2].map((index) => (
-            <div
-              key={index}
-              className="h-24 animate-pulse rounded-md bg-muted motion-reduce:animate-none"
-            />
+            <Skeleton key={index} className="h-24 motion-reduce:animate-none" />
           ))
         ) : (
           <Alert variant="destructive" role="none">

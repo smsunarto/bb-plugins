@@ -24,10 +24,11 @@ import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Input } from "@bb-plugins/ui/input";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { NO_INPUT } from "./collapsed-storage.ts";
 import { iconImage } from "./icon-image.ts";
 import { cn } from "@bb-plugins/ui/utils";
 
-const NO_INPUT = {};
 /** A phone or touch screen gets 44px targets, Apple's minimum. */
 const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
@@ -40,7 +41,7 @@ export function CaptainIconSettings() {
     return (
       <div className="flex flex-col gap-2" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
         {list.error === null ? (
-          <div className="h-12 animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
+          <Skeleton className="h-12 motion-reduce:animate-none" />
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <Alert variant="destructive" role="none" className="w-auto min-w-0 flex-1 basis-48">

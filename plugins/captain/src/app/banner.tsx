@@ -52,11 +52,11 @@ import {
   normalizeAnswer,
   PLAN_APPROVE,
   PLAN_CHANGES,
+  PLAN_FEEDBACK_MAX,
   PLAN_HOLD,
 } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
-import { PlanFeedback } from "./plan-feedback.tsx";
 import { foldClaimedSecrets } from "../contract/steps.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import {
@@ -91,12 +91,14 @@ import {
   HORIZONTAL_SCROLL,
   TAP,
   TEXT_ACTION_PRESS,
+  useDisclosureToggle,
 } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Kbd } from "@bb-plugins/ui/kbd";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
@@ -1112,28 +1114,69 @@ function Queue({
       data-testid="captain-needs-you"
       onKeyDown={activeModel.onKeyDown}
     >
-      <QueueAskSections
-        captainId={captainId}
-        id={id}
-        tabs={tabs}
-        hiddenNotes={queue.hiddenNotes}
-        notesExpanded={queue.notesExpanded}
-        onToggleNotes={queue.toggleNotes}
-        item={item}
-        tasksRead={tasksRead}
-        laterCount={laterCount}
-        now={now}
-        asksError={asksError}
-        crewError={crewError}
-        model={activeModel}
-        focusReturnRef={focusReturnRef}
-        onToggleGone={onToggleGone}
-        onSelect={(entry) => {
-          see(entry);
-          if (entry.key !== item.key) setSelected(entry.key);
-        }}
-        recordAnswer={recordAnswer}
-      />
+      {activeModel.showHeader ? (
+        <QueueTabs
+          captainId={captainId}
+          id={id}
+          tabs={tabs}
+          showTabStrip={activeModel.showTabStrip}
+          hiddenNotes={queue.hiddenNotes}
+          notesExpanded={queue.notesExpanded}
+          onToggleNotes={queue.toggleNotes}
+          selected={item}
+          laterCount={laterCount}
+          now={now}
+          onSelect={(entry) => {
+            see(entry);
+            if (entry.key !== item.key) setSelected(entry.key);
+          }}
+          tabRef={focusReturnRef}
+        />
+      ) : null}
+      <div
+        id={`${id}-panel`}
+        role={activeModel.showTabStrip ? "tabpanel" : undefined}
+        aria-labelledby={activeModel.showTabStrip ? `${id}-${item.key}` : undefined}
+        className={cn(
+          activeModel.showHeader && surface.divider,
+          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
+        )}
+      >
+        <Icon
+          name={BANNER_ICONS[activeModel.kind]}
+          aria-hidden
+          className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
+        />
+        <Heading
+          item={item}
+          asksError={asksError}
+          crewError={crewError}
+          ship={
+            activeModel.kind === "ship"
+              ? {
+                  captainId,
+                  activeTitle: tasksRead.tasks.find((task) => task.key === item.task)?.title,
+                  onToggleGone,
+                }
+              : undefined
+          }
+        />
+        <QueueBody
+          captainId={captainId}
+          id={id}
+          item={item}
+          model={activeModel}
+          onToggleGone={onToggleGone}
+        />
+        <QueueAskFooter
+          captainId={captainId}
+          id={id}
+          item={item}
+          model={activeModel}
+          recordAnswer={recordAnswer}
+          focusReturnRef={focusReturnRef}
+        />
+      </div>
       {undoBar}
     </div>
   );
@@ -1261,111 +1304,6 @@ function answersOnEnter(item: QueueItem | undefined, kind: BannerKind): boolean 
 /** A first-class plan ask, with fixed answers; a decision named like a plan keeps its own. */
 export function isPlanAsk(item: QueueItem | undefined): item is AskItem & { askKind: "plan" } {
   return item?.kind === "ask" && item.askKind === "plan";
-}
-
-function QueueAskSections({
-  captainId,
-  id,
-  tabs,
-  hiddenNotes,
-  notesExpanded,
-  onToggleNotes,
-  item,
-  tasksRead,
-  laterCount,
-  now,
-  asksError,
-  crewError,
-  model,
-  focusReturnRef,
-  onToggleGone,
-  onSelect,
-  recordAnswer,
-}: {
-  captainId: string;
-  id: string;
-  tabs: readonly QueueItem[];
-  hiddenNotes: number;
-  notesExpanded: boolean;
-  onToggleNotes: () => void;
-  item: QueueItem;
-  tasksRead: ActiveTasksRead;
-  laterCount: number;
-  now: number;
-  asksError: string | undefined;
-  crewError: string | undefined;
-  model: AskCardModel;
-  focusReturnRef: RefCallback<HTMLElement>;
-  onToggleGone: () => void;
-  onSelect: (entry: QueueItem) => void;
-  recordAnswer: (askId: string, answer: string) => void;
-}) {
-  const panelRole = model.showTabStrip ? "tabpanel" : undefined;
-  const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
-  return (
-    <>
-      {model.showHeader ? (
-        <QueueTabs
-          captainId={captainId}
-          id={id}
-          tabs={tabs}
-          showTabStrip={model.showTabStrip}
-          hiddenNotes={hiddenNotes}
-          notesExpanded={notesExpanded}
-          onToggleNotes={onToggleNotes}
-          selected={item}
-          laterCount={laterCount}
-          now={now}
-          onSelect={onSelect}
-          tabRef={focusReturnRef}
-        />
-      ) : null}
-      <div
-        id={`${id}-panel`}
-        role={panelRole}
-        aria-labelledby={panelLabelledBy}
-        className={cn(
-          model.showHeader && surface.divider,
-          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
-        )}
-      >
-        <Icon
-          name={BANNER_ICONS[model.kind]}
-          aria-hidden
-          className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
-        />
-        <Heading
-          item={item}
-          asksError={asksError}
-          crewError={crewError}
-          ship={
-            model.kind === "ship"
-              ? {
-                  captainId,
-                  activeTitle: tasksRead.tasks.find((task) => task.key === item.task)?.title,
-                  onToggleGone,
-                }
-              : undefined
-          }
-        />
-        <QueueBody
-          captainId={captainId}
-          id={id}
-          item={item}
-          model={model}
-          onToggleGone={onToggleGone}
-        />
-        <QueueAskFooter
-          captainId={captainId}
-          id={id}
-          item={item}
-          model={model}
-          recordAnswer={recordAnswer}
-          focusReturnRef={focusReturnRef}
-        />
-      </div>
-    </>
-  );
 }
 
 /** The open answer box shared by Banner and Overview: PlanFeedback for plan asks, else OtherAnswer. */
@@ -2360,6 +2298,18 @@ function Heading({
   const text = title(item);
   const taskKey = item.task && !text.includes(item.task) ? item.task : null;
   const isShip = ship !== undefined && item.kind === "ask";
+  const headingText = (
+    <p
+      dir="auto"
+      title={text}
+      className={cn(
+        "m-0 truncate text-xs leading-snug font-medium text-foreground",
+        taskKey !== null && "min-w-0",
+      )}
+    >
+      {text}
+    </p>
+  );
   return (
     <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
       {isShip ? (
@@ -2374,24 +2324,12 @@ function Heading({
           keyAfter={taskKey}
         />
       ) : taskKey === null ? (
-        <p
-          dir="auto"
-          title={text}
-          className="m-0 truncate text-xs leading-snug font-medium text-foreground"
-        >
-          {text}
-        </p>
+        headingText
       ) : (
         // One line: the title truncates first, and the key after it keeps up to
         // 40% of the row before it truncates too. Each holds its full text in `title`.
         <div className="flex min-w-0 items-baseline gap-1.5" data-testid="captain-title-row">
-          <p
-            dir="auto"
-            title={text}
-            className="m-0 min-w-0 truncate text-xs leading-snug font-medium text-foreground"
-          >
-            {text}
-          </p>
+          {headingText}
           <span
             data-testid="captain-task-key"
             className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
@@ -2643,7 +2581,19 @@ function Detail({
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const toggle = useToggleShown({ box, onToggleGone, open, content });
+  const toggle = useDisclosureToggle(
+    box,
+    open,
+    content,
+    onToggleGone,
+    (node) => {
+      const clippedBelow = node.scrollHeight > node.clientHeight + 1;
+      const clippedAcross = node.scrollWidth > node.clientWidth + 1;
+      node.parentElement?.toggleAttribute("data-preview-fade", clippedBelow);
+      return clippedBelow || clippedAcross || node.querySelector(SUMMARISED) !== null;
+    },
+    (node) => node.parentElement?.removeAttribute("data-preview-fade"),
+  );
   const id = useId();
   return (
     <div className="flex min-w-0 flex-col">
@@ -2706,58 +2656,6 @@ function revealFocusedDetail(node: HTMLElement, expand: () => void): void {
   } else {
     node.scrollTop = 0;
   }
-}
-
-/**
- * Clipping in either direction or a summarised block shows More. Vertical
- * clipping gets the noninteractive fade. The ResizeObserver callback measures
- * after layout and, being before paint, sets the toggle's `hidden`
- * there, so More paints with the text it belongs to; a state update would
- * paint a frame later. The box's size changes as bb's renderer adds its
- * content after the first commit, so summarised blocks are found then too.
- * Measured only while collapsed, so Less stays shown (and focused) through
- * the collapse until measured. Should the preview turn out to fit, the toggle
- * goes; if it held focus, `onToggleGone` first keeps focus in the banner
- * rather than letting it fall to the page. New content under a box that stays
- * fixed height changes no size, so it observes afresh. React sets `hidden`
- * only as the toggle mounts, so with nothing to measure it stays hidden.
- */
-function useToggleShown({
-  box,
-  onToggleGone,
-  open,
-  content,
-}: {
-  box: RefObject<HTMLElement | null>;
-  onToggleGone: () => void;
-  open: boolean;
-  content: string;
-}): RefObject<HTMLButtonElement | null> {
-  const toggle = useRef<HTMLButtonElement>(null);
-  // A layout effect, so the first measure lands before the first paint; it reads no layout itself.
-  useLayoutEffect(() => {
-    const node = box.current;
-    const button = toggle.current;
-    const preview = node?.parentElement;
-    if (preview == null || node === null || button === null) return;
-    if (open) {
-      preview.removeAttribute("data-preview-fade");
-      return;
-    }
-    if (typeof ResizeObserver === "undefined") return;
-    const sizes = new ResizeObserver(() => {
-      const clippedBelow = node.scrollHeight > node.clientHeight + 1;
-      const clippedAcross = node.scrollWidth > node.clientWidth + 1;
-      const showMore = clippedBelow || clippedAcross || node.querySelector(SUMMARISED) !== null;
-      preview.toggleAttribute("data-preview-fade", clippedBelow);
-      if (!showMore && button.contains(document.activeElement)) onToggleGone();
-      button.hidden = !showMore;
-    });
-    sizes.observe(node);
-    return () => sizes.disconnect();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above: new content is observed afresh.
-  }, [box, onToggleGone, open, content]);
-  return toggle;
 }
 
 function title(item: QueueItem): string {
@@ -3073,10 +2971,159 @@ function AnswerCount({ id, length, over }: { id: string; length: number; over: n
   );
 }
 
+/** ⌘ on Apple platforms, Ctrl elsewhere: the modifier that sends plan feedback. */
+function sendModifier(): string {
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform;
+  return /mac|iphone|ipad|ios/iu.test(platform) ? "⌘" : "Ctrl";
+}
+
+function PlanFeedback({
+  value,
+  onChange,
+  onCancel,
+  onSubmit,
+  pending = false,
+  compact = true,
+  plan = null,
+  className,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+  onSubmit: (feedback: string) => void;
+  pending?: boolean;
+  compact?: boolean;
+  plan?: { id: string; open: boolean; toggle: () => void } | null;
+  className?: string;
+}) {
+  const hintId = useId();
+  const [refused, setRefused] = useState(false);
+  const Control = compact ? CompactButton : Button;
+  const submit = () => {
+    if (pending) return;
+    const text = value.trim();
+    if (text === "") {
+      setRefused(true);
+      return;
+    }
+    onSubmit(text);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!pending) onCancel();
+    } else if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      submit();
+    }
+  };
+  const modifier = sendModifier();
+  const ghostClass = cn(
+    TAP,
+    surface.bannerHover,
+    TEXT_ACTION_PRESS,
+    "px-2 max-sm:w-full max-sm:justify-center",
+  );
+  return (
+    <form
+      data-captain-plan-feedback=""
+      aria-busy={pending}
+      className={cn("flex min-w-0 flex-1 flex-col gap-1.5", className)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <Textarea
+        ref={focusOnMount}
+        aria-label="What should change in the plan"
+        aria-describedby={hintId}
+        aria-invalid={refused || undefined}
+        placeholder="What should change? The Captain gets this with your answer."
+        rows={3}
+        maxLength={PLAN_FEEDBACK_MAX}
+        value={value}
+        readOnly={pending}
+        onKeyDown={onKeyDown}
+        className={cn("max-h-[8lh] min-h-[3lh] w-full min-w-0 resize-y text-xs leading-snug", TAP)}
+        onChange={(event) => {
+          if (refused) setRefused(false);
+          onChange(event.target.value);
+        }}
+      />
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-sm:grid max-sm:grid-cols-2">
+        <p
+          id={hintId}
+          role={refused ? "alert" : undefined}
+          className={cn(
+            "m-0 me-auto min-w-0 text-2xs leading-4 max-sm:col-span-2",
+            refused ? "text-destructive" : "text-muted-foreground pointer-coarse:hidden",
+          )}
+        >
+          {refused ? (
+            "Say what should change before sending."
+          ) : (
+            <>
+              <Kbd className="h-4 min-w-4 text-2xs">{modifier}</Kbd>
+              <Kbd className="ms-0.5 h-4 min-w-4 text-2xs">↵</Kbd> to send ·{" "}
+              <Kbd className="h-4 min-w-4 text-2xs">Esc</Kbd> to cancel
+            </>
+          )}
+        </p>
+        {plan ? (
+          <Control
+            type="button"
+            size="sm"
+            variant="ghost"
+            tone="muted"
+            className={cn(ghostClass, "max-sm:col-span-2")}
+            aria-expanded={plan.open}
+            aria-controls={plan.id}
+            onClick={plan.toggle}
+            onKeyDown={onKeyDown}
+          >
+            <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
+            {plan.open ? "Close plan" : "Read plan"}
+          </Control>
+        ) : null}
+        <Control
+          type="button"
+          size="sm"
+          variant="ghost"
+          tone="muted"
+          className={ghostClass}
+          disabled={pending}
+          onClick={onCancel}
+          onKeyDown={onKeyDown}
+        >
+          Cancel
+        </Control>
+        <Control
+          type="submit"
+          size="sm"
+          className={cn(TAP, "max-sm:w-full max-sm:justify-center")}
+          disabled={pending || value.trim() === ""}
+          aria-keyshortcuts={modifier === "⌘" ? "Meta+Enter" : "Control+Enter"}
+          onKeyDown={onKeyDown}
+        >
+          {pending ? "Sending…" : "Send changes"}
+        </Control>
+      </div>
+    </form>
+  );
+}
+
 /** The answer box opens on request, so it takes focus as it mounts. */
 function focusOnMount(node: HTMLTextAreaElement | null): void {
   if (node === null) return;
-  node.focus();
+  node.focus({ preventScroll: true });
   // A prefilled or restored draft continues where it ends.
   node.setSelectionRange(node.value.length, node.value.length);
 }
@@ -3110,16 +3157,14 @@ export function useNow(
       timer = null;
     };
     const start = () => {
-      if (timer !== null) return;
-      timer = setInterval(tick, TICK_MS);
+      if (timer === null) timer = setInterval(tick, TICK_MS);
     };
     const sync = () => {
-      if (document.visibilityState === "hidden") {
-        stop();
-        return;
+      if (document.visibilityState === "hidden") stop();
+      else {
+        tick();
+        start();
       }
-      tick();
-      start();
     };
     if (document.visibilityState !== "hidden") start();
     document.addEventListener("visibilitychange", sync);

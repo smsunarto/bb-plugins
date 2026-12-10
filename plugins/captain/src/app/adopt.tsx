@@ -202,13 +202,13 @@ function FormSkeleton() {
     <div className="flex flex-col gap-4" aria-busy aria-label="Loading">
       {[0, 1, 2].map((index) => (
         <div key={index} className="flex flex-col gap-1.5">
-          <Skeleton className="h-[1lh] w-16 rounded text-sm leading-snug" />
-          <Skeleton className={`h-9 rounded-md ${TOUCH}`} />
+          <Skeleton className="h-[1lh] w-16 rounded text-sm leading-snug motion-reduce:animate-none" />
+          <Skeleton className={`h-9 rounded-md motion-reduce:animate-none ${TOUCH}`} />
         </div>
       ))}
       <div className="flex justify-end gap-2">
-        <Skeleton className={`h-9 w-20 rounded-md ${TOUCH}`} />
-        <Skeleton className={`h-9 w-20 rounded-md ${TOUCH}`} />
+        <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
+        <Skeleton className={`h-9 w-20 rounded-md motion-reduce:animate-none ${TOUCH}`} />
       </div>
     </div>
   );
