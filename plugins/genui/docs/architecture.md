@@ -377,7 +377,9 @@ the instructions list it.
 - Widgets: Timer, Quiz, Flashcards, Walkthrough
 - Project: Changes, Commits and Threads read the reply's thread's own state
   from BB (its checkout's diff, its branch's commits, its subthreads), so the
-  model writes `Changes()` and no data; Changes and Commits keep a snapshot
+  model writes `Changes()` and no data. Threads reads threads in any project
+  (a parent's workers often live in another), leaves out deleted ones, and
+  opens each in its own project; Changes and Commits keep a snapshot
   per reply (plugin storage), so an old reply keeps showing what it showed,
   with a Refresh. Threads also shows each thread's latest message, the
   question or approval it waits on, its model and reasoning level, and

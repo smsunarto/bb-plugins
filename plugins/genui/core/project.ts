@@ -233,7 +233,7 @@ export interface ThreadInfo {
   readonly runningWorkers: number;
 }
 
-/** An id that names no thread this one may see: unknown, deleted, or in another project. */
+/** An id that names no thread BB has: unknown, malformed or deleted. */
 export interface MissingThread {
   readonly found: false;
   readonly id: string;

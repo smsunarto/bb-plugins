@@ -1353,11 +1353,12 @@ function threadsMarkdown(view: ThreadsView): string {
   if (view.threads.length === 0) return `${header} · none`;
   const shown = view.threads.slice(0, MARKDOWN_ROWS);
   const lines = shown.map((thread) => {
-    if (!thread.found) return `- \`${thread.id}\` — not found in this project`;
+    if (!thread.found) return `- \`${thread.id}\` — not found`;
     const agent = [thread.provider.name ?? thread.provider.id, thread.model, thread.reasoning === null ? null : `${thread.reasoning} reasoning`]
       .filter((part) => part !== null)
       .join(", ");
-    const row = [`- **${thread.title}** — ${threadActivityLabel(thread)} · ${agent} · ${relativeTime(thread.updatedAt, view.fetchedAt)}`];
+    // `@thread:` is BB's project-aware link: it opens the thread in its own project.
+    const row = [`- **${thread.title}** (@thread:${thread.id}) — ${threadActivityLabel(thread)} · ${agent} · ${relativeTime(thread.updatedAt, view.fetchedAt)}`];
     const pending = thread.pending;
     if (pending !== null) {
       const asked = pending.text === null ? "" : pending.code && !pending.text.includes("`") ? `: \`${pending.text}\`` : `: ${plainMarkdown(pending.text)}`;

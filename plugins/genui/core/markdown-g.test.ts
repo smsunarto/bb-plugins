@@ -85,7 +85,7 @@ describe("toMarkdown: project components", () => {
 _… and 1 more commit_`);
   });
 
-  it("renders Threads as a list with status, agent and activity; ids it can't see say so", () => {
+  it("renders Threads as a list with status, agent and activity; unknown ids say so", () => {
     const text = markdown(`Threads(["thr_aaaa1", "thr_other"])`, () => ({
       ok: true,
       mode: "ids",
@@ -112,8 +112,8 @@ _… and 1 more commit_`);
     }));
     expect(text).toBe(`**Threads**
 
-- **Build G** — Running · Claude Code, opus · 5 min ago
-- \`thr_other\` — not found in this project`);
+- **Build G** (@thread:thr_aaaa1) — Running · Claude Code, opus · 5 min ago
+- \`thr_other\` — not found`);
   });
 
   it("renders a thread's pending question, its latest message and an idle parent waiting on its workers", () => {
@@ -148,9 +148,9 @@ _… and 1 more commit_`);
     }));
     expect(text).toBe(`**Threads**
 
-- **Lane 2** — Needs input · Claude Code, opus, high reasoning · 2 min ago
+- **Lane 2** (@thread:thr_lane01) — Needs input · Claude Code, opus, high reasoning · 2 min ago
   - Needs you: Answer a question: Ship \\*both\\* lanes? (Yes / No) · 1 more waiting
   - Latest message: Done Built app on main.
-- **Orchestrator** — Waiting on 3 running workers · Claude Code, opus, high reasoning · 2 min ago`);
+- **Orchestrator** (@thread:thr_parent1) — Waiting on 3 running workers · Claude Code, opus, high reasoning · 2 min ago`);
   });
 });

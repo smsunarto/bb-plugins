@@ -1,8 +1,13 @@
 // Reads the reply's own thread's state for Changes, Commits and Threads,
 // through the SDK only (never git): the checkout through Source Control's
 // reads (checkout.ts), everything else from BB. Every call acts for one
-// thread id: Changes and Commits read that thread's environment; Threads lists only threads of that thread's project, and any
-// other id is "not found". Environments has its own source (environments.ts).
+// thread id: Changes and Commits read that thread's environment. Threads
+// reads threads in any project: a parent often spawns its workers in other
+// projects, and BB gives every client of this server every project's threads
+// (the CLI and BB's own sidebar included), so a project fence would hide
+// nothing. Deleted threads are "not found"; the subthread list leaves out
+// hidden ones as BB's list does. Environments has its own source
+// (environments.ts), scoped to the thread's project.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   matchesPathFilter,
@@ -478,9 +483,8 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
     async threads(threadId, ids) {
       if (!THREAD_ID.test(threadId)) return failure("invalid", `"${threadId}" is not a thread id`);
       try {
-        let own;
         try {
-          own = await sdk.threads.get({ threadId });
+          await sdk.threads.get({ threadId });
         } catch {
           return failure("not-found", "BB has no such thread");
         }
@@ -489,12 +493,13 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
             sdk.threads.list({ parentThreadId: threadId, limit: MAX_SUBTHREADS + 1 }),
             runningWorkers(),
           ]);
-          const children = listed.filter((thread) => thread.deletedAt === null && thread.projectId === own.projectId);
+          const children = listed.filter((thread) => thread.deletedAt === null);
           return {
             ok: true,
             mode: "subthreads",
             threads: await Promise.all(children.slice(0, MAX_SUBTHREADS).map((thread) => threadInfo(thread, workers))),
-            truncated: children.length > MAX_SUBTHREADS,
+            // BB listed more than asked for: a deleted row dropped here doesn't make the list whole.
+            truncated: listed.length > MAX_SUBTHREADS,
             fetchedAt: Date.now(),
           };
         }
@@ -504,8 +509,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
             const missing = { found: false as const, id };
             if (!THREAD_ID.test(id)) return missing;
             const thread = await sdk.threads.get({ threadId: id }).catch(() => null);
-            // Another project's thread is as invisible here as an unknown one.
-            if (thread === null || thread.deletedAt !== null || thread.projectId !== own.projectId) return missing;
+            if (thread === null || thread.deletedAt !== null) return missing;
             return threadInfo(thread, await workers);
           }),
         );

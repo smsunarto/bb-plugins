@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ChangesView } from "../core/project";
 import { fitChanges, snapshotKey } from "./snapshots";
-import { createProjectSource, diffQuery, problemFailure } from "./source";
+import { createProjectSource, diffQuery, MAX_SUBTHREADS, problemFailure } from "./source";
 
 type Fake = Record<string, Record<string, (args: never) => unknown>>;
 
@@ -20,7 +20,7 @@ function pluginReads(reads: Record<string, (input: never) => unknown>) {
   };
 }
 
-/** A BB with one project's threads and one checkout; only what source.ts calls. */
+/** A BB with threads in two projects and one checkout; only what source.ts calls. */
 function fakeBb(overrides: Fake = {}) {
   const calls: { method: string; args: unknown }[] = [];
   const kv = new Map<string, unknown>();
@@ -28,6 +28,9 @@ function fakeBb(overrides: Fake = {}) {
     thr_mine00: { id: "thr_mine00", projectId: "proj_a", environmentId: "env_a", deletedAt: null, parentThreadId: null },
     thr_child0: { ...thread("thr_child0", "proj_a", "active", "thr_mine00"), hasPendingInteraction: true },
     thr_other0: thread("thr_other0", "proj_b", "idle"),
+    // A subthread the parent spawned in another project.
+    thr_away00: thread("thr_away00", "proj_b", "idle", "thr_mine00"),
+    thr_gone00: { ...thread("thr_gone00", "proj_a", "idle", "thr_mine00"), deletedAt: 30 },
     // An idle orchestrator whose two workers (one a hidden workflow step) still run.
     thr_idle00: thread("thr_idle00", "proj_a", "idle"),
     thr_work01: thread("thr_work01", "proj_a", "active", "thr_idle00"),
@@ -37,7 +40,8 @@ function fakeBb(overrides: Fake = {}) {
   };
   const outputs: Record<string, string | null> = {
     thr_child0: "Built `Orbit.app` on **feat/399**.\n\nWaiting for the install receipt.",
-    thr_other0: "Another project's secret",
+    thr_other0: "Merged the other project's fix.",
+    thr_away00: "Ported the runtime.",
     thr_idle00: null,
   };
   const interactions: Record<string, object[]> = {
@@ -54,7 +58,7 @@ function fakeBb(overrides: Fake = {}) {
         turnId: "turn_1",
       },
     ],
-    thr_other0: [{ id: "pi_2", createdAt: 1, payload: { kind: "plugin", title: "Secret" }, status: "pending" }],
+    thr_other0: [{ id: "pi_2", createdAt: 1, payload: { kind: "plugin", title: "Approve the deploy" }, status: "pending" }],
   };
   let now = 1;
   const files = [
@@ -69,9 +73,15 @@ function fakeBb(overrides: Fake = {}) {
         if (!(threadId in threads)) throw new Error("404");
         return threads[threadId];
       },
-      list: async (args: unknown) => {
+      // BB's list: by parent across every project, hidden threads left out, at most `limit`.
+      list: async (args: { parentThreadId: string; limit: number }) => {
         calls.push({ method: "threads.list", args });
-        return [threads.thr_child0];
+        return Object.values(threads)
+          .filter((entry) => {
+            const listed = entry as { parentThreadId: string | null; visibility?: string };
+            return listed.parentThreadId === args.parentThreadId && listed.visibility !== "hidden";
+          })
+          .slice(0, args.limit);
       },
       listRunning: async () => {
         calls.push({ method: "threads.listRunning", args: null });
@@ -137,7 +147,7 @@ function fakeBb(overrides: Fake = {}) {
     set: async (key: string, value: unknown) => void kv.set(key, structuredClone(value)),
   };
   const source = createProjectSource({ sdk } as unknown as BbPluginApi, storage);
-  return { source, calls, kv };
+  return { source, calls, kv, threads };
 }
 
 function thread(id: string, projectId: string, status: string, parentThreadId: string | null = null) {
@@ -232,22 +242,62 @@ describe("diff queries", () => {
 });
 
 describe("Threads", () => {
-  it("lists the thread's subthreads with provider and model", async () => {
+  it("lists the thread's subthreads in every project, with provider and model, and leaves out deleted ones", async () => {
     const { source, calls } = fakeBb();
     const view = await source.threads("thr_mine00", null);
-    expect(calls.find((call) => call.method === "threads.list")?.args).toMatchObject({ parentThreadId: "thr_mine00" });
+    expect(calls.find((call) => call.method === "threads.list")?.args).toEqual({ parentThreadId: "thr_mine00", limit: MAX_SUBTHREADS + 1 });
     expect(view).toMatchObject({
       ok: true,
       mode: "subthreads",
+      truncated: false,
       threads: [
         { found: true, id: "thr_child0", title: "First message", status: "active", model: "opus", provider: { name: "Claude Code" }, updatedAt: 50 },
+        { found: true, id: "thr_away00", status: "idle", lastMessage: { text: "Ported the runtime." } },
       ],
     });
   });
 
-  it("answers not found for another project's thread, unknown ids and malformed ids alike", async () => {
-    const view = await fakeBb().source.threads("thr_mine00", ["thr_child0", "thr_other0", "thr_nobody", "<script>"]);
-    expect(view.ok && view.threads.map((thread) => thread.found)).toEqual([true, false, false, false]);
+  it("lists at most MAX_SUBTHREADS subthreads and says there were more", async () => {
+    const { source, threads } = fakeBb();
+    for (let index = 0; index < MAX_SUBTHREADS + 5; index += 1) {
+      const id = `thr_many${String(index).padStart(3, "0")}`;
+      threads[id] = thread(id, index % 2 === 0 ? "proj_a" : "proj_b", "idle", "thr_mine00");
+    }
+    const view = await source.threads("thr_mine00", null);
+    expect(view.ok && view.threads).toHaveLength(MAX_SUBTHREADS);
+    expect(view.ok && view.truncated).toBe(true);
+  });
+
+  it("shows a named thread in another project like one in this project", async () => {
+    const view = await fakeBb().source.threads("thr_mine00", ["thr_other0"]);
+    expect(view.ok && view.threads).toMatchObject([
+      {
+        found: true,
+        id: "thr_other0",
+        status: "idle",
+        lastMessage: { text: "Merged the other project's fix." },
+        pending: { kind: "request" },
+        needsInput: true,
+      },
+    ]);
+  });
+
+  it("answers not found for unknown, deleted and malformed ids alike", async () => {
+    const { source, calls } = fakeBb();
+    const view = await source.threads("thr_mine00", ["thr_child0", "thr_nobody", "thr_gone00", "<script>"]);
+    expect(view.ok && view.threads).toMatchObject([
+      { found: true, id: "thr_child0" },
+      { found: false, id: "thr_nobody" },
+      { found: false, id: "thr_gone00" },
+      { found: false, id: "<script>" },
+    ]);
+    // A deleted thread's message and interactions are never read.
+    expect(calls.filter((call) => call.args === "thr_gone00").map((call) => call.method)).toEqual(["threads.get"]);
+  });
+
+  it("says the calling thread isn't found when BB has no such thread", async () => {
+    expect(await fakeBb().source.threads("thr_nobody", null)).toMatchObject({ ok: false, reason: "not-found" });
+    expect(await fakeBb().source.threads("../etc", ["thr_child0"])).toMatchObject({ ok: false, reason: "invalid" });
   });
 
   it("shows a subthread's latest message, the question it waits on, and its reasoning level", async () => {
@@ -281,13 +331,6 @@ describe("Threads", () => {
     expect(count("threads.get", "thr_work01")).toBe(1);
     // Interactions are live: read on every poll.
     expect(count("interactions.list", "thr_child0")).toBe(2);
-  });
-
-  it("never reads another project's thread's message or interactions", async () => {
-    const { source, calls } = fakeBb();
-    const view = await source.threads("thr_mine00", ["thr_other0"]);
-    expect(view.ok && view.threads).toEqual([{ found: false, id: "thr_other0" }]);
-    expect(calls.filter((call) => call.args === "thr_other0").map((call) => call.method)).toEqual(["threads.get"]);
   });
 
   it("shows what it has when BB can't read a thread's message or interactions", async () => {

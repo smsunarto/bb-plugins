@@ -1,9 +1,9 @@
 // Threads: live status of BB threads (project_threads): the reply's thread's
-// subthreads, or the ids the spec names (only threads of the same project; any
-// other id says it isn't found). Each row says what the thread is doing: its
+// subthreads, or the ids the spec names, in any project (an unknown or deleted
+// id says it isn't found). Each row says what the thread is doing: its
 // status (an idle parent of running workers waits on them), the question or
 // approval it waits on, and its latest message (two lines, expandable). A row
-// opens the thread in BB. It polls, with backoff, only while visible and while
+// opens the thread in BB, in its own project. It polls, with backoff, only while visible and while
 // a thread is running or waiting on running workers.
 import { useMemo, useState } from "react";
 import { experimental_ProviderIcon as ProviderIcon, Markdown, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
@@ -355,7 +355,7 @@ function MissingRow({ id }: { id: string }) {
       <span aria-hidden className="size-2 shrink-0 rounded-full border border-muted-foreground/50" />
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="truncate font-mono text-xs leading-5 text-muted-foreground" title={id}>{id}</span>
-        <span className="text-[11px] leading-4 text-muted-foreground">Not found in this project</span>
+        <span className="text-[11px] leading-4 text-muted-foreground">Not found</span>
       </span>
     </li>
   );
