@@ -32,7 +32,7 @@ export interface PendingAsk {
   readonly text: string | null;
   /** `text` is a command (shown as code). */
   readonly code: boolean;
-  /** Labels of a question's answer options, first MAX_OPTIONS. */
+  /** Distinct labels of a question's answer options, first MAX_OPTIONS. */
   readonly options: readonly string[];
   /** Further questions in the same interaction, or further pending interactions. */
   readonly more: number;
@@ -121,7 +121,8 @@ function interactionAsk(interaction: Record<string, unknown>): PendingAsk | null
         .map((option) => text(record(option)?.label))
         .filter((label): label is string => label !== null);
       return ask("question", questions.length > 1 ? `Answer ${questions.length} questions` : "Answer a question", text(first.prompt) ?? text(first.shortLabel), since, {
-        options: options.slice(0, MAX_OPTIONS),
+        // A label listed twice says nothing more, and labels key the rows that show them.
+        options: [...new Set(options)].slice(0, MAX_OPTIONS),
         more: questions.length - 1,
       });
     }

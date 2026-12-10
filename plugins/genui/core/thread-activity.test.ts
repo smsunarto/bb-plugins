@@ -88,6 +88,11 @@ describe("pendingAsk", () => {
     });
   });
 
+  it("lists each option label once", () => {
+    const question = { id: "q", prompt: "Ship?", allowFreeText: false, multiSelect: false, options: [{ label: "Yes", value: "a" }, { label: "Yes", value: "b" }, { label: "No", value: "c" }] };
+    expect(pendingAsk([provider({ kind: "user_question", questions: [question] })])?.options).toEqual(["Yes", "No"]);
+  });
+
   it("names what an approval would do: a command, file changes, a permission, a plan, a tool", () => {
     const command = { kind: "command", command: "xcrun devicectl device install app --device 0000 build/Orbit.app", cwd: "/repo", itemId: "i", actions: [], sessionGrant: null };
     const approval = (subject: object) => pendingAsk([provider({ kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject })]);

@@ -129,7 +129,7 @@ function fakeBb(overrides: Fake = {}) {
         return {
           ok: true,
           value: {
-            files: files.map((file) => ({ ...file, additions: file.additions * now })),
+            files: files.map((file) => Object.assign(structuredClone(file), { additions: file.additions * now })),
             patches: [{ path: "src/a.ts", kind: "modified", previousPath: null, patch: "@@ -1 +1 @@\n-a\n+b", truncated: false }],
             truncated: false,
           },

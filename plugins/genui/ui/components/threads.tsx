@@ -260,7 +260,7 @@ function PendingCard({ pending, now, onOpen }: { pending: PendingAsk; now: numbe
     .filter((part) => part !== "")
     .join(" · ");
   return (
-    <div role="group" aria-label="Waiting for you" className="min-w-0 rounded-md bg-warning/10 px-3 py-2 text-xs leading-5">
+    <fieldset aria-label="Waiting for you" className="m-0 min-w-0 border-0 rounded-md bg-warning/10 px-3 py-2 text-xs leading-5">
       <div className="flex min-w-0 items-start gap-1">
         <Icon name={PENDING_ICON[pending.kind]} fallback="Info" aria-hidden className="mt-[3px] size-3.5 shrink-0 text-warning-text" />
         <span className="min-w-0 flex-1">
@@ -287,8 +287,8 @@ function PendingCard({ pending, now, onOpen }: { pending: PendingAsk; now: numbe
       )}
       {pending.options.length === 0 ? null : (
         <ul aria-label="Options" className="m-0 mt-1 flex min-w-0 list-none flex-wrap gap-1 p-0">
-          {pending.options.map((option, index) => (
-            <li key={index} className="flex min-w-0 max-w-full">
+          {pending.options.map((option) => (
+            <li key={option} className="flex min-w-0 max-w-full">
               <Badge variant="outline" size="sm" className="min-w-0 max-w-full shrink">
                 <span className="truncate" title={option}>{option}</span>
               </Badge>
@@ -296,7 +296,7 @@ function PendingCard({ pending, now, onOpen }: { pending: PendingAsk; now: numbe
           ))}
         </ul>
       )}
-    </div>
+    </fieldset>
   );
 }
 
