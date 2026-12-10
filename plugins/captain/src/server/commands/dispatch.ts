@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { adoptThread } from "../adopt.ts";
+import { adoptThread, crewResultItem } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
 import {
   crewOnTask,
@@ -179,7 +179,7 @@ export function dispatchCommand(deps: CommandDeps) {
                 try {
                   crew = await readCrew(deps, plan.captain.threadId);
                 } catch (error) {
-                  const message = error instanceof Error ? error.message : String(error);
+                  const message = errorMessage(error);
                   const blocker =
                     error instanceof TasksError
                       ? { ...tasksBlocker(error), fix: `rerun bb captain dispatch ${key}` }
@@ -414,20 +414,13 @@ function unitItem(
   state: string,
   extra: { thread?: string; detail?: string; blockers?: Blocker[]; ok?: boolean } = {},
 ): Item {
-  const label = ROLE_SPECS[unit.role].label;
-  const ok =
-    extra.ok ??
-    (state === "started" || state === "exists" || state === "planned" || state === "adopted");
-  return {
-    id: unit.task.key,
-    ok,
-    lead: `${extra.thread ?? "-"}  ${label}`,
-    state,
-    ...(extra.detail === undefined ? {} : { detail: extra.detail }),
+  return crewResultItem(unit.task.key, unit.role, state, {
+    ...extra,
     data: {
-      thread: extra.thread ?? null,
-      role: label,
-      preset: unit.choice === null ? label : rungPresetName(unit.role, unit.choice.rung),
+      preset:
+        unit.choice === null
+          ? ROLE_SPECS[unit.role].label
+          : rungPresetName(unit.role, unit.choice.rung),
       rung: unit.choice?.rung ?? null,
       providerId: unit.choice?.spec.providerId ?? null,
       model: unit.choice?.spec.model ?? null,
@@ -435,8 +428,7 @@ function unitItem(
       skipped: unit.choice?.skipped ?? [],
       baseBranch: unit.baseBranch ?? null,
     },
-    ...(extra.blockers === undefined ? {} : { blockers: extra.blockers }),
-  };
+  });
 }
 
 function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) {

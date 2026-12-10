@@ -80,63 +80,15 @@ async function asUser<T>(
   }
 }
 
-/** Dismiss any banner item (ask, note, crew row, or health row), user-only. */
-function dismissHandlers(deps: CommandDeps, live: (captainId: string) => Captain) {
-  return {
-    dismiss: (
-      {
-        captainId,
-        key,
-        threadId,
-      }: { captainId: string; key: string; threadId?: string | undefined },
-      { experimental_caller: caller }: { experimental_caller: { kind: string } },
-    ) =>
-      asUser(caller, "only the user can dismiss a banner item", async () => {
-        if (key.startsWith("note:")) {
-          const noteId = key.slice("note:".length);
-          return {
-            dismissedAt:
-              dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
-          };
-        }
-        live(captainId);
-        if (!key.startsWith("ask:")) {
-          await dismissRow(deps, captainId, key, threadId);
-          return { dismissedAt: deps.now() };
-        }
-        const ask = deps.store.ask(key.slice("ask:".length));
-        if (ask === null || ask.captainId !== captainId) {
-          throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
-        }
-        const { ask: dismissed, warning } = await dismissAsk(deps, ask.id);
-        // The Dismiss holds; the background check retries the wake.
-        if (warning !== null) deps.bb.log.warn(`${ask.id} dismissal: ${warning}`);
-        return { dismissedAt: dismissed.dismissedAt ?? deps.now() };
-      }),
-  };
-}
-
-/** The banner's note reads and writes. */
-function noteHandlers(deps: CommandDeps) {
-  return {
-    notes: ({ captainId }: { captainId: string }) => ({
-      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
-    }),
-    reopenBrowser: (
-      input: { captainId: string; threadId: string; sessionId: string },
-      { experimental_caller: caller }: { experimental_caller: { kind: string } },
-    ) =>
-      asUser(caller, "only the user can ask crew to reopen a browser", () =>
-        askToReopen(deps, input.captainId, input.threadId, input.sessionId),
-      ),
-    seeNote: (
-      { captainId, noteId }: { captainId: string; noteId: string },
-      { experimental_caller: caller }: { experimental_caller: { kind: string } },
-    ) =>
-      asUser(caller, "only the user can see a note", () => ({
-        seenAt: seeNote(deps, captainId, noteId).seenAt,
-      })),
-  };
+async function refusalAsResult<T>(
+  run: () => Promise<T>,
+): Promise<T | { ok: false; blockers: Refusal["blockers"] }> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof Refusal) return { ok: false as const, blockers: error.blockers };
+    throw error;
+  }
 }
 
 /**
@@ -168,11 +120,28 @@ export function registerRpc(
     ...roleLadder(deps.store, role),
     defaults: [...DEFAULT_LADDERS[role]],
   });
-  const routines = routineHandlers(deps, live);
-  const taskReads = taskHandlers(deps, live, readCrew, crewUnavailable, crewRecovered);
+  const trackCrew = (captainId: string, crewError: string | null) => {
+    if (crewError === null) crewRecovered(captainId);
+    else crewUnavailable.add(captainId);
+  };
+  const ownedAsk = (captainId: string, askId: string) => {
+    const ask = deps.store.ask(askId);
+    return ask !== null && ask.captainId === captainId ? ask : null;
+  };
   bb.rpc.register(captainContract, {
-    ...routines,
-    ...taskReads,
+    ...routineHandlers(deps, live),
+    tasks: async ({ captainId }) => {
+      live(captainId);
+      const listing = await captainTasks(deps, readCrew, captainId);
+      trackCrew(captainId, listing.crewError);
+      return listing;
+    },
+    activeTasks: async ({ captainId }) => {
+      live(captainId);
+      const listing = await captainActiveTasks(deps, readCrew, captainId);
+      trackCrew(captainId, listing.crewError);
+      return listing;
+    },
     ladders: () => ({ roles: LADDER_ROLES.map(ladderOf) }),
     setLadder: ({ role, rungs }) => {
       deps.store.setLadderJson(role, rungs === null ? null : JSON.stringify(rungs), deps.now());
@@ -191,8 +160,40 @@ export function registerRpc(
       projectIds: [...new Set(deps.store.liveCaptains().map((captain) => captain.homeProjectId))],
     }),
     asks: ({ captainId }) => ({ items: askItems(deps, captainId) }),
-    ...noteHandlers(deps),
-    ...dismissHandlers(deps, live),
+    notes: ({ captainId }) => ({
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null),
+    }),
+    reopenBrowser: (input, { experimental_caller: caller }) =>
+      asUser(caller, "only the user can ask crew to reopen a browser", () =>
+        askToReopen(deps, input.captainId, input.threadId, input.sessionId),
+      ),
+    seeNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
+      asUser(caller, "only the user can see a note", () => ({
+        seenAt: seeNote(deps, captainId, noteId).seenAt,
+      })),
+    dismiss: ({ captainId, key, threadId }, { experimental_caller: caller }) =>
+      asUser(caller, "only the user can dismiss a banner item", async () => {
+        if (key.startsWith("note:")) {
+          const noteId = key.slice("note:".length);
+          return {
+            dismissedAt:
+              dismissNote(deps, captainId, noteId, "user").note.dismissedAt ?? deps.now(),
+          };
+        }
+        live(captainId);
+        if (!key.startsWith("ask:")) {
+          await dismissRow(deps, captainId, key, threadId);
+          return { dismissedAt: deps.now() };
+        }
+        const ask = ownedAsk(captainId, key.slice("ask:".length));
+        if (ask === null) {
+          throw new Refusal([{ reason: `no ${key} on ${captainId}`, fix: "reload the banner" }]);
+        }
+        const { ask: dismissed, warning } = await dismissAsk(deps, ask.id);
+        // The Dismiss holds; the background check retries the wake.
+        if (warning !== null) deps.bb.log.warn(`${ask.id} dismissal: ${warning}`);
+        return { dismissedAt: dismissed.dismissedAt ?? deps.now() };
+      }),
     crew: async ({ captainId }) => {
       live(captainId);
       const { items, sessions, secretSteps } = await crewRead(deps, captainId, readCrew);
@@ -246,28 +247,20 @@ export function registerRpc(
     },
     crewOf: ({ keys }) => crewOf(deps, keys),
     adoptOptions: ({ threadId }) => adoptOptions(deps, threadId),
-    adopt: async (input) => {
-      try {
+    adopt: (input) =>
+      refusalAsResult(async () => {
         const result = await adoptFromMenu(deps, input);
         crewReads.changed(input.captainId);
         bb.rpc.experimental_invalidate([crewTag(input.captainId), crewOfTag(input.threadId)]);
         return result;
-      } catch (error) {
-        if (error instanceof Refusal) return { ok: false as const, blockers: error.blockers };
-        throw error;
-      }
-    },
-    newCaptain: async ({ name, repos }) => {
-      try {
+      }),
+    newCaptain: ({ name, repos }) =>
+      refusalAsResult(async () => {
         const started = await startCaptain(deps, { name, repos });
         if (!started.ok) return started;
         const { threadId, state, warnings } = started.captain;
         return { ok: true as const, threadId, state, warnings };
-      } catch (error) {
-        if (error instanceof Refusal) return { ok: false as const, blockers: error.blockers };
-        throw error;
-      }
-    },
+      }),
     icons: ({ keys }) => captainIcons(deps, keys),
     captainIcons: () => ({
       captains: deps.store.liveCaptains().map((captain) => ({
@@ -279,38 +272,29 @@ export function registerRpc(
     setIcon: ({ captainId, icon }) => setCaptainIcon(deps, captainId, icon),
     shipReview: async ({ captainId, askId }) => {
       const captain = live(captainId);
-      const ask = deps.store.ask(askId);
-      if (ask === null || ask.captainId !== captainId) {
-        return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
-      }
-      return deps.ship.review(deps, captain, ask);
+      const ask = ownedAsk(captainId, askId);
+      return ask === null
+        ? { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` }
+        : deps.ship.review(deps, captain, ask);
     },
     shipTaskTitle: async ({ captainId, askId }) => {
       live(captainId);
-      const ask = deps.store.ask(askId);
-      if (
-        ask === null ||
-        ask.captainId !== captainId ||
-        ask.kind !== "ship" ||
-        ask.taskKey === null
-      ) {
-        return { title: null };
-      }
+      const ask = ownedAsk(captainId, askId);
+      if (ask === null || ask.kind !== "ship" || ask.taskKey === null) return { title: null };
       const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
       return { title: task?.title ?? null };
     },
     shipDiff: async ({ captainId, askId, path }) => {
       live(captainId);
-      const ask = deps.store.ask(askId);
-      if (ask === null || ask.captainId !== captainId) {
-        return {
-          head: null,
-          files: [],
-          truncated: false,
-          unavailableReason: `no ask ${askId} on ${captainId}`,
-        };
-      }
-      return deps.ship.diff(ask, path);
+      const ask = ownedAsk(captainId, askId);
+      return ask === null
+        ? {
+            head: null,
+            files: [],
+            truncated: false,
+            unavailableReason: `no ask ${askId} on ${captainId}`,
+          }
+        : deps.ship.diff(ask, path);
     },
   });
 
@@ -331,39 +315,17 @@ export function registerRpc(
   registerEvents(deps, crewReads.changed, lifetime.signal);
 }
 
-function taskHandlers(
-  deps: CommandDeps,
-  live: (captainId: string) => void,
-  readCrew: (captainId: string) => CrewSnapshot,
-  crewUnavailable: Set<string>,
-  crewRecovered: (captainId: string) => void,
-) {
-  const trackCrew = (captainId: string, crewError: string | null) => {
-    if (crewError === null) crewRecovered(captainId);
-    else crewUnavailable.add(captainId);
-  };
-  return {
-    tasks: async ({ captainId }: { captainId: string }) => {
-      live(captainId);
-      const listing = await captainTasks(deps, readCrew, captainId);
-      trackCrew(captainId, listing.crewError);
-      return listing;
-    },
-    activeTasks: async ({ captainId }: { captainId: string }) => {
-      live(captainId);
-      const listing = await captainActiveTasks(deps, readCrew, captainId);
-      trackCrew(captainId, listing.crewError);
-      return listing;
-    },
-  };
-}
-
 /**
  * A watched banner or Overview: bb's thread events cover run states; a new or
  * answered interaction has no event, so the crew list is rechecked while
  * watched. Both reads share one loop per Captain. The Overview's tasks and the
  * banner's narrow activeTasks each recheck Tasks with their own signature.
  */
+const TASK_WATCH_POLICIES = {
+  tasks: { signature: openTasksSignature, tag: crewTag },
+  activeTasks: { signature: activeTasksSignature, tag: activeTasksTag },
+} as const;
+
 function registerCrewWatch(
   deps: CommandDeps,
   captainOf: (read: object) => string | null,
@@ -381,24 +343,12 @@ function registerCrewWatch(
       const captainId = captainOf(read);
       if (captainId === null) return;
       const signal = within(watched);
-      if (method === "tasks") {
+      if (method === "tasks" || method === "activeTasks") {
         await Promise.all([
           crewWatch(captainId, signal),
           watchTasks(deps, captainId, signal, tasksState.tasksPollMs, {
             ...tasksState,
-            signature: openTasksSignature,
-            tag: crewTag,
-          }),
-        ]);
-        return;
-      }
-      if (method === "activeTasks") {
-        await Promise.all([
-          crewWatch(captainId, signal),
-          watchTasks(deps, captainId, signal, tasksState.tasksPollMs, {
-            ...tasksState,
-            signature: activeTasksSignature,
-            tag: activeTasksTag,
+            ...TASK_WATCH_POLICIES[method],
           }),
         ]);
         return;

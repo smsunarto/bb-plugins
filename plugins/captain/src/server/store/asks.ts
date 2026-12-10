@@ -191,6 +191,15 @@ export type OpenAskInput = Pick<
 
 export function asksTables(db: Database) {
   const selectAsk = db.prepare<[string], RawAsk>(`SELECT ${ASK_COLS} FROM asks WHERE id = ?`);
+  const listAsks = <P extends unknown[]>(sql: string, ...params: P) =>
+    db
+      .prepare<P, RawAsk>(sql)
+      .all(...params)
+      .map(toAsk);
+  const oneAsk = <P extends unknown[]>(sql: string, ...params: P): Ask | null => {
+    const row = db.prepare<P, RawAsk>(sql).get(...params);
+    return row === undefined ? null : toAsk(row);
+  };
 
   return {
     ask(id: string): Ask | null {
@@ -199,15 +208,13 @@ export function asksTables(db: Database) {
     },
     asksOf(captainId: string, filter: { open?: boolean } = {}): Ask[] {
       const where = filter.open === true ? " AND answer IS NULL" : "";
-      return db
-        .prepare<[string], RawAsk>(
-          `SELECT ${ASK_COLS} FROM asks WHERE captain_id = ?${where} ORDER BY asked_at, rowid`,
-        )
-        .all(captainId)
-        .map(toAsk);
+      return listAsks(
+        `SELECT ${ASK_COLS} FROM asks WHERE captain_id = ?${where} ORDER BY asked_at, rowid`,
+        captainId,
+      );
     },
     openSecretStepAsks(captainId: string): Ask[] {
-      return db.prepare<[string], RawAsk>(OPEN_SECRET_STEP_ASKS_SQL).all(captainId).map(toAsk);
+      return listAsks(OPEN_SECRET_STEP_ASKS_SQL, captainId);
     },
     hasOpenSecretStep(captainId: string): boolean {
       return (
@@ -215,22 +222,18 @@ export function asksTables(db: Database) {
       );
     },
     pendingAsksOf(captainId: string): Ask[] {
-      return db
-        .prepare<[string], RawAsk>(
-          `SELECT ${ASK_COLS} FROM asks
-           WHERE captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL)
-           ORDER BY asked_at, rowid`,
-        )
-        .all(captainId)
-        .map(toAsk);
+      return listAsks(
+        `SELECT ${ASK_COLS} FROM asks
+         WHERE captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL)
+         ORDER BY asked_at, rowid`,
+        captainId,
+      );
     },
     openAsksOnTask(taskKey: string): Ask[] {
-      return db
-        .prepare<[string], RawAsk>(
-          `SELECT ${ASK_COLS} FROM asks WHERE task_key = ? AND answer IS NULL ORDER BY asked_at, rowid`,
-        )
-        .all(taskKey)
-        .map(toAsk);
+      return listAsks(
+        `SELECT ${ASK_COLS} FROM asks WHERE task_key = ? AND answer IS NULL ORDER BY asked_at, rowid`,
+        taskKey,
+      );
     },
     findOpenAsk(
       captainId: string,
@@ -238,13 +241,14 @@ export function asksTables(db: Database) {
       taskKey: string | null,
       text: string,
     ): Ask | null {
-      const row = db
-        .prepare<[string, AskKind, string | null, string], RawAsk>(
-          `SELECT ${ASK_COLS} FROM asks WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
-             AND answer IS NULL ORDER BY rowid LIMIT 1`,
-        )
-        .get(captainId, kind, taskKey, text);
-      return row === undefined ? null : toAsk(row);
+      return oneAsk(
+        `SELECT ${ASK_COLS} FROM asks WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
+           AND answer IS NULL ORDER BY rowid LIMIT 1`,
+        captainId,
+        kind,
+        taskKey,
+        text,
+      );
     },
     findShipAskForHead(
       captainId: string,
@@ -252,15 +256,16 @@ export function asksTables(db: Database) {
       head: string,
       verdict: ShipVerdict,
     ): Ask | null {
-      const row = db
-        .prepare<[string, string, string, ShipVerdict], RawAsk>(
-          `SELECT ${ASK_COLS} FROM asks
-           WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
-             AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge'))
-           ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
-        )
-        .get(captainId, taskKey, head, verdict);
-      return row === undefined ? null : toAsk(row);
+      return oneAsk(
+        `SELECT ${ASK_COLS} FROM asks
+         WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
+           AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge'))
+         ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
+        captainId,
+        taskKey,
+        head,
+        verdict,
+      );
     },
     shipSnapshotsAt(
       captainId: string,
@@ -408,15 +413,13 @@ export function asksTables(db: Database) {
       );
     },
     undeliveredAnswers(maxAttempts?: number): Ask[] {
-      return db
-        .prepare<[number], RawAsk>(
-          `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
-           WHERE captains.archived_at IS NULL AND asks.answer IS NOT NULL
-             AND asks.answer_delivered_at IS NULL AND asks.delivery_attempts < ?
-           ORDER BY asks.answered_at, asks.rowid`,
-        )
-        .all(maxAttempts ?? Number.MAX_SAFE_INTEGER)
-        .map(toAsk);
+      return listAsks(
+        `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
+         WHERE captains.archived_at IS NULL AND asks.answer IS NOT NULL
+           AND asks.answer_delivered_at IS NULL AND asks.delivery_attempts < ?
+         ORDER BY asks.answered_at, asks.rowid`,
+        maxAttempts ?? Number.MAX_SAFE_INTEGER,
+      );
     },
     deferAsk(id: string, defer: Partial<Defer>): void {
       const clear = defer.snoozedUntil === null ? 1 : 0;
@@ -425,12 +428,6 @@ export function asksTables(db: Database) {
            skip_order = COALESCE(?, skip_order) WHERE id = ?`,
       ).run(clear, defer.snoozedUntil ?? null, defer.skipOrder ?? null, id);
     },
-    ...dismissAskMethods(db),
-  };
-}
-
-function dismissAskMethods(db: Database) {
-  return {
     findDismissedAsk(
       captainId: string,
       kind: AskKind,
@@ -439,10 +436,7 @@ function dismissAskMethods(db: Database) {
     ): Ask | null {
       const [column, value] =
         "head" in match ? (["head", match.head] as const) : (["text", match.text] as const);
-      const row = db
-        .prepare<[string, AskKind, string | null, string], RawAsk>(dismissedAskSql(column))
-        .get(captainId, kind, taskKey, value);
-      return row === undefined ? null : toAsk(row);
+      return oneAsk(dismissedAskSql(column), captainId, kind, taskKey, value);
     },
     dismissAsk(id: string, at: number): boolean {
       return (

@@ -10,6 +10,7 @@ import {
 } from "../contract/queue.ts";
 import { captainContract, notesTag } from "../contract/rpc.ts";
 import {
+  buildBannerRpc,
   CAPTAIN,
   EMPTY_DRIVE,
   EMPTY_TASKS,
@@ -65,33 +66,14 @@ const results = (count: number) =>
     }),
   );
 
-function rpcFor(asks: QueueItem[], notes: NoteItem[]) {
-  return {
-    captains: () => ({ ids: [CAPTAIN] }),
-    asks: () => ({ items: asks }),
-    crew: () => ({ items: [] }),
-    notes: () => ({ items: notes }),
-    activeTasks: () => EMPTY_TASKS,
-    tasks: () => EMPTY_TASKS,
-    routines: () => ({ routines: [] }),
-    drive: () => EMPTY_DRIVE,
-    dismiss: ({ key }: { key: string }) => {
-      const index = notes.findIndex((each) => each.key === key);
-      if (index !== -1) notes.splice(index, 1);
-      return { dismissedAt: NOW };
-    },
-    seeNote: () => ({ seenAt: NOW }),
-    defer: () => ({ snoozedUntil: null, skipOrder: null }),
-    resolveAsk: () => ({ state: "answered", warnings: [] }),
-    shipReview: () => ({ summary: null, unavailableReason: "none" }),
-  };
-}
-
-function render(asks: QueueItem[], notes: NoteItem[]) {
-  const { slot, inputsOf } = renderCaptainBanner(banner, {
+function notesRpc(asks: QueueItem[], notes: NoteItem[]) {
+  return buildBannerRpc({
     asks,
     notes,
     rpc: {
+      tasks: () => EMPTY_TASKS,
+      routines: () => ({ routines: [] }),
+      drive: () => EMPTY_DRIVE,
       dismiss: ({ key }: { key: string }) => {
         const index = notes.findIndex((each) => each.key === key);
         if (index !== -1) notes.splice(index, 1);
@@ -100,6 +82,14 @@ function render(asks: QueueItem[], notes: NoteItem[]) {
       seeNote: () => ({ seenAt: NOW }),
       shipReview: () => ({ summary: null, unavailableReason: "none" }),
     },
+  });
+}
+
+function render(asks: QueueItem[], notes: NoteItem[]) {
+  const { slot, inputsOf } = renderCaptainBanner(banner, {
+    asks,
+    notes,
+    rpc: notesRpc(asks, notes) as never,
   });
   return { slot, of: inputsOf };
 }
@@ -336,7 +326,7 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   const slot = renderSlot(overview as never, { threadId: CAPTAIN, environment: null } as never, {
     experimental_rpcContract: captainContract,
     pluginId: "captain",
-    rpc: rpcFor([decision], [answer, blocker]) as never,
+    rpc: notesRpc([decision], [answer, blocker]) as never,
   });
   const section = await slot.findByTestId("captain-overview");
   await waitFor(() => expect(section.textContent).toContain("Dev Mac is offline"));

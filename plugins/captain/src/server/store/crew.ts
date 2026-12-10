@@ -139,6 +139,32 @@ export function crewTables(db: Database) {
   >(
     "SELECT task_id AS taskId, task_key AS taskKey FROM pending_adoptions WHERE thread_id = ? AND captain_id = ?",
   );
+  const getFallback = (failedThreadId: string): Fallback | null => {
+    const row = db
+      .prepare<[string], RawFallback>(
+        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE failed_thread_id = ?`,
+      )
+      .get(failedThreadId);
+    return row === undefined ? null : toFallback(row);
+  };
+  const listFallbacks = (sql: string, param: string): Fallback[] =>
+    db
+      .prepare<[string], RawFallback>(sql)
+      .all(param)
+      .flatMap((row) => toFallback(row) ?? []);
+  const setFallbackCol = (
+    column: "new_thread_id" | "archived" | "woke_at" | "held_checked_at",
+    failedThreadId: string,
+    value: string | number,
+  ) => {
+    db.prepare(`UPDATE fallbacks SET ${column} = ? WHERE failed_thread_id = ?`).run(
+      value,
+      failedThreadId,
+    );
+  };
+  const agyRow = db.prepare<[string], { seen_updated_at: number; floor_seq: number | null }>(
+    "SELECT seen_updated_at, floor_seq FROM agy_idle_judged WHERE thread_id = ?",
+  );
 
   return {
     crewRole(threadId: string): CrewRole | null {
@@ -237,30 +263,6 @@ export function crewTables(db: Database) {
     markRulesSeen(threadId: string, ruleId: number): void {
       markRulesSeenRow(db, threadId, ruleId);
     },
-    ...fallbacksAndServed(db),
-  };
-}
-
-function fallbacksAndServed(db: Database) {
-  const getFallback = (failedThreadId: string): Fallback | null => {
-    const row = db
-      .prepare<[string], RawFallback>(
-        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE failed_thread_id = ?`,
-      )
-      .get(failedThreadId);
-    return row === undefined ? null : toFallback(row);
-  };
-  const setFallbackCol = (
-    column: "new_thread_id" | "archived" | "woke_at" | "held_checked_at",
-    failedThreadId: string,
-    value: string | number,
-  ) => {
-    db.prepare(`UPDATE fallbacks SET ${column} = ? WHERE failed_thread_id = ?`).run(
-      value,
-      failedThreadId,
-    );
-  };
-  return {
     recordServed(served: Served): void {
       db.prepare(
         `INSERT INTO served_instructions
@@ -334,13 +336,12 @@ function fallbacksAndServed(db: Database) {
       );
     },
     heldFallbacks(threadIds: readonly string[]): Fallback[] {
-      if (threadIds.length === 0) return [];
-      return db
-        .prepare<[string], RawFallback>(
-          `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE held_seq IS NOT NULL AND failed_thread_id ${IN_IDS}`,
-        )
-        .all(idList(threadIds))
-        .flatMap((row) => toFallback(row) ?? []);
+      return threadIds.length === 0
+        ? []
+        : listFallbacks(
+            `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE held_seq IS NOT NULL AND failed_thread_id ${IN_IDS}`,
+            idList(threadIds),
+          );
     },
     releaseFallbackHold(threadId: string): void {
       db.prepare(
@@ -363,24 +364,8 @@ function fallbacksAndServed(db: Database) {
     setFallbackHoldChecked(threadId: string, updatedAt: number): void {
       setFallbackCol("held_checked_at", threadId, updatedAt);
     },
-    agyJudgedAt(threadId: string): number | null {
-      return (
-        db
-          .prepare<[string], { seen_updated_at: number }>(
-            "SELECT seen_updated_at FROM agy_idle_judged WHERE thread_id = ?",
-          )
-          .get(threadId)?.seen_updated_at ?? null
-      );
-    },
-    agyFloorSeq(threadId: string): number | null {
-      return (
-        db
-          .prepare<[string], { floor_seq: number | null }>(
-            "SELECT floor_seq FROM agy_idle_judged WHERE thread_id = ?",
-          )
-          .get(threadId)?.floor_seq ?? null
-      );
-    },
+    agyJudgedAt: (threadId: string): number | null => agyRow.get(threadId)?.seen_updated_at ?? null,
+    agyFloorSeq: (threadId: string): number | null => agyRow.get(threadId)?.floor_seq ?? null,
     setAgyFloorSeq(threadId: string, seq: number): void {
       db.prepare(
         `INSERT INTO agy_idle_judged (thread_id, seen_updated_at, floor_seq) VALUES (?, -1, ?)
@@ -395,13 +380,11 @@ function fallbacksAndServed(db: Database) {
       ).run(threadId, updatedAt);
     },
     openFallbacks(captainId: string): Fallback[] {
-      return db
-        .prepare<[string], RawFallback>(
-          `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE captain_id = ? AND woke_at IS NULL
-           ORDER BY created_at, failed_thread_id`,
-        )
-        .all(captainId)
-        .flatMap((row) => toFallback(row) ?? []);
+      return listFallbacks(
+        `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE captain_id = ? AND woke_at IS NULL
+         ORDER BY created_at, failed_thread_id`,
+        captainId,
+      );
     },
     setFallbackThread(failedThreadId: string, newThreadId: string): void {
       setFallbackCol("new_thread_id", failedThreadId, newThreadId);

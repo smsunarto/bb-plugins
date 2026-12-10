@@ -269,7 +269,7 @@ type RenderBannerOptions = {
 const readList = <T>(source?: T[] | (() => T[])): T[] =>
   typeof source === "function" ? source() : (source ?? []);
 
-function buildBannerRpc(options: RenderBannerOptions) {
+export function buildBannerRpc(options: RenderBannerOptions) {
   return {
     captains: () => ({ ids: options.captains ?? [CAPTAIN] }),
     asks: () => ({ items: readList(options.asks) }),

@@ -18,14 +18,10 @@ import {
   type ShipDataProvider,
   type ShipRepoInfo,
 } from "./ship-data.ts";
-import { captainHost, captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
-
-function runCli(host: Awaited<ReturnType<typeof captainHost>>, args: string[], threadId: string) {
-  return host.harness.behavior.runCli(args, { threadId });
-}
+import { captainSession, type CaptainHost } from "../../test/test-host.ts";
 
 function attachImplement(
-  host: Awaited<ReturnType<typeof captainHost>>,
+  host: CaptainHost,
   captainId: string,
   taskId: string,
   threadId: string,
@@ -43,19 +39,68 @@ function attachImplement(
   });
 }
 
-function expectVerdictUntouched(host: Awaited<ReturnType<typeof captainHost>>) {
+function expectVerdictUntouched(host: CaptainHost) {
   expect(host.server.store.verdictsOf(host.tasks.tasks.map((task) => task.id)).size).toBe(0);
 }
 
-function writeRepoFile(
-  host: Awaited<ReturnType<typeof captainHost>>,
-  captainId: string,
-  prefix: string,
-  content: string,
-) {
+function writeRepoFile(host: CaptainHost, captainId: string, prefix: string, content: string) {
   const dir = join(host.storageRoot, captainId, "repos");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${prefix}.md`), content);
+}
+
+function makeProvider(
+  overrides: Partial<ShipDataProvider> & { repoInfo?: ShipRepoInfo | Error } = {},
+): ShipDataProvider {
+  const repoInfo =
+    overrides.repoInfo ??
+    ({
+      nameWithOwner: "smsunarto/bb-plugins",
+      isFork: false,
+      parent: null,
+      defaultBranch: "main",
+    } satisfies ShipRepoInfo);
+  return {
+    async readRepoInfo(repo) {
+      if (repoInfo instanceof Error) throw repoInfo;
+      return overrides.repoInfo ? repoInfo : { ...repoInfo, nameWithOwner: repo };
+    },
+    readPullRequest: async () => null,
+    findPullRequestForHead: async () => null,
+    readCompare: async (_repo, _base, head) => makeCompare(head),
+    readFilePatch: async () => null,
+    readChecks: async () => EMPTY_CHECKS,
+    readBranchHead: async () => null,
+    ...overrides,
+  };
+}
+
+async function shipSession(
+  options: {
+    provider?: Partial<ShipDataProvider> & { repoInfo?: ShipRepoInfo | Error };
+    repo?: string;
+    taskKey?: string;
+    title?: string;
+    description?: string;
+  } = {},
+) {
+  const session = await captainSession({ shipData: makeProvider(options.provider) });
+  writeRepoFile(
+    session.host,
+    session.captainId,
+    "BBPLUGINS",
+    `Repo: ${options.repo ?? "smsunarto/bb-plugins"}\n`,
+  );
+  const task =
+    options.taskKey === undefined
+      ? null
+      : session.host.addTask(options.taskKey, {
+          ...(options.title === undefined ? {} : { title: options.title }),
+          ...(options.description === undefined ? {} : { description: options.description }),
+        });
+  const shipVerdict = (key: string, head: string, ...extra: string[]) =>
+    session.as(["verdict", key, "review", "passed", "--head", head, "--ship", ...extra]);
+  return { ...session, task, shipVerdict };
 }
 
 const DEFAULT_MERGE_BASE = "0".repeat(40);
@@ -333,17 +378,18 @@ describe("snapshot-only shipReview and shipDiff", () => {
       readBranchHead: async () => null,
     };
 
-    const host = await captainHost({ shipData: provider });
-    const captainId = await newCaptain(host);
-    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-    const task = host.addTask("BBPLUGINS-1", { title: "Ship ask review" });
+    const { host, captainId, task, shipVerdict } = await shipSession({
+      provider,
+      taskKey: "BBPLUGINS-1",
+      title: "Ship ask review",
+    });
     host.addThread({ id: "thr_impl", parentThreadId: captainId });
     host.addThread({ id: "thr_rev", parentThreadId: captainId });
-    host.attach(task.id, "thr_impl", "Captain Implement · 1");
-    host.attach(task.id, "thr_rev", "Captain Review · 1");
+    host.attach(task!.id, "thr_impl", "Captain Implement · 1");
+    host.attach(task!.id, "thr_rev", "Captain Review · 1");
     host.report("BBPLUGINS-1", "thr_rev", "Final: 2 findings");
     host.report("BBPLUGINS-1", "thr_rev", "Final: 0 findings");
-    host.tasks.pullRequests.set(task.id, [
+    host.tasks.pullRequests.set(task!.id, [
       {
         url: "https://github.com/smsunarto/bb-plugins/pull/285",
         number: 285,
@@ -353,11 +399,7 @@ describe("snapshot-only shipReview and shipDiff", () => {
       },
     ]);
 
-    const verdictRes = await runCli(
-      host,
-      ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head1, "--ship"],
-      captainId,
-    );
+    const verdictRes = await shipVerdict("BBPLUGINS-1", head1);
     expect(verdictRes.exitCode).toBe(0);
     // Capture ran readCompare once and did NOT populate the diff patch cache.
     expect(compareCalls).toEqual([{ repo: "smsunarto/bb-plugins", baseRef: "main", head: head1 }]);
@@ -391,7 +433,7 @@ describe("snapshot-only shipReview and shipDiff", () => {
         { name: "Test", state: "failed", url: null },
       ],
     };
-    host.tasks.pullRequests.set(task.id, []);
+    host.tasks.pullRequests.set(task!.id, []);
     writeRepoFile(host, captainId, "BBPLUGINS", "Repo: other/repo\n");
 
     const review = (await host.callRpc("shipReview", { captainId, askId: "a1" })) as {
@@ -461,65 +503,31 @@ describe("snapshot-only shipReview and shipDiff", () => {
     const movedHead = "b".repeat(40);
     let remoteBranchHead: string | null = recordedHead;
 
-    const provider: ShipDataProvider = {
-      readRepoInfo: async (repo) => ({
-        nameWithOwner: repo,
-        isFork: false,
-        parent: null,
-        defaultBranch: "main",
-      }),
-      readPullRequest: async () => null,
-      findPullRequestForHead: async () => null,
-      readCompare: async (_repo, _base, head) => makeCompare(head, "reviewed.ts"),
-      readFilePatch: async () => null,
-      readChecks: async () => EMPTY_CHECKS,
-      readBranchHead: async (_repo, branch) => {
-        expect(branch).toBe("crew/bbp-158");
-        return remoteBranchHead;
+    const { host, captainId, task, shipVerdict } = await shipSession({
+      provider: {
+        readCompare: async (_repo, _base, head) => makeCompare(head, "reviewed.ts"),
+        readBranchHead: async (_repo, branch) => {
+          expect(branch).toBe("crew/bbp-158");
+          return remoteBranchHead;
+        },
       },
-    };
-
-    const host = await captainHost({ shipData: provider });
-    const captainId = await newCaptain(host);
-    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-    const task = host.addTask("BBPLUGINS-2", {
+      taskKey: "BBPLUGINS-2",
       title: "Direct ship test",
       description: "Target branch: main\nRemote: direct ship\n",
     });
     // Real SDK shape: `environmentBranchName` on threads.list (no made-up `environment.cwd`).
-    host.addThread({
-      id: "thr_impl_direct",
-      parentThreadId: captainId,
-      environmentBranchName: "crew/bbp-158",
-    });
-    host.attach(task.id, "thr_impl_direct", "Captain Implement · 1");
-    host.server.store.putCrewRole({
-      threadId: "thr_impl_direct",
-      captainId,
-      role: "implement",
-      reportDueSince: null,
-      contractSent: true,
-      baseBranch: "main",
-    });
+    attachImplement(host, captainId, task!.id, "thr_impl_direct", "crew/bbp-158");
 
     // If crew branch is NOT pushed yet, verdict --ship refuses with crew-branch-missing!
     remoteBranchHead = null;
-    const unpushed = await runCli(
-      host,
-      ["verdict", "BBPLUGINS-2", "review", "passed", "--head", recordedHead, "--ship"],
-      captainId,
-    );
+    const unpushed = await shipVerdict("BBPLUGINS-2", recordedHead);
     expect(unpushed.exitCode).toBe(1);
     expect(unpushed.stderr).toContain("crew-branch-missing");
     expect(host.server.store.asksOf(captainId)).toHaveLength(0);
 
     // Once pushed, verdict --ship succeeds and records `crewBranch` in snapshot.
     remoteBranchHead = recordedHead;
-    const opened = await runCli(
-      host,
-      ["verdict", "BBPLUGINS-2", "review", "passed", "--head", recordedHead, "--ship"],
-      captainId,
-    );
+    const opened = await shipVerdict("BBPLUGINS-2", recordedHead);
     expect(opened.exitCode).toBe(0);
 
     // Crew branch advances past recordedHead -> shipReview reports headMoved while keeping recordedHead files.
@@ -544,32 +552,6 @@ describe("snapshot-only shipReview and shipDiff", () => {
 });
 
 describe("fail-closed verdict --ship classification", () => {
-  function makeProvider(
-    overrides: Partial<ShipDataProvider> & { repoInfo?: ShipRepoInfo | Error } = {},
-  ): ShipDataProvider {
-    const repoInfo =
-      overrides.repoInfo ??
-      ({
-        nameWithOwner: "smsunarto/bb-plugins",
-        isFork: false,
-        parent: null,
-        defaultBranch: "main",
-      } satisfies ShipRepoInfo);
-    return {
-      async readRepoInfo() {
-        if (repoInfo instanceof Error) throw repoInfo;
-        return repoInfo;
-      },
-      readPullRequest: async () => null,
-      findPullRequestForHead: async () => null,
-      readCompare: async (_repo, _base, head) => makeCompare(head),
-      readFilePatch: async () => null,
-      readChecks: async () => EMPTY_CHECKS,
-      readBranchHead: async () => null,
-      ...overrides,
-    };
-  }
-
   test("classifies PR path and direct path (smsunarto/* and Argus-Labs/game-studio) ignoring --reason", async () => {
     const head = "a".repeat(40);
     const pr: ShipPullRequest = {
@@ -580,77 +562,34 @@ describe("fail-closed verdict --ship classification", () => {
       baseBranch: "main",
       headSha: head,
     };
-    const prHost = await captainHost({
-      shipData: makeProvider({
-        repoInfo: {
-          nameWithOwner: "get-bb/bb-plugins",
-          isFork: false,
-          parent: null,
-          defaultBranch: "main",
-        },
-        readPullRequest: async (_r, n) => (n === 285 ? pr : null),
-      }),
-    });
-    const prCap = await newCaptain(prHost);
-    writeRepoFile(prHost, prCap, "BBPLUGINS", "Repo: get-bb/bb-plugins\n");
-    const prTask = prHost.addTask("BBPLUGINS-10", {
+    const prRun = await shipSession({
+      repo: "get-bb/bb-plugins",
+      provider: { readPullRequest: async (_r, n) => (n === 285 ? pr : null) },
+      taskKey: "BBPLUGINS-10",
       title: "PR path task",
       description: "Target branch: main\nRemote: direct ship\n",
     });
-    prHost.tasks.pullRequests.set(prTask.id, [
+    prRun.host.tasks.pullRequests.set(prRun.task!.id, [
       { url: pr.url, number: 285, title: pr.title, state: "open", threadIds: [] },
     ]);
-    const prRes = await runCli(
-      prHost,
-      [
-        "verdict",
-        "BBPLUGINS-10",
-        "review",
-        "passed",
-        "--head",
-        head,
-        "--ship",
-        "--reason",
-        "Direct ship to main.",
-      ],
-      prCap,
-    );
+    const prRes = await prRun.shipVerdict("BBPLUGINS-10", head, "--reason", "Direct ship to main.");
     expect(prRes.exitCode).toBe(0);
-    expect(prHost.server.store.ask("a1")).toMatchObject({
+    expect(prRun.host.server.store.ask("a1")).toMatchObject({
       shipPath: "pr",
       options: ["Ship", "Hold"],
     });
-    expect(prHost.server.store.ask("a1")?.detail).toContain("Ships PR #285 into main.");
+    expect(prRun.host.server.store.ask("a1")?.detail).toContain("Ships PR #285 into main.");
 
     for (const repo of ["smsunarto/bb-plugins", "Argus-Labs/game-studio"]) {
-      const host = await captainHost({
-        shipData: makeProvider({
-          repoInfo: { nameWithOwner: repo, isFork: false, parent: null, defaultBranch: "main" },
-          readBranchHead: async () => head,
-        }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", `Repo: ${repo}\n`);
-      const task = host.addTask("BBPLUGINS-11", {
+      const { host, captainId, task, shipVerdict } = await shipSession({
+        repo,
+        provider: { readBranchHead: async () => head },
+        taskKey: "BBPLUGINS-11",
         title: "Direct path task",
         description: "Target branch: main\nRemote: direct ship: push the branch; no PR.\n",
       });
-      attachImplement(host, captainId, task.id, "thr_impl_direct_ok", "crew/direct-ok");
-      const res = await runCli(
-        host,
-        [
-          "verdict",
-          "BBPLUGINS-11",
-          "review",
-          "passed",
-          "--head",
-          head,
-          "--ship",
-          "--reason",
-          "Ships PR #999 into main.",
-        ],
-        captainId,
-      );
+      attachImplement(host, captainId, task!.id, "thr_impl_direct_ok", "crew/direct-ok");
+      const res = await shipVerdict("BBPLUGINS-11", head, "--reason", "Ships PR #999 into main.");
       expect(res.exitCode, repo).toBe(0);
       expect(host.server.store.ask("a1"), repo).toMatchObject({
         shipPath: "direct",
@@ -674,31 +613,16 @@ describe("fail-closed verdict --ship classification", () => {
         baseBranch: "main",
         headSha: head,
       };
-      const host = await captainHost({
-        shipData: makeProvider({
-          repoInfo: {
-            nameWithOwner: "smsunarto/bb-plugins",
-            isFork: false,
-            parent: null,
-            defaultBranch: "main",
-          },
-          readPullRequest: async (_r, n) => (n === 301 ? openPr : null),
-        }),
-      });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask("BBPLUGINS-12", {
+      const { host, task, shipVerdict } = await shipSession({
+        provider: { readPullRequest: async (_r, n) => (n === 301 ? openPr : null) },
+        taskKey: "BBPLUGINS-12",
         title: "Personal repo with PR",
         description: "Target branch: main\nRemote: direct ship\n",
       });
-      host.tasks.pullRequests.set(task.id, [
+      host.tasks.pullRequests.set(task!.id, [
         { url: openPr.url, number: 301, title: openPr.title, state: "open", threadIds: [] },
       ]);
-      const res = await runCli(
-        host,
-        ["verdict", "BBPLUGINS-12", "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
+      const res = await shipVerdict("BBPLUGINS-12", head);
       expect(res.exitCode).toBe(0);
       expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
       expect(host.server.store.ask("a1")?.detail).toContain("Ships PR #301 into main.");
@@ -707,38 +631,24 @@ describe("fail-closed verdict --ship classification", () => {
 
   test("L4: reviewRounds includes the current verdict --ship call when counting from verdict comments", async () => {
     const head = "d".repeat(40);
-    const host = await captainHost({
-      shipData: makeProvider({ readBranchHead: async () => head }),
-    });
-    const captainId = await newCaptain(host);
-    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-    const task = host.addTask("BBPLUGINS-15", {
+    const { host, captainId, task, as, shipVerdict } = await shipSession({
+      provider: { readBranchHead: async () => head },
+      taskKey: "BBPLUGINS-15",
       title: "Two-round verdict task",
       description: "Target branch: main\nRemote: direct ship\n",
     });
-    attachImplement(host, captainId, task.id, "thr_impl_r2", "crew/r2");
+    attachImplement(host, captainId, task!.id, "thr_impl_r2", "crew/r2");
 
-    const r1 = await runCli(
-      host,
-      ["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge case"],
-      captainId,
-    );
+    const r1 = await as([
+      "verdict",
+      "BBPLUGINS-15",
+      "review",
+      "findings",
+      "--reason",
+      "fix edge case",
+    ]);
     expect(r1.exitCode).toBe(0);
-    const r2 = await runCli(
-      host,
-      [
-        "verdict",
-        "BBPLUGINS-15",
-        "review",
-        "passed",
-        "--head",
-        head,
-        "--ship",
-        "--reason",
-        "clean",
-      ],
-      captainId,
-    );
+    const r2 = await shipVerdict("BBPLUGINS-15", head, "--reason", "clean");
     expect(r2.exitCode).toBe(0);
     const stored = JSON.parse(host.server.store.ask("a1")!.shipData!) as {
       reviewRounds: number | null;
@@ -748,8 +658,7 @@ describe("fail-closed verdict --ship classification", () => {
 
   test("a ship ask without stored ship_data reports unavailable without mutating the store", async () => {
     const head = "f".repeat(40);
-    const host = await captainHost({ shipData: makeProvider() });
-    const captainId = await newCaptain(host);
+    const { host, captainId } = await captainSession({ shipData: makeProvider() });
     const ask = host.server.store.openAsk({
       captainId,
       kind: "ship",
@@ -787,8 +696,9 @@ describe("fail-closed verdict --ship classification", () => {
       baseBranch: "main",
       headSha: head,
     };
-    const host = await captainHost({
-      shipData: makeProvider({
+    const { host, task, shipVerdict } = await shipSession({
+      repo: "smsunarto/bb",
+      provider: {
         repoInfo: {
           nameWithOwner: "smsunarto/bb",
           isFork: true,
@@ -796,32 +706,21 @@ describe("fail-closed verdict --ship classification", () => {
           defaultBranch: "main",
         },
         readPullRequest: async (_r, n) => (n === 77 ? pr : null),
-      }),
-    });
-    const captainId = await newCaptain(host);
-    writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb\n");
-    const task = host.addTask("BBPLUGINS-12", {
+      },
+      taskKey: "BBPLUGINS-12",
       title: "Fork task",
       description: "Target branch: main\nRemote: direct ship\n",
     });
 
-    const refused = await runCli(
-      host,
-      ["verdict", "BBPLUGINS-12", "review", "passed", "--head", head, "--ship"],
-      captainId,
-    );
+    const refused = await shipVerdict("BBPLUGINS-12", head);
     expect(refused.exitCode).toBe(1);
     expect(refused.stderr).toContain("is a fork (ships by PR to get-bb/bb)");
     expectVerdictUntouched(host);
 
-    host.tasks.pullRequests.set(task.id, [
+    host.tasks.pullRequests.set(task!.id, [
       { url: pr.url, number: 77, title: pr.title, state: "open", threadIds: [] },
     ]);
-    const opened = await runCli(
-      host,
-      ["verdict", "BBPLUGINS-12", "review", "passed", "--head", head, "--ship"],
-      captainId,
-    );
+    const opened = await shipVerdict("BBPLUGINS-12", head);
     expect(opened.exitCode).toBe(0);
     expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
   });
@@ -839,21 +738,24 @@ describe("fail-closed verdict --ship classification", () => {
 
     /** A task with its Implement thread's PR #310 attached, on a repo that ships by PR. */
     async function prTask(key: string, provider: Partial<ShipDataProvider> = {}) {
-      const host = await captainHost({
-        shipData: makeProvider({
+      const session = await shipSession({
+        provider: {
           readPullRequest: async (_repo, n) => (n === 310 ? pr : null),
           ...provider,
-        }),
+        },
+        taskKey: key,
+        description: "Target branch: main\nRemote: yes\n",
       });
-      const captainId = await newCaptain(host);
-      writeRepoFile(host, captainId, "BBPLUGINS", "Repo: smsunarto/bb-plugins\n");
-      const task = host.addTask(key, { description: "Target branch: main\nRemote: yes\n" });
-      attachImplement(host, captainId, task.id, "thr_impl", "crew/impl");
-      return { host, captainId, task };
+      attachImplement(session.host, session.captainId, session.task!.id, "thr_impl", "crew/impl");
+      return {
+        ...session,
+        task: session.task!,
+        verdict: () => session.shipVerdict(key, head),
+      };
     }
 
     function addReview(
-      host: Awaited<ReturnType<typeof captainHost>>,
+      host: CaptainHost,
       captainId: string,
       taskId: string,
       threadId: string,
@@ -875,26 +777,14 @@ describe("fail-closed verdict --ship classification", () => {
       });
     }
 
-    function verdict(
-      host: Awaited<ReturnType<typeof captainHost>>,
-      key: string,
-      captainId: string,
-    ) {
-      return runCli(
-        host,
-        ["verdict", key, "review", "passed", "--head", head, "--ship"],
-        captainId,
-      );
-    }
-
     test("an archived Review thread's failed lookup does not block the Implement PR", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-60");
+      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-60");
       addReview(host, captainId, task.id, "thr_old_review", true);
       host.tasks.pullRequests.set(task.id, [
         { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
       ]);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_old_review"]);
-      const res = await verdict(host, "BBPLUGINS-60", captainId);
+      const res = await verdict();
       expect(res.stderr).toBe("");
       expect(res.exitCode).toBe(0);
       expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
@@ -902,33 +792,33 @@ describe("fail-closed verdict --ship classification", () => {
     });
 
     test("a live Review thread's failed lookup does not block the Implement PR", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-61");
+      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-61");
       addReview(host, captainId, task.id, "thr_live_review", false);
       host.tasks.pullRequests.set(task.id, [
         { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
       ]);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_live_review"]);
-      const res = await verdict(host, "BBPLUGINS-61", captainId);
+      const res = await verdict();
       expect(res.exitCode).toBe(0);
       expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
     });
 
     test("with only archived and deleted threads unread and no PR attached, the head lookup finds the PR", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-62", {
+      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-62", {
         findPullRequestForHead: async () => pr,
       });
       addReview(host, captainId, task.id, "thr_old_review", true);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_old_review", "thr_deleted"]);
-      const res = await verdict(host, "BBPLUGINS-62", captainId);
+      const res = await verdict();
       expect(res.exitCode).toBe(0);
       expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
     });
 
     test("the Implement thread's failed lookup refuses with a fix that is not a bare retry", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-63");
+      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-63");
       addReview(host, captainId, task.id, "thr_old_review", true);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_old_review", "thr_impl"]);
-      const res = await verdict(host, "BBPLUGINS-63", captainId);
+      const res = await verdict();
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain(
         "pull request lookup unavailable for thr_impl, BBPLUGINS-63's Implement thread",
@@ -942,7 +832,7 @@ describe("fail-closed verdict --ship classification", () => {
     });
 
     test("a Review thread a Captain released is ignored by its crew role or its attachment", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-65");
+      const { host, task, verdict } = await prTask("BBPLUGINS-65");
       // Released by `bb captain archive`: no parent, the old Captain's Review role still on record.
       host.addThread({ id: "thr_rev", parentThreadId: null });
       host.attach(task.id, "thr_rev", "Freeform");
@@ -961,27 +851,27 @@ describe("fail-closed verdict --ship classification", () => {
         { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
       ]);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_rev", "thr_rev_attached"]);
-      const res = await verdict(host, "BBPLUGINS-65", captainId);
+      const res = await verdict();
       expect(res.stderr).toBe("");
       expect(res.exitCode).toBe(0);
       expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
     });
 
     test("a deleted thread bb still returns is ignored like an archived one", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-66");
+      const { host, task, verdict } = await prTask("BBPLUGINS-66");
       host.addThread({ id: "thr_gone", parentThreadId: null, deletedAt: 4_000 });
       host.attach(task.id, "thr_gone", "Freeform");
       host.tasks.pullRequests.set(task.id, [
         { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
       ]);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_gone"]);
-      const res = await verdict(host, "BBPLUGINS-66", captainId);
+      const res = await verdict();
       expect(res.stderr).toBe("");
       expect(res.exitCode).toBe(0);
     });
 
     test("a thread bb cannot read refuses, with a fix for the bb read", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-67");
+      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-67");
       host.addThread({ id: "thr_unread", parentThreadId: null });
       host.attach(task.id, "thr_unread", "Freeform");
       host.tasks.pullRequests.set(task.id, [
@@ -989,7 +879,7 @@ describe("fail-closed verdict --ship classification", () => {
       ]);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_unread"]);
       host.threadFaults.get = Object.assign(new Error("bb answered 500"), { status: 500 });
-      const res = await verdict(host, "BBPLUGINS-67", captainId);
+      const res = await verdict();
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain(
         "pull request lookup unavailable for thr_unread, and bb could not read the thread (bb answered 500)",
@@ -1002,14 +892,14 @@ describe("fail-closed verdict --ship classification", () => {
     });
 
     test("a live thread outside the crew could own the change, so its failed lookup refuses", async () => {
-      const { host, captainId, task } = await prTask("BBPLUGINS-64");
+      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-64");
       host.addThread({ id: "thr_outsider", parentThreadId: null });
       host.attach(task.id, "thr_outsider", "Freeform");
       host.tasks.pullRequests.set(task.id, [
         { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
       ]);
       host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_outsider"]);
-      const res = await verdict(host, "BBPLUGINS-64", captainId);
+      const res = await verdict();
       expect(res.exitCode).toBe(1);
       expect(res.stderr).toContain(
         "pull request lookup unavailable for thr_outsider, a live thread outside the crew on BBPLUGINS-64",
