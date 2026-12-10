@@ -7,15 +7,15 @@ import {
   isActive,
   LIVE_STATUSES,
   readCrew,
+  recordDispatched,
   resolveTask,
   steer,
   steerCrew,
   tasksBlocker,
+  tasksOrRefuse,
   type CrewThread,
-  recordDispatched,
 } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
-import { roleLadder } from "./ladder.ts";
+import { errorMessage, withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
@@ -152,7 +152,6 @@ function adoptItem(
 }
 
 function validateAdoptionInputs(
-  deps: CommandDeps,
   keys: readonly string[],
   roleNames: readonly string[],
   flags: AdoptFlags,
@@ -185,16 +184,6 @@ function validateAdoptionInputs(
       fix: "drop --base-branch",
     });
   }
-  const forced = flags.rung ?? undefined;
-  for (const role of roles) {
-    const { rungs } = roleLadder(deps.store, role);
-    if (forced !== undefined && forced > rungs.length) {
-      blockers.push({
-        reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
-        fix: `pass --rung 1 to ${rungs.length}, or add a rung in Captain settings`,
-      });
-    }
-  }
   return { uniqueKeys, role: roles[0] as Role, blockers };
 }
 
@@ -209,7 +198,6 @@ async function validateAdoption(
   { crew: CrewThread[]; task: TasksTask | undefined; role: Role } | { blockers: Blocker[] }
 > {
   const { uniqueKeys, role, blockers } = validateAdoptionInputs(
-    deps,
     keys,
     roleNames,
     flags,
@@ -312,8 +300,7 @@ async function writeAdoptionMetadata(
     );
     return { ok: true, previous };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, detail: `could not update thread metadata: ${message}` };
+    return { ok: false, detail: `could not update thread metadata: ${errorMessage(error)}` };
   }
 }
 
@@ -604,7 +591,7 @@ async function menuBlocker(
     const live = (await liveTasks(deps, [threadId])).get(threadId);
     if (live === undefined) return null;
     if (live.size === 1) {
-      const target = await tasksRefusal(() =>
+      const target = await tasksOrRefuse(() =>
         retryOnto === undefined ? pendingTaskId(deps, threadId, parent.threadId) : retryOnto(live),
       );
       if (target !== null && live.has(target)) return null;
@@ -920,7 +907,7 @@ async function markedTask(
       },
     ]);
   }
-  return await tasksRefusal(async () => {
+  return await tasksOrRefuse(async () => {
     const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
     if (project === undefined) {
       throw new Refusal([{ reason: `Tasks has no ${projectKey} project`, fix: "bb tasks list" }]);
@@ -952,7 +939,7 @@ async function taskFromTitle(
   captainId: string,
 ): Promise<{ key: string; created: boolean }> {
   if (earlier !== null) return { key: earlier.key, created: false };
-  const task = await tasksRefusal(() =>
+  const task = await tasksOrRefuse(() =>
     deps.tasks.createTask({
       projectId: project.id,
       title,
@@ -965,15 +952,6 @@ async function taskFromTitle(
 
 /** How many marked tasks a retry looks through for the one its failed attempt left. */
 const RESUME_CANDIDATES = 10;
-
-async function tasksRefusal<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
-    throw error;
-  }
-}
 
 /** One run of `read`, however often it is called. */
 function memo<T>(read: () => Promise<T>): () => Promise<T> {

@@ -11,7 +11,7 @@ import {
   type ListedThread,
   recordCrewTasks,
 } from "./crew.ts";
-import { mapLimit, withDeadline } from "./deadline.ts";
+import { httpStatus, mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
 import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
@@ -572,9 +572,7 @@ function forgetMissing(deps: CheckDeps, threadId: string): void {
 
 /** bb's HTTP 409: the thread cannot take a message now for a reason a quick retry does not fix. */
 export function isRefused(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  if ("status" in error && error.status === 409) return true;
-  return error instanceof Error && /^HTTP 409\b/u.test(error.message);
+  return httpStatus(error) === 409;
 }
 
 /** A child with no role row gets one from its Tasks preset, owing a report since it was created. */

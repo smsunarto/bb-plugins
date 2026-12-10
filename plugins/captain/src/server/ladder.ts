@@ -2,7 +2,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { ladderSchema, rungLabel, type LadderRole, type Rung } from "../contract/ladder.ts";
 import { ROLE_SPECS } from "./roles.ts";
-import { rungRefusal, type RungCheck } from "./rung-checks.ts";
+import type { RungCheck } from "./rung-checks.ts";
 import type { Store } from "./store.ts";
 
 /**
@@ -121,7 +121,7 @@ export function rungEligibility(
   now: number,
   check?: RungCheck,
 ): Eligibility {
-  const refusal = check === undefined ? null : rungRefusal(rung, check);
+  const refusal = check?.refusal ?? null;
   if (refusal !== null) {
     return { eligible: false, reason: refusal.reason, kind: "refused", fix: refusal.fix };
   }

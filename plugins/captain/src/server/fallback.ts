@@ -461,6 +461,36 @@ function refuseFallbackOwnership(
   return { kind: "refused" };
 }
 
+function findCaptainRepo(captain: Captain, taskKey: string) {
+  return captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(taskKey));
+}
+
+function recordFallbackRow(
+  deps: CheckDeps,
+  captain: Captain,
+  member: CrewThread,
+  binding: CandidateBinding,
+  taskKey: string,
+  now: number,
+  heldSeq: number | null,
+  target: { toRung: number | null; toLabel: string | null; skipped: string[] },
+): void {
+  const fromSpec = roleLadder(deps.store, binding.role).rungs[binding.from - 1];
+  deps.store.openFallback({
+    failedThreadId: member.thread.id,
+    captainId: captain.threadId,
+    taskId: binding.taskId,
+    taskKey,
+    role: binding.role,
+    fromRung: binding.from,
+    fromLabel: fromSpec === undefined ? binding.fromPresetName : rungLabel(fromSpec),
+    ...target,
+    baseBranch: binding.baseBranch,
+    createdAt: now,
+    heldSeq,
+  });
+}
+
 async function ownedBbProjectId(
   deps: CheckDeps,
   captain: Captain,
@@ -470,7 +500,7 @@ async function ownedBbProjectId(
   now: number,
   signal?: AbortSignal,
 ): Promise<OwnershipCheck> {
-  const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(task.key));
+  const repo = findCaptainRepo(captain, task.key);
   if (repo === undefined) {
     return refuseFallbackOwnership(
       deps,
@@ -540,8 +570,7 @@ async function resolveUnattachedTask(
   heldSeq: number | null,
   signal?: AbortSignal,
 ): Promise<{ kind: "ok"; taskKey: string; projectId: string | undefined } | { kind: "stop" }> {
-  const repo = captain.repos.find((entry) => entry.tasksProjectKey === taskPrefix(binding.taskKey));
-  if (repo === undefined) {
+  if (findCaptainRepo(captain, binding.taskKey) === undefined) {
     refuseFallbackOwnership(
       deps,
       member,
@@ -563,22 +592,10 @@ async function resolveUnattachedTask(
   }
   signal?.throwIfAborted();
   if (task === null) {
-    const ladder = roleLadder(deps.store, binding.role).rungs;
-    const fromSpec = ladder[binding.from - 1];
-    deps.store.openFallback({
-      failedThreadId: member.thread.id,
-      captainId: captain.threadId,
-      taskId: binding.taskId,
-      taskKey: binding.taskKey,
-      role: binding.role,
-      fromRung: binding.from,
-      fromLabel: fromSpec === undefined ? binding.fromPresetName : rungLabel(fromSpec),
+    recordFallbackRow(deps, captain, member, binding, binding.taskKey, now, heldSeq, {
       toRung: null,
       toLabel: null,
-      baseBranch: binding.baseBranch,
       skipped: ["task not found"],
-      createdAt: now,
-      heldSeq,
     });
     return { kind: "stop" };
   }
@@ -631,10 +648,9 @@ async function open(
     signal,
   );
   if (ownership.kind !== "ok") return;
-  const { role, taskId, from, baseBranch, fromPresetName } = binding;
+  const { role, from } = binding;
   const ladder = roleLadder(deps.store, role).rungs;
   const presets = await reads.presets().catch(() => null);
-  const fromSpec = ladder[from - 1];
   // Only rungs after `from` are read, in order, until one can start.
   const choice = await pickRung(ladder, await reads.pool(), now, {
     after: from,
@@ -656,20 +672,10 @@ async function open(
     return;
   }
   signal?.throwIfAborted();
-  deps.store.openFallback({
-    failedThreadId: member.thread.id,
-    captainId: captain.threadId,
-    taskId,
-    taskKey,
-    role,
-    fromRung: from,
-    fromLabel: fromSpec === undefined ? fromPresetName : rungLabel(fromSpec),
+  recordFallbackRow(deps, captain, member, binding, taskKey, now, heldSeq, {
     toRung: choice.rung,
     toLabel: choice.rung === null ? null : rungLabel(choice.spec),
-    baseBranch,
     skipped: choice.skipped,
-    createdAt: now,
-    heldSeq,
   });
 }
 
@@ -748,10 +754,7 @@ async function restartOrRetryFallback(
   reads: Reads,
   signal?: AbortSignal,
 ): Promise<string> {
-  const repo = captain.repos.find(
-    (entry) => entry.tasksProjectKey === taskPrefix(fallback.taskKey),
-  );
-  if (repo === undefined) {
+  if (findCaptainRepo(captain, fallback.taskKey) === undefined) {
     throw new Error(`${fallback.taskKey} is not in this Captain's repos`);
   }
   const crew = passCrew ?? (await readCrew(deps, captain.threadId, signal));

@@ -54,10 +54,14 @@ export async function mapLimit<T, R>(
 /** Run async work one call at a time per key, releasing the key once its tail settles. */
 export function createKeyedLock(
   locks = new Map<string, Promise<unknown>>(),
-): <T>(key: string, work: () => Promise<T>) => Promise<T> {
-  return async <T>(key: string, work: () => Promise<T>): Promise<T> => {
-    const before = locks.get(key) ?? Promise.resolve();
-    const run = before.then(work, work);
+): <T>(key: string, work: (waited: boolean) => Promise<T>) => Promise<T> {
+  return async <T>(key: string, work: (waited: boolean) => Promise<T>): Promise<T> => {
+    const previous = locks.get(key);
+    const waited = previous !== undefined;
+    const run = (previous ?? Promise.resolve()).then(
+      () => work(waited),
+      () => work(waited),
+    );
     const tail = run.then(
       () => undefined,
       () => undefined,

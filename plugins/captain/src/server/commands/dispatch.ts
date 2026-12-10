@@ -21,7 +21,7 @@ import {
 } from "../ladder.ts";
 import type { Captain } from "../registry.ts";
 import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
-import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
+import { createCheckReader, type CheckReader } from "../rung-checks.ts";
 import {
   advanceTaskToInProgress,
   applyPushLevel,
@@ -276,9 +276,7 @@ async function planUnitRung(
   const label = ROLE_SPECS[role].label;
   // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
   const refusal =
-    choice.rung !== null && choice.forced
-      ? rungRefusal(choice.spec, await check(choice.rung, choice.spec))
-      : null;
+    choice.rung !== null && choice.forced ? (await check(choice.rung, choice.spec)).refusal : null;
   if (choice.rung !== null && refusal !== null) {
     unit.blockers.push({
       reason: `rung ${choice.rung} ${rungLabel(choice.spec)}: ${refusal.reason}`,

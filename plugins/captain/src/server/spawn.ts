@@ -9,11 +9,12 @@ import {
   type CrewThread,
   recordDispatched,
 } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
+import { createKeyedLock, errorMessage, mapLimit, withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
 import { setPushLevel } from "./push.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
+import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
 import { TasksError } from "./tasks-client.ts";
 import type { CrewRow } from "./issues.ts";
@@ -168,8 +169,9 @@ export function managedWorktree(hostId: string, baseBranch: string | null): Spaw
 function toSpawnSdkError(what: string, error: unknown, signal?: AbortSignal): Error {
   if (signal?.aborted) return error instanceof Error ? error : new Error(String(error));
   if (error instanceof SpawnError) return error;
-  const detail = error instanceof Error ? error.message : String(error);
-  return new SpawnError("spawn_failed", `Could not ${what}: ${detail}`, { cause: error });
+  return new SpawnError("spawn_failed", `Could not ${what}: ${errorMessage(error)}`, {
+    cause: error,
+  });
 }
 
 /**
@@ -287,11 +289,7 @@ export async function presetSpawnEnvironment(
     defaults.environmentKind === "project-default" && baseBranchOverride === undefined;
   if (projectDefault && project.kind === "personal") return { type: "project-default" };
   const hosts = await readHostsForSpawn(bb, cache, signal);
-  const connected = new Set(
-    hosts.filter((host) => host.status === "connected").map((host) => host.id),
-  );
-  const sources = project.sources.filter((candidate) => connected.has(candidate.hostId));
-  const source = sources.find((candidate) => candidate.isDefault) ?? sources[0];
+  const source = findConnectedSource(project, hosts);
   if (!source) {
     const offline = project.sources.map(
       (candidate) => hosts.find((host) => host.id === candidate.hostId)?.name ?? candidate.hostId,
@@ -373,28 +371,7 @@ async function mapSpawnTargetError(
 }
 
 /** Per-task guard: runs on one task wait for each other; different tasks run in parallel. */
-export function createTaskGuard() {
-  const guards = new Map<string, Promise<void>>();
-  return async function withTaskGuard<T>(
-    key: string,
-    run: (waited: boolean) => Promise<T>,
-  ): Promise<T> {
-    const previous = guards.get(key);
-    let release = () => {};
-    const mine = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const chained = (previous ?? Promise.resolve()).then(() => mine);
-    guards.set(key, chained);
-    if (previous !== undefined) await previous;
-    try {
-      return await run(previous !== undefined);
-    } finally {
-      release();
-      if (guards.get(key) === chained) guards.delete(key);
-    }
-  };
-}
+export const createTaskGuard = () => createKeyedLock();
 
 export type OwnedProjectResult =
   | { ok: true; project: TasksProject; linkedBbProjectId: string }
@@ -670,6 +647,24 @@ export type ReconcileOptions = {
   signal?: AbortSignal;
 };
 
+async function finishAttachedCrew(
+  deps: Pick<SpawnDeps, "bb" | "tasks">,
+  captain: Pick<Captain, "name">,
+  task: Pick<TasksTask, "id" | "key" | "status">,
+  threadId: string,
+  notes: string[],
+  setPush: boolean,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
+  if (statusNote !== null) notes.push(statusNote);
+  if (setPush) {
+    const pushNote = await applyPushLevel(deps.bb, threadId, signal);
+    if (pushNote !== null) notes.push(pushNote);
+  }
+  return notes;
+}
+
 async function reconcileAttachedMember(
   deps: SpawnDeps,
   captain: Captain,
@@ -683,7 +678,6 @@ async function reconcileAttachedMember(
 ): Promise<string[]> {
   const { row, task: taskForStatus } = attached;
   verifyOwnedProject(repo, taskForStatus, projects);
-  const notes: string[] = [];
   const wroteRole = recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
   // Tasks already holds the attachment; Captain's binding names who it is for.
   deps.issues.bind({
@@ -699,13 +693,7 @@ async function reconcileAttachedMember(
     attachedAt: Date.parse(row.attachedAt) || deps.now(),
     updatedAt: deps.now(),
   });
-  const statusNote = await advanceTaskToInProgress(deps, captain, taskForStatus, signal);
-  if (statusNote !== null) notes.push(statusNote);
-  if (wroteRole) {
-    const pushNote = await applyPushLevel(deps.bb, member.thread.id, signal);
-    if (pushNote !== null) notes.push(pushNote);
-  }
-  return notes;
+  return finishAttachedCrew(deps, captain, taskForStatus, member.thread.id, [], wroteRole, signal);
 }
 
 /**
@@ -775,28 +763,10 @@ export async function reconcileCrewMember(
     signal,
   );
   recordReconciledRole(deps, captain, member.thread, meta, rulesInCrewMd, signal);
-  const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
-  if (statusNote !== null) notes.push(statusNote);
-  const pushNote = await applyPushLevel(deps.bb, member.thread.id, signal);
-  if (pushNote !== null) notes.push(pushNote);
+  await finishAttachedCrew(deps, captain, task, member.thread.id, notes, true, signal);
   signal?.throwIfAborted();
   recordDispatched(deps, captain, task);
   return notes;
-}
-
-async function runBounded<T>(
-  items: readonly T[],
-  limit: number,
-  run: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const item = items[next++];
-      if (item !== undefined) await run(item);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 /**
@@ -826,22 +796,26 @@ export async function reconcileCrew(
   try {
     await withDeadline(
       (scoped) =>
-        runBounded(todo, concurrency, async (member) => {
-          if (scoped.aborted) return;
-          try {
-            const notes = await reconcileCrewMember(deps, captain, member, {
-              listProjects,
-              signal: scoped,
-            });
-            for (const note of notes) deps.bb.log.info(note);
-          } catch (error) {
-            if (options.signal?.aborted) throw error;
-            if (scoped.aborted) return;
-            deps.bb.log.warn(
-              `reconcile for ${member.thread.id} (${member.meta?.taskKey ?? "?"}) paused, next pass retries: ${(error as Error).message}`,
-            );
-          }
-        }),
+        mapLimit(
+          todo,
+          concurrency,
+          async (member) => {
+            try {
+              const notes = await reconcileCrewMember(deps, captain, member, {
+                listProjects,
+                signal: scoped,
+              });
+              for (const note of notes) deps.bb.log.info(note);
+            } catch (error) {
+              if (options.signal?.aborted) throw error;
+              if (scoped.aborted) return;
+              deps.bb.log.warn(
+                `reconcile for ${member.thread.id} (${member.meta?.taskKey ?? "?"}) paused, next pass retries: ${(error as Error).message}`,
+              );
+            }
+          },
+          scoped,
+        ),
       budgetMs,
       options.signal,
     );
@@ -979,10 +953,7 @@ export async function spawnCrew(
     );
     signal?.throwIfAborted();
     deps.store.markCrewAttached(thread.id, deps.now());
-    const statusNote = await advanceTaskToInProgress(deps, captain, context.task, signal);
-    if (statusNote !== null) notes.push(statusNote);
-    const pushNote = await applyPushLevel(deps.bb, thread.id, signal);
-    if (pushNote !== null) notes.push(pushNote);
+    await finishAttachedCrew(deps, captain, context.task, thread.id, notes, true, signal);
     return { threadId: thread.id, notes };
   } finally {
     deps.registry.clearPending(captain.threadId, start.taskKey);
