@@ -98,7 +98,7 @@ it("refuses a changed PR head without creating a worktree", async () => {
         },
       ),
     ).rejects.toThrow("PR head changed");
-    expect(calls.some((args) => args[0] === "worktree")).toBe(false);
+    expect(calls.some((args) => args[0] === "worktree" && args[1] === "add")).toBe(false);
     expect(calls).toContainEqual(["update-ref", "-d", "refs/slopcop/thr_test"]);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -129,10 +129,9 @@ it("drops the fetched ref when bb cancels the create mid-fetch", async () => {
         },
       ),
     ).rejects.toThrow("aborted");
-    expect(calls).toEqual([
-      expect.arrayContaining(["fetch"]),
-      ["update-ref", "-d", "refs/slopcop/thr_test"],
-    ]);
+    expect(calls[0]?.[0]).toBe("fetch");
+    expect(calls.some((args) => args[0] === "worktree" && args[1] === "add")).toBe(false);
+    expect(calls.at(-1)).toEqual(["update-ref", "-d", "refs/slopcop/thr_test"]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

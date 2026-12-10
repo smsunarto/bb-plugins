@@ -25,13 +25,18 @@ function setup() {
 type Provider = ReturnType<typeof setup>["provider"];
 
 // Only the members create reads; core supplies the rest.
-function createContext(provider: Provider, environmentId: string, steps: string[] = []) {
+function createContext(
+  provider: Provider,
+  environmentId: string,
+  steps: string[] = [],
+  pathKey = "thr_review",
+) {
   return {
     host: { id: "host_1" },
     environment: { id: environmentId, name: null, projectId: "prj_1" },
     gitRemote: "git@github.com:example/example.git",
     projectCheckout: null,
-    pathKey: "thr_review",
+    pathKey,
     inputs: { number: 7, head: HEAD, base: "main" },
     report: { step: (text: string) => steps.push(text), log: () => {} },
     signal: new AbortController().signal,
@@ -66,7 +71,7 @@ it("pins the PR head with a ref named by bb's path key", async () => {
   expect(steps).toEqual(["Finding a clone of the repository", "Checking out the PR head"]);
 });
 
-it("reuses the ref when bb retries the create in a new environment", async () => {
+it("names the ref by the path key, not the environment", async () => {
   const { provider, calls } = setup();
 
   await provider.create(createContext(provider, "env_first"));
@@ -76,6 +81,23 @@ it("reuses the ref when bb retries the create in a new environment", async () =>
     .filter((call) => call.method === "prepare")
     .map((call) => (call.input as { ref: string }).ref);
   expect(refs).toEqual(["refs/slopcop/thr_review", "refs/slopcop/thr_review"]);
+});
+
+it("accepts a per-attempt path key", async () => {
+  const { provider, calls } = setup();
+
+  const result = await provider.create(createContext(provider, "env_retry", [], "thr_x-2"));
+
+  const resource = {
+    source: SOURCE,
+    path: "/repos/.slopcop-reviews/thr_x-2",
+    ref: "refs/slopcop/thr_x-2",
+  };
+  expect(result).toMatchObject({ status: "created", path: resource.path, resource });
+  expect(calls().at(-1)).toEqual({
+    method: "prepare",
+    input: { ...resource, number: 7, head: HEAD, base: "main" },
+  });
 });
 
 it("removes the worktree and its ref", async () => {

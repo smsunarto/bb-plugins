@@ -5,8 +5,9 @@ export const checkoutResource = z.object({
   source: z.string().min(1),
   path: z.string().min(1),
   // Keyed by bb's workspace path key: the driving thread's id (`thr_`), or the
-  // environment's (`env_`) when no thread drives it.
-  ref: z.string().regex(/^refs\/slopcop\/(env|thr)_[a-zA-Z0-9]+$/),
+  // environment's (`env_`) when no thread drives it, with `-<attempt>` on a
+  // per-attempt key.
+  ref: z.string().regex(/^refs\/slopcop\/(env|thr)_[a-zA-Z0-9]+(-[0-9]+)?$/),
 });
 
 /**
