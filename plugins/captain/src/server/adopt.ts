@@ -16,6 +16,7 @@ import {
   type CrewThread,
 } from "./crew.ts";
 import { errorMessage, withDeadline } from "./deadline.ts";
+import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, ROLE_SPECS, type Role } from "./roles.ts";
@@ -161,6 +162,7 @@ export function crewResultItem(
 const adoptItem = crewResultItem;
 
 function validateAdoptionInputs(
+  deps: CommandDeps,
   keys: readonly string[],
   roleNames: readonly string[],
   flags: AdoptFlags,
@@ -193,6 +195,16 @@ function validateAdoptionInputs(
       fix: "drop --base-branch",
     });
   }
+  const forced = flags.rung ?? undefined;
+  for (const role of roles) {
+    const { rungs } = roleLadder(deps.store, role);
+    if (forced !== undefined && forced > rungs.length) {
+      blockers.push({
+        reason: `${ROLE_SPECS[role].label}'s ladder has ${rungs.length} rung${rungs.length === 1 ? "" : "s"}, not ${forced}`,
+        fix: `pass --rung 1 to ${rungs.length}, or add a rung in Captain settings`,
+      });
+    }
+  }
   return { uniqueKeys, role: roles[0] as Role, blockers };
 }
 
@@ -207,6 +219,7 @@ async function validateAdoption(
   { crew: CrewThread[]; task: TasksTask | undefined; role: Role } | { blockers: Blocker[] }
 > {
   const { uniqueKeys, role, blockers } = validateAdoptionInputs(
+    deps,
     keys,
     roleNames,
     flags,

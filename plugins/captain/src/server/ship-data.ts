@@ -11,6 +11,7 @@ import { parsePullRequestUrl } from "@bb-plugins/review-request/pull-request-url
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { z } from "zod";
 import {
   derivePrChangeKey,
   FULL_SHA_RE,
@@ -164,7 +165,7 @@ export function parseRepoFromPrUrl(url: string): { repo: string; number: number 
 
 /** Whether a GitHub repo is eligible for direct ship under `captain-ship`'s list (never forks). */
 export function isDirectShipRepo(info: Pick<ShipRepoInfo, "nameWithOwner" | "isFork">): boolean {
-  if (info.isFork) return false;
+  if (info.isFork !== false) return false;
   const lower = info.nameWithOwner.toLowerCase();
   const owner = lower.split("/")[0] ?? "";
   return DIRECT_SHIP_OWNERS.has(owner) || DIRECT_SHIP_REPOS.has(lower);
@@ -413,38 +414,78 @@ export function parseStoredShipSummary(
 
 // ── GitHub provider (strictly remote via `gh`, never local crew git) ───
 
-type GhRepoJson = {
-  nameWithOwner: string;
-  isFork: boolean;
-  parent?: { owner: { login: string }; name: string } | null;
-  defaultBranchRef?: { name: string } | null;
-};
+const ghRepoSchema = z.object({
+  nameWithOwner: z.string(),
+  isFork: z.boolean(),
+  parent: z
+    .object({
+      owner: z.object({ login: z.string() }),
+      name: z.string(),
+    })
+    .nullable()
+    .optional(),
+  defaultBranchRef: z.object({ name: z.string() }).nullable().optional(),
+});
 
-type GhPrJson = {
-  number: number;
-  title: string;
-  url: string;
-  state: string;
-  isDraft?: boolean;
-  baseRefName: string;
-  headRefOid?: string | null;
-  headRefName?: string | null;
-  headRepositoryOwner?: { id?: string | null; login?: string | null } | null;
-};
+const ghPrSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  url: z.string().url(),
+  state: z.string(),
+  isDraft: z.boolean().optional(),
+  baseRefName: z.string(),
+  headRefOid: z.string().nullable().optional(),
+  headRefName: z.string().nullable().optional(),
+  headRepositoryOwner: z
+    .object({ id: z.string().nullable().optional(), login: z.string().nullable().optional() })
+    .nullable()
+    .optional(),
+});
 
-type GhCompareJson = {
-  merge_base_commit?: { sha: string };
-  total_commits?: number;
-  commits?: { sha: string; commit: { message: string } }[];
-  files?: {
-    filename: string;
-    previous_filename?: string;
-    status: string;
-    additions?: number;
-    deletions?: number;
-    patch?: string;
-  }[];
-};
+const ghCompareSchema = z.object({
+  merge_base_commit: z.object({ sha: z.string() }).optional(),
+  total_commits: z.number().int().nonnegative().optional(),
+  commits: z
+    .array(z.object({ sha: z.string(), commit: z.object({ message: z.string() }) }))
+    .default([]),
+  files: z
+    .array(
+      z.object({
+        filename: z.string(),
+        previous_filename: z.string().optional(),
+        status: z.string(),
+        additions: z.number().int().nonnegative().default(0),
+        deletions: z.number().int().nonnegative().default(0),
+        patch: z.string().optional(),
+      }),
+    )
+    .default([]),
+});
+
+const ghCheckRunsSchema = z.object({
+  check_runs: z
+    .array(
+      z.object({
+        name: z.string(),
+        status: z.string(),
+        conclusion: z.string().nullable(),
+        html_url: z.string().nullable().optional(),
+      }),
+    )
+    .default([]),
+});
+
+const ghCommitStatusSchema = z.object({
+  statuses: z
+    .array(
+      z.object({
+        context: z.string(),
+        state: z.string(),
+        target_url: z.string().nullable().optional(),
+      }),
+    )
+    .default([]),
+});
 
 const PR_JSON_FIELDS =
   "number,title,url,state,isDraft,baseRefName,headRefOid,headRefName,headRepositoryOwner";
@@ -471,7 +512,7 @@ function normalizeNonEmpty(value: string | null | undefined): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-function toPullRequest(pr: GhPrJson): ShipPullRequest {
+function toPullRequest(pr: z.infer<typeof ghPrSchema>): ShipPullRequest {
   if (!pr.url.startsWith("https://")) {
     throw new Error(`pull request #${pr.number} has non-HTTPS URL`);
   }
@@ -499,31 +540,32 @@ async function runGh(args: readonly string[], signal: AbortSignal): Promise<stri
 }
 
 function parseCompareResponse(raw: string): CompareData {
-  const data = JSON.parse(raw) as GhCompareJson;
+  const data = ghCompareSchema.parse(JSON.parse(raw));
   const mergeBaseRaw = data.merge_base_commit?.sha.toLowerCase() ?? null;
   const mergeBase = mergeBaseRaw !== null && FULL_SHA_RE.test(mergeBaseRaw) ? mergeBaseRaw : null;
-  const commits: ShipCommit[] = (data.commits ?? []).map((commit) => ({
+  const commits: ShipCommit[] = data.commits.map((commit) => ({
     sha: commit.sha.toLowerCase(),
     subject: commit.commit.message.split(/\r?\n/u, 1)[0] ?? "",
   }));
   const patches = new Map<string, string>();
   let totalAdditions = 0;
   let totalDeletions = 0;
-  const files: ShipFile[] = (data.files ?? []).map((file) => {
-    const additions = file.additions ?? 0;
-    const deletions = file.deletions ?? 0;
-    totalAdditions += additions;
-    totalDeletions += deletions;
+  const files: ShipFile[] = data.files.map((file) => {
+    totalAdditions += file.additions;
+    totalDeletions += file.deletions;
     const status = normalizeFileStatus(file.status);
     const binary =
-      file.patch === undefined && additions === 0 && deletions === 0 && status !== "renamed";
+      file.patch === undefined &&
+      file.additions === 0 &&
+      file.deletions === 0 &&
+      status !== "renamed";
     if (file.patch !== undefined) patches.set(file.filename, file.patch);
     return {
       path: file.filename,
       previousPath: file.previous_filename ?? null,
       status,
-      additions,
-      deletions,
+      additions: file.additions,
+      deletions: file.deletions,
       binary,
     };
   });
@@ -541,7 +583,7 @@ function parseCompareResponse(raw: string): CompareData {
 
 /** Returns only an open PR whose `headRefOid` matches `head` exactly (never falls back to `list[0]`). */
 export function parseExactHeadPullRequest(raw: string, head: string): ShipPullRequest | null {
-  const list = JSON.parse(raw) as GhPrJson[];
+  const list = z.array(ghPrSchema).parse(JSON.parse(raw));
   const exact = list.find((pr) => pr.headRefOid?.toLowerCase() === head.toLowerCase());
   return exact === undefined ? null : toPullRequest(exact);
 }
@@ -554,7 +596,7 @@ export function createShipDataProvider(): ShipDataProvider {
         ["repo", "view", "--json", "nameWithOwner,isFork,parent,defaultBranchRef", "--", repo],
         signal,
       );
-      const info = JSON.parse(raw) as GhRepoJson;
+      const info = ghRepoSchema.parse(JSON.parse(raw));
       const parent = info.parent != null ? `${info.parent.owner.login}/${info.parent.name}` : null;
       const defaultBranch = info.defaultBranchRef?.name ?? null;
       return {
@@ -570,7 +612,7 @@ export function createShipDataProvider(): ShipDataProvider {
         ["pr", "view", "-R", repo, "--json", PR_JSON_FIELDS, "--", String(prNumber)],
         signal,
       );
-      return toPullRequest(JSON.parse(raw) as GhPrJson);
+      return toPullRequest(ghPrSchema.parse(JSON.parse(raw)));
     },
     async findPullRequestForHead(repo, head, signal) {
       assertSafe(isSafeRepo(repo), "repository", repo);
@@ -626,8 +668,8 @@ export function createShipDataProvider(): ShipDataProvider {
         runGh(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`], signal),
         runGh(["api", `repos/${repo}/commits/${head}/status`], signal),
       ]);
-      const runs = (JSON.parse(runsRaw) as { check_runs?: RawCheckRun[] }).check_runs ?? [];
-      const statuses = (JSON.parse(statusRaw) as { statuses?: RawCommitStatus[] }).statuses ?? [];
+      const runs = ghCheckRunsSchema.parse(JSON.parse(runsRaw)).check_runs;
+      const statuses = ghCommitStatusSchema.parse(JSON.parse(statusRaw)).statuses;
       return summarizeChecks(runs, statuses);
     },
     async readBranchHead(repo, branch, signal) {
@@ -1019,16 +1061,11 @@ function pickDirectOrPrPath(input: {
 
 // ── Service: classify, capture, live review, and on-demand diff ────────
 
-type ReviewCacheEntry = {
-  at?: number;
-  result?: ShipReviewResult;
-  checks?: ShipChecks;
-  checksCapturedAt?: number | null;
-};
+type LastLiveChecks = { checks: ShipChecks; capturedAt: number | null };
 
 function withStaleChecks(
   snapshot: ShipSummary,
-  previous: ReviewCacheEntry | undefined,
+  previous: LastLiveChecks | undefined,
   headMoved: ShipHeadMoved | null = snapshot.headMoved,
 ): ShipSummary {
   const checks = previous?.checks ?? snapshot.checks;
@@ -1036,10 +1073,7 @@ function withStaleChecks(
     ...snapshot,
     headMoved,
     checks,
-    checksCapturedAt:
-      previous?.checks !== undefined
-        ? (previous.checksCapturedAt ?? null)
-        : snapshot.checksCapturedAt,
+    checksCapturedAt: previous !== undefined ? previous.capturedAt : snapshot.checksCapturedAt,
     checksStale: checks.status !== "unavailable",
   };
 }
@@ -1048,11 +1082,20 @@ function diffError(head: string | null, unavailableReason: string): ShipDiffResu
   return { head, files: [], truncated: false, unavailableReason };
 }
 
+function capMapSize(map: Map<string, unknown>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export type ShipService = ReturnType<typeof createShipService>;
 
 export function createShipService(provider: ShipDataProvider) {
   const patchCache = createByteBoundedPatchCache(PATCH_CACHE_MAX_BYTES);
-  const reviewCache = new Map<string, ReviewCacheEntry>();
+  const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
+  const lastLiveChecks = new Map<string, LastLiveChecks>();
   const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
   const reviewGeneration = new Map<string, number>();
 
@@ -1060,23 +1103,16 @@ export function createShipService(provider: ShipDataProvider) {
 
   function pruneReviewCache(now: number): void {
     for (const [key, entry] of reviewCache) {
-      if (entry.at !== undefined && now - entry.at >= REVIEW_TTL_MS) {
-        entry.at = undefined;
-        entry.result = undefined;
-        if (entry.checks === undefined) reviewCache.delete(key);
-      }
+      if (now - entry.at >= REVIEW_TTL_MS) reviewCache.delete(key);
     }
-    while (reviewCache.size > REVIEW_CACHE_MAX) {
-      const oldest = reviewCache.keys().next().value;
-      if (oldest === undefined) break;
-      reviewCache.delete(oldest);
-    }
+    capMapSize(reviewCache, REVIEW_CACHE_MAX);
+    capMapSize(lastLiveChecks, REVIEW_CACHE_MAX);
   }
 
   function evictAsk(askId: string): void {
     reviewGeneration.set(askId, generationOf(askId) + 1);
     const prefix = `${askId}:`;
-    for (const map of [reviewCache, inFlightReview] as const) {
+    for (const map of [reviewCache, lastLiveChecks, inFlightReview] as const) {
       for (const key of map.keys()) {
         if (key.startsWith(prefix)) map.delete(key);
       }
@@ -1268,10 +1304,8 @@ export function createShipService(provider: ShipDataProvider) {
       ),
     ]);
     if (checksUpdate.ok) {
-      const entry = reviewCache.get(cacheKey) ?? {};
-      entry.checks = checksUpdate.checks;
-      entry.checksCapturedAt = now;
-      reviewCache.set(cacheKey, entry);
+      lastLiveChecks.delete(cacheKey);
+      lastLiveChecks.set(cacheKey, { checks: checksUpdate.checks, capturedAt: now });
       return {
         ...snapshot,
         headMoved: headMoved ?? snapshot.headMoved,
@@ -1280,7 +1314,7 @@ export function createShipService(provider: ShipDataProvider) {
         checksStale: false,
       };
     }
-    return withStaleChecks(snapshot, reviewCache.get(cacheKey), headMoved ?? snapshot.headMoved);
+    return withStaleChecks(snapshot, lastLiveChecks.get(cacheKey), headMoved ?? snapshot.headMoved);
   }
 
   async function loadDiffPatches(
@@ -1352,11 +1386,7 @@ export function createShipService(provider: ShipDataProvider) {
       pruneReviewCache(now);
       const cacheKey = `${ask.id}:${ask.head.toLowerCase()}`;
       const cached = reviewCache.get(cacheKey);
-      if (
-        cached?.result !== undefined &&
-        cached.at !== undefined &&
-        now - cached.at < REVIEW_TTL_MS
-      ) {
+      if (cached !== undefined && now - cached.at < REVIEW_TTL_MS) {
         return cached.result;
       }
       const running = inFlightReview.get(cacheKey);
@@ -1365,10 +1395,8 @@ export function createShipService(provider: ShipDataProvider) {
       const gen = generationOf(ask.id);
       const cacheResult = (result: ShipReviewResult) => {
         if (generationOf(ask.id) !== gen) return;
-        const entry = reviewCache.get(cacheKey) ?? {};
-        entry.at = deps.now();
-        entry.result = result;
-        reviewCache.set(cacheKey, entry);
+        reviewCache.delete(cacheKey);
+        reviewCache.set(cacheKey, { at: deps.now(), result });
       };
       const promise = (async (): Promise<ShipReviewResult> => {
         const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
@@ -1390,7 +1418,7 @@ export function createShipService(provider: ShipDataProvider) {
           const fallback = parseStoredShipSummary(ask.shipData, ask.head);
           return {
             summary:
-              fallback === null ? null : withStaleChecks(fallback, reviewCache.get(cacheKey)),
+              fallback === null ? null : withStaleChecks(fallback, lastLiveChecks.get(cacheKey)),
             unavailableReason: errorMessage(error),
           };
         })

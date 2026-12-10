@@ -48,6 +48,13 @@ describe("an ask's option labels", () => {
     expect(reasons("Ｒｅｄｉｓ！！")[0]).toContain("is 14 columns"); // fullwidth
   });
 
+  test("counts Katakana prolonged sound mark as wide (2) and halfwidth Katakana as narrow (1)", () => {
+    expect(displayWidth("サーバーサーバー")).toBe(16);
+    expect(displayWidth("ｶﾀｶﾅｶﾀｶﾅ")).toBe(8);
+    expect(reasons("サーバーサーバー")[0]).toContain("is 16 columns");
+    expect(reasons("ｶﾀｶﾅｶﾀｶﾅ")).toEqual([]);
+  });
+
   test("a typed ⭐ or (Recommended) marker counts toward the 12 columns", () => {
     expect(reasons("⭐ Redis")).toEqual([]);
     expect(reasons("⭐ Redis cache")[0]).toContain("is 14 columns");

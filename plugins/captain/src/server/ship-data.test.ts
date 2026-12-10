@@ -1,10 +1,12 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { isShipCaution, type ShipChecks, type ShipPullRequest } from "../contract/ship.ts";
 import {
   briefRemoteSaysDirectShip,
   countReviewRounds,
+  createShipDataProvider,
   EMPTY_CHECKS,
   isDirectShipRepo,
   isSafeRef,
@@ -163,6 +165,15 @@ describe("ship-data pure parsers & validators", () => {
     expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: false })).toBe(true);
     expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: true })).toBe(false);
     expect(isDirectShipRepo({ nameWithOwner: "get-bb/bb-plugins", isFork: false })).toBe(false);
+    // Missing or non-boolean isFork is never eligible for direct ship.
+    for (const invalidIsFork of [undefined, null, 0, "", "false"]) {
+      expect(
+        isDirectShipRepo({
+          nameWithOwner: "smsunarto/demo",
+          isFork: invalidIsFork as unknown as boolean,
+        }),
+      ).toBe(false);
+    }
 
     // H1 / L1: accept bare direct ship and captain-brief template tails; reject trailing negations & free-form text.
     expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: direct ship\n")).toBe(true);
@@ -300,6 +311,42 @@ describe("ship-data pure parsers & validators", () => {
       },
     ]);
     expect(parseExactHeadPullRequest(matchingList, head)?.number).toBe(11);
+  });
+
+  test("readRepoInfo validates gh JSON output and rejects missing or non-boolean isFork", async () => {
+    const binDir = mkdtempSync(join(tmpdir(), "captain-gh-test-"));
+    const ghPath = join(binDir, "gh");
+    const origPath = process.env["PATH"] ?? "";
+    const provider = createShipDataProvider();
+    try {
+      process.env["PATH"] = `${binDir}${delimiter}${origPath}`;
+      for (const payload of [
+        '{"nameWithOwner":"smsunarto/demo","defaultBranchRef":{"name":"main"}}',
+        '{"nameWithOwner":"smsunarto/demo","isFork":"false","defaultBranchRef":{"name":"main"}}',
+      ]) {
+        writeFileSync(ghPath, `#!/bin/sh\nprintf '%s\\n' '${payload}'\n`);
+        chmodSync(ghPath, 0o755);
+        await expect(
+          provider.readRepoInfo("smsunarto/demo", AbortSignal.timeout(5_000)),
+        ).rejects.toThrow();
+      }
+      writeFileSync(
+        ghPath,
+        `#!/bin/sh\nprintf '%s\\n' '{"nameWithOwner":"smsunarto/demo","isFork":false,"defaultBranchRef":{"name":"main"}}'\n`,
+      );
+      chmodSync(ghPath, 0o755);
+      await expect(
+        provider.readRepoInfo("smsunarto/demo", AbortSignal.timeout(5_000)),
+      ).resolves.toEqual({
+        nameWithOwner: "smsunarto/demo",
+        isFork: false,
+        parent: null,
+        defaultBranch: "main",
+      });
+    } finally {
+      process.env["PATH"] = origPath;
+      rmSync(binDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -548,6 +595,125 @@ describe("snapshot-only shipReview and shipDiff", () => {
     expect(review.summary.head).toBe(recordedHead);
     expect(review.summary.headMoved).toEqual({ currentHead: movedHead, source: "branch" });
     expect(review.summary.files.map((f) => f.path)).toEqual(["reviewed.ts"]);
+  });
+
+  test("review result cache eviction stays independent of retained check history after TTL expiry", async () => {
+    const passing: ShipChecks = {
+      status: "passed",
+      passed: 1,
+      pending: 0,
+      failed: 0,
+      total: 1,
+      items: [{ name: "Test", state: "passed", url: null }],
+    };
+    const failing: ShipChecks = {
+      status: "failed",
+      passed: 0,
+      pending: 0,
+      failed: 1,
+      total: 1,
+      items: [{ name: "Test", state: "failed", url: null }],
+    };
+    let readChecksCalls = 0;
+    let offline = false;
+    let firstAskFails = false;
+    const headOf = (index: number) => index.toString(16).padStart(40, "0");
+
+    const { host, captainId } = await captainSession({
+      shipData: makeProvider({
+        readBranchHead: async (_repo, branch) => {
+          const index = Number(branch.replace("crew/t", ""));
+          return headOf(index);
+        },
+        readChecks: async (_repo, head) => {
+          readChecksCalls += 1;
+          if (offline) throw new Error("GitHub offline");
+          return firstAskFails && head === headOf(1) ? failing : passing;
+        },
+      }),
+    });
+
+    const askIds: string[] = [];
+    for (let i = 1; i <= 65; i += 1) {
+      const head = headOf(i);
+      const snapshot = {
+        path: "direct",
+        head,
+        mergeBase: DEFAULT_MERGE_BASE,
+        targetBranch: "main",
+        repo: "smsunarto/bb-plugins",
+        crewBranch: `crew/t${i}`,
+        pr: null,
+        verdict: "passed",
+        reviewRounds: 1,
+        note: null,
+        commits: [{ sha: head, subject: `feat: task ${i}` }],
+        commitsTruncated: false,
+        files: [],
+        filesTruncated: false,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        checks: passing,
+        checksCapturedAt: host.now(),
+        checksStale: false,
+        headMoved: null,
+        unavailableReason: null,
+        diffAvailable: true,
+      };
+      const ask = host.server.store.openAsk({
+        captainId,
+        kind: "ship",
+        taskKey: `BBPLUGINS-${i}`,
+        head,
+        verdict: "passed",
+        shipPath: "direct",
+        shipData: JSON.stringify(snapshot),
+        text: `Ship BBPLUGINS-${i}`,
+        detail: "Review passed.",
+        options: ["Ship", "Hold"],
+        askedAt: host.now(),
+      });
+      askIds.push(ask.id);
+    }
+
+    type ReviewResp = { summary: { checks: ShipChecks; checksStale: boolean } };
+    // Prime 64 asks with passing checks.
+    for (let i = 0; i < 64; i += 1) {
+      await host.callRpc("shipReview", { captainId, askId: askIds[i]! });
+    }
+    expect(readChecksCalls).toBe(64);
+
+    // Expire the 20s cache window, refresh the first ask with failed CI, then read the 65th ask.
+    host.setNow(host.now() + 21_000);
+    firstAskFails = true;
+    const refreshed = (await host.callRpc("shipReview", {
+      captainId,
+      askId: askIds[0]!,
+    })) as ReviewResp;
+    expect(refreshed.summary.checks.status).toBe("failed");
+    expect(readChecksCalls).toBe(65);
+
+    await host.callRpc("shipReview", { captainId, askId: askIds[64]! });
+    expect(readChecksCalls).toBe(66);
+
+    // Disconnect provider and revisit the first ask immediately: must hit fresh cache (no 67th read).
+    offline = true;
+    const immediate = (await host.callRpc("shipReview", {
+      captainId,
+      askId: askIds[0]!,
+    })) as ReviewResp;
+    expect(readChecksCalls).toBe(66);
+    expect(immediate.summary.checks.status).toBe("failed");
+    expect(immediate.summary.checksStale).toBe(false);
+
+    // Even after TTL expires while offline, retained check history keeps the failed status (never older passing snapshot).
+    host.setNow(host.now() + 21_000);
+    const stale = (await host.callRpc("shipReview", {
+      captainId,
+      askId: askIds[0]!,
+    })) as ReviewResp;
+    expect(stale.summary.checks.status).toBe("failed");
+    expect(stale.summary.checksStale).toBe(true);
   });
 });
 
