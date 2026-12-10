@@ -132,7 +132,9 @@ describe("linked-issue card", () => {
       experimental_rpcContract: contract,
       pluginId: "linear-agent",
     });
-    await screen.findByText("In Progress (stale)");
+    await waitFor(() =>
+      expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress (stale)"),
+    );
     cleanup();
     renderSlot({ component: LinkedIssueRow }, props, {
       rpc: rpc(ISSUE, { state: null, stale: false, error: "Linear is not installed in bb" }),
@@ -162,9 +164,14 @@ describe("linked-issue card", () => {
     await waitFor(() =>
       expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress (stale)"),
     );
-    expect(screen.getByTestId("linear-issue-state").getAttribute("title")).toMatch(
-      /^Last known state; .*bb server unreachable/,
-    );
+    const state = screen.getByTestId("linear-issue-state");
+    expect(state.getAttribute("title")).toMatch(/^Last known state; .*bb server unreachable/);
+    // Seen within the slot's width: a hollow dot and a dimmed name, the suffix for screen readers.
+    expect(state.hasAttribute("data-stale")).toBe(true);
+    const dot = state.querySelector("[data-slot=status-dot]")!;
+    expect(dot.className).toContain("bg-transparent");
+    expect(dot.className).not.toContain("bg-warning");
+    expect(state.querySelector(".sr-only")?.textContent).toBe(" (stale)");
   });
 
   test("an RPC that fails shows unavailable with a retry, never an endless placeholder", async () => {

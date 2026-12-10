@@ -45,6 +45,15 @@ const TONES = {
 type Tone = (typeof TONES)[keyof typeof TONES];
 const toneOf = (type: string): Tone => (TONES as Record<string, Tone>)[type] ?? "neutral";
 
+/** A stale state's dot: hollow, its ring in the tone the filled dot would have. */
+const HOLLOW: Record<Tone, string> = {
+  info: "ring-(--timeline-accent,var(--primary))",
+  muted: "ring-muted-foreground/40",
+  neutral: "ring-muted-foreground",
+  warning: "ring-warning",
+  success: "ring-success",
+};
+
 export function useLinkedIssue(threadId: string): LinkedIssue | undefined {
   return experimental_useRpcQuery({ contract, method: "linkedIssue", input: { threadId } }).data;
 }
@@ -130,15 +139,27 @@ export function IssueStateLabel({
     );
   }
   const { read } = view;
-  const label = read.stale ? `${read.state.name} (stale)` : read.state.name;
+  const tone = toneOf(read.state.type);
+  // Stale reads in the slot's width: a hollow dot and a dimmed name. "(stale)"
+  // is for screen readers and the tooltip, since the slot would clip it.
   return (
     <span
       data-testid="linear-issue-state"
+      data-stale={read.stale ? "" : undefined}
       className={cn(STATE_SLOT, "flex min-w-0 items-center gap-1.5", className)}
-      title={read.stale ? `Last known state; ${read.error ?? "the latest read failed"}` : label}
+      title={
+        read.stale ? `Last known state; ${read.error ?? "the latest read failed"}` : read.state.name
+      }
     >
-      <StatusDot tone={toneOf(read.state.type)} size="sm" />
-      <span className={cn("truncate", dotBelowMd && "max-md:hidden")}>{label}</span>
+      <StatusDot
+        tone={tone}
+        size="sm"
+        className={read.stale ? cn("bg-transparent ring-1 ring-inset", HOLLOW[tone]) : undefined}
+      />
+      <span className={cn("truncate", read.stale && "opacity-60", dotBelowMd && "max-md:hidden")}>
+        {read.state.name}
+        {read.stale ? <span className="sr-only"> (stale)</span> : null}
+      </span>
     </span>
   );
 }
