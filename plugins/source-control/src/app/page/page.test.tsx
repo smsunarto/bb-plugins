@@ -879,47 +879,37 @@ function mountFixChecks(extra: Partial<Handlers> = {}) {
   return { selected, head, prompts, started, slot };
 }
 
-async function openLintFix(slot: ReturnType<typeof render>) {
-  expect((await slot.findByTestId("sc-fix-checks")).textContent).toBe("Fix 2 checks");
-  // Leaving one out: Fix takes the rest.
-  fireEvent.click(slot.getByRole("checkbox", { name: "Include test (CI) in Fix" }));
-  expect(slot.getByTestId("sc-fix-checks").textContent).toBe("Fix");
-  fireEvent.click(slot.getByTestId("sc-fix-checks"));
-  return slot.findByTestId("bb-new-thread-composer");
-}
-
-test("Fix sends the failing checks the reader kept to a composed thread", async () => {
-  const { selected, head, prompts, started, slot } = mountFixChecks();
-  const composer = await openLintFix(slot);
-  expect(prompts).toEqual([{ head, checks: ["CI:lint"] }]);
-  expect(composer.getAttribute("data-default-project-id")).toBe("proj_1");
-  expect(composer.getAttribute("data-draft-key")).toBe(
-    `source-control-fix:${selected.key}@${head}:CI:lint`,
-  );
-  expect(slot.getByTestId("sc-fix-dialog").textContent).toContain("failing logs of lint");
-  fireEvent.click(slot.getByTestId("bb-new-thread-composer-submit"));
-  await waitFor(() => expect(slot.queryByTestId("sc-fix-dialog")).toBeNull());
-  expect(started).toEqual([{ head, projectId: "proj_1" }]);
-  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-    method: "toThread",
-    threadId: "thr_fix",
-  });
-});
-
-test("Fix opens as a sheet on a phone", async () => {
+test.each([
+  { name: "Fix sends the failing checks the reader kept to a composed thread", phone: false },
+  { name: "Fix opens as a sheet on a phone", phone: true },
+])("$name", async ({ phone }) => {
   // bb's compact query: the shared Dialog turns into a drawer with no Radix root under it.
-  const restore = stubMatchMedia((query) => query.includes("max-width: 767px"));
+  const restore = phone ? stubMatchMedia((query) => query.includes("max-width: 767px")) : null;
   try {
-    const { selected, head, prompts, slot } = mountFixChecks();
-    const composer = await openLintFix(slot);
+    const { selected, head, prompts, started, slot } = mountFixChecks();
+    expect((await slot.findByTestId("sc-fix-checks")).textContent).toBe("Fix 2 checks");
+    // Leaving one out: Fix takes the rest.
+    fireEvent.click(slot.getByRole("checkbox", { name: "Include test (CI) in Fix" }));
+    expect(slot.getByTestId("sc-fix-checks").textContent).toBe("Fix");
+    fireEvent.click(slot.getByTestId("sc-fix-checks"));
+    const composer = await slot.findByTestId("bb-new-thread-composer");
     expect(prompts).toEqual([{ head, checks: ["CI:lint"] }]);
     expect(composer.getAttribute("data-default-project-id")).toBe("proj_1");
     expect(composer.getAttribute("data-draft-key")).toBe(
       `source-control-fix:${selected.key}@${head}:CI:lint`,
     );
     expect(slot.getByTestId("sc-fix-dialog").textContent).toContain("failing logs of lint");
+    if (!phone) {
+      fireEvent.click(slot.getByTestId("bb-new-thread-composer-submit"));
+      await waitFor(() => expect(slot.queryByTestId("sc-fix-dialog")).toBeNull());
+      expect(started).toEqual([{ head, projectId: "proj_1" }]);
+      expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+        method: "toThread",
+        threadId: "thr_fix",
+      });
+    }
   } finally {
-    restore();
+    restore?.();
   }
 });
 

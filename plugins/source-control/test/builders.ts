@@ -206,7 +206,7 @@ export function makePatch(path: string, body = " one\n-two\n+TWO\n+three\n four\
   return [
     `diff --git a/${path} b/${path}`,
     `--- a/${path}`,
-    `+++ a/${path}`,
+    `+++ b/${path}`,
     "@@ -1,3 +1,4 @@",
     body,
   ].join("\n");
@@ -258,7 +258,7 @@ export function makeDraft(overrides: Partial<Draft> = {}): Draft {
 
 export function makeChangeReview(overrides: Partial<ChangeReview> = {}): ChangeReview {
   return {
-    ...EMPTY_REVIEW,
+    ...structuredClone(EMPTY_REVIEW),
     ...overrides,
   };
 }

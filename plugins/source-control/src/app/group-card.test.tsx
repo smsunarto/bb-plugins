@@ -6,6 +6,7 @@ import { makeChangeDetail, makeChangeRow, makeKey } from "../../test/builders.ts
 import { groupDirective } from "../core/directive.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
+import type { ShipStep } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
 import { resetEscapeLayers } from "./escape.ts";
@@ -24,7 +25,7 @@ const two = makeKey("scott/two", "acme/api", "scott");
 const HEADS: Record<string, string> = { [one]: "a".repeat(40), [two]: "b".repeat(40) };
 const NUMBERS: Record<string, number> = { [one]: 11, [two]: 12 };
 
-const done = (id: string) => ({ id, label: id, state: "done", detail: [] });
+const done = (id: ShipStep["id"]): ShipStep => ({ id, label: id, state: "done", detail: [] });
 
 /** How a Change reads on the card: an open pull request (ready or still checking), merged, or not read yet. */
 type Shape = "ready" | "running" | "merged" | "pending" | "missing";
@@ -50,14 +51,14 @@ function detail(key: ChangeKey, ready: boolean | Shape): ChangeDetail {
     files: null,
     additions: null,
     deletions: null,
-    ship: ["committed", "pushed", "pullRequest", "approval", "merged"].map(done).concat([
+    ship: (["committed", "pushed", "pullRequest", "approval", "merged"] as const).map(done).concat([
       {
         id: "checks",
         label: "checks",
         state: shape === "running" ? "running" : "done",
         detail: [],
       },
-    ]) as ChangeDetail extends { ship: infer S } ? S : never,
+    ]),
     status: merged
       ? { label: "Merged", tone: "merged", number: NUMBERS[key]!, noPullRequest: false }
       : { label: "Open", tone: "open", number: NUMBERS[key]!, noPullRequest: false },

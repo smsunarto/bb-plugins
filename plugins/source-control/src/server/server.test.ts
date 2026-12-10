@@ -928,9 +928,6 @@ async function startForkAmbiguity() {
   const world = forkAmbiguityWorld();
   const started = await start(world);
   await refresh(started.harness, "thread-a", "thread-c");
-  expect(await statusOf(started.harness, "thread-c")).toMatchObject({
-    pullRequest: { number: 482 },
-  });
   return { world, ...started };
 }
 
@@ -3912,12 +3909,15 @@ const savePathDraft = (
 
 function seedBusyGuides(bb: Parameters<typeof openStore>[0], threadIds: readonly string[]) {
   const store = openStore(bb);
+  const claimed: string[] = [];
   for (const threadId of threadIds) {
     const key = `gh:acme/api:acme:${threadId}` as ChangeKey;
-    expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
-    store.putGuide(key, { ...store.guide(key)!, threadId });
+    if (store.claimGuide(key, Date.now(), false, null)) {
+      claimed.push(threadId);
+      store.putGuide(key, { ...store.guide(key)!, threadId });
+    }
   }
-  return store;
+  return { store, claimed };
 }
 
 /** The dotfiles branch with a target, as a card showed it once and then left the screen. */
@@ -5424,7 +5424,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
-    const store = seedBusyGuides(bb, ["busy-1", "busy-2"]);
+    const { store, claimed } = seedBusyGuides(bb, ["busy-1", "busy-2"]);
+    expect(claimed).toEqual(["busy-1", "busy-2"]);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     await refresh(harness, "thread-d");
     await vi.waitFor(() => expect(store.guide(KEY as ChangeKey)?.state).toBe("running"));
@@ -5452,7 +5453,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     ].map((key) => harness.behavior.experimental_watchRpc("changeDetail", { key }));
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
-    const store = seedBusyGuides(bb, ["busy-1", "busy-2"]);
+    const { store, claimed } = seedBusyGuides(bb, ["busy-1", "busy-2"]);
+    expect(claimed).toEqual(["busy-1", "busy-2"]);
     const waiting = Array.from({ length: 4 }, (_, n) => `gh:acme/api:acme:wait-${n}` as ChangeKey);
     for (const key of waiting) expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
     const asked = runsAtCalls.length;
@@ -5665,7 +5667,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     // One slot held by another run.
-    seedBusyGuides(bb, ["busy-1"]);
+    expect(seedBusyGuides(bb, ["busy-1"]).claimed).toEqual(["busy-1"]);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     await refresh(harness, "thread-d");
     await vi.waitFor(() => expect(world.spawned ?? []).toHaveLength(1));
@@ -6011,7 +6013,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       vi.useRealTimers();
       world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
       await refresh(harness, "thread-d");
-      const store = seedBusyGuides(bb, ["busy-1"]);
+      const { store, claimed } = seedBusyGuides(bb, ["busy-1"]);
+      expect(claimed).toEqual(["busy-1"]);
       expect(store.claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
       // A commit lands after the last read; then the pump runs, as when a slot frees.
       const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
@@ -7052,6 +7055,7 @@ test("opening another PR on the same head preserves the current branch PR", asyn
 
 test("late evidence of ambiguity retires an inferred fork", async () => {
   const { world, harness, restart, invalidations } = await startForkAmbiguity();
+  expect(await statusOf(harness, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
   const told = invalidations().length;
   await refresh(harness, "thread-b");
   expect(invalidations().slice(told)).toContain("thread:thread-c");
@@ -7071,7 +7075,8 @@ test("late evidence of ambiguity retires an inferred fork", async () => {
 });
 
 test("transient project lookup preserves inferred PR", async () => {
-  const { world, restart } = await startForkAmbiguity();
+  const { world, harness, restart } = await startForkAmbiguity();
+  expect(await statusOf(harness, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
   const next = await restart();
   world.failProjectLookup = true;
   await refresh(next, "thread-c");
@@ -7139,7 +7144,8 @@ test.each(["PR link", "checkout", "Review", "remembered"] as const)(
 );
 
 test("a confirmed branch change clears an inference even when project lookup fails", async () => {
-  const { world, restart } = await startForkAmbiguity();
+  const { world, harness, restart } = await startForkAmbiguity();
+  expect(await statusOf(harness, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
   const next = await restart();
   world.threads["thread-c"]!.branchName = "release";
   world.failProjectLookup = true;
@@ -7177,7 +7183,7 @@ test("a newer failure stays with the host that made the request", async () => {
   }
   expect(await onA).toMatchObject({ [key]: { row: { number: 482 }, problem: null } });
   expect(await detailOf(next, key)).toMatchObject({ row: { number: 482 }, problem: null });
-  expect(await harness.behavior.callRpc("checksForChange", { keys: [key] })).toMatchObject({
+  expect(await next.behavior.callRpc("checksForChange", { keys: [key] })).toMatchObject({
     [key]: { problem: null },
   });
   expect(await statusOf(next, "thread-b")).toMatchObject({
