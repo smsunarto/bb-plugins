@@ -1,11 +1,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { askDismissTables, asksTables, noticesTables } from "./asks.ts";
+import { asksTables, noticesTables } from "./asks.ts";
 import { captainsTables, taskOwnersTables } from "./captains.ts";
-import { crewRulesTables, crewTables, fallbacksAndServedTables } from "./crew.ts";
+import { crewTables } from "./crew.ts";
 import { issuesTables } from "./issues.ts";
 import { ensureUnnumberedTables, migrationsFor, type Database } from "./migrations.ts";
-import { reportsTables } from "./reports.ts";
-import { routineMaintenanceTables, routinesTables } from "./routines.ts";
+import { routinesTables } from "./routines.ts";
 
 export {
   ASK_KINDS,
@@ -20,9 +19,9 @@ export {
 export {
   TASK_OWNER_SOURCES,
   type CaptainInput,
-  type RepoFolder,
   type CaptainRow,
   type Repo,
+  type RepoFolder,
   type TaskOwnerSource,
 } from "./captains.ts";
 export {
@@ -40,10 +39,11 @@ export {
   type IssueThread,
   type IssueThreadSource,
   type IssueVerdict,
+  type OwnedReport,
+  type PostedReportInput,
   type ReportDelivery,
 } from "./issues.ts";
 export { MIGRATIONS } from "./migrations.ts";
-export { type OwnedReport, type PostedReportInput } from "./reports.ts";
 export { type Cleanup, type RoutineDefaultSeed } from "./routines.ts";
 
 export type Store = ReturnType<typeof openStore>;
@@ -53,19 +53,13 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
   bb.storage.migrate(db, migrationsFor(db));
   ensureUnnumberedTables(db);
 
-  const notices = noticesTables(db);
   return {
-    ...reportsTables(db),
     ...captainsTables(db),
     ...taskOwnersTables(db),
     ...crewTables(db),
-    ...crewRulesTables(db),
-    ...fallbacksAndServedTables(db),
     ...asksTables(db),
-    ...askDismissTables(db),
-    ...notices,
+    ...noticesTables(db),
     ...issuesTables(db),
     ...routinesTables(db),
-    ...routineMaintenanceTables(db),
   };
 }

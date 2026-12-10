@@ -44,12 +44,15 @@ const crewMetadataSchema = z.object({
   role: z.unknown().transform((v) => parseRole(v)),
   rung: z
     .unknown()
+    .optional()
     .transform((v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null)),
   baseBranch: z
     .unknown()
+    .optional()
     .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null)),
   restarts: z
     .unknown()
+    .optional()
     .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined)),
 });
 

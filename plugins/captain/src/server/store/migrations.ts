@@ -423,50 +423,66 @@ export function widenAskKinds(db: Database): void {
   })();
 }
 
+export const IN_IDS = "IN (SELECT value FROM json_each(?))";
+
+/** Ids as one JSON parameter for `IN (SELECT value FROM json_each(?))`: one statement for any count. */
+export const idList = (ids: readonly string[]): string => JSON.stringify([...new Set(ids)]);
+
+/** Add missing columns to an existing table; returns the resulting column-name set (empty if absent). */
+export function ensureColumns(
+  db: Database,
+  table: string,
+  columns: readonly string[],
+): Set<string> {
+  const existing = new Set(
+    db
+      .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
+      .all()
+      .map(({ name }) => name),
+  );
+  if (existing.size === 0) return existing;
+  for (const spec of columns) {
+    const name = spec.split(" ")[0] as string;
+    if (!existing.has(name)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${spec}`);
+      existing.add(name);
+    }
+  }
+  return existing;
+}
+
 export function ensureUnnumberedTables(db: Database): void {
-  // This independent table can be initialized in any order with the numbered migrations.
   db.exec(`CREATE TABLE IF NOT EXISTS pending_adoptions (
     thread_id TEXT PRIMARY KEY,
     captain_id TEXT NOT NULL,
     task_key TEXT NOT NULL,
     task_id TEXT
   )`);
-  const adoptionColumns = db
-    .prepare<[], { name: string }>("PRAGMA table_info(pending_adoptions)")
-    .all();
-  if (!adoptionColumns.some(({ name }) => name === "task_id")) {
-    db.exec("ALTER TABLE pending_adoptions ADD COLUMN task_id TEXT");
-  }
-  // An access ask's direct action (BBP-210); see `addActionColumns`.
+  ensureColumns(db, "pending_adoptions", ["task_id TEXT"]);
   addActionColumns(db, "asks");
-  const askColumns = db.prepare<[], { name: string }>("PRAGMA table_info(asks)").all();
-  // `bb captain ask --option "Label | detail"`: each option's explanation, as JSON aligned with options.
-  if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "option_details")) {
-    db.exec("ALTER TABLE asks ADD COLUMN option_details TEXT");
-  }
+  ensureColumns(db, "asks", ["option_details TEXT"]);
   widenAskKinds(db);
-  // A plan ask's Request changes text, written with its answer (BBP-268).
-  if (askColumns.length > 0 && !askColumns.some(({ name }) => name === "feedback")) {
-    db.exec("ALTER TABLE asks ADD COLUMN feedback TEXT");
+  const askNames = ensureColumns(db, "asks", [
+    "feedback TEXT",
+    "steps TEXT",
+    "step_progress TEXT",
+    "dismissed_at INTEGER",
+  ]);
+  if (askNames.has("captain_id") && askNames.has("answer")) {
+    db.exec(`CREATE INDEX IF NOT EXISTS asks_open_steps ON asks (captain_id, asked_at)
+      WHERE answer IS NULL AND steps IS NOT NULL`);
   }
-  addStepsColumns(db, askColumns);
-  addDismissColumns(db, askColumns);
-  // A fallback opened from an idle agy quota turn holds its thread as failed:
-  // `held_seq` is that turn's `turn/completed` seq. `hold_released` is set once
-  // the thread runs again (a later `turn/started`, or `thread.active`); a
-  // blocked row is closed only after a later `turn/completed` and its sent
-  // wake. `held_checked_at` is the thread `updatedAt` the last check read at.
-  const fallbackColumns = db.prepare<[], { name: string }>("PRAGMA table_info(fallbacks)").all();
-  const fallbackAdds = {
-    held_seq: "INTEGER",
-    held_checked_at: "INTEGER",
-    hold_released: "INTEGER NOT NULL DEFAULT 0",
-  };
-  for (const [column, type] of Object.entries(fallbackAdds)) {
-    if (fallbackColumns.length > 0 && !fallbackColumns.some(({ name }) => name === column)) {
-      db.exec(`ALTER TABLE fallbacks ADD COLUMN ${column} ${type}`);
-    }
+  if (askNames.has("captain_id") && askNames.has("kind") && askNames.has("task_key")) {
+    db.exec(`CREATE INDEX IF NOT EXISTS asks_dismissed
+      ON asks (captain_id, kind, task_key, dismissed_at) WHERE dismissed_at IS NOT NULL`);
   }
+  ensureColumns(db, "notices", ["dismissed_at INTEGER"]);
+  ensureColumns(db, "routines", ["default_key TEXT", "seeded_hash TEXT"]);
+  ensureColumns(db, "fallbacks", [
+    "held_seq INTEGER",
+    "held_checked_at INTEGER",
+    "hold_released INTEGER NOT NULL DEFAULT 0",
+  ]);
   // Once, after the BBP-231 marker: a released blocked hold, its wake sent or
   // not, is read again on the next pass, at one events read per hold.
   const recheckOwed = db
@@ -481,65 +497,18 @@ export function ensureUnnumberedTables(db: Database): void {
       db.exec("DROP TABLE fallback_hold_recheck_owed");
     })();
   }
-  // One row per idle agy crew thread: the `updatedAt` it was last judged not a
-  // quota turn at, so a pass reads it again only after a change, and the
-  // highest turn seq a closed fallback already answered, never judged again.
   db.exec(`CREATE TABLE IF NOT EXISTS agy_idle_judged (
     thread_id TEXT PRIMARY KEY CHECK (thread_id GLOB 'thr_*'),
     seen_updated_at INTEGER NOT NULL,
     floor_seq INTEGER
   )`);
-  const crewColumns = db.prepare<[], { name: string }>("PRAGMA table_info(crew_roles)").all();
-  if (!crewColumns.some(({ name }) => name === "attached_at")) {
-    db.exec("ALTER TABLE crew_roles ADD COLUMN attached_at INTEGER");
-    // Pre-existing crew rows were already attached before this column existed.
+  const hadAttachedAt = db
+    .prepare<[], { name: string }>("PRAGMA table_info(crew_roles)")
+    .all()
+    .some(({ name }) => name === "attached_at");
+  if (!hadAttachedAt && ensureColumns(db, "crew_roles", ["attached_at INTEGER"]).size > 0) {
     db.exec(
       "UPDATE crew_roles SET attached_at = COALESCE(report_due_since, 1) WHERE attached_at IS NULL",
     );
-  }
-}
-
-/**
- * `bb captain ask --steps-file` (BBP-269): the steps as JSON and the user's
- * progress through them, which holds outcomes and bindings only, never a
- * secret value; and the index the crew read finds open steps asks by.
- */
-function addStepsColumns(db: Database, askColumns: readonly { name: string }[]): void {
-  if (askColumns.length === 0) return;
-  const names = new Set(askColumns.map(({ name }) => name));
-  for (const column of ["steps", "step_progress"]) {
-    if (!names.has(column)) db.exec(`ALTER TABLE asks ADD COLUMN ${column} TEXT`);
-  }
-  if (!names.has("captain_id") || !names.has("answer")) return;
-  // Found without scanning answered history: queries name both terms of the WHERE.
-  db.exec(`CREATE INDEX IF NOT EXISTS asks_open_steps ON asks (captain_id, asked_at)
-    WHERE answer IS NULL AND steps IS NOT NULL`);
-}
-
-/**
- * The banner's Dismiss (BBP-281): when the user dismissed an ask, and when a
- * row with no ask (a crew interaction, a health row) was dismissed.
- */
-function addDismissColumns(db: Database, askColumns: readonly { name: string }[]): void {
-  const askNames = new Set(askColumns.map(({ name }) => name));
-  if (askNames.size > 0 && !askNames.has("dismissed_at")) {
-    db.exec("ALTER TABLE asks ADD COLUMN dismissed_at INTEGER");
-  }
-  // A new ask looks for an earlier dismissal of the same question; only dismissed rows are indexed.
-  if (["captain_id", "kind", "task_key"].every((name) => askNames.has(name))) {
-    db.exec(`CREATE INDEX IF NOT EXISTS asks_dismissed
-      ON asks (captain_id, kind, task_key, dismissed_at) WHERE dismissed_at IS NOT NULL`);
-  }
-  const noticeColumns = db.prepare<[], { name: string }>("PRAGMA table_info(notices)").all();
-  if (noticeColumns.length > 0 && !noticeColumns.some(({ name }) => name === "dismissed_at")) {
-    db.exec("ALTER TABLE notices ADD COLUMN dismissed_at INTEGER");
-  }
-  const routineColumns = db.prepare<[], { name: string }>("PRAGMA table_info(routines)").all();
-  if (routineColumns.length > 0) {
-    const routineNames = new Set(routineColumns.map(({ name }) => name));
-    if (!routineNames.has("default_key"))
-      db.exec("ALTER TABLE routines ADD COLUMN default_key TEXT");
-    if (!routineNames.has("seeded_hash"))
-      db.exec("ALTER TABLE routines ADD COLUMN seeded_hash TEXT");
   }
 }

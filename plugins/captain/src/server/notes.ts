@@ -59,34 +59,23 @@ export type Note = {
   browser: BrowserSessionRef | null;
 };
 
-type NoteRecord = ActionRecord & {
-  id: string;
-  captain_id: string;
-  kind: NoteKind;
-  task_key: string | null;
-  text: string;
-  detail: string;
-  posted_at: number;
-  message_seq: number | null;
-  seen_at: number | null;
-  dismissed_at: number | null;
-};
+const NOTE_COLS = `id, captain_id AS captainId, kind, task_key AS taskKey, text, detail,
+  posted_at AS postedAt, message_seq AS messageSeq, seen_at AS seenAt,
+  dismissed_at AS dismissedAt, link_url, link_label, link_bb_browser, browser_session`;
+type RawNote = Omit<Note, "link" | "browser"> & ActionRecord;
 
 /** Dismissed and expired notes are pruned this long after posting; open blockers never are. */
 export const NOTE_KEEP_MS = 30 * 24 * 60 * 60_000;
 
-const toNote = (row: NoteRecord): Note => ({
-  id: row.id,
-  captainId: row.captain_id,
-  kind: row.kind,
-  taskKey: row.task_key,
-  text: row.text,
-  detail: row.detail,
-  postedAt: row.posted_at,
-  messageSeq: row.message_seq,
-  seenAt: row.seen_at,
-  dismissedAt: row.dismissed_at,
-  ...actionOf(row),
+const toNote = ({
+  link_url,
+  link_label,
+  link_bb_browser,
+  browser_session,
+  ...rest
+}: RawNote): Note => ({
+  ...rest,
+  ...actionOf({ link_url, link_label, link_bb_browser, browser_session }),
 });
 
 /**
@@ -122,64 +111,62 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   // A blocker's direct action (BBP-210), added to a table that may predate it.
   addActionColumns(db, "notes");
   const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
-  const q = {
-    select: db.prepare<[string], NoteRecord>("SELECT * FROM notes WHERE id = ?"),
-    onBanner: db.prepare<[string, number, number], NoteRecord>(
-      `SELECT * FROM notes WHERE captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
-    ),
-    unlinked: db.prepare<[string, number, number], NoteRecord>(
-      `SELECT * FROM notes WHERE captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
-       ORDER BY posted_at, rowid`,
-    ),
-    findOnBanner: db.prepare<[string, NoteKind, string | null, string, number, number], NoteRecord>(
-      `SELECT * FROM notes WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
-         AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
-    ),
-    openBlockers: db.prepare<[string], { count: number }>(
-      `SELECT COUNT(*) AS count FROM notes
-       WHERE captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
-    ),
-    last: db.prepare<[], { last: number | null }>(
-      "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
-    ),
-    insert: db.prepare(
-      `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at,
-         link_url, link_label, link_bb_browser, browser_session)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    // The newest row stays, so ids never repeat; an open blocker stays until cleared.
-    prune: db.prepare(
-      `DELETE FROM notes WHERE posted_at < ? AND id != ?
-         AND NOT (kind = 'blocker' AND dismissed_at IS NULL)`,
-    ),
-    setDetail: db.prepare(
-      `UPDATE notes SET detail = ?, link_url = ?, link_label = ?, link_bb_browser = ?,
-         browser_session = ? WHERE id = ? AND dismissed_at IS NULL`,
-    ),
-    dismiss: db.prepare(
-      "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
-    ),
-    see: db.prepare("UPDATE notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL"),
-    setSeq: db.prepare("UPDATE notes SET message_seq = ? WHERE id = ? AND message_seq IS NULL"),
-  };
+  const select = db.prepare<[string], RawNote>(`SELECT ${NOTE_COLS} FROM notes WHERE id = ?`);
+  const onBanner = db.prepare<[string, number, number], RawNote>(
+    `SELECT ${NOTE_COLS} FROM notes WHERE captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
+  );
+  const unlinked = db.prepare<[string, number, number], RawNote>(
+    `SELECT ${NOTE_COLS} FROM notes WHERE captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
+     ORDER BY posted_at, rowid`,
+  );
+  const findOnBanner = db.prepare<
+    [string, NoteKind, string | null, string, number, number],
+    RawNote
+  >(
+    `SELECT ${NOTE_COLS} FROM notes WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
+       AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
+  );
+  const openBlockers = db.prepare<[string], { count: number }>(
+    `SELECT COUNT(*) AS count FROM notes
+     WHERE captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
+  );
+  const last = db.prepare<[], { last: number | null }>(
+    "SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS last FROM notes",
+  );
+  const insert = db.prepare(
+    `INSERT INTO notes (id, captain_id, kind, task_key, text, detail, posted_at,
+       link_url, link_label, link_bb_browser, browser_session)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const prune = db.prepare(
+    `DELETE FROM notes WHERE posted_at < ? AND id != ?
+       AND NOT (kind = 'blocker' AND dismissed_at IS NULL)`,
+  );
+  const setDetailStmt = db.prepare(
+    `UPDATE notes SET detail = ?, link_url = ?, link_label = ?, link_bb_browser = ?,
+       browser_session = ? WHERE id = ? AND dismissed_at IS NULL`,
+  );
+  const dismissStmt = db.prepare(
+    "UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS NULL",
+  );
+  const seeStmt = db.prepare("UPDATE notes SET seen_at = ? WHERE id = ? AND seen_at IS NULL");
+  const setSeqStmt = db.prepare(
+    "UPDATE notes SET message_seq = ? WHERE id = ? AND message_seq IS NULL",
+  );
   return {
     note(id: string): Note | null {
-      const row = q.select.get(id.trim().toLowerCase());
+      const row = select.get(id.trim().toLowerCase());
       return row === undefined ? null : toNote(row);
     },
-    /** This Captain's notes on the banner at `now`, oldest first. */
     onBannerOf(captainId: string, now: number): Note[] {
-      return q.onBanner.all(captainId, ...windows(now)).map(toNote);
+      return onBanner.all(captainId, ...windows(now)).map(toNote);
     },
-    /** How many blockers are open on this Captain's banner; they never expire. */
     openBlockerCount(captainId: string): number {
-      return q.openBlockers.get(captainId)?.count ?? 0;
+      return openBlockers.get(captainId)?.count ?? 0;
     },
-    /** Notes on the banner at `now` with no message decided yet, oldest first. */
     unlinkedOf(captainId: string, now: number): Note[] {
-      return q.unlinked.all(captainId, ...windows(now)).map(toNote);
+      return unlinked.all(captainId, ...windows(now)).map(toNote);
     },
-    /** The note on the banner with this kind, task and text, so a rerun posts nothing twice. */
     findOnBanner(
       captainId: string,
       kind: NoteKind,
@@ -187,17 +174,16 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
       text: string,
       now: number,
     ): Note | null {
-      const row = q.findOnBanner.get(captainId, kind, taskKey, text, ...windows(now));
+      const row = findOnBanner.get(captainId, kind, taskKey, text, ...windows(now));
       return row === undefined ? null : toNote(row);
     },
-    /** Insert under the next short id, `n1`, `n2`, …, and prune old closed notes. */
     post(
       note: Pick<Note, "captainId" | "kind" | "taskKey" | "text" | "detail" | "postedAt"> &
         Partial<Action>,
     ): Note {
       return db.transaction(() => {
-        const id = `n${(q.last.get()?.last ?? 0) + 1}`;
-        q.insert.run(
+        const id = `n${(last.get()?.last ?? 0) + 1}`;
+        insert.run(
           id,
           note.captainId,
           note.kind,
@@ -207,25 +193,21 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">) {
           note.postedAt,
           ...actionColumns({ link: note.link ?? null, browser: note.browser ?? null }),
         );
-        q.prune.run(note.postedAt - NOTE_KEEP_MS, id);
-        return toNote(q.select.get(id) as NoteRecord);
+        prune.run(note.postedAt - NOTE_KEEP_MS, id);
+        return toNote(select.get(id) as RawNote);
       })();
     },
-    /** Replace an open note's detail, link and browser session together. */
     setDetail(id: string, detail: string, action: Action = NO_ACTION): void {
-      q.setDetail.run(detail, ...actionColumns(action), id);
+      setDetailStmt.run(detail, ...actionColumns(action), id);
     },
-    /** True only when this call dismissed it. */
     dismiss(id: string, by: NoteDismisser, at: number): boolean {
-      return q.dismiss.run(at, by, id).changes === 1;
+      return dismissStmt.run(at, by, id).changes === 1;
     },
-    /** True only when this call recorded the first sight. */
     see(id: string, at: number): boolean {
-      return q.see.run(at, id).changes === 1;
+      return seeStmt.run(at, id).changes === 1;
     },
-    /** True only when this call wrote the seq. */
     setMessageSeqOnce(id: string, messageSeq: number): boolean {
-      return q.setSeq.run(messageSeq, id).changes === 1;
+      return setSeqStmt.run(messageSeq, id).changes === 1;
     },
   };
 }

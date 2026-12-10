@@ -11,7 +11,7 @@ import {
 } from "../../contract/steps.ts";
 import type { ShipVerdict } from "../roles.ts";
 import { actionColumns, actionOf, type Action, type ActionRecord } from "./action.ts";
-import type { Database } from "./migrations.ts";
+import { idList, IN_IDS, type Database } from "./migrations.ts";
 
 export { ASK_KINDS, type AskKind };
 
@@ -108,68 +108,51 @@ export type Ask = {
   nextDeliveryAt: number | null;
 } & Defer;
 
-type AskRecord = ActionRecord & {
-  id: string;
-  captain_id: string;
-  task_key: string | null;
-  kind: AskKind;
-  head: string | null;
-  verdict: ShipVerdict | null;
-  ship_path: ShipPath | null;
-  ship_data: string | null;
-  message_seq: number | null;
-  text: string;
-  detail: string;
-  options: string | null;
-  /** JSON array aligned with `options`; null when no option has a detail. */
-  option_details: string | null;
-  /** JSON `Step[]`; null for an ask without steps. */
-  steps: string | null;
-  /** JSON `StepProgress`; null until the user first moves. */
-  step_progress: string | null;
-  asked_at: number;
-  answer: string | null;
-  feedback: string | null;
-  answered_at: number | null;
-  answered_by: Answerer | null;
-  dismissed_at?: number | null;
-  answer_delivered_at: number | null;
-  delivery_attempts: number;
-  next_delivery_at: number | null;
-  snoozed_until: number | null;
-  skip_order: number | null;
-};
+const askCols = (p = "") =>
+  `${p}id, ${p}captain_id AS captainId, ${p}task_key AS taskKey, ${p}kind, ${p}head, ${p}verdict,
+   ${p}ship_path AS shipPath, ${p}ship_data AS shipData, ${p}message_seq AS messageSeq,
+   ${p}text, ${p}detail, ${p}options, ${p}option_details AS optionDetails,
+   ${p}steps, ${p}step_progress AS stepProgress, ${p}asked_at AS askedAt,
+   ${p}answer, ${p}feedback, ${p}answered_at AS answeredAt, ${p}answered_by AS answeredBy,
+   ${p}dismissed_at AS dismissedAt, ${p}answer_delivered_at AS answerDeliveredAt,
+   ${p}delivery_attempts AS deliveryAttempts, ${p}next_delivery_at AS nextDeliveryAt,
+   ${p}snoozed_until AS snoozedUntil, ${p}skip_order AS skipOrder,
+   ${p}link_url, ${p}link_label, ${p}link_bb_browser, ${p}browser_session`;
 
-function toAsk(row: AskRecord): Ask {
+const ASK_COLS = askCols();
+
+type RawAsk = Omit<
+  Ask,
+  "options" | "optionDetails" | "steps" | "stepProgress" | "link" | "browser"
+> &
+  ActionRecord & {
+    options: string | null;
+    optionDetails: string | null;
+    steps: string | null;
+    stepProgress: string | null;
+  };
+
+function toAsk(row: RawAsk): Ask {
+  const {
+    link_url,
+    link_label,
+    link_bb_browser,
+    browser_session,
+    options,
+    optionDetails,
+    steps,
+    stepProgress,
+    ...rest
+  } = row;
   return {
-    id: row.id,
-    captainId: row.captain_id,
-    taskKey: row.task_key,
-    kind: row.kind,
-    head: row.head,
-    verdict: row.verdict,
-    shipPath: row.ship_path,
-    shipData: row.ship_data,
-    messageSeq: row.message_seq,
-    text: row.text,
-    detail: row.detail,
-    options: row.options === null ? [] : (JSON.parse(row.options) as string[]),
-    ...actionOf(row),
-    optionDetails:
-      row.option_details === null ? [] : (JSON.parse(row.option_details) as (string | null)[]),
-    steps: parseColumn(stepsSchema, row.steps),
-    stepProgress: parseColumn(stepProgressSchema, row.step_progress),
-    askedAt: row.asked_at,
-    answer: row.answer,
-    feedback: row.feedback ?? null,
-    answeredAt: row.answered_at,
-    answeredBy: row.answered_by,
-    dismissedAt: row.dismissed_at ?? null,
-    answerDeliveredAt: row.answer_delivered_at,
-    deliveryAttempts: row.delivery_attempts,
-    nextDeliveryAt: row.next_delivery_at,
-    snoozedUntil: row.snoozed_until,
-    skipOrder: row.skip_order,
+    ...rest,
+    options: options === null ? [] : (JSON.parse(options) as string[]),
+    ...actionOf({ link_url, link_label, link_bb_browser, browser_session }),
+    optionDetails: optionDetails === null ? [] : (JSON.parse(optionDetails) as (string | null)[]),
+    steps: parseColumn(stepsSchema, steps),
+    stepProgress: parseColumn(stepProgressSchema, stepProgress),
+    feedback: rest.feedback ?? null,
+    dismissedAt: rest.dismissedAt ?? null,
   };
 }
 
@@ -184,71 +167,71 @@ function parseColumn<T>(schema: z.ZodType<T>, json: string | null): T | null {
   }
 }
 
-/**
- * The open asks of one Captain with a secret step, and whether there is one.
- * Both name `answer IS NULL AND steps IS NOT NULL`, so they search the
- * `asks_open_steps` partial index rather than scan answered history.
- */
-export const OPEN_SECRET_STEP_ASKS_SQL = `SELECT * FROM asks
-  WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
-    AND steps LIKE '%"kind":"secret"%'
-  ORDER BY asked_at, rowid`;
-export const HAS_OPEN_SECRET_STEP_SQL = `SELECT 1 AS one FROM asks
-  WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
-    AND steps LIKE '%"kind":"secret"%' LIMIT 1`;
+const OPEN_SECRET_STEP_WHERE = `WHERE captain_id = ? AND answer IS NULL AND steps IS NOT NULL
+  AND steps LIKE '%"kind":"secret"%'`;
+
+export const OPEN_SECRET_STEP_ASKS_SQL = `SELECT ${ASK_COLS} FROM asks ${OPEN_SECRET_STEP_WHERE} ORDER BY asked_at, rowid`;
+export const HAS_OPEN_SECRET_STEP_SQL = `SELECT 1 AS one FROM asks ${OPEN_SECRET_STEP_WHERE} LIMIT 1`;
+
+/** The newest dismissed ask matching captain, kind, task and `column`; see `findDismissedAsk`. */
+export const dismissedAskSql = (column: "text" | "head") =>
+  `SELECT ${ASK_COLS} FROM asks WHERE dismissed_at IS NOT NULL AND captain_id = ? AND kind = ?
+     AND task_key IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
+
+export type OpenAskInput = Pick<
+  Ask,
+  "captainId" | "taskKey" | "kind" | "text" | "detail" | "options" | "askedAt"
+> &
+  Partial<
+    Pick<
+      Ask,
+      "head" | "verdict" | "shipPath" | "shipData" | "link" | "browser" | "optionDetails" | "steps"
+    >
+  >;
 
 export function asksTables(db: Database) {
-  const selectAsk = db.prepare<[string], AskRecord>("SELECT * FROM asks WHERE id = ?");
+  const selectAsk = db.prepare<[string], RawAsk>(`SELECT ${ASK_COLS} FROM asks WHERE id = ?`);
 
   return {
     ask(id: string): Ask | null {
       const row = selectAsk.get(id.trim().toLowerCase());
       return row === undefined ? null : toAsk(row);
     },
-    /** This Captain's asks, oldest first; with `open`, only the unanswered ones. */
     asksOf(captainId: string, filter: { open?: boolean } = {}): Ask[] {
       const where = filter.open === true ? " AND answer IS NULL" : "";
       return db
-        .prepare<[string], AskRecord>(
-          `SELECT * FROM asks WHERE captain_id = ?${where} ORDER BY asked_at, rowid`,
+        .prepare<[string], RawAsk>(
+          `SELECT ${ASK_COLS} FROM asks WHERE captain_id = ?${where} ORDER BY asked_at, rowid`,
         )
         .all(captainId)
         .map(toAsk);
     },
-    /**
-     * This Captain's open asks with a secret step, oldest first: only rows whose
-     * steps name one are read and parsed. The crew read binds their requests.
-     */
     openSecretStepAsks(captainId: string): Ask[] {
-      return db.prepare<[string], AskRecord>(OPEN_SECRET_STEP_ASKS_SQL).all(captainId).map(toAsk);
+      return db.prepare<[string], RawAsk>(OPEN_SECRET_STEP_ASKS_SQL).all(captainId).map(toAsk);
     },
-    /** Whether one of this Captain's open asks has a secret step, without reading the rows. */
     hasOpenSecretStep(captainId: string): boolean {
       return (
         db.prepare<[string], { one: number }>(HAS_OPEN_SECRET_STEP_SQL).get(captainId) !== undefined
       );
     },
-    /** Open or undelivered asks for one Captain, oldest first (filtered in SQL). */
     pendingAsksOf(captainId: string): Ask[] {
       return db
-        .prepare<[string], AskRecord>(
-          `SELECT * FROM asks
+        .prepare<[string], RawAsk>(
+          `SELECT ${ASK_COLS} FROM asks
            WHERE captain_id = ? AND (answer IS NULL OR answer_delivered_at IS NULL)
            ORDER BY asked_at, rowid`,
         )
         .all(captainId)
         .map(toAsk);
     },
-    /** Every Captain's open asks on one task, oldest first. */
     openAsksOnTask(taskKey: string): Ask[] {
       return db
-        .prepare<[string], AskRecord>(
-          "SELECT * FROM asks WHERE task_key = ? AND answer IS NULL ORDER BY asked_at, rowid",
+        .prepare<[string], RawAsk>(
+          `SELECT ${ASK_COLS} FROM asks WHERE task_key = ? AND answer IS NULL ORDER BY asked_at, rowid`,
         )
         .all(taskKey)
         .map(toAsk);
     },
-    /** The open ask with this kind, task and text, so a rerun of `ask` finds the first. */
     findOpenAsk(
       captainId: string,
       kind: AskKind,
@@ -256,17 +239,13 @@ export function asksTables(db: Database) {
       text: string,
     ): Ask | null {
       const row = db
-        .prepare<[string, AskKind, string | null, string], AskRecord>(
-          `SELECT * FROM asks WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
+        .prepare<[string, AskKind, string | null, string], RawAsk>(
+          `SELECT ${ASK_COLS} FROM asks WHERE captain_id = ? AND kind = ? AND task_key IS ? AND text = ?
              AND answer IS NULL ORDER BY rowid LIMIT 1`,
         )
         .get(captainId, kind, taskKey, text);
       return row === undefined ? null : toAsk(row);
     },
-    /**
-     * An open or already-approved ship ask for this task, head and review verdict,
-     * regardless of title changes, so an approved head never gets a second ship ask.
-     */
     findShipAskForHead(
       captainId: string,
       taskKey: string,
@@ -274,8 +253,8 @@ export function asksTables(db: Database) {
       verdict: ShipVerdict,
     ): Ask | null {
       const row = db
-        .prepare<[string, string, string, ShipVerdict], AskRecord>(
-          `SELECT * FROM asks
+        .prepare<[string, string, string, ShipVerdict], RawAsk>(
+          `SELECT ${ASK_COLS} FROM asks
            WHERE captain_id = ? AND kind = 'ship' AND task_key = ? AND head = ? AND verdict = ?
              AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge'))
            ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
@@ -283,27 +262,23 @@ export function asksTables(db: Database) {
         .get(captainId, taskKey, head, verdict);
       return row === undefined ? null : toAsk(row);
     },
-    /**
-     * For each task, the snapshot (`ship_data`, maybe null) of this Captain's
-     * newest ship ask at that task's lowercase full-sha head, answered or not
-     * but never superseded, so a ready task never points at a change an older
-     * review round pinned. One read for every task; tasks with none are absent.
-     */
     shipSnapshotsAt(
       captainId: string,
       heads: ReadonlyMap<string, string>,
     ): Map<string, string | null> {
       const found = new Map<string, string | null>();
       if (heads.size === 0) return found;
-      const keys = [...heads.keys()];
       const rows = db
-        .prepare<string[], { task_key: string; head: string | null; ship_data: string | null }>(
+        .prepare<
+          [string, string, string],
+          { task_key: string; head: string | null; ship_data: string | null }
+        >(
           `SELECT task_key, head, ship_data FROM asks
            WHERE captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?)
-             AND task_key IN (${keys.map(() => "?").join(", ")})
+             AND task_key ${IN_IDS}
            ORDER BY asked_at DESC, rowid DESC`,
         )
-        .all(captainId, SUPERSEDED_ANSWER, ...keys);
+        .all(captainId, SUPERSEDED_ANSWER, idList([...heads.keys()]));
       for (const row of rows) {
         if (found.has(row.task_key) || row.head?.toLowerCase() !== heads.get(row.task_key)) {
           continue;
@@ -312,45 +287,7 @@ export function asksTables(db: Database) {
       }
       return found;
     },
-    /** Insert an ask under the next short id, `a1`, `a2`, …. */
-    openAsk(
-      ask: Omit<
-        Ask,
-        | "id"
-        | "head"
-        | "verdict"
-        | "shipPath"
-        | "shipData"
-        | "messageSeq"
-        | "answer"
-        | "feedback"
-        | "answeredAt"
-        | "answeredBy"
-        | "dismissedAt"
-        | "answerDeliveredAt"
-        | "deliveryAttempts"
-        | "nextDeliveryAt"
-        | "link"
-        | "browser"
-        | "optionDetails"
-        | "steps"
-        | "stepProgress"
-        | keyof Defer
-      > &
-        Partial<
-          Pick<
-            Ask,
-            | "head"
-            | "verdict"
-            | "shipPath"
-            | "shipData"
-            | "link"
-            | "browser"
-            | "optionDetails"
-            | "steps"
-          >
-        >,
-    ): Ask {
+    openAsk(ask: OpenAskInput): Ask {
       return db.transaction(() => {
         const { last } = db
           .prepare<[], { last: number | null }>(
@@ -381,21 +318,15 @@ export function asksTables(db: Database) {
           ...actionColumns({ link: ask.link ?? null, browser: ask.browser ?? null }),
           ask.steps == null ? null : JSON.stringify(ask.steps),
         );
-        return toAsk(selectAsk.get(id) as AskRecord);
+        return toAsk(selectAsk.get(id) as RawAsk);
       })();
     },
-    /** Replace an open ask's link and browser session, as a rerun with new ones does. */
     setAskAction(id: string, action: Action): void {
       db.prepare(
         `UPDATE asks SET link_url = ?, link_label = ?, link_bb_browser = ?, browser_session = ?
          WHERE id = ? AND answer IS NULL`,
       ).run(...actionColumns(action), id);
     },
-    /**
-     * The step, open or answered, whose progress holds `interaction`, other
-     * than `askId`'s step `index`, as "step N of aN"; null when none does. A
-     * request fills one step ever, so a submitted one is never bound twice.
-     */
     askHoldingInteraction(interaction: string, askId: string, index: number): string | null {
       const rows = db
         .prepare<[string], { id: string; step_progress: string }>(
@@ -412,20 +343,12 @@ export function asksTables(db: Database) {
       }
       return null;
     },
-    /**
-     * Change an open steps ask's progress from what it holds now. `change`
-     * gets the ask as stored and returns the new progress, or null to leave
-     * it; it may throw to refuse. The write is compare-and-set on the stored
-     * text, so progress built from an older read never lands: a lost race
-     * reads again and asks `change` again. Null once the ask is answered or
-     * gone. Call it after any await, never with progress read before one.
-     */
     updateStepProgress(
       id: string,
       change: (ask: Ask) => StepProgress | null,
     ): { progress: StepProgress | null; changed: boolean } | null {
-      const read = db.prepare<[string], AskRecord>(
-        "SELECT * FROM asks WHERE id = ? AND answer IS NULL AND steps IS NOT NULL",
+      const read = db.prepare<[string], RawAsk>(
+        `SELECT ${ASK_COLS} FROM asks WHERE id = ? AND answer IS NULL AND steps IS NOT NULL`,
       );
       const write = db.prepare(
         "UPDATE asks SET step_progress = ? WHERE id = ? AND answer IS NULL AND step_progress IS ?",
@@ -436,29 +359,19 @@ export function asksTables(db: Database) {
         const ask = toAsk(row);
         const next = change(ask);
         if (next === null) return { progress: ask.stepProgress, changed: false };
-        if (write.run(JSON.stringify(next), id, row.step_progress).changes > 0) {
+        if (write.run(JSON.stringify(next), id, row.stepProgress).changes > 0) {
           return { progress: next, changed: true };
         }
       }
       throw new Error(`the progress of ${id} kept changing; try again`);
     },
-    /**
-     * Persist the Captain thread message seq for an ask once; returns true only
-     * when this call wrote the seq (no-op if already linked).
-     */
     setAskMessageSeqOnce(id: string, messageSeq: number): boolean {
-      const result = db
-        .prepare("UPDATE asks SET message_seq = ? WHERE id = ? AND message_seq IS NULL")
-        .run(messageSeq, id);
-      return result.changes > 0;
+      return (
+        db
+          .prepare("UPDATE asks SET message_seq = ? WHERE id = ? AND message_seq IS NULL")
+          .run(messageSeq, id).changes > 0
+      );
     },
-    /**
-     * Record an answer and who gave it once; returns true only when this call
-     * wrote the answer. With `delivered: true`, marks delivery in the same
-     * statement so a concurrent user answer is never stamped delivered. A
-     * plan ask's `feedback` is written in the same statement, so a send never
-     * finds the answer without it.
-     */
     answerAsk(
       id: string,
       answer: string,
@@ -483,11 +396,6 @@ export function asksTables(db: Database) {
         "UPDATE asks SET answer_delivered_at = ? WHERE id = ? AND answer_delivered_at IS NULL",
       ).run(at, id);
     },
-    /**
-     * Claim the next send of an undelivered answer: true for the one caller
-     * whose count still matched, so `ask resolve` and the background check
-     * never send the same attempt twice.
-     */
     claimAnswerAttempt(id: string, attempts: number, nextAt: number): boolean {
       return (
         db
@@ -499,11 +407,10 @@ export function asksTables(db: Database) {
           .run(nextAt, id, attempts).changes === 1
       );
     },
-    /** Answered, undelivered asks of live Captains: every one, or only those under `maxAttempts`. */
     undeliveredAnswers(maxAttempts?: number): Ask[] {
       return db
-        .prepare<[number], AskRecord>(
-          `SELECT asks.* FROM asks JOIN captains ON captains.thread_id = asks.captain_id
+        .prepare<[number], RawAsk>(
+          `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
            WHERE captains.archived_at IS NULL AND asks.answer IS NOT NULL
              AND asks.answer_delivered_at IS NULL AND asks.delivery_attempts < ?
            ORDER BY asks.answered_at, asks.rowid`,
@@ -511,7 +418,6 @@ export function asksTables(db: Database) {
         .all(maxAttempts ?? Number.MAX_SAFE_INTEGER)
         .map(toAsk);
     },
-    /** Later or Skip on an ask; a `snoozedUntil` of null unsnoozes it, an absent one keeps it. */
     deferAsk(id: string, defer: Partial<Defer>): void {
       const clear = defer.snoozedUntil === null ? 1 : 0;
       db.prepare(
@@ -519,26 +425,12 @@ export function asksTables(db: Database) {
            skip_order = COALESCE(?, skip_order) WHERE id = ?`,
       ).run(clear, defer.snoozedUntil ?? null, defer.skipOrder ?? null, id);
     },
+    ...dismissAskMethods(db),
   };
 }
 
-/** The newest dismissed ask matching captain, kind, task and `column`; see `findDismissedAsk`. */
-export const dismissedAskSql = (column: "text" | "head") =>
-  `SELECT * FROM asks WHERE dismissed_at IS NOT NULL AND captain_id = ? AND kind = ?
-     AND task_key IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
-
-/**
- * The user's Dismiss on an ask, and the lookup a new ask makes for an earlier
- * dismissal of the same question. A Dismiss is final: Undo happens in the
- * banner before it is sent, so nothing here reopens an ask.
- */
-export function askDismissTables(db: Database) {
+function dismissAskMethods(db: Database) {
   return {
-    /**
-     * The newest ask the user dismissed with this kind, task and text (for a
-     * ship ask, this head), so a new ask can say the user said "not now".
-     * The `asks_dismissed` partial index holds only dismissed rows.
-     */
     findDismissedAsk(
       captainId: string,
       kind: AskKind,
@@ -548,15 +440,10 @@ export function askDismissTables(db: Database) {
       const [column, value] =
         "head" in match ? (["head", match.head] as const) : (["text", match.text] as const);
       const row = db
-        .prepare<[string, AskKind, string | null, string], AskRecord>(dismissedAskSql(column))
+        .prepare<[string, AskKind, string | null, string], RawAsk>(dismissedAskSql(column))
         .get(captainId, kind, taskKey, value);
       return row === undefined ? null : toAsk(row);
     },
-    /**
-     * Close an open ask as the user's Dismiss: `DISMISSED_ANSWER` by the user.
-     * Its wake is undelivered, so it sends as any answer does. True only when
-     * this call closed it.
-     */
     dismissAsk(id: string, at: number): boolean {
       return (
         db
