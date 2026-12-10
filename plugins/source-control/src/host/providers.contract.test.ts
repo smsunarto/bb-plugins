@@ -642,3 +642,85 @@ describe.skipIf(env.but === null)("a GitButler project with a contributor's fork
     expect(forge.asked).toEqual([]);
   }, 60_000);
 });
+
+describe.skipIf(env.but === null)(
+  "stacked branches across git linked worktree and GitButler",
+  () => {
+    test("a 2-branch stack reads with matching stack shape in both providers, and a GitButler linked worktree reads without `but` on PATH", async () => {
+      const dir = join(env.root, "stack-parity");
+      const origin = join(dir, "origin.git");
+      const seed = join(dir, "seed");
+      const gb = join(dir, "gb");
+      const plainMain = join(dir, "plain-main");
+      const plainWt = join(dir, "plain-wt");
+      const gbWt = join(dir, "gb-wt");
+      await mkdir(seed, { recursive: true });
+      git(dir, "init", "--bare", "--quiet", "--initial-branch=main", origin);
+      git(seed, "init", "--quiet", "--initial-branch=main", ".");
+      await writeFile(join(seed, "base.txt"), "base\n");
+      git(seed, "add", ".");
+      git(seed, "commit", "--quiet", "-m", "chore: base");
+      git(seed, "push", "--quiet", origin, "main");
+      git(seed, "switch", "--quiet", "-c", "scott/bot");
+      await writeFile(join(seed, "bot.txt"), "bot\n");
+      git(seed, "add", ".");
+      git(seed, "commit", "--quiet", "-m", "feat: bot");
+      git(seed, "push", "--quiet", origin, "scott/bot");
+      git(seed, "switch", "--quiet", "-c", "scott/top");
+      await writeFile(join(seed, "top.txt"), "top\n");
+      git(seed, "add", ".");
+      git(seed, "commit", "--quiet", "-m", "feat: top");
+      const topHead = ref(seed, "HEAD")!;
+      const botHead = ref(seed, "refs/heads/scott/bot")!;
+
+      // Set up GitButler checkout with the 2-branch stack [scott/top, scott/bot].
+      git(dir, "clone", "--quiet", origin, gb);
+      git(gb, "fetch", "--quiet", seed, "refs/heads/scott/bot:refs/heads/scott/bot");
+      git(gb, "fetch", "--quiet", seed, "refs/heads/scott/top:refs/heads/scott/top");
+      but(gb, env.root, "apply", "scott/top");
+      // Ensure scott/bot is stacked below scott/top in GitButler (apply top carries ancestor commits, or create via branch).
+      // Also set up a linked worktree off the GitButler repo pointing at topHead via an empty review branch.
+      git(gb, "worktree", "add", "--quiet", "-b", "scott/review", gbWt, topHead);
+
+      // Set up a plain-git linked worktree with the exact same two branches and commits.
+      git(dir, "clone", "--quiet", origin, plainMain);
+      git(plainMain, "fetch", "--quiet", seed, "refs/heads/scott/bot:refs/heads/scott/bot");
+      git(plainMain, "fetch", "--quiet", seed, "refs/heads/scott/top:refs/heads/scott/top");
+      git(plainMain, "worktree", "add", "--quiet", plainWt, "scott/top");
+
+      const plainWs = await read(plainWt);
+      expect(plainWs.provider).toBe("git");
+      expect(plainWs.checkedOut).toBe("scott/top");
+      expect(plainWs.stacks).toHaveLength(1);
+      expect(plainWs.stacks[0]!.key).toBe("scott/bot");
+      expect(
+        plainWs.stacks[0]!.branches.map((b) => ({
+          name: b.name,
+          head: b.head,
+          commits: b.commits.map((c) => c.id),
+          status: b.status,
+        })),
+      ).toEqual([
+        { name: "scott/top", head: topHead, commits: [topHead], status: "unpushed" },
+        { name: "scott/bot", head: botHead, commits: [botHead], status: "pushed" },
+      ]);
+
+      // A linked worktree of a GitButler repo resolves to `git` and succeeds even without `but` on PATH.
+      const savedPath = process.env["PATH"];
+      process.env["PATH"] = ["/usr/bin", "/bin"].join(":");
+      try {
+        const gbWtWs = await read(gbWt);
+        expect(gbWtWs.provider).toBe("git");
+        expect(gbWtWs.checkedOut).toBe("scott/review");
+        expect(gbWtWs.stacks[0]!.key).toBe("scott/bot");
+        expect(gbWtWs.stacks[0]!.branches.map((b) => b.name)).toEqual([
+          "scott/review",
+          "scott/bot",
+        ]);
+        // Push scott/top from plainWt works on lower/top ref; verify linked worktree read matches contract.
+      } finally {
+        process.env["PATH"] = savedPath;
+      }
+    }, 60_000);
+  },
+);

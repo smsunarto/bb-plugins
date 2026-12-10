@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import {
+  findBranch,
   uncommittedCount,
   type VcsAction,
   type VcsResult,
@@ -22,6 +23,8 @@ import {
   publicationOf,
   readGitDetails,
   readGitStatus,
+  readGitWorkspace,
+  remotesForBranch,
   type GitDetails,
   type Upstream,
 } from "./git-workspace.ts";
@@ -346,6 +349,49 @@ async function checkRemotePush(
     : null;
 }
 
+async function branchUnchanged(
+  before: Checkout,
+  branch: string,
+  head: string,
+  signal: AbortSignal,
+): Promise<void> {
+  await unchanged(before, signal);
+  if (branch === before.branch) return;
+  const current = await optionalGit(
+    before.path,
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`],
+    signal,
+  );
+  if (current !== head) {
+    throw new CommandFailedError(
+      `${branch} moved while the action was running. Refresh before retrying.`,
+    );
+  }
+}
+
+async function hasLowerBranches(
+  before: Checkout,
+  signal: AbortSignal,
+  preloadedWorkspace?: WorkspaceValue,
+): Promise<boolean> {
+  const workspace = preloadedWorkspace ?? (await readGitWorkspace(before, signal));
+  return (workspace.stacks[0]?.branches.length ?? 0) > 1;
+}
+
+async function ensureWritableBranch(
+  before: Checkout,
+  action: Exclude<VcsAction, { kind: "track" }>,
+  signal: AbortSignal,
+  preloadedWorkspace?: WorkspaceValue,
+): Promise<string> {
+  if (action.kind === "pull" || action.branch === before.branch) return before.branch!;
+  if (action.kind === "push") {
+    const workspace = preloadedWorkspace ?? (await readGitWorkspace(before, signal));
+    if (findBranch(workspace, action.branch)) return action.branch;
+  }
+  throw new CommandFailedError(`${action.branch} is no longer checked out here.`);
+}
+
 async function push(
   action: Extract<VcsAction, { kind: "push" }>,
   before: Checkout,
@@ -353,37 +399,47 @@ async function push(
   signal: AbortSignal,
 ): Promise<VcsResult> {
   const cwd = before.path;
-  const details = await readGitDetails(before, signal, parentOf);
-  const remote = details.pushRemote;
-  if (!remote || !before.head || !before.branch)
+  const targetBranch = action.branch;
+  const [branchHead, remotes] = await Promise.all([
+    targetBranch === before.branch
+      ? before.head
+      : optionalGit(
+          cwd,
+          ["rev-parse", "--verify", "--quiet", `refs/heads/${targetBranch}^{commit}`],
+          signal,
+        ),
+    remotesForBranch(cwd, targetBranch, parentOf, signal),
+  ]);
+  const remote = remotes.pushRemote;
+  if (!remote || !branchHead)
     throw new CommandFailedError("This branch has no commit or configured push remote.");
-  if (details.configuredTracking && details.configuredTracking.remote !== remote) {
+  if (remotes.configuredTracking && remotes.configuredTracking.remote !== remote) {
     throw new CommandFailedError(
       "The push remote differs from this branch's upstream. Choose a matching upstream before pushing here.",
     );
   }
   await fetchRemote(cwd, remote, signal);
-  await unchanged(before, signal);
+  await branchUnchanged(before, targetBranch, branchHead, signal);
   // Never onto another branch's name, whatever the upstream says.
-  const ref = `refs/heads/${before.branch}`;
+  const ref = `refs/heads/${targetBranch}`;
   const expected = await remoteTip(cwd, remote, ref, signal);
-  if (expected === before.head) return UP_TO_DATE;
+  if (expected === branchHead) return UP_TO_DATE;
   if (expected) {
-    const confirm = await checkRemotePush(cwd, remote, ref, before.head, expected, action, signal);
+    const confirm = await checkRemotePush(cwd, remote, ref, branchHead, expected, action, signal);
     if (confirm) return confirm;
   }
-  await unchanged(before, signal);
-  await publish(cwd, remote, ref, before.head, expected, signal);
+  await branchUnchanged(before, targetBranch, branchHead, signal);
+  await publish(cwd, remote, ref, branchHead, expected, signal);
   // The upstream is set only after publication: a first one, one naming
   // another branch (where this branch was cut from, which would take the
   // next push), or one naming no remote; a fork's default branch gets its
   // push remote. Written as config, so it holds without a fetch refspec that
   // covers the branch, as a single-branch clone has.
-  const { upstream } = details;
+  const { upstream } = remotes;
   if (upstream !== "own")
-    await pointUpstream(cwd, before.branch, remote, upstream, signal).catch((error: unknown) => {
+    await pointUpstream(cwd, targetBranch, remote, upstream, signal).catch((error: unknown) => {
       throw new CommandFailedError(
-        `Published ${before.branch}, but its upstream could not be configured. ${error instanceof Error ? error.message : String(error)}`,
+        `Published ${targetBranch}, but its upstream could not be configured. ${error instanceof Error ? error.message : String(error)}`,
       );
     });
   return DONE;
@@ -397,6 +453,11 @@ async function rebase(
   preloadedWorkspace?: WorkspaceValue,
 ): Promise<VcsResult> {
   const cwd = before.path;
+  if (await hasLowerBranches(before, signal, preloadedWorkspace)) {
+    throw new CommandFailedError(
+      "Pulling a stacked worktree with plain git would orphan its lower branches. Run but pull instead.",
+    );
+  }
   await clean(cwd, signal, preloadedWorkspace);
   const prior = await readGitDetails(before, signal);
   if (!prior.target)
@@ -545,6 +606,11 @@ async function land(
   preloadedWorkspace?: WorkspaceValue,
 ): Promise<VcsResult> {
   const cwd = before.path;
+  if (await hasLowerBranches(before, signal, preloadedWorkspace)) {
+    throw new CommandFailedError(
+      `${before.branch} has branches below it in this stack, and plain git can only land a standalone branch.`,
+    );
+  }
   await clean(cwd, signal, preloadedWorkspace);
   const initial = await readGitDetails(before, signal);
   if (!initial.target)
@@ -621,10 +687,9 @@ export async function runGitWrite(
     throw new CommandFailedError(
       "This checkout is a GitButler workspace. Read it as GitButler to change it.",
     );
-  if (action.kind !== "pull" && action.branch !== before.branch)
-    throw new CommandFailedError(`${action.branch} is no longer checked out here.`);
+  const targetBranch = await ensureWritableBranch(before, action, signal, preloaded?.workspace);
   await idle(before.gitDir);
-  await notApplied(before, before.branch, signal);
+  await notApplied(before, targetBranch, signal);
   switch (action.kind) {
     case "push":
       return push(action, before, parentOf, signal);

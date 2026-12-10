@@ -1,9 +1,10 @@
 /**
- * The plain-git workspace provider's reads: a checkout with one branch
- * checked out, as one stack of one branch, and its patches. Ported from
+ * The plain-git workspace provider's reads: a checkout with a checked-out
+ * branch, any local ancestor branches between the target merge-base and HEAD
+ * as one stack (top first), and its patches. Ported from
  * `plugins/gitbutler/src/host/git-workspace.ts`.
  */
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   MAX_COMMITS,
@@ -16,7 +17,7 @@ import {
   type WorkspaceValue,
 } from "../core/change.ts";
 import { githubHome } from "../core/ids.ts";
-import type { Checkout } from "./checkout.ts";
+import { isGitButlerHead, type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runGit } from "./cli.ts";
 import {
   GIT_LOG_FORMAT,
@@ -29,10 +30,14 @@ import {
 import { configValues, defaultRemote, REMOTE_URLS, remotesOf } from "./config.ts";
 import { findFork, type Fork, type ParentOf } from "./fork.ts";
 import { cachedGraph, isCommitSha } from "./graph-cache.ts";
+import { runLimited } from "./pool.ts";
 import { untrackedFilePatch } from "./untracked.ts";
 import { aheadBehindCommits, compareCommitSides, splitRemoteRef } from "./upstream.ts";
 
 export const MAX_PATCH_CHARS = 1_500_000;
+/** Cap the first-parent walk for stack inference so huge histories fall back cleanly. */
+const MAX_STACK_COMMITS = 500;
+const STACK_BRANCH_CONCURRENCY = 8;
 
 export type GitRemoteBranch = { remote: string; name: string; ref: string; head: string };
 
@@ -69,6 +74,24 @@ function literal(text: string): string {
   return text.replace(/[.^$*+?()[\]{}|\\]/g, "\\$&");
 }
 
+function settingsFrom(
+  values: ReadonlyMap<string, string>,
+  remotes: Map<string, string>,
+  branch: string,
+) {
+  const value = (key: string) => values.get(key) || null;
+  // A push remote of "." names this repository, never a remote to publish to.
+  const pushTo = (key: string) => (value(key) === "." ? null : value(key));
+  return {
+    configuredPush: pushTo(`branch.${branch}.pushremote`),
+    branchRemote: value(`branch.${branch}.remote`),
+    branchMerge: value(`branch.${branch}.merge`),
+    defaultPush: pushTo("remote.pushdefault"),
+    projectPush: value("gitbutler.project.pushremote"),
+    remotes,
+  };
+}
+
 /**
  * Every setting the branch's remotes depend on, in one `git config` read:
  * its own push remote, remote, and merge ref, the default push remote,
@@ -81,16 +104,20 @@ async function remoteSettings(cwd: string, branch: string, signal: AbortSignal) 
     `^(${own}|${REMOTE_URLS}|remote\\.pushdefault|gitbutler\\.project\\.pushremote)$`,
     signal,
   );
-  const value = (key: string) => values.get(key) || null;
-  // A push remote of "." names this repository, never a remote to publish to.
-  const pushTo = (key: string) => (value(key) === "." ? null : value(key));
+  return settingsFrom(values, remotesOf(values), branch);
+}
+
+/** Every branch's remote settings plus repository remotes in one `git config` read. */
+async function repoRemoteSettings(cwd: string, signal: AbortSignal) {
+  const values = await configValues(
+    cwd,
+    `^(branch\\..+\\.(pushremote|remote|merge)|${REMOTE_URLS}|remote\\.pushdefault|gitbutler\\.project\\.pushremote)$`,
+    signal,
+  );
+  const remotes = remotesOf(values);
   return {
-    configuredPush: pushTo(`branch.${branch}.pushremote`),
-    branchRemote: value(`branch.${branch}.remote`),
-    branchMerge: value(`branch.${branch}.merge`),
-    defaultPush: pushTo("remote.pushdefault"),
-    projectPush: value("gitbutler.project.pushremote"),
-    remotes: remotesOf(values),
+    remotes,
+    forBranch: (branch: string) => settingsFrom(values, remotes, branch),
   };
 }
 
@@ -250,7 +277,7 @@ async function resolveRemoteTarget(
  * passes `parentOf` to learn whether the checkout is a fork; a read never
  * asks the forge.
  */
-async function remotes(
+export async function remotesForBranch(
   cwd: string,
   branch: string,
   parentOf: ParentOf | undefined,
@@ -414,7 +441,7 @@ export async function readGitDetails(
   const { path, head, commonDir } = checkout;
   // Chain merge-base off remotes so it runs in parallel with the working-tree status scan.
   const [{ found, base }, status] = await Promise.all([
-    remotes(path, checkout.branch, parentOf, signal).then(async (found) => ({
+    remotesForBranch(path, checkout.branch, parentOf, signal).then(async (found) => ({
       found,
       base:
         head && found.target
@@ -494,34 +521,287 @@ async function readRemoteComparison(
   return { upstreamCommits, newUpstream: sides.remote };
 }
 
-async function readBranch(details: GitDetails, signal: AbortSignal): Promise<Branch> {
-  const { checkout, tracking, pushRemote, configuredTracking, base, status } = details;
-  const { path, head, commonDir } = checkout;
-  const own = head ? (base ? `${base}..${head}` : head) : null;
+type LocalBranchRef = { name: string; sha: string; upstream: string | null };
+
+type BranchRemotePlan = {
+  wantedRef: string | null;
+  pushRemote: string | null;
+  configuredTracking: { remote: string; name: string } | null;
+};
+
+type BranchRemoteResolved = {
+  tracking: GitRemoteBranch | null;
+  pushRemote: string | null;
+  configuredTracking: { remote: string; name: string } | null;
+};
+
+type StackCandidate = {
+  name: string;
+  sha: string;
+  hasRemote: boolean;
+  remoteMatchesSha: boolean;
+  checkedOutElsewhere: boolean;
+};
+
+type StackSlice = {
+  name: string;
+  head: string | null;
+  lowerBase: string | null;
+  emptyOnStack: boolean;
+};
+
+/** Every non-GitButler local branch with its commit SHA and configured upstream ref. */
+async function readLocalBranchRefs(
+  cwd: string,
+  signal: AbortSignal,
+): Promise<Map<string, LocalBranchRef>> {
+  const output = await runGit(
+    cwd,
+    ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)", "refs/heads/"],
+    signal,
+  );
+  const refs = new Map<string, LocalBranchRef>();
+  for (const line of output.split("\n")) {
+    if (line === "") continue;
+    const [ref = "", sha = "", upstream = ""] = line.split("\0");
+    if (!ref.startsWith("refs/heads/") || sha === "" || isGitButlerHead(ref)) continue;
+    const name = ref.slice("refs/heads/".length);
+    refs.set(name, { name, sha, upstream: upstream || null });
+  }
+  return refs;
+}
+
+/** First-parent commits strictly between `base` and `head`, newest first, capped at `MAX_STACK_COMMITS + 1`. */
+async function readFirstParentSpine(
+  cwd: string,
+  commonDir: string,
+  base: string,
+  head: string,
+  signal: AbortSignal,
+): Promise<string[]> {
+  if (base === head) return [];
+  return cachedGraph(commonDir, `firstParent:${MAX_STACK_COMMITS}`, [base, head], async () => {
+    const output = await runGit(
+      cwd,
+      [
+        "rev-list",
+        "--first-parent",
+        `--max-count=${MAX_STACK_COMMITS + 1}`,
+        `${base}..${head}`,
+        "--",
+      ],
+      signal,
+    );
+    return output.split("\n").filter(Boolean);
+  });
+}
+
+function planBranchRemote(
+  name: string,
+  repoConfig: Awaited<ReturnType<typeof repoRemoteSettings>>,
+  localRefs: ReadonlyMap<string, LocalBranchRef>,
+): BranchRemotePlan {
+  const settings = repoConfig.forBranch(name);
+  const { branchRemote, pushRemote } = publication(settings, name, null);
+  const configuredRef = localRefs.get(name)?.upstream ?? null;
+  const trackingRef = branchRemote ? configuredRef : null;
+  const fallbackRef = pushRemote ? `refs/remotes/${pushRemote}/${name}` : null;
+  return {
+    wantedRef: trackingRef || fallbackRef,
+    pushRemote,
+    configuredTracking: branchRemote ? { remote: branchRemote, name } : null,
+  };
+}
+
+async function readRefShas(
+  cwd: string,
+  refs: ReadonlySet<string>,
+  signal: AbortSignal,
+): Promise<Map<string, string>> {
+  const existing = new Map<string, string>();
+  if (refs.size === 0) return existing;
+  const output = await runGit(
+    cwd,
+    ["for-each-ref", "--format=%(refname)%00%(objectname)", ...refs],
+    signal,
+  );
+  for (const line of output.split("\n")) {
+    const [ref = "", sha = ""] = line.split("\0");
+    if (ref !== "" && sha !== "") existing.set(ref, sha);
+  }
+  return existing;
+}
+
+function trackingFromPlan(
+  plan: BranchRemotePlan,
+  existing: ReadonlyMap<string, string>,
+): GitRemoteBranch | null {
+  if (!plan.wantedRef) return null;
+  const sha = existing.get(plan.wantedRef);
+  if (!sha) return null;
+  const split = splitRemoteRef(plan.wantedRef);
+  return split ? { ...split, ref: plan.wantedRef, head: sha } : null;
+}
+
+/** Resolves all `names`' remote-tracking refs and SHAs in one `for-each-ref` call. */
+async function resolveBranchesRemotes(
+  cwd: string,
+  names: readonly string[],
+  repoConfig: Awaited<ReturnType<typeof repoRemoteSettings>>,
+  localRefs: ReadonlyMap<string, LocalBranchRef>,
+  signal: AbortSignal,
+): Promise<Map<string, BranchRemoteResolved>> {
+  const plans = new Map<string, BranchRemotePlan>();
+  const wantedRefs = new Set<string>();
+  for (const name of names) {
+    const plan = planBranchRemote(name, repoConfig, localRefs);
+    plans.set(name, plan);
+    if (plan.wantedRef) wantedRefs.add(plan.wantedRef);
+  }
+  const existing = await readRefShas(cwd, wantedRefs, signal);
+  const resolved = new Map<string, BranchRemoteResolved>();
+  for (const [name, plan] of plans) {
+    resolved.set(name, {
+      tracking: trackingFromPlan(plan, existing),
+      pushRemote: plan.pushRemote,
+      configuredTracking: plan.configuredTracking,
+    });
+  }
+  return resolved;
+}
+
+/** Local branch names checked out in any worktree other than `checkoutPath`. */
+async function readCheckedOutElsewhere(
+  cwd: string,
+  checkoutPath: string,
+  signal: AbortSignal,
+): Promise<Set<string>> {
+  const output = await runGit(cwd, ["worktree", "list", "--porcelain", "-z"], signal);
+  const entries: { path: string; branch: string }[] = [];
+  for (const record of output.split("\0\0")) {
+    if (record === "") continue;
+    const fields = record.split("\0");
+    const wtPath = fields.find((field) => field.startsWith("worktree "))?.slice(9);
+    const ref = fields.find((field) => field.startsWith("branch "))?.slice(7);
+    if (!wtPath || !ref?.startsWith("refs/heads/")) continue;
+    entries.push({ path: wtPath, branch: ref.slice("refs/heads/".length) });
+  }
+  const elsewhere = new Set<string>();
+  await Promise.all(
+    entries.map(async ({ path: wtPath, branch }) => {
+      const real = await realpath(wtPath).catch(() => wtPath);
+      if (real !== checkoutPath) elsewhere.add(branch);
+    }),
+  );
+  return elsewhere;
+}
+
+/** Deterministic rank for co-located branches sharing a commit: published > exact remote tip > parked > name. */
+function compareCandidates(a: StackCandidate, b: StackCandidate): number {
+  if (a.hasRemote !== b.hasRemote) return a.hasRemote ? -1 : 1;
+  if (a.remoteMatchesSha !== b.remoteMatchesSha) return a.remoteMatchesSha ? -1 : 1;
+  if (a.checkedOutElsewhere !== b.checkedOutElsewhere) return a.checkedOutElsewhere ? 1 : -1;
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+function bestCandidate(candidates: readonly StackCandidate[]): StackCandidate {
+  return [...candidates].sort(compareCandidates)[0]!;
+}
+
+/**
+ * Selects the linear branch stack along `spine` (newest first, `base..head`).
+ * `checkedOut` always leads at index 0. A co-located branch at `HEAD` is emitted
+ * underneath `checkedOut` only when `checkedOut` is unpushed and the co-located
+ * branch has a remote-tracking ref (e.g., an empty review branch sitting on a
+ * pushed stack tip, without letting an unpushed sibling or `git branch backup`
+ * steal `checkedOut`'s commits).
+ */
+function selectStackSlices(
+  checkedOut: string,
+  head: string,
+  base: string,
+  spine: readonly string[],
+  bySha: ReadonlyMap<string, readonly StackCandidate[]>,
+  checkedOutHasRemote: boolean,
+): StackSlice[] {
+  const picked: { name: string; head: string }[] = [{ name: checkedOut, head }];
+  for (let index = 0; index < spine.length; index++) {
+    const sha = spine[index]!;
+    const others = (bySha.get(sha) ?? []).filter((candidate) => candidate.name !== checkedOut);
+    if (others.length === 0) continue;
+    if (index === 0) {
+      if (checkedOutHasRemote) continue;
+      const published = others.filter((candidate) => candidate.hasRemote);
+      if (published.length > 0) picked.push({ name: bestCandidate(published).name, head: sha });
+      continue;
+    }
+    picked.push({ name: bestCandidate(others).name, head: sha });
+  }
+  return picked.map((entry, index) => {
+    const next = picked[index + 1];
+    const lowerBase = next ? next.head : base;
+    return {
+      name: entry.name,
+      head: entry.head,
+      lowerBase,
+      emptyOnStack: next !== undefined && entry.head === next.head,
+    };
+  });
+}
+
+function needsWorktreeTieBreak(
+  checkedOut: string,
+  checkedOutHasRemote: boolean,
+  spine: readonly string[],
+  refsBySha: ReadonlyMap<string, readonly LocalBranchRef[]>,
+  resolvedRemotes: ReadonlyMap<string, BranchRemoteResolved>,
+): boolean {
+  for (let index = 0; index < spine.length; index++) {
+    const sha = spine[index]!;
+    const others = (refsBySha.get(sha) ?? []).filter((ref) => ref.name !== checkedOut);
+    if (index === 0) {
+      if (checkedOutHasRemote) continue;
+      const published = others.filter((ref) => resolvedRemotes.get(ref.name)?.tracking !== null);
+      if (published.length > 1) return true;
+      continue;
+    }
+    if (others.length > 1) return true;
+  }
+  return false;
+}
+
+async function readStackBranch(
+  checkout: Checkout,
+  slice: StackSlice,
+  remoteInfo: BranchRemoteResolved,
+  hasConflicts: boolean,
+  signal: AbortSignal,
+): Promise<Branch> {
+  const { path, commonDir } = checkout;
+  const { head, lowerBase, emptyOnStack } = slice;
+  const { tracking, pushRemote, configuredTracking } = remoteInfo;
+  const own = emptyOnStack ? null : head ? (lowerBase ? `${lowerBase}..${head}` : head) : null;
   const [commits, counts] = await Promise.all([
     own ? logCommits(path, own, signal, commonDir) : [],
     head && tracking ? aheadBehindCommits(path, commonDir, head, tracking.head, signal) : null,
   ]);
   const [total, remoteDiff] = await Promise.all([
-    readTotalCommits(path, commonDir, own, base, commits.length, signal),
+    readTotalCommits(path, commonDir, own, lowerBase, commits.length, signal),
     readRemoteComparison(path, commonDir, head, tracking, counts, signal),
   ]);
   const triangular = Boolean(
     configuredTracking && pushRemote && configuredTracking.remote !== pushRemote,
   );
-  const branchStatus = nativeStatus(
-    head !== null,
-    status.conflicts.length > 0,
-    tracking,
-    triangular,
-    counts,
-  );
+  const emptyUnpushed = emptyOnStack && !tracking && !hasConflicts;
+  const branchStatus = emptyUnpushed
+    ? "empty"
+    : nativeStatus(head !== null, hasConflicts, tracking, triangular, counts);
   return {
-    name: checkout.branch!,
+    name: slice.name,
     head,
     remote: tracking ? { ref: `${tracking.remote}/${tracking.name}`, name: tracking.name } : null,
     status: branchStatus,
-    push: nativePush(branchStatus, head !== null, pushRemote),
+    push: emptyUnpushed ? "none" : nativePush(branchStatus, head !== null, pushRemote),
     ahead: counts?.[0] ?? 0,
     behind: counts?.[1] ?? 0,
     newUpstream: remoteDiff.newUpstream,
@@ -537,26 +817,163 @@ export function byPath(changes: readonly FileChange[]): FileChange[] {
   return [...changes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+async function resolveGitStack(
+  checkout: Checkout,
+  target: GitRemoteBranch | null,
+  base: string | null,
+  repoConfig: Awaited<ReturnType<typeof repoRemoteSettings>>,
+  localRefs: ReadonlyMap<string, LocalBranchRef>,
+  signal: AbortSignal,
+): Promise<{ slices: StackSlice[]; resolvedRemotes: Map<string, BranchRemoteResolved> }> {
+  const checkedOut = checkout.branch!;
+  const singleSlice: StackSlice[] = [
+    { name: checkedOut, head: checkout.head, lowerBase: base, emptyOnStack: false },
+  ];
+  const isDefault = target !== null && checkedOut === target.name;
+  if (!checkout.head || !base || isDefault) {
+    const resolvedRemotes = await resolveBranchesRemotes(
+      checkout.path,
+      [checkedOut],
+      repoConfig,
+      localRefs,
+      signal,
+    );
+    return { slices: singleSlice, resolvedRemotes };
+  }
+  const spine = await readFirstParentSpine(
+    checkout.path,
+    checkout.commonDir,
+    base,
+    checkout.head,
+    signal,
+  );
+  if (spine.length === 0 || spine.length > MAX_STACK_COMMITS) {
+    const resolvedRemotes = await resolveBranchesRemotes(
+      checkout.path,
+      [checkedOut],
+      repoConfig,
+      localRefs,
+      signal,
+    );
+    return { slices: singleSlice, resolvedRemotes };
+  }
+  const spineSet = new Set(spine);
+  const refsBySha = new Map<string, LocalBranchRef[]>();
+  const candidateNames = new Set<string>([checkedOut]);
+  for (const ref of localRefs.values()) {
+    if (!spineSet.has(ref.sha)) continue;
+    const list = refsBySha.get(ref.sha);
+    if (list) list.push(ref);
+    else refsBySha.set(ref.sha, [ref]);
+    candidateNames.add(ref.name);
+  }
+  const resolvedRemotes = await resolveBranchesRemotes(
+    checkout.path,
+    [...candidateNames],
+    repoConfig,
+    localRefs,
+    signal,
+  );
+  if (candidateNames.size === 1) {
+    return { slices: singleSlice, resolvedRemotes };
+  }
+  const checkedOutHasRemote = resolvedRemotes.get(checkedOut)?.tracking !== null;
+  const elsewhere = needsWorktreeTieBreak(
+    checkedOut,
+    checkedOutHasRemote,
+    spine,
+    refsBySha,
+    resolvedRemotes,
+  )
+    ? await readCheckedOutElsewhere(checkout.path, checkout.path, signal)
+    : new Set<string>();
+  const candidatesBySha = new Map<string, StackCandidate[]>();
+  for (const [sha, refs] of refsBySha) {
+    candidatesBySha.set(
+      sha,
+      refs.map((ref) => {
+        const tracking = resolvedRemotes.get(ref.name)?.tracking ?? null;
+        return {
+          name: ref.name,
+          sha: ref.sha,
+          hasRemote: tracking !== null,
+          remoteMatchesSha: tracking !== null && tracking.head === ref.sha,
+          checkedOutElsewhere: elsewhere.has(ref.name),
+        };
+      }),
+    );
+  }
+  const slices = selectStackSlices(
+    checkedOut,
+    checkout.head,
+    base,
+    spine,
+    candidatesBySha,
+    checkedOutHasRemote,
+  );
+  return { slices, resolvedRemotes };
+}
+
 export async function readGitWorkspace(
   checkout: Checkout,
   signal: AbortSignal,
 ): Promise<WorkspaceValue> {
-  const details = await readGitDetails(checkout, signal);
-  const [branch, target] = await Promise.all([
-    readBranch(details, signal),
-    readTarget(details, signal),
+  if (checkout.branch === null) throw new CommandFailedError("The checkout has no branch.");
+  const { path, head, commonDir } = checkout;
+  const [repoConfig, localRefs, status] = await Promise.all([
+    repoRemoteSettings(path, signal),
+    readLocalBranchRefs(path, signal),
+    readGitStatus(path, signal),
   ]);
-  const changes = byPath(details.status.changes);
+  const home = defaultRemote(repoConfig.remotes.keys());
+  const targetBranch = await resolveRemoteTarget(path, home, signal);
+  const base =
+    head && targetBranch
+      ? await cachedGraph(commonDir, "mergeBase", [head, targetBranch.head], () =>
+          optionalGit(path, ["merge-base", head, targetBranch.head], signal),
+        )
+      : null;
+  const [{ slices, resolvedRemotes }, target] = await Promise.all([
+    resolveGitStack(checkout, targetBranch, base, repoConfig, localRefs, signal),
+    readTarget(
+      {
+        checkout,
+        target: targetBranch,
+        tracking: null,
+        pushRemote: null,
+        configuredTracking: null,
+        upstream: "none",
+        base,
+        status,
+      },
+      signal,
+    ),
+  ]);
+  const branches = Array.from<Branch>({ length: slices.length });
+  await runLimited(slices, STACK_BRANCH_CONCURRENCY, async (slice, index) => {
+    branches[index] = await readStackBranch(
+      checkout,
+      slice,
+      resolvedRemotes.get(slice.name) ?? {
+        tracking: null,
+        pushRemote: null,
+        configuredTracking: null,
+      },
+      slice.name === checkout.branch && status.conflicts.length > 0,
+      signal,
+    );
+  });
+  const changes = byPath(status.changes);
   return {
     provider: "git",
     path: checkout.path,
     commonDir: checkout.commonDir,
-    checkedOut: branch.name,
+    checkedOut: checkout.branch,
     github: githubHome(checkout.remotes),
     uncommitted: changes.slice(0, MAX_UNCOMMITTED),
     moreUncommitted: Math.max(0, changes.length - MAX_UNCOMMITTED),
-    conflicted: details.status.conflicts.slice(0, MAX_UNCOMMITTED),
-    stacks: [{ key: branch.name, branches: [branch], assigned: [] }],
+    conflicted: status.conflicts.slice(0, MAX_UNCOMMITTED),
+    stacks: [{ key: branches.at(-1)!.name, branches, assigned: [] }],
     target,
   };
 }

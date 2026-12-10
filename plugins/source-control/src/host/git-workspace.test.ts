@@ -758,3 +758,286 @@ test("single-branch clone pushes cleanly even when remote tip commit was not fet
   expect(forced).toEqual({ status: "done" });
   expect(ref(remote, `refs/heads/${name}`)).toBe(next);
 });
+
+test("readGitWorkspace infers linear stacked branches in a linked worktree with non-cumulative commits and per-branch remotes", async () => {
+  const stackWt = join(scratch, "external", "stack-wt");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/s1", stackWt, "main");
+  const s1a = await commit(stackWt, "s1a.txt", "1a\n", "feat: s1a");
+  const s1b = await commit(stackWt, "s1b.txt", "1b\n", "feat: s1b");
+  git(stackWt, "push", "--quiet", "-u", "origin", "scott/s1");
+
+  git(stackWt, "switch", "--quiet", "-c", "scott/s2");
+  const s2a = await commit(stackWt, "s2a.txt", "2a\n", "feat: s2a");
+  git(stackWt, "push", "--quiet", "-u", "origin", "scott/s2");
+  const s2b = await commit(stackWt, "s2b.txt", "2b\n", "feat: s2b");
+
+  git(stackWt, "switch", "--quiet", "-c", "scott/s3");
+  const s3a = await commit(stackWt, "s3a.txt", "3a\n", "feat: s3a");
+
+  const ws = await workspace(stackWt);
+  expect(ws.checkedOut).toBe("scott/s3");
+  expect(ws.stacks).toHaveLength(1);
+  expect(ws.stacks[0]!.key).toBe("scott/s1");
+  expect(ws.stacks[0]!.branches.map((entry) => entry.name)).toEqual([
+    "scott/s3",
+    "scott/s2",
+    "scott/s1",
+  ]);
+  const [top, mid, bot] = ws.stacks[0]!.branches;
+  expect(top).toMatchObject({
+    name: "scott/s3",
+    head: s3a,
+    remote: null,
+    status: "unpushed",
+    push: "push",
+  });
+  expect(top!.commits.map((c) => c.id)).toEqual([s3a]);
+  expect(mid).toMatchObject({
+    name: "scott/s2",
+    head: s2b,
+    remote: { ref: "origin/scott/s2", name: "scott/s2" },
+    status: "ahead",
+    push: "push",
+    ahead: 1,
+    behind: 0,
+  });
+  expect(mid!.commits.map((c) => c.id)).toEqual([s2b, s2a]);
+  expect(bot).toMatchObject({
+    name: "scott/s1",
+    head: s1b,
+    remote: { ref: "origin/scott/s1", name: "scott/s1" },
+    status: "pushed",
+    push: "none",
+    ahead: 0,
+    behind: 0,
+  });
+  expect(bot!.commits.map((c) => c.id)).toEqual([s1b, s1a]);
+});
+
+test("co-located refs: empty review worktree exposes pushed tip underneath without letting unpushed siblings or backups steal commits", async () => {
+  const buildWt = join(scratch, "external", "build-wt");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/layer-1", buildWt, "main");
+  const c1 = await commit(buildWt, "l1.txt", "1\n", "feat: layer 1");
+  git(buildWt, "push", "--quiet", "-u", "origin", "scott/layer-1");
+  git(buildWt, "switch", "--quiet", "-c", "scott/layer-2");
+  const c2 = await commit(buildWt, "l2.txt", "2\n", "feat: layer 2");
+  git(buildWt, "push", "--quiet", "-u", "origin", "scott/layer-2");
+  // Detach buildWt so layer-2 is parked (not checked out anywhere), matching GitButler's parked stack tips.
+  git(buildWt, "switch", "--quiet", "--detach", base);
+
+  // Two unpushed worktrees pointing at layer-2's pushed tip (the world-engine scott-cardinal-stack-review + world-engine9 case).
+  const reviewWt = join(scratch, "external", "review-wt");
+  const siblingWt = join(scratch, "external", "sibling-wt");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/review", reviewWt, c2);
+  git(main, "worktree", "add", "--quiet", "-b", "scott/sibling", siblingWt, c2);
+
+  const reviewWs = await workspace(reviewWt);
+  expect(reviewWs.stacks[0]!.key).toBe("scott/layer-1");
+  expect(
+    reviewWs.stacks[0]!.branches.map((entry) => ({
+      name: entry.name,
+      commits: entry.commits.map((c) => c.id),
+      status: entry.status,
+      push: entry.push,
+    })),
+  ).toEqual([
+    { name: "scott/review", commits: [], status: "empty", push: "none" },
+    { name: "scott/layer-2", commits: [c2], status: "pushed", push: "none" },
+    { name: "scott/layer-1", commits: [c1], status: "pushed", push: "none" },
+  ]);
+
+  const siblingWs = await workspace(siblingWt);
+  expect(siblingWs.stacks[0]!.branches.map((entry) => entry.name)).toEqual([
+    "scott/sibling",
+    "scott/layer-2",
+    "scott/layer-1",
+  ]);
+
+  // An unpushed backup branch at an unpushed HEAD must not steal the checked-out branch's commits.
+  const c3 = await commit(reviewWt, "l3.txt", "3\n", "feat: review commit");
+  git(reviewWt, "branch", "scott/backup", c3);
+  const afterCommit = await workspace(reviewWt);
+  expect(afterCommit.stacks[0]!.branches.map((entry) => entry.name)).toEqual([
+    "scott/review",
+    "scott/layer-2",
+    "scott/layer-1",
+  ]);
+  expect(afterCommit.stacks[0]!.branches[0]!.commits.map((c) => c.id)).toEqual([c3]);
+  expect(afterCommit.stacks[0]!.branches[0]!.status).toBe("unpushed");
+  git(reviewWt, "branch", "-D", "scott/backup");
+
+  // Interior co-located tie-break: published wins over alphabetically earlier unpushed; parked wins over checked out elsewhere.
+  git(reviewWt, "branch", "scott/aaa-unpushed", c1);
+  git(reviewWt, "branch", "scott/zzz-parked", c1);
+  const tiedWithPublished = await workspace(reviewWt);
+  expect(tiedWithPublished.stacks[0]!.branches.at(-1)!.name).toBe("scott/layer-1");
+
+  // Unpushed interior tie-break: parked beats checked-out-elsewhere even when alphabetically later.
+  const cMid = await commit(reviewWt, "mid.txt", "mid\n", "feat: mid");
+  const cTop = await commit(reviewWt, "top.txt", "top\n", "feat: top");
+  const otherWt = join(scratch, "external", "other-wt");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/aaa-checked-out", otherWt, cMid);
+  git(reviewWt, "branch", "scott/zzz-parked-mid", cMid);
+  const tiedUnpushed = await workspace(reviewWt);
+  expect(tiedUnpushed.stacks[0]!.branches.map((entry) => entry.name)).toEqual([
+    "scott/review",
+    "scott/zzz-parked-mid",
+    "scott/layer-2",
+    "scott/layer-1",
+  ]);
+  expect(tiedUnpushed.stacks[0]!.branches[0]!.commits.map((c) => c.id)).toEqual([cTop]);
+});
+
+test("stack inference ignores merge-base refs, non-heads refs, and gitbutler/* refs, and falls back when target is missing", async () => {
+  const stackWt = join(scratch, "external", "exclude-wt");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/feature", stackWt, "main");
+  const c1 = await commit(stackWt, "f1.txt", "1\n", "feat: one");
+  await commit(stackWt, "f2.txt", "2\n", "feat: two");
+  // Refs that must never appear as stack branches.
+  git(stackWt, "branch", "scott/at-base", base);
+  git(stackWt, "update-ref", "refs/scratch/ignored", c1);
+  git(stackWt, "branch", "gitbutler/workspace", c1);
+
+  const ws = await workspace(stackWt);
+  expect(ws.stacks[0]!.branches.map((entry) => entry.name)).toEqual(["scott/feature"]);
+
+  // Without a remote target (base === null), falls back cleanly to a single-branch stack.
+  const solo = join(scratch, "no-remote");
+  await mkdir(solo);
+  git(solo, "init", "--quiet", "--initial-branch=main", ".");
+  await commit(solo, "a.txt", "a\n", "init");
+  git(solo, "switch", "--quiet", "-c", "scott/b1");
+  await commit(solo, "b1.txt", "1\n", "feat: b1");
+  git(solo, "switch", "--quiet", "-c", "scott/b2");
+  await commit(solo, "b2.txt", "2\n", "feat: b2");
+  const soloWs = await workspace(solo);
+  expect(soloWs.target).toBeNull();
+  expect(soloWs.stacks[0]!.branches.map((entry) => entry.name)).toEqual(["scott/b2"]);
+});
+
+test("lower branches in a stacked worktree can be pushed and force-pushed without moving HEAD, while checked-out/applied/metadata lower branches are refused", async () => {
+  const stackWt = join(scratch, "external", "push-stack");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/bot", stackWt, "main");
+  const botHead = await commit(stackWt, "bot.txt", "bot\n", "feat: bot");
+  git(stackWt, "switch", "--quiet", "-c", "scott/top");
+  const topHead = await commit(stackWt, "top.txt", "top\n", "feat: top");
+  await writeFile(join(stackWt, "dirty.txt"), "keep dirty\n");
+
+  // Push lower branch scott/bot while scott/top is checked out with dirty files.
+  const pushed = await runGitWrite(
+    stackWt,
+    { kind: "push", branch: "scott/bot", force: false, acceptedLoss: [] },
+    signal,
+  );
+  expect(pushed).toEqual({ status: "done" });
+  expect(ref(remote, "refs/heads/scott/bot")).toBe(botHead);
+  expect(ref(stackWt, "HEAD")).toBe(topHead);
+  expect(git(stackWt, "symbolic-ref", "--short", "HEAD").trim()).toBe("scott/top");
+  expect(git(stackWt, "config", "--get", "branch.scott/bot.remote").trim()).toBe("origin");
+  expect(git(stackWt, "config", "--get", "branch.scott/bot.merge").trim()).toBe(
+    "refs/heads/scott/bot",
+  );
+  expect(await readFile(join(stackWt, "dirty.txt"), "utf8")).toBe("keep dirty\n");
+
+  // Force push a diverged lower branch asks for loss confirmation first, then updates remote.
+  const remoteOnlyWt = join(scratch, "external", "remote-only");
+  git(main, "worktree", "add", "--quiet", "--detach", remoteOnlyWt, botHead);
+  const remoteOnly = await commit(remoteOnlyWt, "ro.txt", "ro\n", "feat: remote only");
+  git(remoteOnlyWt, "push", "--quiet", "origin", `${remoteOnly}:refs/heads/scott/bot`);
+  git(main, "worktree", "remove", "--force", remoteOnlyWt);
+
+  const confirm = await runGitWrite(
+    stackWt,
+    { kind: "push", branch: "scott/bot", force: true, acceptedLoss: [] },
+    signal,
+  );
+  expect(confirm).toEqual({ status: "confirm", risk: null, loss: [remoteOnly] });
+  const forced = await runGitWrite(
+    stackWt,
+    { kind: "push", branch: "scott/bot", force: true, acceptedLoss: [remoteOnly] },
+    signal,
+  );
+  expect(forced).toEqual({ status: "done" });
+  expect(ref(remote, "refs/heads/scott/bot")).toBe(botHead);
+
+  // Lower branch checked out in another worktree is refused.
+  const otherWt = join(scratch, "external", "other-checkout");
+  git(main, "worktree", "add", "--quiet", otherWt, "scott/bot");
+  await expect(
+    runGitWrite(
+      stackWt,
+      { kind: "push", branch: "scott/bot", force: false, acceptedLoss: [] },
+      signal,
+    ),
+  ).rejects.toThrow("also checked out in another worktree");
+  git(main, "worktree", "remove", "--force", otherWt);
+
+  // Lower branch applied in main GitButler workspace is refused.
+  git(main, "switch", "--quiet", "-c", "gitbutler/workspace");
+  restore = await fakeBut(
+    `echo '{"stacks":[{"branches":[{"name":"scott/bot","branchStatus":"completelyUnpushed","commits":[]}]}]}'`,
+  );
+  await expect(
+    runGitWrite(
+      stackWt,
+      { kind: "push", branch: "scott/bot", force: false, acceptedLoss: [] },
+      signal,
+    ),
+  ).rejects.toThrow("applied in the main GitButler workspace");
+  await restore();
+  restore = undefined;
+  git(main, "switch", "--quiet", "main");
+
+  // Lower branch in legacy virtual_branches.toml is refused.
+  const storage = join(main, ".git", "gitbutler");
+  await mkdir(storage, { recursive: true });
+  await writeFile(
+    join(storage, "virtual_branches.toml"),
+    `[branches.abc]\nid = "abc"\nname = ""\n\n[[branches.abc.heads]]\nname = "scott/bot"\narchived = false\n`,
+  );
+  await expect(
+    runGitWrite(
+      stackWt,
+      { kind: "push", branch: "scott/bot", force: false, acceptedLoss: [] },
+      signal,
+    ),
+  ).rejects.toThrow("recorded in GitButler metadata");
+});
+
+test("stacked worktrees refuse Pull (pointing to but pull), Land on stacked branches, and Rename/Delete on lower branches", async () => {
+  const stackWt = join(scratch, "external", "guard-stack");
+  git(main, "worktree", "add", "--quiet", "-b", "scott/bot", stackWt, "main");
+  await commit(stackWt, "bot.txt", "bot\n", "feat: bot");
+  git(stackWt, "switch", "--quiet", "-c", "scott/top");
+  const topHead = await commit(stackWt, "top.txt", "top\n", "feat: top");
+
+  await expect(runGitWrite(stackWt, { kind: "pull", accepted: null }, signal)).rejects.toThrow(
+    "Pulling a stacked worktree with plain git would orphan its lower branches. Run but pull instead.",
+  );
+
+  await expect(
+    runGitWrite(
+      stackWt,
+      { kind: "land", branch: "scott/top", message: null, accepted: null },
+      signal,
+    ),
+  ).rejects.toThrow("has branches below it in this stack");
+
+  await expect(
+    runGitWrite(
+      stackWt,
+      { kind: "land", branch: "scott/bot", message: null, accepted: null },
+      signal,
+    ),
+  ).rejects.toThrow("scott/bot is no longer checked out here.");
+
+  await expect(
+    runGitWrite(stackWt, { kind: "rename", branch: "scott/bot", name: "scott/bot2" }, signal),
+  ).rejects.toThrow("scott/bot is no longer checked out here.");
+
+  await expect(
+    runGitWrite(stackWt, { kind: "delete", branch: "scott/bot", accepted: null }, signal),
+  ).rejects.toThrow("scott/bot is no longer checked out here.");
+
+  expect(ref(stackWt, "HEAD")).toBe(topHead);
+});
