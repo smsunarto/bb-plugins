@@ -50,6 +50,7 @@ import {
   hostRowsSchema,
   sourceRowsSchema,
 } from "../core/review.ts";
+import { stackSummarySchema } from "../core/stack-summary.ts";
 import {
   agentTargetSchema,
   batchInputSchema,
@@ -70,6 +71,7 @@ import {
   PAGE_SOURCES_TAG,
   guideTag,
   reviewTag,
+  stackSummaryTag,
   threadTag,
   type ChangeKey,
   prWatchTag,
@@ -270,6 +272,15 @@ export const sourceControlContract = defineRpcContract({
       .refine(({ keys, prNumber }) => prNumber === undefined || keys.length === 1),
     output: z.record(z.string(), changeDetailSchema),
     keyTags: (key: string) => [changeTag(key as ChangeKey), checksTag(key as ChangeKey)],
+  },
+  /** Stack-wide per-branch category counts, viewed progress, findings, drafts, and guide status. */
+  stackSummary: {
+    input: z.object({ key: changeKeySchema }).strict(),
+    output: stackSummarySchema.nullable(),
+    tags: (input: { key: string }) => [
+      changeTag(input.key as ChangeKey),
+      stackSummaryTag(input.key as ChangeKey),
+    ],
   },
   /**
    * Read the Change's checkout and pull request now, for a review's Try again:
@@ -615,6 +626,27 @@ export const sourceControlContract = defineRpcContract({
         key: changeKeySchema,
         path: z.string().min(1).max(4096),
         blob: z.string().min(1).max(64),
+        viewed: z.boolean(),
+      })
+      .strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
+  /** Marks a group of files viewed or not at their blobs in one transaction. Convergent. */
+  setViewedBatch: {
+    input: z
+      .object({
+        key: changeKeySchema,
+        marks: z
+          .array(
+            z
+              .object({
+                path: z.string().min(1).max(4096),
+                blob: z.string().min(1).max(64),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(3000),
         viewed: z.boolean(),
       })
       .strict(),

@@ -43,6 +43,7 @@ import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
 import { rowsOf } from "./review-sources.ts";
 import { createReview } from "./review.ts";
+import { withStackSummaryTags } from "./stack-summary.ts";
 import { localMatch } from "./review-change.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
@@ -361,7 +362,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   };
 
   const invalidate = (tags: readonly string[]) => {
-    if (!deps.disposed()) bb.rpc.experimental_invalidate(tags);
+    if (!deps.disposed()) bb.rpc.experimental_invalidate(withStackSummaryTags(store, tags));
   };
   const owners = (key: ChangeKey): string[] =>
     threadsOnChange(store, key, keyThreads.get(key), keyOf);

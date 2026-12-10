@@ -148,6 +148,11 @@ export function guideTag(key: ChangeKey): string {
   return `change:${key}:guide`;
 }
 
+/** The tag of a stacked Change's aggregate stack progress and category totals. */
+export function stackSummaryTag(key: ChangeKey): string {
+  return `change:${key}:stack-summary`;
+}
+
 /** A thread's pull request watches, as its composer banner reads them. */
 export function prWatchTag(threadId: string): string {
   return `pr-watch:${threadId}`;

@@ -548,6 +548,21 @@ const lastMessage = (
     () => null,
   );
 
+function makeViewedWriters(store: Store, changed: (key: ChangeKey) => void) {
+  return {
+    setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
+      if (store.setViewed(key, path, blob, viewed)) changed(key);
+    },
+    setViewedBatch(
+      key: ChangeKey,
+      marks: readonly { path: string; blob: string }[],
+      viewed: boolean,
+    ): void {
+      if (store.setViewedBatch(key, marks, viewed)) changed(key);
+    },
+  };
+}
+
 export function createGuides(deps: {
   bb: BbPluginApi;
   store: Store;
@@ -888,9 +903,7 @@ export function createGuides(deps: {
     },
     /** "Regenerate guide" and "Try again": a new run for the current head, unless one is running. */
     rewrite: (key: ChangeKey) => claimFor(key, true),
-    setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): void {
-      if (store.setViewed(key, path, blob, viewed)) changed(key);
-    },
+    ...makeViewedWriters(store, changed),
     threadEnded,
     /** At start: resume waiting runs and ask about running ones. */
     resume(): void {

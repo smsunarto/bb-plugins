@@ -52,6 +52,7 @@ import { checkoutId, createPlacements } from "./placement.ts";
 import { fromAnotherSite, imageResponse } from "./pr-images.ts";
 import { PR_IMAGE_PATH } from "../core/pr-images.ts";
 import { localMatch } from "./review-change.ts";
+import { withStackSummaryTags } from "./stack-summary.ts";
 
 export type SourceControlDeps = {
   serverExec: Exec;
@@ -173,6 +174,7 @@ function changeReadHandlers(runtime: Runtime, review: Changes["review"], dispose
       prNumber === undefined
         ? review.detail(keys)
         : runtime.run(review.prLinkDetail(keys[0]!, threadId), context.experimental_signal),
+    stackSummary: ({ key }) => review.stackSummary(key),
     refreshChange: ({ key }, context) =>
       runFireAndObserve(runtime, review.retry(key), context.experimental_signal, disposed),
     changeFiles: ({ key, revision }, context) =>
@@ -202,6 +204,10 @@ function guideHandlers(guides: Guides) {
     rewriteGuide: ({ key }) => guides.rewrite(key),
     setViewed: ({ key, path, blob, viewed }) => {
       guides.setViewed(key, path, blob, viewed);
+      return { ok: true as const };
+    },
+    setViewedBatch: ({ key, marks, viewed }) => {
+      guides.setViewedBatch(key, marks, viewed);
       return { ok: true as const };
     },
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
@@ -770,7 +776,7 @@ export function createSourceControl(deps: SourceControlDeps) {
     const share = await runtime.run(SharedWork);
     const worktreeHost = worktreeHostSetting(bb);
     const invalidate = (tags: readonly string[]) => {
-      if (!disposed) bb.rpc.experimental_invalidate(tags);
+      if (!disposed) bb.rpc.experimental_invalidate(withStackSummaryTags(store, tags));
     };
     const fork = (work: Parameters<Runtime["fork"]>[0]) => {
       if (!disposed) runtime.fork(work);

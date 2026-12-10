@@ -31,6 +31,7 @@ import {
   type ReviewLocation,
   type ReviewTab,
 } from "../../core/review.ts";
+import { walkableStackBranches, type StackSummary } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural, shortRef } from "../format.ts";
 import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
@@ -81,6 +82,8 @@ import { ArrowRight, Chevron, StackIcon, StateIcon } from "./icons.tsx";
 import { RailSections } from "./rail.tsx";
 import { FocusContext, ReviewFocus } from "./review-focus.ts";
 import { ReviewSection } from "./review-section.tsx";
+import { StackOverview } from "./stack-overview.tsx";
+import { StackStepper } from "./stack-stepper.tsx";
 import {
   Empty,
   EmptyContent,
@@ -334,6 +337,14 @@ function Header({ detail }: { detail: Ready }) {
   const owner = slash > 0 ? row.repo.slice(0, slash) : null;
   const name = slash > 0 ? row.repo.slice(slash + 1) : row.repo;
   const conflict = conflictText(row);
+  const stackMeta = useMemo(() => {
+    if (detail.stack && detail.stack.length >= 2) {
+      const ordered = walkableStackBranches(detail.stack);
+      const pos = ordered.findIndex((entry) => entry.key === row.key) + 1;
+      if (ordered.length > 1 && pos > 0) return { position: pos, size: ordered.length };
+    }
+    return row.stack && row.stack.size > 1 ? row.stack : null;
+  }, [detail.stack, row.key, row.stack]);
   return (
     <header
       data-testid="sc-review-header"
@@ -351,12 +362,12 @@ function Header({ detail }: { detail: Ready }) {
             </>
           ) : null}
           <span className="text-muted-foreground">{name}</span>
-          {row.stack && row.stack.size > 1 ? (
+          {stackMeta ? (
             <>
               <span className="w-1 shrink-0" />
               <StackIcon />
               <span className="text-(--tertiary-foreground)">
-                {row.stack.position} of {row.stack.size}
+                {stackMeta.position} of {stackMeta.size}
               </span>
             </>
           ) : null}
@@ -431,11 +442,13 @@ function Header({ detail }: { detail: Ready }) {
 function ReviewTabs({
   location,
   files,
+  stackCount,
   go,
   children,
 }: {
   location: ReviewLocation & { key: ChangeKey };
   files: number | null;
+  stackCount: number;
   go: Go;
   /** The review controls at the row's end (board A). */
   children?: ReactNode;
@@ -445,6 +458,7 @@ function ReviewTabs({
     { id: "files", label: "Files", count: files },
     { id: "commits", label: "Commits", count: null },
     { id: "conversation", label: "Conversation", count: null },
+    ...(stackCount >= 2 ? [{ id: "stack" as const, label: "Stack", count: stackCount }] : []),
   ];
   return (
     <Tabs
@@ -650,6 +664,9 @@ type Here = ReviewLocation & { key: ChangeKey };
 function TabBody({
   location,
   detail,
+  stackSummary,
+  lastContentTab,
+  go,
   lead,
   showNav,
   phone,
@@ -659,6 +676,9 @@ function TabBody({
 }: {
   location: Here;
   detail: Ready;
+  stackSummary: StackSummary | null;
+  lastContentTab: Exclude<ReviewTab, "stack">;
+  go: Go;
   lead: ReactNode;
   /** Wide enough to show the left tree, outline, or commit list alongside the diff column. */
   showNav: boolean;
@@ -670,6 +690,7 @@ function TabBody({
 }) {
   const { key, tab } = location;
   const { revision } = detail;
+  const hasStack = Boolean(detail.stack && detail.stack.length >= 2);
   const floatingBar =
     bar && tab !== "overview" ? (
       <PhoneBar changeKey={key} revision={revision}>
@@ -680,6 +701,16 @@ function TabBody({
     tab === "overview" && detail.row.number !== null ? (
       <PullRequestDescription changeKey={key} />
     ) : null;
+  if (tab === "stack" && hasStack)
+    return (
+      <StackOverview
+        detail={detail}
+        summary={stackSummary}
+        targetTab={lastContentTab}
+        go={go}
+        bar={floatingBar}
+      />
+    );
   if (tab === "conversation")
     return (
       <ConversationView
@@ -689,7 +720,17 @@ function TabBody({
         bar={floatingBar}
       />
     );
-  if (!revision)
+  if (!revision) {
+    if (hasStack)
+      return (
+        <StackOverview
+          detail={detail}
+          summary={stackSummary}
+          targetTab={lastContentTab}
+          go={go}
+          bar={floatingBar}
+        />
+      );
     return (
       <ReviewScroller
         bar={floatingBar}
@@ -711,6 +752,7 @@ function TabBody({
         </div>
       </ReviewScroller>
     );
+  }
   if (tab === "overview")
     return (
       <GuidedView
@@ -852,6 +894,29 @@ function ReviewReady({
   const showRail = width >= WIDE;
   const showNav = width >= THREE_PANE;
   const phone = width < PHONE;
+  const hasStack = Boolean(detail.stack && detail.stack.length >= 2);
+  const stackSummaryQuery = useRpcQuery({
+    contract: sourceControlContract,
+    method: "stackSummary",
+    input: { key },
+    enabled: hasStack,
+  });
+  const stackSummary = hasStack ? (stackSummaryQuery.data ?? null) : null;
+  const stackCount = useMemo(
+    () =>
+      detail.stack && detail.stack.length >= 2 ? walkableStackBranches(detail.stack).length : 0,
+    [detail.stack],
+  );
+  const [lastContentTab, setLastContentTab] = useState<Exclude<ReviewTab, "stack">>(() =>
+    location.tab === "stack" ? "files" : location.tab,
+  );
+  if (location.tab !== "stack" && location.tab !== lastContentTab) {
+    setLastContentTab(location.tab);
+  }
+  const onOpenStackOverview = useCallback(
+    () => go({ key, tab: "stack" }, { inPlace: true }),
+    [go, key],
+  );
   // Estimate the diff column's width as the fallback before DiffColumn's own ResizeObserver reports.
   const estimatedDiffWidth = width - (showRail ? 336 : 0) - (showNav ? 272 : 0);
   const onPath = useCallback(
@@ -862,7 +927,13 @@ function ReviewReady({
   const onCommit = useCallback((commit: string) => go({ key, tab: "commits", commit }), [go, key]);
   const rail = (
     <>
-      <RailSections detail={detail} go={go} />
+      <RailSections
+        detail={detail}
+        summary={stackSummary}
+        go={go}
+        onOverview={hasStack ? onOpenStackOverview : undefined}
+        showStack={showRail}
+      />
       <ReviewSection
         changeKey={key}
         repo={detail.row.repo}
@@ -896,7 +967,16 @@ function ReviewReady({
             </div>
           </>
         )}
-        <ReviewTabs location={location} files={detail.files} go={go}>
+        {hasStack ? (
+          <StackStepper
+            detail={detail}
+            summary={stackSummary}
+            activeTab={location.tab}
+            lastContentTab={lastContentTab}
+            go={go}
+          />
+        ) : null}
+        <ReviewTabs location={location} files={detail.files} stackCount={stackCount} go={go}>
           {phone ? null : <TabControls location={location} detail={detail} send={send} />}
         </ReviewTabs>
         <div className="flex min-h-0 min-w-0 flex-1">
@@ -904,6 +984,9 @@ function ReviewReady({
             <TabBody
               location={location}
               detail={detail}
+              stackSummary={stackSummary}
+              lastContentTab={lastContentTab}
+              go={go}
               lead={lead}
               showNav={showNav}
               phone={phone}

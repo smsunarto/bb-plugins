@@ -14,7 +14,7 @@ import type { ChangeKey } from "../core/ids.ts";
 import { prKey } from "../core/watch.ts";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
-import { reviewTabParams, setPlace, useOpenReview, useTabPlace } from "./open-review.ts";
+import { reviewTabParams, setTabPlace, useOpenReview, useTabPlace } from "./open-review.ts";
 import { RevealRequestContext, ReviewHostContext, type ReviewHost } from "./page/hooks.ts";
 import { PanelReview } from "./page/review-page.tsx";
 import { SOURCE_CONTROL_TAB } from "./thread-info.tsx";
@@ -59,10 +59,16 @@ function ChangeReview({ threadId, changeKey }: { threadId: string; changeKey: Ch
   const openReview = useOpenReview(threadId);
   const host = useMemo<ReviewHost>(
     () => ({
-      go: (target) => (target.key === changeKey ? setPlace(threadId, target) : openReview(target)),
+      go: (target, options) => {
+        if (target.key === location.key || options?.inPlace) {
+          setTabPlace(threadId, changeKey, target);
+          return;
+        }
+        openReview(target);
+      },
       threadId,
     }),
-    [threadId, changeKey, openReview],
+    [threadId, changeKey, location.key, openReview],
   );
   return (
     <ReviewHostContext.Provider value={host}>

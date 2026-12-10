@@ -7,7 +7,8 @@
  * page module for one column.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { startsCollapsed, type ChangeFile } from "../../core/review.ts";
+import { collapsedReason } from "../../core/file-category.ts";
+import type { ChangeFile } from "../../core/review.ts";
 import { cx } from "../format.ts";
 import { FileStatus } from "../file-cards.tsx";
 import { Chevron } from "./icons.tsx";
@@ -74,6 +75,7 @@ const TreeRow = memo(function TreeRow({
   node,
   depth,
   current,
+  viewed,
   open,
   tabbable,
   onFile,
@@ -83,6 +85,7 @@ const TreeRow = memo(function TreeRow({
   node: Node;
   depth: number;
   current: boolean;
+  viewed: boolean;
   open: boolean;
   tabbable: boolean;
   onFile: (path: string) => void;
@@ -117,7 +120,7 @@ const TreeRow = memo(function TreeRow({
       </button>
     );
   const { file } = node;
-  const generated = startsCollapsed(file.path);
+  const folded = collapsedReason(file);
   return (
     <button
       type="button"
@@ -125,20 +128,26 @@ const TreeRow = memo(function TreeRow({
       tabIndex={tabbable ? 0 : -1}
       aria-selected={current}
       data-tree-key={rowKey}
-      title={generated ? `Generated file: ${file.path}` : file.path}
+      title={folded ? `${folded}: ${file.path}` : file.path}
       style={indent}
       data-testid="sc-tree-file"
       onFocus={() => onFocusKey(rowKey)}
       onClick={() => onFile(file.path)}
       className={cx(
         "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 border-0 bg-transparent pe-2 text-start text-xs leading-4 hover:bg-surface-raised aria-selected:bg-border-hairline",
-        generated ? "text-muted-foreground" : "text-foreground",
+        folded ? "text-muted-foreground" : "text-foreground",
+        viewed && "opacity-60",
       )}
     >
       <FileStatus kind={file.kind} />
       <span className="min-w-0 flex-1 truncate" title={node.name}>
         {node.name}
       </span>
+      {viewed ? (
+        <span className="shrink-0 font-mono text-[11px] text-success" aria-label="Viewed">
+          ✓
+        </span>
+      ) : null}
       {file.binary ? null : (
         <span className="shrink-0 font-mono text-[11px] text-(--tertiary-foreground) tabular-nums">
           <span className="text-success-foreground">+{file.additions}</span>{" "}
@@ -245,10 +254,12 @@ function scrollTreeIndex(list: HTMLElement | null, margin: number, index: number
 
 export function FileTree({
   files,
+  viewed,
   current,
   onSelect,
 }: {
   files: readonly ChangeFile[];
+  viewed?: ReadonlySet<string>;
   current: string | null;
   onSelect: (path: string) => void;
 }) {
@@ -337,6 +348,7 @@ export function FileTree({
         node={node}
         depth={depth}
         current={node.kind === "file" && node.path === current}
+        viewed={node.kind === "file" && Boolean(viewed?.has(node.path))}
         open={node.kind === "folder" && !shown.has(node.path)}
         tabbable={key === activeKey}
         onFile={onSelect}

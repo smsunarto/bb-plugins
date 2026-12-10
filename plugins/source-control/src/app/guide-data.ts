@@ -65,39 +65,65 @@ function rebuildMarks(key: ChangeKey): void {
   pendingSnapshots.set(key, snapshot);
 }
 
-function setPending(key: ChangeKey, mark: Viewed, viewed: boolean): number {
+function setPendingBatch(key: ChangeKey, marks: readonly Viewed[], viewed: boolean): number {
   let map = pendingEntries.get(key);
   if (!map) {
     map = new Map();
     pendingEntries.set(key, map);
   }
-  const id = markKey(mark.path, mark.blob);
-  const prev = map.get(id);
-  if (prev?.timer !== null && prev?.timer !== undefined) clearTimeout(prev.timer);
   const token = ++nextMarkToken;
-  map.set(id, { value: { ...mark, viewed }, token, timer: null });
+  for (const mark of marks) {
+    const id = markKey(mark.path, mark.blob);
+    const prev = map.get(id);
+    if (prev?.timer !== null && prev?.timer !== undefined) clearTimeout(prev.timer);
+    map.set(id, { value: { ...mark, viewed }, token, timer: null });
+  }
   rebuildMarks(key);
   notifyKey(key);
   return token;
 }
 
-/** Drops the pending mark while `token` still owns it, cancelling any pending handover timer. */
-function clearPending(key: ChangeKey, mark: Viewed, token: number): void {
+/** Drops every pending mark still owned by `token`, cancelling any pending handover timer. */
+function clearPendingBatch(key: ChangeKey, marks: readonly Viewed[], token: number): void {
   const map = pendingEntries.get(key);
-  const id = markKey(mark.path, mark.blob);
-  const entry = map?.get(id);
-  if (!entry || entry.token !== token) return;
-  if (entry.timer !== null) clearTimeout(entry.timer);
-  map!.delete(id);
+  if (!map) return;
+  let changed = false;
+  for (const mark of marks) {
+    const id = markKey(mark.path, mark.blob);
+    const entry = map.get(id);
+    if (!entry || entry.token !== token) continue;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    map.delete(id);
+    changed = true;
+  }
+  if (!changed) return;
   rebuildMarks(key);
   notifyKey(key);
 }
 
+function scheduleClearPendingBatch(key: ChangeKey, marks: readonly Viewed[], token: number): void {
+  const map = pendingEntries.get(key);
+  if (!map) return;
+  const timer = setTimeout(() => clearPendingBatch(key, marks, token), PENDING_MS);
+  for (const mark of marks) {
+    const entry = map.get(markKey(mark.path, mark.blob));
+    if (!entry || entry.token !== token) continue;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.timer = timer;
+  }
+}
+
+function setPending(key: ChangeKey, mark: Viewed, viewed: boolean): number {
+  return setPendingBatch(key, [mark], viewed);
+}
+
+/** Drops the pending mark while `token` still owns it, cancelling any pending handover timer. */
+function clearPending(key: ChangeKey, mark: Viewed, token: number): void {
+  clearPendingBatch(key, [mark], token);
+}
+
 function scheduleClearPending(key: ChangeKey, mark: Viewed, token: number): void {
-  const entry = pendingEntries.get(key)?.get(markKey(mark.path, mark.blob));
-  if (!entry || entry.token !== token) return;
-  if (entry.timer !== null) clearTimeout(entry.timer);
-  entry.timer = setTimeout(() => clearPending(key, mark, token), PENDING_MS);
+  scheduleClearPendingBatch(key, [mark], token);
 }
 
 function confirmPending(key: ChangeKey, read: GuideView): void {
@@ -220,15 +246,23 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
 export type ViewedActions = {
   /** Marks `path` viewed or not at `blob`, the file's `viewedBlob`. */
   setViewed(path: string, blob: string, viewed: boolean): void;
+  /** Marks a group of files viewed or not in one transaction. */
+  setViewedBatch(marks: readonly Viewed[], viewed: boolean): void;
 };
 
 /** The viewed writes for one Change, as one object that never changes. */
 export function useViewedActions(key: ChangeKey): ViewedActions {
   // Predicted by the pending marks above, never by bb's keyed prediction.
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "setViewed" });
+  const batchMutation = useRpcMutation({
+    contract: sourceControlContract,
+    method: "setViewedBatch",
+  });
   const mutate = useRef(mutation.mutate);
+  const mutateBatch = useRef(batchMutation.mutate);
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
+    mutateBatch.current = batchMutation.mutate;
   });
   return useMemo<ViewedActions>(
     () => ({
@@ -240,6 +274,21 @@ export function useViewedActions(key: ChangeKey): ViewedActions {
           () => scheduleClearPending(key, mark, token),
           (error: unknown) => {
             clearPending(key, mark, token);
+            toast.error("Couldn't update viewed status", {
+              description:
+                error instanceof Error && error.message ? error.message : "The request failed.",
+            });
+          },
+        );
+      },
+      setViewedBatch(marks, viewed) {
+        if (marks.length === 0) return;
+        const list = [...marks];
+        const token = setPendingBatch(key, list, viewed);
+        void mutateBatch.current({ key, marks: list, viewed }).then(
+          () => scheduleClearPendingBatch(key, list, token),
+          (error: unknown) => {
+            clearPendingBatch(key, list, token);
             toast.error("Couldn't update viewed status", {
               description:
                 error instanceof Error && error.message ? error.message : "The request failed.",

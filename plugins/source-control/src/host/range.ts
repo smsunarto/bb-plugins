@@ -6,7 +6,7 @@
  */
 import type { Commit, FileChange } from "../core/change.ts";
 import type { ChangeFile } from "../core/review.ts";
-import { optionalGit, runGit } from "./cli.ts";
+import { optionalGit, runGit, runGitCommand } from "./cli.ts";
 import { DIFF_OPTIONS, MAX_PATCH_CHARS, logCommits } from "./git-workspace.ts";
 import { patchesFromGit, type PatchSet } from "./parse.ts";
 
@@ -203,6 +203,56 @@ export function parseRawAndNumstat(output: string): ChangeFile[] {
   );
 }
 
+/**
+ * Parses `git check-attr -z --stdin linguist-generated` output:
+ * repeating triples of `<path>\0<attribute>\0<info>\0`.
+ * Returns `true` for `set`/`true`, `false` for `unset`/`false`, and omits `unspecified`.
+ */
+export function parseCheckAttr(output: string): Map<string, boolean> {
+  const fields = output.split("\0");
+  const attrs = new Map<string, boolean>();
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    const path = fields[index] ?? "";
+    const info = fields[index + 2] ?? "";
+    if (path === "") continue;
+    if (info === "set" || info === "true") attrs.set(path, true);
+    else if (info === "unset" || info === "false") attrs.set(path, false);
+  }
+  return attrs;
+}
+
+/**
+ * Reads `.gitattributes` `linguist-generated` at `head` in one git invocation.
+ * Falls back to working-tree `.gitattributes` on Git < 2.40 (which lacks `--source`).
+ */
+export async function readGeneratedAttrs(
+  cwd: string,
+  head: string,
+  paths: readonly string[],
+  signal: AbortSignal,
+): Promise<Map<string, boolean>> {
+  if (paths.length === 0) return new Map();
+  const input = `${paths.join("\0")}\0`;
+  try {
+    const sourced = await runGitCommand(
+      cwd,
+      ["check-attr", `--source=${head}`, "-z", "--stdin", "linguist-generated"],
+      signal,
+      { input },
+    );
+    if (sourced.code === 0) return parseCheckAttr(sourced.stdout);
+    const fallback = await runGitCommand(
+      cwd,
+      ["check-attr", "-z", "--stdin", "linguist-generated"],
+      signal,
+      { input },
+    );
+    return fallback.code === 0 ? parseCheckAttr(fallback.stdout) : new Map();
+  } catch {
+    return new Map();
+  }
+}
+
 export async function rangeFiles(
   cwd: string,
   base: string,
@@ -227,7 +277,20 @@ export async function rangeFiles(
     ],
     signal,
   );
-  return parseRawAndNumstat(output);
+  const files = parseRawAndNumstat(output);
+  if (files.length === 0) return files;
+  const attrs = await readGeneratedAttrs(
+    cwd,
+    head,
+    files.map((file) => file.path),
+    signal,
+  );
+  if (attrs.size === 0) return files;
+  for (const file of files) {
+    const generated = attrs.get(file.path);
+    if (generated !== undefined) file.generated = generated;
+  }
+  return files;
 }
 
 export async function rangePatches(

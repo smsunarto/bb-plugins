@@ -24,6 +24,7 @@ import { createReviewItems } from "./review-items.ts";
 import { createRevisionReads } from "./review-revision.ts";
 import { checkoutsOn, createReviewSources, rowsOf } from "./review-sources.ts";
 import type { Share } from "./shared.ts";
+import { createStackSummary } from "./stack-summary.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 
@@ -66,7 +67,19 @@ export function createReview(deps: {
     ...deps,
     inboxRow: sources.inboxRow,
   });
-  const revision = createRevisionReads(deps);
+  let stackSummaryApi: ReturnType<typeof createStackSummary> | null = null;
+  const revision = createRevisionReads({
+    ...deps,
+    onSummaryReady: (key) => stackSummaryApi?.invalidateForKey(key),
+  });
+  stackSummaryApi = createStackSummary({
+    store: deps.store,
+    paths: deps.paths,
+    warmHostSummary: revision.warmHostSummary,
+    invalidate: deps.invalidate,
+    fork: deps.fork,
+    now: deps.now,
+  });
   // Stored with the repository once learned, so "You" survives a restart before GitHub is asked again.
   const viewer = (key: ChangeKey): Viewer | null => {
     const parsed = parseChangeKey(key);
@@ -164,6 +177,7 @@ export function createReview(deps: {
     isHostWatched: sources.isHostWatched,
     forgetHost: sources.forgetHost,
     detail: change.detail,
+    stackSummary: stackSummaryApi.summary,
     prLinkDetail: change.prLinkDetail,
     /** Read the Change's pull request now, by its key alone: no checkout needed. */
     readForge: change.readForge,

@@ -204,20 +204,49 @@ test("after a reload the tab comes back to its file and line", async () => {
   expect(selectedTab(slot)).toMatch(/^Files/);
 });
 
-test("a Stack row opens that Change's own tab beside the thread", async () => {
-  const slot = render({ key });
-  fireEvent.click(await slot.findByRole("button", { name: /scott\/panel-top/ }));
-  expect(slot.experimental_panelCalls).toEqual([
-    {
-      method: "openTab",
-      options: {
-        tab: { id: "review", context: { kind: "thread" }, availability: "action" },
-        params: { key: sibling },
-        title: "Review · scott/panel-top",
+test("a Stack row steps to that branch in place inside the same Review tab", async () => {
+  const siblingRow: ChangeRow = {
+    ...row,
+    key: sibling,
+    title: "Top of stack review",
+    branch: "scott/panel-top",
+    number: 13,
+  };
+  const siblingDetail: ChangeDetail = {
+    ...detail,
+    row: siblingRow,
+    stack: [
+      {
+        key: sibling,
+        branch: "scott/panel-top",
+        number: 13,
+        state: "open",
+        commits: 1,
+        current: true,
       },
-    },
-  ]);
+      { key, branch: "scott/panel", number: 12, state: "open", commits: 2, current: false },
+    ],
+  };
+  const slot = render({ key }, "thread-a", {
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, k === sibling ? siblingDetail : detail])),
+    stackSummary: () => null,
+  });
+  const stackSection = await slot.findByTestId("sc-rail-stack");
+  fireEvent.click(within(stackSection).getByRole("button", { name: /scott\/panel-top/ }));
+  expect(await slot.findByText("Top of stack review")).toBeTruthy();
+  expect(slot.experimental_panelCalls).toEqual([]);
   expect(selectedTab(slot)).toBe("Overview");
+
+  // Reloading restores the stepped-to branch inside the same Review tab slot.
+  cleanup();
+  resetPlaces({ reload: true });
+  const reloaded = render({ key }, "thread-a", {
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, k === sibling ? siblingDetail : detail])),
+    stackSummary: () => null,
+  });
+  expect(await reloaded.findByText("Top of stack review")).toBeTruthy();
 });
 
 test("a branch review a thread now works on links to that thread's review, opened in its own tab", async () => {

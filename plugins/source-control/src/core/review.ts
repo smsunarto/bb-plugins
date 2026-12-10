@@ -34,6 +34,7 @@ import {
   type Stack,
   type WorkspaceValue,
 } from "./change.ts";
+import { startsCollapsedFile } from "./file-category.ts";
 
 // ── Identity ───────────────────────────────────────────────────────────
 
@@ -235,7 +236,14 @@ export function workspaceRows(input: {
       const key = changeKeyForBranch(hostId, workspace, branch);
       const checkedOut =
         workspace.provider === "git" ? workspace.checkedOut === branch.name : index === 0;
-      return { branch, key, pr: input.forgeOf(key), uncommitted: checkedOut ? uncommitted : 0 };
+      const below = stack.branches[index + 1]?.name ?? null;
+      return {
+        branch,
+        key,
+        pr: input.forgeOf(key),
+        uncommitted: checkedOut ? uncommitted : 0,
+        below,
+      };
     });
     // Under GitButler only files assigned to the stack are its branch's own;
     // unassigned edits, often other agents', keep no empty branch listed.
@@ -269,7 +277,7 @@ export function workspaceRows(input: {
         // The branch, not a commit subject: local rows must tell apart, and "init" or "wip" do not.
         title: (pr?.title ?? branch.name).slice(0, ROW_TITLE_MAX),
         branch: branch.name,
-        baseRef: pr?.baseRef ?? workspace.target?.ref ?? null,
+        baseRef: pr?.baseRef ?? entry.below ?? workspace.target?.ref ?? null,
         number: pr?.number ?? null,
         url: pr?.url ?? null,
         author: null,
@@ -549,6 +557,8 @@ export const changeFileSchema = z
       .regex(/^[0-9a-f]{40,64}$/)
       .nullable()
       .optional(),
+    /** Explicit `.gitattributes` `linguist-generated` override from the checkout. */
+    generated: z.boolean().optional(),
   })
   .strict();
 export type ChangeFile = z.infer<typeof changeFileSchema>;
@@ -650,38 +660,18 @@ export type CommitsResult = z.infer<typeof commitsResultSchema>;
 
 // ── Generated files ────────────────────────────────────────────────────
 
-const LOCKFILES = new Set([
-  "package-lock.json",
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "bun.lock",
-  "bun.lockb",
-  "Cargo.lock",
-  "Gemfile.lock",
-  "poetry.lock",
-  "uv.lock",
-  "composer.lock",
-  "go.sum",
-  "flake.lock",
-]);
-const GENERATED = [
-  /\.min\.(js|css)$/,
-  /\.generated\./,
-  /(^|\/)(dist|vendor|__generated__)\//,
-  /\.snap$/,
-  /\.map$/,
-];
-
-/** Lockfiles and generated output start collapsed: their diffs are long and rarely read. */
-export function startsCollapsed(path: string): boolean {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  return LOCKFILES.has(name) || GENERATED.some((pattern) => pattern.test(path));
+/**
+ * Generated output, lockfiles, test data, and pure zero-diff renames start collapsed.
+ * Hand-written code, tests, and docs start expanded.
+ */
+export function startsCollapsed(fileOrPath: string | ChangeFile): boolean {
+  return startsCollapsedFile(fileOrPath);
 }
 
 // ── Deep links ─────────────────────────────────────────────────────────
 
 /** Overview first: a Change opens on its description and reading guide (board A). */
-export const REVIEW_TABS = ["overview", "files", "commits", "conversation"] as const;
+export const REVIEW_TABS = ["overview", "files", "commits", "conversation", "stack"] as const;
 export type ReviewTab = (typeof REVIEW_TABS)[number];
 
 export type ReviewLocation = {

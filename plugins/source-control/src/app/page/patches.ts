@@ -15,10 +15,12 @@ import type { ReviewRevision } from "../../core/review.ts";
 import type { sourceControlContract } from "../../contract/rpc.ts";
 
 export const PATCH_BATCH = 40;
+/** Files larger than this fetch alone so they never starve sibling files of the 1.5 MB diff cap. */
+export const LARGE_FILE_LINES = 1_500;
 /** Maximum concurrent `changePatches` batches per store. */
 export const MAX_CONCURRENT_BATCHES = 2;
 /** Revisions kept at once; the least recently opened goes first. */
-const KEPT = 12;
+const KEPT = 24;
 /** Approximate patch-text memory budget across all cached stores (~16 MB). */
 export const PATCH_BYTE_BUDGET = 16 * 1024 * 1024;
 
@@ -43,6 +45,7 @@ export class PatchStore {
   private readonly entries = new Map<string, PatchEntry>();
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly queue = new Set<string>();
+  private readonly largeQueue = new Set<string>();
   private readonly pendingBatches: string[][] = [];
   private scheduled = false;
   private inFlight = 0;
@@ -77,12 +80,17 @@ export class PatchStore {
     };
   }
 
-  /** Ask for a path's patch. Ready and loading paths are not asked again; a failed one is. */
-  request(path: string): void {
+  /**
+   * Ask for a path's patch. Ready and loading paths are not asked again; a failed one is.
+   * Large files (`large = true`) flush in a dedicated batch of 1 so they cannot trigger
+   * `MAX_PATCH_CHARS` truncation on sibling files.
+   */
+  request(path: string, large = false): void {
     const entry = this.entries.get(path);
     if (entry && entry.state !== "failed") return;
     this.set(path, { state: "loading" });
-    this.queue.add(path);
+    if (large) this.largeQueue.add(path);
+    else this.queue.add(path);
     if (this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(() => this.flush());
@@ -112,9 +120,14 @@ export class PatchStore {
   private flush() {
     this.scheduled = false;
     const paths = [...this.queue];
+    const largePaths = [...this.largeQueue];
     this.queue.clear();
+    this.largeQueue.clear();
     for (let index = 0; index < paths.length; index += PATCH_BATCH) {
       this.pendingBatches.push(paths.slice(index, index + PATCH_BATCH));
+    }
+    for (const path of largePaths) {
+      this.pendingBatches.push([path]);
     }
     this.drain();
   }

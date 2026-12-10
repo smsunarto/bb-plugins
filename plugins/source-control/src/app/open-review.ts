@@ -88,11 +88,13 @@ const slot = (threadId: string, key: ChangeKey) => `${threadId}\n${key}`;
 const nullable = (value: unknown) => (typeof value === "string" ? value : null);
 
 /** The place this session last kept for the slot, if it still reads as one. */
-function stored(id: string, key: ChangeKey): Here | null {
+function stored(id: string, defaultKey: ChangeKey): Here | null {
   try {
     const raw: unknown = JSON.parse(sessionStorage.getItem(STORAGE_PREFIX + id) ?? "null");
     if (typeof raw !== "object" || raw === null) return null;
     const value = raw as Record<string, unknown>;
+    const parsedKey = typeof value.key === "string" ? changeKeySchema.safeParse(value.key) : null;
+    const key = parsedKey?.success ? parsedKey.data : defaultKey;
     const tab = (REVIEW_TABS as readonly unknown[]).includes(value.tab)
       ? (value.tab as ReviewTab)
       : "overview";
@@ -112,12 +114,14 @@ function placeOf(id: string, key: ChangeKey): TabPlace {
   return place;
 }
 
-function put(id: string, place: TabPlace, moved: boolean) {
+function put(id: string, slotKey: ChangeKey, place: TabPlace, moved: boolean) {
   places.set(id, place);
   if (moved)
     try {
-      const { tab, commit, path, line } = place.location;
-      sessionStorage.setItem(STORAGE_PREFIX + id, JSON.stringify({ tab, commit, path, line }));
+      const { key, tab, commit, path, line } = place.location;
+      const record =
+        key === slotKey ? { tab, commit, path, line } : { key, tab, commit, path, line };
+      sessionStorage.setItem(STORAGE_PREFIX + id, JSON.stringify(record));
     } catch {
       // Storage full or blocked: the place still holds until the next reload.
     }
@@ -125,15 +129,24 @@ function put(id: string, place: TabPlace, moved: boolean) {
 }
 
 /**
+ * The reader moved inside one Review tab slot (identified by `slotKey`), either
+ * changing tabs/files on the same branch or stepping in place to another branch
+ * in the same stack. Moving to the place it already shows changes nothing.
+ */
+export function setTabPlace(threadId: string, slotKey: ChangeKey, target: ReviewTarget): void {
+  const id = slot(threadId, slotKey);
+  const current = placeOf(id, slotKey);
+  const next = here(target);
+  if (same(current.location, next)) return;
+  put(id, slotKey, { location: next, request: current.request }, true);
+}
+
+/**
  * The reader moved inside the thread's Review tab for `target.key`. Moving to
  * the place it already shows changes nothing.
  */
 export function setPlace(threadId: string, target: ReviewTarget): void {
-  const id = slot(threadId, target.key);
-  const current = placeOf(id, target.key);
-  const next = here(target);
-  if (same(current.location, next)) return;
-  put(id, { location: next, request: current.request }, true);
+  setTabPlace(threadId, target.key, target);
 }
 
 /**
@@ -148,8 +161,13 @@ export function requestPlace(threadId: string, target: ReviewTarget): () => void
   const current = placeOf(id, target.key);
   const next = here(target);
   const moved = !same(current.location, next);
-  put(id, { location: moved ? next : current.location, request: current.request + 1 }, moved);
-  return () => put(id, current, moved);
+  put(
+    id,
+    target.key,
+    { location: moved ? next : current.location, request: current.request + 1 },
+    moved,
+  );
+  return () => put(id, target.key, current, moved);
 }
 
 function subscribe(listener: () => void) {

@@ -5,6 +5,7 @@ import { beforeAll, expect, test } from "vitest";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
 import {
+  parseCheckAttr,
   parseNumstat,
   parseRawAndNumstat,
   parseRawBlobs,
@@ -181,5 +182,65 @@ test("rangePatches handles literal pathspecs with brackets and globs", async () 
     expect(files[0]!.patch).toContain("+two");
   } finally {
     await rm(globRepo, { recursive: true, force: true });
+  }
+});
+
+test("parseCheckAttr reads set, true, unset, false, and ignores unspecified", () => {
+  const out = [
+    "a.go",
+    "linguist-generated",
+    "set",
+    "b.go",
+    "linguist-generated",
+    "true",
+    "c.gen.go",
+    "linguist-generated",
+    "false",
+    "d.gen.go",
+    "linguist-generated",
+    "unset",
+    "e.go",
+    "linguist-generated",
+    "unspecified",
+    "",
+  ].join("\0");
+  expect([...parseCheckAttr(out)]).toEqual([
+    ["a.go", true],
+    ["b.go", true],
+    ["c.gen.go", false],
+    ["d.gen.go", false],
+  ]);
+});
+
+test("rangeFiles reads linguist-generated from .gitattributes at head even when working tree differs", async () => {
+  const attrRepo = await mkdtemp(join(env.root, "attr-"));
+  try {
+    git(attrRepo, "init", "--quiet", "-b", "main");
+    await writeFile(join(attrRepo, "base.txt"), "base\n");
+    git(attrRepo, "add", ".");
+    git(attrRepo, "commit", "--quiet", "-m", "base");
+    const first = git(attrRepo, "rev-parse", "HEAD").trim();
+
+    await writeFile(
+      join(attrRepo, ".gitattributes"),
+      "custom.out linguist-generated=true\nkept.gen.go linguist-generated=false\n",
+    );
+    await writeFile(join(attrRepo, "custom.out"), "generated content\n");
+    await writeFile(join(attrRepo, "kept.gen.go"), "package kept\n");
+    await writeFile(join(attrRepo, "plain.go"), "package plain\n");
+    git(attrRepo, "add", ".");
+    git(attrRepo, "commit", "--quiet", "-m", "add attributes");
+    const attrCommit = git(attrRepo, "rev-parse", "HEAD").trim();
+
+    // Remove .gitattributes in working tree so only --source=<head> sees it.
+    await rm(join(attrRepo, ".gitattributes"));
+
+    const files = await rangeFiles(attrRepo, first, attrCommit, signal);
+    const byPath = new Map(files.map((file) => [file.path, file.generated]));
+    expect(byPath.get("custom.out")).toBe(true);
+    expect(byPath.get("kept.gen.go")).toBe(false);
+    expect(byPath.get("plain.go")).toBeUndefined();
+  } finally {
+    await rm(attrRepo, { recursive: true, force: true });
   }
 });

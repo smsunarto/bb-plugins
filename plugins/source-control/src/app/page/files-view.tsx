@@ -13,6 +13,7 @@ import { Virtualizer } from "@pierre/diffs";
 import { FileDiff, VirtualizerContext } from "@pierre/diffs/react";
 import {
   createContext,
+  Fragment,
   memo,
   useCallback,
   useContext,
@@ -30,6 +31,12 @@ import { toast } from "sonner";
 import { guardCodeSwipe, recheckCodeSwipe } from "../code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { describeProblem, type FilePatch } from "../../core/change.ts";
+import {
+  classifyFile,
+  collapsedReason,
+  FILE_CATEGORIES,
+  type FileCategory,
+} from "../../core/file-category.ts";
 import { readingOrder, viewedAtHead, viewedBlob } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import { startsCollapsed, type ChangeFile, type ReviewRevision } from "../../core/review.ts";
@@ -84,9 +91,11 @@ import {
   useOpenNewComposers,
   type DiffLineSide,
 } from "./composer-drafts.ts";
+import { CategoryBar, CategoryGroupHeader, useCategoryFilterState } from "./category-bar.tsx";
 import { FileTree } from "./file-tree.tsx";
 import { Chevron } from "./icons.tsx";
 import {
+  LARGE_FILE_LINES,
   revisionId,
   usePatch,
   usePatchStore,
@@ -707,7 +716,12 @@ function PatchBody({
       />
     );
   if (entry.state === "failed")
-    return <PatchesProblem text={entry.message} onRetry={() => store.request(id)} />;
+    return (
+      <PatchesProblem
+        text={entry.message}
+        onRetry={() => store.request(id, file.additions + file.deletions > LARGE_FILE_LINES)}
+      />
+    );
   if (!patch || !parsed)
     return (
       <>
@@ -821,10 +835,11 @@ export const FileCard = memo(function FileCard({
     (element: HTMLElement | null) => column?.watch(id, element, setNear),
     [column, id],
   );
+  const large = file.additions + file.deletions > LARGE_FILE_LINES;
   useEffect(() => {
-    if (open && mounted && !noPatch) store.request(id);
-  }, [open, mounted, noPatch, store, id]);
-  const generated = startsCollapsed(file.path);
+    if (open && mounted && !noPatch) store.request(id, large);
+  }, [open, mounted, noPatch, store, id, large]);
+  const collapsedTag = collapsedReason(file);
   const collapsedSummary = !open ? collapsedReviewSummary(review) : null;
   // `overflow-clip` preserves rounded corners without creating a scroll container, so sticky headers work.
   const card =
@@ -894,8 +909,10 @@ export const FileCard = memo(function FileCard({
               {collapsedSummary}
             </Badge>
           ) : null}
-          {generated ? (
-            <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">Generated</span>
+          {collapsedTag ? (
+            <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">
+              {collapsedTag}
+            </span>
           ) : null}
           {file.binary ? (
             <span className="shrink-0 text-[11px] text-(--tertiary-foreground)">Binary</span>
@@ -1142,12 +1159,13 @@ export function useAttachReveal({
 export type OpenDefaults = {
   viewed?: ReadonlySet<string>;
   hasDraft?: (path: string) => boolean;
+  fileByPath?: ReadonlyMap<string, ChangeFile>;
 };
 
 /**
- * Which cards are open, by path: lockfiles, generated files, and already-viewed
- * files start collapsed unless an explicit user toggle or an open unsaved
- * composer overrides them.
+ * Which cards are open, by path: generated files, test data, pure renames, and
+ * already-viewed files start collapsed unless an explicit user toggle or an
+ * open unsaved composer overrides them.
  */
 export function useOpenState(defaultsRef?: RefObject<OpenDefaults>) {
   const [openState, setOpenState] = useState<Readonly<Record<string, boolean>>>({});
@@ -1155,9 +1173,10 @@ export function useOpenState(defaultsRef?: RefObject<OpenDefaults>) {
     (file: string) =>
       setOpenState((state) => {
         const defaults = defaultsRef?.current;
+        const target = defaults?.fileByPath?.get(file) ?? file;
         const currentlyOpen = isOpen(
           state,
-          file,
+          target,
           defaults?.viewed?.has(file) ?? false,
           defaults?.hasDraft?.(file) ?? false,
         );
@@ -1170,16 +1189,32 @@ export function useOpenState(defaultsRef?: RefObject<OpenDefaults>) {
       setOpenState((state) => (state[file] === open ? state : { ...state, [file]: open })),
     [],
   );
-  return { openState, toggle, setOpen };
+  const setManyOpen = useCallback(
+    (paths: readonly string[], open: boolean) =>
+      setOpenState((state) => {
+        let changed = false;
+        const next: Record<string, boolean> = { ...state };
+        for (const path of paths) {
+          if (next[path] !== open) {
+            next[path] = open;
+            changed = true;
+          }
+        }
+        return changed ? next : state;
+      }),
+    [],
+  );
+  return { openState, toggle, setOpen, setManyOpen };
 }
 
 export function isOpen(
   openState: Readonly<Record<string, boolean>>,
-  path: string,
+  fileOrPath: string | ChangeFile,
   viewed = false,
   hasDraft = false,
 ): boolean {
-  return openState[path] ?? (hasDraft || (!startsCollapsed(path) && !viewed));
+  const path = typeof fileOrPath === "string" ? fileOrPath : fileOrPath.path;
+  return openState[path] ?? (hasDraft || (!startsCollapsed(fileOrPath) && !viewed));
 }
 
 /**
@@ -1251,6 +1286,7 @@ export function useViewed(
   key: ChangeKey | null,
   files: readonly ChangeFile[] | null,
   setOpen: (path: string, open: boolean) => void,
+  setManyOpen?: (paths: readonly string[], open: boolean) => void,
 ) {
   const { view } = useGuide(key);
   const write = useViewedActions(key ?? ("" as ChangeKey));
@@ -1268,11 +1304,28 @@ export function useViewed(
     },
     [write, setOpen],
   );
+  const onViewedGroup = useCallback(
+    (groupFiles: readonly ChangeFile[], viewed: boolean) => {
+      const batch: { path: string; blob: string }[] = [];
+      for (const file of groupFiles) {
+        const blob = viewedBlob(file);
+        if (blob !== null) batch.push({ path: file.path, blob });
+      }
+      if (batch.length === 0) return;
+      write.setViewedBatch(batch, viewed);
+      if (viewed) {
+        const paths = batch.map((mark) => mark.path);
+        if (setManyOpen) setManyOpen(paths, false);
+        else for (const path of paths) setOpen(path, false);
+      }
+    },
+    [write, setOpen, setManyOpen],
+  );
   const of = useCallback(
     (file: ChangeFile) => (key === null || viewedBlob(file) === null ? null : set.has(file.path)),
     [key, set],
   );
-  return { set, of, onViewed, view };
+  return { set, of, onViewed, onViewedGroup, view };
 }
 
 // ── The view ───────────────────────────────────────────────────────────
@@ -1326,15 +1379,17 @@ export function DiffColumn({
 /** Subscribes to `reading` for the Files tree so scrolling never re-renders all FileCards. */
 const ReadingFileTree = memo(function ReadingFileTree({
   files,
+  viewed,
   reading,
   onSelect,
 }: {
   files: readonly ChangeFile[];
+  viewed?: ReadonlySet<string>;
   reading: Reading;
   onSelect: (path: string) => void;
 }) {
   const current = useSyncExternalStore(reading.subscribe, reading.get, reading.get);
-  return <FileTree files={files} current={current} onSelect={onSelect} />;
+  return <FileTree files={files} viewed={viewed} current={current} onSelect={onSelect} />;
 });
 
 /** On a narrow page, with no tree: a menu of the files that scrolls to the one picked. */
@@ -1418,10 +1473,12 @@ function FilesEmptyOrError({
 
 function FilesTreeSidebar({
   files,
+  viewed,
   reading,
   onSelect,
 }: {
   files: readonly ChangeFile[] | null;
+  viewed?: ReadonlySet<string>;
   reading: Reading;
   onSelect: (path: string) => void;
 }) {
@@ -1431,7 +1488,7 @@ function FilesTreeSidebar({
       className="flex w-68 shrink-0 flex-col overflow-y-auto overscroll-contain border-e border-solid border-border-hairline [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {files ? (
-        <ReadingFileTree files={files} reading={reading} onSelect={onSelect} />
+        <ReadingFileTree files={files} viewed={viewed} reading={reading} onSelect={onSelect} />
       ) : (
         <FileRowsSkeleton rows={8} label="Loading files…" />
       )}
@@ -1439,8 +1496,28 @@ function FilesTreeSidebar({
   );
 }
 
+type CategorySection = { category: FileCategory; files: ChangeFile[] };
+
+function groupByCategory(files: readonly ChangeFile[]): CategorySection[] {
+  const buckets = new Map<FileCategory, ChangeFile[]>();
+  for (const file of files) {
+    const category = classifyFile(file);
+    let list = buckets.get(category);
+    if (!list) {
+      list = [];
+      buckets.set(category, list);
+    }
+    list.push(file);
+  }
+  return FILE_CATEGORIES.flatMap((category) => {
+    const list = buckets.get(category);
+    return list && list.length > 0 ? [{ category, files: list }] : [];
+  });
+}
+
 function FilesCardList({
   files,
+  grouped,
   cardChangeKey,
   openState,
   viewed,
@@ -1449,12 +1526,14 @@ function FilesCardList({
   path,
   line,
   toggle,
+  onToggleGroupOpen,
   byPath,
   actions,
   head,
   more,
 }: {
   files: readonly ChangeFile[];
+  grouped: boolean;
   cardChangeKey: ChangeKey | null;
   openState: Readonly<Record<string, boolean>>;
   viewed: ReturnType<typeof useViewed>;
@@ -1463,36 +1542,133 @@ function FilesCardList({
   path: string | null;
   line: number | null;
   toggle: (path: string) => void;
+  onToggleGroupOpen: (groupFiles: readonly ChangeFile[], open: boolean) => void;
   byPath: ReturnType<typeof useFileReviews>["byPath"];
   actions: ReturnType<typeof useFileReviews>["actions"];
   head: string;
   more: boolean;
 }) {
+  const sections = useMemo(() => (grouped ? groupByCategory(files) : null), [grouped, files]);
+  let cardIndex = 0;
+  const renderCard = (file: ChangeFile) => {
+    const eager = cardIndex++ < EAGER_CARDS;
+    return (
+      <FileCard
+        key={file.path}
+        changeKey={cardChangeKey}
+        eager={eager}
+        file={file}
+        open={isOpen(openState, file, viewed.set.has(file.path), hasDraft(file.path))}
+        store={store}
+        line={file.path === path ? line : null}
+        onToggle={toggle}
+        review={byPath?.get(file.path)}
+        actions={actions}
+        head={head}
+        viewed={viewed.of(file)}
+        onViewed={viewed.onViewed}
+      />
+    );
+  };
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {files.map((file, index) => (
-        <FileCard
-          key={file.path}
-          changeKey={cardChangeKey}
-          eager={index < EAGER_CARDS}
-          file={file}
-          open={isOpen(openState, file.path, viewed.set.has(file.path), hasDraft(file.path))}
-          store={store}
-          line={file.path === path ? line : null}
-          onToggle={toggle}
-          review={byPath?.get(file.path)}
-          actions={actions}
-          head={head}
-          viewed={viewed.of(file)}
-          onViewed={viewed.onViewed}
-        />
-      ))}
+      {sections
+        ? sections.map((section) => {
+            const allOpen = section.files.every((file) =>
+              isOpen(openState, file, viewed.set.has(file.path), hasDraft(file.path)),
+            );
+            return (
+              <Fragment key={section.category}>
+                <CategoryGroupHeader
+                  category={section.category}
+                  files={section.files}
+                  viewed={viewed.set}
+                  allOpen={allOpen}
+                  canMarkViewed={cardChangeKey !== null}
+                  onToggleOpen={onToggleGroupOpen}
+                  onMarkViewed={viewed.onViewedGroup}
+                />
+                {section.files.map(renderCard)}
+              </Fragment>
+            );
+          })
+        : files.map(renderCard)}
       {more ? (
         <p className="m-0 text-xs leading-4 text-muted-foreground">
           More files than bb lists here. Open the pull request on GitHub for the rest.
         </p>
       ) : null}
     </div>
+  );
+}
+
+function FilesColumnBody({
+  hasFiles,
+  visibleFiles,
+  grouped,
+  cardChangeKey,
+  openState,
+  viewed,
+  hasDraft,
+  store,
+  path,
+  line,
+  toggle,
+  onToggleGroupOpen,
+  byPath,
+  actions,
+  head,
+  answer,
+  error,
+  onRetry,
+}: {
+  hasFiles: boolean;
+  visibleFiles: readonly ChangeFile[] | null;
+  grouped: boolean;
+  cardChangeKey: ChangeKey | null;
+  openState: Readonly<Record<string, boolean>>;
+  viewed: ReturnType<typeof useViewed>;
+  hasDraft: (filePath: string) => boolean;
+  store: PatchStore;
+  path: string | null;
+  line: number | null;
+  toggle: (path: string) => void;
+  onToggleGroupOpen: (groupFiles: readonly ChangeFile[], open: boolean) => void;
+  byPath: ReturnType<typeof useFileReviews>["byPath"];
+  actions: ReturnType<typeof useFileReviews>["actions"];
+  head: string;
+  answer: FilesAnswer;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  if (!hasFiles) return <FilesEmptyOrError answer={answer} error={error} onRetry={onRetry} />;
+  if (!visibleFiles || visibleFiles.length === 0) {
+    return (
+      <EmptyState
+        className="my-6"
+        messageClassName="m-0"
+        message="All files in this change are hidden by the active filter."
+      />
+    );
+  }
+  return (
+    <FilesCardList
+      files={visibleFiles}
+      grouped={grouped}
+      cardChangeKey={cardChangeKey}
+      openState={openState}
+      viewed={viewed}
+      hasDraft={hasDraft}
+      store={store}
+      path={path}
+      line={line}
+      toggle={toggle}
+      onToggleGroupOpen={onToggleGroupOpen}
+      byPath={byPath}
+      actions={actions}
+      head={head}
+      more={Boolean(answer?.ok && answer.more)}
+    />
   );
 }
 
@@ -1521,20 +1697,33 @@ export function FilesView({
   bar?: ReactNode;
   showTree: boolean;
 }) {
-  const query = useRpcQuery({
+  const {
+    data: answer,
+    error: queryError,
+    refetch,
+  } = useRpcQuery({
     contract: sourceControlContract,
     method: "changeFiles",
     input: { key: changeKey, revision },
   });
-  const answer = query.data;
   const files = useMemo(() => (answer?.ok ? readingOrder(answer.files) : null), [answer]);
+  const {
+    category,
+    setCategory,
+    hideNoise,
+    toggleNoise,
+    fileByPath,
+    visibleFiles,
+    grouped,
+    ensureVisible,
+  } = useCategoryFilterState(files);
   const store = usePatchStore(changeKey, revision);
   const defaultsRef = useRef<OpenDefaults>({});
-  const { openState, toggle, setOpen } = useOpenState(defaultsRef);
+  const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
   const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
   const column = useColumn(scroller, reading.set, revisionId(changeKey, revision));
-  const pick = useRevealFile({
+  const reveal = useRevealFile({
     column,
     scroller,
     setOpen,
@@ -1543,55 +1732,88 @@ export function FilesView({
     known: files !== null,
     onPath,
   });
+  const pick = useCallback(
+    (targetPath: string) => {
+      ensureVisible(targetPath);
+      reveal(targetPath);
+    },
+    [ensureVisible, reveal],
+  );
   const rawFiles = answer?.ok ? answer.files : null;
-  const viewed = useViewed(annotate ? changeKey : null, rawFiles, setOpen);
+  const viewed = useViewed(annotate ? changeKey : null, rawFiles, setOpen, setManyOpen);
   const hasDraft = useCallback(
     (filePath: string) => (annotate ? hasOpenComposer(changeKey, filePath) : false),
     [annotate, changeKey],
   );
   useLayoutEffect(() => {
-    defaultsRef.current = { viewed: viewed.set, hasDraft };
+    defaultsRef.current = { viewed: viewed.set, hasDraft, fileByPath };
   });
+  const onToggleGroupOpen = useCallback(
+    (groupFiles: readonly ChangeFile[], open: boolean) => {
+      setManyOpen(
+        groupFiles.map((file) => file.path),
+        open,
+      );
+    },
+    [setManyOpen],
+  );
 
   const { byPath, actions, viewer } = useFileReviews(annotate, changeKey, revision.head);
   // A rail row scrolls the diff to its item: the card first, then the item once its patch draws.
   useAttachReveal({ annotate, files, pick, column, scroller, store });
   const cardChangeKey = annotate ? changeKey : null;
-  const hasFiles = files !== null && files.length > 0;
-  const showJump = !showTree && files !== null && files.length > 1;
-  const cards = hasFiles ? (
-    <FilesCardList
-      files={files}
-      cardChangeKey={cardChangeKey}
-      openState={openState}
-      viewed={viewed}
-      hasDraft={hasDraft}
-      store={store}
-      path={path}
-      line={line}
-      toggle={toggle}
-      byPath={byPath}
-      actions={actions}
-      head={revision.head}
-      more={Boolean(answer?.ok && answer.more)}
-    />
-  ) : (
-    <FilesEmptyOrError
-      answer={answer}
-      error={query.error?.message ?? null}
-      onRetry={() => void query.refetch()}
-    />
-  );
+  const hasFiles = Boolean(files?.length);
+  const showJump = !showTree && (visibleFiles?.length ?? 0) > 1;
+  const retry = useCallback(() => {
+    void refetch();
+  }, [refetch]);
 
   return (
     <ColumnContext.Provider value={column}>
       <div className="flex min-h-0 min-w-0 flex-1" data-testid="sc-files">
-        {showTree ? <FilesTreeSidebar files={files} reading={reading} onSelect={pick} /> : null}
+        {showTree ? (
+          <FilesTreeSidebar
+            files={visibleFiles}
+            viewed={annotate ? viewed.set : undefined}
+            reading={reading}
+            onSelect={pick}
+          />
+        ) : null}
         <DiffColumn scroller={scroller} bar={bar}>
           <div className="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-6">
             {lead}
-            {showJump ? <FileJump files={files} reading={reading} onPick={pick} /> : null}
-            <ViewerContext.Provider value={viewer}>{cards}</ViewerContext.Provider>
+            {hasFiles ? (
+              <CategoryBar
+                files={files!}
+                category={category}
+                hideNoise={hideNoise}
+                onCategory={setCategory}
+                onToggleNoise={toggleNoise}
+              />
+            ) : null}
+            {showJump ? <FileJump files={visibleFiles!} reading={reading} onPick={pick} /> : null}
+            <ViewerContext.Provider value={viewer}>
+              <FilesColumnBody
+                hasFiles={hasFiles}
+                visibleFiles={visibleFiles}
+                grouped={grouped}
+                cardChangeKey={cardChangeKey}
+                openState={openState}
+                viewed={viewed}
+                hasDraft={hasDraft}
+                store={store}
+                path={path}
+                line={line}
+                toggle={toggle}
+                onToggleGroupOpen={onToggleGroupOpen}
+                byPath={byPath}
+                actions={actions}
+                head={revision.head}
+                answer={answer}
+                error={queryError?.message ?? null}
+                onRetry={retry}
+              />
+            </ViewerContext.Provider>
           </div>
         </DiffColumn>
       </div>

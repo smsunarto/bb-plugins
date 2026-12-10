@@ -26,6 +26,12 @@ import {
 } from "react";
 import { describeProblem, type Problem } from "../../core/change.ts";
 import {
+  classifyFile,
+  FILE_CATEGORIES,
+  FILE_CATEGORY_LABEL,
+  isReviewableFile,
+} from "../../core/file-category.ts";
+import {
   CHANGED_GROUP,
   ENDED_SILENT,
   UNGUIDED_GROUP,
@@ -62,6 +68,12 @@ import {
   SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "../ui.tsx";
+import {
+  CategoryBar,
+  formatCompactLines,
+  summarizeGroupFiles,
+  useCategoryFilterState,
+} from "./category-bar.tsx";
 import { hasOpenComposer } from "./composer-drafts.ts";
 import {
   ColumnContext,
@@ -95,6 +107,7 @@ const FILE_FIELDS = [
   "deletions",
   "binary",
   "blob",
+  "generated",
   "note",
 ] as const satisfies readonly (keyof ResolvedFile)[];
 
@@ -127,7 +140,14 @@ class GuideInterner {
 }
 
 type Row =
-  | { kind: "group"; id: string; index: number; title: string; intro: string | null }
+  | {
+      kind: "group";
+      id: string;
+      index: number;
+      title: string;
+      intro: string | null;
+      files: readonly ResolvedFile[];
+    }
   | { kind: "file"; file: ResolvedFile; index: number };
 
 /** Lines under the derived groups a guide adds, which have no intro of their own. */
@@ -146,6 +166,7 @@ function rowsOf(resolved: ResolvedGuide): Row[] {
       index: at,
       title: group.title,
       intro: group.intro || DERIVED_INTRO[group.id] || null,
+      files: group.files,
     });
     for (const file of group.files) rows.push({ kind: "file", file, index: index++ });
   });
@@ -488,6 +509,32 @@ function SummaryCard({ summary }: { summary: string }) {
 
 // ── Group intros ───────────────────────────────────────────────────────
 
+function BulkViewedButton({
+  files,
+  allViewed,
+  compact,
+  onMarkViewed,
+}: {
+  files: readonly ChangeFile[];
+  allViewed: boolean;
+  compact: boolean;
+  onMarkViewed: (groupFiles: readonly ChangeFile[], nextViewed: boolean) => void;
+}) {
+  const label = allViewed ? (compact ? "Unmark" : "Unmark viewed") : "Mark viewed";
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="sm"
+      data-testid="sc-group-mark-viewed"
+      onClick={() => onMarkViewed(files, !allViewed)}
+      className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+    >
+      {label}
+    </Button>
+  );
+}
+
 /** "2 of 5 · title" and the intro (board A); larger, with "read this first", on a phone (board E). */
 const GroupIntro = memo(function GroupIntro({
   id,
@@ -495,21 +542,38 @@ const GroupIntro = memo(function GroupIntro({
   total,
   title,
   intro,
+  files,
+  viewed,
   first,
   phone,
   register,
+  onMarkViewed,
 }: {
   id: string;
   index: number;
   total: number;
   title: string;
   intro: string | null;
+  files: readonly ResolvedFile[];
+  viewed: ReadonlySet<string>;
   /** The first group with files left to view. */
   first: boolean;
   phone: boolean;
   register: (id: string, element: HTMLElement | null) => void;
+  onMarkViewed: (groupFiles: readonly ChangeFile[], nextViewed: boolean) => void;
 }) {
   const ref = useCallback((element: HTMLElement | null) => register(id, element), [register, id]);
+  const { additions, deletions, markable, allViewed } = summarizeGroupFiles(files, viewed);
+  const bulkAction =
+    markable > 1 ? (
+      <BulkViewedButton
+        files={files}
+        allViewed={allViewed}
+        compact={phone}
+        onMarkViewed={onMarkViewed}
+      />
+    ) : null;
+  const counter = total > 1 ? `${index + 1} of ${total}` : null;
   return (
     <header
       ref={ref}
@@ -519,27 +583,36 @@ const GroupIntro = memo(function GroupIntro({
     >
       {phone ? (
         <>
-          {/* One group is the whole list: "1 of 1" counts nothing. */}
-          {total > 1 ? (
+          {counter ? (
             <span className="font-mono text-xs leading-4 text-(--tertiary-foreground)">
-              {index + 1} of {total}
+              {counter}
               {first ? " · read this first" : null}
             </span>
           ) : null}
-          <h2 className="m-0 text-[19px] leading-6 font-semibold tracking-[-0.01em] text-foreground">
-            {title}
-          </h2>
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <h2 className="m-0 min-w-0 truncate text-[19px] leading-6 font-semibold tracking-[-0.01em] text-foreground">
+              {title}
+            </h2>
+            {bulkAction}
+          </div>
         </>
       ) : (
-        <div className="flex min-w-0 items-baseline gap-2">
-          {total > 1 ? (
-            <span className="shrink-0 font-mono text-xs leading-6 text-(--tertiary-foreground)">
-              {index + 1} of {total}
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 items-baseline gap-2">
+            {counter ? (
+              <span className="shrink-0 font-mono text-xs leading-6 text-(--tertiary-foreground)">
+                {counter}
+              </span>
+            ) : null}
+            <h2 className="m-0 min-w-0 truncate text-[16px] leading-6 font-semibold text-foreground">
+              {title}
+            </h2>
+            <span className="shrink-0 font-mono text-[11px] whitespace-nowrap tabular-nums">
+              <span className="text-success-foreground">+{formatCompactLines(additions)}</span>{" "}
+              <span className="text-destructive-text">−{formatCompactLines(deletions)}</span>
             </span>
-          ) : null}
-          <h2 className="m-0 min-w-0 text-[16px] leading-6 font-semibold text-foreground">
-            {title}
-          </h2>
+          </div>
+          {bulkAction}
         </div>
       )}
       {intro ? (
@@ -1020,6 +1093,21 @@ class KeepReading extends Component<{
  * "5 of 14 viewed" and its bar, for the tab row (board A); "5/14 viewed" and
  * a shorter bar in the phone header (board E). Reads what the tabs already read.
  */
+function viewedBreakdownTitle(files: readonly ChangeFile[], viewed: ReadonlySet<string>): string {
+  const parts: string[] = [];
+  for (const cat of FILE_CATEGORIES) {
+    let total = 0;
+    let done = 0;
+    for (const file of files) {
+      if (classifyFile(file) !== cat) continue;
+      total += 1;
+      if (viewed.has(file.path)) done += 1;
+    }
+    if (total > 0) parts.push(`${FILE_CATEGORY_LABEL[cat]}: ${done}/${total}`);
+  }
+  return parts.join(" · ");
+}
+
 export const ViewedProgress = memo(function ViewedProgress({
   changeKey,
   revision,
@@ -1037,17 +1125,46 @@ export const ViewedProgress = memo(function ViewedProgress({
   const files = query.data?.ok ? query.data.files : null;
   const { view } = useGuide(changeKey);
   const marks = view?.viewed;
-  const count = useMemo(
-    () => (files && marks ? viewedAtHead(files, marks).size : 0),
+  const viewedSet = useMemo(
+    () => (files && marks ? viewedAtHead(files, marks) : new Set<string>()),
     [files, marks],
   );
   if (!files || files.length === 0 || !view) return null;
-  const share = Math.round((count / files.length) * 100);
+  const totalCount = files.length;
+  const viewedTotal = viewedSet.size;
+  let reviewableTotal = 0;
+  let viewedReviewable = 0;
+  for (const file of files) {
+    if (!isReviewableFile(file)) continue;
+    reviewableTotal += 1;
+    if (viewedSet.has(file.path)) viewedReviewable += 1;
+  }
+  const hasFolded = reviewableTotal > 0 && reviewableTotal < totalCount;
+  const numerator = hasFolded ? viewedReviewable : viewedTotal;
+  const denominator = hasFolded ? reviewableTotal : totalCount;
+  const share = Math.round((numerator / denominator) * 100);
+  const title = hasFolded ? viewedBreakdownTitle(files, viewedSet) : undefined;
   return (
-    <span className="flex shrink-0 items-center gap-2" data-testid="sc-viewed-progress">
-      <span className="text-xs leading-4 text-(--tertiary-foreground) tabular-nums">
-        {compact ? `${count}/${files.length}` : `${count} of ${files.length}`}
-        <span className={compact ? "@max-sm:sr-only" : undefined}> viewed</span>
+    <span
+      className="flex shrink-0 items-center gap-2"
+      data-testid="sc-viewed-progress"
+      title={title}
+    >
+      <span className="text-xs leading-4 whitespace-nowrap text-(--tertiary-foreground) tabular-nums">
+        {compact ? (
+          <>
+            {numerator}/{denominator}
+            <span className="@max-sm:sr-only"> viewed</span>
+          </>
+        ) : hasFolded ? (
+          <>
+            {viewedReviewable} of {reviewableTotal} reviewable · {viewedTotal}/{totalCount} total
+          </>
+        ) : (
+          <>
+            {viewedTotal} of {totalCount} viewed
+          </>
+        )}
       </span>
       {/* The words say it; the bar only draws it. */}
       <span
@@ -1055,7 +1172,10 @@ export const ViewedProgress = memo(function ViewedProgress({
         className={cx("flex h-1 shrink-0 rounded-full bg-surface-raised", compact ? "w-8" : "w-16")}
       >
         <span
-          className="h-1 shrink-0 rounded-full bg-muted-foreground"
+          className={cx(
+            "h-1 shrink-0 rounded-full",
+            share === 100 ? "bg-success" : "bg-muted-foreground",
+          )}
           style={{ width: `${share}%` }}
         />
       </span>
@@ -1200,9 +1320,12 @@ function GuidedCards({
             total={resolved.groups.length}
             title={row.title}
             intro={row.intro}
+            files={row.files}
+            viewed={viewed.set}
             first={phone && row.id === firstUnread}
             phone={phone}
             register={register}
+            onMarkViewed={viewed.onViewedGroup}
           />
         ) : (
           <FileCard
@@ -1213,7 +1336,7 @@ function GuidedCards({
             note={row.file.note}
             open={isOpen(
               openState,
-              row.file.path,
+              row.file,
               viewed.set.has(row.file.path),
               hasDraft(row.file.path),
             )}
@@ -1247,6 +1370,99 @@ function canShowJump(wide: boolean, files: readonly ChangeFile[] | null, groups:
   return !wide && files !== null && (groups > 1 || files.length > 1);
 }
 
+function GuidedColumnBody({
+  hasFiles,
+  rows,
+  order,
+  resolved,
+  reading,
+  column,
+  scroller,
+  changeKey,
+  openState,
+  viewed,
+  hasDraft,
+  store,
+  path,
+  line,
+  toggle,
+  byPath,
+  actions,
+  head,
+  firstUnread,
+  phone,
+  register,
+  answer,
+  error,
+  onRetry,
+}: {
+  hasFiles: boolean;
+  rows: readonly Row[];
+  order: string;
+  resolved: ResolvedGuide;
+  reading: Reading;
+  column: Column;
+  scroller: RefObject<HTMLDivElement | null>;
+  changeKey: ChangeKey;
+  openState: Readonly<Record<string, boolean>>;
+  viewed: ReturnType<typeof useViewed>;
+  hasDraft: (filePath: string) => boolean;
+  store: ReturnType<typeof usePatchStore>;
+  path: string | null;
+  line: number | null;
+  toggle: (path: string) => void;
+  byPath: ReturnType<typeof useFileReviews>["byPath"];
+  actions: ReturnType<typeof useFileReviews>["actions"];
+  head: string;
+  firstUnread: string | null;
+  phone: boolean;
+  register: (id: string, element: HTMLElement | null) => void;
+  answer: FilesAnswer;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  if (!hasFiles) return <FilesState answer={answer} error={error} retry={onRetry} />;
+  if (rows.length === 0) {
+    return (
+      <EmptyState
+        className="my-6"
+        messageClassName="m-0"
+        message="All files in this change are hidden by the active filter."
+      />
+    );
+  }
+  return (
+    <KeepReading
+      order={order}
+      summaryKey={resolved.summary ?? ""}
+      reading={reading}
+      column={column}
+      scroller={scroller}
+    >
+      {/* Intros and cards are siblings, so a regroup moves cards instead of remounting them. */}
+      <GuidedCards
+        changeKey={changeKey}
+        rows={rows}
+        resolved={resolved}
+        openState={openState}
+        viewed={viewed}
+        hasDraft={hasDraft}
+        store={store}
+        path={path}
+        line={line}
+        toggle={toggle}
+        byPath={byPath}
+        actions={actions}
+        head={head}
+        firstUnread={firstUnread}
+        phone={phone}
+        register={register}
+        more={Boolean(answer?.ok && answer.more)}
+      />
+    </KeepReading>
+  );
+}
+
 export function GuidedView({
   changeKey,
   revision,
@@ -1275,28 +1491,40 @@ export function GuidedView({
   /** The send controls, for the phone's review bar. */
   bar?: ReactNode;
 }) {
-  const query = useRpcQuery({
+  const {
+    data: answer,
+    error: queryError,
+    refetch,
+  } = useRpcQuery({
     contract: sourceControlContract,
     method: "changeFiles",
     input: { key: changeKey, revision },
   });
-  const answer = query.data;
   const files = answer?.ok ? answer.files : null;
+  const {
+    category,
+    setCategory,
+    hideNoise,
+    toggleNoise,
+    fileByPath,
+    visibleFiles: filteredFiles,
+    ensureVisible,
+  } = useCategoryFilterState(files);
   // The derived order draws as soon as the files are known; the guide never holds it back.
   const read = useGuide(changeKey);
   const { resolved, rows, order, groupOf, place, ordered } = useGuideOrder(
     read.view?.guide ?? null,
-    files,
+    filteredFiles,
     revision.head,
   );
 
   const store = usePatchStore(changeKey, revision);
   const defaultsRef = useRef<OpenDefaults>({});
-  const { openState, toggle, setOpen } = useOpenState(defaultsRef);
+  const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
   const [reading] = useState(() => new Reading(path));
   const scroller = useRef<HTMLDivElement>(null);
   const column = useColumn(scroller, reading.set, revisionId(changeKey, revision));
-  const pick = useRevealFile({
+  const reveal = useRevealFile({
     column,
     scroller,
     setOpen,
@@ -1305,13 +1533,20 @@ export function GuidedView({
     known: files !== null,
     onPath,
   });
-  const viewed = useViewed(changeKey, files, setOpen);
+  const pick = useCallback(
+    (targetPath: string) => {
+      ensureVisible(targetPath);
+      reveal(targetPath);
+    },
+    [ensureVisible, reveal],
+  );
+  const viewed = useViewed(changeKey, files, setOpen, setManyOpen);
   const hasDraft = useCallback(
     (filePath: string) => hasOpenComposer(changeKey, filePath),
     [changeKey],
   );
   useLayoutEffect(() => {
-    defaultsRef.current = { viewed: viewed.set, hasDraft };
+    defaultsRef.current = { viewed: viewed.set, hasDraft, fileByPath };
   });
   const { byPath, actions, viewer } = useFileReviews(true, changeKey, revision.head);
   useAttachReveal({ annotate: true, files: files ? ordered : null, pick, column, scroller, store });
@@ -1325,46 +1560,13 @@ export function GuidedView({
     [resolved, viewed.set],
   );
 
-  const hasFiles = answer?.ok === true && answer.files.length > 0;
+  const hasFiles = Boolean(files?.length);
   const showOutline = wide && files !== null;
-  const showJump = canShowJump(wide, files, resolved.groups.length);
+  const showJump = canShowJump(wide, filteredFiles, resolved.groups.length);
   const showStatus = files?.length !== 0;
-  const body = hasFiles ? (
-    <KeepReading
-      order={order}
-      summaryKey={resolved.summary ?? ""}
-      reading={reading}
-      column={column}
-      scroller={scroller}
-    >
-      {/* Intros and cards are siblings, so a regroup moves cards instead of remounting them. */}
-      <GuidedCards
-        changeKey={changeKey}
-        rows={rows}
-        resolved={resolved}
-        openState={openState}
-        viewed={viewed}
-        hasDraft={hasDraft}
-        store={store}
-        path={path}
-        line={line}
-        toggle={toggle}
-        byPath={byPath}
-        actions={actions}
-        head={revision.head}
-        firstUnread={firstUnread}
-        phone={phone}
-        register={register}
-        more={answer.more}
-      />
-    </KeepReading>
-  ) : (
-    <FilesState
-      answer={answer}
-      error={query.error?.message ?? null}
-      retry={() => void query.refetch()}
-    />
-  );
+  const retry = useCallback(() => {
+    void refetch();
+  }, [refetch]);
 
   return (
     <ColumnContext.Provider value={column}>
@@ -1400,17 +1602,53 @@ export function GuidedView({
                 <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
               ) : null}
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
-              {showJump && files ? (
+              {hasFiles ? (
+                <CategoryBar
+                  files={files!}
+                  category={category}
+                  hideNoise={hideNoise}
+                  onCategory={setCategory}
+                  onToggleNoise={toggleNoise}
+                />
+              ) : null}
+              {showJump && filteredFiles ? (
                 <GuidedJump
                   resolved={resolved}
-                  fileCount={files.length}
+                  fileCount={filteredFiles.length}
                   viewed={viewed.set}
                   reading={reading}
                   onPickGroup={onPickGroup}
                   onPickFile={pick}
                 />
               ) : null}
-              <ViewerContext.Provider value={viewer}>{body}</ViewerContext.Provider>
+              <ViewerContext.Provider value={viewer}>
+                <GuidedColumnBody
+                  hasFiles={hasFiles}
+                  rows={rows}
+                  order={order}
+                  resolved={resolved}
+                  reading={reading}
+                  column={column}
+                  scroller={scroller}
+                  changeKey={changeKey}
+                  openState={openState}
+                  viewed={viewed}
+                  hasDraft={hasDraft}
+                  store={store}
+                  path={path}
+                  line={line}
+                  toggle={toggle}
+                  byPath={byPath}
+                  actions={actions}
+                  head={revision.head}
+                  firstUnread={firstUnread}
+                  phone={phone}
+                  register={register}
+                  answer={answer}
+                  error={queryError?.message ?? null}
+                  onRetry={retry}
+                />
+              </ViewerContext.Provider>
             </div>
           </DiffColumn>
         </div>

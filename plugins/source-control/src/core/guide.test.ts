@@ -57,17 +57,26 @@ describe("resolveGuide", () => {
     groups: string[];
   }[] = [
     {
-      name: "no guide: the derived order, generated files and lockfiles last",
+      name: "no guide: the derived order groups code, tests, docs, testdata, and generated",
       guide: null,
       files: [
         file("pnpm-lock.yaml", "9"),
         file("src/b.ts", "2"),
+        file("src/a.test.ts", "3"),
+        file("README.md", "4"),
+        file("testdata/sample.json", "5"),
         file("dist/app.min.js", "8"),
         file("src/a.ts", "1"),
       ],
       head: NEW,
       source: "derived",
-      groups: ["files: src/a.ts, src/b.ts", "generated: dist/app.min.js, pnpm-lock.yaml"],
+      groups: [
+        "code: src/a.ts, src/b.ts",
+        "test: src/a.test.ts",
+        "docs: README.md",
+        "testdata: testdata/sample.json",
+        "generated: dist/app.min.js, pnpm-lock.yaml",
+      ],
     },
     {
       name: "the guide's head: as written",

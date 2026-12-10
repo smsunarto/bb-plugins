@@ -15,6 +15,7 @@ import {
   type FilesResult,
   type ReviewRevision,
 } from "../core/review.ts";
+import { summarizeRevisionFiles } from "../core/stack-summary.ts";
 import type { RangeAnswer, RangeRead } from "../contract/host.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { LocalReads } from "./local-read.ts";
@@ -76,6 +77,7 @@ export function createRevisionReads(deps: {
   share: Share;
   deadlineMs: number;
   paths: Pick<PathChanges, "placementFor">;
+  onSummaryReady?: (key: ChangeKey) => void;
 }) {
   const { store } = deps;
   const forgeFiles = lru<ForgeFile[]>(REVISION_CACHE);
@@ -139,7 +141,17 @@ export function createRevisionReads(deps: {
           .pipe(
             Effect.map((answer) => (answer.kind === "files" ? answer.files : [])),
             Effect.mapError((error) => error.problem),
-            Effect.tap((files) => Effect.sync(() => forgeFiles.set(id, files))),
+            Effect.tap((files) =>
+              Effect.sync(() => {
+                forgeFiles.set(id, files);
+                store.setRevisionSummary(
+                  revision.base,
+                  revision.head,
+                  summarizeRevisionFiles(files.map((entry) => entry.file)),
+                );
+                deps.onSummaryReady?.(key);
+              }),
+            ),
           ),
       );
     });
@@ -153,7 +165,13 @@ export function createRevisionReads(deps: {
         `files:${id}`,
         onHost(key, revision, { kind: "files" }).pipe(
           Effect.map((answer) => (answer.kind === "files" ? answer.files : [])),
-          Effect.tap((files) => Effect.sync(() => hostFiles.set(id, files))),
+          Effect.tap((files) =>
+            Effect.sync(() => {
+              hostFiles.set(id, files);
+              store.setRevisionSummary(revision.base, revision.head, summarizeRevisionFiles(files));
+              deps.onSummaryReady?.(key);
+            }),
+          ),
         ),
       );
     });
@@ -200,6 +218,8 @@ export function createRevisionReads(deps: {
 
   return {
     placementsFor,
+    warmHostSummary: (key: ChangeKey, revision: HostRevision) =>
+      hostFilesAt(key, revision).pipe(Effect.asVoid),
     files: (key: ChangeKey, revision: ReviewRevision) =>
       filesAt(key, revision).pipe(
         Effect.map((list): FilesResult => ({ ok: true, files: list, more: false })),

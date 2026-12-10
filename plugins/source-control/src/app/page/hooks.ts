@@ -22,7 +22,7 @@ export const PANEL_PATH = "source-control";
 
 export type Go = (
   location: Partial<ReviewLocation> & { key: ChangeKey },
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; inPlace?: boolean },
 ) => void;
 
 /**

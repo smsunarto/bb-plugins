@@ -843,6 +843,12 @@ test("binary files and 0-change renames skip changePatches and render empty text
       } as Handlers,
     },
   );
+  // Pure 0-change renames start folded; expanding still renders empty text without calling changePatches.
+  const firstEmpty = await slot.findAllByTestId("sc-patch-empty");
+  expect(firstEmpty).toHaveLength(1);
+  const movedCard = card(slot.getByTestId("sc-files"), "src/moved.ts");
+  expect(movedCard.getAttribute("data-open")).toBe("false");
+  fireEvent.click(within(movedCard).getByRole("button", { expanded: false }));
   const empties = await slot.findAllByTestId("sc-patch-empty");
   expect(empties).toHaveLength(2);
   expect(slot.queryByTestId("sc-patch-loading")).toBeNull();

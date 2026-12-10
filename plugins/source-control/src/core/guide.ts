@@ -7,7 +7,15 @@
 import { z } from "zod";
 import { changeKeySchema } from "./ids.ts";
 import { problemSchema } from "./change.ts";
-import { startsCollapsed, type ChangeFile } from "./review.ts";
+import {
+  classifyFile,
+  FILE_CATEGORIES,
+  FILE_CATEGORY_GROUP_TITLE,
+  FILE_CATEGORY_ORDER,
+  isPureRename,
+  type ClassifiableFile,
+} from "./file-category.ts";
+import type { ChangeFile } from "./review.ts";
 
 const HEX = /^[0-9a-f]{4,64}$/i;
 
@@ -96,11 +104,15 @@ const markKey = (path: string, blob: string) => `${path}\u0000${blob}`;
 
 // ── Reading order ──────────────────────────────────────────────────────
 
-/** Lockfiles and generated output last, then by path, as code-review's reading order puts them. */
-export function readingOrder<F extends Pick<ChangeFile, "path">>(files: readonly F[]): F[] {
+/**
+ * Code first, then tests, docs, test data, and generated files last; pure
+ * renames follow edited files within their category, then alphabetical by path.
+ */
+export function readingOrder<F extends ClassifiableFile>(files: readonly F[]): F[] {
   return files.toSorted(
     (a, b) =>
-      Number(startsCollapsed(a.path)) - Number(startsCollapsed(b.path)) ||
+      FILE_CATEGORY_ORDER[classifyFile(a)] - FILE_CATEGORY_ORDER[classifyFile(b)] ||
+      Number(isPureRename(a)) - Number(isPureRename(b)) ||
       a.path.localeCompare(b.path),
   );
 }
@@ -135,27 +147,22 @@ const asResolved = (file: ChangeFile, note: string | null = null): ResolvedFile 
   note,
 });
 
-/** Today's order: reviewable files, then generated files and lockfiles. */
+/** Derived reading order grouped by file category: Code, Tests, Docs, Test data, Generated. */
 function derivedGroups(files: readonly ChangeFile[]): ResolvedGroup[] {
   const ordered = readingOrder(files);
-  const generated = ordered.filter((file) => startsCollapsed(file.path));
-  const rest = ordered.filter((file) => !startsCollapsed(file.path));
-  return [
-    {
-      id: "files",
-      title: "Files",
-      intro: null,
-      derived: true,
-      files: rest.map((f) => asResolved(f)),
-    },
-    {
-      id: GENERATED_GROUP,
-      title: "Generated files and lockfiles",
-      intro: null,
-      derived: true,
-      files: generated.map((f) => asResolved(f)),
-    },
-  ].filter((group) => group.files.length > 0);
+  return FILE_CATEGORIES.flatMap((category): ResolvedGroup[] => {
+    const groupFiles = ordered.filter((file) => classifyFile(file) === category);
+    if (groupFiles.length === 0) return [];
+    return [
+      {
+        id: category,
+        title: FILE_CATEGORY_GROUP_TITLE[category],
+        intro: null,
+        derived: true,
+        files: groupFiles.map((file) => asResolved(file)),
+      },
+    ];
+  });
 }
 
 /** Whether the guide's file is this head's file unchanged. */

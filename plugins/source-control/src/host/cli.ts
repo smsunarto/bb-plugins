@@ -50,6 +50,7 @@ const PURE_READ_GIT_COMMANDS = new Set([
   "show",
   "ls-files",
   "ls-remote",
+  "check-attr",
   "check-ignore",
   "check-ref-format",
   "cat-file",

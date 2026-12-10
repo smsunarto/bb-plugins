@@ -42,6 +42,7 @@ import {
   type ReviewRun,
 } from "../core/items.ts";
 import { parseChangeKey, sourceRowsSchema, type SourceRows } from "../core/review.ts";
+import { revisionSummarySchema, type RevisionSummary } from "../core/stack-summary.ts";
 import type { ReadAs } from "../contract/host.ts";
 import type { ForgeHost } from "./forge-sites.ts";
 import { boundedCache } from "./bounded-cache.ts";
@@ -135,6 +136,8 @@ export const MIGRATIONS = [
    WHERE thread_id IN (SELECT thread_id FROM thread_branch WHERE branch IS NULL)`,
   // Index batches by recipient thread so thread status updates never full-scan the batch table.
   `CREATE INDEX batch_by_thread ON batch (json_extract(json, '$.threadId')) WHERE json_extract(json, '$.threadId') IS NOT NULL`,
+  // Cached immutable per-revision file category breakdown and blob list for stack-wide progress.
+  `CREATE TABLE revision_summary (base TEXT NOT NULL, head TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (base, head))`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -339,6 +342,14 @@ function guideTables(db: Database) {
   const putViewer = db.prepare(
     `INSERT INTO viewer (repo, login) VALUES (?, ?) ON CONFLICT (repo) DO UPDATE SET login = excluded.login`,
   );
+  const getRevisionSummary = db.prepare<[string, string], { json: string }>(
+    `SELECT json FROM revision_summary WHERE base = ? AND head = ?`,
+  );
+  const putRevisionSummary = db.prepare(
+    `INSERT INTO revision_summary (base, head, json) VALUES (?, ?, ?)
+     ON CONFLICT (base, head) DO UPDATE SET json = excluded.json`,
+  );
+  const revisionSummaryCache = boundedCache<string, RevisionSummary>(200);
 
   const guide = (key: ChangeKey): GuideRow | null => {
     const row = getGuide.get(key);
@@ -390,9 +401,35 @@ function guideTables(db: Database) {
     setViewed(key: ChangeKey, path: string, blob: string, viewed: boolean): boolean {
       return (viewed ? markViewed : unmarkViewed).run(key, path, blob).changes > 0;
     },
+    /** Marks or unmarks a batch of files in one transaction; true when any row changed. */
+    setViewedBatch: db.transaction(
+      (key: ChangeKey, marks: readonly Viewed[], viewed: boolean): boolean => {
+        const statement = viewed ? markViewed : unmarkViewed;
+        let changed = false;
+        for (const mark of marks) {
+          if (statement.run(key, mark.path, mark.blob).changes > 0) changed = true;
+        }
+        return changed;
+      },
+    ),
     viewer: (repo: string): string | null => getViewer.get(repo.toLowerCase())?.login ?? null,
     setViewer(repo: string, login: string): void {
       putViewer.run(repo.toLowerCase(), login);
+    },
+    revisionSummary(base: string, head: string): RevisionSummary | null {
+      const cacheKey = `${base}\u0000${head}`;
+      const hit = revisionSummaryCache.get(cacheKey);
+      if (hit !== undefined) return hit;
+      const row = getRevisionSummary.get(base, head);
+      if (!row) return null;
+      const value = parsed(revisionSummarySchema, row.json);
+      if (value) revisionSummaryCache.set(cacheKey, value);
+      return value;
+    },
+    setRevisionSummary(base: string, head: string, summary: RevisionSummary): void {
+      const cacheKey = `${base}\u0000${head}`;
+      revisionSummaryCache.set(cacheKey, summary);
+      putRevisionSummary.run(base, head, JSON.stringify(summary));
     },
   };
 }

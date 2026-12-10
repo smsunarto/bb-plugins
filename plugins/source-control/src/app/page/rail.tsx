@@ -17,15 +17,29 @@ import {
 import { checkId, MAX_FIX_CHECKS } from "../../core/fix-checks.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { ChangeDetail, RowState } from "../../core/review.ts";
+import {
+  isBranchReviewed,
+  walkableStackBranches,
+  type StackBranchSummary,
+  type StackSummary,
+} from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { FixDialog, type FixTarget } from "../fix-dialog.tsx";
 import { cx } from "../format.ts";
 import { Checkbox } from "../review-ui.tsx";
-import { MERGED_BADGE, ReasonHint, RelativeAge, SECTION_LABEL_CLASS } from "../ui.tsx";
+import {
+  COARSE_TARGET_CLASS,
+  MERGED_BADGE,
+  ReasonHint,
+  RelativeAge,
+  SECTION_LABEL_CLASS,
+  TEXT_LINK,
+} from "../ui.tsx";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { cn } from "@bb-plugins/ui/utils";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
 import { CheckIcon, Chevron, StackIcon } from "./icons.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -63,13 +77,43 @@ export function StateBadge({
   );
 }
 
+function stackRowMeta(entry: StackEntry, summary: StackBranchSummary | undefined) {
+  const reviewed = summary ? isBranchReviewed(summary) : false;
+  const codeStat = summary?.categories?.code;
+  const parts = [
+    entry.number !== null ? `#${entry.number}` : null,
+    `${entry.commits} ${entry.commits === 1 ? "commit" : "commits"}`,
+    codeStat && codeStat.files > 0 ? `+${formatCompactLines(codeStat.additions)} code` : null,
+  ].filter(Boolean);
+  let progress: string | null = null;
+  if (summary && summary.files !== null && summary.files > 0) {
+    if (reviewed) progress = "✓";
+    else if (summary.totalReviewable > 0)
+      progress = `${summary.viewedReviewable}/${summary.totalReviewable}`;
+    else progress = `${summary.viewedTotal}/${summary.files}`;
+  }
+  const openFindings = summary?.openFindings ?? 0;
+  const unsentDrafts = summary?.unsentDrafts ?? 0;
+  return {
+    reviewed,
+    subtitle: parts.join(" · "),
+    progress,
+    loading: Boolean(summary && summary.files === null && entry.commits > 0),
+    attentionTitle:
+      openFindings + unsentDrafts > 0 ? `${openFindings} findings, ${unsentDrafts} drafts` : null,
+  };
+}
+
 const StackRow = memo(function StackRow({
   entry,
+  summary,
   onOpen,
 }: {
   entry: StackEntry;
+  summary: StackBranchSummary | undefined;
   onOpen: (key: ChangeKey) => void;
 }) {
+  const meta = stackRowMeta(entry, summary);
   return (
     <li className="min-w-0">
       <Item asChild size="xs" className="min-w-0 cursor-pointer flex-col items-stretch gap-1">
@@ -84,18 +128,36 @@ const StackRow = memo(function StackRow({
                 "min-w-0 flex-1 truncate font-mono text-[13px] leading-5",
                 entry.current ? "font-semibold text-foreground" : "text-muted-foreground",
               )}
+              title={entry.branch}
             >
               {entry.branch}
             </span>
-            <StateBadge state={entry.state} className="h-5" />
+            <StateBadge state={entry.state} className="h-5 shrink-0 whitespace-nowrap" />
           </span>
-          <span className="text-xs leading-4 text-(--tertiary-foreground)">
-            {[
-              entry.number !== null ? `#${entry.number}` : null,
-              `${entry.commits} ${entry.commits === 1 ? "commit" : "commits"}`,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+          <span className="flex w-full min-w-0 items-center justify-between gap-2 text-xs leading-4 text-(--tertiary-foreground)">
+            <span className="min-w-0 truncate tabular-nums">{meta.subtitle}</span>
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums">
+              {meta.attentionTitle ? (
+                <span
+                  className="size-1.5 shrink-0 rounded-full bg-warning"
+                  title={meta.attentionTitle}
+                />
+              ) : null}
+              {meta.loading ? (
+                <Skeleton className="h-2.5 w-8" />
+              ) : meta.progress ? (
+                <span
+                  className={cx(
+                    "font-mono text-[11px]",
+                    meta.reviewed
+                      ? "font-semibold text-success-foreground"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {meta.progress}
+                </span>
+              ) : null}
+            </span>
           </span>
         </button>
       </Item>
@@ -103,18 +165,62 @@ const StackRow = memo(function StackRow({
   );
 });
 
-function StackSection({ detail, go }: { detail: Ready; go: Go }) {
-  const onOpen = useMemo(() => (key: ChangeKey) => go({ key }), [go]);
+function StackSection({
+  detail,
+  summary,
+  go,
+  onOverview,
+}: {
+  detail: Ready;
+  summary?: StackSummary | null;
+  go: Go;
+  onOverview?: () => void;
+}) {
+  const onOpen = useMemo(() => (key: ChangeKey) => go({ key }, { inPlace: true }), [go]);
+  const summaryByKey = useMemo(() => {
+    const map = new Map<ChangeKey, StackBranchSummary>();
+    for (const branch of summary?.branches ?? []) map.set(branch.key, branch);
+    return map;
+  }, [summary]);
+  const reviewedStats = useMemo(() => {
+    if (!summary) return null;
+    const walkable = walkableStackBranches(summary.branches);
+    if (walkable.length === 0) return null;
+    let done = 0;
+    for (const branch of walkable) if (isBranchReviewed(branch)) done += 1;
+    return { done, total: walkable.length };
+  }, [summary]);
   if (!detail.stack || detail.stack.length < 2) return null;
   return (
     <section className="flex flex-col gap-1" aria-label="Stack" data-testid="sc-rail-stack">
-      <div className="flex items-center gap-2 pb-2">
-        <StackIcon />
-        <h2 className={SECTION_LABEL_CLASS}>Stack</h2>
+      <div className="flex min-w-0 items-center justify-between gap-2 pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <StackIcon />
+          <h2 className={cx(SECTION_LABEL_CLASS, "truncate")}>
+            {reviewedStats ? `Stack · ${reviewedStats.done}/${reviewedStats.total}` : "Stack"}
+          </h2>
+        </div>
+        {onOverview ? (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            data-testid="sc-rail-stack-overview"
+            onClick={onOverview}
+            className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+          >
+            Overview
+          </Button>
+        ) : null}
       </div>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {detail.stack.map((entry) => (
-          <StackRow key={entry.key} entry={entry} onOpen={onOpen} />
+          <StackRow
+            key={entry.key}
+            entry={entry}
+            summary={summaryByKey.get(entry.key)}
+            onOpen={onOpen}
+          />
         ))}
       </ol>
     </section>
@@ -373,10 +479,25 @@ function ChecksSection({
   );
 }
 
-export function RailSections({ detail, go }: { detail: Ready; go: Go }) {
+export function RailSections({
+  detail,
+  summary,
+  go,
+  onOverview,
+  showStack = true,
+}: {
+  detail: Ready;
+  summary?: StackSummary | null;
+  go: Go;
+  onOverview?: () => void;
+  /** False in narrow inline leads where StackStepper + Stack Overview already show the stack. */
+  showStack?: boolean;
+}) {
   return (
     <>
-      <StackSection detail={detail} go={go} />
+      {showStack ? (
+        <StackSection detail={detail} summary={summary} go={go} onOverview={onOverview} />
+      ) : null}
       <ChecksSection changeKey={detail.row.key} hasPullRequest={detail.row.number !== null} />
     </>
   );

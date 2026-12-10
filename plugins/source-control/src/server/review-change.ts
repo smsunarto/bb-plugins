@@ -26,6 +26,7 @@ import {
   type ParsedKey,
   type ReviewRevision,
 } from "../core/review.ts";
+import type { RevisionSummary } from "../core/stack-summary.ts";
 import { changeState, publishedSummary, shipPath, type ChangeSummary } from "../core/status.ts";
 import { forgeScope, FORGE_ACTIVE_MS, knownOpen, type BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
@@ -93,13 +94,18 @@ const SAFE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,250}$/;
  * target; a checkout with no target (no `HEAD` for its remote) compares with
  * the pull request's base branch, else the remote's default, which the host resolves.
  */
-function hostRevision(match: LocalMatch, pr: PullRequest | null): ReviewRevision | null {
-  const stack = match.workspace.stacks.find((each) =>
-    each.branches.some((branch) => branch.name === match.row.branch),
+export function branchHostRevision(
+  workspace: WorkspaceValue,
+  placement: Placement,
+  branchName: string,
+  pr: PullRequest | null,
+): (ReviewRevision & { source: { kind: "host" } }) | null {
+  const stack = workspace.stacks.find((each) =>
+    each.branches.some((branch) => branch.name === branchName),
   );
-  const at = stack?.branches.findIndex((branch) => branch.name === match.row.branch) ?? -1;
+  const at = stack?.branches.findIndex((branch) => branch.name === branchName) ?? -1;
   const branch = stack?.branches[at];
-  const target = match.workspace.target;
+  const target = workspace.target;
   const named = pr?.baseRef && SAFE_BRANCH.test(pr.baseRef) && !pr.baseRef.includes("..");
   const base =
     stack?.branches[at + 1]?.head ??
@@ -110,8 +116,12 @@ function hostRevision(match: LocalMatch, pr: PullRequest | null): ReviewRevision
   return {
     head: branch.head,
     base,
-    source: { kind: "host", hostId: match.placement.hostId, path: match.placement.path },
+    source: { kind: "host", hostId: placement.hostId, path: placement.path },
   };
+}
+
+function hostRevision(match: LocalMatch, pr: PullRequest | null): ReviewRevision | null {
+  return branchHostRevision(match.workspace, match.placement, match.row.branch, pr);
 }
 
 /** The checkout says what is here; the forge, what is published. A reachable checkout wins. */
@@ -170,14 +180,37 @@ function rowOf(
 
 function stackOf(key: ChangeKey, match: LocalMatch | null) {
   if (!match || match.stack.length < 2) return null;
-  return match.stack.map((each) => ({
-    key: each.key,
-    branch: each.branch,
-    number: each.number,
-    state: each.state,
-    commits: 0,
-    current: each.key === key,
-  }));
+  return match.stack.map((each) => {
+    const branch = findBranch(match.workspace, each.branch);
+    return {
+      key: each.key,
+      branch: each.branch,
+      number: each.number,
+      state: each.state,
+      commits: branch ? branch.commits.length + branch.moreCommits : 0,
+      current: each.key === key,
+    };
+  });
+}
+
+function detailDiffStats(
+  pr: PullRequest | null,
+  revision: ReviewRevision | null,
+  revisionSummary?: (base: string, head: string) => RevisionSummary | null,
+) {
+  if (pr) {
+    return {
+      files: pr.changedFiles,
+      additions: pr.additions,
+      deletions: pr.deletions,
+    };
+  }
+  const cached = revision && revisionSummary ? revisionSummary(revision.base, revision.head) : null;
+  return {
+    files: cached?.files ?? null,
+    additions: cached?.additions ?? null,
+    deletions: cached?.deletions ?? null,
+  };
 }
 
 export function changeDetail(
@@ -186,6 +219,7 @@ export function changeDetail(
     match: LocalMatch | null;
     forge: Facet<ForgeValue>;
     fromInbox: ChangeRow | null;
+    revisionSummary?: (base: string, head: string) => RevisionSummary | null;
   },
 ): ChangeDetail {
   const parsed = parseChangeKey(key);
@@ -199,13 +233,14 @@ export function changeDetail(
       : { state: "missing", problem: forge.problem };
   const revision = revisionOf(match, pr);
   const summary = summaryOf(key, match, forge.read ? pr : undefined);
+  const stats = detailDiffStats(pr, revision, input.revisionSummary);
   return {
     state: "change",
     row,
     head: revision?.head ?? pr?.headRefOid ?? null,
-    files: pr?.changedFiles ?? null,
-    additions: pr?.additions ?? null,
-    deletions: pr?.deletions ?? null,
+    files: stats.files,
+    additions: stats.additions,
+    deletions: stats.deletions,
     revision,
     stack: stackOf(key, match),
     canMarkReady: pr?.state === "open" && pr.isDraft,
@@ -275,6 +310,7 @@ export function createReviewChange(deps: {
       match: listed ?? path?.match ?? null,
       forge,
       fromInbox: deps.inboxRow(key),
+      revisionSummary: (base, head) => store.revisionSummary(base, head),
     });
     // Once a thread works in a path Change's checkout, the branch's one review is the listed Change's.
     return path?.listed && detail.state === "change" ? { ...detail, listed: path.listed } : detail;
