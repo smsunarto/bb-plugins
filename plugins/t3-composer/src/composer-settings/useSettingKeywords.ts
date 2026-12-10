@@ -87,6 +87,9 @@ export function useSettingKeywords() {
       removal.current = null;
       return;
     }
+    // A composer with no pickers (bb 0.52's Bulk reply, the "threads" scope) has nothing a
+    // word could set, so every word stays as typed.
+    if (composer.selection === null) return;
     const finished = completedKeywords(previous, composer.draft);
     if (finished.length === 0) return;
     const known = sources();
