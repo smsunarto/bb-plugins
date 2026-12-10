@@ -351,15 +351,15 @@ const sqlValue = (value: unknown) => (typeof value === "boolean" ? (value ? 1 : 
 /** The ingest queue over the webhook event log. */
 function eventQueries(db: () => Database) {
   return {
-    /** Logged events ingest has not handled, oldest first. */
-    pendingEvents(limit: number): PendingEvent[] {
+    /** Logged events ingest has not handled, oldest first, after `afterSeq`. */
+    pendingEvents(limit: number, afterSeq = 0): PendingEvent[] {
       return db()
         .prepare(
           `SELECT seq, type, action, organization_id AS organizationId,
             agent_session_id AS agentSessionId, payload
-          FROM webhook_events WHERE processed_at IS NULL ORDER BY seq LIMIT ?`,
+          FROM webhook_events WHERE processed_at IS NULL AND seq > ? ORDER BY seq LIMIT ?`,
         )
-        .all(limit) as PendingEvent[];
+        .all(afterSeq, limit) as PendingEvent[];
     },
 
     finishEvent(seq: number, outcome: string, now: number): void {
@@ -378,10 +378,14 @@ function eventQueries(db: () => Database) {
 }
 
 /**
- * Claims (`SessionClaim`): sessions bb is creating on an issue for one of its
- * threads (outbound.ts), and recording the session Linear made for one.
+ * Claims (`SessionClaim`): the create bb has in flight for one of its threads
+ * (outbound.ts). A claim lives only while its `agentSessionCreateOnIssue`
+ * call runs: the start drops it when the call ends however it ends, and the
+ * scheduler drops every claim when it starts. While an issue has a claim,
+ * ingest holds the issue's `created` webhooks (sessions.ts); no webhook ever
+ * reads, consumes or deletes a claim.
  */
-/** Why putClaim refused: the thread is taken, or another thread holds the issue. */
+/** Why putClaim refused: the thread is taken, or another thread is creating on the issue. */
 export type ClaimOutcome =
   | { ok: true }
   | { ok: false; reason: "thread-linked" | "thread-claimed" }
@@ -395,17 +399,12 @@ function claimRows(db: () => Database) {
 
   return {
     /**
-     * Records the session bb is about to create for `claim.threadId`, in one
+     * Records the create bb is about to make for `claim.threadId`, in one
      * transaction with the checks that make it the only one: the thread has
-     * no session and no claim, and no other thread holds a claim on the issue
-     * made at or after `since` (a create in flight, or one whose answer was
-     * lost and may still be announced). Adoption (sessions.ts) relies on
-     * that: an issue has at most one claim, the start that made it. With
-     * `replaceOwn`, the thread's own lost claim is replaced in the same
-     * transaction, and only when every check passes, so a refusal leaves it
-     * in place for its late webhook.
+     * no session and no claim, and no other thread has a create in flight on
+     * the issue.
      */
-    putClaim(claim: SessionClaim, since: number, replaceOwn = false): ClaimOutcome {
+    putClaim(claim: SessionClaim): ClaimOutcome {
       const conn = db();
       return conn.transaction((): ClaimOutcome => {
         const linked = conn
@@ -415,18 +414,14 @@ function claimRows(db: () => Database) {
         const own = conn
           .prepare(`SELECT 1 FROM session_claims WHERE thread_id = ?`)
           .get(claim.threadId);
-        if (own !== undefined && !replaceOwn) return { ok: false, reason: "thread-claimed" };
+        if (own !== undefined) return { ok: false, reason: "thread-claimed" };
         const other = conn
           .prepare(
             `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
-              AND created_at >= ? AND thread_id != ? LIMIT 1`,
+              LIMIT 1`,
           )
-          .get(claim.organizationId, claim.issueId, since, claim.threadId) as
-          | SessionClaim
-          | undefined;
+          .get(claim.organizationId, claim.issueId) as SessionClaim | undefined;
         if (other !== undefined) return { ok: false, reason: "issue-claimed", other };
-        // Every check passed: only now does the thread's own lost claim go.
-        conn.prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(claim.threadId);
         conn
           .prepare(
             `INSERT INTO session_claims (thread_id, organization_id, issue_id, issue_identifier,
@@ -458,32 +453,31 @@ function claimRows(db: () => Database) {
       );
     },
 
-    /**
-     * The claim on the issue made at or after `since`, when there is exactly
-     * one (putClaim keeps it so); null for none, or for more than one, which
-     * cannot say whose a session is.
-     */
-    claimForIssue(organizationId: string, issueId: string, since: number): SessionClaim | null {
-      const found = db()
-        .prepare(
-          `SELECT ${claimColumns} FROM session_claims WHERE organization_id = ? AND issue_id = ?
-            AND created_at >= ? LIMIT 2`,
-        )
-        .all(organizationId, issueId, since) as SessionClaim[];
-      return found.length === 1 ? found[0]! : null;
+    /** Whether a create is in flight on the issue: ingest holds its `created` webhooks. */
+    creatingOn(organizationId: string, issueId: string): boolean {
+      return (
+        db()
+          .prepare(`SELECT 1 FROM session_claims WHERE organization_id = ? AND issue_id = ?`)
+          .get(organizationId, issueId) !== undefined
+      );
     },
 
     dropClaim(threadId: string): void {
       db().prepare(`DELETE FROM session_claims WHERE thread_id = ?`).run(threadId);
     },
 
+    /** Claims a previous run left: their creates' outcome is unknown, so nothing is held for them. */
+    dropAllClaims(): void {
+      db().prepare(`DELETE FROM session_claims`).run();
+    },
+
     /**
      * Records the session Linear created for a claim and removes the claim,
      * in one transaction. The row starts `running` on the claim's thread,
      * due for its first thought; the mirror reads after the claim's cursor.
-     * Returns `exists` when the session was already recorded (the webhook or
-     * the create's answer got there first), and `thread-taken`, changing
-     * nothing, when the thread is already linked to another session.
+     * Returns `exists` when the session was already recorded, and
+     * `thread-taken`, changing nothing, when the thread is already linked to
+     * another session.
      */
     insertOutboundSession(
       session: { sessionId: string; sessionUrl: string | null },

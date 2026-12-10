@@ -103,6 +103,7 @@ function registerLinearWork(
     issues,
     now: deps.now,
     startSession: sessions.startSession,
+    secrets: sessions.secrets,
   });
   registerTools(bb, {
     runtime,

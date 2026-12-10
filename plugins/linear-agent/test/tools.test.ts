@@ -362,6 +362,32 @@ describe("rate gate", () => {
     expect(isError(fits)).toBe(false);
     expect(linear.opsNamed("IssueUpdate")).toHaveLength(1);
   });
+
+  test("a further page of teams is admitted as streamed, so it never spends the reserve", async () => {
+    const linear = agentLinear({ teamFiller: 300 });
+    const started = await start({ linear });
+    // 17 reads leave 13: the update prepays 3 (scope, first teams page, update),
+    // leaving 10, and the second teams page may not take one of those.
+    for (let i = 0; i < 17; i += 1) await call(started, "linear_get_issue", { issue: "ENG-42" });
+    const refused = await call(started, "linear_update_issue", {
+      issue: "ENG-42",
+      priority: "low",
+    });
+    expect(text(refused)).toMatch(/rate budget/);
+    expect(linear.opsNamed("GrantedTeams")).toHaveLength(1);
+    expect(linear.opsNamed("IssueUpdate")).toHaveLength(0);
+  });
+
+  test("with a token to spare above the reserve, the second page and the update go through", async () => {
+    const linear = agentLinear({ teamFiller: 300 });
+    const started = await start({ linear });
+    // 16 reads leave 14: 3 prepaid, then 1 for the second page, leaving the 10.
+    for (let i = 0; i < 16; i += 1) await call(started, "linear_get_issue", { issue: "ENG-42" });
+    const fits = await call(started, "linear_update_issue", { issue: "ENG-42", priority: "low" });
+    expect(isError(fits)).toBe(false);
+    expect(linear.opsNamed("GrantedTeams")).toHaveLength(2);
+    expect(linear.opsNamed("IssueUpdate")).toHaveLength(1);
+  });
 });
 
 describe("linear_comment", () => {

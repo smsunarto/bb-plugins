@@ -20,7 +20,7 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Option, Schema } from "effect";
-import { clip, sessionEndFinal } from "./activities.ts";
+import { clip, redact, sessionEndFinal } from "./activities.ts";
 import { decodePrompted, stopReply } from "./conversation.ts";
 import {
   addSessionUrls,
@@ -38,7 +38,6 @@ import { hasThread, type NewSession, type PendingEvent, type SessionRow } from "
 import { bbBaseUrl, PLUGIN_ID, type Settings } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
-import { MAX_AGE_MS } from "./webhook.ts";
 
 /**
  * Linear marks a session `stale` after 30 minutes without activity. A session
@@ -61,11 +60,6 @@ const ACK_RETRY = { base: 1_000, max: 60_000 };
  * thread is archived or deleted.
  */
 const START_RETRY = { base: 2_000, max: 10 * 60_000, attempts: 8 };
-/**
- * How long a claim (outbound.ts) can adopt a `created` event: as long as the
- * listener accepts one (webhook.ts MAX_AGE_MS), since Hookdeck may hold it.
- */
-export const CLAIM_TTL_MS = MAX_AGE_MS;
 /** Threads listed per page while looking for an interrupted spawn's thread. */
 const THREAD_PAGE = 200;
 
@@ -95,8 +89,6 @@ const Created = Schema.Struct({
   agentSession: Schema.Struct({
     id: Schema.String,
     url: Schema.optional(Schema.NullOr(Schema.String)),
-    /** The responsible human; unset for a session an agent user (bb itself) started. */
-    creatorId: Schema.optional(Schema.NullOr(Schema.String)),
     issueId: Schema.optional(Schema.NullOr(Schema.String)),
     issue: Schema.optional(
       Schema.NullOr(
@@ -136,8 +128,8 @@ export function threadUrl(base: string | null, projectId: string, threadId: stri
   return base ? `${base}/projects/${projectId}/threads/${threadId}` : null;
 }
 
-/** The session row a `created` event records. */
-function newSession(event: PendingEvent, created: Created): NewSession {
+/** The session row a `created` event records; the title is redacted before it is stored. */
+function newSession(event: PendingEvent, created: Created, secrets: readonly string[]): NewSession {
   const issue = created.agentSession.issue ?? null;
   return {
     sessionId: created.agentSession.id,
@@ -147,7 +139,7 @@ function newSession(event: PendingEvent, created: Created): NewSession {
     sessionUrl: created.agentSession.url ?? null,
     issueId: issue?.id ?? created.agentSession.issueId ?? null,
     issueIdentifier: issue?.identifier ?? null,
-    issueTitle: issue?.title ?? null,
+    issueTitle: issue?.title == null ? null : redact(issue.title, secrets),
     teamKey: issue?.team?.key ?? null,
   };
 }
@@ -155,41 +147,24 @@ function newSession(event: PendingEvent, created: Created): NewSession {
 const identifierOf = (session: SessionRow) => session.issueIdentifier ?? "the issue";
 
 /**
- * A `created` event for a session bb itself is creating on the issue
- * (`bb linear session start`, outbound.ts) whose answer has not come back
- * yet: Linear may announce it before it answers. It is recorded for the
- * claimed thread, never spawned. Only a session no person started (no
- * `creatorId`) is adopted, so someone mentioning bb on the same issue
- * meanwhile still gets a thread of their own. Whether Linear sends `created`
- * for an app's own session is not documented; both orders work.
+ * A `created` event for an issue bb is creating a session on (outbound.ts)
+ * waits, unprocessed, until that create ends: until then bb cannot tell the
+ * session it asked for from anyone else's. The create links its own session
+ * by the id Linear answers, so this event then finds it recorded
+ * (`duplicate`), and every other one goes the usual way. A session already
+ * recorded is a duplicate at once and never waits.
  */
-function adoptClaimed(
-  deps: Pick<SessionDeps, "store" | "now" | "track">,
-  created: Created,
-  promptsArrived: (sessionId: string) => void,
-): boolean {
-  const { store, now } = deps;
-  const { agentSession } = created;
-  const issueId = agentSession.issue?.id ?? agentSession.issueId ?? null;
-  if (issueId === null || agentSession.creatorId) return false;
-  const claim = store.claimForIssue(created.organizationId, issueId, now() - CLAIM_TTL_MS);
-  if (claim === null) return false;
-  const existing = store.sessionByThread(claim.threadId);
-  if (existing !== null) {
-    // The claim's thread already has its session: this one is a stray copy.
-    store.dropClaim(claim.threadId);
-    return existing.sessionId !== agentSession.id;
-  }
-  const outcome = store.insertOutboundSession(
-    { sessionId: agentSession.id, sessionUrl: agentSession.url ?? null },
-    claim,
-    now(),
+function heldForCreate(store: Store, created: Created): boolean {
+  const issueId = created.agentSession.issue?.id ?? created.agentSession.issueId ?? null;
+  return (
+    issueId !== null &&
+    store.session(created.agentSession.id) === null &&
+    store.creatingOn(created.organizationId, issueId)
   );
-  const row = store.session(agentSession.id);
-  if (outcome === "inserted" && row !== null) deps.track(row);
-  promptsArrived(agentSession.id);
-  return true;
 }
+
+const stoppedBeforeStart = (stopActivityId: string, dropped: number) =>
+  stopReply(stopActivityId, "before-start", dropped);
 
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
@@ -226,8 +201,6 @@ export function sessionWorker(deps: SessionDeps) {
    */
   const stopIfNew = (sessionId: string) =>
     store.stopBeforeStart(sessionId, "new", stoppedBeforeStart, now());
-  const stoppedBeforeStart = (stopActivityId: string, dropped: number) =>
-    stopReply(stopActivityId, "before-start", dropped);
   /** What ingest could not read, logged by the scheduler (ingest is synchronous). */
   const problems: string[] = [];
 
@@ -258,34 +231,47 @@ export function sessionWorker(deps: SessionDeps) {
     if (inserted) promptsArrived(prompted.sessionId);
   };
 
-  /** Ingest: every logged event becomes a session row, a prompt, or an outcome. Synchronous. */
+  /**
+   * Ingest: every logged event becomes a session row, a prompt, or an
+   * outcome, except a `created` event held for a create in flight. Returns
+   * how many it handled. Synchronous.
+   */
   const ingest = (): number => {
-    const events = store.pendingEvents(100);
-    for (const event of events) {
-      if (event.type === "AgentSessionEvent" && event.action === "prompted") {
-        ingestPrompted(event);
-        continue;
-      }
-      if (event.type !== "AgentSessionEvent" || event.action !== "created") {
-        // Other events (inbox, permissions) belong to later phases.
-        store.finishEvent(event.seq, "ignored", now());
-        continue;
-      }
-      const created = decodeCreated(event.payload);
-      if (Option.isNone(created)) {
-        store.finishEvent(event.seq, "invalid", now());
-      } else if (store.installation(created.value.organizationId) === null) {
-        store.finishEvent(event.seq, "not-installed", now());
-      } else if (adoptClaimed(deps, created.value, promptsArrived)) {
-        store.finishEvent(event.seq, "adopted", now());
-      } else {
-        const inserted = store.insertSession(newSession(event, created.value), now());
-        store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
-        // Prompts that came before their session's `created` event go now.
-        if (inserted) promptsArrived(created.value.agentSession.id);
-      }
+    let handled = 0;
+    let afterSeq = 0;
+    for (;;) {
+      const events = store.pendingEvents(100, afterSeq);
+      if (events.length === 0) return handled;
+      afterSeq = events.at(-1)!.seq;
+      for (const event of events) if (ingestEvent(event)) handled += 1;
     }
-    return events.length;
+  };
+
+  /** Handles one logged event; false when it is held for a create in flight. */
+  const ingestEvent = (event: PendingEvent): boolean => {
+    if (event.type === "AgentSessionEvent" && event.action === "prompted") {
+      ingestPrompted(event);
+      return true;
+    }
+    if (event.type !== "AgentSessionEvent" || event.action !== "created") {
+      // Other events (inbox, permissions) belong to later phases.
+      store.finishEvent(event.seq, "ignored", now());
+      return true;
+    }
+    const created = decodeCreated(event.payload);
+    if (Option.isNone(created)) {
+      store.finishEvent(event.seq, "invalid", now());
+    } else if (store.installation(created.value.organizationId) === null) {
+      store.finishEvent(event.seq, "not-installed", now());
+    } else if (heldForCreate(store, created.value)) {
+      return false;
+    } else {
+      const inserted = store.insertSession(newSession(event, created.value, deps.secrets()), now());
+      store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
+      // Prompts that came before their session's `created` event go now.
+      if (inserted) promptsArrived(created.value.agentSession.id);
+    }
+    return true;
   };
 
   /** Moves a failed step's row to its next deadline, or fails a spawn that cannot succeed. */

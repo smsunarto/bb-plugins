@@ -144,6 +144,29 @@ describe("linked-issue card", () => {
     expect(hasSlot(unavailable)).toBe(true);
   });
 
+  test("a refresh that fails keeps the last state, marked stale in the label and the tooltip", async () => {
+    let calls = 0;
+    const row = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE, async () => {
+        calls += 1;
+        if (calls > 1) throw new Error("bb server unreachable");
+        return STARTED;
+      }),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress"),
+    );
+    await row.experimental_invalidateRpc(["linked:thr_1"]);
+    await waitFor(() =>
+      expect(screen.getByTestId("linear-issue-state").textContent).toBe("In Progress (stale)"),
+    );
+    expect(screen.getByTestId("linear-issue-state").getAttribute("title")).toMatch(
+      /^Last known state; .*bb server unreachable/,
+    );
+  });
+
   test("an RPC that fails shows unavailable with a retry, never an endless placeholder", async () => {
     let calls = 0;
     const segment = renderSlot({ component: LinkedIssueSummary }, segmentProps, {

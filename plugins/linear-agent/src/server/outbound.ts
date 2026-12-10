@@ -7,25 +7,27 @@
  *    the issue (it exists and its team was granted; issue-api.ts).
  * 2. Record a claim (session-store.ts `putClaim`): everything the session's
  *    row will hold, with the thread's last event seq as the mirror's start,
- *    so the thread's history never posts and only what follows does.
- * 3. `agentSessionCreateOnIssue` creates the session. Its answer, or a
- *    `created` webhook that comes first (sessions.ts `adoptClaimed`),
- *    records the row; the other finds it there.
- * 4. The ack lane posts the session's first thought, then the start lane
+ *    so the thread's history never posts and only what follows does. The
+ *    issue title is redacted before it is stored.
+ * 3. `agentSessionCreateOnIssue` creates the session. While it runs, ingest
+ *    holds every `created` webhook for the issue (sessions.ts): bb cannot
+ *    yet tell its own session from anyone else's.
+ * 4. The answer's session id is recorded for the thread, the claim dropped,
+ *    and the held webhooks released: this session's is then a duplicate, and
+ *    every other one (an automation's, another thread's) takes the usual
+ *    path unchanged. Nothing is mirrored or posted before this.
+ * 5. The ack lane posts the session's first thought, then the start lane
  *    links the thread and moves a backlog or unstarted issue to started, as
  *    for a session Linear starts.
  *
- * The create takes no client id, so it is never retried on its own: a lost
- * answer may still have created the session. The claim then stays, so its
- * `created` webhook is adopted when it comes, and the caller is told the
- * session may exist.
+ * The create takes no client id, so it is never retried on its own. When it
+ * fails or its answer is lost, the claim is dropped and everything held is
+ * released; a session Linear did make is then handled like any other Linear
+ * session, with a thread of its own, and the caller is told it may exist.
  *
  * One start at a time per thread and per issue, held in process for the
- * whole start: a second one fails at once. The claim itself is checked and
- * written in one transaction (session-store.ts `putClaim`), and an issue
- * holds one claim at a time, so a `created` webhook can only be adopted by
- * the start that made it. A start reports success only when the session bb
- * recorded is the one Linear created and is on this thread.
+ * whole start: a second one fails at once. The claim is checked and written
+ * in one transaction, so an issue has at most one create in flight.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
@@ -33,14 +35,11 @@ import { redact } from "./activities.ts";
 import { type IssueApi, type IssueError, type IssueScope, issueRef } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
 import type { ClaimOutcome, SessionClaim, SessionRow } from "./session-store.ts";
-import { CLAIM_TTL_MS, threadUrl } from "./sessions.ts";
+import { threadUrl } from "./sessions.ts";
 import { bbBaseUrl, type Settings } from "./settings.ts";
 import { errorText } from "./steps.ts";
 import type { Store } from "./store.ts";
 import { describeFailure, targetFor } from "./tools.ts";
-
-/** A claim younger than this is a start still in flight; an older one was lost. */
-export const CLAIM_IN_FLIGHT_MS = 2 * 60_000;
 
 export interface StartInput {
   threadId: string;
@@ -72,6 +71,8 @@ export interface OutboundDeps {
   track: (session: SessionRow) => void;
   /** Values that must never reach a caller: settings secrets and every token. */
   secrets: () => readonly string[];
+  /** Wakes the scheduler, whose ingest then takes the webhooks held for a create. */
+  wake: () => void;
 }
 
 /** The result with Linear's text in it (the title, Linear's messages) redacted: agents run this. */
@@ -110,7 +111,7 @@ export function outboundSessions(deps: OutboundDeps) {
   /** Why `input` cannot start now, checked from bb's own records; else its workspace and issue. */
   const precheck = (
     input: StartInput,
-  ): { error: string } | { ref: string; organizationId: string; lostClaim: boolean } => {
+  ): { error: string } | { ref: string; organizationId: string } => {
     const { threadId } = input;
     const existing = store.sessionByThread(threadId);
     if (existing !== null) {
@@ -120,7 +121,7 @@ export function outboundSessions(deps: OutboundDeps) {
       };
     }
     const pending = store.claim(threadId);
-    if (pending !== null && now() - pending.createdAt < CLAIM_IN_FLIGHT_MS) {
+    if (pending !== null) {
       return {
         error: `A Linear session for this thread is being created on ${pending.issueIdentifier}; wait for it and check \`bb linear status\`.`,
       };
@@ -133,7 +134,7 @@ export function outboundSessions(deps: OutboundDeps) {
     }
     const target = targetFor(store, threadId, input.workspace);
     if (!target.ok) return { error: target.error };
-    return { ref, organizationId: target.install.organizationId, lostClaim: pending !== null };
+    return { ref, organizationId: target.install.organizationId };
   };
 
   /** Linear answered the create with a refusal, so no session exists; else it may. */
@@ -151,12 +152,29 @@ export function outboundSessions(deps: OutboundDeps) {
       case "thread-claimed":
         return "Another start for this thread is in flight; try again shortly.";
       case "issue-claimed":
-        return `bb thread ${outcome.other.threadId} started a Linear session on ${identifier} that Linear has not confirmed yet; bb links it to that thread if Linear announces it. Start one here once that start is settled: \`bb linear status\` shows it.`;
+        return `bb thread ${outcome.other.threadId} is creating a Linear session on ${identifier}; try again once it finishes.`;
     }
   };
 
-  /** Creates the session for `claim` and records it; the claim stays when the outcome is unknown. */
+  /**
+   * Creates the session for `claim` and links exactly the id Linear answers.
+   * However it ends, the claim is dropped and ingest woken, so the webhooks
+   * held for the issue go on.
+   */
   const create = async (
+    claim: SessionClaim,
+    issue: { id: string; identifier: string; title: string; url: string },
+    run: Run,
+  ): Promise<StartResult> => {
+    try {
+      return await createAndLink(claim, issue, run);
+    } finally {
+      store.dropClaim(claim.threadId);
+      deps.wake();
+    }
+  };
+
+  const createAndLink = async (
     claim: SessionClaim,
     issue: { id: string; identifier: string; title: string; url: string },
     run: Run,
@@ -164,14 +182,11 @@ export function outboundSessions(deps: OutboundDeps) {
     const created = await run(Effect.result(issues.createSession(claim.organizationId, issue.id)));
     if (created._tag === "Failure") {
       const error = created.failure;
-      if (definitelyRefused(error)) {
-        store.dropClaim(claim.threadId);
-        return { ok: false, error: describeFailure(error, false) };
-      }
+      if (definitelyRefused(error)) return { ok: false, error: describeFailure(error, false) };
       return {
         ok: false,
         mayExist: true,
-        error: `Linear did not answer (${error.message}), so the session may exist on ${issue.identifier}. bb links it to this thread if Linear announces it; check \`bb linear status\` before starting again.`,
+        error: `Linear did not answer (${error.message}), so a session may exist on ${issue.identifier} without being linked to this thread; if Linear announces it, bb handles it like any Linear session, in a thread of its own. Check \`bb linear status\` before starting again.`,
       };
     }
     const session = created.success;
@@ -183,8 +198,6 @@ export function outboundSessions(deps: OutboundDeps) {
     );
     const row = store.session(session.id);
     if (outcome === "thread-taken" || row === null || row.threadId !== claim.threadId) {
-      // Never adopted for another thread: this claim is spent either way.
-      store.dropClaim(claim.threadId);
       return {
         ok: false,
         error: `Linear created the session ${session.id} on ${issue.identifier}, but bb has ${outcome === "thread-taken" ? "this thread linked to another session" : "that session on another thread"}, so it is not linked here. \`bb linear status\` shows what each thread is linked to.`,
@@ -228,7 +241,7 @@ export function outboundSessions(deps: OutboundDeps) {
     }
     issuesStarting.add(issueKey);
     try {
-      return await claimAndCreate(input, checked.lostClaim, organizationId, thread, issue, run);
+      return await claimAndCreate(input, organizationId, thread, issue, run);
     } finally {
       issuesStarting.delete(issueKey);
     }
@@ -236,7 +249,6 @@ export function outboundSessions(deps: OutboundDeps) {
 
   const claimAndCreate = async (
     input: StartInput,
-    lostClaim: boolean,
     organizationId: string,
     thread: ThreadResponse,
     issue: IssueScope,
@@ -254,7 +266,7 @@ export function outboundSessions(deps: OutboundDeps) {
       organizationId,
       issueId: issue.id,
       issueIdentifier: issue.identifier,
-      issueTitle: issue.title,
+      issueTitle: redact(issue.title, deps.secrets()),
       teamKey: issue.team.key,
       projectId: thread.projectId,
       environmentId: thread.environmentId ?? null,
@@ -262,9 +274,7 @@ export function outboundSessions(deps: OutboundDeps) {
       cursorSeq,
       createdAt: now(),
     };
-    // A lost earlier attempt's claim is replaced, in the same transaction; its
-    // webhook, if it comes, finds this thread linked and is left alone.
-    const claimed = store.putClaim(claim, now() - CLAIM_TTL_MS, lostClaim);
+    const claimed = store.putClaim(claim);
     if (!claimed.ok) return { ok: false, error: claimRefusal(claimed, issue.identifier) };
     return create(claim, issue, run);
   };

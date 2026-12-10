@@ -16,6 +16,7 @@
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
+import { redact } from "./activities.ts";
 import { contract, type IssueStateRead, type LinkedIssue, linkedTag } from "../shared/contract.ts";
 import type { IssueApi } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
@@ -40,6 +41,8 @@ export interface RpcDeps {
   issues: IssueApi;
   now: () => number;
   startSession: (input: StartInput) => Promise<StartResult>;
+  /** Values that must never reach the card: settings secrets and every token. */
+  secrets: () => readonly string[];
 }
 
 export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
@@ -65,7 +68,9 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
     const identifier = session.issueIdentifier!;
     const url = install === null ? null : issueUrl(install.organizationUrlKey, identifier);
     if (url === null) return null;
-    return { identifier, title: session.issueTitle, url };
+    // Redacted again on the way out, so a title stored before titles were redacted is covered.
+    const title = session.issueTitle === null ? null : redact(session.issueTitle, deps.secrets());
+    return { identifier, title, url };
   };
 
   const readState = async (session: SessionRow, key: string): Promise<IssueStateRead> => {

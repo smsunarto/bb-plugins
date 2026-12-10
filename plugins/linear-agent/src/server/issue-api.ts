@@ -388,7 +388,8 @@ export function issueApi(deps: { now: () => number }) {
         Effect.map((data) => data.issue),
         Effect.mapError(notFound(ref)),
       );
-      const granted = yield* grantedTeams(organizationId, { tokens: 0 });
+      // Paid above; a further page of teams is admitted as this call was (stream or not).
+      const granted = yield* grantedTeams(organizationId, { tokens: 0, stream });
       yield* requireGranted(issue.team, granted);
       return issue;
     });
@@ -573,7 +574,9 @@ export function issueApi(deps: { now: () => number }) {
           parentId = parent.id;
           team = parent.team;
           if (wanted !== null && wanted !== team.key.toLowerCase()) {
-            const match = yield* teamByKey(yield* grantedTeams(organizationId, { tokens: 0 }));
+            const match = yield* teamByKey(
+              yield* grantedTeams(organizationId, { tokens: 0, stream: true }),
+            );
             team = yield* teamStates(match.id, { tokens: 0 });
           }
         } else if (wanted !== null) {

@@ -139,6 +139,7 @@ export function registerSessions(
     appUrl,
     track,
     secrets,
+    wake,
   });
   const inbox = sessionInbox({ sdk: bb.sdk, store, now });
   const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {
@@ -273,6 +274,8 @@ export function registerSessions(
       // Nothing is replayed to a plugin that was not running: every running
       // session reads its thread again.
       store.wakeOnStart(now());
+      // A create a previous run had in flight has an unknown outcome: hold nothing for it.
+      store.dropAllClaims();
       for (const id of store.runningThreadIds()) runningThreads.add(id);
       while (true) {
         while (worker.ingest() > 0) {}

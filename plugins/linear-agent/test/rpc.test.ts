@@ -193,6 +193,18 @@ describe("linked-issue card reads", () => {
     });
   });
 
+  test("a title stored before titles were redacted is redacted on its way to the card", async () => {
+    const started = await start({ services: false });
+    const marker = `xoxb-${"7".repeat(24)}`;
+    link(started, "sess-1", "thr_1", 0);
+    started.loaded.bb.storage
+      .database()
+      .prepare(`UPDATE agent_sessions SET issue_title = ? WHERE session_id = 'sess-1'`)
+      .run(`Rotate ${marker}`);
+    const issue = (await rpc(started, "linkedIssue", { threadId: "thr_1" })) as { title: string };
+    expect(issue.title).toBe("Rotate [redacted]");
+  });
+
   test("the state read never spends the reserve kept for exactly-once writes", async () => {
     const linear = agentLinear();
     const clock = { now: Date.UTC(2026, 11, 8, 12) };

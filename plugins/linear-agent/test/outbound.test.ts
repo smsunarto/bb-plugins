@@ -139,78 +139,133 @@ describe("bb linear session start", () => {
     expect(JSON.stringify(linear.activities)).not.toContain("An old reply");
   });
 
-  test("a created webhook that arrives before Linear's answer is adopted, never spawned", async () => {
+  test("the webhook for the session being created waits for the answer, then is a duplicate", async () => {
     const world = worldWithHistory();
     let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    let duringCreate: Array<string | null> = [];
     const linear = agentLinear({
       onSessionCreate: async (session) => {
-        const response = await deliverLater!(ownCreated(session.id));
-        expect(response.status).toBe(200);
+        expect((await deliverLater!(ownCreated(session.id))).status).toBe(200);
         await sleep(300);
+        duringCreate = outcomes(started);
+        // Held: nothing recorded, nothing posted.
+        expect(started.loaded.store.session(session.id)).toBeNull();
+        expect(linear.of(session.id)).toHaveLength(0);
       },
     });
     const started = await start({ world, linear });
     deliverLater = started.deliver;
     const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
     expect(out.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
-    const row = started.loaded.store.session("sess-bb-1")!;
-    expect(row).toMatchObject({ origin: "bb", threadId: "thr_bb", cursorSeq: 3 });
+    expect(duringCreate).toEqual([null]);
+    expect(started.loaded.store.session("sess-bb-1")).toMatchObject({
+      origin: "bb",
+      threadId: "thr_bb",
+      cursorSeq: 3,
+    });
     expect(started.loaded.store.claim("thr_bb")).toBeNull();
-    // Ingest recorded it from the webhook; the answer then found it there.
-    expect(outcomes(started)).toEqual(["adopted"]);
     await waitFor(
-      () => started.linear.of("sess-bb-1"),
-      (a) => a.length >= 1,
+      () => outcomes(started),
+      (o) => o[0] !== null,
     );
+    expect(outcomes(started)).toEqual(["duplicate"]);
     expect(world.spawns).toHaveLength(0);
   });
 
-  test("a person mentioning bb on the issue meanwhile still gets a thread of their own", async () => {
+  test("an automation's session announced before B's answer gets its own thread; B links only its own", async () => {
     const world = worldWithHistory();
     let deliverLater: ((body: string) => Promise<Response>) | null = null;
     const linear = agentLinear({
       onSessionCreate: async () => {
-        const human = JSON.parse(createdEvent(Date.now(), { sessionId: "session-human" }));
-        human.agentSession.creatorId = "user-ada";
-        await deliverLater!(JSON.stringify(human));
+        // No creatorId, on the same issue: it looks like bb's own until the answer says otherwise.
+        await deliverLater!(ownCreated("sess-automation"));
         await sleep(300);
+        expect(started.loaded.store.session("sess-automation")).toBeNull();
+        expect(linear.of("sess-automation")).toHaveLength(0);
       },
     });
     const started = await start({ world, linear });
     deliverLater = started.deliver;
-    await cli(started, ["ENG-42", "--thread", "thr_bb"]);
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    expect(started.loaded.store.sessionByThread("thr_bb")?.sessionId).toBe("sess-bb-1");
+    // Released unchanged: the usual path records it and starts a thread of its own.
     await waitFor(
       () => world.spawns.length,
       (n) => n === 1,
     );
-    expect(started.loaded.store.session("session-human")?.origin).toBe("linear");
-    expect(started.loaded.store.session("sess-bb-1")?.threadId).toBe("thr_bb");
+    expect(started.loaded.store.session("sess-automation")).toMatchObject({ origin: "linear" });
+    expect(started.loaded.store.session("sess-automation")?.threadId).not.toBe("thr_bb");
+    expect(outcomes(started)).toEqual(["recorded"]);
   });
 
-  test("a lost answer may have created the session: the caller is told, and its webhook is adopted later", async () => {
+  test("A's late webhook while B's create is pending is a duplicate and leaves B's claim alone", async () => {
     const world = worldWithHistory();
-    const linear = agentLinear({ fail: { AgentSessionCreateOnIssue: ["lost"] } });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let creates = 0;
+    const linear = agentLinear({
+      onSessionCreate: async () => {
+        creates += 1;
+        if (creates === 2) await held;
+      },
+    });
     const started = await start({ world, linear });
-    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
-    expect(out.exitCode).not.toBe(0);
-    expect(out.stdout + out.stderr).toMatch(/session may exist on ENG-42/);
-    expect(started.loaded.store.claim("thr_bb")).not.toBeNull();
-    // A second start right away refuses: the first may still land.
-    const again = await cli(started, ["ENG-42", "--thread", "thr_bb"]);
-    expect(again.stdout + again.stderr).toMatch(/is being created on ENG-42/);
-    // Linear announces the session it made; bb links it to the thread.
+    const a = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(a.json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
+    const b = cli(started, ["ENG-42", "--thread", "thr_two", "--json"]);
+    await waitFor(
+      () => creates,
+      (n) => n === 2,
+    );
     await started.deliver(ownCreated("sess-bb-1"));
     await waitFor(
-      () => started.loaded.store.session("sess-bb-1"),
-      (s) => s?.threadId === "thr_bb",
+      () => outcomes(started),
+      (o) => o[0] !== null,
     );
-    expect(outcomes(started)).toEqual(["adopted"]);
+    expect(outcomes(started)).toEqual(["duplicate"]);
+    expect(started.loaded.store.claim("thr_two")).not.toBeNull();
+    release();
+    expect((await b).json).toMatchObject({ ok: true, sessionId: "sess-bb-2" });
+    expect(started.loaded.store.session("sess-bb-2")?.threadId).toBe("thr_two");
+    await started.deliver(ownCreated("sess-bb-2"));
     await waitFor(
-      () => started.linear.of("sess-bb-1"),
-      (a) => a.length >= 1,
+      () => outcomes(started),
+      (o) => o.length === 2 && o[1] !== null,
     );
+    expect(outcomes(started)).toEqual(["duplicate", "duplicate"]);
     expect(world.spawns).toHaveLength(0);
-    expect(linear.sessions).toHaveLength(1);
+  });
+
+  test("a lost answer releases what was held, and its session is handled like any other", async () => {
+    const world = worldWithHistory();
+    let deliverLater: ((body: string) => Promise<Response>) | null = null;
+    const linear = agentLinear({
+      fail: { AgentSessionCreateOnIssue: ["lost"] },
+      onSessionCreate: async () => {
+        await deliverLater!(ownCreated("sess-automation"));
+        await sleep(200);
+      },
+    });
+    const started = await start({ world, linear });
+    deliverLater = started.deliver;
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.exitCode).not.toBe(0);
+    expect(out.stdout + out.stderr).toMatch(/a session may exist on ENG-42/);
+    expect(started.loaded.store.claim("thr_bb")).toBeNull();
+    expect(started.loaded.store.sessionByThread("thr_bb")).toBeNull();
+    // What was held goes the usual way, and so does the lost session when Linear announces it.
+    await started.deliver(ownCreated("sess-bb-1"));
+    await waitFor(
+      () => world.spawns.length,
+      (n) => n === 2,
+    );
+    expect(outcomes(started)).toEqual(["recorded", "recorded"]);
+    expect(started.loaded.store.session("sess-bb-1")).toMatchObject({ origin: "linear" });
+    expect(started.loaded.store.sessionByThread("thr_bb")).toBeNull();
+    // The thread can start again at once.
+    const again = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(again.json).toMatchObject({ ok: true, sessionId: "sess-bb-2" });
   });
 
   test("a refusal creates nothing and leaves no claim", async () => {
@@ -241,7 +296,7 @@ describe("bb linear session start", () => {
     expect(bad.stdout + bad.stderr).toMatch(/is not a Linear issue identifier/);
   });
 
-  test("two starts on one issue at once: the second fails, and the webhook goes to the first", async () => {
+  test("two starts on one issue at once: the second fails, and only the first creates", async () => {
     const world = worldWithHistory();
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -262,15 +317,8 @@ describe("bb linear session start", () => {
     expect(second.stdout + second.stderr).toMatch(
       /Another bb thread is starting a Linear session on ENG-42/,
     );
-    // The webhook comes while the first create waits: it can only be the first start's.
-    await started.deliver(ownCreated("sess-bb-1"));
-    await waitFor(
-      () => started.loaded.store.session("sess-bb-1"),
-      (s) => s !== null,
-    );
     release();
     expect((await first).json).toMatchObject({ ok: true, sessionId: "sess-bb-1" });
-    expect(started.loaded.store.session("sess-bb-1")?.threadId).toBe("thr_bb");
     expect(started.loaded.store.sessionByThread("thr_two")).toBeNull();
     expect(started.loaded.store.claim("thr_two")).toBeNull();
     expect(creating).toHaveLength(1);
@@ -302,78 +350,17 @@ describe("bb linear session start", () => {
     expect(creating).toHaveLength(1);
   });
 
-  test("an unconfirmed start holds the issue, so its late webhook cannot reach another thread", async () => {
-    const world = worldWithHistory();
-    const linear = agentLinear({ fail: { AgentSessionCreateOnIssue: ["lost"] } });
-    const started = await start({ world, linear });
-    const lost = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
-    expect(lost.stdout + lost.stderr).toMatch(/session may exist on ENG-42/);
-    const other = await cli(started, ["ENG-42", "--thread", "thr_two", "--json"]);
-    expect(other.stdout + other.stderr).toMatch(
-      /bb thread thr_bb started a Linear session on ENG-42 that Linear has not confirmed yet/,
-    );
-    expect(started.loaded.store.claim("thr_two")).toBeNull();
-    await started.deliver(ownCreated("sess-bb-1"));
-    await waitFor(
-      () => started.loaded.store.session("sess-bb-1"),
-      (s) => s?.threadId === "thr_bb",
-    );
-    expect(linear.sessions).toHaveLength(1);
-  });
-
-  test("a create whose session bb holds for another thread reports failure, not success", async () => {
-    const world = worldWithHistory();
-    let deliverLater: ((body: string) => Promise<Response>) | null = null;
-    const linear = agentLinear({
-      // An automation's session on the same issue is announced first and adopted.
-      onSessionCreate: async () => {
-        await deliverLater!(ownCreated("sess-automation"));
-        await sleep(300);
-      },
-    });
-    const started = await start({ world, linear });
-    deliverLater = started.deliver;
+  test("a title carrying a credential is redacted before it is stored", async () => {
+    const marker = `ghp_${"Y".repeat(36)}`;
+    const linear = agentLinear({ issue: { title: `Rotate ${marker}` } });
+    const started = await start({ world: worldWithHistory(), linear });
     const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
-    expect(out.exitCode).not.toBe(0);
-    expect(out.stdout + out.stderr).toMatch(
-      /Linear created the session sess-bb-1 on ENG-42, but bb has this thread linked to another session/,
-    );
-    expect(started.loaded.store.session("sess-bb-1")).toBeNull();
-    expect(started.loaded.store.claim("thr_bb")).toBeNull();
-  });
-
-  test("a refused replacement keeps the thread's lost claim for its late webhook", async () => {
-    const started = await start({ world: worldWithHistory() });
-    const { store } = started.loaded;
-    const claim = (threadId: string, issueId: string, createdAt: number) => ({
-      threadId,
-      organizationId: "org-1",
-      issueId,
-      issueIdentifier: issueId === "issue-1" ? "ENG-42" : "ENG-7",
-      issueTitle: null,
-      teamKey: "ENG",
-      projectId: "proj_1",
-      environmentId: null,
-      threadUrl: null,
-      cursorSeq: 0,
-      createdAt,
-    });
-    expect(store.putClaim(claim("thr_a", "issue-1", 1), 0)).toEqual({ ok: true });
-    expect(store.putClaim(claim("thr_b", "issue-7", 2), 0)).toEqual({ ok: true });
-    // thr_a tries issue-7, which thr_b holds: refused, and its own claim stays.
-    expect(store.putClaim(claim("thr_a", "issue-7", 3), 0, true)).toMatchObject({
-      ok: false,
-      reason: "issue-claimed",
-    });
-    expect(store.claim("thr_a")).toMatchObject({ issueId: "issue-1", createdAt: 1 });
-    // Without replaceOwn the thread's claim is never overwritten.
-    expect(store.putClaim(claim("thr_a", "issue-1", 4), 0)).toEqual({
-      ok: false,
-      reason: "thread-claimed",
-    });
-    // Its own issue again: replaced in one step.
-    expect(store.putClaim(claim("thr_a", "issue-1", 5), 0, true)).toEqual({ ok: true });
-    expect(store.claim("thr_a")).toMatchObject({ issueId: "issue-1", createdAt: 5 });
+    expect(out.stdout).not.toContain(marker);
+    const stored = started.loaded.bb.storage
+      .database()
+      .prepare(`SELECT issue_title AS title FROM agent_sessions WHERE thread_id = 'thr_bb'`)
+      .get() as { title: string };
+    expect(stored.title).toBe("Rotate [redacted]");
   });
 
   test("an archived thread is refused", async () => {

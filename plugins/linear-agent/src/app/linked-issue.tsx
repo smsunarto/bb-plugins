@@ -64,11 +64,22 @@ type StateView =
 /**
  * The slot's view. The RPC failing (`query.error` before any value) and
  * Linear failing with no earlier state both read as unavailable, with a
- * retry; only a read in flight shows the placeholder.
+ * retry; only a read in flight shows the placeholder. A state kept from an
+ * earlier read reads as stale when the latest read failed, in Linear or in
+ * the RPC itself.
  */
 export function stateView(query: Pick<StateQuery, "data" | "error" | "isLoading">): StateView {
   const read = query.data;
-  if (read?.state != null) return { kind: "state", read: { ...read, state: read.state } };
+  if (read?.state != null) {
+    // The query keeps its last value when a refresh fails: that value is stale now.
+    if (query.error !== null) {
+      return {
+        kind: "state",
+        read: { state: read.state, stale: true, error: query.error.message },
+      };
+    }
+    return { kind: "state", read: { ...read, state: read.state } };
+  }
   if (read !== undefined && read.error !== null) return { kind: "unavailable", reason: read.error };
   if (query.error !== null && !query.isLoading) {
     return { kind: "unavailable", reason: query.error.message };
