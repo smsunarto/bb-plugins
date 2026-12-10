@@ -61,7 +61,7 @@ import {
   useNow,
 } from "./banner.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
-import { useStoredThreadState } from "./collapsed-storage.ts";
+import { createKeyedStore, useStoredThreadState } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -465,17 +465,8 @@ function Section({
  * panel tab when its layout changes, such as when its width crosses a
  * breakpoint, and an answer half-typed must not close under the user.
  */
-const openAsks = new Map<string, string>();
-const openListeners = new Set<() => void>();
-function setOpenAsk(captainId: string, key: string | null): void {
-  if (key === null) openAsks.delete(captainId);
-  else openAsks.set(captainId, key);
-  for (const listener of openListeners) listener();
-}
-function subscribeOpenAsks(listener: () => void): () => void {
-  openListeners.add(listener);
-  return () => openListeners.delete(listener);
-}
+const openAskStore = createKeyedStore<string | null>(null);
+const setOpenAsk = (captainId: string, key: string | null) => openAskStore.set(captainId, key);
 
 /**
  * The banner's answer controls on the Overview's 4px grid: an 8px inset around
@@ -485,9 +476,7 @@ function subscribeOpenAsks(listener: () => void): () => void {
 const OVERVIEW_ACTION = "py-2 leading-4";
 const OVERVIEW_OUTLINE_ACTION = "border-0 py-2 leading-4 inset-ring inset-ring-input";
 const OVERVIEW_OTHER = "gap-2";
-function useOpenAsk(captainId: string): string | null {
-  return useSyncExternalStore(subscribeOpenAsks, () => openAsks.get(captainId) ?? null);
-}
+const useOpenAsk = (captainId: string) => openAskStore.use(captainId);
 
 /**
  * The Needs you rows, past `NEEDS_YOU_CAP` folded behind `Show N more`; ship,

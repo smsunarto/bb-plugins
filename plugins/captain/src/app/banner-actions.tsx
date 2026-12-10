@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { z } from "zod";
 import { cn } from "@bb-plugins/ui/utils";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { createKeyedStore } from "./collapsed-storage.ts";
 import {
   BROWSER_PLUGIN_ID,
   browserSessionListSchema,
@@ -261,29 +262,16 @@ export type SessionNote = {
   opening?: boolean;
 };
 const NO_NOTE: SessionNote = {};
-const sessionNotes = new Map<string, SessionNote>();
-const noteListeners = new Set<() => void>();
+const sessionNoteStore = createKeyedStore<SessionNote>(NO_NOTE);
 
-function noteSession(sessionId: string, patch: SessionNote): void {
-  sessionNotes.set(sessionId, { ...sessionNotes.get(sessionId), ...patch });
-  for (const listener of noteListeners) listener();
-}
-
-function subscribeNotes(listener: () => void): () => void {
-  noteListeners.add(listener);
-  return () => noteListeners.delete(listener);
-}
+const noteSession = (sessionId: string, patch: SessionNote) =>
+  sessionNoteStore.update(sessionId, (current) => ({ ...current, ...patch }));
 
 /** Forget every session note; for tests. */
-export function clearSessionNotes(): void {
-  sessionNotes.clear();
-  for (const listener of noteListeners) listener();
-}
+export const clearSessionNotes = () => sessionNoteStore.clear();
 
 export function useSessionNote(sessionId: string | null): SessionNote {
-  return useSyncExternalStore(subscribeNotes, () =>
-    sessionId === null ? NO_NOTE : (sessionNotes.get(sessionId) ?? NO_NOTE),
-  );
+  return sessionNoteStore.useSelect((get) => (sessionId === null ? NO_NOTE : get(sessionId)));
 }
 
 /** A session as the banner last read it: open, ended, or not yet known (or unreadable). */
@@ -531,7 +519,7 @@ const ENDED_ON_OPEN = "Opened the thread beside this one, but its browser sessio
  * per session.
  */
 async function openBrowser(browser: BrowserSessionRef, ctx: DirectContext): Promise<void> {
-  if (sessionNotes.get(browser.sessionId)?.opening) return;
+  if (sessionNoteStore.get(browser.sessionId).opening) return;
   noteSession(browser.sessionId, { opening: true });
   ctx.navigate.toThread(browser.threadId, { split: true });
   try {
@@ -628,7 +616,7 @@ export function useReopen(
   const mutation = useRpcMutation({ contract: captainContract, method: "reopenBrowser" });
   if (browser === null || browser.threadId === captainId) return undefined;
   return () => {
-    if (sessionNotes.get(browser.sessionId)?.reopen !== undefined) return;
+    if (sessionNoteStore.get(browser.sessionId).reopen !== undefined) return;
     noteSession(browser.sessionId, { reopen: "pending" });
     void (async () => {
       try {

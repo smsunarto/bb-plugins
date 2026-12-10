@@ -8,7 +8,8 @@ import {
   experimental_Icon as Icon,
   experimental_useRpcMutation as useRpcMutation,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createKeyedStore } from "./collapsed-storage.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import {
@@ -71,26 +72,15 @@ export function useDefer(captainId: string) {
 }
 
 /**
- * Whether each Captain's Snoozed list is open in the Overview. Kept outside
- * the component, so the banner's `N later` can open it and a panel remount
- * keeps it.
+ * Whether each Captain's Snoozed list is open in the Overview, and any pending
+ * reveal requested by the banner's `N later` chip. Kept outside the component
+ * so a panel remount keeps it.
  */
-const snoozedOpen = new Map<string, boolean>();
-const snoozedListeners = new Set<() => void>();
-export function setSnoozedOpen(captainId: string, open: boolean): void {
-  snoozedOpen.set(captainId, open);
-  for (const listener of snoozedListeners) listener();
-}
-function subscribeSnoozed(listener: () => void): () => void {
-  snoozedListeners.add(listener);
-  return () => snoozedListeners.delete(listener);
-}
-export function useSnoozedOpen(captainId: string): boolean {
-  return useSyncExternalStore(subscribeSnoozed, () => snoozedOpen.get(captainId) ?? false);
-}
-
-/** Captains whose snoozed items something asked to show, such as the Later chip, until an Overview shows them. */
-const pendingReveals = new Set<string>();
+const snoozedStore = createKeyedStore<boolean>(false);
+const pendingRevealStore = createKeyedStore<boolean>(false);
+export const setSnoozedOpen = (captainId: string, open: boolean) =>
+  snoozedStore.set(captainId, open);
+export const useSnoozedOpen = (captainId: string) => snoozedStore.use(captainId);
 
 /**
  * Opens the Snoozed list and asks the Overview to expand Needs you around it.
@@ -98,17 +88,16 @@ const pendingReveals = new Set<string>();
  * opens the Overview tab.
  */
 export function revealSnoozed(captainId: string): void {
-  pendingReveals.add(captainId);
-  setSnoozedOpen(captainId, true);
+  pendingRevealStore.set(captainId, true);
+  snoozedStore.set(captainId, true);
 }
 
 /** Runs `onReveal` once for each pending `revealSnoozed` of this Captain, then clears it. */
 export function useOnRevealSnoozed(captainId: string, onReveal: () => void): void {
-  const pending = useSyncExternalStore(subscribeSnoozed, () => pendingReveals.has(captainId));
+  const pending = pendingRevealStore.use(captainId);
   useEffect(() => {
     if (!pending) return;
-    pendingReveals.delete(captainId);
-    for (const listener of snoozedListeners) listener();
+    pendingRevealStore.set(captainId, false);
     onReveal();
   }, [captainId, onReveal, pending]);
 }
