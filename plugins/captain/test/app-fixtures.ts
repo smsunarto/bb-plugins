@@ -316,7 +316,14 @@ export function renderCaptainBanner(
   }
   const slot = renderSlot(banner as never, {} as never, {
     experimental_rpcContract: captainContract,
-    composer: { scope: { kind: "thread", threadId: options.threadId ?? CAPTAIN } },
+    composer: {
+      scope: {
+        kind: "thread",
+        threadId: options.threadId ?? CAPTAIN,
+        projectId: options.context?.projectId ?? "proj_home",
+        environmentId: null,
+      },
+    },
     experimental_panel: { openTab: () => true },
     openUrl: options.openUrl ?? (() => true),
     rpc: buildBannerRpc(options) as never,

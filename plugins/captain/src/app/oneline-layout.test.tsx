@@ -115,7 +115,14 @@ const {
 const sdk = {
   experimental_rpcContract: captainContract,
   pluginId: "captain",
-  composer: { scope: { kind: "thread" as const, threadId: CAPTAIN } },
+  composer: {
+    scope: {
+      kind: "thread" as const,
+      threadId: CAPTAIN,
+      projectId: "proj_home",
+      environmentId: null,
+    },
+  },
   context: { projectId: "proj_home", threadId: CAPTAIN },
   experimental_panel: { openTab: () => true, selectTab: () => true },
   experimental_panelTabs: { open: true, selectedKey: "overview", tabs: [] },
