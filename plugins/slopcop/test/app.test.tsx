@@ -201,10 +201,10 @@ it("opens agent settings and flags them when a new rule has none", async () => {
   fireEvent.click(await slot.findByRole("button", { name: "New rule" }));
   fireEvent.change(slot.getByLabelText(/Rule name/), { target: { value: "New" } });
   fireEvent.change(slot.getByLabelText(/Repository/), { target: { value: "example/repo" } });
-  expect(slot.getByText("Not set: choose a project, workspace, model.")).toBeTruthy();
+  expect(slot.getByText("Not set: choose a project, folder, model.")).toBeTruthy();
   fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
   expect(
-    await slot.findByText("Choose a project, workspace and model in Agent settings."),
+    await slot.findByText("Choose a project, folder and model in Agent settings."),
   ).toBeTruthy();
   expect(slot.getByRole("button", { name: "Close agent settings" })).toBeTruthy();
 });

@@ -49,12 +49,12 @@ const permissionSchema = z.enum(["auto", "full", "accept-edits"]);
 function describeTarget(environment: unknown) {
   const target = targetSchema.safeParse(environment);
   let routing: ExperimentalProviderModelPickerRouting | undefined;
-  let label = environment ? "Saved workspace configuration" : "No workspace chosen";
+  let label = environment ? "Saved folder configuration" : "No folder chosen";
   if (target.success) {
     switch (target.data.type) {
       case "reuse":
         routing = { kind: "environment", environmentId: target.data.environmentId };
-        label = "Saved shared workspace";
+        label = "Saved shared folder";
         break;
       case "provider":
         routing = { kind: "host", hostId: target.data.machine.hostId };
@@ -63,7 +63,7 @@ function describeTarget(environment: unknown) {
       case "host":
         if (target.data.hostId) routing = { kind: "host", hostId: target.data.hostId };
         label =
-          target.data.workspace.type === "managed-worktree" ? "Fresh worktree" : "Saved workspace";
+          target.data.workspace.type === "managed-worktree" ? "Fresh worktree" : "Saved folder";
         break;
       case "project-default":
         label = "Project default";
@@ -126,7 +126,7 @@ export function ExecutionSettings({
   /** Prefix for control ids; the project picker is `${fieldId}-project`. */
   fieldId: string;
   value: ThreadRequest;
-  /** The saved rule's settings, whose workspace an unchanged project keeps. */
+  /** The saved rule's settings, whose folder an unchanged project keeps. */
   savedRequest: ThreadRequest | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -142,7 +142,7 @@ export function ExecutionSettings({
   const generation = useRef(0);
   const { routing, label } = describeTarget(value.environment);
   const targetLabel =
-    routing?.kind === "host" && ["Fresh worktree", "Saved workspace"].includes(label)
+    routing?.kind === "host" && ["Fresh worktree", "Saved folder"].includes(label)
       ? `${label} · ${machines.find((machine) => machine.id === routing.hostId)?.name ?? "Selected machine"}`
       : label;
   const project = projects.find((item) => item.id === value.projectId);
@@ -269,7 +269,7 @@ export function ExecutionSettings({
             </div>
             <div className="flex min-w-0 flex-col gap-1">
               <Label htmlFor={`${fieldId}-workspace`} className="text-xs font-medium">
-                Workspace
+                Folder
               </Label>
               <Select
                 value="saved"
@@ -310,7 +310,7 @@ export function ExecutionSettings({
           <p className="text-xs text-muted-foreground">
             {value.projectId
               ? "Saved checkout settings are preserved. Fresh worktrees create a separate checkout for each review."
-              : "Choose a project first. Workspace, model, and permissions depend on it."}
+              : "Choose a project first. Folder, model, and permissions depend on it."}
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex min-w-0 flex-col gap-1">
