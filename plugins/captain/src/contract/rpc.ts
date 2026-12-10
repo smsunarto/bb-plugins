@@ -9,23 +9,28 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  SECRET_STEP_STATUSES,
+  askIdSchema,
+  secretStepStateSchema,
   stepOutcomeSchema,
   stepProgressSchema,
-  stepsSchema,
 } from "./steps.ts";
-import { answerProblem, describeAnswerProblem } from "./ask-answer.ts";
+import { answerProblem, describeAnswerProblem, PLAN_FEEDBACK_MAX } from "./ask-answer.ts";
 import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
-import { BROWSER_SESSION_ID, checkLinkLabel, checkLinkUrl, LINK_URL_MAX } from "./link.ts";
-import { ASK_KINDS, NOTE_KINDS } from "./queue.ts";
-import { PLAN_FEEDBACK_MAX } from "./plan.ts";
+import { BROWSER_SESSION_ID, threadIdSchema } from "./link.ts";
+import {
+  askItemSchema,
+  blockedItemSchema,
+  deferFields,
+  healthItemSchema,
+  noteIdSchema,
+  noteItemSchema,
+  taskSessionSchema,
+} from "./queue.ts";
 import {
   shipDiffResultSchema,
-  shipPathSchema,
-  shipPreviewSchema,
-  shipReviewResultSchema,
   shipPullRequestLinkSchema,
+  shipReviewResultSchema,
   shipSourceControlLinkSchema,
 } from "./ship.ts";
 import {
@@ -38,153 +43,14 @@ import {
   routineViewSchema,
 } from "./routines.ts";
 
-const threadId = z.string().regex(/^thr_[A-Za-z0-9_-]+$/u);
-const askId = z.string().regex(/^a\d+$/u);
-const defer = { snoozedUntil: z.number().nullable(), skipOrder: z.number().nullable() };
-
-/** A banner link: checked again here, so no RPC reply can carry another scheme or host. */
-const itemLink = z
-  .object({
-    url: z
-      .string()
-      .max(LINK_URL_MAX)
-      .refine((url) => checkLinkUrl(url).ok, { message: "not an allowed banner link" }),
-    label: z.string().refine((label) => checkLinkLabel(label).ok, {
-      message: "not plain text of 1 to 24 columns",
-    }),
-    bbBrowser: z.boolean(),
-  })
-  .strict();
-
-const browserSession = z
-  .object({
-    sessionId: z.string().regex(BROWSER_SESSION_ID),
-    threadId,
-    hostId: z.string().min(1).max(160),
-    backend: z.enum(["desktop", "local"]),
-  })
-  .strict();
-
-/** A pending secret request's names and purpose; never a value. */
-const secretRequest = z
-  .object({
-    names: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)).min(1),
-    purpose: z.string().nullable(),
-    path: z.string().max(4_000).optional(),
-    count: z.number().int().positive().optional(),
-  })
-  .strict();
-
-/** The open steps ask and step a pending secret request is bound to. */
-const stepClaim = z.object({ askId, step: z.number().int().nonnegative() }).strict();
-/** A bound secret step's request, as the crew read last saw it by id. */
-const secretStepState = z
-  .object({
-    askId,
-    step: z.number().int().nonnegative(),
-    threadId: z.string(),
-    interaction: z.string(),
-    status: z.enum(SECRET_STEP_STATUSES),
-  })
-  .strict();
-
-/** A pending sudo approval's command, machine and purpose; never the password. */
-const sudoRequest = z
-  .object({
-    command: z.string().min(1).max(400),
-    host: z.string().max(200).nullable(),
-    purpose: z.string().max(400).nullable(),
-  })
-  .strict();
-
-const askItem = z
-  .object({
-    kind: z.literal("ask"),
-    key: z.string(),
-    id: askId,
-    askKind: z.enum(ASK_KINDS),
-    text: z.string(),
-    detail: z.string(),
-    options: z.array(z.string()),
-    optionDetails: z.array(z.string().nullable()).optional(),
-    task: z.string().nullable(),
-    since: z.number(),
-    answer: z.string().nullable(),
-    feedback: z.string().nullable().optional(),
-    head: z.string().nullable().optional(),
-    verdict: z.enum(["passed", "skipped"]).nullable().optional(),
-    shipPath: shipPathSchema.nullable().optional(),
-    ship: shipPreviewSchema.nullable().optional(),
-    messageSeq: z.number().int().nonnegative().nullable().optional(),
-    captainProjectId: z.string().min(1).nullable().optional(),
-    link: itemLink.nullable().optional(),
-    browser: browserSession.nullable().optional(),
-    steps: stepsSchema.optional(),
-    stepProgress: stepProgressSchema.optional(),
-    ...defer,
-  })
-  .strict();
-
-const healthItem = z
-  .object({
-    kind: z.literal("health"),
-    key: z.string(),
-    title: z.string(),
-    detail: z.string().nullable(),
-    task: z.string().nullable(),
-    since: z.number().nullable(),
-    action: z
-      .discriminatedUnion("kind", [
-        z.object({ kind: z.literal("retry-thread"), threadId }).strict(),
-        z.object({ kind: z.literal("retry-answer"), askId }).strict(),
-        z.object({ kind: z.literal("open-thread"), threadId }).strict(),
-      ])
-      .nullable(),
-    ...defer,
-  })
-  .strict();
-
-const noteId = z.string().regex(/^n\d+$/u);
-
-const noteItem = z
-  .object({
-    kind: z.literal("note"),
-    key: z.string(),
-    id: noteId,
-    noteKind: z.enum(NOTE_KINDS),
-    text: z.string(),
-    detail: z.string(),
-    task: z.string().nullable(),
-    since: z.number(),
-    messageSeq: z.number().int().nonnegative().nullable(),
-    captainProjectId: z.string().min(1).nullable(),
-    seenAt: z.number().nullable(),
-    expiresAt: z.number().nullable(),
-    link: itemLink.nullable().optional(),
-    browser: browserSession.nullable().optional(),
-    ...defer,
-  })
-  .strict();
-
-const blockedItem = z
-  .object({
-    kind: z.literal("blocked"),
-    key: z.string(),
-    threadId,
-    title: z.string(),
-    interactionKind: z.string(),
-    secret: secretRequest.nullable().optional(),
-    claim: stepClaim.nullable().optional(),
-    sudo: sudoRequest.nullable().optional(),
-    plan: z.string().nullable().optional(),
-    browser: browserSession.nullable().optional(),
-    formIndex: z.number().int().nonnegative().optional(),
-    task: z.string().nullable(),
-    role: z.string().nullable(),
-    since: z.number(),
-    ...defer,
-  })
-  .strict();
+const threadId = threadIdSchema;
+const askId = askIdSchema;
+const noteId = noteIdSchema;
+const defer = deferFields;
+const askItem = askItemSchema;
+const healthItem = healthItemSchema;
+const noteItem = noteItemSchema;
+const blockedItem = blockedItemSchema;
 
 export const asksTag = (captainId: string) => `asks:${captainId}`;
 export const crewTag = (captainId: string) => `crew:${captainId}`;
@@ -554,19 +420,9 @@ export const captainContract = defineRpcContract({
          * Open browser sessions of crew whose task has an open access ask or
          * blocker note without one: the banner shows them on that item.
          */
-        sessions: z
-          .array(
-            z
-              .object({
-                task: z.string(),
-                browser: browserSession,
-                replaces: z.array(z.string()).optional(),
-              })
-              .strict(),
-          )
-          .optional(),
+        sessions: z.array(taskSessionSchema).optional(),
         /** Each bound secret step's request status, read by its id; absent when none is bound. */
-        secretSteps: z.array(secretStepState).optional(),
+        secretSteps: z.array(secretStepStateSchema).optional(),
       })
       .strict(),
     tags: ({ captainId }) => [crewTag(captainId)],

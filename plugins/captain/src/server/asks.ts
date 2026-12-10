@@ -4,14 +4,12 @@ import {
   describeAnswerProblem,
   normalizeAnswer,
   trimAnswer,
-} from "../contract/ask-answer.ts";
-import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
-import {
   isPlanAnswer,
   PLAN_ANSWERS,
   PLAN_MAX_BYTES,
   planFeedbackProblem,
-} from "../contract/plan.ts";
+} from "../contract/ask-answer.ts";
+import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
   HOLD_ANSWER,

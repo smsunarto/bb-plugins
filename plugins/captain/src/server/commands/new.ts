@@ -4,7 +4,7 @@ import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
 import { DRIVE_FILES } from "../drive.ts";
-import { withCaptainLock } from "../captain-lock.ts";
+import { withCaptainLock } from "../deadline.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Repo } from "../store.ts";
 import {

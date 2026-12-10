@@ -1,8 +1,9 @@
+import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
 import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
 import { stripUnsafeText } from "../contract/link.ts";
-import { PLAN_MAX_BYTES } from "../contract/plan.ts";
+import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker } from "./output.ts";
@@ -35,60 +36,35 @@ export type CrewMetadata = {
 
 export const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 
-function nonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
-}
-
-function positiveInt(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : null;
-}
+const nonEmptyTrimmed = z.string().trim().min(1);
+const crewMetadataSchema = z.object({
+  captainId: nonEmptyTrimmed.startsWith("thr_"),
+  taskId: nonEmptyTrimmed,
+  taskKey: nonEmptyTrimmed.regex(CREW_TASK_KEY),
+  role: z.unknown().transform((v) => parseRole(v)),
+  rung: z
+    .unknown()
+    .transform((v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null)),
+  baseBranch: z
+    .unknown()
+    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null)),
+  restarts: z
+    .unknown()
+    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined)),
+});
 
 /** Parse Captain's `pluginMetadata.crew` object, or null when absent or invalid. */
 export function parseCrewMetadata(meta: Record<string, unknown> | undefined): CrewMetadata | null {
-  const raw = meta?.["crew"];
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const captainId = nonEmptyString(record["captainId"]);
-  const taskId = nonEmptyString(record["taskId"]);
-  const taskKey = nonEmptyString(record["taskKey"]);
-  const role = parseRole(record["role"]);
-  if (
-    captainId === null ||
-    !captainId.startsWith("thr_") ||
-    taskId === null ||
-    taskKey === null ||
-    !CREW_TASK_KEY.test(taskKey) ||
-    role === null
-  ) {
-    return null;
-  }
-  const restarts = nonEmptyString(record["restarts"]);
-  return {
-    captainId,
-    taskId,
-    taskKey,
-    role,
-    rung: positiveInt(record["rung"]),
-    baseBranch: nonEmptyString(record["baseBranch"]),
-    ...(restarts === null ? {} : { restarts }),
-  };
+  const parsed = crewMetadataSchema.safeParse(meta?.["crew"]);
+  if (!parsed.success || parsed.data.role === null) return null;
+  const { restarts, role, ...rest } = parsed.data;
+  return { ...rest, role, ...(restarts === undefined ? {} : { restarts }) };
 }
 
 /** Build the `pluginMetadata` payload written on crew spawn or adoption. */
 export function crewMetadataPayload(meta: CrewMetadata): { crew: CrewMetadata } {
-  return {
-    crew: {
-      captainId: meta.captainId,
-      taskId: meta.taskId,
-      taskKey: meta.taskKey,
-      role: meta.role,
-      rung: meta.rung,
-      baseBranch: meta.baseBranch,
-      ...(meta.restarts === undefined ? {} : { restarts: meta.restarts }),
-    },
-  };
+  const { restarts, ...rest } = meta;
+  return { crew: { ...rest, ...(restarts === undefined ? {} : { restarts }) } };
 }
 
 export type CrewThread = {

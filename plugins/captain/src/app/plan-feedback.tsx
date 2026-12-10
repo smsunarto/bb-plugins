@@ -11,7 +11,7 @@ import { surface } from "@bb-plugins/ui/surface";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { cn } from "@bb-plugins/ui/utils";
 import { useId, useState, type KeyboardEvent } from "react";
-import { PLAN_FEEDBACK_MAX } from "../contract/plan.ts";
+import { PLAN_FEEDBACK_MAX } from "../contract/ask-answer.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 
 const EMPTY = "Say what should change before sending.";

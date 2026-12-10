@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { createKeyedLock, errorMessage, httpStatus } from "./deadline.ts";
 import type { Captain, Registry } from "./registry.ts";
 import type { RepoFolder, Store } from "./store.ts";
 
@@ -60,61 +61,40 @@ export function captainSlug(name: string): string {
   return slug === "" ? "captain" : slug.slice(0, 60);
 }
 
-/** One allocation at a time in this server, so two Captains named alike never race for one folder. */
-let allocating: Promise<unknown> = Promise.resolve();
+const withAllocateLock = createKeyedLock();
 
-async function hasEntries(path: string): Promise<boolean> {
-  try {
-    return (await readdir(path)).length > 0;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Create the Captain's own project in a folder no bb project uses yet. bb
- * returns the existing project for a path it already has, so the folder is
- * chosen from what `projects.list` shows on this machine, skipping a folder
- * with files in it, as `<slug>`, `<slug>-2`, …; a create that still returns a
- * project this call did not make is skipped too.
- */
 export function ensureCaptainProject(
   deps: Pick<ProjectDeps, "bb" | "captainsDir" | "store">,
   args: { name: string; hostId: string },
 ): Promise<CaptainProject> {
-  const run = allocating.then(() => allocate(deps, args));
-  allocating = run.catch(() => undefined);
-  return run;
-}
-
-async function allocate(
-  deps: Pick<ProjectDeps, "bb" | "captainsDir" | "store">,
-  args: { name: string; hostId: string },
-): Promise<CaptainProject> {
-  const projects = (await deps.bb.sdk.projects.list()) as ProjectWithSources[];
-  // Every project bb lists, and every Captain's home, archived ones included.
-  const known = new Set([
-    ...projects.map((project) => project.id),
-    ...deps.store.allCaptains().map((captain) => captain.homeProjectId),
-  ]);
-  const used = new Set(
-    projects.flatMap((project) => (project.sources ?? []).map((source) => source.path)),
-  );
-  const name = captainProjectName(args.name);
-  const slug = captainSlug(args.name);
-  for (let n = 1; n <= 100; n += 1) {
-    const path = join(deps.captainsDir, n === 1 ? slug : `${slug}-${n}`);
-    if (used.has(path) || (await hasEntries(path))) continue;
-    await mkdir(path, { recursive: true });
-    const project = (await deps.bb.sdk.projects.create({
-      name,
-      source: { type: "local_path", hostId: args.hostId, path },
-    })) as ProjectWithSources;
-    // Someone else's project at this path, made since the list: not ours to take.
-    if (known.has(project.id) || project.name !== name) continue;
-    return { projectId: project.id, path, source: sourceOn(project, args.hostId) };
-  }
-  throw new Error(`no free folder for ${args.name} under ${deps.captainsDir}`);
+  return withAllocateLock("allocate", async () => {
+    const projects = (await deps.bb.sdk.projects.list()) as ProjectWithSources[];
+    const known = new Set([
+      ...projects.map((project) => project.id),
+      ...deps.store.allCaptains().map((captain) => captain.homeProjectId),
+    ]);
+    const used = new Set(
+      projects.flatMap((project) => (project.sources ?? []).map((source) => source.path)),
+    );
+    const name = captainProjectName(args.name);
+    const slug = captainSlug(args.name);
+    for (let n = 1; n <= 100; n += 1) {
+      const path = join(deps.captainsDir, n === 1 ? slug : `${slug}-${n}`);
+      const hasFiles = await readdir(path).then(
+        (entries) => entries.length > 0,
+        () => false,
+      );
+      if (used.has(path) || hasFiles) continue;
+      await mkdir(path, { recursive: true });
+      const project = (await deps.bb.sdk.projects.create({
+        name,
+        source: { type: "local_path", hostId: args.hostId, path },
+      })) as ProjectWithSources;
+      if (known.has(project.id) || project.name !== name) continue;
+      return { projectId: project.id, path, source: sourceOn(project, args.hostId) };
+    }
+    throw new Error(`no free folder for ${args.name} under ${deps.captainsDir}`);
+  });
 }
 
 /** The project's source on a machine, or null when it has none there. */
@@ -144,29 +124,8 @@ async function captainSource(
   );
 }
 
-/** A repo's checkout on the Captain's machine, or a warning naming why it has none. */
-async function repoCheckout(
-  deps: Pick<ProjectDeps, "bb">,
-  bbProjectId: string,
-  hostId: string,
-  projects?: readonly ProjectWithSources[],
-): Promise<{ path: string } | { warning: string }> {
-  const listed = projects ?? ((await deps.bb.sdk.projects.list()) as ProjectWithSources[]);
-  const project = listed.find((each) => each.id === bbProjectId);
-  const source = project === undefined ? null : sourceOn(project, hostId);
-  if (source === null) {
-    return {
-      warning: `${project?.name ?? bbProjectId} has no checkout on the bb server's machine; no folder added`,
-    };
-  }
-  return { path: source.path };
-}
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
 const isDuplicate = (error: unknown) =>
-  (error as { status?: number; code?: string | null }).status === 409 &&
-  (error as { code?: string | null }).code === DUPLICATE_FOLDER;
+  httpStatus(error) === 409 && (error as { code?: string | null }).code === DUPLICATE_FOLDER;
 
 /** Add folders to one source of a Captain's project; a path bb already lists counts as added. */
 async function addFolders(
@@ -185,9 +144,8 @@ async function addFolders(
       await folders.add({ projectId, sourceId: source.id, path });
       listed.add(path);
     } catch (error) {
-      // Only bb's duplicate code means it is there; its folder limit is a 409 as well.
       if (isDuplicate(error)) listed.add(path);
-      else warnings.push(`folder ${path} not added: ${message(error)}`);
+      else warnings.push(`folder ${path} not added: ${errorMessage(error)}`);
     }
   }
   return { listed, warnings };
@@ -223,21 +181,11 @@ export async function removeFolder(
     if (found !== undefined) await folders.remove({ projectId, sourceId, folderId: found.id });
     return { removed: true, warning: null };
   } catch (error) {
-    // bb answers 404 for a source (or project) it deleted, and its folders went with it.
-    if (statusOf(error) === 404) return { removed: true, warning: null };
-    return failed(message(error));
+    if (httpStatus(error) === 404) return { removed: true, warning: null };
+    return failed(errorMessage(error));
   }
 }
 
-/**
- * Converge a Captain's project folders: its Drive, then each repo's checkout
- * on the Captain's machine, recording each repo's folder and source so `repo
- * remove` takes off exactly that one. When a repo's checkout moved, the old
- * recorded folder is removed before the new one is recorded. The Drive needs
- * no project list: a list that fails still adds it. A Captain in the shared
- * project gets none, since every Captain there would see them. Never throws:
- * returns warnings.
- */
 export async function syncCaptainFolders(
   deps: ProjectDeps,
   captain: Pick<Captain, "threadId" | "homeProjectId" | "ownProject" | "repos">,
@@ -245,9 +193,7 @@ export async function syncCaptainFolders(
     hostId: string;
     driveDir?: string | null;
     drive?: boolean;
-    /** The project's source when the caller already has it, saving a read. */
     source?: ProjectSource | null;
-    /** `projects.list` when the caller already read it. */
     projects?: readonly ProjectWithSources[];
   },
 ): Promise<string[]> {
@@ -256,11 +202,15 @@ export async function syncCaptainFolders(
   if (folders === null) return [`folders not added: ${NO_FOLDERS}`];
   const warnings: string[] = [];
   try {
-    const drive =
-      options.drive === false ? [] : drivePath(deps, captain.threadId, options, warnings);
+    const drive: string[] = [];
+    if (options.drive !== false) {
+      const dir = options.driveDir ?? deps.registry.driveDir(captain.threadId);
+      if (dir !== null) drive.push(dir);
+      else warnings.push("Drive folder not added: thread storage is not known yet");
+    }
     const projects =
-      captain.repos.length > 0 ? await projectList(deps, options.projects, warnings) : null;
-    const repoPaths = await repoFolderPaths(deps, captain, options.hostId, projects, warnings);
+      captain.repos.length > 0 ? await listProjects(deps.bb, options.projects, warnings) : null;
+    const repoPaths = collectRepoPaths(captain.repos, options.hostId, projects, warnings);
     const source = await captainSource(deps, captain.homeProjectId, options.hostId, {
       known: options.source,
       projects,
@@ -287,62 +237,45 @@ export async function syncCaptainFolders(
       deps.store.setRepoFolder(captain.threadId, bbProjectId, { path, sourceId: source.id });
     }
   } catch (error) {
-    warnings.push(`folders not synced: ${message(error)}`);
+    warnings.push(`folders not synced: ${errorMessage(error)}`);
   }
   return warnings;
 }
 
-function drivePath(
-  deps: ProjectDeps,
-  captainId: string,
-  options: { driveDir?: string | null },
-  warnings: string[],
-): string[] {
-  const drive = options.driveDir ?? deps.registry.driveDir(captainId);
-  if (drive !== null) return [drive];
-  warnings.push("Drive folder not added: thread storage is not known yet");
-  return [];
-}
-
-/** The caller's project list, else a fresh one; null with a warning when bb cannot list them. */
-async function projectList(
-  deps: Pick<ProjectDeps, "bb">,
+async function listProjects(
+  bb: Pick<BbPluginApi, "sdk">,
   given: readonly ProjectWithSources[] | undefined,
   warnings: string[],
 ): Promise<readonly ProjectWithSources[] | null> {
   if (given !== undefined) return given;
   try {
-    return (await deps.bb.sdk.projects.list()) as ProjectWithSources[];
+    return (await bb.sdk.projects.list()) as ProjectWithSources[];
   } catch (error) {
-    warnings.push(`repo folders not synced: ${message(error)}`);
+    warnings.push(`repo folders not synced: ${errorMessage(error)}`);
     return null;
   }
 }
 
-/** Each repo's checkout path on the Captain's machine, by bb project id. */
-async function repoFolderPaths(
-  deps: ProjectDeps,
-  captain: Pick<Captain, "repos">,
+function collectRepoPaths(
+  repos: Captain["repos"],
   hostId: string,
   projects: readonly ProjectWithSources[] | null,
   warnings: string[],
-): Promise<Map<string, string>> {
+): Map<string, string> {
   const paths = new Map<string, string>();
   if (projects === null) return paths;
-  for (const repo of captain.repos) {
-    const checkout = await repoCheckout(deps, repo.bbProjectId, hostId, projects);
-    if ("warning" in checkout) warnings.push(checkout.warning);
-    else paths.set(repo.bbProjectId, checkout.path);
+  for (const repo of repos) {
+    const project = projects.find((each) => each.id === repo.bbProjectId);
+    const found = project === undefined ? null : sourceOn(project, hostId);
+    if (found === null) {
+      warnings.push(
+        `${project?.name ?? repo.bbProjectId} has no checkout on the bb server's machine; no folder added`,
+      );
+    } else paths.set(repo.bbProjectId, found.path);
   }
   return paths;
 }
 
-/**
- * A repo whose checkout moved: its recorded folder is removed, and its record
- * cleared, before the new one is added, so an unconfirmed removal never leaves
- * two writable folders with one record. Returns a warning, keeping the record
- * and adding nothing, when bb does not confirm the removal.
- */
 async function dropMovedFolder(
   deps: ProjectDeps,
   captain: Pick<Captain, "threadId" | "homeProjectId">,

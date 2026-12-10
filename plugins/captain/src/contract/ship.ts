@@ -344,34 +344,38 @@ export function buildShipLinks(input: {
   };
 }
 
+const shipCommonFields = {
+  path: shipPathSchema.nullable(),
+  head: z.string().regex(FULL_SHA_RE),
+  targetBranch: z.string().min(1),
+  pr: shipPullRequestSchema.nullable(),
+  verdict: z.enum(["passed", "skipped"]).nullable(),
+  reviewRounds: z.number().int().nonnegative().nullable(),
+  commitsTruncated: z.boolean(),
+  filesTruncated: z.boolean(),
+  totalAdditions: z.number().int().nonnegative(),
+  totalDeletions: z.number().int().nonnegative(),
+  checks: shipChecksSchema,
+  checksCapturedAt: z.number().nullable(),
+  checksStale: z.boolean(),
+  headMoved: shipHeadMovedSchema.nullable(),
+  unavailableReason: z.string().nullable(),
+  diffAvailable: z.boolean(),
+  /** Deterministic Source Control `ChangeKey` for a PR ship ask, when derivable. */
+  sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
+  /** Whole task title captured at `verdict --ship` time for truncated ship titles. */
+  taskTitle: z.string().optional(),
+};
+
 export const shipSummarySchema = z
   .object({
-    path: shipPathSchema.nullable(),
-    head: z.string().regex(FULL_SHA_RE),
+    ...shipCommonFields,
     mergeBase: z.string().regex(FULL_SHA_RE).nullable(),
-    targetBranch: z.string().min(1),
     repo: safeRepoSchema.nullable(),
     crewBranch: z.string().nullable(),
-    pr: shipPullRequestSchema.nullable(),
-    verdict: z.enum(["passed", "skipped"]).nullable(),
-    reviewRounds: z.number().int().nonnegative().nullable(),
     note: z.string().nullable(),
     commits: z.array(shipCommitSchema),
-    commitsTruncated: z.boolean(),
     files: z.array(shipFileSchema),
-    filesTruncated: z.boolean(),
-    totalAdditions: z.number().int().nonnegative(),
-    totalDeletions: z.number().int().nonnegative(),
-    checks: shipChecksSchema,
-    checksCapturedAt: z.number().nullable(),
-    checksStale: z.boolean(),
-    headMoved: shipHeadMovedSchema.nullable(),
-    unavailableReason: z.string().nullable(),
-    diffAvailable: z.boolean(),
-    /** Deterministic Source Control `ChangeKey` for a PR ship ask, when derivable. */
-    sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
-    /** Whole task title captured at `verdict --ship` time for truncated ship titles. */
-    taskTitle: z.string().optional(),
   })
   .strict();
 export type ShipSummary = z.infer<typeof shipSummarySchema>;
@@ -379,56 +383,35 @@ export type ShipSummary = z.infer<typeof shipSummarySchema>;
 /** Slim ship preview carried on `asks` queue items without the full commits/files arrays. */
 export const shipPreviewSchema = z
   .object({
-    path: shipPathSchema.nullable(),
-    head: z.string().regex(FULL_SHA_RE),
-    targetBranch: z.string().min(1),
-    pr: shipPullRequestSchema.nullable(),
-    verdict: z.enum(["passed", "skipped"]).nullable(),
-    reviewRounds: z.number().int().nonnegative().nullable(),
+    ...shipCommonFields,
     commitCount: z.number().int().nonnegative(),
-    commitsTruncated: z.boolean(),
     fileCount: z.number().int().nonnegative(),
-    filesTruncated: z.boolean(),
-    totalAdditions: z.number().int().nonnegative(),
-    totalDeletions: z.number().int().nonnegative(),
-    checks: shipChecksSchema,
-    checksCapturedAt: z.number().nullable(),
-    checksStale: z.boolean(),
-    headMoved: shipHeadMovedSchema.nullable(),
-    unavailableReason: z.string().nullable(),
-    diffAvailable: z.boolean(),
     repo: safeRepoSchema.nullable().optional(),
     crewBranch: z.string().nullable().optional(),
-    sourceControlKey: z.string().min(1).max(2048).nullable().optional(),
-    taskTitle: z.string().optional(),
   })
   .strict();
 export type ShipPreview = z.infer<typeof shipPreviewSchema>;
 
 export function toShipPreview(summary: ShipSummary): ShipPreview {
+  const {
+    commits,
+    files,
+    mergeBase: _,
+    note: __,
+    repo,
+    crewBranch,
+    sourceControlKey,
+    taskTitle,
+    ...rest
+  } = summary;
   return {
-    path: summary.path,
-    head: summary.head,
-    targetBranch: summary.targetBranch,
-    pr: summary.pr,
-    verdict: summary.verdict,
-    reviewRounds: summary.reviewRounds,
-    commitCount: summary.commits.length,
-    commitsTruncated: summary.commitsTruncated,
-    fileCount: summary.files.length,
-    filesTruncated: summary.filesTruncated,
-    totalAdditions: summary.totalAdditions,
-    totalDeletions: summary.totalDeletions,
-    checks: summary.checks,
-    checksCapturedAt: summary.checksCapturedAt,
-    checksStale: summary.checksStale,
-    headMoved: summary.headMoved,
-    unavailableReason: summary.unavailableReason,
-    diffAvailable: summary.diffAvailable,
-    ...(summary.repo === null ? {} : { repo: summary.repo }),
-    ...(summary.crewBranch === null ? {} : { crewBranch: summary.crewBranch }),
-    ...(summary.sourceControlKey == null ? {} : { sourceControlKey: summary.sourceControlKey }),
-    ...(summary.taskTitle === undefined ? {} : { taskTitle: summary.taskTitle }),
+    ...rest,
+    commitCount: commits.length,
+    fileCount: files.length,
+    ...(repo === null ? {} : { repo }),
+    ...(crewBranch === null ? {} : { crewBranch }),
+    ...(sourceControlKey == null ? {} : { sourceControlKey }),
+    ...(taskTitle === undefined ? {} : { taskTitle }),
   };
 }
 
@@ -450,14 +433,8 @@ export function isShipCaution(
   );
 }
 
-export const shipFilePatchSchema = z
-  .object({
-    path: z.string(),
-    previousPath: z.string().nullable(),
-    status: z.enum(SHIP_FILE_STATUSES),
-    additions: z.number().int().nonnegative(),
-    deletions: z.number().int().nonnegative(),
-    binary: z.boolean(),
+export const shipFilePatchSchema = shipFileSchema
+  .extend({
     patch: z.string().nullable(),
     truncated: z.boolean(),
     unavailableReason: z.string().nullable(),

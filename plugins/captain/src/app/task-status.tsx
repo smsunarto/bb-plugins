@@ -7,7 +7,7 @@ import {
   sourceControlLinkTitle,
   type ShipPullRequestLink,
 } from "../contract/ship.ts";
-import { crewWaitingOn } from "../contract/crew-activity.ts";
+import { crewWaitingOn } from "../contract/queue.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./pr-link.tsx";
 import { CrewClock } from "./elapsed.tsx";

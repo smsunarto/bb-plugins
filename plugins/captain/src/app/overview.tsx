@@ -71,7 +71,7 @@ import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
 import { PlanFeedback } from "./plan-feedback.tsx";
-import { PLAN_CHANGES } from "../contract/plan.ts";
+import { PLAN_CHANGES } from "../contract/ask-answer.ts";
 import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 import { ClockLive } from "./elapsed.tsx";

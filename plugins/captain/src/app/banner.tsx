@@ -50,10 +50,12 @@ import {
   answerProblem,
   characters,
   normalizeAnswer,
+  PLAN_APPROVE,
+  PLAN_CHANGES,
+  PLAN_HOLD,
 } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
-import { PLAN_APPROVE, PLAN_CHANGES, PLAN_HOLD } from "../contract/plan.ts";
 import { PlanFeedback } from "./plan-feedback.tsx";
 import { foldClaimedSecrets } from "../contract/steps.ts";
 import { surface } from "@bb-plugins/ui/surface";

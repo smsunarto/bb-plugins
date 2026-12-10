@@ -248,14 +248,7 @@ function completePrefix(bytes: Uint8Array): string {
 function readHead(path: string, maxBytes: number, cut = false): string {
   const fd = openSync(path, "r");
   try {
-    const buffer = Buffer.alloc(maxBytes);
-    let length = 0;
-    while (length < maxBytes) {
-      const read = readSync(fd, buffer, length, maxBytes - length, null);
-      if (read === 0) break;
-      length += read;
-    }
-    const head = buffer.subarray(0, length);
+    const head = readInto(fd, Buffer.alloc(maxBytes));
     return cut ? completePrefix(head) : head.toString("utf8");
   } finally {
     closeSync(fd);
