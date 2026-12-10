@@ -740,63 +740,15 @@ export function notePermissionRefused(
   load(sdk, routing, providerId, { revalidate: true });
 }
 
-type ThreadLookup =
-  | { status: "pending" }
-  | { status: "failed"; failedAt: number; failures: number }
-  | { status: "ready"; environmentId: string | null };
-
-/** Thread → environment. A failed read is retried on the next ask instead of guessing a machine. */
-const threadLookups = new Map<string, ThreadLookup>();
-/** Environment → machine, from the thread lookups, so a machine's change reaches its threads. */
+/** Environment → machine, so a machine's change reaches the composers on it. */
 const environmentHosts = new Map<string, string>();
 
-/** Threads being read again while what was read before stays in use. */
-const rereading = new Set<string>();
-
 /**
- * Reads a thread's environment. `refresh` re-reads a thread that had no environment yet, which
- * it may get once provisioned.
+ * A thread composer reads the machine of the environment bb names in its scope, or bb's primary
+ * machine while the thread has none. bb updates the scope when the thread gets an environment.
  */
-function resolveThread(sdk: PluginBrowserBbSdk, threadId: string, refresh = false) {
-  const current = threadLookups.get(threadId);
-  if (current?.status === "pending" || rereading.has(threadId)) return;
-  if (current?.status === "ready" && (current.environmentId !== null || !refresh)) return;
-  const failures = current?.status === "failed" ? current.failures : 0;
-  if (current?.status !== "ready") threadLookups.set(threadId, { status: "pending" });
-  else rereading.add(threadId);
-  Promise.resolve()
-    .then(() =>
-      sdk.threads.get({
-        threadId,
-        include: "environment",
-        signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
-      }),
-    )
-    .then((thread) => {
-      const hostId = "environment" in thread ? thread.environment?.hostId : undefined;
-      if (thread.environmentId && hostId) environmentHosts.set(thread.environmentId, hostId);
-      threadLookups.set(threadId, { status: "ready", environmentId: thread.environmentId ?? null });
-      return notify();
-    })
-    .catch(() => {
-      if (threadLookups.get(threadId)?.status === "pending") {
-        threadLookups.set(threadId, {
-          status: "failed",
-          failedAt: Date.now(),
-          failures: failures + 1,
-        });
-      }
-      notify();
-    })
-    .finally(() => rereading.delete(threadId));
-}
-
-function threadRouting(threadId: string): CatalogRouting | null {
-  const lookup = threadLookups.get(threadId);
-  if (lookup?.status !== "ready") return null;
-  return lookup.environmentId
-    ? { kind: "environment", environmentId: lookup.environmentId }
-    : { kind: "primary" };
+function threadRouting(environmentId: string | null): CatalogRouting {
+  return environmentId ? { kind: "environment", environmentId } : { kind: "primary" };
 }
 
 function newThreadRouting(selection: ComposerSelection | null): CatalogRouting {
@@ -819,22 +771,15 @@ function newThreadRouting(selection: ComposerSelection | null): CatalogRouting {
   }
 }
 
-/** Resolves the composer's catalog routing; null while a thread's environment is unknown. */
-export function useCatalogRouting(
-  composer: PluginComposerApi,
-  enabled: boolean,
-): CatalogRouting | null {
-  const sdk = useSdk();
-  const threadId =
-    composer.scope.kind === "new-thread" || !enabled ? null : composer.scope.threadId;
-  useSyncExternalStore(subscribe, () => version);
-  useEffect(() => {
-    if (threadId !== null) resolveThread(sdk, threadId);
-  }, [sdk, threadId]);
+/** Resolves the composer's catalog routing. */
+export function useCatalogRouting(composer: PluginComposerApi, enabled: boolean): CatalogRouting {
+  const { scope } = composer;
   const routing =
-    threadId === null ? newThreadRouting(composer.selection) : threadRouting(threadId);
-  // Keyed by value, so unrelated store updates do not look like a routing change.
-  const key = routing ? routingKey(routing) : null;
+    scope.kind === "new-thread" || !enabled
+      ? newThreadRouting(composer.selection)
+      : threadRouting(scope.environmentId);
+  // Keyed by value, so a composer update that keeps the routing does not look like a change.
+  const key = routingKey(routing);
   // oxlint-disable-next-line react/exhaustive-deps -- `key` identifies `routing` by value.
   return useMemo(() => routing, [key]);
 }
@@ -872,36 +817,31 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
   const { providers: directory } = useProviders();
   const routing = useCatalogRouting(composer, enabled);
   const selectedProviderId = enabled ? (composer.selection?.providerId ?? null) : null;
-  const threadId = composer.scope.kind === "new-thread" ? null : composer.scope.threadId;
   useSyncExternalStore(subscribe, () => version);
   const known = listedProviders(routing, selectedProviderId);
   const providers = known ?? NO_PROVIDERS;
 
   // The selected provider's read carries the machine's provider list, watched for changes.
   useEffect(
-    () => (routing && selectedProviderId ? watchRead(sdk, routing, selectedProviderId) : undefined),
+    () => (selectedProviderId ? watchRead(sdk, routing, selectedProviderId) : undefined),
     [sdk, routing, selectedProviderId],
   );
 
-  // Only a failed read leaves the machine unknown; while it is pending, the machine is coming.
-  const lookup = threadId === null ? undefined : threadLookups.get(threadId);
-  const lookupFailed = lookup?.status === "failed";
-
-  useRetry(sdk, enabled ? routing : null, enabled ? threadId : null, selectedProviderId);
+  useRetry(sdk, enabled ? routing : null, selectedProviderId);
 
   return {
     providers,
     providersKnown: known !== null,
     pickable: (providerId) =>
-      routing && providers.some((provider) => provider.id === providerId)
+      providers.some((provider) => provider.id === providerId)
         ? pickableModels(catalogs.get(catalogKey(routing, providerId)) ?? LOADING)
         : NO_MODELS,
     describe: (providerId) =>
       providers.find((provider) => provider.id === providerId) ??
       directory.find((provider) => provider.id === providerId),
     catalogFor: (providerId) => {
-      const own = routing ? catalogs.get(catalogKey(routing, providerId)) : undefined;
-      if ((own && own.status !== "loading") || lookupFailed) return own ?? LOADING;
+      const own = catalogs.get(catalogKey(routing, providerId));
+      if (own && own.status !== "loading") return own;
       // Until this machine's list arrives, draw the pickers from the provider's last list, so a
       // composer that just opened, such as a thread's after the new-thread page sends, keeps
       // them. That list may be another machine's, so it is only shown: `borrowed` keeps the
@@ -909,11 +849,9 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
       const borrowed = lastListed.get(providerId);
       return borrowed ? { status: "loading", models: borrowed, borrowed: true } : LOADING;
     },
-    revision: `${routing ? routingKey(routing) : "pending"}|${epoch}|${providers.map((p) => p.id).join(",")}`,
+    revision: `${routingKey(routing)}|${epoch}|${providers.map((p) => p.id).join(",")}`,
     loadAll: (options) => {
       if (!enabled) return;
-      if (threadId !== null) resolveThread(sdk, threadId, true);
-      if (!routing) return;
       // The selected provider's read also lists the machine's providers, offered or not yet.
       const ids = new Set(providers.map((provider) => provider.id));
       if (selectedProviderId) ids.add(selectedProviderId);
@@ -932,26 +870,20 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
 function useRetry(
   sdk: PluginBrowserBbSdk,
   routing: CatalogRouting | null,
-  threadId: string | null,
   selectedProviderId: string | null,
 ) {
-  const lookup = threadId === null ? undefined : threadLookups.get(threadId);
   const selectedCatalog =
     routing && selectedProviderId
       ? catalogs.get(catalogKey(routing, selectedProviderId))
       : undefined;
   const nextRetryAt =
-    lookup?.status === "failed"
-      ? retryAt(lookup.failedAt, lookup.failures)
-      : selectedCatalog?.status === "error"
-        ? retryAt(selectedCatalog.fetchedAt, selectedCatalog.failures)
-        : null;
+    selectedCatalog?.status === "error"
+      ? retryAt(selectedCatalog.fetchedAt, selectedCatalog.failures)
+      : null;
   useEffect(() => {
     if (nextRetryAt === null) return;
     const retry = () => {
-      if (threadId !== null && threadLookups.get(threadId)?.status === "failed") {
-        resolveThread(sdk, threadId);
-      } else if (routing && selectedProviderId) {
+      if (routing && selectedProviderId) {
         load(sdk, routing, selectedProviderId, { retryErrors: true });
       }
     };
@@ -969,7 +901,7 @@ function useRetry(
       clearTimeout(timer);
       if (visibilityListener) document.removeEventListener("visibilitychange", visibilityListener);
     };
-  }, [sdk, routing, selectedProviderId, threadId, nextRetryAt]);
+  }, [sdk, routing, selectedProviderId, nextRetryAt]);
 }
 
 /**
@@ -1027,10 +959,8 @@ export function forgetCatalogs(): void {
   eligibility.clear();
   epoch = 0;
   readSeq = 0;
-  rereading.clear();
   inFlight.clear();
   rerun.clear();
-  threadLookups.clear();
   environmentHosts.clear();
   pendingEnvironments.clear();
   primaryHost.hostId = null;

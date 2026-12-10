@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bb,
   openThread,
+  publish,
   renderControl,
   resetFakeComposer,
   setControl,
@@ -224,6 +225,9 @@ describe("ComposerPermissionControl's machine limit", () => {
       ["b", "linux"],
       ["c", "mac"],
     ]);
+    // bb names each thread's environment in its composer scope.
+    bb.environmentOf = (threadId) => `env-${server.threadHosts.get(threadId)}`;
+    publish();
     bb.defaults.set("c", "auto");
     server.disconnected = new Set();
     server.signedOut = new Set();

@@ -39,6 +39,8 @@ export const bb = {
   connection: null as null | ((state: ConnectionState) => void),
   connectionState: "connected" as ConnectionState,
   calls: [] as ComposerSelection[],
+  /** The environment bb names in a thread composer's scope; null while the thread has none. */
+  environmentOf: (_threadId: string): string | null => null,
   composer: null as PluginComposerApi | null,
   listeners: new Set<() => void>(),
 };
@@ -53,7 +55,9 @@ function makeComposer(): PluginComposerApi {
   return {
     key: threadId === null ? "new-thread" : `thread:${threadId}`,
     scope:
-      threadId === null ? { kind: "new-thread", projectId: "p" } : { kind: "thread", threadId },
+      threadId === null
+        ? { kind: "new-thread", projectId: "p" }
+        : { kind: "thread", threadId, projectId: "p", environmentId: bb.environmentOf(threadId) },
     selection: { providerId: "claude-code", model: "opus", permissionMode: bb.mode },
     setSelection: async (requested: ComposerSelection) => {
       bb.calls.push(requested);
@@ -147,6 +151,7 @@ export function resetFakeComposer(refuses: readonly PermissionMode[] = []) {
   bb.refuses = new Set(refuses);
   bb.hold = null;
   bb.calls = [];
+  bb.environmentOf = () => null;
   bb.deleted = new Map();
   bb.turns = new Map();
   bb.connectionState = "connected";
