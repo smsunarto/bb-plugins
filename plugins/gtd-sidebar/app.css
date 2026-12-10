@@ -347,6 +347,82 @@
   z-index: 3;
   background: var(--sidebar);
 }
+/* A shelf header the next shelf pushes out fades its label before the
+   list's top edge cuts a glyph, rather than leaving half a word under bb's
+   nav (BBP-328). Linear fades whatever reaches its sidebar's top edge; here
+   a pinned header is that edge, so only the header leaving it fades. The
+   shelf's view timeline ends when its bottom edge reaches the list's top:
+   the push starts one header height before that, and the label goes over
+   the next 14px, about where a 36px header's text begins. A faded toggle
+   stops taking pointer hits but stays in the tab order; keyboard focus
+   scrolls its header back into view (ShelfHeader's onFocus). Desktop only:
+   the compact drawer keeps its plain sticky push. The shelf clips its own
+   block overflow, so the veil below never lengthens the list past its last
+   shelf. */
+[data-gtd-thread-scroll="desktop"] .gtd-shelf {
+  overflow-y: clip;
+  view-timeline: --gtd-shelf block;
+}
+[data-gtd-thread-scroll="desktop"] .gtd-shelf-header {
+  --gtd-shelf-header-height: 36px;
+}
+@media (pointer: coarse) {
+  [data-gtd-thread-scroll="desktop"] .gtd-shelf-toggle {
+    --gtd-shelf-header-height: 52px;
+  }
+}
+@supports (animation-timeline: view()) {
+  [data-gtd-thread-scroll="desktop"] .gtd-shelf-header > .gtd-shelf-label,
+  [data-gtd-thread-scroll="desktop"] .gtd-shelf-header > .gtd-shelf-toggle {
+    animation: gtd-shelf-leave linear both;
+    animation-timeline: --gtd-shelf;
+    animation-range: cover calc(100% - var(--gtd-shelf-header-height)) cover
+      calc(100% - var(--gtd-shelf-header-height) + 14px);
+  }
+}
+@keyframes gtd-shelf-leave {
+  99% {
+    pointer-events: auto;
+  }
+  to {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+/* While a header is pinned, rows coming out from under it dissolve over a
+   24px veil in the sidebar's ground, like Linear's band at its sidebar's
+   top edge, instead of leaving a cut sliver of icon or text. The veil grows
+   in over the first 24px the shelf scrolls under the header and is absent
+   while the header sits in the flow, so the row below it keeps its fill. */
+[data-gtd-thread-scroll="desktop"] .gtd-shelf-header::after {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 24px;
+  content: "";
+  /* A solid fill under an alpha mask: over bare ground it lands within one
+     8-bit level of the ground, where a color gradient landed two darker. */
+  background: var(--sidebar);
+  mask-image: linear-gradient(to bottom, black, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+@supports (animation-timeline: view()) {
+  [data-gtd-thread-scroll="desktop"] .gtd-shelf-header::after {
+    animation: gtd-shelf-veil linear both;
+    animation-timeline: --gtd-shelf;
+    animation-range: exit-crossing 0% exit-crossing 24px;
+  }
+}
+@keyframes gtd-shelf-veil {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 /* A folding shelf's toggle fills its heading and reaches back over the
    inset, so the whole header takes the click and the focus ring while the
    title keeps its 8px. */

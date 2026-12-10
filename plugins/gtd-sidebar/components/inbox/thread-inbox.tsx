@@ -1587,7 +1587,7 @@ function Shelf({
 } & HeaderMeasureProps) {
   const panelId = useId();
   return (
-    <section aria-label={label}>
+    <section aria-label={label} className="gtd-shelf">
       <ShelfHeader
         panelId={panelId}
         label={label}
@@ -1673,6 +1673,17 @@ function ShelfHeader({
       <button
         type="button"
         onClick={fold.onToggle}
+        // A header the next shelf pushes out fades its toggle (app.css).
+        // Keyboard focus brings the whole header back into view, which puts the
+        // fade at its start, so the focused toggle shows in full and later
+        // scrolling fades it again. The browser's own focus scroll stops at the
+        // button, short of the header's top padding. Pointer focus (Chrome
+        // focuses on mousedown) skips it, or the list would move under the
+        // press and lose the click. jsdom has no scrollIntoView.
+        onFocus={(event) => {
+          if (!event.currentTarget.matches(":focus-visible")) return;
+          event.currentTarget.parentElement?.scrollIntoView?.({ block: "nearest" });
+        }}
         aria-expanded={fold.expanded}
         aria-controls={panelId}
         aria-label={
