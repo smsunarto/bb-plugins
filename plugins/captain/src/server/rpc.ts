@@ -22,7 +22,7 @@ import {
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
-import { createIdleLinker } from "./idle-links.ts";
+import { createIdleLinker } from "./ship-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren } from "./crew.ts";

@@ -1,8 +1,8 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
+import { FULL_SHA_RE } from "../../contract/ship.ts";
 import {
   ASK_TEXT_MAX,
   captainCommentOnce,
-  FULL_SHA,
   openAsk,
   shipBlockers,
   supersedeShipAsks,
@@ -61,7 +61,7 @@ function validateVerdictArgs(input: {
   if (
     input.ship &&
     input.field === "review" &&
-    (input.head === null || !FULL_SHA.test(input.head))
+    (input.head === null || !FULL_SHA_RE.test(input.head))
   ) {
     blockers.push({
       reason:

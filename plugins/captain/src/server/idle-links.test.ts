@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { asksTag, notesTag } from "../contract/rpc.ts";
-import { createIdleLinker } from "./idle-links.ts";
+import { createIdleLinker } from "./ship-links.ts";
 
 /**
  * One Captain turn that ran from 100 to 200, its final message seq 9 naming

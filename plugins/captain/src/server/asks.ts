@@ -307,33 +307,6 @@ export function shipBlockers(taskKey: string, review: string | null): Blocker[] 
   ];
 }
 
-/** A full commit id, the only head a ship ask may name. */
-export const FULL_SHA = /^[0-9a-f]{40}$/u;
-
-/** The answer that closes a ship ask a newer head replaced; it is never delivered. */
-export const SUPERSEDED = SUPERSEDED_ANSWER;
-
-/**
- * Close the task's open ship asks that no longer match its review verdict:
- * every one when the verdict is not ship-ready, else each that names another
- * head or another review verdict (`passed` vs `skipped`). A Ship on such an
- * ask would cover commits or a review state no longer current. The review field
- * is the task's, so this covers every Captain's asks on it, not only the
- * recording Captain's. Each is atomically answered `Superseded` only while
- * still unanswered, and the task gets a comment only if the row changed. A
- * dismissed ship ask is already closed, so it stays dismissed.
- * Another Captain's ask is sent its answer as a resolved ask is, so that
- * Captain stops waiting on a Ship; the background check retries a failed send.
- * The recording Captain gets no send.
- */
-function shouldKeepShipAsk(
-  ask: Ask,
-  keepVerdict: ShipVerdict | null,
-  head: string | null,
-): boolean {
-  return keepVerdict !== null && ask.head === head && ask.verdict === keepVerdict;
-}
-
 async function supersedeOneShipAsk(
   deps: CommandDeps,
   captain: Captain,
@@ -342,7 +315,7 @@ async function supersedeOneShipAsk(
   recorded: string,
 ): Promise<{ superseded: boolean; notes: string[] }> {
   const own = ask.captainId === captain.threadId;
-  if (!deps.store.answerAsk(ask.id, SUPERSEDED, "captain", deps.now(), { delivered: own })) {
+  if (!deps.store.answerAsk(ask.id, SUPERSEDED_ANSWER, "captain", deps.now(), { delivered: own })) {
     return { superseded: false, notes: [] };
   }
   deps.ship.evict(ask.id);
@@ -355,7 +328,7 @@ async function supersedeOneShipAsk(
     deps,
     captain,
     taskId,
-    `${SUPERSEDED}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
+    `${SUPERSEDED_ANSWER}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
   );
   if (warning !== null) notes.push(`warning: ${warning}`);
   if (!own) {
@@ -370,43 +343,18 @@ async function supersedeOneShipAsk(
   return { superseded: true, notes };
 }
 
-export async function supersedeShipAsks(
+async function supersedeMatchingShipAsks(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
-  verdict: { value: string; head: string | null },
+  recorded: string,
+  keep?: (ask: Ask) => boolean,
 ): Promise<string[]> {
   const notes: string[] = [];
-  const head = verdict.head?.toLowerCase() ?? null;
-  const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
-  const recorded = `review ${verdict.value}${head === null ? "" : ` at ${head}`}`;
-  const stale = deps.store
-    .openAsksOnTask(task.key)
-    .filter((ask) => ask.kind === "ship" && !shouldKeepShipAsk(ask, keepVerdict, head));
   const owners = new Set<string>();
-  for (const ask of stale) {
+  for (const ask of deps.store.openAsksOnTask(task.key)) {
+    if (ask.kind !== "ship" || keep?.(ask) === true) continue;
     const result = await supersedeOneShipAsk(deps, captain, task.id, ask, recorded);
-    if (!result.superseded) continue;
-    owners.add(ask.captainId);
-    notes.push(...result.notes);
-  }
-  if (owners.size > 0) {
-    deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
-  }
-  return notes;
-}
-
-/** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
-export async function supersedeShipAsksOnClose(
-  deps: CommandDeps,
-  captain: Captain,
-  task: TasksTask,
-  status: string,
-): Promise<string[]> {
-  const notes: string[] = [];
-  const owners = new Set<string>();
-  for (const ask of deps.store.openAsksOnTask(task.key).filter((a) => a.kind === "ship")) {
-    const result = await supersedeOneShipAsk(deps, captain, task.id, ask, `status ${status}`);
     if (!result.superseded) continue;
     owners.add(ask.captainId);
     notes.push(...result.notes);
@@ -415,38 +363,47 @@ export async function supersedeShipAsksOnClose(
   return notes;
 }
 
-function findMatchingExistingAsk(
+export function supersedeShipAsks(
   deps: CommandDeps,
-  captainId: string,
-  draft: AskDraft,
-  taskKey: string | null,
-  text: string,
-): Ask | null {
-  if (draft.kind === "ship" && taskKey !== null && draft.head != null && draft.verdict != null) {
-    return deps.store.findShipAskForHead(captainId, taskKey, draft.head, draft.verdict);
-  }
-  return deps.store.findOpenAsk(captainId, draft.kind, taskKey, text);
+  captain: Captain,
+  task: TasksTask,
+  verdict: { value: string; head: string | null },
+): Promise<string[]> {
+  const head = verdict.head?.toLowerCase() ?? null;
+  const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
+  return supersedeMatchingShipAsks(
+    deps,
+    captain,
+    task,
+    `review ${verdict.value}${head === null ? "" : ` at ${head}`}`,
+    (ask) => keepVerdict !== null && ask.head === head && ask.verdict === keepVerdict,
+  );
 }
 
-/** The answers a kind always has, or null for a kind whose Captain lists them. */
-function fixedOptions(kind: AskKind): string[] | null {
-  if (kind === "ship") return [...SHIP_OPTIONS];
-  if (kind === "plan") return [...PLAN_ANSWERS];
-  return null;
+/** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
+export function supersedeShipAsksOnClose(
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  status: string,
+): Promise<string[]> {
+  return supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
 }
 
-/** Validate against the open/approved match and record a new ask in the same synchronous step. */
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
   const target = draft.task;
   const resolved = target === null || "key" in target;
   const task = resolved ? target : null;
   const taskKey = task?.key ?? null;
-  const fixed = fixedOptions(draft.kind);
+  const fixed =
+    draft.kind === "ship" ? [...SHIP_OPTIONS] : draft.kind === "plan" ? [...PLAN_ANSWERS] : null;
   const options = fixed ?? draft.options.map((o) => o.trim());
   const optionDetails = fixed === null ? (draft.optionDetails ?? []) : [];
   const existing = resolved
-    ? findMatchingExistingAsk(deps, captain.threadId, draft, taskKey, text)
+    ? draft.kind === "ship" && taskKey !== null && draft.head != null && draft.verdict != null
+      ? deps.store.findShipAskForHead(captain.threadId, taskKey, draft.head, draft.verdict)
+      : deps.store.findOpenAsk(captain.threadId, draft.kind, taskKey, text)
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
   if (existing === null) blockers.push(...optionDetailBlockers(optionDetails));
@@ -455,42 +412,24 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   if (blockers.length > 0 || draft.detail instanceof Refusal) throw new Refusal(blockers);
   const ask =
     existing ??
-    insertAsk(
-      deps,
-      captain,
-      { ...draft, detail: draft.detail },
-      { taskKey, text, options, optionDetails },
-    );
+    deps.store.openAsk({
+      captainId: captain.threadId,
+      kind: draft.kind,
+      head: draft.head ?? null,
+      verdict: draft.verdict ?? null,
+      shipPath: draft.shipPath ?? null,
+      shipData: draft.shipData ?? null,
+      detail: draft.kind === "plan" ? draft.detail : draft.detail.trim(),
+      askedAt: deps.now(),
+      link: draft.link ?? null,
+      browser: draft.browser ?? null,
+      steps: draft.steps ?? null,
+      taskKey,
+      text,
+      options,
+      optionDetails,
+    });
   return { ask, existing, task, options };
-}
-
-/** Store a new ask from a draft that passed every check. */
-function insertAsk(
-  deps: CommandDeps,
-  captain: Captain,
-  draft: AskDraft & { detail: string },
-  fields: {
-    taskKey: string | null;
-    text: string;
-    options: string[];
-    optionDetails: (string | null)[];
-  },
-): Ask {
-  return deps.store.openAsk({
-    captainId: captain.threadId,
-    kind: draft.kind,
-    head: draft.head ?? null,
-    verdict: draft.verdict ?? null,
-    shipPath: draft.shipPath ?? null,
-    shipData: draft.shipData ?? null,
-    // A plan keeps its Markdown exactly; other details drop outer blank space.
-    detail: draft.kind === "plan" ? draft.detail : draft.detail.trim(),
-    askedAt: deps.now(),
-    link: draft.link ?? null,
-    browser: draft.browser ?? null,
-    steps: draft.steps ?? null,
-    ...fields,
-  });
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 } from "./store/action.ts";
 import {
   extractTimelineTurns,
+  predatesTimeline,
   type TimelineSnapshotLike,
   type TimelineTurn,
 } from "./ship-links.ts";
@@ -410,11 +411,7 @@ export function resolveNoteMessageFromTimeline(
   note: Pick<Note, "postedAt">,
   turns: readonly TimelineTurn[] = extractTimelineTurns(timeline),
 ): number | null {
-  if (timeline.timelinePage?.olderCursor != null && timeline.rows.length > 0) {
-    let earliest = Number.POSITIVE_INFINITY;
-    for (const row of timeline.rows) earliest = Math.min(earliest, row.startedAt, row.createdAt);
-    if (earliest > note.postedAt) return MESSAGE_SEQ_NONE;
-  }
+  if (predatesTimeline(timeline, note.postedAt)) return MESSAGE_SEQ_NONE;
   const turn = turns.findLast((entry) => entry.startedAt <= note.postedAt);
   if (turn !== undefined && (turn.status === "pending" || turn.completedAt >= note.postedAt)) {
     if (turn.status === "pending") return null;

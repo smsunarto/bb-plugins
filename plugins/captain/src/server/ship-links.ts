@@ -1,21 +1,10 @@
 /**
- * One-time Captain message resolution for ship asks on `thread.idle`.
- *
- * When a live Captain transitions to `idle` while one or more open ship asks
- * have `messageSeq === null`, reads BB's rendered thread timeline via
- * `bb.sdk.threads.timeline` — the same top-level visible rows `#msg=<seq>`
- * navigates against — once per idle (`idle-links.ts`), and checks only the first completed Captain turn at or
- * after `ask.askedAt`.
- *
- * - If no completed Captain turn has finished at/after `ask.askedAt` (e.g. a
- *   turn failed, was interrupted, or is still pending), leaves `messageSeq`
- *   null and waits for the next idle.
- * - If that first completed turn's visible terminal assistant message names the
- *   task key or ask id, persists its `messageSeq` once.
- * - Otherwise (or if the ask predates the timeline window), persists
- *   `MESSAGE_SEQ_NONE` (`-1`) so the ask permanently uses the task-page
- *   fallback and is never rescanned or relinked to a later unrelated turn.
+ * One-time Captain message resolution for ship asks and banner notes on `thread.idle`.
  */
+import { asksTag, notesTag } from "../contract/rpc.ts";
+import type { CommandDeps } from "./commands/deps.ts";
+import { errorMessage } from "./deadline.ts";
+import { resolveNoteMessageFromTimeline } from "./notes.ts";
 import { MESSAGE_SEQ_NONE, type Ask } from "./store.ts";
 
 export type TimelineRowLike = {
@@ -38,11 +27,7 @@ export type TimelineSnapshotLike = {
   activeBackgroundCommands?: readonly { turnId?: string | null }[];
 };
 
-export type TimelineTerminalMessage = {
-  seq: number;
-  createdAt: number;
-  text: string;
-};
+export type TimelineTerminalMessage = { seq: number; createdAt: number; text: string };
 
 export type CompletedTimelineTurn = {
   turnId: string;
@@ -51,15 +36,12 @@ export type CompletedTimelineTurn = {
   terminalMessage: TimelineTerminalMessage | null;
 };
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
+export type TimelineTurn = CompletedTimelineTurn & {
+  status: "completed" | "error" | "interrupted" | "pending";
+};
 
-/**
- * Matches a Captain assistant message that presents an ask by naming its task
- * key (e.g. `BBP-185`) or ask id (e.g. `a7`) on non-alphanumeric word
- * boundaries, avoiding substring false positives like `a1` inside `a10`.
- */
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
 export function matchesAskMessage(
   text: string,
   target: { askId: string; taskKey: string | null },
@@ -71,52 +53,38 @@ export function matchesAskMessage(
     );
     if (keyRe.test(text)) return true;
   }
-  const idRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(target.askId)}(?![A-Za-z0-9_])`, "iu");
-  return idRe.test(text);
+  return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(target.askId)}(?![A-Za-z0-9_])`, "iu").test(
+    text,
+  );
 }
 
-/** Whether a timeline row is marked suppressed by presentation metadata. */
 export function isSuppressedTimelineRow(row: TimelineRowLike): boolean {
-  const presentation = (row as { presentation?: { suppress?: unknown } | null }).presentation;
-  return presentation?.suppress === true;
+  return (row as { presentation?: { suppress?: unknown } | null }).presentation?.suppress === true;
 }
 
-/** Whether a timeline row belongs to a delegated subagent (`parentToolCallId`). */
 export function isSubagentTimelineRow(row: TimelineRowLike): boolean {
-  const parentToolCallId = (row as { parentToolCallId?: unknown }).parentToolCallId;
-  return typeof parentToolCallId === "string" && parentToolCallId !== "";
+  const parent = (row as { parentToolCallId?: unknown }).parentToolCallId;
+  return typeof parent === "string" && parent !== "";
 }
 
-type TurnAccumulator = {
+/** Whether `at` predates the earliest row of a paginated timeline window. */
+export function predatesTimeline(timeline: TimelineSnapshotLike, at: number): boolean {
+  if (timeline.timelinePage?.olderCursor == null || timeline.rows.length === 0) return false;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const row of timeline.rows) earliest = Math.min(earliest, row.startedAt, row.createdAt);
+  return earliest > at;
+}
+
+type TurnAcc = {
   turnId: string;
   hasAgentActivity: boolean;
   hasSummaryTurnRow: boolean;
-  status: "completed" | "error" | "interrupted" | "pending";
+  status: TimelineTurn["status"];
   startedAt: number;
   completedAt: number | null;
   latestCreatedAt: number;
   terminalMessage: TimelineTerminalMessage | null;
 };
-
-function nonCompletedStatus(status: unknown): "error" | "interrupted" | "pending" {
-  if (status === "error") return "error";
-  if (status === "interrupted") return "interrupted";
-  return "pending";
-}
-
-function asVisibleAssistantMessage(row: TimelineRowLike): TimelineTerminalMessage | null {
-  const record = row as { role?: unknown; messageSeq?: unknown; text?: unknown };
-  if (record.role !== "assistant") return null;
-  if (
-    typeof record.messageSeq !== "number" ||
-    !Number.isInteger(record.messageSeq) ||
-    record.messageSeq < 0
-  ) {
-    return null;
-  }
-  if (typeof record.text !== "string" || record.text.trim() === "") return null;
-  return { seq: record.messageSeq, createdAt: row.createdAt, text: record.text };
-}
 
 type RowRecord = {
   role?: unknown;
@@ -124,67 +92,65 @@ type RowRecord = {
   completedAt?: unknown;
   systemKind?: unknown;
   operationKind?: unknown;
+  messageSeq?: unknown;
+  text?: unknown;
 };
 
-function applyTurnSummaryRow(group: TurnAccumulator, record: RowRecord): void {
-  group.hasAgentActivity = true;
-  group.hasSummaryTurnRow = true;
-  if (record.status !== "completed" || typeof record.completedAt !== "number") {
-    group.status = nonCompletedStatus(record.status);
-    return;
+function asVisibleAssistantMessage(row: TimelineRowLike): TimelineTerminalMessage | null {
+  const rec = row as RowRecord;
+  if (
+    rec.role !== "assistant" ||
+    typeof rec.messageSeq !== "number" ||
+    !Number.isInteger(rec.messageSeq) ||
+    rec.messageSeq < 0 ||
+    typeof rec.text !== "string" ||
+    rec.text.trim() === ""
+  ) {
+    return null;
   }
-  group.completedAt =
-    group.completedAt === null
-      ? record.completedAt
-      : Math.max(group.completedAt, record.completedAt);
+  return { seq: rec.messageSeq, createdAt: row.createdAt, text: rec.text };
 }
 
-function applySystemRow(group: TurnAccumulator, record: RowRecord): void {
-  if (record.systemKind === "error" || record.status === "error") {
+function applySystemRow(group: TurnAcc, rec: RowRecord): void {
+  if (rec.systemKind === "error" || rec.status === "error") {
     group.hasAgentActivity = true;
     group.status = "error";
-    return;
-  }
-  const interrupted =
-    record.status === "interrupted" ||
-    (record.systemKind === "operation" && record.operationKind === "thread-interrupted");
-  if (interrupted) {
+  } else if (
+    rec.status === "interrupted" ||
+    (rec.systemKind === "operation" && rec.operationKind === "thread-interrupted")
+  ) {
     group.hasAgentActivity = true;
     group.status = "interrupted";
-    return;
-  }
-  if (record.status === "pending") {
+  } else if (rec.status === "pending") {
     group.hasAgentActivity = true;
     group.status = "pending";
   }
-  // Trailing reasoning / informational system rows keep `terminalMessage` intact.
 }
 
-function applyRowToTurn(group: TurnAccumulator, row: TimelineRowLike): void {
-  const record = row as RowRecord;
-  if (row.kind === "conversation" && record.role === "user") return;
-
-  group.startedAt = Math.min(group.startedAt, row.startedAt);
-  group.latestCreatedAt = Math.max(group.latestCreatedAt, row.createdAt);
-
-  if (row.kind === "turn") {
-    applyTurnSummaryRow(group, record);
+function applyTurnRow(group: TurnAcc, rec: RowRecord): void {
+  group.hasAgentActivity = true;
+  group.hasSummaryTurnRow = true;
+  if (rec.status !== "completed" || typeof rec.completedAt !== "number") {
+    group.status = rec.status === "error" || rec.status === "interrupted" ? rec.status : "pending";
     return;
   }
+  group.completedAt =
+    group.completedAt === null ? rec.completedAt : Math.max(group.completedAt, rec.completedAt);
+}
+
+function applyRowToTurn(group: TurnAcc, row: TimelineRowLike): void {
+  const rec = row as RowRecord;
+  if (row.kind === "conversation" && rec.role === "user") return;
+  group.startedAt = Math.min(group.startedAt, row.startedAt);
+  group.latestCreatedAt = Math.max(group.latestCreatedAt, row.createdAt);
+  if (row.kind === "turn") return applyTurnRow(group, rec);
   if (row.kind === "work") {
     group.hasAgentActivity = true;
-    // Only turn and system rows decide turn failure/interruption; a work row
-    // marks the turn pending only while it is still running.
-    if (record.status === "pending" && group.status === "completed") group.status = "pending";
-    // Any non-suppressed work row after an assistant message means the earlier
-    // flat-mode message was mid-turn narration, not the turn's terminal reply.
+    if (rec.status === "pending" && group.status === "completed") group.status = "pending";
     group.terminalMessage = null;
     return;
   }
-  if (row.kind === "system") {
-    applySystemRow(group, record);
-    return;
-  }
+  if (row.kind === "system") return applySystemRow(group, rec);
   if (row.kind === "conversation") {
     const message = asVisibleAssistantMessage(row);
     if (message !== null) {
@@ -194,83 +160,43 @@ function applyRowToTurn(group: TurnAccumulator, row: TimelineRowLike): void {
   }
 }
 
-function collectActiveTurnIds(timeline: TimelineSnapshotLike): Set<string> {
-  const activeTurnIds = new Set<string>();
-  const active = [
-    ...(timeline.activeWorkflows ?? []),
-    ...(timeline.activeBackgroundCommands ?? []),
-  ];
-  for (const item of active) {
-    if (typeof item.turnId === "string" && item.turnId !== "") {
-      activeTurnIds.add(item.turnId);
-    }
-  }
-  return activeTurnIds;
-}
-
-function createTurnAccumulator(turnId: string): TurnAccumulator {
-  return {
-    turnId,
-    hasAgentActivity: false,
-    hasSummaryTurnRow: false,
-    status: "completed",
-    startedAt: Number.POSITIVE_INFINITY,
-    completedAt: null,
-    latestCreatedAt: Number.NEGATIVE_INFINITY,
-    terminalMessage: null,
-  };
-}
-
-function toStandaloneTurn(row: TimelineRowLike): TurnAccumulator | null {
-  if (row.kind !== "conversation") return null;
-  const message = asVisibleAssistantMessage(row);
-  if (message === null) return null;
-  return {
-    turnId: row.id,
-    hasAgentActivity: true,
-    hasSummaryTurnRow: false,
-    status: "completed",
-    startedAt: row.startedAt,
-    completedAt: row.createdAt,
-    latestCreatedAt: row.createdAt,
-    terminalMessage: message,
-  };
-}
-
-/** A top-level Captain turn with how it ended; `pending` while it still runs. */
-export type TimelineTurn = CompletedTimelineTurn & {
-  status: "completed" | "error" | "interrupted" | "pending";
-};
-
-/**
- * Extracts top-level Captain turns with agent activity in chronological order
- * from BB's rendered timeline (`bb.sdk.threads.timeline`), each with its
- * status. `completedAt` is when a finished turn ended, or its latest row so far.
- *
- * Only top-level rows are inspected (nested `children` / `childRows` are never
- * traversed), and subagent and suppressed rows are filtered out.
- */
 export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTurn[] {
   const ordered = timeline.rows
     .map((row, index) => ({ row, index }))
-    .sort(
-      (left, right) =>
-        left.row.sourceSeqStart - right.row.sourceSeqStart || left.index - right.index,
-    );
-
-  const groups: TurnAccumulator[] = [];
-  const byTurnId = new Map<string, TurnAccumulator>();
+    .sort((a, b) => a.row.sourceSeqStart - b.row.sourceSeqStart || a.index - b.index);
+  const groups: TurnAcc[] = [];
+  const byTurnId = new Map<string, TurnAcc>();
 
   for (const { row } of ordered) {
     if (isSubagentTimelineRow(row) || isSuppressedTimelineRow(row)) continue;
     if (row.turnId === null || row.turnId === "") {
-      const standalone = toStandaloneTurn(row);
-      if (standalone !== null) groups.push(standalone);
+      const message = row.kind === "conversation" ? asVisibleAssistantMessage(row) : null;
+      if (message !== null) {
+        groups.push({
+          turnId: row.id,
+          hasAgentActivity: true,
+          hasSummaryTurnRow: false,
+          status: "completed",
+          startedAt: row.startedAt,
+          completedAt: row.createdAt,
+          latestCreatedAt: row.createdAt,
+          terminalMessage: message,
+        });
+      }
       continue;
     }
     let group = byTurnId.get(row.turnId);
     if (group === undefined) {
-      group = createTurnAccumulator(row.turnId);
+      group = {
+        turnId: row.turnId,
+        hasAgentActivity: false,
+        hasSummaryTurnRow: false,
+        status: "completed",
+        startedAt: Number.POSITIVE_INFINITY,
+        completedAt: null,
+        latestCreatedAt: Number.NEGATIVE_INFINITY,
+        terminalMessage: null,
+      };
       byTurnId.set(row.turnId, group);
       groups.push(group);
     }
@@ -281,7 +207,11 @@ export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTu
     const last = groups.at(-1);
     if (last !== undefined && !last.hasSummaryTurnRow) last.status = "pending";
   }
-  const activeTurnIds = collectActiveTurnIds(timeline);
+  const activeTurnIds = new Set(
+    [...(timeline.activeWorkflows ?? []), ...(timeline.activeBackgroundCommands ?? [])]
+      .map((item) => item.turnId)
+      .filter((id): id is string => typeof id === "string" && id !== ""),
+  );
   return groups.flatMap((group): TimelineTurn[] => {
     if (!group.hasAgentActivity) return [];
     const completedAt = group.completedAt ?? group.latestCreatedAt;
@@ -298,14 +228,6 @@ export function extractTimelineTurns(timeline: TimelineSnapshotLike): TimelineTu
   });
 }
 
-/**
- * Extracts completed top-level Captain turns in chronological order from BB's
- * rendered timeline (`bb.sdk.threads.timeline`).
- *
- * Only top-level rows are inspected (nested `children` / `childRows` are never
- * traversed), subagent and suppressed rows are filtered out, and turns whose
- * status is `"error"`, `"interrupted"`, or `"pending"` are excluded.
- */
 export function extractCompletedTimelineTurns(
   timeline: TimelineSnapshotLike,
   turns: readonly TimelineTurn[] = extractTimelineTurns(timeline),
@@ -313,31 +235,14 @@ export function extractCompletedTimelineTurns(
   return turns.flatMap(({ status, ...turn }) => (status === "completed" ? [turn] : []));
 }
 
-/**
- * Decides the `message_seq` to persist for one unlinked ship ask against BB's
- * rendered timeline:
- * - `number >= 0`: first completed turn at/after `askedAt` matched the task/ask.
- * - `MESSAGE_SEQ_NONE` (`-1`): first completed turn did not match, or the ask
- *   predates the current timeline window — permanently use the task fallback.
- * - `null`: no completed Captain turn has finished at/after `askedAt` yet
- *   (e.g. a failed/interrupted/pending turn) — wait for the next idle.
- */
 export function resolveShipAskMessageFromTimeline(
   timeline: TimelineSnapshotLike,
   ask: Pick<Ask, "id" | "taskKey" | "askedAt">,
   completedTurns: readonly CompletedTimelineTurn[] = extractCompletedTimelineTurns(timeline),
 ): number | null {
-  if (timeline.timelinePage?.olderCursor != null && timeline.rows.length > 0) {
-    let earliestRowAt = Number.POSITIVE_INFINITY;
-    for (const row of timeline.rows) {
-      earliestRowAt = Math.min(earliestRowAt, row.startedAt, row.createdAt);
-    }
-    if (earliestRowAt > ask.askedAt) return MESSAGE_SEQ_NONE;
-  }
-
+  if (predatesTimeline(timeline, ask.askedAt)) return MESSAGE_SEQ_NONE;
   const firstTurn = completedTurns.find((turn) => turn.completedAt >= ask.askedAt);
   if (firstTurn === undefined) return null;
-
   const message = firstTurn.terminalMessage;
   if (
     message !== null &&
@@ -347,4 +252,86 @@ export function resolveShipAskMessageFromTimeline(
     return message.seq;
   }
   return MESSAGE_SEQ_NONE;
+}
+
+type IdleLinkDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "ship" | "now">;
+
+/** Link a Captain's open ship asks and banner notes to their Captain messages on `thread.idle`. */
+export function createIdleLinker(deps: IdleLinkDeps, signal: AbortSignal) {
+  const passes = new Map<string, { again: boolean; promise: Promise<void> }>();
+  const guard = (captainId: string, what: string, run: () => void) => {
+    try {
+      run();
+    } catch (error) {
+      deps.bb.log.warn(`linking ${what} for ${captainId}: ${errorMessage(error)}`);
+    }
+  };
+  const once = async (captainId: string): Promise<void> => {
+    const shipAsks = deps.store
+      .pendingAsksOf(captainId)
+      .filter((ask) => ask.kind === "ship" && ask.answer === null && ask.messageSeq === null);
+    const notes = deps.notes.unlinkedOf(captainId, deps.now());
+    if (shipAsks.length === 0 && notes.length === 0) return;
+    let timeline: TimelineSnapshotLike;
+    try {
+      timeline = await deps.bb.sdk.threads.timeline({
+        threadId: captainId,
+        includeNestedRows: "false",
+        signal,
+      });
+    } catch {
+      return;
+    }
+    if (signal.aborted) return;
+    const turns = extractTimelineTurns(timeline);
+    const completed = extractCompletedTimelineTurns(timeline, turns);
+    const linkedAsks: string[] = [];
+    guard(captainId, "ship asks", () => {
+      for (const ask of shipAsks) {
+        const seq = resolveShipAskMessageFromTimeline(timeline, ask, completed);
+        if (seq !== null && deps.store.setAskMessageSeqOnce(ask.id, seq) && seq >= 0) {
+          linkedAsks.push(ask.id);
+        }
+      }
+    });
+    let linkedNote = false;
+    guard(captainId, "notes", () => {
+      for (const note of notes) {
+        const seq = resolveNoteMessageFromTimeline(timeline, note, turns);
+        if (seq !== null && deps.notes.setMessageSeqOnce(note.id, seq) && seq >= 0) {
+          linkedNote = true;
+        }
+      }
+    });
+    for (const askId of linkedAsks) deps.ship.evict(askId);
+    const tags = [
+      ...(linkedAsks.length > 0 ? [asksTag(captainId)] : []),
+      ...(linkedNote ? [notesTag(captainId)] : []),
+    ];
+    if (tags.length > 0) deps.bb.rpc.experimental_invalidate(tags);
+  };
+
+  return (captainId: string): Promise<void> => {
+    if (signal.aborted) return Promise.resolve();
+    const running = passes.get(captainId);
+    if (running !== undefined) {
+      running.again = true;
+      return running.promise;
+    }
+    const pass = { again: false, promise: Promise.resolve() };
+    pass.promise = (async () => {
+      try {
+        do {
+          pass.again = false;
+          await once(captainId).catch((error: unknown) => {
+            deps.bb.log.warn(`linking for ${captainId}: ${errorMessage(error)}`);
+          });
+        } while (pass.again && !signal.aborted);
+      } finally {
+        if (passes.get(captainId) === pass) passes.delete(captainId);
+      }
+    })();
+    passes.set(captainId, pass);
+    return pass.promise;
+  };
 }
