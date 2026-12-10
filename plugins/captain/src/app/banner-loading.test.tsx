@@ -301,11 +301,21 @@ test("leaving a loading Captain and switching to an already-loaded Captain does 
   animCalls.length = 0;
 
   // Switch to captainA while its asks stay pending; its 156px placeholder mounts and records height.
-  await slot.setComposerScope({ kind: "thread", threadId: captainA });
+  await slot.setComposerScope({
+    kind: "thread",
+    threadId: captainA,
+    projectId: "proj_home",
+    environmentId: null,
+  });
   expect((await slot.findByTestId("captain-banner-loading")).style.minHeight).toBe("156px");
 
   // Leave captainA before it loads and return to already-loaded captainB.
-  await slot.setComposerScope({ kind: "thread", threadId: captainB });
+  await slot.setComposerScope({
+    kind: "thread",
+    threadId: captainB,
+    projectId: "proj_home",
+    environmentId: null,
+  });
   await slot.findByTestId("captain-needs-you");
   expect(animCalls).toEqual([]);
 });
