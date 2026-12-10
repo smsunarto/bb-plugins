@@ -1,25 +1,23 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actingFor } from "../caller.ts";
 import {
   crewOnTask,
   isActive,
   readCrew,
+  recordCrewTasks,
   ruleLine,
   steerCrew,
   tasksOrRefuse,
   type CrewThread,
-  recordCrewTasks,
 } from "../crew.ts";
-import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { crewState } from "../status.ts";
 import type { CrewRule } from "../store.ts";
 import { adoptionContract } from "../adopt.ts";
-import { textOption } from "./ask.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, textOption, type CommandDeps } from "./deps.ts";
 
 const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/u;
 
@@ -62,16 +60,12 @@ export function tellCommand(deps: CommandDeps) {
         placeholder: "path",
         description: "Read the message from this UTF-8 file on the invoking machine",
       },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "exactly-one", options: ["message", "message-file"] }],
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain tell", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-        });
+      return runCaptainCommand(deps, "captain tell", ctx, input.options, async ({ captain }) => {
         const message = (
           await textOption(
             deps,

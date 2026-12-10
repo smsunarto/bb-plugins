@@ -22,6 +22,7 @@ import {
 import type { Captain } from "../registry.ts";
 import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
 import { createCheckReader, type CheckReader } from "../rung-checks.ts";
+import { errorMessage } from "../deadline.ts";
 import {
   advanceTaskToInProgress,
   applyPushLevel,
@@ -29,7 +30,6 @@ import {
   isNeverAttachedCrew,
   reconcileCrewMember,
   spawnCrew,
-  SpawnError,
 } from "../spawn.ts";
 import {
   TasksError,
@@ -440,37 +440,15 @@ function unitItem(
 }
 
 function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) {
-  if (error instanceof SpawnError) {
-    return {
-      item: unitItem(unit, "failed", {
-        detail: error.message,
-        blockers: [{ reason: error.message, fix: retry }],
-      }),
-      notes,
-    };
-  }
-  if (error instanceof TasksError) {
-    return {
-      item: unitItem(unit, "failed", {
-        detail: error.message,
-        blockers: [
-          {
-            reason: error.message,
-            fix: error.timedOut
-              ? `${retry}; a thread that started late reports exists`
-              : "bb plugin list; check scott-tasks, then rerun",
-          },
-        ],
-      }),
-      notes,
-    };
-  }
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
+  const fix =
+    error instanceof TasksError
+      ? error.timedOut
+        ? `${retry}; a thread that started late reports exists`
+        : "bb plugin list; check scott-tasks, then rerun"
+      : retry;
   return {
-    item: unitItem(unit, "failed", {
-      detail: message,
-      blockers: [{ reason: message, fix: retry }],
-    }),
+    item: unitItem(unit, "failed", { detail: message, blockers: [{ reason: message, fix }] }),
     notes,
   };
 }

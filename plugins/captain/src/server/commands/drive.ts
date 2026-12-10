@@ -1,6 +1,6 @@
-import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
+import { cliCommand } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
-import { actingFor, readCallerFile } from "../caller.ts";
+import { readCallerFile } from "../caller.ts";
 import {
   CREW_DRIVE_DIR,
   DRIVE_FILE_MAX_BYTES,
@@ -9,9 +9,14 @@ import {
   resolveDrivePath,
 } from "../drive.ts";
 import { driveTag } from "../../contract/rpc.ts";
-import { guard, Refusal, render } from "../output.ts";
+import { Refusal, render } from "../output.ts";
 import { driveSignature } from "../overview.ts";
-import { CAPTAIN_OPTION, ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import {
+  CAPTAIN_JSON_OPTIONS,
+  ensureStorageRoot,
+  runCaptainCommand,
+  type CommandDeps,
+} from "./deps.ts";
 
 const PATH = {
   name: "path",
@@ -19,33 +24,50 @@ const PATH = {
   description: "A path inside the Captain's Drive, such as CREW.md or roles/review.md",
 } as const;
 
-/** The Captain's Drive file a command names, for the Captain or one of its crew. */
-async function drivePath(
+/** The Drive reference prefix `--steps-file` takes, such as `drive:crew/BBP-1-steps.json`. */
+export const DRIVE_REF = "drive:";
+
+async function resolveDriveFile(
   deps: CommandDeps,
-  ctx: PluginCliContext,
+  captainId: string,
   path: string,
-  captainOption: string | undefined,
-): Promise<{ file: string; driveDir: string; crew: boolean; captainId: string }> {
-  const { captain, crew } = await actingFor(deps, ctx, { captain: captainOption, crew: true });
+  example = "CREW.md",
+): Promise<{ file: string; driveDir: string }> {
   const root = await ensureStorageRoot(deps);
   if (root === null) {
     throw new Refusal([
       { reason: "the bb server's machine has no thread storage yet", fix: "bb host list" },
     ]);
   }
-  const driveDir = join(root, captain.threadId);
+  const driveDir = join(root, captainId);
   try {
-    return { file: resolveDrivePath(driveDir, path), driveDir, crew, captainId: captain.threadId };
+    return { file: resolveDrivePath(driveDir, path), driveDir };
   } catch (error) {
     if (!(error instanceof DrivePathError)) throw error;
     throw new Refusal([
-      { reason: error.message, fix: "pass a path inside the Drive, such as CREW.md" },
+      { reason: error.message, fix: `pass a path inside the Drive, such as ${example}` },
     ]);
   }
 }
 
-/** The Drive reference prefix `--steps-file` takes, such as `drive:crew/BBP-1-steps.json`. */
-export const DRIVE_REF = "drive:";
+async function readDriveChecked(
+  deps: CommandDeps,
+  captainId: string,
+  path: string,
+  fixes: { example: string; missing: string; oversized: string },
+): Promise<{ content: string; size: number }> {
+  const { file } = await resolveDriveFile(deps, captainId, path, fixes.example);
+  const size = deps.drive.size(file);
+  if (size === null) {
+    throw new Refusal([{ reason: `${path} is not in the Drive`, fix: fixes.missing }]);
+  }
+  if (size > DRIVE_FILE_MAX_BYTES) {
+    throw new Refusal([
+      { reason: `${path} is over ${DRIVE_FILE_MAX_BYTES} bytes`, fix: fixes.oversized },
+    ]);
+  }
+  return { content: deps.drive.read(file) ?? "", size };
+}
 
 /**
  * A file's text from a Captain's Drive, by its Drive-relative path, with the
@@ -57,66 +79,40 @@ export async function readDriveText(
   captainId: string,
   path: string,
 ): Promise<string> {
-  const root = await ensureStorageRoot(deps);
-  if (root === null) {
-    throw new Refusal([
-      { reason: "the bb server's machine has no thread storage yet", fix: "bb host list" },
-    ]);
-  }
-  let file: string;
-  try {
-    file = resolveDrivePath(join(root, captainId), path);
-  } catch (error) {
-    if (!(error instanceof DrivePathError)) throw error;
-    throw new Refusal([
-      { reason: error.message, fix: "pass a path inside the Drive, such as crew/KEY-steps.json" },
-    ]);
-  }
-  const size = deps.drive.size(file);
-  if (size === null) {
-    throw new Refusal([
-      { reason: `${path} is not in the Drive`, fix: "bb captain drive read crew" },
-    ]);
-  }
-  if (size > DRIVE_FILE_MAX_BYTES) {
-    throw new Refusal([
-      { reason: `${path} is over ${DRIVE_FILE_MAX_BYTES} bytes`, fix: "trim it" },
-    ]);
-  }
-  return deps.drive.read(file) ?? "";
+  const { content } = await readDriveChecked(deps, captainId, path, {
+    example: "crew/KEY-steps.json",
+    missing: "bb captain drive read crew",
+    oversized: "trim it",
+  });
+  return content;
 }
 
 export function driveReadCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Print a file from the Captain's Drive, from any machine",
     positionals: [PATH],
-    options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
+    options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain drive read", json, async () => {
-        const path = input.positionals.path;
-        const { file } = await drivePath(deps, ctx, path, input.options.captain);
-        const size = deps.drive.size(file);
-        if (size === null) {
-          throw new Refusal([
-            { reason: `${path} is not in the Drive`, fix: "bb captain drive read CREW.md" },
-          ]);
-        }
-        if (size > DRIVE_FILE_MAX_BYTES) {
-          throw new Refusal([
-            {
-              reason: `${path} is over ${DRIVE_FILE_MAX_BYTES} bytes`,
-              fix: "read it by path on the server's machine",
-            },
-          ]);
-        }
-        const content = deps.drive.read(file) ?? "";
-        if (!json) return { exitCode: 0, stdout: content };
-        return render(
-          [{ id: path, ok: true, state: "read", data: { bytes: size, content } }],
-          json,
-        );
-      });
+      return runCaptainCommand(
+        deps,
+        "captain drive read",
+        ctx,
+        { ...input.options, crew: true },
+        async ({ captain }) => {
+          const path = input.positionals.path;
+          const { content, size } = await readDriveChecked(deps, captain.threadId, path, {
+            example: "CREW.md",
+            missing: "bb captain drive read CREW.md",
+            oversized: "read it by path on the server's machine",
+          });
+          if (!json) return { exitCode: 0, stdout: content };
+          return render(
+            [{ id: path, ok: true, state: "read", data: { bytes: size, content } }],
+            json,
+          );
+        },
+      );
     },
   });
 }
@@ -138,56 +134,56 @@ export function driveWriteCommand(deps: CommandDeps) {
         aliases: ["text", "body"],
         description: "The content inline; use --file for anything past one line",
       },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "exactly-one", options: ["file", "content"] }],
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain drive write", json, async () => {
-        const path = input.positionals.path;
-        const {
-          file: target,
-          driveDir,
-          crew,
-          captainId,
-        } = await drivePath(deps, ctx, path, input.options.captain);
-        // The Drive's rules steer the crew, so crew write only their own folder.
-        if (crew && !inCrewDir(driveDir, target)) {
-          throw new Refusal([
-            {
-              reason: `crew write only under ${CREW_DRIVE_DIR}/ in the Drive, not ${path}`,
-              fix: `write to ${CREW_DRIVE_DIR}/<file>, or report the change to your Captain`,
-            },
-          ]);
-        }
-        const source = input.options.file;
-        const content =
-          source === undefined
-            ? (input.options.content ?? "")
-            : await readCallerFile(deps.bb, ctx, source);
-        if (Buffer.byteLength(content) > DRIVE_FILE_MAX_BYTES) {
-          throw new Refusal([
-            {
-              reason: `content is over ${DRIVE_FILE_MAX_BYTES} bytes`,
-              fix: "write a smaller file",
-            },
-          ]);
-        }
-        deps.drive.write(target, content);
-        // The Overview's Drive cards, at once, for every watcher; a running
-        // scan takes the Drive as now for its baseline, so it does not refresh
-        // the same write again.
-        if (deps.registry.driveBaseline(captainId) !== undefined) {
-          deps.registry.setDriveBaseline(captainId, await driveSignature(deps, captainId));
-        }
-        deps.bb.rpc.experimental_invalidate([driveTag(captainId)]);
-        const bytes = Buffer.byteLength(content);
-        return render(
-          [{ id: path, ok: true, state: "written", detail: `${bytes} bytes`, data: { bytes } }],
-          json,
-        );
-      });
+      return runCaptainCommand(
+        deps,
+        "captain drive write",
+        ctx,
+        { ...input.options, crew: true },
+        async ({ captain, crew }) => {
+          const path = input.positionals.path;
+          const { file: target, driveDir } = await resolveDriveFile(deps, captain.threadId, path);
+          // The Drive's rules steer the crew, so crew write only their own folder.
+          if (crew && !inCrewDir(driveDir, target)) {
+            throw new Refusal([
+              {
+                reason: `crew write only under ${CREW_DRIVE_DIR}/ in the Drive, not ${path}`,
+                fix: `write to ${CREW_DRIVE_DIR}/<file>, or report the change to your Captain`,
+              },
+            ]);
+          }
+          const source = input.options.file;
+          const content =
+            source === undefined
+              ? (input.options.content ?? "")
+              : await readCallerFile(deps.bb, ctx, source);
+          const bytes = Buffer.byteLength(content);
+          if (bytes > DRIVE_FILE_MAX_BYTES) {
+            throw new Refusal([
+              {
+                reason: `content is over ${DRIVE_FILE_MAX_BYTES} bytes`,
+                fix: "write a smaller file",
+              },
+            ]);
+          }
+          deps.drive.write(target, content);
+          if (deps.registry.driveBaseline(captain.threadId) !== undefined) {
+            deps.registry.setDriveBaseline(
+              captain.threadId,
+              await driveSignature(deps, captain.threadId),
+            );
+          }
+          deps.bb.rpc.experimental_invalidate([driveTag(captain.threadId)]);
+          return render(
+            [{ id: path, ok: true, state: "written", detail: `${bytes} bytes`, data: { bytes } }],
+            json,
+          );
+        },
+      );
     },
   });
 }

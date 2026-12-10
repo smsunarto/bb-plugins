@@ -7,9 +7,8 @@ import {
   shipBlockers,
   supersedeShipAsks,
 } from "../asks.ts";
-import { actingFor } from "../caller.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
-import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
   isShipVerdict,
@@ -21,7 +20,12 @@ import {
 import type { ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, type TasksTask } from "../tasks-client.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import {
+  CAPTAIN_JSON_OPTIONS,
+  runCaptainCommand,
+  TASK_KEY_POSITIONAL,
+  type CommandDeps,
+} from "./deps.ts";
 
 /** Statuses a ship-ready review moves to `in_review`; later ones are left alone. */
 const BEFORE_REVIEW: ReadonlySet<string> = new Set(["backlog", "todo", "in_progress"]);
@@ -167,7 +171,7 @@ export function verdictCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Record a review or triage verdict after checking the crew's report",
     positionals: [
-      { name: "task", required: true, description: "The task key, such as PLUG-14" },
+      TASK_KEY_POSITIONAL,
       { name: "role", required: true, description: "review or triage" },
       {
         name: "value",
@@ -193,13 +197,11 @@ export function verdictCommand(deps: CommandDeps) {
         description:
           "Also open the task's ship ask (Ship or Hold); needs review passed or skipped, the full --head, and a classifiable ship path",
       },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain verdict", json, async () => {
-        const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
+      return runCaptainCommand(deps, "captain verdict", ctx, input.options, async ({ captain }) => {
         const { role, value: rawValue } = input.positionals;
         const value = rawValue.trim().toLowerCase();
         const reason = input.options.reason?.trim() || null;

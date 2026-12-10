@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
+import { tasksBlocker } from "../crew.ts";
 import { DRIVE_FILES } from "../drive.ts";
 import { withCaptainLock } from "../deadline.ts";
 import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
@@ -197,10 +198,7 @@ async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promis
     return await read();
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
-    blockers.push({
-      reason: error.message,
-      fix: "bb plugin list; enable it with bb plugin enable scott-tasks",
-    });
+    blockers.push(tasksBlocker(error));
     return null;
   }
 }

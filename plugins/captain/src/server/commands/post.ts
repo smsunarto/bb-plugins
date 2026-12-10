@@ -1,11 +1,9 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { actingFor } from "../caller.ts";
 import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";
-import { guard, render } from "../output.ts";
-import { textOption } from "./ask.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { render } from "../output.ts";
+import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, textOption, type CommandDeps } from "./deps.ts";
 
 export function postCommand(deps: CommandDeps) {
   return cliCommand({
@@ -43,14 +41,12 @@ export function postCommand(deps: CommandDeps) {
         description: "Read the detail from this UTF-8 file on the invoking machine",
       },
       ...ACTION_OPTIONS,
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "at-most-one", options: ["detail", "detail-file"] }],
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain post", json, async () => {
-        const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
+      return runCaptainCommand(deps, "captain post", ctx, input.options, async ({ captain }) => {
         const flags = actionFlags(input.options);
         refuseActionOn(flags, input.options.kind, { kind: "blocker", noun: "a blocker note" });
         const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
@@ -78,19 +74,26 @@ export function postClearCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Take a note off the user's banner, such as a blocker that cleared",
     positionals: [{ name: "id", required: true, description: "The note id, such as n3" }],
-    options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
+    options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain post clear", json, async () => {
-        const { captain } = await actingFor(deps, ctx, { captain: input.options.captain });
-        const { note, changed } = dismissNote(
-          deps,
-          captain.threadId,
-          input.positionals.id,
-          "captain",
-        );
-        return render([noteCliItem(note, changed ? "cleared" : "already-gone")], json);
-      });
+      return runCaptainCommand(
+        deps,
+        "captain post clear",
+        ctx,
+        input.options,
+        async ({ captain }) => {
+          const { note, changed } = dismissNote(
+            deps,
+            captain.threadId,
+            input.positionals.id,
+            "captain",
+          );
+          return render(
+            [noteCliItem(note, changed ? "cleared" : "already-gone")],
+            input.options.json,
+          );
+        },
+      );
     },
   });
 }
