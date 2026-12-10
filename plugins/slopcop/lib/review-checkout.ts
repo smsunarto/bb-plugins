@@ -41,7 +41,7 @@ export function registerReviewCheckout(bb: BbPluginApi): AdvanceCheckout {
       const resource = {
         source,
         path: path.join(path.dirname(source), ".slopcop-reviews", context.pathKey),
-        ref: reviewRef(context.environment.id),
+        ref: reviewRef(context.pathKey),
       };
       context.report.step("Checking out the PR head");
       const prepared = await host.call(
@@ -60,15 +60,11 @@ export function registerReviewCheckout(bb: BbPluginApi): AdvanceCheckout {
     async remove(context) {
       if (!context.hostId || !context.resource) return { status: "removed" };
       const resource = checkoutResource.parse(context.resource);
-      const call = { hostId: context.hostId, signal: context.signal, timeoutMs: 150_000 };
-      await host.call("remove", resource, call);
-      // A follow-up review advances an environment made before v2 through the
-      // environment-keyed ref, so delete that one too. The worktree is gone by
-      // now, so this call only deletes the ref.
-      const advancedRef = context.environment ? reviewRef(context.environment.id) : resource.ref;
-      if (advancedRef !== resource.ref) {
-        await host.call("remove", { ...resource, ref: advancedRef }, call);
-      }
+      await host.call("remove", resource, {
+        hostId: context.hostId,
+        signal: context.signal,
+        timeoutMs: 150_000,
+      });
       return { status: "removed" };
     },
   });

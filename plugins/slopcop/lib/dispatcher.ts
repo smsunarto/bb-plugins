@@ -1,3 +1,4 @@
+import path from "node:path";
 import { buildFollowUpPrompt, buildPrompt, buildThreadTitle } from "./dispatch";
 import { reviewWorktree } from "./review-environment";
 import { reviewRef } from "./review-checkout-contract";
@@ -13,14 +14,7 @@ import type { GitHubTarget, PullRequest, Rule, Trigger } from "./types";
 export type ReviewThread =
   | { kind: "none" }
   | { kind: "busy"; threadId: string }
-  | {
-      kind: "reuse";
-      threadId: string;
-      environmentId: string;
-      hostId: string;
-      path: string;
-      previousHeadSha: string;
-    };
+  | { kind: "reuse"; threadId: string; hostId: string; path: string; previousHeadSha: string };
 
 export interface DispatchOptions {
   forcedReason?: string | null;
@@ -91,7 +85,6 @@ export async function findReviewThread(
   return {
     kind: "reuse",
     threadId,
-    environmentId: environment.id,
     hostId: environment.hostId,
     path: environment.path,
     previousHeadSha: previous.headSha,
@@ -110,7 +103,8 @@ async function tryContinueReviewThread(
   try {
     await ctx.advanceCheckout(reviewThread.hostId, {
       path: reviewThread.path,
-      ref: reviewRef(reviewThread.environmentId),
+      // The worktree directory is named by the ref's key; see reviewRef.
+      ref: reviewRef(path.basename(reviewThread.path)),
       number: target.number,
       head: target.headRefOid,
       ...(target.baseRefName ? { base: target.baseRefName } : {}),

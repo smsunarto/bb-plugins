@@ -4,14 +4,18 @@ import { z } from "zod";
 export const checkoutResource = z.object({
   source: z.string().min(1),
   path: z.string().min(1),
-  // Keyed by environment since provider contract v2; environments made before
-  // it keep their thread-keyed ref.
+  // Keyed by bb's workspace path key: the driving thread's id (`thr_`), or the
+  // environment's (`env_`) when no thread drives it.
   ref: z.string().regex(/^refs\/slopcop\/(env|thr)_[a-zA-Z0-9]+$/),
 });
 
-/** The ref a review environment pins its PR head with. */
-export function reviewRef(environmentId: string): string {
-  return `refs/slopcop/${environmentId}`;
+/**
+ * The ref a review worktree pins its PR head with. `pathKey` is stable across
+ * create retries, so a retry reuses the ref instead of leaving one behind, and
+ * it names the worktree directory, so a follow-up review finds it from the path.
+ */
+export function reviewRef(pathKey: string): string {
+  return `refs/slopcop/${pathKey}`;
 }
 export const reviewTarget = z.object({
   number: z.number().int().positive(),

@@ -122,10 +122,19 @@ export async function prepareCheckout(
   // diffs against along with the pinned head.
   const refspecs = [`+refs/pull/${input.number}/head:${input.ref}`];
   if (input.base) refspecs.push(`+refs/heads/${input.base}:refs/remotes/origin/${input.base}`);
-  await runGit(input.source, ["fetch", "--no-tags", "origin", ...refspecs], signal);
-  const head = await runGit(input.source, ["rev-parse", input.ref], signal);
-  if (head !== input.head)
-    throw new Error("PR head changed before checkout; dispatch a fresh review");
+  try {
+    await runGit(input.source, ["fetch", "--no-tags", "origin", ...refspecs], signal);
+    const head = await runGit(input.source, ["rev-parse", input.ref], signal);
+    if (head !== input.head)
+      throw new Error("PR head changed before checkout; dispatch a fresh review");
+  } catch (error) {
+    // bb removes a failed or cancelled create without its resource, so drop the
+    // ref here. A missing ref is fine: update-ref -d exits 0.
+    await runGit(input.source, ["update-ref", "-d", input.ref], AbortSignal.timeout(30_000)).catch(
+      () => undefined,
+    );
+    throw error;
+  }
   await mkdir(path.dirname(input.path), { recursive: true });
   // Reviewers read source, so LFS files stay pointers: smudging a large LFS repo
   // (rampage-client: ~14k files, hundreds of MiB) outran the checkout deadline.
@@ -145,6 +154,7 @@ export async function prepareCheckout(
     );
     await rm(input.path, { recursive: true, force: true });
     await runGit(input.source, ["worktree", "prune"], cleanup).catch(() => undefined);
+    await runGit(input.source, ["update-ref", "-d", input.ref], cleanup).catch(() => undefined);
     throw error;
   }
   return { path: input.path };

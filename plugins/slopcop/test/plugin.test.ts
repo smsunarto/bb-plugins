@@ -1425,7 +1425,7 @@ describe("follow-up reviews in the PR's review thread", () => {
         {
           method: "advance",
           hostId: "host_1",
-          input: { path: "/reviews/thr_review", ref: "refs/slopcop/env_1", head: SHA_B },
+          input: { path: "/reviews/thr_review", ref: "refs/slopcop/thr_review", head: SHA_B },
         },
       ]);
       const followUp = sent()[0]!;

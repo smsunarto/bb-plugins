@@ -16,38 +16,38 @@ function setup() {
   });
   registerReviewCheckout(bb);
   const provider = harness.inspection.registrations.environmentProviders.get("slopcop-review");
-  if (!provider) throw new Error("slopcop-review is not registered");
+  if (provider?.apiVersion !== 2) throw new Error("slopcop-review is not on contract v2");
   const calls = () =>
     harness.inspection.experimental_hostRpcCalls.map(({ method, input }) => ({ method, input }));
   return { provider, calls };
 }
 
-it("registers on environment provider contract v2", () => {
-  expect(setup().provider.apiVersion).toBe(2);
-});
+type Provider = ReturnType<typeof setup>["provider"];
 
-it("pins the PR head with an environment-keyed ref", async () => {
-  const { provider, calls } = setup();
-  if (provider.apiVersion !== 2) throw new Error("expected contract v2");
-  const steps: string[] = [];
-  // Only the members create reads; core supplies the rest.
-  const context = {
+// Only the members create reads; core supplies the rest.
+function createContext(provider: Provider, environmentId: string, steps: string[] = []) {
+  return {
     host: { id: "host_1" },
-    environment: { id: "env_review", name: null, projectId: "prj_1" },
+    environment: { id: environmentId, name: null, projectId: "prj_1" },
     gitRemote: "git@github.com:example/example.git",
     projectCheckout: null,
     pathKey: "thr_review",
     inputs: { number: 7, head: HEAD, base: "main" },
     report: { step: (text: string) => steps.push(text), log: () => {} },
     signal: new AbortController().signal,
-  } as unknown as Parameters<typeof provider.create>[0];
+  } as unknown as Parameters<Provider["create"]>[0];
+}
 
-  const result = await provider.create(context);
+it("pins the PR head with a ref named by bb's path key", async () => {
+  const { provider, calls } = setup();
+  const steps: string[] = [];
+
+  const result = await provider.create(createContext(provider, "env_review", steps));
 
   const resource = {
     source: SOURCE,
     path: "/repos/.slopcop-reviews/thr_review",
-    ref: "refs/slopcop/env_review",
+    ref: "refs/slopcop/thr_review",
   };
   expect(result).toEqual({
     status: "created",
@@ -66,49 +66,36 @@ it("pins the PR head with an environment-keyed ref", async () => {
   expect(steps).toEqual(["Finding a clone of the repository", "Checking out the PR head"]);
 });
 
-it("removes an environment made before v2 with its thread-keyed ref and any advanced ref", async () => {
+it("reuses the ref when bb retries the create in a new environment", async () => {
   const { provider, calls } = setup();
-  const legacy = {
-    source: SOURCE,
-    path: "/repos/.slopcop-reviews/thr_old",
-    ref: "refs/slopcop/thr_old",
-  };
-  const context = {
-    environment: { id: "env_old" },
-    hostId: "host_1",
-    path: legacy.path,
-    pathKey: "thr_old",
-    resource: legacy,
-    attempt: 1,
-    report: { step: () => {}, log: () => {} },
-    signal: new AbortController().signal,
-  } as unknown as Parameters<typeof provider.remove>[0];
 
-  expect(await provider.remove(context)).toEqual({ status: "removed" });
-  expect(calls()).toEqual([
-    { method: "remove", input: legacy },
-    { method: "remove", input: { ...legacy, ref: "refs/slopcop/env_old" } },
-  ]);
+  await provider.create(createContext(provider, "env_first"));
+  await provider.create(createContext(provider, "env_retry"));
+
+  const refs = calls()
+    .filter((call) => call.method === "prepare")
+    .map((call) => (call.input as { ref: string }).ref);
+  expect(refs).toEqual(["refs/slopcop/thr_review", "refs/slopcop/thr_review"]);
 });
 
-it("removes a v2 environment with one call", async () => {
+it("removes the worktree and its ref", async () => {
   const { provider, calls } = setup();
   const resource = {
     source: SOURCE,
-    path: "/repos/.slopcop-reviews/thr_new",
-    ref: "refs/slopcop/env_new",
+    path: "/repos/.slopcop-reviews/thr_review",
+    ref: "refs/slopcop/thr_review",
   };
   const context = {
-    environment: { id: "env_new" },
+    environment: { id: "env_review" },
     hostId: "host_1",
     path: resource.path,
-    pathKey: "thr_new",
+    pathKey: "thr_review",
     resource,
     attempt: 1,
     report: { step: () => {}, log: () => {} },
     signal: new AbortController().signal,
-  } as unknown as Parameters<typeof provider.remove>[0];
+  } as unknown as Parameters<Provider["remove"]>[0];
 
-  await provider.remove(context);
+  expect(await provider.remove(context)).toEqual({ status: "removed" });
   expect(calls()).toEqual([{ method: "remove", input: resource }]);
 });
