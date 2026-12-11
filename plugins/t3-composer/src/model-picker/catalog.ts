@@ -385,7 +385,7 @@ function storeEligibility(
     readProvider: "",
     requested: new Map(),
     vouched: new Map(),
-    vouchedSince: 0,
+    vouchedSince: reconnectedSince(routing),
     views: new Map(),
   };
   touchRoute(route, record);
@@ -583,8 +583,35 @@ const PROVIDER_LIST_CHANGES = new Set<string>([
 ]);
 
 /**
+ * The read sequence each checkout host's latest reconnect set, so a machine's record created
+ * after it, by a read under way at the time, starts there too. `anyHost` is for a notice that
+ * named no host, which reaches every machine.
+ */
+const reconnects = { anyHost: 0, hosts: new Map<string, number>() };
+
+/** Notes that `hostId`'s checkout host, or any when undefined, connected again before the next read. */
+function noteReconnect(hostId: string | undefined) {
+  const since = readSeq + 1;
+  if (hostId === undefined) reconnects.anyHost = since;
+  else reconnects.hosts.set(hostId, since);
+}
+
+/**
+ * The read sequence from which a new record for `routing` takes vouches, as `supersedeVouched`
+ * would have set it had the record existed: every host's reconnect counts while the machine
+ * is not known.
+ */
+function reconnectedSince(routing: CatalogRouting): number {
+  const hostId = routingHostId(routing);
+  const own =
+    hostId === null ? Math.max(0, ...reconnects.hosts.values()) : reconnects.hosts.get(hostId);
+  return Math.max(reconnects.anyHost, own ?? 0);
+}
+
+/**
  * A checkout host connected again, so what it offers may have changed while it was away, such
  * as a provider now listed only on request: forget which providers its older reads vouched for.
+ * A machine with no record yet starts from the same point when one is made (`noteReconnect`).
  */
 function supersedeVouched(onHost: (routing: CatalogRouting) => boolean) {
   let changed = false;
@@ -622,6 +649,7 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
         const hostId = routingHostId(routing);
         return hostId === null || event.id === undefined || hostId === event.id;
       };
+      noteReconnect(event.id);
       supersedeVouched(onHost);
       revalidate(onHost);
     },
@@ -958,6 +986,8 @@ export function forgetCatalogs(): void {
   eligibility.clear();
   epoch = 0;
   readSeq = 0;
+  reconnects.anyHost = 0;
+  reconnects.hosts.clear();
   inFlight.clear();
   rerun.clear();
   environmentHosts.clear();
