@@ -98,11 +98,6 @@ interface RouteEligibility {
   requested: Map<string, { epoch: number; entry: CatalogProvider }>;
   /** Providers listed by a read of another provider, with that read's epoch. */
   vouched: Map<string, number>;
-  /**
-   * Only reads started at or after this sequence vouch: the machine's checkout host connected
-   * again before it, so an older read's listing may no longer hold.
-   */
-  vouchedSince: number;
   /** What each selected provider's composer is offered, kept so a list keeps its reference. */
   views: Map<string, readonly CatalogProvider[]>;
 }
@@ -110,7 +105,11 @@ interface RouteEligibility {
 const MAX_ROUTES = 32;
 /** Insertion order is recency: `touchRoute` moves a record to the end. */
 const eligibility = new Map<string, RouteEligibility>();
-const inFlight = new Set<string>();
+/**
+ * The read under way for each key. `superseded` marks one its machine's checkout host
+ * connected again during, so what it lists may no longer hold (see `supersedeReads`).
+ */
+const inFlight = new Map<string, { routing: CatalogRouting; superseded: boolean }>();
 /** The limit each refusal's clamp replaced, until a read confirms or undoes the clamp. */
 const clamps = new Map<string, PermissionMode>();
 /** A read asked for while the same one was under way, run once that one ends. */
@@ -240,7 +239,8 @@ function load(
   const staleModels = cached?.status === "ready" && Date.now() - cached.fetchedAt >= STALE_AFTER_MS;
   const permissionsOnly = background && !staleModels;
   if (cached && cacheAnswers(cached, options)) return;
-  inFlight.add(key);
+  const read = { routing, superseded: false };
+  inFlight.set(key, read);
   const seq = (readSeq += 1);
   const readEpoch = epoch;
   // A refresh keeps the models already shown; only a cold miss shows loading.
@@ -266,7 +266,9 @@ function load(
       }),
     )
     .then(async (result) => {
-      const entered = storeEligibility(routing, providerId, seq, readEpoch, result.providers);
+      // A read its host's reconnect superseded lists nothing; a watched one is read again.
+      const entered =
+        !read.superseded && storeEligibility(routing, providerId, seq, readEpoch, result.providers);
       // Started before the machine's providers last changed: read again for a fresh list.
       if (readEpoch !== epoch && watched.has(key)) queueRerun(key, { revalidate: true });
       const provider = result.providers.find((entry) => entry.id === providerId);
@@ -385,13 +387,11 @@ function storeEligibility(
     readProvider: "",
     requested: new Map(),
     vouched: new Map(),
-    vouchedSince: reconnectedSince(routing),
     views: new Map(),
   };
   touchRoute(route, record);
   const requestedChanged = storeRequested(record, providerId, readEpoch, listed);
-  const vouchedChanged =
-    seq >= record.vouchedSince && storeVouched(record, providerId, readEpoch, listed);
+  const vouchedChanged = storeVouched(record, providerId, readEpoch, listed);
   // An older read than the one shown vouches only as above.
   const before =
     seq < record.seq ? undefined : storeLatest(record, providerId, seq, readEpoch, listed);
@@ -583,42 +583,17 @@ const PROVIDER_LIST_CHANGES = new Set<string>([
 ]);
 
 /**
- * The read sequence each checkout host's latest reconnect set, so a machine's record created
- * after it, by a read under way at the time, starts there too. `anyHost` is for a notice that
- * named no host, which reaches every machine.
- */
-const reconnects = { anyHost: 0, hosts: new Map<string, number>() };
-
-/** Notes that `hostId`'s checkout host, or any when undefined, connected again before the next read. */
-function noteReconnect(hostId: string | undefined) {
-  const since = readSeq + 1;
-  if (hostId === undefined) reconnects.anyHost = since;
-  else reconnects.hosts.set(hostId, since);
-}
-
-/**
- * The read sequence from which a new record for `routing` takes vouches, as `supersedeVouched`
- * would have set it had the record existed: every host's reconnect counts while the machine
- * is not known.
- */
-function reconnectedSince(routing: CatalogRouting): number {
-  const hostId = routingHostId(routing);
-  const own =
-    hostId === null ? Math.max(0, ...reconnects.hosts.values()) : reconnects.hosts.get(hostId);
-  return Math.max(reconnects.anyHost, own ?? 0);
-}
-
-/**
  * A checkout host connected again, so what it offers may have changed while it was away, such
- * as a provider now listed only on request: forget which providers its older reads vouched for.
- * A machine with no record yet starts from the same point when one is made (`noteReconnect`).
+ * as a provider now listed only on request: forget which providers its older reads vouched
+ * for, and keep the reads under way on it from listing anything.
  */
-function supersedeVouched(onHost: (routing: CatalogRouting) => boolean) {
+function supersedeReads(onHost: (routing: CatalogRouting) => boolean) {
+  for (const read of inFlight.values()) {
+    if (onHost(read.routing)) read.superseded = true;
+  }
   let changed = false;
   for (const record of eligibility.values()) {
-    if (!onHost(record.routing)) continue;
-    record.vouchedSince = readSeq + 1;
-    if (record.vouched.size === 0) continue;
+    if (!onHost(record.routing) || record.vouched.size === 0) continue;
     record.vouched.clear();
     record.views.clear();
     changed = true;
@@ -649,8 +624,7 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
         const hostId = routingHostId(routing);
         return hostId === null || event.id === undefined || hostId === event.id;
       };
-      noteReconnect(event.id);
-      supersedeVouched(onHost);
+      supersedeReads(onHost);
       revalidate(onHost);
     },
   });
@@ -986,8 +960,6 @@ export function forgetCatalogs(): void {
   eligibility.clear();
   epoch = 0;
   readSeq = 0;
-  reconnects.anyHost = 0;
-  reconnects.hosts.clear();
   inFlight.clear();
   rerun.clear();
   environmentHosts.clear();

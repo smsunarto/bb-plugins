@@ -2890,6 +2890,43 @@ describe("providers the model picker offers", () => {
     }
   });
 
+  /**
+   * A composer on Claude and one on Codex, sharing one machine whose reads each wait until
+   * `answer` releases them, one at a time per provider in the order asked.
+   */
+  async function heldPair(listed: (providerId?: string) => Listed, sdk?: Record<string, unknown>) {
+    const onClaude = machine(OPUS_HIGH, listed, sdk);
+    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed, sdk);
+    const pending: Record<string, (() => void)[]> = { "claude-code": [], codex: [] };
+    for (const { options } of [onClaude, onCodex]) {
+      const providers = (options.sdk as { providers: { models: Models } }).providers;
+      const models = providers.models;
+      providers.models = async (args) => {
+        const result = await models(args);
+        await new Promise<void>((resolve) => pending[args.providerId ?? ""]?.push(resolve));
+        return result;
+      };
+    }
+    const a = await mountComposer({}, undefined, onClaude.options);
+    const b = await mountComposer({}, undefined, onCodex.options);
+    // Both first reads are under way.
+    await waitFor(() =>
+      expect([pending["claude-code"]?.length, pending.codex?.length]).toEqual([1, 1]),
+    );
+    return {
+      onClaude,
+      onClaudeSlot: a.slot,
+      answer: async (providerId: string) => {
+        await waitFor(() => expect(pending[providerId]?.length).toBeGreaterThan(0));
+        await act(async () => pending[providerId]?.shift()?.());
+      },
+      unmount: () => {
+        a.slot.lifecycle.unmount();
+        b.slot.lifecycle.unmount();
+      },
+    };
+  }
+
   it("drops a confirmation read before the host connected again, though no read had answered", async () => {
     // Codex becomes request-only while the host is away, before either composer's first read answers.
     let requestOnly = false;
@@ -2897,84 +2934,43 @@ describe("providers the model picker offers", () => {
       !requestOnly || providerId === "codex"
         ? [{ id: "claude-code" }, { id: "codex" }]
         : [{ id: "claude-code" }];
-    const onClaude = machine(OPUS_HIGH, listed);
-    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed);
-    // Every read waits, answered one at a time per provider in the order asked.
-    const pending: Record<string, (() => void)[]> = { "claude-code": [], codex: [] };
-    for (const { options } of [onClaude, onCodex]) {
-      const providers = (options.sdk as { providers: { models: Models } }).providers;
-      const models = providers.models;
-      providers.models = async (args) => {
-        const result = await models(args);
-        await new Promise<void>((resolve) => pending[args.providerId ?? ""]?.push(resolve));
-        return result;
-      };
-    }
-    const answer = async (providerId: string) => {
-      await waitFor(() => expect(pending[providerId]?.length).toBeGreaterThan(0));
-      await act(async () => pending[providerId]?.shift()?.());
-    };
-    const a = await mountComposer({}, undefined, onClaude.options);
-    const b = await mountComposer({}, undefined, onCodex.options);
+    const { onClaude, onClaudeSlot, answer, unmount } = await heldPair(listed);
     try {
-      await waitFor(() =>
-        expect([pending["claude-code"]?.length, pending.codex?.length]).toEqual([1, 1]),
-      );
       requestOnly = true;
       onClaude.hostConnected();
       // The first reads, which list Codex to both, answer after the host connected again.
       await answer("claude-code");
+      await openModelPicker(onClaudeSlot);
+      expect(railTabs()).not.toContain("codex");
       await answer("codex");
       await answer("claude-code");
-      await openModelPicker(a.slot);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
       // Codex's own re-read lists Codex as requested; the old Claude read must not vouch for it.
       await answer("codex");
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(railTabs()).toEqual(["claude-code"]);
     } finally {
-      a.slot.lifecycle.unmount();
-      b.slot.lifecycle.unmount();
+      unmount();
     }
   });
 
   it("keeps a confirmation read before another machine's host connected again", async () => {
     // Every read lists Codex; only a machine other than this composer's connects again.
-    const listed = (): Listed => [{ id: "claude-code" }, { id: "codex" }];
-    const onThisHost = {
-      system: { config: async () => ({ keybindings: KEYBINDINGS, primaryHostId: "this-host" }) },
-    };
-    const onClaude = machine(OPUS_HIGH, listed, onThisHost);
-    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed, onThisHost);
-    const pending: Record<string, (() => void)[]> = { "claude-code": [], codex: [] };
-    for (const { options } of [onClaude, onCodex]) {
-      const providers = (options.sdk as { providers: { models: Models } }).providers;
-      const models = providers.models;
-      providers.models = async (args) => {
-        const result = await models(args);
-        await new Promise<void>((resolve) => pending[args.providerId ?? ""]?.push(resolve));
-        return result;
-      };
-    }
-    const answer = async (providerId: string) => {
-      await waitFor(() => expect(pending[providerId]?.length).toBeGreaterThan(0));
-      await act(async () => pending[providerId]?.shift()?.());
-    };
-    const a = await mountComposer({}, undefined, onClaude.options);
-    const b = await mountComposer({}, undefined, onCodex.options);
+    const { onClaude, onClaudeSlot, answer, unmount } = await heldPair(
+      () => [{ id: "claude-code" }, { id: "codex" }],
+      {
+        system: { config: async () => ({ keybindings: KEYBINDINGS, primaryHostId: "this-host" }) },
+      },
+    );
     try {
-      await waitFor(() =>
-        expect([pending["claude-code"]?.length, pending.codex?.length]).toEqual([1, 1]),
-      );
       onClaude.hostConnected("other-host");
       await answer("claude-code");
       // The latest read is Codex's own, so only Claude's read can vouch for Codex to Claude.
       await answer("codex");
-      await openModelPicker(a.slot);
+      await openModelPicker(onClaudeSlot);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
     } finally {
-      a.slot.lifecycle.unmount();
-      b.slot.lifecycle.unmount();
+      unmount();
     }
   });
 
