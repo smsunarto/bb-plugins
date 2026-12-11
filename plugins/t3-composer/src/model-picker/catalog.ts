@@ -230,7 +230,11 @@ function load(
   options: LoadOptions = {},
 ) {
   const key = catalogKey(routing, providerId);
-  if (inFlight.has(key)) return queueRerun(key, options);
+  const pending = inFlight.get(key);
+  // A read its host's reconnect superseded answers no one, so one who joins it reads again.
+  if (pending) {
+    return queueRerun(key, pending.superseded ? { ...options, revalidate: true } : options);
+  }
   const cached = catalogs.get(key);
   // A re-read behind a list already shown keeps its models. Behind a kept failure it is a full
   // read, so its success clears the failure.
@@ -269,12 +273,8 @@ function load(
       // A read its host's reconnect superseded lists no providers.
       const entered =
         !read.superseded && storeEligibility(routing, providerId, seq, readEpoch, result.providers);
-      // Started before the machine's providers last changed, or before its host connected again,
-      // as one a composer joined after remounting may have: read again for a fresh list. An
-      // unwatched read is read again when next watched (see `watchRead`).
-      if ((readEpoch !== epoch || read.superseded) && watched.has(key)) {
-        queueRerun(key, { revalidate: true });
-      }
+      // Started before the machine's providers last changed: read again for a fresh list.
+      if (readEpoch !== epoch && watched.has(key)) queueRerun(key, { revalidate: true });
       const provider = result.providers.find((entry) => entry.id === providerId);
       const ceiling = await answeredCeiling(sdk, routing, key, result, signal);
       // A read queued behind this one has the newer limit, unless there is none to keep.
@@ -308,6 +308,13 @@ function load(
     })
     .finally(() => {
       inFlight.delete(key);
+      // A read its host's reconnect superseded is never authoritative: the models it leaves are
+      // shown but stale, so the next look (a composer watching, the picker opening) reads again,
+      // as one that joined it while under way does (see `load`).
+      const settled = catalogs.get(key);
+      if (read.superseded && settled?.status === "ready") {
+        catalogs.set(key, { ...settled, fetchedAt: 0 });
+      }
       const next = rerun.get(key);
       if (!next) return;
       rerun.delete(key);

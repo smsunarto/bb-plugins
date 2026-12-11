@@ -2614,6 +2614,61 @@ describe("providers the model picker offers", () => {
       .filter((tab) => tab !== "favorites");
   }
 
+  it("offers eligible providers when a composer returns during a superseded read's limit lookup", async () => {
+    // Host A's first read answers with fallback models and a load error after host A connected
+    // again, while no composer watches it; its composer returns during the machine-limit lookup.
+    const listed = () => [{ id: "claude-code" }];
+    const onHost = (hostId: string) => ({
+      type: "host" as const,
+      hostId,
+      workspace: { type: "unmanaged" as const, path: null },
+    });
+    const hostB = machine(
+      { providerId: "codex", model: "gpt-6-luna", environment: onHost("host-b") },
+      listed,
+    );
+    let releaseHost: (() => void) | undefined;
+    const hostA = machine({ ...OPUS_HIGH, environment: onHost("host-a") }, listed, {
+      hosts: {
+        get: async () => {
+          await new Promise<void>((resolve) => (releaseHost = resolve));
+          return { maxPermissionMode: "full" };
+        },
+      },
+    });
+    const providers = (hostA.options.sdk as { providers: { models: Models } }).providers;
+    const models = providers.models;
+    let reads = 0;
+    providers.models = async (args) => {
+      const firstRead = ++reads === 1;
+      const result = await models(args);
+      return firstRead
+        ? {
+            ...result,
+            modelLoadError: { providerId: "claude-code", code: "failed", detail: null },
+          }
+        : result;
+    };
+    const b = await mountComposer({}, undefined, hostB.options);
+    hostA.control.hold = () => true;
+    const first = await mountComposer({}, undefined, hostA.options);
+    await waitFor(() => expect(hostA.control.held.length).toBeGreaterThan(0));
+    first.slot.lifecycle.unmount();
+    hostB.hostConnected("host-a");
+    hostA.control.hold = () => false;
+    await act(async () => hostA.control.release());
+    await waitFor(() => expect(releaseHost).toBeDefined());
+    const back = await mountComposer({}, undefined, hostA.options);
+    try {
+      await act(async () => releaseHost?.());
+      await openModelPicker(back.slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+    } finally {
+      back.slot.lifecycle.unmount();
+      b.slot.lifecycle.unmount();
+    }
+  });
+
   it.each([
     ["before", true],
     ["after", false],
@@ -2637,17 +2692,19 @@ describe("providers the model picker offers", () => {
       );
       const hostA = machine({ ...OPUS_HIGH, environment: onHost("host-a") }, listed);
       const b = await mountComposer({}, undefined, hostB.options);
-      hostA.control.hold = () => true;
+      let reads = 0;
+      hostA.control.hold = () => (reads += 1) === 1;
       const first = await mountComposer({}, undefined, hostA.options);
       await waitFor(() => expect(hostA.control.held.length).toBeGreaterThan(0));
       first.slot.lifecycle.unmount();
       hostB.hostConnected("host-a");
-      hostA.control.hold = () => false;
       const answer = () => act(async () => hostA.control.release());
       if (!remountFirst) await answer();
       const back = await mountComposer({}, undefined, hostA.options);
       try {
         if (remountFirst) await answer();
+        // The returning composer reads the machine again by itself, before any picker opens.
+        await waitFor(() => expect(reads).toBe(2));
         await openModelPicker(back.slot);
         await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
       } finally {
