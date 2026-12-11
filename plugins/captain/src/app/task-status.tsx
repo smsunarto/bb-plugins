@@ -116,10 +116,17 @@ function taskWaitingOn(task: CaptainTaskItem): "user" | "captain" | null {
   return on === "captain" && isWaitingOnShip(task) ? null : on;
 }
 
-/** The glyph a banner crew button shows in place of its label on an icon-only row. */
+/**
+ * The glyph a banner crew button shows in place of its label on an icon-only
+ * row, the row's one status mark there. A running review gets its own eye, so
+ * "Reviewing" and "Working" still differ once both labels and the leading
+ * task glyph are gone.
+ */
 function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem["crew"]>): string {
   if (isWaitingOnShip(task)) return "GitMerge";
-  return taskWaitingOn(task) === "captain" ? "Clock" : CREW_GLYPH[crew.state].icon;
+  if (taskWaitingOn(task) === "captain") return "Clock";
+  if (crew.state === "working" && crew.role === "Review") return "Eye";
+  return CREW_GLYPH[crew.state].icon;
 }
 
 /** Who the crew waits on, said in a row's tooltip; empty when it waits on no one. */

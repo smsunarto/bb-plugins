@@ -886,6 +886,12 @@ describe("in-progress phone row layout", () => {
       updatedAt: NOW,
     }),
     makeTaskItem({ key: "GAMESTUDIO-142", title: TASK_TITLE, crew: null, updatedAt: NOW }),
+    makeTaskItem({
+      key: "GAMESTUDIO-143",
+      title: TASK_TITLE,
+      crew: { threadId: "thr_h", role: "Implement", state: "working", since: NOW - 89_000 },
+      updatedAt: NOW,
+    }),
   ];
   const LONG_KEY_TASKS: CaptainTaskItem[] = [
     makeTaskItem({
@@ -970,8 +976,12 @@ describe("in-progress phone row layout", () => {
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
           };
-          // The leading glyph's box; a glyph is an svg, or the test Icon's data-icon span.
-          const leadGlyph = li.querySelector(":scope > a > span:first-child");
+          // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
+          const GLYPH = "svg, [data-icon]";
+          const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
+          const crewGlyphs = crewButton
+            ? [...crewButton.querySelectorAll(GLYPH)].filter((glyph) => shown(glyph))
+            : [];
           const smallTargets = [...li.querySelectorAll("a, button")]
             .filter((target) => {
               const rect = target.getBoundingClientRect();
@@ -997,9 +1007,9 @@ describe("in-progress phone row layout", () => {
                     height: crewRect.height,
                     name: crewButton.getAttribute("aria-label")!,
                     title: crewButton.getAttribute("title")!,
-                    glyphs: [...crewButton.querySelectorAll("svg, [data-icon]")].filter(shown)
-                      .length,
-                    label: crewButton.innerText.trim(),
+                    glyphs: crewGlyphs.length,
+                    icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
+                    label: crewButton.innerText.replace(/\s+/gu, " ").trim(),
                   },
             leadGlyph: leadGlyph !== null && shown(leadGlyph),
             overflow: li.scrollWidth - li.clientWidth,
@@ -1068,6 +1078,10 @@ describe("in-progress phone row layout", () => {
       expect(row.leadGlyph, `${row.key} keeps its leading glyph`).toBe(true);
       expect(row.crew!.label, `${row.key} crew label`).not.toBe("");
     }
+    // A running crew shows its label and its elapsed time, both visible.
+    const label = (key: string) => rows.find((row) => row.key === key)!.crew!.label;
+    expect(label("GAMESTUDIO-143")).toMatch(/^Working · 1m \d{2}s$/u);
+    expect(label("GAMESTUDIO-140")).toMatch(/^Reviewing · \d+h \d+m$/u);
   }, 60_000);
 
   test("on a 320px phone each crew row shows only the crew glyph", async () => {
@@ -1077,6 +1091,10 @@ describe("in-progress phone row layout", () => {
       expect(row.leadGlyph, `${row.key} drops its leading glyph`).toBe(false);
       expect(row.crew!.label, `${row.key} crew button is icon-only`).toBe("");
     }
+    // Working and Reviewing keep different marks once their labels are gone.
+    const icon = (key: string) => rows.find((row) => row.key === key)!.crew!.icon;
+    expect(icon("GAMESTUDIO-143")).toBe("MessageSquare");
+    expect(icon("GAMESTUDIO-140")).toBe("Eye");
   }, 60_000);
 
   test.each([
