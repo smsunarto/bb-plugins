@@ -11,6 +11,7 @@ import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
 import { type CrewThread, crewThreadState, isActive, joinCrew, taskPrefix } from "./crew.ts";
+import { sleep } from "./deadline.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
@@ -403,10 +404,10 @@ export async function driveFiles(
   primaryHost: () => Promise<string | null>,
   captainId: string,
 ): Promise<DriveListing> {
-  const dir = await validDriveDir(deps, captainId);
-  const real = dir === null ? null : realDriveDir(dir);
-  if (dir === null || real === null) return { total: 0, truncated: false, files: [], folder: null };
-  const { files: listed, truncated } = listDrive(real);
+  const valid = await validDriveDir(deps, captainId);
+  if (valid === null) return { total: 0, truncated: false, files: [], folder: null };
+  const { dir, real } = valid;
+  const { files: listed, truncated } = walkDrive(real);
   const pinned = DRIVE_FILES.flatMap((name) => listed.filter((file) => file.path === name));
   const rest = listed
     .filter((file) => !pinned.includes(file))
@@ -432,28 +433,21 @@ export async function driveFiles(
 }
 
 /**
- * The Captain's Drive folder, when it is a real folder inside the storage
- * root: not a symlink, and resolving inside the root. Anything else, such as
- * a Drive replaced by a link out of thread storage, reads as no Drive.
+ * The Captain's Drive folder and its real path, when it is a real folder inside
+ * the storage root (not a symlink). Anything else reads as no Drive.
  */
-export async function validDriveDir(deps: CommandDeps, captainId: string): Promise<string | null> {
+async function validDriveDir(
+  deps: CommandDeps,
+  captainId: string,
+): Promise<{ dir: string; real: string } | null> {
   const root = await ensureStorageRoot(deps);
   const dir = root === null ? null : deps.registry.driveDir(captainId);
   if (root === null || dir === null) return null;
   try {
     const stat = lstatSync(dir, { throwIfNoEntry: false });
     if (stat === undefined || !stat.isDirectory()) return null;
-    return isInside(realpathSync(root), realpathSync(dir)) ? dir : null;
-  } catch {
-    return null;
-  }
-}
-
-/** A Drive folder's real path, or null when it is gone, unreadable or a symlink. */
-function realDriveDir(dir: string): string | null {
-  try {
-    if (lstatSync(dir).isSymbolicLink()) return null;
-    return realpathSync(dir);
+    const real = realpathSync(dir);
+    return isInside(realpathSync(root), real) ? { dir, real } : null;
   } catch {
     return null;
   }
@@ -497,8 +491,18 @@ const NO_DRIVE = "";
  * which binds its checks to the descriptor it reads.
  */
 export function listDrive(dir: string): { files: Listed[]; truncated: boolean; signature: string } {
-  const root = realDriveDir(dir);
-  if (root === null) return { files: [], truncated: false, signature: NO_DRIVE };
+  let root: string;
+  try {
+    if (lstatSync(dir).isSymbolicLink())
+      return { files: [], truncated: false, signature: NO_DRIVE };
+    root = realpathSync(dir);
+  } catch {
+    return { files: [], truncated: false, signature: NO_DRIVE };
+  }
+  return walkDrive(root);
+}
+
+function walkDrive(root: string): { files: Listed[]; truncated: boolean; signature: string } {
   const walk: Walk = {
     dir: root,
     files: [],
@@ -575,32 +579,20 @@ function addEntry(walk: Walk, folder: string, entry: Dirent): void {
   });
 }
 
-/** The Drive's signature as a scan sees it now; `NO_DRIVE` when it is missing or not valid. */
 export async function driveSignature(deps: CommandDeps, captainId: string): Promise<string> {
-  const dir = await validDriveDir(deps, captainId);
-  return dir === null ? NO_DRIVE : listDrive(dir).signature;
+  const valid = await validDriveDir(deps, captainId);
+  return valid === null ? NO_DRIVE : walkDrive(valid.real).signature;
 }
 
 /** How often a watched Drive is scanned for changes. */
 const DRIVE_SCAN_MS = 5_000;
 
-/**
- * Refresh a watched Drive read when what it shows has changed. A scan at the
- * start sets the baseline; then every `scanMs` the Drive's signature is
- * compared with it, and a difference becomes the new baseline and a refresh
- * to every watcher. Only such a refresh moves the baseline: one client's own
- * read never does, or an edit it saw would be hidden from the rest. A CLI
- * write refreshes at once and sets the baseline itself (see `drive write`).
- * A scan that settles after `signal` aborts publishes nothing. Resolves once
- * `signal` aborts, which is when the last subscriber leaves.
- */
 export async function watchDrive(options: {
   scan: () => Promise<string>;
   baseline: () => string | undefined;
   setBaseline: (signature: string | null) => void;
   signal: AbortSignal;
   onChange: () => void;
-  /** Tests scan sooner. */
   scanMs?: number;
 }): Promise<void> {
   const { scan, baseline, setBaseline, signal, onChange } = options;
@@ -620,16 +612,4 @@ export async function watchDrive(options: {
   } finally {
     setBaseline(null);
   }
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
 }

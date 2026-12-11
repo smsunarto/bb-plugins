@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { errorMessage, httpStatus } from "./deadline.ts";
 
 /**
  * GenUI gives its instructions and `check_ui` only to threads a person reads.
@@ -9,7 +10,7 @@ const GENUI_PLUGIN_ID = "genui";
 
 /** A bb SDK error for a thread that no longer exists. */
 export function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "status" in error && error.status === 404;
+  return httpStatus(error) === 404;
 }
 
 /** Mark a Captain's thread person-facing for GenUI. Returns a warning instead of failing. */
@@ -25,6 +26,6 @@ export async function markPersonFacing(
     });
     return null;
   } catch (error) {
-    return `${threadId} not marked person-facing for GenUI: ${(error as Error).message}`;
+    return `${threadId} not marked person-facing for GenUI: ${errorMessage(error)}`;
   }
 }

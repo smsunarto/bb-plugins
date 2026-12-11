@@ -3,7 +3,7 @@ import type { Routine, RoutineRun, RoutineView, Schedule } from "../../contract/
 import { actingFor, readCallerFile } from "../caller.ts";
 import { guard, Refusal, render, type Item } from "../output.ts";
 import type { RoutineOwner } from "../routines.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 /**
  * `bb captain routine …`: scheduled messages to a Captain. The user, or the
@@ -89,7 +89,8 @@ function scheduleFrom(
   if (options.cron !== undefined) {
     return {
       cron: options.cron,
-      timezone: options.timezone ?? fallbackTimezone ?? serverTimezone(),
+      timezone:
+        options.timezone ?? fallbackTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
   }
   if (options.timezone !== undefined) {
@@ -98,17 +99,12 @@ function scheduleFrom(
   return null;
 }
 
-function serverTimezone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
-}
-
 /** The Captain a routine command acts for, after refusing crew. */
 async function owner(
   deps: CommandDeps,
   ctx: PluginCliContext,
   captainOption: string | undefined,
 ): Promise<RoutineOwner> {
-  // Routines are the user's to set: crew and other threads are refused.
   const { captain } = await actingFor(deps, ctx, {
     captain: captainOption,
     action: "manage routines",
@@ -139,14 +135,6 @@ async function named(
       fix: "bb captain routine list",
     },
   ]);
-}
-
-async function instructionFrom(
-  deps: CommandDeps,
-  ctx: PluginCliContext,
-  path: string | undefined,
-): Promise<string | undefined> {
-  return path === undefined ? undefined : await readCallerFile(deps.bb, ctx, path);
 }
 
 /** A time in the routine's zone, as the Captain repeats it to the user. */
@@ -235,27 +223,31 @@ export function routineAddCommand(deps: CommandDeps) {
           "The instruction for each run: a UTF-8 file on the invoking machine, at most 4000 characters",
       },
       paused: { type: "boolean", description: "Create it paused" },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain routine add", json, async () => {
-        const captain = await owner(deps, ctx, input.options.captain);
-        const schedule = scheduleFrom(deps, input.options, null);
-        if (schedule === null) {
-          throw new Refusal([
-            { reason: "a routine needs a schedule", fix: "pass --cron, --in or --at" },
-          ]);
-        }
-        const instruction = (await instructionFrom(deps, ctx, input.options["prompt-file"])) ?? "";
-        const view = await deps.routines.create(
-          captain,
-          { name: input.options.name, instruction, schedule },
-          { paused: input.options.paused === true },
-        );
-        return render([viewItem(view, "added")], json);
-      });
+      return runCaptainCommand(
+        deps,
+        "captain routine add",
+        ctx,
+        { ...input.options, action: "manage routines" },
+        async ({ captain }) => {
+          const schedule = scheduleFrom(deps, input.options, null);
+          if (schedule === null) {
+            throw new Refusal([
+              { reason: "a routine needs a schedule", fix: "pass --cron, --in or --at" },
+            ]);
+          }
+          const instruction = await readCallerFile(deps.bb, ctx, input.options["prompt-file"]);
+          const view = await deps.routines.create(
+            captain,
+            { name: input.options.name, instruction, schedule },
+            { paused: input.options.paused === true },
+          );
+          return render([viewItem(view, "added")], json);
+        },
+      );
     },
   });
 }
@@ -272,8 +264,7 @@ export function routineUpdateCommand(deps: CommandDeps) {
         placeholder: "path",
         description: "A new instruction, from this file",
       },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;
@@ -288,7 +279,9 @@ export function routineUpdateCommand(deps: CommandDeps) {
             ? { ...input.options, cron: current.cron }
             : input.options;
         const schedule = scheduleFrom(deps, scheduleInput, current?.timezone ?? null);
-        const instruction = await instructionFrom(deps, ctx, input.options["prompt-file"]);
+        const promptFile = input.options["prompt-file"];
+        const instruction =
+          promptFile === undefined ? undefined : await readCallerFile(deps.bb, ctx, promptFile);
         if (input.options.name === undefined && schedule === null && instruction === undefined) {
           throw new Refusal([
             {
@@ -311,20 +304,25 @@ export function routineUpdateCommand(deps: CommandDeps) {
 export function routineListCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "List the Captain's routines with their schedule and next run",
-    options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
+    options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain routine list", json, async () => {
-        const captain = await owner(deps, ctx, input.options.captain);
-        const views = await deps.routines.list(captain.threadId);
-        if (views.length === 0 && !json) {
-          return { exitCode: 0, stdout: `${captain.name} Captain has no routines\n` };
-        }
-        return render(
-          views.map((view) => viewItem(view, state(view))),
-          json,
-        );
-      });
+      return runCaptainCommand(
+        deps,
+        "captain routine list",
+        ctx,
+        { ...input.options, action: "manage routines" },
+        async ({ captain }) => {
+          const views = await deps.routines.list(captain.threadId);
+          if (views.length === 0 && !json) {
+            return { exitCode: 0, stdout: `${captain.name} Captain has no routines\n` };
+          }
+          return render(
+            views.map((view) => viewItem(view, state(view))),
+            json,
+          );
+        },
+      );
     },
   });
 }
@@ -335,8 +333,7 @@ export function routineShowCommand(deps: CommandDeps) {
     positionals: [ROUTINE],
     options: {
       runs: { type: "boolean", description: "Add its last 20 runs, newest first" },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;
@@ -380,7 +377,7 @@ function actionCommand(
   return cliCommand({
     summary,
     positionals: [ROUTINE],
-    options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
+    options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
       const json = input.options.json;
       return guard(`captain routine ${action}`, json, async () => {
@@ -435,8 +432,7 @@ export function routineFireCommand(deps: CommandDeps) {
         description: "The calling automation's id",
       },
       run: { type: "string", placeholder: "id", description: "The calling automation run's id" },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;

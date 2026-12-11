@@ -1,10 +1,11 @@
 import {
+  browserSessionRefSchema,
   checkLinkLabel,
   checkLinkUrl,
   type BrowserSessionRef,
   type ItemLink,
 } from "../../contract/link.ts";
-import type { Database } from "./migrations.ts";
+import { ensureColumns, type Database } from "./migrations.ts";
 
 /**
  * The direct action an access ask or a blocker note stores: a link
@@ -23,24 +24,8 @@ const ACTION_COLUMNS = [
   "browser_session TEXT",
 ] as const;
 
-/**
- * Add the action columns a table lacks, each once (BBP-210). Outside the
- * numbered migrations, so their history stays as every installed Captain ran
- * it. Does nothing when the table does not exist yet.
- */
 export function addActionColumns(db: Database, table: "asks" | "notes"): void {
-  const columns = new Set(
-    db
-      .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
-      .all()
-      .map(({ name }) => name),
-  );
-  if (columns.size === 0) return;
-  for (const column of ACTION_COLUMNS) {
-    if (!columns.has(column.split(" ")[0] as string)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
-    }
-  }
+  ensureColumns(db, table, ACTION_COLUMNS);
 }
 
 export type ActionRecord = {
@@ -52,34 +37,22 @@ export type ActionRecord = {
 
 /** A stored row's action. Only what the CLI would accept is served; anything else reads as none. */
 export function actionOf(row: ActionRecord): Action {
-  return { link: linkOf(row), browser: browserOf(row.browser_session) };
-}
-
-function linkOf(row: ActionRecord): ItemLink | null {
-  if (row.link_url === null || row.link_label === null) return null;
-  const url = checkLinkUrl(row.link_url);
-  const label = checkLinkLabel(row.link_label);
-  if (!url.ok || !label.ok) return null;
-  return { url: url.url, label: label.label, bbBrowser: row.link_bb_browser === 1 };
-}
-
-function browserOf(json: string | null): BrowserSessionRef | null {
-  if (json === null) return null;
-  try {
-    const value = JSON.parse(json) as Partial<BrowserSessionRef>;
-    if (
-      typeof value.sessionId === "string" &&
-      typeof value.threadId === "string" &&
-      typeof value.hostId === "string" &&
-      (value.backend === "desktop" || value.backend === "local")
-    ) {
-      const { sessionId, threadId, hostId, backend } = value;
-      return { sessionId, threadId, hostId, backend };
+  const url = row.link_url === null ? null : checkLinkUrl(row.link_url);
+  const label = row.link_label === null ? null : checkLinkLabel(row.link_label);
+  const link =
+    url?.ok && label?.ok
+      ? { url: url.url, label: label.label, bbBrowser: row.link_bb_browser === 1 }
+      : null;
+  let browser: BrowserSessionRef | null = null;
+  if (row.browser_session !== null) {
+    try {
+      const parsed = browserSessionRefSchema.safeParse(JSON.parse(row.browser_session));
+      if (parsed.success) browser = parsed.data;
+    } catch {
+      // An unreadable row shows no session rather than failing the banner.
     }
-  } catch {
-    // An unreadable row shows no session rather than failing the banner.
   }
-  return null;
+  return { link, browser };
 }
 
 /** The values for the action columns, in `link_url, link_label, link_bb_browser, browser_session` order. */

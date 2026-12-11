@@ -50,11 +50,13 @@ import {
   answerProblem,
   characters,
   normalizeAnswer,
+  PLAN_APPROVE,
+  PLAN_CHANGES,
+  PLAN_FEEDBACK_MAX,
+  PLAN_HOLD,
 } from "../contract/ask-answer.ts";
 import { captainContract, type CaptainTaskItem } from "../contract/rpc.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
-import { PLAN_APPROVE, PLAN_CHANGES, PLAN_HOLD } from "../contract/plan.ts";
-import { PlanFeedback } from "./plan-feedback.tsx";
 import { foldClaimedSecrets } from "../contract/steps.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import {
@@ -73,12 +75,7 @@ import {
 } from "./banner-actions.tsx";
 import { NoteFooter, useSeeNote, useSeeOnFocus } from "./banner-notes.tsx";
 import { DismissButton, UndoBar, useDismiss, type ItemRead } from "./banner-dismiss.tsx";
-import {
-  GuidedSteps,
-  isStepsAsk,
-  StepRequestsProvider,
-  type StepRequests,
-} from "./banner-steps.tsx";
+import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import {
   BannerLoadingPlaceholder,
   PreConfirmationPlaceholder,
@@ -94,28 +91,29 @@ import {
   HORIZONTAL_SCROLL,
   TAP,
   TEXT_ACTION_PRESS,
+  useDisclosureToggle,
 } from "./banner-tokens.ts";
 export { TAP };
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Kbd } from "@bb-plugins/ui/kbd";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import {
   activeTaskNoticeItems,
   CAPTAIN_OVERVIEW_TAB,
-  degradedCueOf,
   InProgressBanner,
   InProgressLoadingRow,
   OverviewButton,
   useInProgressBannerState,
-  type ActiveTasksDegradedCue,
   type ActiveTasksNotices,
   type InProgressBannerState,
 } from "./in-progress-tasks.tsx";
 export { CAPTAIN_OVERVIEW_TAB };
 import { cn } from "@bb-plugins/ui/utils";
+import { NO_INPUT } from "./collapsed-storage.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { ShipAskBody, ShipTitle } from "./ship-ask.tsx";
 import { ShipLinkGroup } from "./ship-links-card.tsx";
@@ -123,7 +121,6 @@ import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
 
-const NO_INPUT = {};
 const NO_UNAVAILABLE: readonly string[] = [];
 /** Matches Tailwind `max-sm` (< 640 px) or touch-primary devices where tall asks cannot expand tasks inline. */
 const PHONE_BANNER_QUERY = "(max-width: 639px), (pointer: coarse)";
@@ -233,7 +230,6 @@ type ActiveTasksRead = {
   initialError: string | null;
   ready: boolean;
   notices: ActiveTasksNotices | undefined;
-  degradedCue: ActiveTasksDegradedCue | null;
 };
 
 function buildActiveTasksRead(
@@ -264,7 +260,6 @@ function buildActiveTasksRead(
     initialError,
     ready: data !== undefined || unmockedInHarness,
     notices,
-    degradedCue: degradedCueOf(initialError, notices),
   };
 }
 
@@ -298,21 +293,7 @@ function Banner({
     );
   }, [asks.data, crew.data, notes.data, now]);
   const items = useMemo(() => orderQueue(allItems, now), [allItems, now]);
-  // Steps read their bound secret requests from this crew read, never one of their own.
-  const stepRequests = useMemo<StepRequests>(
-    () => ({
-      // Loaded with none bound is an empty list; not loaded yet is undefined, so a step says checking.
-      secretSteps: crew.data === undefined ? undefined : (crew.data.secretSteps ?? []),
-      failed: crew.error !== null,
-      // A handed-over value settles on the server: read the step's request and its progress again.
-      refetch: () => {
-        void crew.refetch();
-        void asks.refetch();
-      },
-    }),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- refetch is stable per query
-    [crew.data, crew.error],
-  );
+  const stepRequests = useStepRequests(crew, asks);
   const activeTasks = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
   const inProgress = useInProgressBannerState(
     captainId,
@@ -677,18 +658,14 @@ function FormRequestBody({ item }: { item: BlockedItem }) {
  * the session has ended, so a dead session never looks actionable.
  */
 function SessionView({ item, model }: { item: QueueItem; model: AskCardModel }) {
+  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const browser = itemBrowser(item);
   if (browser === null) return null;
   const ended = model.sessionState === "ended";
   return (
     <>
       {browser.backend === "local" ? (
-        <BrowserPreview
-          key={browser.sessionId}
-          session={browser}
-          ended={ended}
-          compact={model.isPhone}
-        />
+        <BrowserPreview key={browser.sessionId} session={browser} ended={ended} compact={isPhone} />
       ) : null}
       {ended ? (
         <output className="m-0 block text-xs text-muted-foreground">
@@ -790,7 +767,6 @@ function useAskCardModel({
   id,
   tabs,
   item,
-  isPhone,
   laterCount,
   hiddenNotes,
   root,
@@ -803,16 +779,12 @@ function useAskCardModel({
   id: string;
   tabs: readonly QueueItem[];
   item: QueueItem | undefined;
-  isPhone: boolean;
   laterCount: number;
-  /** Notes folded behind `+N more`, whose toggle lives in the header. */
   hiddenNotes: number;
   root: HTMLElement | null;
   consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
   onClearSelected: () => void;
-  /** The user acted on this item; a note counts as seen. */
   onSee: (item: QueueItem | undefined) => void;
-  /** Dismiss the given items, or the item on show. */
   dismiss: (items?: readonly QueueItem[]) => void;
 }) {
   const navigate = useBbNavigate();
@@ -917,72 +889,7 @@ function useAskCardModel({
     onKeyDown,
     onTogglePlan,
     captainId,
-    isPhone,
     sessionState: direct.session.state as SessionState,
-  };
-}
-
-/**
- * Dismiss and Undo as the banner offers them: Dismiss takes the given items
- * (the item on show when omitted) and lets the queue pick what shows next;
- * Undo shows the first item it brought back. Both keep focus in the banner,
- * since the button pressed goes away.
- */
-function useBannerDismiss(
-  dismissal: ReturnType<typeof useDismiss>,
-  {
-    item,
-    root,
-    onDismissed,
-    onRestored,
-  }: {
-    item: QueueItem | undefined;
-    root: HTMLElement | null;
-    onDismissed: (item: QueueItem) => void;
-    onRestored: (items: readonly QueueItem[]) => void;
-  },
-) {
-  const keepFocus = () => {
-    if (root?.contains(document.activeElement)) root.focus();
-  };
-  return {
-    dismiss: (items: readonly QueueItem[] = item === undefined ? [] : [item]) => {
-      if (items.length === 0) return;
-      for (const each of items) onDismissed(each);
-      keepFocus();
-      dismissal.dismiss(items);
-    },
-    undo: () => {
-      keepFocus();
-      onRestored(dismissal.undo());
-    },
-  };
-}
-
-/**
- * What the queue shows after a Dismiss and after its Undo: the next note
- * after a dismissed note, else the queue's first item; the restored item.
- */
-function dismissSelection(
-  waiting: readonly QueueItem[],
-  tabs: readonly QueueItem[],
-  setSelected: (key: string | null) => void,
-  scrollTo: (key: string) => void,
-) {
-  return {
-    onDismissed: (gone: QueueItem) => {
-      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
-      setSelected(next);
-      // With no note left, the queue's first item shows; bring its tab into view too.
-      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
-      if (shown !== undefined) scrollTo(shown);
-    },
-    onRestored: (back: readonly QueueItem[]) => {
-      const first = back[0];
-      if (first === undefined) return;
-      setSelected(first.key);
-      scrollTo(first.key);
-    },
   };
 }
 
@@ -1087,7 +994,6 @@ function Queue({
   const id = useId();
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useSelectedKey(captainId);
-  const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
   const dismissal = useDismiss(captainId, items, { labelOf: title, refetch });
   const queue = useQueueTabs(dismissal.shown, selected);
   const { recordAnswer, waiting, tabs, item } = queue;
@@ -1095,17 +1001,32 @@ function Queue({
   useSeeOnFocus(root, item, see);
   const scrollTo = useScrollTabIntoView(id, item?.key ?? null);
   const { frameHandlers, onToggleGone, consumeShortcutEvent } = useBannerFocusHandlers(root);
-  const { dismiss, undo } = useBannerDismiss(dismissal, {
-    item,
-    root,
-    ...dismissSelection(waiting, tabs, setSelected, scrollTo),
-  });
+  const keepFocus = () => {
+    if (root?.contains(document.activeElement)) root.focus();
+  };
+  const dismiss = (goneItems: readonly QueueItem[] = item === undefined ? [] : [item]) => {
+    if (goneItems.length === 0) return;
+    for (const gone of goneItems) {
+      const next = gone.kind === "note" ? noteAfterDismiss(waiting, gone.id) : null;
+      setSelected(next);
+      const shown = next ?? tabs.find((entry) => entry.key !== gone.key)?.key;
+      if (shown !== undefined) scrollTo(shown);
+    }
+    keepFocus();
+    dismissal.dismiss(goneItems);
+  };
+  const undo = () => {
+    keepFocus();
+    const first = dismissal.undo()[0];
+    if (first === undefined) return;
+    setSelected(first.key);
+    scrollTo(first.key);
+  };
   const model = useAskCardModel({
     captainId,
     id,
     tabs,
     item,
-    isPhone,
     laterCount,
     hiddenNotes: queue.hiddenNotes,
     root,
@@ -1193,28 +1114,69 @@ function Queue({
       data-testid="captain-needs-you"
       onKeyDown={activeModel.onKeyDown}
     >
-      <QueueAskSections
-        captainId={captainId}
-        id={id}
-        tabs={tabs}
-        hiddenNotes={queue.hiddenNotes}
-        notesExpanded={queue.notesExpanded}
-        onToggleNotes={queue.toggleNotes}
-        item={item}
-        tasksRead={tasksRead}
-        laterCount={laterCount}
-        now={now}
-        asksError={asksError}
-        crewError={crewError}
-        model={activeModel}
-        focusReturnRef={focusReturnRef}
-        onToggleGone={onToggleGone}
-        onSelect={(entry) => {
-          see(entry);
-          if (entry.key !== item.key) setSelected(entry.key);
-        }}
-        recordAnswer={recordAnswer}
-      />
+      {activeModel.showHeader ? (
+        <QueueTabs
+          captainId={captainId}
+          id={id}
+          tabs={tabs}
+          showTabStrip={activeModel.showTabStrip}
+          hiddenNotes={queue.hiddenNotes}
+          notesExpanded={queue.notesExpanded}
+          onToggleNotes={queue.toggleNotes}
+          selected={item}
+          laterCount={laterCount}
+          now={now}
+          onSelect={(entry) => {
+            see(entry);
+            if (entry.key !== item.key) setSelected(entry.key);
+          }}
+          tabRef={focusReturnRef}
+        />
+      ) : null}
+      <div
+        id={`${id}-panel`}
+        role={activeModel.showTabStrip ? "tabpanel" : undefined}
+        aria-labelledby={activeModel.showTabStrip ? `${id}-${item.key}` : undefined}
+        className={cn(
+          activeModel.showHeader && surface.divider,
+          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
+        )}
+      >
+        <Icon
+          name={BANNER_ICONS[activeModel.kind]}
+          aria-hidden
+          className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
+        />
+        <Heading
+          item={item}
+          asksError={asksError}
+          crewError={crewError}
+          ship={
+            activeModel.kind === "ship"
+              ? {
+                  captainId,
+                  activeTitle: tasksRead.tasks.find((task) => task.key === item.task)?.title,
+                  onToggleGone,
+                }
+              : undefined
+          }
+        />
+        <QueueBody
+          captainId={captainId}
+          id={id}
+          item={item}
+          model={activeModel}
+          onToggleGone={onToggleGone}
+        />
+        <QueueAskFooter
+          captainId={captainId}
+          id={id}
+          item={item}
+          model={activeModel}
+          recordAnswer={recordAnswer}
+          focusReturnRef={focusReturnRef}
+        />
+      </div>
       {undoBar}
     </div>
   );
@@ -1344,198 +1306,58 @@ export function isPlanAsk(item: QueueItem | undefined): item is AskItem & { askK
   return item?.kind === "ask" && item.askKind === "plan";
 }
 
-function QueueAskSections({
-  captainId,
-  id,
-  tabs,
-  hiddenNotes,
-  notesExpanded,
-  onToggleNotes,
+/** The open answer box shared by Banner and Overview: PlanFeedback for plan asks, else OtherAnswer. */
+export function ItemAnswerEditor({
   item,
-  tasksRead,
-  laterCount,
-  now,
-  asksError,
-  crewError,
-  model,
-  focusReturnRef,
-  onToggleGone,
-  onSelect,
-  recordAnswer,
-}: {
-  captainId: string;
-  id: string;
-  tabs: readonly QueueItem[];
-  hiddenNotes: number;
-  notesExpanded: boolean;
-  onToggleNotes: () => void;
-  item: QueueItem;
-  tasksRead: ActiveTasksRead;
-  laterCount: number;
-  now: number;
-  asksError: string | undefined;
-  crewError: string | undefined;
-  model: AskCardModel;
-  focusReturnRef: RefCallback<HTMLElement>;
-  onToggleGone: () => void;
-  onSelect: (entry: QueueItem) => void;
-  recordAnswer: (askId: string, answer: string) => void;
-}) {
-  const panelRole = model.showTabStrip ? "tabpanel" : undefined;
-  const panelLabelledBy = model.showTabStrip ? `${id}-${item.key}` : undefined;
-  return (
-    <>
-      {model.showHeader ? (
-        <QueueTabs
-          captainId={captainId}
-          id={id}
-          tabs={tabs}
-          showTabStrip={model.showTabStrip}
-          hiddenNotes={hiddenNotes}
-          notesExpanded={notesExpanded}
-          onToggleNotes={onToggleNotes}
-          selected={item}
-          laterCount={laterCount}
-          now={now}
-          onSelect={onSelect}
-          tabRef={focusReturnRef}
-        />
-      ) : null}
-      <div
-        id={`${id}-panel`}
-        role={panelRole}
-        aria-labelledby={panelLabelledBy}
-        className={cn(
-          model.showHeader && surface.divider,
-          "grid min-w-0 grid-cols-[14px_minmax(0,1fr)] gap-x-1.5 gap-y-2 bg-popover px-3 py-2.5 max-sm:gap-y-1 max-sm:px-2.5 max-sm:py-1.5",
-        )}
-      >
-        <Icon
-          name={BANNER_ICONS[model.kind]}
-          aria-hidden
-          className={cn("mt-px size-3.5 shrink-0", bannerIcon(item).tone)}
-        />
-        <Heading
-          item={item}
-          asksError={asksError}
-          crewError={crewError}
-          ship={
-            model.kind === "ship"
-              ? {
-                  captainId,
-                  activeTitle: tasksRead.tasks.find((task) => task.key === item.task)?.title,
-                  onToggleGone,
-                }
-              : undefined
-          }
-        />
-        <QueueBody
-          captainId={captainId}
-          id={id}
-          item={item}
-          model={model}
-          onToggleGone={onToggleGone}
-        />
-        <QueueAskFooter
-          captainId={captainId}
-          id={id}
-          item={item}
-          model={model}
-          recordAnswer={recordAnswer}
-          focusReturnRef={focusReturnRef}
-        />
-      </div>
-    </>
-  );
-}
-
-/**
- * The banner's open answer box: a plan ask's Request changes feedback, else
- * Other…. Cancel gives focus back to the button that opened it; a sent answer
- * shows as Sending… once the server takes it.
- */
-function BannerAnswerEditor({
-  item,
-  model,
-  recordAnswer,
-  plan,
+  value,
+  pending,
+  compact = true,
+  className,
+  plan = null,
+  onChange,
+  onCancel,
+  onRefused,
+  onSend,
 }: {
   item: AskItem;
-  model: AskCardModel;
-  recordAnswer: (askId: string, answer: string) => void;
-  plan: { id: string; open: boolean; toggle: () => void } | null;
+  value: string;
+  pending: boolean;
+  compact?: boolean;
+  className?: string;
+  plan?: { id: string; open: boolean; toggle: () => void } | null;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+  onRefused: (reason: string) => void;
+  onSend: (text: string, feedback?: string) => void;
 }) {
-  const cancel = () => {
-    model.markRestoreOtherFocus();
-    model.setOther(null);
-  };
-  const send = (text: string, feedback?: string) => {
-    void model.answer(item.id, text, feedback).then((accepted) => {
-      if (accepted) {
-        recordAnswer(item.id, text);
-        model.sent();
-      }
-      return accepted;
-    });
-  };
   if (isPlanAsk(item)) {
     return (
       <PlanFeedback
-        value={model.other ?? ""}
-        pending={model.pending}
-        onChange={model.setOther}
-        onCancel={cancel}
-        onSubmit={(feedback) => send(PLAN_CHANGES, feedback)}
+        value={value}
+        pending={pending}
+        compact={compact}
+        className={className}
+        onChange={onChange}
+        onCancel={onCancel}
+        onSubmit={(feedback) => onSend(PLAN_CHANGES, feedback)}
         plan={plan}
       />
     );
   }
   return (
     <OtherAnswer
-      value={model.other ?? ""}
-      pending={model.pending}
-      showCancel
-      onChange={model.setOther}
-      onCancel={cancel}
+      value={value}
+      pending={pending}
+      showCancel={compact}
+      className={className}
+      onChange={onChange}
+      onCancel={onCancel}
       onSubmit={(text) => {
         const refused = typedAnswerProblem(item, text);
-        if (refused === null) send(text);
-        else model.setError(refused);
+        if (refused === null) onSend(text);
+        else onRefused(refused);
       }}
     />
-  );
-}
-
-/**
- * A ship ask's footer: its answer area (the row, the answer box, or Sending…)
- * and then its Source Control and review links, which stay mounted while the
- * answer area swaps. The links read the same review as the ask's body. Other
- * asks' footers are the answer area alone.
- */
-function ShipFooterFrame({
-  captainId,
-  item,
-  model,
-  children,
-}: {
-  captainId: string;
-  item: QueueItem;
-  model: AskCardModel;
-  children: ReactNode;
-}) {
-  if (model.kind !== "ship" || item.kind !== "ask") return children;
-  return (
-    <div
-      data-captain-ship-footer=""
-      className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1"
-    >
-      {children}
-      <ShipLinkGroup
-        captainId={captainId}
-        item={item}
-        preview={model.shipReview.data?.summary ?? item.ship ?? null}
-      />
-    </div>
   );
 }
 
@@ -1558,6 +1380,49 @@ function QueueAskFooter({
   const planControl = model.plan
     ? { id: `${id}-plan`, open: model.planOpen, toggle: model.onTogglePlan }
     : null;
+  const answerContent = editing ? (
+    <div
+      key={item.key}
+      ref={focusReturnRef}
+      data-captain-answer-row=""
+      className={cn(ANSWER_ROW, "basis-full")}
+    >
+      <ItemAnswerEditor
+        item={item}
+        value={model.other ?? ""}
+        pending={model.pending}
+        plan={planControl}
+        onChange={model.setOther}
+        onCancel={() => {
+          model.markRestoreOtherFocus();
+          model.setOther(null);
+        }}
+        onRefused={model.setError}
+        onSend={(text, feedback) => {
+          void model.answer(item.id, text, feedback).then((accepted) => {
+            if (accepted) {
+              recordAnswer(item.id, text);
+              model.sent();
+            }
+            return accepted;
+          });
+        }}
+      />
+    </div>
+  ) : (
+    <AnswerRow
+      item={item}
+      kind={model.kind}
+      actions={model.actions}
+      pending={model.pending}
+      later={model.later}
+      onDismiss={() => model.dismiss()}
+      openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
+      hasDraft={model.draft !== null}
+      focusOther={model.focusOther}
+      plan={planControl}
+    />
+  );
   return (
     <>
       {item.kind === "note" ? (
@@ -1584,38 +1449,20 @@ function QueueAskFooter({
           onDismiss={() => model.dismiss()}
           onError={model.setError}
         />
+      ) : model.kind === "ship" && item.kind === "ask" ? (
+        <div
+          data-captain-ship-footer=""
+          className="col-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-2 max-sm:col-start-1"
+        >
+          {answerContent}
+          <ShipLinkGroup
+            captainId={captainId}
+            item={item}
+            preview={model.shipReview.data?.summary ?? item.ship ?? null}
+          />
+        </div>
       ) : (
-        <ShipFooterFrame captainId={captainId} item={item} model={model}>
-          {editing ? (
-            <div
-              key={item.key}
-              ref={focusReturnRef}
-              data-captain-answer-row=""
-              // In a ship footer the answer box takes the whole line; the links wrap below.
-              className={cn(ANSWER_ROW, "basis-full")}
-            >
-              <BannerAnswerEditor
-                item={item}
-                model={model}
-                recordAnswer={recordAnswer}
-                plan={planControl}
-              />
-            </div>
-          ) : (
-            <AnswerRow
-              item={item}
-              kind={model.kind}
-              actions={model.actions}
-              pending={model.pending}
-              later={model.later}
-              onDismiss={() => model.dismiss()}
-              openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
-              hasDraft={model.draft !== null}
-              focusOther={model.focusOther}
-              plan={planControl}
-            />
-          )}
-        </ShipFooterFrame>
+        answerContent
       )}
       {model.error ? (
         <Alert variant="destructive" role="none" className="col-start-2 min-w-0">
@@ -1856,7 +1703,6 @@ function SecondaryActions({
   focusOther,
 }: {
   showOther: boolean;
-  /** Other… holds a typed answer, from here or the Overview. */
   hasDraft: boolean;
   compactShipRow: boolean;
   later: (until?: number) => void;
@@ -1864,31 +1710,18 @@ function SecondaryActions({
   openOther: () => void;
   focusOther: (node: HTMLButtonElement | null) => void;
 }) {
-  const laterButton = <LaterButton later={later} quiet={compactShipRow} />;
-  const dismissButton = (
-    <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
-  );
-  // The ship row's quiet actions sit at its end; on a phone they take the row below.
-  if (compactShipRow) {
-    return (
-      <div
-        data-captain-secondary-actions=""
-        className="ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
-      >
-        {laterButton}
-        {dismissButton}
-      </div>
-    );
-  }
-  // On a phone Later and Dismiss share a row; Other… takes the row below.
   return (
     <div
       data-captain-secondary-actions=""
-      className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+      className={
+        compactShipRow
+          ? "ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
+          : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+      }
     >
-      {laterButton}
-      {dismissButton}
-      {showOther ? (
+      <LaterButton later={later} quiet={compactShipRow} />
+      <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
+      {!compactShipRow && showOther ? (
         <CompactButton
           ref={focusOther}
           type="button"
@@ -2465,6 +2298,18 @@ function Heading({
   const text = title(item);
   const taskKey = item.task && !text.includes(item.task) ? item.task : null;
   const isShip = ship !== undefined && item.kind === "ask";
+  const headingText = (
+    <p
+      dir="auto"
+      title={text}
+      className={cn(
+        "m-0 truncate text-xs leading-snug font-medium text-foreground",
+        taskKey !== null && "min-w-0",
+      )}
+    >
+      {text}
+    </p>
+  );
   return (
     <div className="flex min-w-0 flex-col gap-0.5 max-sm:gap-0">
       {isShip ? (
@@ -2479,24 +2324,12 @@ function Heading({
           keyAfter={taskKey}
         />
       ) : taskKey === null ? (
-        <p
-          dir="auto"
-          title={text}
-          className="m-0 truncate text-xs leading-snug font-medium text-foreground"
-        >
-          {text}
-        </p>
+        headingText
       ) : (
         // One line: the title truncates first, and the key after it keeps up to
         // 40% of the row before it truncates too. Each holds its full text in `title`.
         <div className="flex min-w-0 items-baseline gap-1.5" data-testid="captain-title-row">
-          <p
-            dir="auto"
-            title={text}
-            className="m-0 min-w-0 truncate text-xs leading-snug font-medium text-foreground"
-          >
-            {text}
-          </p>
+          {headingText}
           <span
             data-testid="captain-task-key"
             className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
@@ -2748,7 +2581,19 @@ function Detail({
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const toggle = useToggleShown({ box, onToggleGone, open, content });
+  const toggle = useDisclosureToggle(
+    box,
+    open,
+    content,
+    onToggleGone,
+    (node) => {
+      const clippedBelow = node.scrollHeight > node.clientHeight + 1;
+      const clippedAcross = node.scrollWidth > node.clientWidth + 1;
+      node.parentElement?.toggleAttribute("data-preview-fade", clippedBelow);
+      return clippedBelow || clippedAcross || node.querySelector(SUMMARISED) !== null;
+    },
+    (node) => node.parentElement?.removeAttribute("data-preview-fade"),
+  );
   const id = useId();
   return (
     <div className="flex min-w-0 flex-col">
@@ -2811,58 +2656,6 @@ function revealFocusedDetail(node: HTMLElement, expand: () => void): void {
   } else {
     node.scrollTop = 0;
   }
-}
-
-/**
- * Clipping in either direction or a summarised block shows More. Vertical
- * clipping gets the noninteractive fade. The ResizeObserver callback measures
- * after layout and, being before paint, sets the toggle's `hidden`
- * there, so More paints with the text it belongs to; a state update would
- * paint a frame later. The box's size changes as bb's renderer adds its
- * content after the first commit, so summarised blocks are found then too.
- * Measured only while collapsed, so Less stays shown (and focused) through
- * the collapse until measured. Should the preview turn out to fit, the toggle
- * goes; if it held focus, `onToggleGone` first keeps focus in the banner
- * rather than letting it fall to the page. New content under a box that stays
- * fixed height changes no size, so it observes afresh. React sets `hidden`
- * only as the toggle mounts, so with nothing to measure it stays hidden.
- */
-function useToggleShown({
-  box,
-  onToggleGone,
-  open,
-  content,
-}: {
-  box: RefObject<HTMLElement | null>;
-  onToggleGone: () => void;
-  open: boolean;
-  content: string;
-}): RefObject<HTMLButtonElement | null> {
-  const toggle = useRef<HTMLButtonElement>(null);
-  // A layout effect, so the first measure lands before the first paint; it reads no layout itself.
-  useLayoutEffect(() => {
-    const node = box.current;
-    const button = toggle.current;
-    const preview = node?.parentElement;
-    if (preview == null || node === null || button === null) return;
-    if (open) {
-      preview.removeAttribute("data-preview-fade");
-      return;
-    }
-    if (typeof ResizeObserver === "undefined") return;
-    const sizes = new ResizeObserver(() => {
-      const clippedBelow = node.scrollHeight > node.clientHeight + 1;
-      const clippedAcross = node.scrollWidth > node.clientWidth + 1;
-      const showMore = clippedBelow || clippedAcross || node.querySelector(SUMMARISED) !== null;
-      preview.toggleAttribute("data-preview-fade", clippedBelow);
-      if (!showMore && button.contains(document.activeElement)) onToggleGone();
-      button.hidden = !showMore;
-    });
-    sizes.observe(node);
-    return () => sizes.disconnect();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above: new content is observed afresh.
-  }, [box, onToggleGone, open, content]);
-  return toggle;
 }
 
 function title(item: QueueItem): string {
@@ -3178,10 +2971,159 @@ function AnswerCount({ id, length, over }: { id: string; length: number; over: n
   );
 }
 
+/** ⌘ on Apple platforms, Ctrl elsewhere: the modifier that sends plan feedback. */
+function sendModifier(): string {
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+    navigator.platform;
+  return /mac|iphone|ipad|ios/iu.test(platform) ? "⌘" : "Ctrl";
+}
+
+function PlanFeedback({
+  value,
+  onChange,
+  onCancel,
+  onSubmit,
+  pending = false,
+  compact = true,
+  plan = null,
+  className,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onCancel: () => void;
+  onSubmit: (feedback: string) => void;
+  pending?: boolean;
+  compact?: boolean;
+  plan?: { id: string; open: boolean; toggle: () => void } | null;
+  className?: string;
+}) {
+  const hintId = useId();
+  const [refused, setRefused] = useState(false);
+  const Control = compact ? CompactButton : Button;
+  const submit = () => {
+    if (pending) return;
+    const text = value.trim();
+    if (text === "") {
+      setRefused(true);
+      return;
+    }
+    onSubmit(text);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!pending) onCancel();
+    } else if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      submit();
+    }
+  };
+  const modifier = sendModifier();
+  const ghostClass = cn(
+    TAP,
+    surface.bannerHover,
+    TEXT_ACTION_PRESS,
+    "px-2 max-sm:w-full max-sm:justify-center",
+  );
+  return (
+    <form
+      data-captain-plan-feedback=""
+      aria-busy={pending}
+      className={cn("flex min-w-0 flex-1 flex-col gap-1.5", className)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <Textarea
+        ref={focusOnMount}
+        aria-label="What should change in the plan"
+        aria-describedby={hintId}
+        aria-invalid={refused || undefined}
+        placeholder="What should change? The Captain gets this with your answer."
+        rows={3}
+        maxLength={PLAN_FEEDBACK_MAX}
+        value={value}
+        readOnly={pending}
+        onKeyDown={onKeyDown}
+        className={cn("max-h-[8lh] min-h-[3lh] w-full min-w-0 resize-y text-xs leading-snug", TAP)}
+        onChange={(event) => {
+          if (refused) setRefused(false);
+          onChange(event.target.value);
+        }}
+      />
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-sm:grid max-sm:grid-cols-2">
+        <p
+          id={hintId}
+          role={refused ? "alert" : undefined}
+          className={cn(
+            "m-0 me-auto min-w-0 text-2xs leading-4 max-sm:col-span-2",
+            refused ? "text-destructive" : "text-muted-foreground pointer-coarse:hidden",
+          )}
+        >
+          {refused ? (
+            "Say what should change before sending."
+          ) : (
+            <>
+              <Kbd className="h-4 min-w-4 text-2xs">{modifier}</Kbd>
+              <Kbd className="ms-0.5 h-4 min-w-4 text-2xs">↵</Kbd> to send ·{" "}
+              <Kbd className="h-4 min-w-4 text-2xs">Esc</Kbd> to cancel
+            </>
+          )}
+        </p>
+        {plan ? (
+          <Control
+            type="button"
+            size="sm"
+            variant="ghost"
+            tone="muted"
+            className={cn(ghostClass, "max-sm:col-span-2")}
+            aria-expanded={plan.open}
+            aria-controls={plan.id}
+            onClick={plan.toggle}
+            onKeyDown={onKeyDown}
+          >
+            <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
+            {plan.open ? "Close plan" : "Read plan"}
+          </Control>
+        ) : null}
+        <Control
+          type="button"
+          size="sm"
+          variant="ghost"
+          tone="muted"
+          className={ghostClass}
+          disabled={pending}
+          onClick={onCancel}
+          onKeyDown={onKeyDown}
+        >
+          Cancel
+        </Control>
+        <Control
+          type="submit"
+          size="sm"
+          className={cn(TAP, "max-sm:w-full max-sm:justify-center")}
+          disabled={pending || value.trim() === ""}
+          aria-keyshortcuts={modifier === "⌘" ? "Meta+Enter" : "Control+Enter"}
+          onKeyDown={onKeyDown}
+        >
+          {pending ? "Sending…" : "Send changes"}
+        </Control>
+      </div>
+    </form>
+  );
+}
+
 /** The answer box opens on request, so it takes focus as it mounts. */
 function focusOnMount(node: HTMLTextAreaElement | null): void {
   if (node === null) return;
-  node.focus();
+  node.focus({ preventScroll: true });
   // A prefilled or restored draft continues where it ends.
   node.setSelectionRange(node.value.length, node.value.length);
 }
@@ -3215,16 +3157,14 @@ export function useNow(
       timer = null;
     };
     const start = () => {
-      if (timer !== null) return;
-      timer = setInterval(tick, TICK_MS);
+      if (timer === null) timer = setInterval(tick, TICK_MS);
     };
     const sync = () => {
-      if (document.visibilityState === "hidden") {
-        stop();
-        return;
+      if (document.visibilityState === "hidden") stop();
+      else {
+        tick();
+        start();
       }
-      tick();
-      start();
     };
     if (document.visibilityState !== "hidden") start();
     document.addEventListener("visibilitychange", sync);

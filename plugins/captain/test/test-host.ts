@@ -22,6 +22,15 @@ export const SERVER_HOST = "host_server";
 export const MAC_HOST = "host_mac";
 
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+const ULID = (n: number) => `01J${String(n).padStart(23, "0")}`;
+const NEVER = new Promise<void>(() => {});
+
+const httpError = (message: string, status?: number, code?: string) =>
+  Object.assign(
+    new Error(message),
+    status === undefined ? {} : { status },
+    code === undefined ? {} : { code },
+  );
 
 /** The manifest skill names, read from each SKILL.md's frontmatter as bb reads them. */
 export function manifestSkillIds(): string[] {
@@ -37,7 +46,6 @@ export function manifestSkillIds(): string[] {
 
 type TasksProject = { id: string; name: string; prefix: string; linkedBbProjectId: string | null };
 type Preset = { id: string; name: string } & Record<string, unknown>;
-/** A bb thread row with the list-only fields Captain reads. */
 type Thread = ReturnType<typeof makeThreadResponse> & {
   hasPendingInteraction: boolean;
   environmentIsWorktree: boolean | null;
@@ -60,7 +68,6 @@ export type FakeTask = {
   description?: string;
   priority?: string;
   parentTaskId?: string | null;
-  /** Keys the task had before a move; Tasks still answers them with the new key. */
   formerKeys?: string[];
 };
 export type FakeTaskThread = {
@@ -78,78 +85,47 @@ export type FakeComment = {
   authorName: string;
   source: string | undefined;
   threadId: string | undefined;
-  /** Posted with `--notify-parent`: the crew report. */
   notifyParent: boolean;
   delivery: { state: string; reason?: string };
   createdAt: string;
   attachments?: { id: string; fileName: string }[];
 };
-/** How the fake Tasks answers `taskThreadsAttach`. */
-export type AttachMode =
-  | "ok"
-  /** Attaches, then never answers. */
-  | "hang"
-  /** Never attaches, never answers. */
-  | "hang-unattached";
-/** How the fake bb answers crew `threads.spawn`. */
+export type AttachMode = "ok" | "hang" | "hang-unattached";
 export type SpawnMode = "ok" | "refuse";
-
-const ULID = (n: number) => `01J${String(n).padStart(23, "0")}`;
 
 export type FakeOptions = {
   bbProjects?: { id: string; name: string }[];
   tasksProjects?: TasksProject[];
   presets?: Preset[];
-  /** Tasks does not answer: every call rejects. */
   tasksDown?: boolean;
-  /** Push notifications is not loaded. */
   pushDown?: boolean;
-  /** Plugin metadata writes reject, as when bb refuses them. */
   metadataDown?: boolean;
-  /** Sending a queued message now rejects. */
   queueSendDown?: boolean;
-  /** Plugin metadata writes resolve this late. */
   metadataDelayMs?: number;
-  /** Another plugin holds a spawn's first message, as concurrency-limit does at its cap. */
   pluginHold?: boolean;
-  /** bb before project folders (0.50): `sources.experimental_folders` is missing. */
   noProjectFolders?: boolean;
-  /** Captain's Tasks deadline; short, so a hung call fails fast. */
   tasksDeadlineMs?: number;
-  /** How often a watched banner rechecks the crew. */
   crewPollMs?: number;
   pokeDebounceMs?: number;
-  /** Override one Captain's background check deadline; tests shorten it. */
   captainDeadlineMs?: number;
-  /** Override fallback check deadlines/budget; tests shorten them. */
   fallbackCheck?: StartOptions["fallbackCheck"];
-  /** How long one routine maintenance item runs before Captain warns. */
   maintenanceDeadlineMs?: number;
-  /** How long a routine fire waits on one bb thread call. */
   threadDeadlineMs?: number;
-  /** How often a watched Drive is scanned. */
   driveScanMs?: number;
-  /** How often a watched Overview rechecks Tasks. */
   tasksPollMs?: number;
-  /** Override the bb server's time zone for default routines. */
   defaultTimezone?: string;
-  /** Override GitHub/git ship-data reads; defaults to an offline stub that never calls `gh`. */
   shipData?: ShipDataProvider;
 };
 
-/** Offline test default so unit tests never shell out to live GitHub. */
-function noopShipDataProvider(
-  pullRequests: Map<
-    string,
-    {
-      url: string;
-      number: number;
-      title: string;
-      state: "open" | "draft" | "merged" | "closed";
-      threadIds: string[];
-    }[]
-  >,
-): ShipDataProvider {
+type FakePr = {
+  url: string;
+  number: number;
+  title: string;
+  state: "open" | "draft" | "merged" | "closed";
+  threadIds: string[];
+};
+
+function noopShipDataProvider(pullRequests: Map<string, FakePr[]>): ShipDataProvider {
   return {
     readRepoInfo: async (repo) => ({
       nameWithOwner: repo,
@@ -190,23 +166,18 @@ function noopShipDataProvider(
   };
 }
 
-/** One provider as bb's `providers.list` reports it, in the fields Captain reads. */
 export type FakeProvider = {
   id: string;
   available: boolean;
   permissionModes: string[];
   reportsHealth?: boolean;
 };
-
-/** One provider as bb's `providers.catalog` reports it, in the fields Captain reads. */
 export type FakeProviderCatalogEntry = {
   id: string;
   enabled: boolean;
   pluginEnabled: boolean;
   pluginName: string;
 };
-
-/** One provider readiness row as bb's `system.providerStates` reports it. */
 export type FakeProviderState = {
   providerId: string;
   status:
@@ -221,34 +192,14 @@ export type FakeProviderState = {
   statusMessage?: string | null;
 };
 
-/** Claude Code and Codex take every permission mode; ACP agents such as Antigravity take no `auto`. */
-function defaultProviders(): FakeProvider[] {
-  const all = ["accept-edits", "auto", "full"];
-  return [
-    { id: "claude-code", available: true, permissionModes: all },
-    { id: "codex", available: true, permissionModes: all },
-    { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
-    { id: "antigravity", available: true, permissionModes: all },
-  ];
-}
+const ALL_MODES = ["accept-edits", "auto", "full"];
+const DEFAULT_PROVIDERS = [
+  { id: "claude-code", modes: ALL_MODES, pluginName: "Claude Code provider" },
+  { id: "codex", modes: ALL_MODES, pluginName: "Codex provider" },
+  { id: "acp-antigravity", modes: ["accept-edits", "full"], pluginName: "Antigravity (ACP)" },
+  { id: "antigravity", modes: ALL_MODES, pluginName: "Antigravity" },
+] as const;
 
-function defaultProviderCatalog(): FakeProviderCatalogEntry[] {
-  return [
-    { id: "claude-code", enabled: true, pluginEnabled: true, pluginName: "Claude Code provider" },
-    { id: "codex", enabled: true, pluginEnabled: true, pluginName: "Codex provider" },
-    { id: "acp-antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity (ACP)" },
-    { id: "antigravity", enabled: true, pluginEnabled: true, pluginName: "Antigravity" },
-  ];
-}
-
-function defaultProviderStates(): FakeProviderState[] {
-  return defaultProviders().map((provider) => ({
-    providerId: provider.id,
-    status: "ready",
-  }));
-}
-
-/** The Account Pooler's `status.get` fields Captain reads; null when the pool is not loaded. */
 export type FakePool = {
   routing: Record<string, boolean>;
   accounts: {
@@ -259,7 +210,6 @@ export type FakePool = {
   }[];
 } | null;
 
-/** A queued row as bb lists it, with the fields Captain reads. */
 type QueuedRow = {
   id: string;
   text: string;
@@ -267,6 +217,7 @@ type QueuedRow = {
   content: { type: "text"; text: string; mentions: [] }[];
   waitingOn: { kind: string; pluginId?: string; reason?: string };
 };
+
 export const queuedRow = (
   id: string,
   text: string,
@@ -297,16 +248,11 @@ export function fakeAutomations(now: () => number = Date.now) {
   const state = {
     rows,
     down: false,
-    /** Refuse creates with this message. */
     refuseCreate: null as string | null,
-    /** Called after a manual run is recorded, as the stored script would run. */
     onRun: null as null | ((row: FakeAutomation, runId: string) => Promise<void> | void),
     calls: [] as { method: string; input: unknown }[],
-    /** Methods whose next call fails once. */
     failNext: new Set<string>(),
-    /** While set, calls to `methods` (every call when absent) wait for `until`, as a slow Automations would. */
     gate: null as { until: Promise<void>; methods?: ReadonlySet<string> } | null,
-    /** Calls started and not yet answered. */
     inFlight: 0,
   };
   const status = (row: FakeAutomation) => ({
@@ -319,15 +265,10 @@ export function fakeAutomations(now: () => number = Date.now) {
   });
   const find = (input: Record<string, unknown>) => {
     const row = rows.get(String(input["automationId"]));
-    if (row === undefined || row.projectId !== input["projectId"])
+    if (row === undefined || row.projectId !== input["projectId"]) {
       throw new Error("Automation not found");
+    }
     return row;
-  };
-  /** As the real plugin validates every trigger it is given. */
-  const checkTrigger = (trigger: unknown) => {
-    const runAt = (trigger as { runAt?: number } | undefined)?.runAt;
-    if (runAt !== undefined && runAt <= now())
-      throw new Error("One-shot run time must be in the future");
   };
   async function call(method: string, input: Record<string, unknown>): Promise<unknown> {
     state.calls.push({ method, input });
@@ -340,11 +281,11 @@ export function fakeAutomations(now: () => number = Date.now) {
       }
     }
     if (state.down) throw new Error("plugin automations is not running");
-    if (state.failNext.has(method)) {
-      state.failNext.delete(method);
-      throw new Error(`${method} failed once`);
+    if (state.failNext.delete(method)) throw new Error(`${method} failed once`);
+    const runAt = (input["trigger"] as { runAt?: number } | undefined)?.runAt;
+    if (runAt !== undefined && runAt <= now()) {
+      throw new Error("One-shot run time must be in the future");
     }
-    if (input["trigger"] !== undefined) checkTrigger(input["trigger"]);
     switch (method) {
       case "automations_create": {
         if (state.refuseCreate !== null) throw new Error(state.refuseCreate);
@@ -363,18 +304,25 @@ export function fakeAutomations(now: () => number = Date.now) {
       case "automations_update": {
         const row = find(input);
         if (input["name"] !== undefined) row.name = String(input["name"]);
-        if (input["trigger"] !== undefined)
+        if (input["trigger"] !== undefined) {
           row.trigger = input["trigger"] as FakeAutomation["trigger"];
+        }
         return status(row);
       }
-      case "automations_get":
-        return Object.assign(status(find(input)), { execution: find(input).execution });
-      case "automations_pause":
-        find(input).enabled = false;
-        return status(find(input));
-      case "automations_resume":
-        find(input).enabled = true;
-        return status(find(input));
+      case "automations_get": {
+        const row = find(input);
+        return { ...status(row), execution: row.execution };
+      }
+      case "automations_pause": {
+        const row = find(input);
+        row.enabled = false;
+        return status(row);
+      }
+      case "automations_resume": {
+        const row = find(input);
+        row.enabled = true;
+        return status(row);
+      }
       case "automations_delete":
         find(input);
         rows.delete(String(input["automationId"]));
@@ -383,7 +331,6 @@ export function fakeAutomations(now: () => number = Date.now) {
         const row = find(input);
         const run = { id: `arun_${++runs}`, trigger: "manual" as const };
         row.runs.push(run);
-        // Like the real plugin: the script starts after the run is returned.
         setTimeout(() => void state.onRun?.(row, run.id), 0);
         return { run: { ...run, status: "running", startedAt: 1 } };
       }
@@ -398,11 +345,6 @@ export function fakeAutomations(now: () => number = Date.now) {
   return Object.assign(state, { call });
 }
 
-/**
- * Every host this test file built. After its last test each one is disposed,
- * which removes the SDK harness's storage, and its root is removed, so no
- * temp directory outlives the run.
- */
 const built: { root: string; dispose(): Promise<void> }[] = [];
 afterAll(async () => {
   for (const { root, dispose } of built.splice(0)) {
@@ -411,7 +353,8 @@ afterAll(async () => {
   }
 });
 
-async function waitForGate(gate: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+async function waitGate(gate: Promise<void> | null, signal?: AbortSignal): Promise<void> {
+  if (gate === null) return;
   if (signal?.aborted) throw signal.reason ?? new Error("aborted");
   if (signal === undefined) {
     await gate;
@@ -456,258 +399,142 @@ function withListFields(
   } as Thread;
 }
 
-function waitForAbort(signal: AbortSignal | undefined): Promise<never> {
-  return new Promise((_, reject) => {
-    signal?.addEventListener("abort", () => reject(signal.reason as Error));
-  });
-}
-
 function createFakeHostState(options: FakeOptions, root: string) {
-  const storageRoot = join(root, "thread-storage");
-  const captainsDir = join(root, "Captains");
-  const bbProjects = options.bbProjects ?? [
-    { id: "proj_plugins", name: "bb-plugins" },
-    { id: "proj_rampage", name: "rampage" },
-  ];
   let clock = 1_000;
   let serial = 0;
-  const nextSerial = () => ++serial;
-  const iso = () => new Date(clock).toISOString();
-  const tasks = {
-    projects: [...(options.tasksProjects ?? [])],
-    presets: [...(options.presets ?? [])],
-    calls: [] as { method: string; input: unknown }[],
-    tasks: [] as FakeTask[],
-    taskThreads: [] as FakeTaskThread[],
-    pullRequests: new Map<
-      string,
-      {
-        url: string;
-        number: number;
-        title: string;
-        state: "open" | "draft" | "merged" | "closed";
-        threadIds: string[];
-      }[]
-    >(),
-    unavailablePullRequestThreads: new Map<string, string[]>(),
-    listTaskPullRequestsFails: false,
-    attachments: new Map<string, { id: string; fileName: string }[]>(),
-    comments: [] as FakeComment[],
-    attachMode: "ok" as AttachMode,
-    /** Runs after a comment is stored, before `createComment` returns. */
-    onComment: undefined as ((body: string) => Promise<void> | void) | undefined,
-    down: options.tasksDown === true,
-    /** Methods that fail while listed; `listTasks:<projectId>` fails one project's list. */
-    failing: new Set<string>(),
-    staleTaskPages: 0,
-    /** `createTask` creates the task, then answers only after Captain's deadline. */
-    createTaskHangs: false,
-  };
-  /** Controls crew `threads.spawn` in the fake bb. */
-  const spawn = {
-    mode: "ok" as SpawnMode,
-    /** Custom error thrown when `mode === "refuse"`. */
-    error: null as Error | null,
-    /** Custom error thrown when `sdkFailing.has("projects.branches")`. */
-    branchesError: null as Error | null,
-    /** Runs after the crew thread is created, before `threads.spawn` returns: where bb builds the first session. */
-    onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
-  };
-  const pushes: { method: string; input: unknown }[] = [];
-  /** Messages sent into threads, in order, with the sender exactly as the send passed it. */
-  const sent: { threadId: string; text: string; mode: string; senderThreadId?: string }[] = [];
-  /** Permission mode per thread, as `threads.defaultExecutionOptions` reports it; `full` when unset. */
-  const permissionModes = new Map<string, "accept-edits" | "auto" | "full">();
-  /** Threads whose sends fail. */
-  const sendFails = new Set<string>();
-  /** Sender threads bb refuses as `parent_thread_invalid`; a send without a sender still lands. */
-  const refusedSenders = new Set<string>();
-  const interactions = new Map<string, unknown[]>();
-  /** The Account Pooler as `status.get` reports it; no routing by default, so every rung is eligible. */
-  const pool: { status: FakePool } = { status: { routing: {}, accounts: [] } };
-  /** bb's provider-retry decision per thread; absent reads as no decision. */
-  const retryDecisions = new Map<string, unknown>();
-  /** Thread events per thread, oldest first, as `threads.events.list` serves them. */
-  const events = new Map<
-    string,
-    { type: string; createdAt: number; data: unknown; scope?: { kind: string; turnId?: string } }[]
-  >();
-  /** Rendered timelines per thread, as `threads.timeline` serves them. */
-  const timelines = new Map<
-    string,
-    {
-      rows: unknown[];
-      timelinePage?: { olderCursor: { anchorId: string; anchorSeq: number } | null };
-      activeThinking?: unknown;
-      activeWorkflows?: { turnId?: string | null }[];
-      activeBackgroundCommands?: { turnId?: string | null }[];
-    }
-  >();
-  /** Recorded `threads.timeline` calls for coalescing, signal, and scan-bound assertions. */
-  const timelineCalls: {
-    threadId: string;
-    includeNestedRows?: string;
-    signal?: AbortSignal;
-  }[] = [];
-  /** While set, `threads.timeline` waits for it (or aborts if `signal` fires). */
-  const timelineHold: { gate: Promise<void> | null; onCall?: () => void } = { gate: null };
-  /** Threads whose archive fails. */
-  const archiveFails = new Set<string>();
-  /** Threads whose `threads.events.list` rejects. */
-  const eventsFail = new Set<string>();
-  /** Threads whose `threads.events.list` never answers, until its signal aborts. */
-  const eventsHang = new Set<string>();
-  const threads = new Map<string, Thread>();
-  /** `providers.models` calls, and how many of the next ones fail. */
-  const providerModels = { calls: 0, fails: 0 };
-  /**
-   * bb's providers as `providers.list` serves them per machine: `byHost` when
-   * it names the machine, else `value`; null makes the read fail.
-   */
-  const providerList: {
-    value: FakeProvider[] | null;
-    byHost: Record<string, FakeProvider[] | null>;
-    reads: (string | undefined)[];
-  } = { value: defaultProviders(), byHost: {}, reads: [] };
-  /**
-   * bb's server-wide provider catalog as `providers.catalog` serves it; null makes the read fail.
-   */
-  const providerCatalog: {
-    value: FakeProviderCatalogEntry[] | null;
-    reads: number;
-  } = { value: defaultProviderCatalog(), reads: 0 };
-  /**
-   * bb's per-machine provider readiness as `system.providerStates` serves it:
-   * `byHost` when it names the machine, else `value`; null makes the read fail.
-   */
-  const providerStates: {
-    value: FakeProviderState[] | null;
-    byHost: Record<string, FakeProviderState[] | null>;
-    reads: { hostId: string | undefined; providerId: string | undefined }[];
-    /** While set, `system.providerStates` waits for it (ignoring abort, like a hung RPC). */
-    hold: Promise<void> | null;
-  } = { value: defaultProviderStates(), byHost: {}, reads: [], hold: null };
-  /** Each bb project's source machines, as `projects.get` serves them; every project lives on the server by default. */
-  const projectSources = new Map<string, { hostId: string; isDefault: boolean; path?: string }[]>();
-  /** Projects `projects.create` made, by main folder: the shared Captains folder is `proj_captains`. */
-  const createdProjects = new Map<string, { id: string; name: string; hostId: string }>();
-  /** Each project's extra folders, as `sources.experimental_folders` serves them. */
-  const projectFolders = new Map<string, { id: string; path: string; sourceId: string }[]>();
-  /** Each bb project's kind, as `projects.get` serves it; `"standard"` by default. */
-  const projectKinds = new Map<string, "standard" | "personal">();
-  /** Default worktree base branch per `<projectId>:<hostId>` (or `<projectId>`), as `projects.branches` serves it. */
-  const projectBranches = new Map<string, string | null>();
-  /** Machines `hosts.list` reports as connected. */
-  const connectedHosts = new Set<string>([SERVER_HOST]);
-  /** bb reads that fail while listed: `hosts.list`, `projects.get`. */
-  const sdkFailing = new Set<string>();
-  /** How many times each of those reads ran. */
-  const sdkReads = { hostsList: 0, projectsGet: 0 };
-  /** How many times `projects.list` ran. */
-  const projectLists = { count: 0 };
-  /** The parent of every `threads.list` read, in order, to count crew polls. */
-  const threadLists: (string | undefined)[] = [];
-  /** While `gate` is set, Tasks' `crewSnapshot` waits for it. */
-  const crewSnapshotHold: {
-    gate: Promise<void> | null;
-    afterCapture: Promise<void> | null;
-  } = { gate: null, afterCapture: null };
-  /** Each `interactions.list` call's thread, in order. */
-  const interactionReads: string[] = [];
-  /** While `gate` is set, `interactions.get` waits for it, as a slow bb would. */
-  const interactionGetHold: { gate: Promise<void> | null; waiting: number } = {
-    gate: null,
-    waiting: 0,
-  };
-  /** `interactions.list` for a thread here waits for its promise, as a hung bb would. */
-  const interactionListHolds = new Map<string, Promise<void>>();
-  /** browser-automation's sessions by owning thread, as its `list` RPC returns them. */
-  const browserSessions = new Map<string, Record<string, unknown>[]>();
-  /** Thread metadata by `<threadId> <pluginId>`, as other plugins read it. */
-  const metadata = new Map<string, Record<string, unknown>>();
-  /** Messages held by a spawn's `sendAt`, until sent now. */
-  const queued = new Map<string, QueuedRow[]>();
-  /** Threads with a turn running: a `queue-if-active` send to one is queued. */
-  const busy = new Set<string>();
-  /** While set, `threads.get`, `threads.send` or `threads.list` waits for it, as a slow bb would. */
-  const threadHolds: {
-    get: Promise<void> | null;
-    send: Promise<void> | null;
-    list: Promise<void> | null;
-  } = {
-    get: null,
-    send: null,
-    list: null,
-  };
-  /** While set, `threads.list` and `threads.send` throw it, as bb does for a stale plugin context or a refusal. */
-  const threadFaults: { list: unknown; send: unknown; get: unknown } = {
-    list: null,
-    send: null,
-    get: null,
-  };
-  const automations = fakeAutomations(() => clock);
-  /** Each send-now, with whether the thread was marked and registered by then. */
-  const released: { threadId: string; marked: boolean; registered: boolean }[] = [];
-
   return {
     options,
     root,
-    storageRoot,
-    captainsDir,
-    bbProjects,
+    storageRoot: join(root, "thread-storage"),
+    captainsDir: join(root, "Captains"),
+    bbProjects: options.bbProjects ?? [
+      { id: "proj_plugins", name: "bb-plugins" },
+      { id: "proj_rampage", name: "rampage" },
+    ],
     now: () => clock,
     setNow(at: number) {
       clock = at;
     },
-    iso,
-    nextSerial,
-    tasks,
-    spawn,
-    pushes,
-    sent,
-    permissionModes,
-    sendFails,
-    refusedSenders,
-    interactions,
-    pool,
-    retryDecisions,
-    events,
-    eventsFail,
-    eventsHang,
-    timelines,
-    timelineCalls,
-    timelineHold,
-    archiveFails,
-    threads,
-    providerModels,
-    providerList,
-    providerCatalog,
-    providerStates,
-    projectSources,
-    createdProjects,
-    projectFolders,
+    iso: () => new Date(clock).toISOString(),
+    nextSerial: () => ++serial,
+    tasks: {
+      projects: [...(options.tasksProjects ?? [])],
+      presets: [...(options.presets ?? [])],
+      calls: [] as { method: string; input: unknown }[],
+      tasks: [] as FakeTask[],
+      taskThreads: [] as FakeTaskThread[],
+      pullRequests: new Map<string, FakePr[]>(),
+      unavailablePullRequestThreads: new Map<string, string[]>(),
+      listTaskPullRequestsFails: false,
+      attachments: new Map<string, { id: string; fileName: string }[]>(),
+      comments: [] as FakeComment[],
+      attachMode: "ok" as AttachMode,
+      onComment: undefined as ((body: string) => Promise<void> | void) | undefined,
+      down: options.tasksDown === true,
+      failing: new Set<string>(),
+      staleTaskPages: 0,
+      createTaskHangs: false,
+    },
+    spawn: {
+      mode: "ok" as SpawnMode,
+      error: null as Error | null,
+      branchesError: null as Error | null,
+      onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
+    },
+    pushes: [] as { method: string; input: unknown }[],
+    sent: [] as { threadId: string; text: string; mode: string; senderThreadId?: string }[],
+    permissionModes: new Map<string, "accept-edits" | "auto" | "full">(),
+    sendFails: new Set<string>(),
+    refusedSenders: new Set<string>(),
+    interactions: new Map<string, unknown[]>(),
+    pool: { status: { routing: {}, accounts: [] } as FakePool },
+    retryDecisions: new Map<string, unknown>(),
+    events: new Map<
+      string,
+      {
+        type: string;
+        createdAt: number;
+        data: unknown;
+        scope?: { kind: string; turnId?: string };
+      }[]
+    >(),
+    eventsFail: new Set<string>(),
+    eventsHang: new Set<string>(),
+    timelines: new Map<
+      string,
+      {
+        rows: unknown[];
+        timelinePage?: { olderCursor: { anchorId: string; anchorSeq: number } | null };
+        activeThinking?: unknown;
+        activeWorkflows?: { turnId?: string | null }[];
+        activeBackgroundCommands?: { turnId?: string | null }[];
+      }
+    >(),
+    timelineCalls: [] as { threadId: string; includeNestedRows?: string; signal?: AbortSignal }[],
+    timelineHold: {
+      gate: null as Promise<void> | null,
+      onCall: undefined as (() => void) | undefined,
+    },
+    archiveFails: new Set<string>(),
+    threads: new Map<string, Thread>(),
+    providerList: {
+      value: DEFAULT_PROVIDERS.map(({ id, modes }): FakeProvider => ({
+        id,
+        available: true,
+        permissionModes: [...modes],
+      })) as FakeProvider[] | null,
+      byHost: {} as Record<string, FakeProvider[] | null>,
+      reads: [] as (string | undefined)[],
+    },
+    providerCatalog: {
+      value: DEFAULT_PROVIDERS.map(({ id, pluginName }): FakeProviderCatalogEntry => ({
+        id,
+        enabled: true,
+        pluginEnabled: true,
+        pluginName,
+      })) as FakeProviderCatalogEntry[] | null,
+      reads: 0,
+    },
+    providerStates: {
+      value: DEFAULT_PROVIDERS.map(({ id }): FakeProviderState => ({
+        providerId: id,
+        status: "ready",
+      })) as FakeProviderState[] | null,
+      byHost: {} as Record<string, FakeProviderState[] | null>,
+      reads: [] as { hostId: string | undefined; providerId: string | undefined }[],
+      hold: null as Promise<void> | null,
+    },
+    projectSources: new Map<string, { hostId: string; isDefault: boolean; path?: string }[]>(),
+    createdProjects: new Map<string, { id: string; name: string; hostId: string }>(),
+    projectFolders: new Map<string, { id: string; path: string; sourceId: string }[]>(),
     folderLimit: 64,
-    /** Project sources bb deleted: their folder calls answer 404. */
     goneSources: new Set<string>(),
-    projectKinds,
-    projectBranches,
-    connectedHosts,
-    sdkFailing,
-    sdkReads,
-    projectLists,
-    threadLists,
-    crewSnapshotHold,
-    interactionReads,
-    interactionGetHold,
-    interactionListHolds,
-    browserSessions,
-    metadata,
-    queued,
-    busy,
-    threadHolds,
-    threadFaults,
-    automations,
-    released,
+    projectKinds: new Map<string, "standard" | "personal">(),
+    projectBranches: new Map<string, string | null>(),
+    connectedHosts: new Set<string>([SERVER_HOST]),
+    sdkFailing: new Set<string>(),
+    sdkReads: { hostsList: 0, projectsGet: 0 },
+    projectLists: { count: 0 },
+    threadLists: [] as (string | undefined)[],
+    crewSnapshotHold: {
+      gate: null as Promise<void> | null,
+      afterCapture: null as Promise<void> | null,
+    },
+    interactionReads: [] as string[],
+    interactionGetHold: { gate: null as Promise<void> | null, waiting: 0 },
+    interactionListHolds: new Map<string, Promise<void>>(),
+    browserSessions: new Map<string, Record<string, unknown>[]>(),
+    metadata: new Map<string, Record<string, unknown>>(),
+    queued: new Map<string, QueuedRow[]>(),
+    busy: new Set<string>(),
+    threadHolds: {
+      get: null as Promise<void> | null,
+      send: null as Promise<void> | null,
+      list: null as Promise<void> | null,
+    },
+    threadFaults: { list: null as unknown, send: null as unknown, get: null as unknown },
+    automations: fakeAutomations(() => clock),
+    released: [] as { threadId: string; marked: boolean; registered: boolean }[],
     serverRef: { current: null as Awaited<ReturnType<typeof start>> | null },
   };
 }
@@ -741,9 +568,7 @@ function attachTaskThread(
   );
   const liveStatus = state.threads.get(threadId)?.status === "error" ? "failed" : "starting";
   if (existing !== undefined) {
-    existing.presetName = presetName;
-    existing.liveStatus = liveStatus;
-    existing.updatedAt = state.iso();
+    Object.assign(existing, { presetName, liveStatus, updatedAt: state.iso() });
     return;
   }
   state.tasks.taskThreads.push({
@@ -816,9 +641,9 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
   },
   listPresets: (state) => ({ presets: state.tasks.presets }),
   createPreset: (state, input) => {
-    // Tasks' presets.name is unique.
-    if (state.tasks.presets.some((entry) => entry.name === input["name"]))
+    if (state.tasks.presets.some((entry) => entry.name === input["name"])) {
       throw new Error("SqliteError: UNIQUE constraint failed: presets.name");
+    }
     const preset = { id: `pr_${state.nextSerial()}`, ...input } as Preset;
     state.tasks.presets.push(preset);
     return { preset };
@@ -841,8 +666,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
       state.tasks.tasks.find((entry) => entry.formerKeys?.includes(key) === true);
     return { task: task === undefined ? null : snapshotFakeTask(state, task) };
   },
-  listTasks: (state, input) =>
-    listFakeTasks(state.tasks, input, (task) => snapshotFakeTask(state, task)),
+  listTasks: (state, input) => listFakeTasks(state, input),
   listTaskThreads: (state, input) => ({
     taskThreads: state.tasks.taskThreads
       .filter((row) => row.taskId === input["taskId"])
@@ -855,8 +679,14 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
   listAttachments: (state, input) => ({
     attachments: state.tasks.attachments.get(String(input["taskId"])) ?? [],
   }),
-  listTaskPullRequests: (state, input) =>
-    listFakeTaskPullRequests(state.tasks, String(input["taskId"])),
+  listTaskPullRequests: (state, input) => {
+    if (state.tasks.listTaskPullRequestsFails) throw new Error("listTaskPullRequests failed");
+    const taskId = String(input["taskId"]);
+    return {
+      pullRequests: state.tasks.pullRequests.get(taskId) ?? [],
+      unavailableThreadIds: state.tasks.unavailablePullRequestThreads.get(taskId) ?? [],
+    };
+  },
   createTask: async (state, input, signal) => {
     const project = state.tasks.projects.find((entry) => entry.id === input["projectId"]);
     if (project === undefined) return { ok: false, error: { message: "project not found" } };
@@ -868,7 +698,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
       status: (input["status"] as string | undefined) ?? "backlog",
       priority: (input["priority"] as string | undefined) ?? "none",
     });
-    if (state.tasks.createTaskHangs) await waitForAbort(signal);
+    if (state.tasks.createTaskHangs) await waitGate(NEVER, signal);
     return { ok: true, task: snapshotFakeTask(state, task) };
   },
   updateTask: (state, input) => {
@@ -887,7 +717,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
       );
     }
     if (state.tasks.attachMode === "hang" || state.tasks.attachMode === "hang-unattached") {
-      await waitForAbort(signal);
+      await waitGate(NEVER, signal);
     }
     return { threadId: input["threadId"] };
   },
@@ -900,7 +730,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
     return { threadId: input["threadId"] };
   },
   crewSnapshot: async (state, input) => {
-    if (state.crewSnapshotHold.gate !== null) await state.crewSnapshotHold.gate;
+    await state.crewSnapshotHold.gate;
     const ids = new Set(input["threadIds"] as string[]);
     const rows = state.tasks.taskThreads
       .filter((row) => ids.has(row.threadId))
@@ -924,7 +754,7 @@ const TASKS_RPC_HANDLERS: Record<string, TasksRpcHandler> = {
               : { id: report.id, createdAt: report.createdAt, delivery: report.delivery },
         };
       });
-    if (state.crewSnapshotHold.afterCapture !== null) await state.crewSnapshotHold.afterCapture;
+    await state.crewSnapshotHold.afterCapture;
     return { rows };
   },
   createComment: async (state, input) => {
@@ -980,51 +810,50 @@ async function runTasksRpc(
   return handler(state, input, signal);
 }
 
-function disabledProviderIds(state: FakeHostState): Set<string> {
-  return new Set(
+const disabledProviderIds = (state: FakeHostState) =>
+  new Set(
     (state.providerCatalog.value ?? [])
       .filter((entry) => !entry.enabled || !entry.pluginEnabled)
       .map((entry) => entry.id),
   );
-}
 
 function createFakeSystemAndProvidersSdk(state: FakeHostState) {
   return {
     system: {
       config: async () => ({ primaryHostId: SERVER_HOST }) as never,
       providerStates: async (args?: { hostId?: string; providerId?: string }) => {
-        const hostId = args?.hostId;
-        const providerId = args?.providerId;
+        const { hostId, providerId } = args ?? {};
         state.providerStates.reads.push({ hostId, providerId });
-        if (state.providerStates.hold !== null) await state.providerStates.hold;
+        await state.providerStates.hold;
         const list =
           hostId !== undefined && Object.hasOwn(state.providerStates.byHost, hostId)
             ? (state.providerStates.byHost[hostId] ?? null)
             : state.providerStates.value;
         if (list === null) throw new Error("provider states unavailable");
         const disabled = disabledProviderIds(state);
-        const filtered = list.filter(
-          (entry) =>
-            !disabled.has(entry.providerId) &&
-            (providerId === undefined || entry.providerId === providerId),
-        );
         return {
-          providers: filtered.map((entry) => ({
-            providerId: entry.providerId,
-            displayName: entry.providerId,
-            status: entry.status,
-            statusMessage: entry.statusMessage ?? null,
-            accountEmail: entry.status === "ready" ? "user@example.com" : null,
-            planLabel: null,
-            installedVersion: entry.status === "not_installed" ? null : "1.0.0",
-            minimumSupportedVersion: null,
-            canInstall: false,
-            canUpdate: false,
-            loginCommand: entry.loginCommand ?? null,
-            localLoginCommand: entry.localLoginCommand ?? null,
-            internal_DO_NOT_USE_guidedSignIn: false,
-            internal_DO_NOT_USE_setupGuidePlanLabel: null,
-          })),
+          providers: list
+            .filter(
+              (entry) =>
+                !disabled.has(entry.providerId) &&
+                (providerId === undefined || entry.providerId === providerId),
+            )
+            .map((entry) => ({
+              providerId: entry.providerId,
+              displayName: entry.providerId,
+              status: entry.status,
+              statusMessage: entry.statusMessage ?? null,
+              accountEmail: entry.status === "ready" ? "user@example.com" : null,
+              planLabel: null,
+              installedVersion: entry.status === "not_installed" ? null : "1.0.0",
+              minimumSupportedVersion: null,
+              canInstall: false,
+              canUpdate: false,
+              loginCommand: entry.loginCommand ?? null,
+              localLoginCommand: entry.localLoginCommand ?? null,
+              internal_DO_NOT_USE_guidedSignIn: false,
+              internal_DO_NOT_USE_setupGuidePlanLabel: null,
+            })),
         } as never;
       },
     },
@@ -1033,12 +862,9 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
         state.providerCatalog.reads += 1;
         if (state.providerCatalog.value === null) throw new Error("provider catalog unavailable");
         return state.providerCatalog.value.map((entry) => ({
-          id: entry.id,
+          ...entry,
           displayName: entry.id,
           pluginId: entry.id,
-          pluginName: entry.pluginName,
-          pluginEnabled: entry.pluginEnabled,
-          enabled: entry.enabled,
           available: entry.enabled && entry.pluginEnabled,
           logoUrl: null,
           info: null,
@@ -1066,16 +892,6 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
             },
           })) as never;
       },
-      models: async () => {
-        state.providerModels.calls += 1;
-        if (state.providerModels.fails > 0) {
-          state.providerModels.fails -= 1;
-          throw new Error("provider catalog unavailable");
-        }
-        return {
-          models: [{ model: "claude-opus-5-5", displayName: "Claude Opus 5.5" }],
-        } as never;
-      },
     },
   };
 }
@@ -1100,7 +916,6 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
       }),
     },
     projects: {
-      // Each repo project has a checkout on the server, `<root>/git/<name>`, unless `projectSources` says otherwise.
       list: async () => {
         state.projectLists.count += 1;
         if (state.sdkFailing.has("projects.list")) throw new Error("projects.list timed out");
@@ -1147,9 +962,7 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
               experimental_folders: {
                 list: async ({ projectId, sourceId }: { projectId: string; sourceId: string }) => {
                   if (state.goneSources.has(sourceId)) {
-                    throw Object.assign(new Error(`HTTP 404: source ${sourceId} not found`), {
-                      status: 404,
-                    });
+                    throw httpError(`HTTP 404: source ${sourceId} not found`, 404);
                   }
                   return (state.projectFolders.get(projectId) ?? [])
                     .filter((folder) => folder.sourceId === sourceId)
@@ -1167,22 +980,20 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
                   if (state.sdkFailing.has("folders.add")) throw new Error("folders.add timed out");
                   const folders = state.projectFolders.get(projectId) ?? [];
                   const mine = folders.filter((folder) => folder.sourceId === sourceId);
-                  // bb's two 409s: a listed path, and a source at its folder limit.
                   if (mine.some((folder) => folder.path === path)) {
-                    throw Object.assign(new Error(`HTTP 409: Folder ${path} is already listed`), {
-                      status: 409,
-                      code: "project_source_folder_conflict",
-                    });
-                  }
-                  if (mine.length >= state.folderLimit) {
-                    throw Object.assign(
-                      new Error(
-                        `HTTP 409: A project checkout can have at most ${state.folderLimit} folders`,
-                      ),
-                      { status: 409, code: "invalid_request" },
+                    throw httpError(
+                      `HTTP 409: Folder ${path} is already listed`,
+                      409,
+                      "project_source_folder_conflict",
                     );
                   }
-                  // Its own counter: thread and task ids other tests pin must not shift.
+                  if (mine.length >= state.folderLimit) {
+                    throw httpError(
+                      `HTTP 409: A project checkout can have at most ${state.folderLimit} folders`,
+                      409,
+                      "invalid_request",
+                    );
+                  }
                   folderSerial += 1;
                   const folder = { id: `fld_${folderSerial}`, path, sourceId };
                   state.projectFolders.set(projectId, [...folders, folder]);
@@ -1214,10 +1025,7 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
         if (state.sdkFailing.has("projects.branches")) {
           throw (
             state.spawn.branchesError ??
-            Object.assign(new Error("HTTP 409: Host is not connected"), {
-              code: "host_unavailable",
-              status: 409,
-            })
+            httpError("HTTP 409: Host is not connected", 409, "host_unavailable")
           );
         }
         const keyed =
@@ -1230,7 +1038,6 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
               : "main";
         return { defaultWorktreeBaseBranch } as never;
       },
-      // As bb does: the project already at a path is returned, not made again.
       create: async (args: { name: string; source: { hostId: string; path: string } }) => {
         const { path, hostId } = args.source;
         const project = state.createdProjects.get(path) ?? {
@@ -1252,7 +1059,6 @@ function createFakeHostsAndProjectsSdk(state: FakeHostState) {
   };
 }
 
-/** A Captain project's sources: any `projectSources` adds first, then its main folder on the machine it was made on. */
 function createdSources(
   state: FakeHostState,
   path: string,
@@ -1267,25 +1073,14 @@ function createdSources(
   ];
 }
 
-/** A repo project's sources with paths: `projectSources` when set, else one checkout on the server. */
 function repoSources(state: FakeHostState, projectId: string, name: string) {
+  const path = join(state.root, "git", name);
   const listed = state.projectSources.get(projectId);
-  if (listed !== undefined) {
-    return listed.map((source) =>
-      Object.assign(
-        { id: `src_${projectId}_${source.hostId}`, path: join(state.root, "git", name) },
-        source,
-      ),
-    );
-  }
-  return [
-    {
-      id: `src_${projectId}`,
-      hostId: SERVER_HOST,
-      path: join(state.root, "git", name),
-      isDefault: true,
-    },
-  ];
+  return listed !== undefined
+    ? listed.map((source) =>
+        Object.assign({ id: `src_${projectId}_${source.hostId}`, path }, source),
+      )
+    : [{ id: `src_${projectId}`, hostId: SERVER_HOST, path, isDefault: true }];
 }
 
 function createFakeThreadsLifecycleSdk(state: FakeHostState) {
@@ -1299,19 +1094,17 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       if (isCrew && state.spawn.mode === "refuse") {
         throw state.spawn.error ?? new Error("spawn refused: model not available");
       }
-      const number = state.nextSerial();
-      const thread = makeFakeSpawnedThread(args, isCrew, number, state.now(), withListFields);
+      const thread = makeFakeSpawnedThread(args, isCrew, state.nextSerial(), state.now());
       state.threads.set(thread.id, thread);
       if (args.pluginMetadata !== undefined) {
-        const ownerPlugin = args.originPluginId ?? "captain";
         state.metadata.set(
-          `${thread.id} ${ownerPlugin}`,
+          `${thread.id} ${args.originPluginId ?? "captain"}`,
           structuredClone(args.pluginMetadata as Record<string, unknown>),
         );
       }
       if (isCrew) await state.spawn.onSpawn?.(thread.id);
       if (args.sendAt !== undefined) {
-        const waitingOn: { kind: string; pluginId?: string; reason?: string } =
+        const waitingOn =
           state.options.pluginHold === true
             ? { kind: "plugin", pluginId: "concurrency-limit", reason: "at its cap" }
             : { kind: "time" };
@@ -1348,33 +1141,17 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
       },
     },
     get: async ({ threadId, signal }: { threadId: string; signal?: AbortSignal }) => {
-      // A held read ends when its signal aborts, as bb's request does.
-      if (state.threadHolds.get !== null && signal !== undefined) {
-        await Promise.race([
-          state.threadHolds.get,
-          new Promise<never>((_, reject) => {
-            signal.throwIfAborted();
-            signal.addEventListener("abort", () => reject(signal.reason as Error), {
-              once: true,
-            });
-          }),
-        ]);
-      } else await state.threadHolds.get;
+      await waitGate(state.threadHolds.get, signal);
       if (state.threadFaults.get !== null) throw state.threadFaults.get;
       const thread = state.threads.get(threadId);
-      // As bb answers a thread it no longer has: HTTP 404.
-      if (thread === undefined)
-        throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
+      if (thread === undefined) throw httpError(`thread ${threadId} not found`, 404);
       return thread as never;
     },
     send: async (args: Parameters<BbPluginApi["sdk"]["threads"]["send"]>[0]) => {
-      // Held before the write, as a slow bb is: the message lands when released.
       await state.threadHolds.send;
       if (state.sendFails.has(args.threadId)) throw new Error(`thread ${args.threadId} is busy`);
       if (args.senderThreadId !== undefined && state.refusedSenders.has(args.senderThreadId)) {
-        throw Object.assign(new Error("sender is not a valid parent"), {
-          code: "parent_thread_invalid",
-        });
+        throw httpError("sender is not a valid parent", undefined, "parent_thread_invalid");
       }
       if (state.threadFaults.send !== null) throw state.threadFaults.send;
       const target = state.threads.get(args.threadId);
@@ -1383,11 +1160,9 @@ function createFakeThreadsLifecycleSdk(state: FakeHostState) {
           ? undefined
           : state.providerCatalog.value?.find((entry) => entry.id === target.providerId);
       if (catalogEntry !== undefined && (!catalogEntry.enabled || !catalogEntry.pluginEnabled)) {
-        throw Object.assign(
-          new Error(
-            `HTTP 409: Provider "${target?.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
-          ),
-          { status: 409 },
+        throw httpError(
+          `HTTP 409: Provider "${target?.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
+          409,
         );
       }
       const [part] = args.input;
@@ -1420,12 +1195,10 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
       list: async ({ threadId }: { threadId: string }) => {
         state.interactionReads.push(threadId);
         await state.interactionListHolds.get(threadId);
-        // As bb does: the list holds pending interactions only; `get` reads any by id.
         return (state.interactions.get(threadId) ?? []).filter(
           (each) => (each as { status?: unknown }).status === "pending",
         ) as never;
       },
-      /** One interaction by id, pending or resolved, from the thread's list. */
       get: async ({ threadId, interactionId }: { threadId: string; interactionId: string }) => {
         if (state.interactionGetHold.gate !== null) {
           state.interactionGetHold.waiting += 1;
@@ -1435,9 +1208,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         const found = (state.interactions.get(threadId) ?? []).find(
           (each) => (each as { id?: unknown }).id === interactionId,
         );
-        if (found === undefined) {
-          throw Object.assign(new Error(`no interaction ${interactionId}`), { status: 404 });
-        }
+        if (found === undefined) throw httpError(`no interaction ${interactionId}`, 404);
         return found as never;
       },
     },
@@ -1467,8 +1238,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
       return next as never;
     },
     getPluginMetadata: async ({ threadId, pluginId }: { threadId: string; pluginId: string }) => {
-      if (!state.threads.has(threadId))
-        throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
+      if (!state.threads.has(threadId)) throw httpError(`thread ${threadId} not found`, 404);
       return structuredClone(state.metadata.get(`${threadId} ${pluginId}`) ?? {}) as never;
     },
     experimental_listPluginMetadata: async ({
@@ -1477,13 +1247,13 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
     }: {
       threadIds: string[];
       pluginId: string;
-    }) => {
-      const rows = threadIds.flatMap((threadId) => {
-        const entry = state.metadata.get(`${threadId} ${pluginId}`);
-        return entry === undefined ? [] : [{ threadId, metadata: structuredClone(entry) }];
-      });
-      return { threads: rows } as never;
-    },
+    }) =>
+      ({
+        threads: threadIds.flatMap((threadId) => {
+          const entry = state.metadata.get(`${threadId} ${pluginId}`);
+          return entry === undefined ? [] : [{ threadId, metadata: structuredClone(entry) }];
+        }),
+      }) as never,
     updatePluginMetadata: async ({
       threadId,
       pluginId,
@@ -1496,10 +1266,10 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
       remove?: string[];
     }) => {
       if (state.options.metadataDown === true) throw new Error("metadata write refused");
-      if (state.options.metadataDelayMs !== undefined)
+      if (state.options.metadataDelayMs !== undefined) {
         await new Promise((resolve) => setTimeout(resolve, state.options.metadataDelayMs));
-      if (!state.threads.has(threadId))
-        throw Object.assign(new Error(`thread ${threadId} not found`), { status: 404 });
+      }
+      if (!state.threads.has(threadId)) throw httpError(`thread ${threadId} not found`, 404);
       const key = `${threadId} ${pluginId}`;
       const next: Record<string, unknown> = { ...state.metadata.get(key), ...set };
       for (const field of remove) delete next[field];
@@ -1521,11 +1291,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
         signal?: AbortSignal;
       }) => {
         if (state.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
-        if (state.eventsHang.has(threadId)) {
-          await new Promise((_, reject) => {
-            signal?.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
-          });
-        }
+        if (state.eventsHang.has(threadId)) await waitGate(NEVER, signal);
         const rows = (state.events.get(threadId) ?? [])
           .map((event, index) =>
             Object.assign(
@@ -1549,9 +1315,7 @@ function createFakeThreadsInspectSdk(state: FakeHostState) {
     }) => {
       state.timelineCalls.push({ threadId, includeNestedRows, signal });
       state.timelineHold.onCall?.();
-      if (state.timelineHold.gate !== null) {
-        await waitForGate(state.timelineHold.gate, signal);
-      }
+      await waitGate(state.timelineHold.gate, signal);
       const entry = state.timelines.get(threadId);
       return {
         rows: entry?.rows ?? [],
@@ -1580,27 +1344,30 @@ async function callFakePluginRpc(
   },
 ) {
   const input = (args.input ?? {}) as Record<string, unknown>;
-  if (args.pluginId === "automations")
-    return args.outputSchema.parse(await state.automations.call(args.method, input));
-  if (args.pluginId === "scott-tasks")
-    return args.outputSchema.parse(await runTasksRpc(state, args.method, input, args.signal));
-  if (args.pluginId === "account-pool") {
-    if (state.pool.status === null) throw new Error("plugin account-pool is not loaded");
-    return args.outputSchema.parse({ accepting: true, ...state.pool.status });
-  }
-  if (args.pluginId === "provider-retry")
-    return args.outputSchema.parse(state.retryDecisions.get(String(input["threadId"])) ?? null);
-  if (args.pluginId === "push-notifications") {
-    if (state.options.pushDown === true) throw new Error("plugin push-notifications is not loaded");
-    state.pushes.push({ method: args.method, input });
-    return args.outputSchema.parse(
-      args.method === "notifications.send"
-        ? { ok: true, channels: ["web"] }
-        : { own: input["level"], ancestorCap: null },
-    );
-  }
-  if (args.pluginId === "browser-automation" && args.method === "list") {
-    return args.outputSchema.parse(state.browserSessions.get(String(input["threadId"])) ?? []);
+  switch (args.pluginId) {
+    case "automations":
+      return args.outputSchema.parse(await state.automations.call(args.method, input));
+    case "scott-tasks":
+      return args.outputSchema.parse(await runTasksRpc(state, args.method, input, args.signal));
+    case "account-pool":
+      if (state.pool.status === null) throw new Error("plugin account-pool is not loaded");
+      return args.outputSchema.parse({ accepting: true, ...state.pool.status });
+    case "provider-retry":
+      return args.outputSchema.parse(state.retryDecisions.get(String(input["threadId"])) ?? null);
+    case "push-notifications":
+      if (state.options.pushDown === true)
+        throw new Error("plugin push-notifications is not loaded");
+      state.pushes.push({ method: args.method, input });
+      return args.outputSchema.parse(
+        args.method === "notifications.send"
+          ? { ok: true, channels: ["web"] }
+          : { own: input["level"], ancestorCap: null },
+      );
+    case "browser-automation":
+      if (args.method === "list") {
+        return args.outputSchema.parse(state.browserSessions.get(String(input["threadId"])) ?? []);
+      }
+      break;
   }
   throw new Error(`unexpected plugin ${args.pluginId}`);
 }
@@ -1613,7 +1380,6 @@ function createFakeSdk(state: FakeHostState) {
       ...createFakeThreadsLifecycleSdk(state),
       ...createFakeThreadsInspectSdk(state),
     },
-    // Every fake thread's environment is one checkout, `/repo`, on the Mac.
     environments: {
       get: async () => ({ id: "env_mac", hostId: MAC_HOST, path: "/repo" }) as never,
     },
@@ -1622,13 +1388,7 @@ function createFakeSdk(state: FakeHostState) {
         ({ content: readFileSync(path, "utf8"), contentEncoding: "utf8" }) as never,
     },
     plugins: {
-      callRpc: (args: {
-        pluginId: string;
-        method: string;
-        input?: unknown;
-        outputSchema: z.ZodType<unknown>;
-        signal?: AbortSignal;
-      }) => callFakePluginRpc(state, args),
+      callRpc: (args: Parameters<typeof callFakePluginRpc>[1]) => callFakePluginRpc(state, args),
     },
   };
 }
@@ -1637,228 +1397,28 @@ function buildStartOptions(state: FakeHostState, options: FakeOptions): StartOpt
   return {
     captainsDir: state.captainsDir,
     now: state.now,
-    ...(options.defaultTimezone === undefined ? {} : { defaultTimezone: options.defaultTimezone }),
+    defaultTimezone: options.defaultTimezone,
     tasksDeadlineMs: options.tasksDeadlineMs ?? 500,
-    ...(options.maintenanceDeadlineMs === undefined
-      ? {}
-      : { maintenanceDeadlineMs: options.maintenanceDeadlineMs }),
-    ...(options.threadDeadlineMs === undefined
-      ? {}
-      : { threadDeadlineMs: options.threadDeadlineMs }),
+    maintenanceDeadlineMs: options.maintenanceDeadlineMs,
+    threadDeadlineMs: options.threadDeadlineMs,
     crewPollMs: options.crewPollMs ?? 20,
-    ...(options.pokeDebounceMs === undefined ? {} : { pokeDebounceMs: options.pokeDebounceMs }),
-    ...(options.captainDeadlineMs === undefined
-      ? {}
-      : { captainDeadlineMs: options.captainDeadlineMs }),
-    ...(options.fallbackCheck === undefined ? {} : { fallbackCheck: options.fallbackCheck }),
+    pokeDebounceMs: options.pokeDebounceMs,
+    captainDeadlineMs: options.captainDeadlineMs,
+    fallbackCheck: options.fallbackCheck,
     driveScanMs: options.driveScanMs ?? 40,
     tasksPollMs: options.tasksPollMs ?? 40,
     shipData: options.shipData ?? noopShipDataProvider(state.tasks.pullRequests),
   };
 }
 
-function addFakeThread(state: FakeHostState, overrides: Partial<Thread> & { id: string }): Thread {
-  const { hasPendingInteraction, environmentIsWorktree, environmentBranchName, activity, ...rest } =
-    overrides;
-  const thread = withListFields(makeThreadResponse(rest), {
-    ...(hasPendingInteraction === undefined ? {} : { hasPendingInteraction }),
-    ...(environmentIsWorktree === undefined ? {} : { environmentIsWorktree }),
-    ...(environmentBranchName === undefined ? {} : { environmentBranchName }),
-    ...(activity === undefined ? {} : { activity }),
-  });
-  state.threads.set(thread.id, thread);
-  return thread;
-}
-
-function updateFakeThread(state: FakeHostState, threadId: string, patch: Partial<Thread>): Thread {
-  const thread = state.threads.get(threadId);
-  if (thread === undefined) throw new Error(`no thread ${threadId}`);
-  const next = { ...thread, ...patch };
-  state.threads.set(threadId, next);
-  return next;
-}
-
-function addFakeReport(
-  state: FakeHostState,
-  taskKey: string,
-  threadId: string,
-  body = "Final: done",
-): FakeComment {
-  const task = state.tasks.tasks.find((entry) => entry.key === taskKey);
-  if (task === undefined) throw new Error(`no task ${taskKey}`);
-  const comment: FakeComment = {
-    id: ULID(state.nextSerial()),
-    taskId: task.id,
-    body,
-    authorName: "agent",
-    source: "agent",
-    threadId,
-    notifyParent: true,
-    delivery: { state: "delivered" },
-    createdAt: state.iso(),
-  };
-  state.tasks.comments.push(comment);
-  return comment;
-}
-
-export async function captainHost(options: FakeOptions = {}) {
-  const root = mkdtempSync(join(tmpdir(), "captain-test-"));
-  // Registered before anything can throw; `dispose` is bound once the fake host exists.
-  const entry: (typeof built)[number] = { root, dispose: async () => undefined };
-  built.push(entry);
-  const state = createFakeHostState(options, root);
-  const host = createFakePluginHost({
-    pluginId: "captain",
-    dataDir: root,
-    agentSkillIds: manifestSkillIds(),
-    sdk: createFakeSdk(state) as never,
-  });
-  /** The host a reload made current, whose `bb.log` the reloaded plugin writes to. */
-  let current = host;
-  // Bound before startup, so a start that throws still has its fake host disposed.
-  entry.dispose = () => current.harness.lifecycle.dispose();
-  const startOptions = buildStartOptions(state, options);
-  let server = await start(host.bb, startOptions);
-  state.serverRef.current = server;
-  await server.ready;
-  await server.defaultsReady;
-
-  /**
-   * Reload the plugin as `bb plugin reload` does: same data.db, new instance.
-   * The CLI harness stays bound to the first instance, so drive the reloaded
-   * one through `server`.
-   */
-  async function reload(duringGap?: () => Promise<void>): Promise<void> {
-    if (duringGap !== undefined) {
-      // The watcher can unload Captain before it builds and starts the replacement.
-      current = await current.harness.lifecycle.reload(() => {});
-      await duringGap();
-    }
-    current = await current.harness.lifecycle.reload(async (bb) => {
-      server = await start(bb, startOptions);
-      state.serverRef.current = server;
-      await server.ready;
-      await server.defaultsReady;
-    });
-  }
-
-  return {
-    ...host,
-    get server() {
-      return server;
-    },
-    reload,
-    tasks: state.tasks,
-    spawn: state.spawn,
-    pushes: state.pushes,
-    sent: state.sent,
-    sendFails: state.sendFails,
-    refusedSenders: state.refusedSenders,
-    threadFaults: state.threadFaults,
-    permissionModes: state.permissionModes,
-    interactions: state.interactions,
-    pool: state.pool,
-    retryDecisions: state.retryDecisions,
-    events: state.events,
-    eventsFail: state.eventsFail,
-    eventsHang: state.eventsHang,
-    timelines: state.timelines,
-    timelineCalls: state.timelineCalls,
-    timelineHold: state.timelineHold,
-    archiveFails: state.archiveFails,
-    goneSources: state.goneSources,
-    threads: state.threads,
-    threadLists: state.threadLists,
-    providerModels: state.providerModels,
-    providerList: state.providerList,
-    providerCatalog: state.providerCatalog,
-    providerStates: state.providerStates,
-    projectSources: state.projectSources,
-    /** Projects `projects.create` made, by main folder. */
-    createdProjects: state.createdProjects,
-    /** Each project's extra folders, by project id. */
-    projectFolders: state.projectFolders,
-    /** How many folders one project source takes before bb refuses another (bb's is 64). */
-    setFolderLimit: (limit: number) => {
-      state.folderLimit = limit;
-    },
-    projectKinds: state.projectKinds,
-    projectBranches: state.projectBranches,
-    connectedHosts: state.connectedHosts,
-    sdkFailing: state.sdkFailing,
-    sdkReads: state.sdkReads,
-    projectLists: state.projectLists,
-    crewSnapshotHold: state.crewSnapshotHold,
-    interactionReads: state.interactionReads,
-    interactionGetHold: state.interactionGetHold,
-    interactionListHolds: state.interactionListHolds,
-    browserSessions: state.browserSessions,
-    metadata: state.metadata,
-    queued: state.queued,
-    busy: state.busy,
-    threadHolds: state.threadHolds,
-    automations: state.automations,
-    /** The Captain's turn ends: its first queued message starts the next turn. */
-    drainQueue(threadId: string) {
-      const [, ...rest] = state.queued.get(threadId) ?? [];
-      state.queued.set(threadId, rest);
-    },
-    released: state.released,
-    /** Every `bb.log` line of the current plugin instance. */
-    logs: () => current.harness.inspection.logEntries,
-    /** RPC tags the current plugin instance invalidated, the reloaded one's after `reload`. */
-    rpcInvalidations: () => current.harness.inspection.experimental_rpcInvalidations,
-    /** Call an RPC on the current plugin instance, the reloaded one after `reload`. */
-    callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),
-    /** Run a CLI command on the current plugin instance, the reloaded one after `reload`. */
-    runCli: (argv: string[], options: { threadId?: string; cwd?: string } = {}) =>
-      current.harness.behavior.runCli(argv, options),
-    /** Add a thread to the fake bb, such as a crew child of a Captain. */
-    addThread: (overrides: Partial<Thread> & { id: string }) => addFakeThread(state, overrides),
-    /** Patch a thread in the fake bb, such as its status. */
-    updateThread: (threadId: string, patch: Partial<Thread>) =>
-      updateFakeThread(state, threadId, patch),
-    /** Add a task to the fake Tasks, in a project by its key prefix. */
-    addTask: (key: string, overrides?: Partial<Omit<FakeTask, "key">>) =>
-      addFakeTask(state, key, overrides),
-    attach: (taskId: string, threadId: string, presetName: string) =>
-      attachTaskThread(state, taskId, threadId, presetName),
-    /** A crew thread's notifying comment: its report. */
-    report: (taskKey: string, threadId: string, body?: string) =>
-      addFakeReport(state, taskKey, threadId, body),
-    now: state.now,
-    setNow: state.setNow,
-    storageRoot: state.storageRoot,
-    captainsDir: state.captainsDir,
-    root: state.root,
-  };
-}
-
-export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
-
-function listFakeTasks<
-  P extends { id: string; prefix: string },
-  T extends {
-    id: string;
-    key: string;
-    status: string;
-    title: string;
-    description?: string | null;
-    parentTaskId?: string | null;
-  },
-  S,
->(
-  tasks: { staleTaskPages: number; projects: P[]; tasks: T[] },
-  input: Record<string, unknown>,
-  snapshotTask: (task: T) => S,
-) {
+function listFakeTasks(state: FakeHostState, input: Record<string, unknown>) {
+  const { tasks } = state;
   if (input["cursor"] !== undefined && tasks.staleTaskPages > 0) {
     tasks.staleTaskPages -= 1;
-    throw Object.assign(
-      new Error(
-        "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
-      ),
-      { code: "handler_error" },
+    throw httpError(
+      "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
+      undefined,
+      "handler_error",
     );
   }
   const project =
@@ -1867,44 +1427,23 @@ function listFakeTasks<
       : tasks.projects.find((entry) => entry.id === input["projectId"]);
   const statuses = input["statuses"] as string[] | undefined;
   const taskIds = input["taskIds"] as string[] | undefined;
-  // Tasks' contract caps `taskIds` at its page limit.
   if (taskIds !== undefined && taskIds.length > 500) throw new Error("taskIds: too many ids");
   const search = input["search"] as string | undefined;
   const parentTaskId = input["parentTaskId"] as string | null | undefined;
-  const matching = tasks.tasks
-    .filter(
-      (task) =>
-        input["projectId"] === undefined ||
-        (project !== undefined && task.key.startsWith(`${project.prefix}-`)),
-    )
-    .filter((task) => parentTaskId === undefined || (task.parentTaskId ?? null) === parentTaskId)
-    .filter((task) => statuses === undefined || statuses.includes(task.status))
-    .filter((task) => taskIds === undefined || taskIds.includes(task.id))
-    .filter(
-      (task) => search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search),
-    );
+  const matching = tasks.tasks.filter(
+    (task) =>
+      (input["projectId"] === undefined ||
+        (project !== undefined && task.key.startsWith(`${project.prefix}-`))) &&
+      (parentTaskId === undefined || (task.parentTaskId ?? null) === parentTaskId) &&
+      (statuses === undefined || statuses.includes(task.status)) &&
+      (taskIds === undefined || taskIds.includes(task.id)) &&
+      (search === undefined || `${task.title}\n${task.description ?? ""}`.includes(search)),
+  );
   const start = Number(input["cursor"] ?? 0);
   const end = start + Number(input["limit"] ?? 100);
   return {
-    tasks: matching.slice(start, end).map(snapshotTask),
+    tasks: matching.slice(start, end).map((task) => snapshotFakeTask(state, task)),
     nextCursor: end < matching.length ? String(end) : null,
-  };
-}
-
-function listFakeTaskPullRequests<T>(
-  tasks: {
-    listTaskPullRequestsFails: boolean;
-    pullRequests: Map<string, T[]>;
-    unavailablePullRequestThreads: Map<string, string[]>;
-  },
-  taskId: string,
-) {
-  if (tasks.listTaskPullRequestsFails) {
-    throw new Error("listTaskPullRequests failed");
-  }
-  return {
-    pullRequests: tasks.pullRequests.get(taskId) ?? [],
-    unavailableThreadIds: tasks.unavailablePullRequestThreads.get(taskId) ?? [],
   };
 }
 
@@ -1913,7 +1452,6 @@ function makeFakeSpawnedThread(
   isCrew: boolean,
   number: number,
   clock: number,
-  wrap: (thread: ReturnType<typeof makeThreadResponse>, extra?: Partial<Thread>) => Thread,
 ): Thread {
   const isWorktree =
     args.environment.type === "host" && args.environment.workspace.type === "managed-worktree";
@@ -1927,12 +1465,11 @@ function makeFakeSpawnedThread(
     parentThreadId: args.parentThreadId ?? null,
     parentNotifications: args.parentNotifications ?? "auto",
     originPluginId: args.originPluginId ?? null,
-    // bb gives every spawned thread an environment; its files are on that machine.
     environmentId: "env_mac",
     createdAt: clock,
     updatedAt: clock,
   });
-  return wrap(
+  return withListFields(
     base,
     isCrew
       ? {
@@ -1943,7 +1480,117 @@ function makeFakeSpawnedThread(
   );
 }
 
-/** Crew `threads.spawn` payloads (excluding the Captain thread's own spawn). */
+export async function captainHost(options: FakeOptions = {}) {
+  const root = mkdtempSync(join(tmpdir(), "captain-test-"));
+  const entry: (typeof built)[number] = { root, dispose: async () => undefined };
+  built.push(entry);
+  const state = createFakeHostState(options, root);
+  const host = createFakePluginHost({
+    pluginId: "captain",
+    dataDir: root,
+    agentSkillIds: manifestSkillIds(),
+    sdk: createFakeSdk(state) as never,
+  });
+  let current = host;
+  entry.dispose = () => current.harness.lifecycle.dispose();
+  const startOptions = buildStartOptions(state, options);
+  let server = await start(host.bb, startOptions);
+  state.serverRef.current = server;
+  await server.ready;
+  await server.defaultsReady;
+
+  async function reload(duringGap?: () => Promise<void>): Promise<void> {
+    if (duringGap !== undefined) {
+      current = await current.harness.lifecycle.reload(() => {});
+      await duringGap();
+    }
+    current = await current.harness.lifecycle.reload(async (bb) => {
+      server = await start(bb, startOptions);
+      state.serverRef.current = server;
+      await server.ready;
+      await server.defaultsReady;
+    });
+  }
+
+  const {
+    options: _options,
+    iso: _iso,
+    nextSerial: _nextSerial,
+    bbProjects: _bbProjects,
+    folderLimit: _folderLimit,
+    serverRef: _serverRef,
+    ...exposed
+  } = state;
+
+  return {
+    ...host,
+    ...exposed,
+    get server() {
+      return server;
+    },
+    reload,
+    setFolderLimit: (limit: number) => {
+      state.folderLimit = limit;
+    },
+    drainQueue(threadId: string) {
+      const [, ...rest] = state.queued.get(threadId) ?? [];
+      state.queued.set(threadId, rest);
+    },
+    logs: () => current.harness.inspection.logEntries,
+    rpcInvalidations: () => current.harness.inspection.experimental_rpcInvalidations,
+    callRpc: (method: string, input: unknown) => current.harness.behavior.callRpc(method, input),
+    runCli: (argv: string[], cliOptions: { threadId?: string; cwd?: string } = {}) =>
+      current.harness.behavior.runCli(argv, cliOptions),
+    addThread: (overrides: Partial<Thread> & { id: string }) => {
+      const {
+        hasPendingInteraction,
+        environmentIsWorktree,
+        environmentBranchName,
+        activity,
+        ...rest
+      } = overrides;
+      const thread = withListFields(makeThreadResponse(rest), {
+        ...(hasPendingInteraction === undefined ? {} : { hasPendingInteraction }),
+        ...(environmentIsWorktree === undefined ? {} : { environmentIsWorktree }),
+        ...(environmentBranchName === undefined ? {} : { environmentBranchName }),
+        ...(activity === undefined ? {} : { activity }),
+      });
+      state.threads.set(thread.id, thread);
+      return thread;
+    },
+    updateThread: (threadId: string, patch: Partial<Thread>) => {
+      const thread = state.threads.get(threadId);
+      if (thread === undefined) throw new Error(`no thread ${threadId}`);
+      const next = { ...thread, ...patch };
+      state.threads.set(threadId, next);
+      return next;
+    },
+    addTask: (key: string, overrides?: Partial<Omit<FakeTask, "key">>) =>
+      addFakeTask(state, key, overrides),
+    attach: (taskId: string, threadId: string, presetName: string) =>
+      attachTaskThread(state, taskId, threadId, presetName),
+    report: (taskKey: string, threadId: string, body = "Final: done") => {
+      const task = state.tasks.tasks.find((item) => item.key === taskKey);
+      if (task === undefined) throw new Error(`no task ${taskKey}`);
+      const comment: FakeComment = {
+        id: ULID(state.nextSerial()),
+        taskId: task.id,
+        body,
+        authorName: "agent",
+        source: "agent",
+        threadId,
+        notifyParent: true,
+        delivery: { state: "delivered" },
+        createdAt: state.iso(),
+      };
+      state.tasks.comments.push(comment);
+      return comment;
+    },
+  };
+}
+
+export type CaptainHost = Awaited<ReturnType<typeof captainHost>>;
+
 export function crewSpawns(host: CaptainHost): Record<string, unknown>[] {
   return host.harness.inspection.sdk
     .callsTo("threads.spawn")
@@ -1953,25 +1600,19 @@ export function crewSpawns(host: CaptainHost): Record<string, unknown>[] {
     );
 }
 
-/** Run `bb captain new` and return the new Captain's thread id. */
 export async function newCaptain(
   host: CaptainHost,
   args: string[] = ["--name", "Plugins", "--repo", "bb-plugins"],
 ): Promise<string> {
   const result = await host.harness.behavior.runCli(["new", ...args, "--json"]);
-  if (result.exitCode !== 0)
+  if (result.exitCode !== 0) {
     throw new Error(`captain new failed: ${result.stdout}${result.stderr}`);
-  const parsed = JSON.parse(result.stdout) as { results: { id: string }[] };
-  const id = parsed.results[0]?.id;
+  }
+  const id = (JSON.parse(result.stdout) as { results: { id: string }[] }).results[0]?.id;
   if (id === undefined) throw new Error("captain new printed no id");
   return id;
 }
 
-/**
- * Remove seeded routines for a test Captain so unit tests of routine CRUD,
- * limits, and reconciliation start from an empty routine table (keeping the
- * Captain marked seeded so reloads do not recreate them).
- */
 export function clearRoutines(host: CaptainHost, captainId: string): void {
   for (const routine of host.server.store.routinesOf(captainId)) {
     if (routine.automationId !== null) host.automations.rows.delete(routine.automationId);
@@ -1995,10 +1636,6 @@ export function parseCliJson<T = CliJson>(stdout: string): T {
 
 type SessionTaskSpec = string | ({ key: string } & Partial<Omit<FakeTask, "key">>);
 
-/**
- * Start a fake Captain host, spawn a Captain, optionally seed tasks/clear
- * default routines, and return bound CLI/RPC/dispatch shortcuts.
- */
 export async function captainSession(
   options: FakeOptions & {
     captainArgs?: string[];
@@ -2036,11 +1673,9 @@ export async function captainSession(
   return { host, captainId, run, as, rpc, dispatch, invalidations };
 }
 
-/** The crew thread Captain spawned last. */
 export const lastCrew = (host: CaptainHost) =>
   [...host.threads.keys()].findLast((id) => id.startsWith("thr_crew")) ?? "";
 
-/** A pending plugin interaction row for `host.interactions.set(...)`. */
 export function pendingInteraction(threadId: string, id: string, title = "Approve") {
   return {
     id,

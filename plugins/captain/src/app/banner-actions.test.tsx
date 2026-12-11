@@ -107,7 +107,7 @@ function render(
         ...(items.sessions === undefined ? {} : { sessions: items.sessions }),
       }),
       seeNote: () => ({ seenAt: NOW }),
-      dismissNote: () => ({ dismissedAt: NOW }),
+      dismiss: () => ({ dismissedAt: NOW }),
     },
     sdk: options.sdk,
     openUrl: options.openUrl,

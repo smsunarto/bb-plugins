@@ -11,7 +11,7 @@ import {
   type ListedThread,
   recordCrewTasks,
 } from "./crew.ts";
-import { mapLimit, withDeadline } from "./deadline.ts";
+import { errorMessage, httpStatus, mapLimit, withDeadline } from "./deadline.ts";
 import { hasFallbackCandidates, runFallbacks, type FallbackOptions } from "./fallback.ts";
 import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
@@ -146,7 +146,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
         );
       } catch (error) {
         if (signal?.aborted) return { crew: 0 };
-        deps.bb.log.warn(`check skipped ${captain.threadId}: ${(error as Error).message}`);
+        deps.bb.log.warn(`check skipped ${captain.threadId}: ${errorMessage(error)}`);
         skipped.push(captain.threadId);
         return { crew: 0 };
       }
@@ -197,7 +197,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
               busy = (await pass(signal)).busy;
             } catch (error) {
               if (signal.aborted || disposed) return;
-              bb.log.warn(`check pass failed: ${(error as Error).message}`);
+              bb.log.warn(`check pass failed: ${errorMessage(error)}`);
             }
             if (poked) continue;
             await new Promise<void>((resolve) => {
@@ -235,9 +235,7 @@ async function readCaptainMetadata(
     );
   } catch (error) {
     if (signal.aborted) throw error;
-    deps.bb.log.warn(
-      `crew metadata read for ${captain.threadId} skipped: ${(error as Error).message}`,
-    );
+    deps.bb.log.warn(`crew metadata read for ${captain.threadId} skipped: ${errorMessage(error)}`);
     return new Map();
   }
 }
@@ -255,7 +253,7 @@ async function readPassSnapshot(
     return await deps.issues.read(snapshotIds, undefined, signal);
   } catch (error) {
     if (signal.aborted || requiredForStalls) throw error;
-    deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${(error as Error).message}`);
+    deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
     return null;
   }
 }
@@ -572,9 +570,7 @@ function forgetMissing(deps: CheckDeps, threadId: string): void {
 
 /** bb's HTTP 409: the thread cannot take a message now for a reason a quick retry does not fix. */
 export function isRefused(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  if ("status" in error && error.status === 409) return true;
-  return error instanceof Error && /^HTTP 409\b/u.test(error.message);
+  return httpStatus(error) === 409;
 }
 
 /** A child with no role row gets one from its Tasks preset, owing a report since it was created. */

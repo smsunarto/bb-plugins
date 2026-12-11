@@ -288,13 +288,12 @@ describe("bb captain new", () => {
 
 describe("bb captain repo", () => {
   test("add links an unlinked Tasks project by key, and a rerun reports it exists", async () => {
-    const host = await captainHost({
+    const { host, captainId, as } = await captainSession({
       tasksProjects: [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: null }],
     });
-    const captainId = await newCaptain(host);
 
-    const added = await run(host, ["repo", "add", "rampage", "--tasks", "ramp"], captainId);
-    const again = await run(host, ["repo", "add", "rampage"], captainId);
+    const added = await as(["repo", "add", "rampage", "--tasks", "ramp"]);
+    const again = await as(["repo", "add", "rampage"]);
 
     expect(added.exitCode).toBe(0);
     expect(added.stdout).toBe("RAMP  added  proj_rampage  rampage\n");
@@ -308,10 +307,9 @@ describe("bb captain repo", () => {
   });
 
   test("add creates the Tasks project when none is linked", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
+    const { host, as } = await captainSession();
 
-    const added = await run(host, ["repo", "add", "proj_rampage", "--json"], captainId);
+    const added = await as(["repo", "add", "proj_rampage", "--json"]);
 
     expect(json(added.stdout).results[0]).toMatchObject({
       id: "RAMPAGE",
@@ -324,14 +322,13 @@ describe("bb captain repo", () => {
   });
 
   test("add refuses a key linked to another bb project and names the fix", async () => {
-    const host = await captainHost({
+    const { host, captainId, as } = await captainSession({
       tasksProjects: [
         { id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: "proj_elsewhere" },
       ],
     });
-    const captainId = await newCaptain(host);
 
-    const result = await run(host, ["repo", "add", "rampage", "--tasks", "RAMP"], captainId);
+    const result = await as(["repo", "add", "rampage", "--tasks", "RAMP"]);
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("bb tasks project update RAMP --link-bb-project proj_rampage");
@@ -339,12 +336,13 @@ describe("bb captain repo", () => {
   });
 
   test("remove drops a repo by its Tasks key, converges on a rerun, and keeps the last repo", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
+    const { host, captainId, as } = await captainSession({
+      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
+    });
 
-    const removed = await run(host, ["repo", "remove", "rampage"], captainId);
-    const again = await run(host, ["repo", "remove", "RAMPAGE"], captainId);
-    const last = await run(host, ["repo", "remove", "bb-plugins"], captainId);
+    const removed = await as(["repo", "remove", "rampage"]);
+    const again = await as(["repo", "remove", "RAMPAGE"]);
+    const last = await as(["repo", "remove", "bb-plugins"]);
 
     expect(removed.stdout).toBe("RAMPAGE  removed  proj_rampage\n");
     expect(again).toMatchObject({
@@ -359,11 +357,10 @@ describe("bb captain repo", () => {
   });
 
   test("refuses a caller that is not a Captain", async () => {
-    const host = await captainHost();
-    await newCaptain(host);
+    const { host, run: runAs } = await captainSession();
     host.addThread({ id: "thr_other" });
 
-    const result = await run(host, ["repo", "add", "rampage", "--json"], "thr_other");
+    const result = await runAs(["repo", "add", "rampage", "--json"], "thr_other");
 
     expect(result.exitCode).toBe(1);
     expect(json(result.stdout)).toMatchObject({
@@ -380,12 +377,11 @@ describe("bb captain repo", () => {
 
 describe("bb captain archive", () => {
   test("releases every live crew thread with notifications off, then archives the Captain", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
+    const { host, captainId, as, run: runAs } = await captainSession();
     host.addThread({ id: "thr_a", parentThreadId: captainId });
     host.addThread({ id: "thr_b", parentThreadId: captainId });
 
-    const result = await run(host, ["archive"], captainId);
+    const result = await as(["archive"]);
 
     expect(result).toMatchObject({ exitCode: 0 });
     expect(result.stdout).toBe(
@@ -406,14 +402,13 @@ describe("bb captain archive", () => {
       makePluginAgentConfigurationContext({ thread: { id: "thr_a", parentThreadId: captainId } }),
     );
     expect(former.instructions).toBeNull();
-    const again = await run(host, ["archive", "--captain", captainId]);
+    const again = await runAs(["archive", "--captain", captainId]);
     expect(again).toMatchObject({ exitCode: 0, stdout: `${captainId}  archived  Plugins\n` });
     expect(calls(host, "threads.archive")).toHaveLength(1);
   });
 
   test("keeps the Captain when a crew thread cannot be released", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
+    const { host, captainId, as } = await captainSession();
     host.addThread({ id: "thr_a", parentThreadId: captainId });
     host.addThread({ id: "thr_b", parentThreadId: captainId });
     host.harness.sdk.stub("threads.update", async (args: { threadId: string }) => {
@@ -421,7 +416,7 @@ describe("bb captain archive", () => {
       return {};
     });
 
-    const result = await run(host, ["archive"], captainId);
+    const result = await as(["archive"]);
 
     expect(result.exitCode).toBe(3);
     expect(result.stdout).toContain("thr_b  failed  thread is busy");
@@ -432,10 +427,13 @@ describe("bb captain archive", () => {
 
 describe("bb captain drive", () => {
   async function withCrew() {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
-    host.addThread({ id: "thr_crew", parentThreadId: captainId, environmentId: "env_mac" });
-    return { host, captainId };
+    const session = await captainSession();
+    session.host.addThread({
+      id: "thr_crew",
+      parentThreadId: session.captainId,
+      environmentId: "env_mac",
+    });
+    return session;
   }
 
   test("a crew thread writes and reads a Drive file, inline or from a file on its machine", async () => {

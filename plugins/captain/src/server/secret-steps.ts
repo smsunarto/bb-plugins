@@ -32,6 +32,7 @@ import {
 import { askOrRefuse } from "./asks.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { listCrewMetadata, secretRequestOf } from "./crew.ts";
+import { isNotFound } from "./audience.ts";
 import { mapLimit, withDeadline } from "./deadline.ts";
 import { Refusal } from "./output.ts";
 import type { QueueDeps } from "./queue.ts";
@@ -53,7 +54,6 @@ function pathKey(path: string): string | null {
 
 type Interaction = { id: string; status: string; resolution?: unknown };
 
-/** bb's word on a bound request, from its status and resolution kind only. */
 function statusOf(record: Interaction): SecretStepStatus {
   if (record.status === "pending") return "pending";
   if (record.status === "resolving") return "checking";
@@ -61,30 +61,6 @@ function statusOf(record: Interaction): SecretStepStatus {
   return record.status === "resolved" && kind === "plugin_submitted" ? "sent" : "cancelled";
 }
 
-function httpStatus(error: unknown): number | null {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === "number" ? status : null;
-}
-
-/** Each open ask's secret steps that hold a live binding and no outcome yet. */
-function liveBindings(asks: readonly Ask[]) {
-  return asks.flatMap((ask) =>
-    (ask.steps ?? []).flatMap((step, index) => {
-      const binding = stepBinding(ask.stepProgress, index);
-      return step.action.kind === "secret" &&
-        binding !== null &&
-        binding.cancelled !== true &&
-        ask.stepProgress?.outcomes[index] == null
-        ? [{ ask, index, binding }]
-        : [];
-    }),
-  );
-}
-
-/**
- * Record a bound request's end on its step, from the step as stored now: a
- * read that finished after the step moved on, or was bound anew, changes nothing.
- */
 function settle(
   deps: Pick<QueueDeps, "store" | "bb">,
   askId: string,
@@ -103,26 +79,41 @@ function settle(
   }
 }
 
-/**
- * The state of every bound secret step of the Captain's open asks, for the
- * banner. A bound request among `items` is pending, and its row gets the
- * step's `claim` so the banner shows it once, inline. Any other is read by
- * id, each within `SECRET_STEP_READ_MS` and `signal`; one not read in time
- * is `checking`, so the rows already built go out on time. `sent` and
- * `cancelled` are recorded on the step.
- */
 export async function secretStepStates(
   deps: Pick<QueueDeps, "store" | "bb">,
   captainId: string,
   items: readonly (BlockedItem | HealthItem)[],
   signal: AbortSignal,
 ): Promise<SecretStepState[]> {
-  const bound = liveBindings(deps.store.openSecretStepAsks(captainId));
+  const bound = deps.store.openSecretStepAsks(captainId).flatMap((ask) =>
+    (ask.steps ?? []).flatMap((step, index) => {
+      const binding = stepBinding(ask.stepProgress, index);
+      return step.action.kind === "secret" &&
+        binding !== null &&
+        binding.cancelled !== true &&
+        ask.stepProgress?.outcomes[index] == null
+        ? [{ ask, index, binding }]
+        : [];
+    }),
+  );
   if (bound.length === 0) return [];
-  const listed = new Map<string, BlockedItem>();
-  for (const item of items) {
-    if (item.kind === "blocked") listed.set(item.key.slice("blocked:".length), item);
-  }
+  const listed = new Map(
+    items
+      .filter((item): item is BlockedItem => item.kind === "blocked")
+      .map((item) => [item.key.slice("blocked:".length), item]),
+  );
+  const make = (
+    askId: string,
+    step: number,
+    b: { threadId: string; interaction: string },
+    status: SecretStepStatus,
+  ): SecretStepState => ({
+    askId,
+    step,
+    threadId: b.threadId,
+    interaction: b.interaction,
+    status,
+  });
   const states = await mapLimit(
     bound,
     STATUS_READS,
@@ -130,53 +121,28 @@ export async function secretStepStates(
       const row = listed.get(binding.interaction);
       if (row !== undefined && row.threadId === binding.threadId) {
         row.claim = { askId: ask.id, step: index };
-        return stateOf(ask.id, index, binding, "pending");
+        return make(ask.id, index, binding, "pending");
       }
-      const status = await readStatus(deps, binding, signal);
+      const status = await withDeadline(
+        (sig) =>
+          deps.bb.sdk.threads.interactions.get({
+            threadId: binding.threadId,
+            interactionId: binding.interaction,
+            signal: sig,
+          }) as Promise<Interaction>,
+        SECRET_STEP_READ_MS,
+        signal,
+      ).then(statusOf, (error) => (isNotFound(error) ? "cancelled" : "checking"));
       if (status === "sent" || status === "cancelled") {
         settle(deps, ask.id, index, binding.interaction, status);
       }
-      return stateOf(ask.id, index, binding, status);
+      return make(ask.id, index, binding, status);
     },
     signal,
   );
-  // A read the deadline stopped before it started is still being checked.
   return bound.map(
-    ({ ask, index, binding }, at) => states[at] ?? stateOf(ask.id, index, binding, "checking"),
+    ({ ask, index, binding }, at) => states[at] ?? make(ask.id, index, binding, "checking"),
   );
-}
-
-function stateOf(
-  askId: string,
-  step: number,
-  binding: { threadId: string; interaction: string },
-  status: SecretStepStatus,
-): SecretStepState {
-  return { askId, step, threadId: binding.threadId, interaction: binding.interaction, status };
-}
-
-/** A bound request's status by id, within the deadline; `checking` when bb does not answer in time. */
-async function readStatus(
-  deps: Pick<QueueDeps, "bb">,
-  binding: { threadId: string; interaction: string },
-  signal: AbortSignal,
-): Promise<SecretStepStatus> {
-  try {
-    const record = await withDeadline(
-      (sig) =>
-        deps.bb.sdk.threads.interactions.get({
-          threadId: binding.threadId,
-          interactionId: binding.interaction,
-          signal: sig,
-        }) as Promise<Interaction>,
-      SECRET_STEP_READ_MS,
-      signal,
-    );
-    return statusOf(record);
-  } catch (error) {
-    // Gone is cancelled; anything else (a timeout, a failed read) is not known yet.
-    return httpStatus(error) === 404 ? "cancelled" : "checking";
-  }
 }
 
 /** Where a thread's files are: its checkout's path and its host's name, or null when bb does not say. */

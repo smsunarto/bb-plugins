@@ -113,20 +113,35 @@ export function reservedIdleHeight(
   return layout.height;
 }
 
-function defaultIdleHeight(): number {
-  const coarse =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(pointer: coarse)").matches;
-  return coarse ? DEFAULT_TOUCH_IDLE_HEIGHT : DEFAULT_DESKTOP_IDLE_HEIGHT;
-}
-
-function prefersReducedMotion(): boolean {
+function matchesMedia(query: string): boolean {
   return (
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    window.matchMedia(query).matches
   );
+}
+
+function defaultIdleHeight(): number {
+  return matchesMedia("(pointer: coarse)")
+    ? DEFAULT_TOUCH_IDLE_HEIGHT
+    : DEFAULT_DESKTOP_IDLE_HEIGHT;
+}
+
+function prefersReducedMotion(): boolean {
+  return matchesMedia("(prefers-reduced-motion: reduce)");
+}
+
+function observeBlockHeight(node: HTMLElement, onHeight: (height: number) => void): () => void {
+  const observer = new ResizeObserver((entries) => {
+    const entry = entries[entries.length - 1];
+    if (!entry) return;
+    const measured = Math.round(
+      entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0,
+    );
+    if (measured > 0) onHeight(measured);
+  });
+  observer.observe(node);
+  return () => observer.disconnect();
 }
 
 /**
@@ -243,23 +258,9 @@ export function useRecordBannerLayout({
 
   useEffect(() => {
     if (!settled || root === null || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      if (!entry) return;
-      const measured = Math.round(
-        entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0,
-      );
-      if (measured > 0) {
-        save({
-          askCount,
-          height: measured,
-          hasHeader,
-          ...(askCount === 0 ? { inProgressOpen } : {}),
-        });
-      }
-    });
-    observer.observe(root);
-    return () => observer.disconnect();
+    return observeBlockHeight(root, (height) =>
+      save({ askCount, height, hasHeader, ...(askCount === 0 ? { inProgressOpen } : {}) }),
+    );
   }, [askCount, hasHeader, inProgressOpen, root, save, settled]);
 }
 
@@ -302,16 +303,9 @@ function useTrackPlaceholderHeight(
 ): void {
   useEffect(() => {
     if (node === null || heightRef === undefined || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      if (!entry) return;
-      const measured = Math.round(
-        entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0,
-      );
-      if (measured > 0) heightRef.current = { threadId, height: measured };
+    return observeBlockHeight(node, (height) => {
+      heightRef.current = { threadId, height };
     });
-    observer.observe(node);
-    return () => observer.disconnect();
   }, [heightRef, node, threadId]);
 
   useLayoutEffect(() => {
@@ -326,70 +320,39 @@ function useTrackPlaceholderHeight(
   }, [heightRef, node, threadId]);
 }
 
+type PreConfirmationProps = {
+  threadId: string;
+  id: string;
+  layout: CachedBannerLayout;
+  className: string;
+  heightRef: RefObject<PlaceholderHeightRecord>;
+};
+
 /**
  * Pre-confirmation placeholder rendered in `CaptainGate` while `captains` is in
  * flight for a thread with a cached layout. Only reads `banner-in-progress`
  * storage when the cached layout is idle (`askCount === 0`), so non-Captain
  * threads and cached ask cards never touch `banner-in-progress` localStorage.
  */
-export function PreConfirmationPlaceholder({
-  threadId,
-  id,
-  layout,
-  className,
-  heightRef,
-}: {
-  threadId: string;
-  id: string;
-  layout: CachedBannerLayout;
-  className: string;
-  heightRef: RefObject<PlaceholderHeightRecord>;
-}) {
-  if (layout.askCount > 0) {
-    return (
-      <BannerLoadingPlaceholder
-        id={id}
-        threadId={threadId}
-        layout={layout}
-        inProgress={{ open: false, lastCount: 0 }}
-        className={className}
-        heightRef={heightRef}
-      />
-    );
-  }
-  return (
-    <PreConfirmationIdlePlaceholder
-      threadId={threadId}
-      id={id}
-      layout={layout}
-      className={className}
-      heightRef={heightRef}
-    />
+export function PreConfirmationPlaceholder(props: PreConfirmationProps) {
+  return props.layout.askCount > 0 ? (
+    <BannerLoadingPlaceholder {...props} inProgress={{ open: false, lastCount: 0 }} />
+  ) : (
+    <PreConfirmationIdlePlaceholder {...props} />
   );
 }
 
-function PreConfirmationIdlePlaceholder({
-  threadId,
-  id,
-  layout,
-  className,
-  heightRef,
-}: {
-  threadId: string;
-  id: string;
-  layout: CachedBannerLayout;
-  className: string;
-  heightRef: RefObject<PlaceholderHeightRecord>;
-}) {
-  const inProgress = useInProgressStoredSnapshot(threadId);
+function PreConfirmationIdlePlaceholder(props: PreConfirmationProps) {
   return (
-    <BannerLoadingPlaceholder
-      id={id}
-      threadId={threadId}
-      layout={layout}
-      inProgress={inProgress}
-      className={className}
-      heightRef={heightRef}
+    <BannerLoadingPlaceholder {...props} inProgress={useInProgressStoredSnapshot(props.threadId)} />
+  );
+}
+
+function PulseBar({ className, ariaHidden }: { className: string; ariaHidden?: boolean }) {
+  return (
+    <span
+      aria-hidden={ariaHidden}
+      className={cn("animate-pulse bg-muted motion-reduce:animate-none", className)}
     />
   );
 }
@@ -442,10 +405,7 @@ export function BannerLoadingPlaceholder({
               aria-hidden
               className="size-3.5 shrink-0 text-foreground"
             />
-            <span
-              aria-hidden
-              className="h-3 w-20 animate-pulse rounded bg-muted motion-reduce:animate-none"
-            />
+            <PulseBar ariaHidden className="h-3 w-20 rounded" />
           </div>
         ) : null}
         <div
@@ -456,15 +416,15 @@ export function BannerLoadingPlaceholder({
           )}
         >
           <div className="grid min-w-0 grid-cols-[14px_minmax(0,1fr)] items-center gap-x-1.5 gap-y-2 max-sm:gap-y-1">
-            <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted motion-reduce:animate-none" />
-            <span className="h-3.5 w-2/5 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+            <PulseBar className="size-3.5 shrink-0 rounded-full" />
+            <PulseBar className="h-3.5 w-2/5 rounded" />
             {height >= 110 ? (
-              <span className="col-start-2 h-3 w-3/5 animate-pulse rounded bg-muted motion-reduce:animate-none max-sm:col-span-2 max-sm:col-start-1" />
+              <PulseBar className="col-start-2 h-3 w-3/5 rounded max-sm:col-span-2 max-sm:col-start-1" />
             ) : null}
           </div>
           <div className="flex items-center gap-1.5 pl-5 max-sm:pl-0">
-            <span className="h-7 w-16 animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
-            <span className="h-7 w-20 animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
+            <PulseBar className="h-7 w-16 rounded-md" />
+            <PulseBar className="h-7 w-20 rounded-md" />
           </div>
         </div>
       </div>

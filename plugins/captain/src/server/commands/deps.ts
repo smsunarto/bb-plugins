@@ -1,14 +1,17 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
-import type { Drive } from "../drive.ts";
+import { actingFor, readCallerFile } from "../caller.ts";
+import { resolveTask, tasksOrRefuse } from "../crew.ts";
+import { DRIVE_FILE_MAX_BYTES, type Drive } from "../drive.ts";
 import type { Issues } from "../issues.ts";
 import type { Notes } from "../notes.ts";
-import type { Registry } from "../registry.ts";
+import { guard, Refusal } from "../output.ts";
+import type { Captain, Registry } from "../registry.ts";
 import type { Routines } from "../routines.ts";
 import type { ShipService } from "../ship-data.ts";
 import type { TaskGuard } from "../spawn.ts";
 import type { Store } from "../store.ts";
-import type { TasksClient } from "../tasks-client.ts";
+import type { TasksClient, TasksTask } from "../tasks-client.ts";
 
 export type CommandDeps = {
   bb: BbPluginApi;
@@ -46,6 +49,73 @@ export const CAPTAIN_OPTION = {
   description:
     "The Captain to act for, from your terminal; from a thread it may only name that thread's own Captain, the default",
 } as const;
+
+export const CAPTAIN_JSON_OPTIONS = {
+  captain: CAPTAIN_OPTION,
+  json: JSON_OPTION,
+} as const;
+
+export const TASK_KEY_POSITIONAL = {
+  name: "task",
+  required: true,
+  description: "The task key, such as PLUG-14",
+} as const;
+
+/** Run a Captain CLI command inside `guard` + `actingFor`. */
+export function runCaptainCommand(
+  deps: CommandDeps,
+  command: string,
+  ctx: PluginCliContext,
+  options: { captain?: string; json: boolean; crew?: boolean; action?: string },
+  run: (acting: { captain: Captain; crew: boolean }) => Promise<PluginCliResult>,
+): Promise<PluginCliResult> {
+  return guard(command, options.json, async () => {
+    const acting = await actingFor(deps, ctx, options);
+    return run(acting);
+  });
+}
+
+/** Resolve one task key in the Captain's repos or throw `Refusal`. */
+export async function requireTask(
+  deps: CommandDeps,
+  captain: Captain,
+  key: string,
+): Promise<TasksTask> {
+  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, key));
+  if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
+  return resolved.task;
+}
+
+/** An inline text option or a file on the invoking machine; `-` is not stdin here. */
+export async function textOption(
+  deps: CommandDeps,
+  ctx: PluginCliContext,
+  inline: string | undefined,
+  file: string | undefined,
+  stdinFlag: string,
+): Promise<string> {
+  if (file === undefined) {
+    const text = inline ?? "";
+    if (Buffer.byteLength(text) > DRIVE_FILE_MAX_BYTES) {
+      throw new Refusal([
+        {
+          reason: `the text is over ${DRIVE_FILE_MAX_BYTES} bytes`,
+          fix: "shorten it; put the long part in a Drive file and name its path",
+        },
+      ]);
+    }
+    return text;
+  }
+  if (file.trim() === "-") {
+    throw new Refusal([
+      {
+        reason: "a file option cannot read stdin here",
+        fix: `write the text to a file and pass its path; ${stdinFlag} takes one line only`,
+      },
+    ]);
+  }
+  return readCallerFile(deps.bb, ctx, file);
+}
 
 /** Read the server machine's thread-storage root once it is known; refuse while it is not. */
 export async function ensureStorageRoot(deps: CommandDeps): Promise<string | null> {

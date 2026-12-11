@@ -1,5 +1,77 @@
 import { experimental_usePluginId as usePluginId } from "@get-bb/plugin-sdk/app";
-import { useCallback, useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
+
+/** Shared stable empty input object for parameterless RPC queries. */
+export const NO_INPUT = {} as const;
+
+/** A minimal external store holding one value, readable through `useSyncExternalStore`. */
+export function createValueStore<V>(initial: V) {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  return {
+    get: () => value,
+    set(next: V): void {
+      if (Object.is(value, next)) return;
+      value = next;
+      for (const listener of listeners) listener();
+    },
+    use: () =>
+      useSyncExternalStore(
+        subscribe,
+        () => value,
+        () => initial,
+      ),
+  };
+}
+
+/** A minimal keyed external store (`Map<string, V>`) with `use(key)` and `update(key, fn)`. */
+export function createKeyedStore<V>(fallback: V) {
+  const map = new Map<string, V>();
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const get = (key: string): V => map.get(key) ?? fallback;
+  return {
+    get,
+    set(key: string, next: V): void {
+      if (Object.is(get(key), next)) return;
+      if (Object.is(next, fallback)) map.delete(key);
+      else map.set(key, next);
+      notify();
+    },
+    update(key: string, change: (current: V) => V): void {
+      const next = change(get(key));
+      if (Object.is(next, fallback)) map.delete(key);
+      else map.set(key, next);
+      notify();
+    },
+    clear(): void {
+      map.clear();
+      notify();
+    },
+    use: (key: string) =>
+      useSyncExternalStore(
+        subscribe,
+        () => get(key),
+        () => fallback,
+      ),
+    useSelect: <T>(select: (getValue: (key: string) => V) => T, server?: () => T) =>
+      useSyncExternalStore(subscribe, () => select(get), server ?? (() => select(() => fallback))),
+  };
+}
 
 /** Read JSON from localStorage, falling back when absent, malformed, or refused. */
 export function readStoredJson<T>(key: string, parse: (raw: unknown) => T, fallback: T): T {

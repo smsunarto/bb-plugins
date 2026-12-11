@@ -7,14 +7,15 @@ import {
   isActive,
   LIVE_STATUSES,
   readCrew,
+  recordDispatched,
   resolveTask,
   steer,
   steerCrew,
   tasksBlocker,
+  tasksOrRefuse,
   type CrewThread,
-  recordDispatched,
 } from "./crew.ts";
-import { withDeadline } from "./deadline.ts";
+import { errorMessage, withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
 import { Refusal, type Blocker, type Item } from "./output.ts";
 import type { Captain } from "./registry.ts";
@@ -75,7 +76,7 @@ export async function readAdoptee(deps: CommandDeps, threadId: string): Promise<
     return await deps.bb.sdk.threads.get({ threadId });
   } catch (error) {
     throw new Refusal([
-      { reason: `no thread ${threadId}: ${(error as Error).message}`, fix: "bb thread list" },
+      { reason: `no thread ${threadId}: ${errorMessage(error)}`, fix: "bb thread list" },
     ]);
   }
 }
@@ -120,11 +121,17 @@ export function adoptionBlockers(
   return blockers;
 }
 
-function adoptItem(
+export function crewResultItem(
   taskKey: string,
   role: Role,
   state: string,
-  extra: { thread?: string; detail?: string; blockers?: Blocker[]; ok?: boolean } = {},
+  extra: {
+    thread?: string;
+    detail?: string;
+    blockers?: Blocker[];
+    ok?: boolean;
+    data?: Record<string, unknown>;
+  } = {},
 ): Item {
   const label = ROLE_SPECS[role].label;
   const ok =
@@ -146,10 +153,13 @@ function adoptItem(
       reasoningLevel: null,
       skipped: [],
       baseBranch: null,
+      ...extra.data,
     },
     ...(extra.blockers === undefined ? {} : { blockers: extra.blockers }),
   };
 }
+
+const adoptItem = crewResultItem;
 
 function validateAdoptionInputs(
   deps: CommandDeps,
@@ -312,8 +322,7 @@ async function writeAdoptionMetadata(
     );
     return { ok: true, previous };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, detail: `could not update thread metadata: ${message}` };
+    return { ok: false, detail: `could not update thread metadata: ${errorMessage(error)}` };
   }
 }
 
@@ -331,8 +340,25 @@ async function restoreAdoptionMetadata(
       }),
     SPAWN_SDK_DEADLINE_MS,
   ).catch((error: unknown) => {
-    deps.bb.log.warn(`adopt metadata rollback for ${threadId} failed: ${(error as Error).message}`);
+    deps.bb.log.warn(`adopt metadata rollback for ${threadId} failed: ${errorMessage(error)}`);
   });
+}
+
+function failedAdoption(
+  taskKey: string,
+  role: Role,
+  threadId: string,
+  detail: string,
+  fix: string,
+) {
+  return {
+    item: adoptItem(taskKey, role, "failed", {
+      thread: threadId,
+      detail,
+      blockers: [{ reason: detail, fix }],
+    }),
+    notes: [],
+  };
 }
 
 async function attachAndRecordAdoption(
@@ -344,19 +370,13 @@ async function attachAndRecordAdoption(
 ): Promise<{ item: Item; notes: string[] } | null> {
   const metaWrite = await writeAdoptionMetadata(deps, captain.threadId, threadId, task, role);
   if (!metaWrite.ok) {
-    return {
-      item: adoptItem(task.key, role, "failed", {
-        thread: threadId,
-        detail: metaWrite.detail,
-        blockers: [
-          {
-            reason: metaWrite.detail,
-            fix: `rerun bb captain dispatch ${task.key} --role ${ROLE_SPECS[role].label} --thread ${threadId}`,
-          },
-        ],
-      }),
-      notes: [],
-    };
+    return failedAdoption(
+      task.key,
+      role,
+      threadId,
+      metaWrite.detail,
+      `rerun bb captain dispatch ${task.key} --role ${ROLE_SPECS[role].label} --thread ${threadId}`,
+    );
   }
   try {
     await deps.tasks.attachThread({
@@ -367,19 +387,13 @@ async function attachAndRecordAdoption(
   } catch (error) {
     await restoreAdoptionMetadata(deps, threadId, metaWrite.previous);
     if (!(error instanceof TasksError)) throw error;
-    return {
-      item: adoptItem(task.key, role, "failed", {
-        thread: threadId,
-        detail: error.message,
-        blockers: [
-          {
-            reason: error.message,
-            fix: `rerun bb captain dispatch ${task.key} --thread ${threadId}`,
-          },
-        ],
-      }),
-      notes: [],
-    };
+    return failedAdoption(
+      task.key,
+      role,
+      threadId,
+      error.message,
+      `rerun bb captain dispatch ${task.key} --thread ${threadId}`,
+    );
   }
   const attachedAt = deps.now();
   deps.issues.bind({
@@ -478,7 +492,7 @@ async function adopt(
       deps.store.setReportDue(threadId, deps.now());
       contract = "sent";
     } catch (error) {
-      notes.push(`contract not sent: ${(error as Error).message}`);
+      notes.push(`contract not sent: ${errorMessage(error)}`);
     }
   }
   const warning = await applyPushLevel(deps.bb, threadId);
@@ -604,7 +618,7 @@ async function menuBlocker(
     const live = (await liveTasks(deps, [threadId])).get(threadId);
     if (live === undefined) return null;
     if (live.size === 1) {
-      const target = await tasksRefusal(() =>
+      const target = await tasksOrRefuse(() =>
         retryOnto === undefined ? pendingTaskId(deps, threadId, parent.threadId) : retryOnto(live),
       );
       if (target !== null && live.has(target)) return null;
@@ -920,7 +934,7 @@ async function markedTask(
       },
     ]);
   }
-  return await tasksRefusal(async () => {
+  return await tasksOrRefuse(async () => {
     const project = (await deps.tasks.listProjects()).find((each) => each.prefix === projectKey);
     if (project === undefined) {
       throw new Refusal([{ reason: `Tasks has no ${projectKey} project`, fix: "bb tasks list" }]);
@@ -952,7 +966,7 @@ async function taskFromTitle(
   captainId: string,
 ): Promise<{ key: string; created: boolean }> {
   if (earlier !== null) return { key: earlier.key, created: false };
-  const task = await tasksRefusal(() =>
+  const task = await tasksOrRefuse(() =>
     deps.tasks.createTask({
       projectId: project.id,
       title,
@@ -965,15 +979,6 @@ async function taskFromTitle(
 
 /** How many marked tasks a retry looks through for the one its failed attempt left. */
 const RESUME_CANDIDATES = 10;
-
-async function tasksRefusal<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    if (error instanceof TasksError) throw new Refusal([tasksBlocker(error)]);
-    throw error;
-  }
-}
 
 /** One run of `read`, however often it is called. */
 function memo<T>(read: () => Promise<T>): () => Promise<T> {
@@ -1013,13 +1018,13 @@ async function tellCaptains(
         ? deps.files.read("moved-away-child", { thread, target: captain.name, task })
         : deps.files.read("moved-away", { thread, target: captain.name, task, from: left });
     await steer(deps.bb, from.threadId, text, null).catch((error: unknown) =>
-      warnings.push(`the ${from.name} Captain was not told: ${(error as Error).message}`),
+      warnings.push(`the ${from.name} Captain was not told: ${errorMessage(error)}`),
     );
   }
   if (goal !== null) {
     const text = deps.files.read("adopted-goal", { thread, task, role, goal });
     await steer(deps.bb, captain.threadId, text, null).catch((error: unknown) =>
-      warnings.push(`your goal did not reach the Captain: ${(error as Error).message}`),
+      warnings.push(`your goal did not reach the Captain: ${errorMessage(error)}`),
     );
   }
   return warnings;

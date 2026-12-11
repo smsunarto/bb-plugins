@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 import type { AdoptOptions, AdoptResult } from "../contract/rpc.ts";
-import { captainSession, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import {
+  captainSession,
+  newCaptain,
+  parseCliJson,
+  type CaptainHost,
+} from "../../test/test-host.ts";
 
 /** A Captain over bb-plugins with one open and one done task, and a thread to adopt. */
 async function adoptHost() {
@@ -757,6 +762,35 @@ describe("moving crew between Captains and the adoption goal", () => {
     expect(result).toMatchObject({ ok: true, task: "BBPLUGINS-1" });
     expect(result.ok ? result.warnings : []).toEqual([
       expect.stringContaining("your goal did not reach the Captain"),
+    ]);
+  });
+
+  test("dispatch --thread with an out-of-range --rung reports both the --thread blocker and valid rung range", async () => {
+    const { cli } = await adoptHost();
+    const res = await cli([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Implement",
+      "--thread",
+      "thr_side",
+      "--rung",
+      "99",
+      "--json",
+    ]);
+    expect(res.exitCode).toBe(1);
+    const body = parseCliJson(res.stdout);
+    expect(body.ok).toBe(false);
+    expect(body.blockers).toEqual([
+      {
+        reason:
+          "--rung picks a new thread's model; a thread brought in with --thread keeps its own",
+        fix: "drop --rung",
+      },
+      {
+        reason: "Implement's ladder has 2 rungs, not 99",
+        fix: "pass --rung 1 to 2, or add a rung in Captain settings",
+      },
     ]);
   });
 });

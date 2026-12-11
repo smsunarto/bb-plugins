@@ -1,6 +1,6 @@
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor } from "../caller.ts";
-import { listCrewMetadata, resolveTask, tasksOrRefuse } from "../crew.ts";
+import { listCrewMetadata, tasksOrRefuse } from "../crew.ts";
 import { guard, Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
@@ -12,8 +12,7 @@ import {
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
 import { TasksError, type TasksTask } from "../tasks-client.ts";
-import { textOption } from "./ask.ts";
-import { JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 
 /** Files stay on `bb tasks`, which uploads them on the caller's machine. */
 const ATTACH_HINT =
@@ -45,9 +44,7 @@ async function boundCrew(
   const { captain, crew } = acting;
   if (!crew)
     throw refuse(`${threadId} is the ${captain.name} Captain; only its crew ${kind.posts}`);
-  const resolved = await tasksOrRefuse(() => resolveTask(deps, captain, key));
-  if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
-  const { task } = resolved;
+  const task = await requireTask(deps, captain, key);
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
   const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
   if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);

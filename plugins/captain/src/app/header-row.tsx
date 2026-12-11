@@ -41,95 +41,103 @@ export const CAPTAIN_SEGMENT_PRIORITY = 10;
 const NO_INPUT = {};
 const EMPTY_SEGMENTS: readonly HeaderBarSegment[] = [];
 
-const STATE_LABEL: Readonly<Record<CrewState, string>> = {
-  working: "Working",
-  "needs-input": "Needs input",
-  errored: "Errored",
-  idle: "Idle",
+const STATE_META: Readonly<
+  Record<CrewState, { label: string; rank: number; glyph: HeaderBarGlyph; tone: HeaderBarTone }>
+> = {
+  "needs-input": {
+    label: "Needs input",
+    rank: 0,
+    glyph: { kind: "dot", tone: "warning" },
+    tone: "warning",
+  },
+  errored: {
+    label: "Errored",
+    rank: 1,
+    glyph: { kind: "dot", tone: "destructive" },
+    tone: "destructive",
+  },
+  working: {
+    label: "Working",
+    rank: 2,
+    glyph: { kind: "dot", tone: "accent", pulse: true },
+    tone: "muted",
+  },
+  idle: { label: "Idle", rank: 3, glyph: { kind: "dot", tone: "muted" }, tone: "muted" },
 };
 
-const STATE_RANK: Readonly<Record<CrewState, number>> = {
-  "needs-input": 0,
-  errored: 1,
-  working: 2,
-  idle: 3,
-};
+const captainSeg = <T extends Omit<HeaderBarSegment, "owner" | "priority">>(
+  rest: T,
+): HeaderBarSegment =>
+  ({ owner: "captain", priority: CAPTAIN_SEGMENT_PRIORITY, ...rest }) as HeaderBarSegment;
 
 function captainGlyph(icon: CaptainIcon): HeaderBarGlyph {
-  if (icon.kind === "image") return { kind: "image", src: icon.src };
-  return {
-    kind: "icon",
-    name: icon.kind === "icon" ? icon.name : DEFAULT_ICON_GLYPH,
-    tone: "default",
-  };
-}
-
-function crewStateGlyph(state: CrewState): HeaderBarGlyph {
-  switch (state) {
-    case "working":
-      return { kind: "dot", tone: "accent", pulse: true };
-    case "needs-input":
-      return { kind: "dot", tone: "warning" };
-    case "errored":
-      return { kind: "dot", tone: "destructive" };
-    case "idle":
-      return { kind: "dot", tone: "muted" };
-  }
+  return icon.kind === "image"
+    ? { kind: "image", src: icon.src }
+    : {
+        kind: "icon",
+        name: icon.kind === "icon" ? icon.name : DEFAULT_ICON_GLYPH,
+        tone: "default",
+      };
 }
 
 function worstCrewState(members: readonly CrewRosterMember[]): CrewState {
   let worst: CrewState = "idle";
   for (const member of members) {
-    if (STATE_RANK[member.state] < STATE_RANK[worst]) worst = member.state;
+    if (STATE_META[member.state].rank < STATE_META[worst].rank) worst = member.state;
   }
   return worst;
 }
 
-function crewTriggerTone(state: CrewState): HeaderBarTone {
-  if (state === "needs-input") return "warning";
-  if (state === "errored") return "destructive";
-  return "muted";
-}
-
-function buildCrewMenuItems(
+function crewThreadsSegment(
+  title: string,
+  ariaLabel: string,
   members: readonly CrewRosterMember[],
   currentThreadId: string,
   onNavigate: (threadId: string, split?: boolean) => void,
-): readonly HeaderBarMenuItem[] {
-  return members.map((member) => {
-    const active = member.threadId === currentThreadId;
-    // The state in words beside its dot, so it never rests on colour alone.
-    const state = STATE_LABEL[member.state];
-    const detail = active ? "Current" : member.role === null ? state : `${member.role} · ${state}`;
-    return {
-      id: member.threadId,
-      keyText: member.task ?? undefined,
-      label: member.title,
-      detail,
-      glyph: crewStateGlyph(member.state),
-      active,
-      onSelect: (options) => {
-        if (!active) onNavigate(member.threadId, options?.split);
-      },
-    };
+): HeaderBarSegment {
+  const worst = STATE_META[worstCrewState(members)];
+  return captainSeg({
+    slot: "threads",
+    testId: "captain-hb-threads",
+    menu: {
+      triggerLabel: `${members.length} crew`,
+      ariaLabel,
+      title,
+      glyph: worst.glyph,
+      tone: worst.tone,
+      heading: `Crew (${members.length})`,
+      items: members.map((member): HeaderBarMenuItem => {
+        const active = member.threadId === currentThreadId;
+        const state = STATE_META[member.state].label;
+        return {
+          id: member.threadId,
+          keyText: member.task ?? undefined,
+          label: member.title,
+          detail: active ? "Current" : member.role === null ? state : `${member.role} · ${state}`,
+          glyph: STATE_META[member.state].glyph,
+          active,
+          onSelect: (options) => {
+            if (!active) onNavigate(member.threadId, options?.split);
+          },
+        };
+      }),
+      testId: "captain-hb-threads-trigger",
+    },
   });
 }
 
-function buildDegradedSegments(args: {
-  readonly mode: "captain" | "crew";
-  readonly captainId: string;
-  readonly errorMessage: string;
-  readonly retrying: boolean;
-  readonly onNavigate: (threadId: string, split?: boolean) => void;
-  readonly onRetry: () => void;
-}): readonly HeaderBarSegment[] {
-  const { mode, captainId, errorMessage, retrying, onNavigate, onRetry } = args;
-  const lineage: HeaderBarSegment =
+function degradedSegments(
+  mode: "captain" | "crew",
+  captainId: string,
+  errorMessage: string,
+  retrying: boolean,
+  onNavigate: (threadId: string, split?: boolean) => void,
+  onRetry: () => void,
+): readonly HeaderBarSegment[] {
+  return [
     mode === "crew"
-      ? {
-          owner: "captain",
+      ? captainSeg({
           slot: "lineage",
-          priority: CAPTAIN_SEGMENT_PRIORITY,
           prefixIcon: "ArrowLeft",
           glyph: { kind: "icon", name: DEFAULT_ICON_GLYPH, tone: "default" },
           label: "Captain",
@@ -138,148 +146,24 @@ function buildDegradedSegments(args: {
           title: errorMessage,
           testId: "captain-hb-lineage",
           onClick: (options) => onNavigate(captainId, options?.split),
-        }
-      : {
-          owner: "captain",
+        })
+      : captainSeg({
           slot: "lineage",
-          priority: CAPTAIN_SEGMENT_PRIORITY,
           glyph: { kind: "icon", name: "AlertTriangle", tone: "warning" },
           label: "Crew unavailable",
           tone: "warning",
           title: errorMessage,
           testId: "captain-hb-degraded",
-        };
-  return [
-    lineage,
-    {
-      owner: "captain",
+        }),
+    captainSeg({
       slot: "action",
-      priority: CAPTAIN_SEGMENT_PRIORITY,
       label: retrying ? "Retrying…" : "Retry",
       tone: "muted",
       ariaLabel: "Retry loading crew",
       testId: "captain-hb-retry",
       onClick: onRetry,
-    },
+    }),
   ];
-}
-
-function buildCrewThreadsSegment(args: {
-  readonly title: string;
-  readonly ariaLabel: string;
-  readonly members: readonly CrewRosterMember[];
-  readonly currentThreadId: string;
-  readonly onNavigate: (threadId: string, split?: boolean) => void;
-}): HeaderBarSegment {
-  const { title, ariaLabel, members, currentThreadId, onNavigate } = args;
-  const worst = worstCrewState(members);
-  return {
-    owner: "captain",
-    slot: "threads",
-    priority: CAPTAIN_SEGMENT_PRIORITY,
-    testId: "captain-hb-threads",
-    menu: {
-      triggerLabel: `${members.length} crew`,
-      ariaLabel,
-      title,
-      glyph: crewStateGlyph(worst),
-      tone: crewTriggerTone(worst),
-      heading: `Crew (${members.length})`,
-      items: buildCrewMenuItems(members, currentThreadId, onNavigate),
-      testId: "captain-hb-threads-trigger",
-    },
-  };
-}
-
-function buildCrewSegments(
-  roster: CrewRoster,
-  threadId: string,
-  onNavigate: (threadId: string, split?: boolean) => void,
-): readonly HeaderBarSegment[] {
-  const { captain, members } = roster;
-  const current = members.find((member) => member.threadId === threadId) ?? null;
-  const segments: HeaderBarSegment[] = [
-    {
-      owner: "captain",
-      slot: "lineage",
-      priority: CAPTAIN_SEGMENT_PRIORITY,
-      prefixIcon: "ArrowLeft",
-      glyph: captainGlyph(captain.icon),
-      label: captain.name,
-      tag: current?.role ?? undefined,
-      tone: "default",
-      shrink: true,
-      ariaLabel: `Back to ${captain.name}`,
-      title: current?.role
-        ? `Back to ${captain.name} (${current.role})`
-        : `Back to ${captain.name}`,
-      testId: "captain-hb-lineage",
-      onClick: (options) => onNavigate(captain.threadId, options?.split),
-    },
-  ];
-
-  if (members.length > 1) {
-    segments.push(
-      buildCrewThreadsSegment({
-        title: `${captain.name} crew (${members.length})`,
-        ariaLabel: `Switch between ${members.length} crew threads`,
-        members,
-        currentThreadId: threadId,
-        onNavigate,
-      }),
-    );
-  }
-  return segments;
-}
-
-function buildCaptainThreadSegments(args: {
-  readonly roster: CrewRoster;
-  readonly threadId: string;
-  readonly showOverview: boolean;
-  readonly onNavigate: (threadId: string, split?: boolean) => void;
-  readonly onOpenOverview: () => void;
-}): readonly HeaderBarSegment[] {
-  const { roster, threadId, showOverview, onNavigate, onOpenOverview } = args;
-  const { members } = roster;
-  if (members.length === 0 && !showOverview) return EMPTY_SEGMENTS;
-
-  // The Captain thread names itself in its title, so the strip opens on the
-  // crew control rather than a "Captain" label. With no crew, a plain note
-  // keeps the lineage slot so the shared `threads` slot stays free for Tasks.
-  const segments: HeaderBarSegment[] = [
-    members.length === 0
-      ? {
-          owner: "captain",
-          slot: "lineage",
-          priority: CAPTAIN_SEGMENT_PRIORITY,
-          label: "No active crew",
-          tone: "muted",
-          testId: "captain-hb-lineage",
-        }
-      : buildCrewThreadsSegment({
-          title: `Crew (${members.length})`,
-          ariaLabel: `${members.length} crew ${members.length === 1 ? "thread" : "threads"} — jump to thread`,
-          members,
-          currentThreadId: threadId,
-          onNavigate,
-        }),
-  ];
-
-  if (showOverview) {
-    segments.push({
-      owner: "captain",
-      slot: "action",
-      priority: CAPTAIN_SEGMENT_PRIORITY,
-      glyph: { kind: "icon", name: "LayoutList", tone: "muted" },
-      label: "Overview",
-      tone: "muted",
-      ariaLabel: "Open Captain Overview",
-      title: "Open Captain Overview",
-      testId: "captain-hb-overview",
-      onClick: onOpenOverview,
-    });
-  }
-  return segments;
 }
 
 function buildCaptainSegments(args: {
@@ -297,24 +181,75 @@ function buildCaptainSegments(args: {
   const { mode, captainId, threadId, roster, errorMessage, retrying, showOverview, onNavigate } =
     args;
   if (roster === undefined) {
-    if (errorMessage === null) return EMPTY_SEGMENTS;
-    return buildDegradedSegments({
-      mode,
-      captainId,
-      errorMessage,
-      retrying,
-      onNavigate,
-      onRetry: args.onRetry,
-    });
+    return errorMessage === null
+      ? EMPTY_SEGMENTS
+      : degradedSegments(mode, captainId, errorMessage, retrying, onNavigate, args.onRetry);
   }
-  if (mode === "crew") return buildCrewSegments(roster, threadId, onNavigate);
-  return buildCaptainThreadSegments({
-    roster,
-    threadId,
-    showOverview,
-    onNavigate,
-    onOpenOverview: args.onOpenOverview,
-  });
+  const { captain, members } = roster;
+  if (mode === "crew") {
+    const current = members.find((member) => member.threadId === threadId) ?? null;
+    const segments: HeaderBarSegment[] = [
+      captainSeg({
+        slot: "lineage",
+        prefixIcon: "ArrowLeft",
+        glyph: captainGlyph(captain.icon),
+        label: captain.name,
+        tag: current?.role ?? undefined,
+        tone: "default",
+        shrink: true,
+        ariaLabel: `Back to ${captain.name}`,
+        title: current?.role
+          ? `Back to ${captain.name} (${current.role})`
+          : `Back to ${captain.name}`,
+        testId: "captain-hb-lineage",
+        onClick: (options) => onNavigate(captain.threadId, options?.split),
+      }),
+    ];
+    if (members.length > 1) {
+      segments.push(
+        crewThreadsSegment(
+          `${captain.name} crew (${members.length})`,
+          `Switch between ${members.length} crew threads`,
+          members,
+          threadId,
+          onNavigate,
+        ),
+      );
+    }
+    return segments;
+  }
+  if (members.length === 0 && !showOverview) return EMPTY_SEGMENTS;
+  const segments: HeaderBarSegment[] = [
+    members.length === 0
+      ? captainSeg({
+          slot: "lineage",
+          label: "No active crew",
+          tone: "muted",
+          testId: "captain-hb-lineage",
+        })
+      : crewThreadsSegment(
+          `Crew (${members.length})`,
+          `${members.length} crew ${members.length === 1 ? "thread" : "threads"} — jump to thread`,
+          members,
+          threadId,
+          onNavigate,
+        ),
+  ];
+  if (showOverview) {
+    segments.push(
+      captainSeg({
+        slot: "action",
+        glyph: { kind: "icon", name: "LayoutList", tone: "muted" },
+        label: "Overview",
+        tone: "muted",
+        ariaLabel: "Open Captain Overview",
+        title: "Open Captain Overview",
+        testId: "captain-hb-overview",
+        onClick: args.onOpenOverview,
+      }),
+    );
+  }
+  return segments;
 }
 
 /**

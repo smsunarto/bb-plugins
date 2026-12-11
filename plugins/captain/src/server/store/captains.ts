@@ -25,15 +25,9 @@ export type CaptainInput = Omit<CaptainRow, "archivedAt" | "ownProject"> & {
   ownProject?: boolean;
 };
 
-type CaptainRecord = {
-  thread_id: string;
-  name: string;
-  home_project_id: string;
-  created_at: number;
-  archived_at: number | null;
-  own_project: number;
-};
-type RepoRecord = { captain_id: string; bb_project_id: string; tasks_project_key: string };
+const CAPTAIN_COLS = `thread_id AS threadId, name, home_project_id AS homeProjectId,
+  created_at AS createdAt, archived_at AS archivedAt, own_project AS ownProject`;
+type RawCaptain = Omit<CaptainRow, "repos" | "ownProject"> & { ownProject: number };
 
 function putRepoRow(db: Database, captainId: string, repo: Repo): void {
   db.prepare(
@@ -43,34 +37,27 @@ function putRepoRow(db: Database, captainId: string, repo: Repo): void {
 }
 
 export function captainsTables(db: Database) {
-  const reposOf = db.prepare<[string], RepoRecord>(
-    "SELECT * FROM captain_repos WHERE captain_id = ? ORDER BY rowid",
+  const reposOf = db.prepare<[string], Repo>(
+    "SELECT bb_project_id AS bbProjectId, tasks_project_key AS tasksProjectKey FROM captain_repos WHERE captain_id = ? ORDER BY rowid",
   );
-  const selectCaptain = db.prepare<[string], CaptainRecord>(
-    "SELECT * FROM captains WHERE thread_id = ?",
+  const selectCaptain = db.prepare<[string], RawCaptain>(
+    `SELECT ${CAPTAIN_COLS} FROM captains WHERE thread_id = ?`,
   );
   const selectIcon = db.prepare<[string], { kind: "icon" | "image"; value: string }>(
     "SELECT kind, value FROM captain_icons WHERE thread_id = ?",
   );
-  const toCaptain = (row: CaptainRecord): CaptainRow => ({
-    threadId: row.thread_id,
-    name: row.name,
-    homeProjectId: row.home_project_id,
-    createdAt: row.created_at,
-    archivedAt: row.archived_at,
-    ownProject: row.own_project === 1,
-    repos: reposOf.all(row.thread_id).map((repo) => ({
-      bbProjectId: repo.bb_project_id,
-      tasksProjectKey: repo.tasks_project_key,
-    })),
+  const toCaptain = (row: RawCaptain): CaptainRow => ({
+    ...row,
+    ownProject: row.ownProject === 1,
+    repos: reposOf.all(row.threadId),
   });
 
   return {
     /** Every Captain not archived, oldest first. */
     liveCaptains(): CaptainRow[] {
       return db
-        .prepare<[], CaptainRecord>(
-          "SELECT * FROM captains WHERE archived_at IS NULL ORDER BY created_at, thread_id",
+        .prepare<[], RawCaptain>(
+          `SELECT ${CAPTAIN_COLS} FROM captains WHERE archived_at IS NULL ORDER BY created_at, thread_id`,
         )
         .all()
         .map(toCaptain);
@@ -82,7 +69,9 @@ export function captainsTables(db: Database) {
     /** Every Captain ever registered, archived ones included, oldest first. */
     allCaptains(): CaptainRow[] {
       return db
-        .prepare<[], CaptainRecord>("SELECT * FROM captains ORDER BY created_at, thread_id")
+        .prepare<[], RawCaptain>(
+          `SELECT ${CAPTAIN_COLS} FROM captains ORDER BY created_at, thread_id`,
+        )
         .all()
         .map(toCaptain);
     },

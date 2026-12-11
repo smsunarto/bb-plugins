@@ -7,9 +7,9 @@ import {
   sourceControlLinkTitle,
   type ShipPullRequestLink,
 } from "../contract/ship.ts";
-import { crewWaitingOn } from "../contract/crew-activity.ts";
+import { crewWaitingOn } from "../contract/queue.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import { GithubPrLink, githubPrLinkName } from "./pr-link.tsx";
+import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import {

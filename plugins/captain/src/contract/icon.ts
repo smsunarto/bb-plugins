@@ -33,20 +33,19 @@ const imageSrcSchema = z
   .max(ICON_IMAGE_PREFIX.length + Math.ceil(ICON_IMAGE_MAX_BYTES / 3) * 4)
   .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/u);
 
-export const captainIconSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("default") }).strict(),
+const iconChoiceVariants = [
   z.object({ kind: z.literal("icon"), name: iconNameSchema }).strict(),
   z.object({ kind: z.literal("image"), src: imageSrcSchema }).strict(),
+] as const;
+
+export const captainIconSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("default") }).strict(),
+  ...iconChoiceVariants,
 ]);
 export type CaptainIcon = z.infer<typeof captainIconSchema>;
 
 /** What a setter writes: an icon name, an image as a data URL, or null for the default. */
-export const iconChoiceSchema = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("icon"), name: iconNameSchema }).strict(),
-    z.object({ kind: z.literal("image"), src: imageSrcSchema }).strict(),
-  ])
-  .nullable();
+export const iconChoiceSchema = z.discriminatedUnion("kind", [...iconChoiceVariants]).nullable();
 export type IconChoice = z.infer<typeof iconChoiceSchema>;
 
 /**

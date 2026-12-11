@@ -28,27 +28,41 @@ export function stripUnsafeText(text: string, replacement = ""): string {
 /** Hosts an `http:` link may name: this machine's own servers only. */
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1"]);
 
-export type ItemLink = {
-  /** Normalized `href`: `https:`, or `http:` on localhost or 127.0.0.1. */
-  url: string;
-  /** The button label, ≤ `LINK_LABEL_COLUMNS` columns. */
-  label: string;
-  /** Hand it to bb, which opens it in its Browser only when the user's bb opens links there. */
-  bbBrowser: boolean;
-};
-
-/** A browser-automation session a crew or Captain thread opened for the user to act in. */
-export type BrowserSessionRef = {
-  sessionId: string;
-  /** The thread that owns the session; its tab and preview belong to it. */
-  threadId: string;
-  hostId: string;
-  /** `desktop` is a bb Browser tab; `local` is headless Chrome with a live preview. */
-  backend: "desktop" | "local";
-};
+export const threadIdSchema = z.string().regex(/^thr_[A-Za-z0-9_-]+$/u);
 
 export const BROWSER_SESSION_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** A banner link: checked again here, so no RPC reply can carry another scheme or host. */
+export const itemLinkSchema = z
+  .object({
+    /** Normalized `href`: `https:`, or `http:` on localhost or 127.0.0.1. */
+    url: z
+      .string()
+      .max(LINK_URL_MAX)
+      .refine((url) => checkLinkUrl(url).ok, { message: "not an allowed banner link" }),
+    /** The button label, ≤ `LINK_LABEL_COLUMNS` columns. */
+    label: z.string().refine((label) => checkLinkLabel(label).ok, {
+      message: "not plain text of 1 to 24 columns",
+    }),
+    /** Hand it to bb, which opens it in its Browser only when the user's bb opens links there. */
+    bbBrowser: z.boolean(),
+  })
+  .strict();
+export type ItemLink = z.infer<typeof itemLinkSchema>;
+
+/** A browser-automation session a crew or Captain thread opened for the user to act in. */
+export const browserSessionRefSchema = z
+  .object({
+    sessionId: z.string().regex(BROWSER_SESSION_ID),
+    /** The thread that owns the session; its tab and preview belong to it. */
+    threadId: threadIdSchema,
+    hostId: z.string().min(1).max(160),
+    /** `desktop` is a bb Browser tab; `local` is headless Chrome with a live preview. */
+    backend: z.enum(["desktop", "local"]),
+  })
+  .strict();
+export type BrowserSessionRef = z.infer<typeof browserSessionRefSchema>;
 
 /** The plugin that owns browser sessions. */
 export const BROWSER_PLUGIN_ID = "browser-automation";

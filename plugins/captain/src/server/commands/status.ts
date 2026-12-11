@@ -1,5 +1,4 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { actingFor } from "../caller.ts";
 import {
   joinCrew,
   listChildren,
@@ -7,9 +6,9 @@ import {
   tasksOrRefuse,
   type CrewThread,
 } from "../crew.ts";
-import { guard, Refusal } from "../output.ts";
+import { Refusal } from "../output.ts";
 import { countsLine, decodeCursor, deriveStatus, rowLine } from "../status.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 export function statusCommand(deps: CommandDeps) {
   return cliCommand({
@@ -22,15 +21,11 @@ export function statusCommand(deps: CommandDeps) {
           "Only rows whose sources changed after this cursor, plus every stalled, blocked and health row",
       },
       all: { type: "boolean", description: "Every row, archived crew included" },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain status", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-        });
+      return runCaptainCommand(deps, "captain status", ctx, input.options, async ({ captain }) => {
         let since: number | null = null;
         if (input.options.since !== undefined) {
           since = decodeCursor(input.options.since);

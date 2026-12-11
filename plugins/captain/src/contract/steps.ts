@@ -170,6 +170,8 @@ export function destination(binding: StepBinding): string {
   return [binding.host, binding.path].filter((part) => part !== undefined).join(" · ");
 }
 
+export const askIdSchema = z.string().regex(/^a\d+$/u);
+
 /**
  * What the server read of a bound secret step's request, by its id:
  * `pending` takes a value, `checking` is not known yet (the read ran out of
@@ -178,13 +180,16 @@ export function destination(binding: StepBinding): string {
  */
 export const SECRET_STEP_STATUSES = ["pending", "checking", "sent", "cancelled"] as const;
 export type SecretStepStatus = (typeof SECRET_STEP_STATUSES)[number];
-export type SecretStepState = {
-  askId: string;
-  step: number;
-  threadId: string;
-  interaction: string;
-  status: SecretStepStatus;
-};
+export const secretStepStateSchema = z
+  .object({
+    askId: askIdSchema,
+    step: z.number().int().nonnegative(),
+    threadId: z.string(),
+    interaction: z.string(),
+    status: z.enum(SECRET_STEP_STATUSES),
+  })
+  .strict();
+export type SecretStepState = z.infer<typeof secretStepStateSchema>;
 
 /** Whether `outcome` is one the step's action can have, such as a listed option for a choice. */
 export function outcomeFits(step: Step, outcome: StepOutcome): boolean {

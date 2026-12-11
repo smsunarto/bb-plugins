@@ -175,33 +175,42 @@ export async function openSessionsOf(
   return found;
 }
 
-function sessionRef(session: BrowserSession): BrowserSessionRef {
-  const { id: sessionId, threadId, hostId, backend } = session;
-  return { sessionId, threadId, hostId, backend };
-}
+const sessionRef = ({
+  id: sessionId,
+  threadId,
+  hostId,
+  backend,
+}: BrowserSession): BrowserSessionRef => ({
+  sessionId,
+  threadId,
+  hostId,
+  backend,
+});
 
-/**
- * The session with this id among the threads', read a few threads at a time;
- * it stops reading once one thread holds it. `failed` is the first read error.
- */
 async function findSession(
   bb: Pick<BbPluginApi, "sdk">,
   threads: readonly string[],
   sessionId: string,
 ): Promise<{ found: BrowserSession | undefined; failed: string | undefined }> {
-  const queue = [...threads];
+  const stop = new AbortController();
   let found: BrowserSession | undefined;
   let failed: string | undefined;
-  const worker = async () => {
-    while (found === undefined) {
-      const threadId = queue.shift();
-      if (threadId === undefined) return;
-      const read = await sessionsOf(bb, threadId);
+  await mapLimit(
+    threads,
+    SESSION_READ_CONCURRENCY,
+    async (threadId) => {
+      const read = await sessionsOf(bb, threadId, SESSION_READ_DEADLINE_MS, stop.signal);
       failed ??= read.error ?? undefined;
-      found ??= read.sessions.find((each) => each.id === sessionId && each.threadId === threadId);
-    }
-  };
-  await Promise.all(Array.from({ length: SESSION_READ_CONCURRENCY }, worker));
+      const match = read.sessions.find(
+        (each) => each.id === sessionId && each.threadId === threadId,
+      );
+      if (match !== undefined && found === undefined) {
+        found = match;
+        stop.abort();
+      }
+    },
+    stop.signal,
+  );
   return { found, failed };
 }
 

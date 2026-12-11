@@ -269,7 +269,7 @@ type RenderBannerOptions = {
 const readList = <T>(source?: T[] | (() => T[])): T[] =>
   typeof source === "function" ? source() : (source ?? []);
 
-function buildBannerRpc(options: RenderBannerOptions) {
+export function buildBannerRpc(options: RenderBannerOptions) {
   return {
     captains: () => ({ ids: options.captains ?? [CAPTAIN] }),
     asks: () => ({ items: readList(options.asks) }),
@@ -289,7 +289,6 @@ function buildBannerRpc(options: RenderBannerOptions) {
     defer: () => ({ snoozedUntil: null, skipOrder: null }),
     dismiss: () => ({ dismissedAt: Date.now() }),
     seeNote: () => ({ seenAt: Date.now() }),
-    dismissNote: () => ({ dismissedAt: Date.now() }),
     reopenBrowser: () => ({ state: "sent" }),
     shipReview: () => ({ summary: null, unavailableReason: "no test fixture" }),
     shipDiff: () => ({

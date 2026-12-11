@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { errorMessage } from "./deadline.ts";
 import type { PresetSpec } from "./roles.ts";
 
 /**
@@ -122,18 +123,19 @@ export type TasksComment = {
   attachments: TasksAttachment[];
 };
 
-export type TasksTaskPullRequest = {
-  url: string;
-  number: number;
-  title: string;
-  state: "open" | "draft" | "merged" | "closed";
-  threadIds: string[];
-};
-
-export type TasksTaskPullRequests = {
-  pullRequests: TasksTaskPullRequest[];
-  unavailableThreadIds: string[];
-};
+const taskPullRequestSchema = z.object({
+  url: z.string(),
+  number: z.number().int().positive(),
+  title: z.string(),
+  state: z.enum(["open", "draft", "merged", "closed"]),
+  threadIds: z.array(z.string()).default([]),
+});
+const taskPullRequestsSchema = z.object({
+  pullRequests: z.array(taskPullRequestSchema),
+  unavailableThreadIds: z.array(z.string()).default([]),
+});
+export type TasksTaskPullRequest = z.infer<typeof taskPullRequestSchema>;
+export type TasksTaskPullRequests = z.infer<typeof taskPullRequestsSchema>;
 
 export type CreateTasksTaskInput = {
   projectId: string;
@@ -206,11 +208,7 @@ class TasksRpcClient {
     } catch (error) {
       // What callRpc rejects with on abort is unverified, so the signal decides.
       const timedOut = deadline.aborted;
-      const reason = timedOut
-        ? `no answer in ${this.#deadlineMs / 1000}s`
-        : error instanceof Error
-          ? error.message
-          : String(error);
+      const reason = timedOut ? `no answer in ${this.#deadlineMs / 1000}s` : errorMessage(error);
       throw new TasksError(`Tasks ${method} failed: ${reason}`, { cause: error, timedOut });
     }
   }
@@ -353,22 +351,7 @@ class TasksRpcClient {
 
   /** Pull requests associated with a task's threads; throws when Tasks is unavailable. */
   listTaskPullRequests(taskId: string): Promise<TasksTaskPullRequests> {
-    return this.#call(
-      "listTaskPullRequests",
-      { taskId },
-      z.object({
-        pullRequests: z.array(
-          z.object({
-            url: z.string(),
-            number: z.number().int().positive(),
-            title: z.string(),
-            state: z.enum(["open", "draft", "merged", "closed"]),
-            threadIds: z.array(z.string()).default([]),
-          }),
-        ),
-        unavailableThreadIds: z.array(z.string()).default([]),
-      }),
-    );
+    return this.#call("listTaskPullRequests", { taskId }, taskPullRequestsSchema);
   }
 
   createTask(input: CreateTasksTaskInput): Promise<TasksTask> {

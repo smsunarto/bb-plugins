@@ -1,5 +1,5 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { adoptThread } from "../adopt.ts";
+import { adoptThread, crewResultItem } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
 import {
   crewOnTask,
@@ -21,7 +21,8 @@ import {
 } from "../ladder.ts";
 import type { Captain } from "../registry.ts";
 import { parseDispatchRoles, resolveRoleDefaults, ROLE_SPECS, type Role } from "../roles.ts";
-import { createCheckReader, rungRefusal, type CheckReader } from "../rung-checks.ts";
+import { createCheckReader, type CheckReader } from "../rung-checks.ts";
+import { errorMessage } from "../deadline.ts";
 import {
   advanceTaskToInProgress,
   applyPushLevel,
@@ -29,7 +30,6 @@ import {
   isNeverAttachedCrew,
   reconcileCrewMember,
   spawnCrew,
-  SpawnError,
 } from "../spawn.ts";
 import {
   TasksError,
@@ -179,7 +179,7 @@ export function dispatchCommand(deps: CommandDeps) {
                 try {
                   crew = await readCrew(deps, plan.captain.threadId);
                 } catch (error) {
-                  const message = error instanceof Error ? error.message : String(error);
+                  const message = errorMessage(error);
                   const blocker =
                     error instanceof TasksError
                       ? { ...tasksBlocker(error), fix: `rerun bb captain dispatch ${key}` }
@@ -276,9 +276,7 @@ async function planUnitRung(
   const label = ROLE_SPECS[role].label;
   // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
   const refusal =
-    choice.rung !== null && choice.forced
-      ? rungRefusal(choice.spec, await check(choice.rung, choice.spec))
-      : null;
+    choice.rung !== null && choice.forced ? (await check(choice.rung, choice.spec)).refusal : null;
   if (choice.rung !== null && refusal !== null) {
     unit.blockers.push({
       reason: `rung ${choice.rung} ${rungLabel(choice.spec)}: ${refusal.reason}`,
@@ -416,20 +414,13 @@ function unitItem(
   state: string,
   extra: { thread?: string; detail?: string; blockers?: Blocker[]; ok?: boolean } = {},
 ): Item {
-  const label = ROLE_SPECS[unit.role].label;
-  const ok =
-    extra.ok ??
-    (state === "started" || state === "exists" || state === "planned" || state === "adopted");
-  return {
-    id: unit.task.key,
-    ok,
-    lead: `${extra.thread ?? "-"}  ${label}`,
-    state,
-    ...(extra.detail === undefined ? {} : { detail: extra.detail }),
+  return crewResultItem(unit.task.key, unit.role, state, {
+    ...extra,
     data: {
-      thread: extra.thread ?? null,
-      role: label,
-      preset: unit.choice === null ? label : rungPresetName(unit.role, unit.choice.rung),
+      preset:
+        unit.choice === null
+          ? ROLE_SPECS[unit.role].label
+          : rungPresetName(unit.role, unit.choice.rung),
       rung: unit.choice?.rung ?? null,
       providerId: unit.choice?.spec.providerId ?? null,
       model: unit.choice?.spec.model ?? null,
@@ -437,42 +428,19 @@ function unitItem(
       skipped: unit.choice?.skipped ?? [],
       baseBranch: unit.baseBranch ?? null,
     },
-    ...(extra.blockers === undefined ? {} : { blockers: extra.blockers }),
-  };
+  });
 }
 
 function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) {
-  if (error instanceof SpawnError) {
-    return {
-      item: unitItem(unit, "failed", {
-        detail: error.message,
-        blockers: [{ reason: error.message, fix: retry }],
-      }),
-      notes,
-    };
-  }
-  if (error instanceof TasksError) {
-    return {
-      item: unitItem(unit, "failed", {
-        detail: error.message,
-        blockers: [
-          {
-            reason: error.message,
-            fix: error.timedOut
-              ? `${retry}; a thread that started late reports exists`
-              : "bb plugin list; check scott-tasks, then rerun",
-          },
-        ],
-      }),
-      notes,
-    };
-  }
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
+  const fix =
+    error instanceof TasksError
+      ? error.timedOut
+        ? `${retry}; a thread that started late reports exists`
+        : "bb plugin list; check scott-tasks, then rerun"
+      : retry;
   return {
-    item: unitItem(unit, "failed", {
-      detail: message,
-      blockers: [{ reason: message, fix: retry }],
-    }),
+    item: unitItem(unit, "failed", { detail: message, blockers: [{ reason: message, fix }] }),
     notes,
   };
 }

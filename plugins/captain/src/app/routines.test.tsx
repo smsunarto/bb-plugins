@@ -124,14 +124,15 @@ function render(
       drive: () => EMPTY_DRIVE,
       routines: () => ({ routines: state.routines, serverTimezone: "UTC" }),
       routinePresets: () => ({ presets: PRESETS }),
-      routineRuns: (input: unknown) => (log("routineRuns", input), { runs: state.runs ?? [] }),
-      routineRun: (input: { runId: string }) => {
-        log("routineRun", input);
-        return {
-          run:
-            (state.testRuns ?? state.runs)?.find((run) => run.automationRunId === input.runId) ??
-            null,
-        };
+      routineRuns: (input: { runId?: string }) => {
+        log("routineRuns", input);
+        if (input.runId !== undefined) {
+          const found = (state.testRuns ?? state.runs)?.find(
+            (run) => run.automationRunId === input.runId,
+          );
+          return { runs: found === undefined ? [] : [found] };
+        }
+        return { runs: state.runs ?? [] };
       },
       routineAction: (input: { routineId: string; action: string }) => {
         log("routineAction", input);
@@ -314,7 +315,7 @@ test("reopening Routines finds the requested Test outside the visible history", 
   fireEvent.click(toggle);
   await within(section).findByText(/^Test sent/u);
   expect(calls).toContainEqual({
-    method: "routineRun",
+    method: "routineRuns",
     input: { captainId, routineId: "r1", runId: "arun_1" },
   });
 });

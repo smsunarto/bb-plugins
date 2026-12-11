@@ -4,13 +4,7 @@
  * read, so an answer in either place updates both. Reads run only while the
  * tab shows; bb keeps a hidden tab mounted.
  */
-import {
-  GuidedSteps,
-  isStepsAsk,
-  StepRequestsProvider,
-  type StepRequests,
-  type StepsAsk,
-} from "./banner-steps.tsx";
+import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import {
   Markdown,
   experimental_Icon as Icon,
@@ -41,7 +35,6 @@ import {
   needsUser,
   orderQueue,
   snoozedItems,
-  type AskItem,
   type QueueItem,
 } from "../contract/queue.ts";
 import { captainContract, type CaptainTaskItem, type DriveFileItem } from "../contract/rpc.ts";
@@ -49,19 +42,18 @@ import { NoteFooter, useDismissNote } from "./banner-notes.tsx";
 import {
   ActionButton,
   BANNER_KIND_LABEL,
-  OtherAnswer,
+  ItemAnswerEditor,
   TAP,
   bannerIcon,
   bannerKind,
   isPlanAsk,
   itemActions,
   sendingText,
-  typedAnswerProblem,
   useItemCommands,
   useNow,
 } from "./banner.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
-import { useStoredThreadState } from "./collapsed-storage.ts";
+import { createKeyedStore, NO_INPUT, useStoredThreadState } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -70,13 +62,9 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
-import { PlanFeedback } from "./plan-feedback.tsx";
-import { PLAN_CHANGES } from "../contract/plan.ts";
 import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 import { ClockLive } from "./elapsed.tsx";
-
-const NO_INPUT = {};
 
 /** Shown only on a live Captain's thread: one shared, cached read of the Captain ids. */
 export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): boolean {
@@ -136,21 +124,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   );
   const listed = tasks.data;
   const drived = drive.data;
-  // Steps read their bound secret requests from this visibility-gated crew read.
-  const stepRequests = useMemo<StepRequests>(
-    () => ({
-      // Loaded with none bound is an empty list; not loaded yet is undefined, so a step says checking.
-      secretSteps: crew.data === undefined ? undefined : (crew.data.secretSteps ?? []),
-      failed: crew.error !== null,
-      // A handed-over value settles on the server: read the step's request and its progress again.
-      refetch: () => {
-        void crew.refetch();
-        void asks.refetch();
-      },
-    }),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- refetch is stable per query
-    [crew.data, crew.error],
-  );
+  const stepRequests = useStepRequests(crew, asks);
 
   return (
     // bb's tab container clips; the tab scrolls itself.
@@ -465,17 +439,8 @@ function Section({
  * panel tab when its layout changes, such as when its width crosses a
  * breakpoint, and an answer half-typed must not close under the user.
  */
-const openAsks = new Map<string, string>();
-const openListeners = new Set<() => void>();
-function setOpenAsk(captainId: string, key: string | null): void {
-  if (key === null) openAsks.delete(captainId);
-  else openAsks.set(captainId, key);
-  for (const listener of openListeners) listener();
-}
-function subscribeOpenAsks(listener: () => void): () => void {
-  openListeners.add(listener);
-  return () => openListeners.delete(listener);
-}
+const openAskStore = createKeyedStore<string | null>(null);
+const setOpenAsk = (captainId: string, key: string | null) => openAskStore.set(captainId, key);
 
 /**
  * The banner's answer controls on the Overview's 4px grid: an 8px inset around
@@ -485,9 +450,7 @@ function subscribeOpenAsks(listener: () => void): () => void {
 const OVERVIEW_ACTION = "py-2 leading-4";
 const OVERVIEW_OUTLINE_ACTION = "border-0 py-2 leading-4 inset-ring inset-ring-input";
 const OVERVIEW_OTHER = "gap-2";
-function useOpenAsk(captainId: string): string | null {
-  return useSyncExternalStore(subscribeOpenAsks, () => openAsks.get(captainId) ?? null);
-}
+const useOpenAsk = (captainId: string) => openAskStore.use(captainId);
 
 /**
  * The Needs you rows, past `NEEDS_YOU_CAP` folded behind `Show N more`; ship,
@@ -577,109 +540,42 @@ function AskRow({ captainId, item, now }: { captainId: string; item: QueueItem; 
           )}
         </button>
       </Item>
-      {!open ? null : isStepsAsk(item) && !isSending(item) ? (
-        <StepsAnswer id={panel} captainId={captainId} item={item} />
-      ) : (
-        <Answer id={panel} captainId={captainId} item={item} />
-      )}
+      {open ? <Answer id={panel} captainId={captainId} item={item} /> : null}
     </li>
   );
 }
 
-/**
- * The banner's answer controls for one item: its detail, options, Other… and
- * any error, through the banner's own answer commands. Focus stays in the
- * panel when the button pressed goes away; Other… sends once and clears its
- * draft. Options carry no number shortcuts here: no key handler answers them.
- */
 /** Whether an item takes a typed answer: asks, but not a ship or plan ask's fixed ones. */
 function offersOther(item: QueueItem): boolean {
   return item.kind === "ask" && item.askKind !== "ship" && !isPlanAsk(item);
-}
-
-/** The open answer box: a plan ask's Request changes feedback, else Other…. */
-function AnswerEditor({
-  item,
-  value,
-  pending,
-  onChange,
-  onCancel,
-  onRefused,
-  onSend,
-}: {
-  item: AskItem;
-  value: string;
-  pending: boolean;
-  onChange: (value: string) => void;
-  onCancel: () => void;
-  onRefused: (reason: string) => void;
-  /** Send `text` as the answer, with a plan ask's feedback. */
-  onSend: (text: string, feedback?: string) => void;
-}) {
-  if (isPlanAsk(item)) {
-    return (
-      <PlanFeedback
-        className={OVERVIEW_OTHER}
-        compact={false}
-        value={value}
-        pending={pending}
-        onChange={onChange}
-        onCancel={onCancel}
-        onSubmit={(feedback) => onSend(PLAN_CHANGES, feedback)}
-      />
-    );
-  }
-  return (
-    <OtherAnswer
-      className={OVERVIEW_OTHER}
-      value={value}
-      pending={pending}
-      onChange={onChange}
-      onCancel={onCancel}
-      onSubmit={(text) => {
-        const refused = typedAnswerProblem(item, text);
-        if (refused === null) onSend(text);
-        else onRefused(refused);
-      }}
-    />
-  );
-}
-
-/**
- * The open answer box's text. The draft is shared with the banner and kept
- * across reloads; a draft reopens the box here, so a remount keeps a
- * half-typed answer in view. `other` is null while the box is closed.
- */
-function useAnswerDraft(captainId: string, key: string) {
-  const [draft, setDraft] = useOtherDraft(captainId, key);
-  const [editing, setEditing] = useState(() => draft !== null);
-  const other = editing ? (draft ?? "") : null;
-  /** Open the box on `value`, or cancel it with null, which drops its draft. */
-  const setOther = (value: string | null) => {
-    setDraft(value);
-    setEditing(value !== null);
-  };
-  return { draft, setDraft, other, setOther, setEditing };
 }
 
 function Answer({ id, captainId, item }: { id: string; captainId: string; item: QueueItem }) {
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const { draft, setDraft, other, setOther, setEditing } = useAnswerDraft(captainId, item.key);
+  const [draft, setDraft] = useOtherDraft(captainId, item.key);
+  const [editing, setEditing] = useState(() => draft !== null);
+  const other = editing ? (draft ?? "") : null;
+  const setOther = (value: string | null) => {
+    setDraft(value);
+    setEditing(value !== null);
+  };
   const [error, setError] = useState<string | null>(null);
   const { answer, later, fail, pending } = useItemCommands(captainId, item.key, root, setError);
   const dismiss = useDismissNote(captainId, root, setError);
   const sending = isSending(item);
-  const actions = sending
-    ? []
-    : itemActions(item, {
-        answer,
-        navigate,
-        sdk,
-        fail,
-        requestChanges: () => setOther(draft ?? ""),
-      });
+  const steps = isStepsAsk(item) && !sending;
+  const actions =
+    sending || steps
+      ? []
+      : itemActions(item, {
+          answer,
+          navigate,
+          sdk,
+          fail,
+          requestChanges: () => setOther(draft ?? ""),
+        });
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   return (
     <div
@@ -697,139 +593,95 @@ function Answer({ id, captainId, item }: { id: string; captainId: string; item: 
           />
         </div>
       ) : null}
-      {other !== null && item.kind === "ask" && !sending ? (
-        <AnswerEditor
+      {steps ? (
+        <GuidedSteps
           item={item}
-          value={other}
-          pending={pending}
-          onChange={setOther}
-          onCancel={() => {
-            setOther(null);
-            root?.focus();
+          later={(until) => {
+            setOpenAsk(captainId, null);
+            later(until);
           }}
-          onRefused={setError}
-          onSend={(text, feedback) => {
-            root?.focus();
-            // The form closes; its draft stays until the server takes the
-            // answer, so a refused one reopens with what was typed.
-            setEditing(false);
-            void answer(item.id, text, feedback).then((accepted) => {
-              if (accepted) setDraft(null);
-              return accepted;
-            });
-          }}
+          onError={setError}
         />
-      ) : null}
-      {item.kind === "note" ? (
-        <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
-      ) : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
-        {sending ? <SendingNote item={item} /> : null}
-        {actions.map((action, index) => (
-          <ActionButton
-            key={action.label}
-            action={action}
-            index={index}
-            shortcuts={false}
-            className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
-            onPrefill={(text) => setOther(text)}
-          />
-        ))}
-        {offersOther(item) && !sending && other === null ? (
-          <OtherButton hasDraft={draft !== null} onOpen={() => setOther(draft ?? "")} />
-        ) : null}
-        {item.kind !== "note" && !sending ? (
-          <RemindLaterButton
-            onLater={() => {
-              // The ask leaves the list; it comes back closed.
-              setOpenAsk(captainId, null);
-              later();
-            }}
-          />
-        ) : null}
-      </div>
-      {error ? (
-        <Alert variant="destructive" role="none">
-          <AlertDescription className="break-words">{error}</AlertDescription>
-        </Alert>
-      ) : null}
-    </div>
-  );
-}
-
-/** The answer an ask sends, while it sends; nothing for other items. */
-function SendingNote({ item }: { item: QueueItem }) {
-  if (item.kind !== "ask") return null;
-  const status = sendingText(item.answer);
-  return (
-    <output className="block max-w-full min-w-0 truncate text-muted-foreground" title={status}>
-      {status}
-    </output>
-  );
-}
-
-function RemindLaterButton({ onLater }: { onLater: () => void }) {
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant="ghost"
-      className={cn(TAP, "gap-1.5 text-muted-foreground")}
-      onClick={onLater}
-    >
-      <Icon name="Clock" aria-hidden className="size-3.5" />
-      Remind me later
-    </Button>
-  );
-}
-
-/** Opens Other…; a dot marks a kept draft. */
-function OtherButton({ hasDraft, onOpen }: { hasDraft: boolean; onOpen: () => void }) {
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant="ghost"
-      className={cn(TAP, "text-muted-foreground")}
-      aria-description={hasDraft ? "Your draft answer is kept" : undefined}
-      onClick={onOpen}
-    >
-      Other…
-      {hasDraft ? (
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
-      ) : null}
-    </Button>
-  );
-}
-
-/** A steps ask's row opened: its detail and the same stepper the banner shows. */
-function StepsAnswer({ id, captainId, item }: { id: string; captainId: string; item: StepsAsk }) {
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const { later } = useItemCommands(captainId, item.key, root, setError);
-  return (
-    <div
-      id={id}
-      ref={setRoot}
-      tabIndex={-1}
-      className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
-      data-testid="captain-overview-answer"
-    >
-      <div data-captain-prose="" className="contents">
-        <Markdown
-          content={item.detail}
-          className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
-        />
-      </div>
-      <GuidedSteps
-        item={item}
-        later={(until) => {
-          // The ask leaves the list; it comes back closed.
-          setOpenAsk(captainId, null);
-          later(until);
-        }}
-        onError={setError}
-      />
+      ) : (
+        <>
+          {other !== null && item.kind === "ask" && !sending ? (
+            <ItemAnswerEditor
+              item={item}
+              compact={false}
+              className={OVERVIEW_OTHER}
+              value={other}
+              pending={pending}
+              onChange={setOther}
+              onCancel={() => {
+                setOther(null);
+                root?.focus();
+              }}
+              onRefused={setError}
+              onSend={(text, feedback) => {
+                root?.focus();
+                setEditing(false);
+                void answer(item.id, text, feedback).then((accepted) => {
+                  if (accepted) setDraft(null);
+                  return accepted;
+                });
+              }}
+            />
+          ) : null}
+          {item.kind === "note" ? (
+            <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
+          ) : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
+            {sending && item.kind === "ask" ? (
+              <output
+                className="block max-w-full min-w-0 truncate text-muted-foreground"
+                title={sendingText(item.answer)}
+              >
+                {sendingText(item.answer)}
+              </output>
+            ) : null}
+            {actions.map((action, index) => (
+              <ActionButton
+                key={action.label}
+                action={action}
+                index={index}
+                shortcuts={false}
+                className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
+                onPrefill={(text) => setOther(text)}
+              />
+            ))}
+            {offersOther(item) && !sending && other === null ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={cn(TAP, "text-muted-foreground")}
+                aria-description={draft !== null ? "Your draft answer is kept" : undefined}
+                onClick={() => setOther(draft ?? "")}
+              >
+                Other…
+                {draft !== null ? (
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+                ) : null}
+              </Button>
+            ) : null}
+            {item.kind !== "note" && !sending ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={cn(TAP, "gap-1.5 text-muted-foreground")}
+                onClick={() => {
+                  setOpenAsk(captainId, null);
+                  later();
+                }}
+              >
+                <Icon name="Clock" aria-hidden className="size-3.5" />
+                Remind me later
+              </Button>
+            ) : null}
+          </div>
+        </>
+      )}
       {error ? (
         <Alert variant="destructive" role="none">
           <AlertDescription className="break-words">{error}</AlertDescription>

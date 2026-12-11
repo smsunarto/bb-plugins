@@ -1,11 +1,11 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
-import { actingFor, readCallerFile } from "../caller.ts";
+import { readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker, tasksOrRefuse } from "../crew.ts";
-import { guard, refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
+import { refuse, Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import { TasksError, type CreateTasksTaskInput, type TasksTask } from "../tasks-client.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
 const START_STATUSES = ["backlog", "todo"] as const;
@@ -58,73 +58,74 @@ export function createCommand(deps: CommandDeps) {
         default: "backlog",
         description: "The status it starts in",
       },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "at-most-one", options: ["description", "description-file"] }],
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain create", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-          action: "create tasks",
-        });
-        const title = input.options.title.trim();
-        const prefix = input.options.project.trim().toUpperCase();
-        const blockers: Blocker[] = [];
-        if (title === "")
-          blockers.push({ reason: "the title is empty", fix: 'pass --title "<title>"' });
-        const repoBlocker = outsideRepos(captain, prefix);
-        if (repoBlocker !== null) blockers.push(repoBlocker);
-        if (blockers.length > 0) return refuse("captain create", blockers, json);
-        const path = input.options["description-file"];
-        const description =
-          path === undefined
-            ? (input.options.description ?? "")
-            : await readCallerFile(deps.bb, ctx, path);
-        const project = (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
-          (entry) => entry.prefix.toUpperCase() === prefix,
-        );
-        if (project === undefined) {
-          return refuse(
-            "captain create",
+      return runCaptainCommand(
+        deps,
+        "captain create",
+        ctx,
+        { ...input.options, action: "create tasks" },
+        async ({ captain }) => {
+          const title = input.options.title.trim();
+          const prefix = input.options.project.trim().toUpperCase();
+          const blockers: Blocker[] = [];
+          if (title === "")
+            blockers.push({ reason: "the title is empty", fix: 'pass --title "<title>"' });
+          const repoBlocker = outsideRepos(captain, prefix);
+          if (repoBlocker !== null) blockers.push(repoBlocker);
+          if (blockers.length > 0) return refuse("captain create", blockers, json);
+          const path = input.options["description-file"];
+          const description =
+            path === undefined
+              ? (input.options.description ?? "")
+              : await readCallerFile(deps.bb, ctx, path);
+          const project = (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
+            (entry) => entry.prefix.toUpperCase() === prefix,
+          );
+          if (project === undefined) {
+            return refuse(
+              "captain create",
+              [
+                {
+                  reason: `Tasks has no project ${prefix}`,
+                  fix: `bb captain repo add <project> --tasks ${prefix}`,
+                },
+              ],
+              json,
+            );
+          }
+          const task = await createOrRefuse(deps, {
+            projectId: project.id,
+            title,
+            description,
+            status: input.options.status,
+            priority: input.options.priority,
+          });
+          deps.store.recordTaskOwner({
+            captainId: captain.threadId,
+            taskId: task.id,
+            taskKey: task.key,
+            source: "created",
+            at: deps.now(),
+          });
+          deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
+          return render(
             [
               {
-                reason: `Tasks has no project ${prefix}`,
-                fix: `bb captain repo add <project> --tasks ${prefix}`,
+                id: task.key,
+                ok: true,
+                state: "created",
+                detail: oneLine(task.title),
+                data: { taskId: task.id, status: task.status, captain: captain.threadId },
               },
             ],
             json,
           );
-        }
-        const task = await createOrRefuse(deps, {
-          projectId: project.id,
-          title,
-          description,
-          status: input.options.status,
-          priority: input.options.priority,
-        });
-        deps.store.recordTaskOwner({
-          captainId: captain.threadId,
-          taskId: task.id,
-          taskKey: task.key,
-          source: "created",
-          at: deps.now(),
-        });
-        deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
-        return render(
-          [
-            {
-              id: task.key,
-              ok: true,
-              state: "created",
-              detail: oneLine(task.title),
-              data: { taskId: task.id, status: task.status, captain: captain.threadId },
-            },
-          ],
-          json,
-        );
-      });
+        },
+      );
     },
   });
 }
@@ -184,72 +185,44 @@ const TASK_POSITIONAL = {
   description: "Task keys, such as PLUG-14; case-insensitive",
 } as const;
 
-/**
- * `bb captain claim`: record the calling Captain as the owner of tasks that
- * already exist, such as one made with raw `bb tasks create` or one the
- * backfill could not place. Claiming changes nothing in Tasks.
- */
-export function claimCommand(deps: CommandDeps) {
+function ownershipCommand(deps: CommandDeps, kind: "claim" | "release") {
+  const claim = kind === "claim";
   return cliCommand({
-    summary: "Make existing tasks this Captain's, so its Overview lists them",
+    summary: claim
+      ? "Make existing tasks this Captain's, so its Overview lists them"
+      : "Drop tasks from this Captain's ownership, so its Overview stops listing them",
     positionals: [TASK_POSITIONAL],
-    options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
+    options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain claim", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-          action: "claim tasks",
-        });
-        const tasks = await resolveAll(deps, captain, input.positionals.task);
-        const items: Item[] = tasks.map((task) => {
-          deps.store.recordTaskOwner({
-            captainId: captain.threadId,
-            taskId: task.id,
-            taskKey: task.key,
-            source: "claimed",
-            at: deps.now(),
+      return runCaptainCommand(
+        deps,
+        `captain ${kind}`,
+        ctx,
+        { ...input.options, action: `${kind} tasks` },
+        async ({ captain }) => {
+          const tasks = await resolveAll(deps, captain, input.positionals.task);
+          const items: Item[] = tasks.map((task) => {
+            const state = claim
+              ? (deps.store.recordTaskOwner({
+                  captainId: captain.threadId,
+                  taskId: task.id,
+                  taskKey: task.key,
+                  source: "claimed",
+                  at: deps.now(),
+                }),
+                "claimed")
+              : deps.store.releaseTaskOwner(captain.threadId, task.id)
+                ? "released"
+                : "not owned";
+            return { id: task.key, ok: true, state, detail: oneLine(task.title) };
           });
-          return { id: task.key, ok: true, state: "claimed", detail: oneLine(task.title) };
-        });
-        // Each claimed task owes a read of its earlier verdicts, which the next Overview read or check makes.
-        deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
-        return render(items, json);
-      });
+          deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
+          return render(items, input.options.json);
+        },
+      );
     },
   });
 }
 
-/**
- * `bb captain release`: drop this Captain's ownership of tasks, such as a
- * mistaken claim. The task leaves this Captain's Overview; Tasks and any crew
- * on it are unchanged, and another Captain's ownership stays.
- */
-export function releaseCommand(deps: CommandDeps) {
-  return cliCommand({
-    summary: "Drop tasks from this Captain's ownership, so its Overview stops listing them",
-    positionals: [TASK_POSITIONAL],
-    options: { captain: CAPTAIN_OPTION, json: JSON_OPTION },
-    run(input, ctx) {
-      const json = input.options.json;
-      return guard("captain release", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-          action: "release tasks",
-        });
-        const tasks = await resolveAll(deps, captain, input.positionals.task);
-        const items: Item[] = tasks.map((task) => {
-          const released = deps.store.releaseTaskOwner(captain.threadId, task.id);
-          return {
-            id: task.key,
-            ok: true,
-            state: released ? "released" : "not owned",
-            detail: oneLine(task.title),
-          };
-        });
-        deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
-        return render(items, json);
-      });
-    },
-  });
-}
+export const claimCommand = (deps: CommandDeps) => ownershipCommand(deps, "claim");
+export const releaseCommand = (deps: CommandDeps) => ownershipCommand(deps, "release");

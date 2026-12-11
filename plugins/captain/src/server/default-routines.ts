@@ -8,6 +8,7 @@ import {
   type RoutineView,
 } from "../contract/routines.ts";
 import { isMissing } from "./automations-client.ts";
+import { errorMessage } from "./deadline.ts";
 import type { RoutineOwner } from "./routines.ts";
 import type { RoutineDefaultSeed, Store } from "./store.ts";
 
@@ -130,10 +131,6 @@ export function routinePresets(files: Pick<InstructionFiles, "read">): RoutinePr
     cron,
     instruction: files.read(file),
   }));
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** SHA-256 of a routine body, trimmed as `instructionFiles.read` and the routine schema both trim. */

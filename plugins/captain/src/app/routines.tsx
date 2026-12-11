@@ -15,7 +15,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type FocusEvent,
   type ReactNode,
   type RefObject,
@@ -32,6 +31,7 @@ import {
   type RoutineRun,
   type RoutineView,
 } from "../contract/routines.ts";
+import { localDateTimeValue } from "../contract/snooze.ts";
 import {
   captainContract,
   type RoutineDraft,
@@ -39,6 +39,7 @@ import {
   type RoutineRow,
 } from "../contract/rpc.ts";
 import { TAP } from "./banner.tsx";
+import { createKeyedStore, NO_INPUT } from "./collapsed-storage.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent } from "@bb-plugins/ui/card";
@@ -116,57 +117,31 @@ type RoutinesUi = {
   tests: Readonly<Record<string, RoutineTest>>;
 };
 const CLOSED: RoutinesUi = { open: null, confirm: null, errors: {}, tests: {} };
-const uiStates = new Map<string, RoutinesUi>();
-const uiListeners = new Set<() => void>();
-function patchUi(captainId: string, patch: Partial<RoutinesUi>): void {
-  uiStates.set(captainId, { ...(uiStates.get(captainId) ?? CLOSED), ...patch });
-  for (const listener of uiListeners) listener();
-}
-function subscribeUi(listener: () => void): () => void {
-  uiListeners.add(listener);
-  return () => uiListeners.delete(listener);
-}
-function useRoutinesUi(captainId: string): RoutinesUi {
-  return useSyncExternalStore(subscribeUi, () => uiStates.get(captainId) ?? CLOSED);
-}
+const uiStore = createKeyedStore<RoutinesUi>(CLOSED);
+const patchUi = (captainId: string, patch: Partial<RoutinesUi>) =>
+  uiStore.update(captainId, (current) => ({ ...current, ...patch }));
+const useRoutinesUi = (captainId: string) => uiStore.use(captainId);
 
-/**
- * One Captain's open form: its draft and the field being typed in. A store
- * apart from the list's, so a keystroke re-renders the form and not the rows.
- */
 type FormState = {
   draft: Draft;
   focus: { field: Field; start: number | null; end: number | null } | null;
 };
-const formStates = new Map<string, FormState>();
-const formListeners = new Set<() => void>();
+const formStore = createKeyedStore<FormState | null>(null);
 let draftKeys = 0;
-function setForm(captainId: string, next: FormState | null): void {
-  if (next === null) formStates.delete(captainId);
-  else formStates.set(captainId, next);
-  for (const listener of formListeners) listener();
-}
+const setForm = (captainId: string, next: FormState | null) => formStore.set(captainId, next);
 function patchDraft(captainId: string, key: number, patch: Partial<Draft>): void {
-  const current = formStates.get(captainId);
-  if (current === undefined || current.draft.key !== key) return;
-  setForm(captainId, { ...current, draft: { ...current.draft, ...patch } });
-}
-function subscribeForm(listener: () => void): () => void {
-  formListeners.add(listener);
-  return () => formListeners.delete(listener);
+  const current = formStore.get(captainId);
+  if (current === null || current.draft.key !== key) return;
+  formStore.set(captainId, { ...current, draft: { ...current.draft, ...patch } });
 }
 const NEW = "new";
-const NO_INPUT = {};
 /** Which form is open: `new`, a routine id, or null. A string, so typing changes nothing here. */
-function useFormTarget(captainId: string): string | null {
-  return useSyncExternalStore(subscribeForm, () => {
-    const draft = formStates.get(captainId)?.draft;
+const useFormTarget = (captainId: string): string | null =>
+  formStore.useSelect((get) => {
+    const draft = get(captainId)?.draft;
     return draft === undefined ? null : (draft.routineId ?? NEW);
   });
-}
-function useForm(captainId: string): FormState | null {
-  return useSyncExternalStore(subscribeForm, () => formStates.get(captainId) ?? null);
-}
+const useForm = (captainId: string): FormState | null => formStore.use(captainId);
 
 const browserTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
@@ -233,86 +208,74 @@ function useEscapeCancels(
   }, [root]);
 }
 
-/**
- * Open the form for a new routine, its Name field focused: blank, or filled
- * from a curated preset for the user to review and save.
- */
-function startNew(captainId: string, from?: RoutinePreset): void {
+function openForm(captainId: string, draft: Draft): void {
   rememberOpener(captainId);
   patchUi(captainId, { confirm: null });
-  const cron = from?.cron ?? (PRESET_CRONS[0] as string);
-  setForm(captainId, {
-    draft: {
+  setForm(captainId, { draft, focus: { field: "name", start: null, end: null } });
+}
+
+function makeDraft(source?: { routine: RoutineView } | { preset?: RoutinePreset }): Draft {
+  const defaultCron = PRESET_CRONS[0] as string;
+  if (source !== undefined && "routine" in source) {
+    const { routine } = source;
+    const { schedule } = routine;
+    const base = {
       key: ++draftKeys,
-      routineId: null,
-      updatedAt: null,
-      name: from?.name ?? "",
-      instruction: from?.instruction ?? "",
-      preset: PRESET_CRONS.includes(cron) ? cron : CUSTOM,
-      cron,
-      timezone: browserTimezone(),
-      at: "",
-      atMs: null,
-      refusal: [],
+      routineId: routine.id,
+      updatedAt: routine.updatedAt,
+      name: routine.name,
+      instruction: routine.instruction,
+      refusal: [] as readonly string[],
       stale: false,
-    },
-    focus: { field: "name", start: null, end: null },
-  });
-}
-
-/** Open the form on a routine as it is now, its Name field focused. */
-function startEdit(captainId: string, routine: RoutineView): void {
-  rememberOpener(captainId);
-  patchUi(captainId, { confirm: null });
-  setForm(captainId, {
-    draft: editDraft(routine),
-    focus: { field: "name", start: null, end: null },
-  });
-}
-
-const EDIT_BASE = (routine: RoutineView) => ({
-  key: ++draftKeys,
-  routineId: routine.id,
-  updatedAt: routine.updatedAt,
-  name: routine.name,
-  instruction: routine.instruction,
-  refusal: [] as readonly string[],
-  stale: false,
-});
-
-function editDraft(routine: RoutineView): Draft {
-  const schedule = routine.schedule;
-  if ("at" in schedule) {
-    return {
-      ...EDIT_BASE(routine),
-      preset: ONCE,
-      cron: PRESET_CRONS[0] as string,
-      timezone: browserTimezone(),
-      at: localInput(schedule.at),
-      atMs: schedule.at,
     };
+    return "at" in schedule
+      ? {
+          ...base,
+          preset: ONCE,
+          cron: defaultCron,
+          timezone: browserTimezone(),
+          at: localDateTimeValue(schedule.at),
+          atMs: schedule.at,
+        }
+      : {
+          ...base,
+          preset: PRESET_CRONS.includes(schedule.cron) ? schedule.cron : CUSTOM,
+          cron: schedule.cron,
+          timezone: schedule.timezone,
+          at: "",
+          atMs: null,
+        };
   }
+  const from = source?.preset;
+  const cron = from?.cron ?? defaultCron;
   return {
-    ...EDIT_BASE(routine),
-    preset: PRESET_CRONS.includes(schedule.cron) ? schedule.cron : CUSTOM,
-    cron: schedule.cron,
-    timezone: schedule.timezone,
+    key: ++draftKeys,
+    routineId: null,
+    updatedAt: null,
+    name: from?.name ?? "",
+    instruction: from?.instruction ?? "",
+    preset: PRESET_CRONS.includes(cron) ? cron : CUSTOM,
+    cron,
+    timezone: browserTimezone(),
     at: "",
     atMs: null,
+    refusal: [],
+    stale: false,
   };
 }
 
-/** Epoch ms as a `datetime-local` value in the browser's zone. */
-function localInput(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
+const startNew = (captainId: string, preset?: RoutinePreset) =>
+  openForm(captainId, makeDraft({ preset }));
+const startEdit = (captainId: string, routine: RoutineView) =>
+  openForm(captainId, makeDraft({ routine }));
+const editDraft = (routine: RoutineView) => makeDraft({ routine });
 
 /** The schedule a draft names, as the server takes it. */
 function draftSchedule(draft: Draft): RoutineDraft["schedule"] {
   if (draft.preset === ONCE) {
-    if (draft.atMs !== null && draft.at === localInput(draft.atMs)) return { at: draft.atMs };
+    if (draft.atMs !== null && draft.at === localDateTimeValue(draft.atMs)) {
+      return { at: draft.atMs };
+    }
     return { at: draft.at === "" ? Number.NaN : Date.parse(draft.at) };
   }
   return { cron: draft.preset === CUSTOM ? draft.cron : draft.preset, timezone: draft.timezone };
@@ -492,9 +455,9 @@ export function RoutinesBody({
 }
 
 /** The open form is a new routine nothing has been typed into yet. */
-function useBlankNewDraft(captainId: string): boolean {
-  return useSyncExternalStore(subscribeForm, () => {
-    const draft = formStates.get(captainId)?.draft;
+const useBlankNewDraft = (captainId: string): boolean =>
+  formStore.useSelect((get) => {
+    const draft = get(captainId)?.draft;
     return (
       draft !== undefined &&
       draft.routineId === null &&
@@ -502,7 +465,6 @@ function useBlankNewDraft(captainId: string): boolean {
       draft.instruction === ""
     );
   });
-}
 
 /**
  * Curated routines to start from, as cards: one fills the New routine form
@@ -616,7 +578,7 @@ function RoutineRow({
   const action = useRoutineAction(captainId);
   const error = ui.errors[routine.id] ?? null;
   const setError = (text: string | null) => {
-    const { [routine.id]: _, ...rest } = uiStates.get(captainId)?.errors ?? {};
+    const { [routine.id]: _, ...rest } = uiStore.get(captainId).errors;
     patchUi(captainId, { errors: text === null ? rest : { ...rest, [routine.id]: text } });
   };
   const last = lastRunLine(routine);
@@ -628,7 +590,7 @@ function RoutineRow({
         kind === "run" && runId !== null
           ? patchUi(captainId, {
               tests: {
-                ...uiStates.get(captainId)?.tests,
+                ...uiStore.get(captainId).tests,
                 [routine.id]: { runId, outcome: null },
               },
             })
@@ -647,7 +609,7 @@ function RoutineRow({
             aria-controls={panel}
             onClick={() => {
               // Closing a row forgets its Test request; its runs stay listed.
-              const { [routine.id]: _, ...tests } = uiStates.get(captainId)?.tests ?? {};
+              const { [routine.id]: _, ...tests } = uiStore.get(captainId).tests;
               patchUi(captainId, { open: open ? null : routine.id, confirm: null, tests });
             }}
           >
@@ -1010,14 +972,14 @@ function TestOutcome({
   const { runId, outcome } = test;
   const result = useRpcQuery({
     contract: captainContract,
-    method: "routineRun",
+    method: "routineRuns",
     input: { captainId, routineId, runId },
     enabled: visible && outcome === null,
-  }).data?.run;
+  }).data?.runs[0];
   const match = result?.automationRunId === runId ? result : undefined;
   useEffect(() => {
-    const tests = uiStates.get(captainId)?.tests;
-    const current = tests?.[routineId];
+    const tests = uiStore.get(captainId).tests;
+    const current = tests[routineId];
     if (match === undefined || current?.runId !== runId || current.outcome !== null) return;
     const { status, reason } = match;
     patchUi(captainId, {
@@ -1089,7 +1051,7 @@ function DraftForm({
     patchDraft(captainId, draft.key, { refusal: [], stale: false, ...patch });
   // Put focus back where it was when bb remounted the tab, caret and all.
   useLayoutEffect(() => {
-    const focus = formStates.get(captainId)?.focus;
+    const focus = formStore.get(captainId)?.focus;
     if (focus === null || focus === undefined) return;
     const field = root.current?.querySelector<HTMLElement>(`[data-routine-field="${focus.field}"]`);
     if (field === null || field === undefined) return;
@@ -1104,9 +1066,8 @@ function DraftForm({
   }, [captainId]);
   /** Record the focused field without notifying: focus alone re-renders nothing. */
   const keepFocus = (focus: FormState["focus"]) => {
-    const current = formStates.get(captainId);
-    if (current !== undefined && current.draft.key === draft.key)
-      formStates.set(captainId, { ...current, focus });
+    const current = formStore.get(captainId);
+    if (current !== null && current.draft.key === draft.key) current.focus = focus;
   };
   const track = (field: Field) => ({
     "data-routine-field": field,
@@ -1114,7 +1075,7 @@ function DraftForm({
     onSelect: (event: SyntheticEvent<HTMLElement>) => remember(field, event.currentTarget),
     // Focus moving to another element forgets the field; an unmount has no related target.
     onBlur: (event: FocusEvent<HTMLElement>) => {
-      if (event.relatedTarget !== null && formStates.get(captainId)?.focus?.field === field)
+      if (event.relatedTarget !== null && formStore.get(captainId)?.focus?.field === field)
         keepFocus(null);
     },
   });
@@ -1134,7 +1095,7 @@ function DraftForm({
     keepFocus({ field, start, end });
   };
   const close = () => {
-    if (formStates.get(captainId)?.draft.key !== draft.key) return;
+    if (formStore.get(captainId)?.draft.key !== draft.key) return;
     returnFormFocus(captainId, root.current);
     setForm(captainId, null);
   };
@@ -1148,7 +1109,7 @@ function DraftForm({
     !(draft.preset === ONCE && Number.isNaN(Date.parse(draft.at)));
   const submit = () => {
     const key = draft.key;
-    const current = formStates.get(captainId)?.draft;
+    const current = formStore.get(captainId)?.draft;
     if (current?.key !== key || current.saving) return;
     set({ saving: true, refusal: [], stale: false });
     void save
@@ -1165,7 +1126,7 @@ function DraftForm({
       .then(
         (result) => {
           // Only the draft this save came from: a later draft keeps its own text.
-          if (formStates.get(captainId)?.draft.key !== key) return undefined;
+          if (formStore.get(captainId)?.draft.key !== key) return undefined;
           if (!result.ok)
             return patchDraft(captainId, key, {
               saving: false,

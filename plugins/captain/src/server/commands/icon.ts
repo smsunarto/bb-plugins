@@ -1,9 +1,8 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { normalizeIconName, type CaptainIcon } from "../../contract/icon.ts";
-import { actingFor } from "../caller.ts";
 import { dataUrlBytes, setCaptainIcon } from "../icon.ts";
-import { guard, Refusal, render, type Item } from "../output.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import { Refusal, render, type Item } from "../output.ts";
+import { CAPTAIN_JSON_OPTIONS, runCaptainCommand, type CommandDeps } from "./deps.ts";
 
 const VALUE = {
   name: "icon",
@@ -28,15 +27,11 @@ export function iconCommand(deps: CommandDeps) {
     positionals: [VALUE],
     options: {
       clear: { type: "boolean", description: "Go back to the default Captain icon" },
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain icon", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-        });
+      return runCaptainCommand(deps, "captain icon", ctx, input.options, async ({ captain }) => {
         const value = input.positionals.icon?.trim() ?? "";
         if (value !== "" && input.options.clear === true) {
           throw new Refusal([

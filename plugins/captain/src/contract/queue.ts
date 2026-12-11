@@ -4,9 +4,16 @@
  * without the server.
  */
 
-import type { BrowserSessionRef, ItemLink } from "./link.ts";
-import type { ShipPath, ShipPreview } from "./ship.ts";
-import type { Step, StepProgress } from "./steps.ts";
+import { z } from "zod";
+import {
+  browserSessionRefSchema,
+  itemLinkSchema,
+  threadIdSchema,
+  type BrowserSessionRef,
+  type ItemLink,
+} from "./link.ts";
+import { shipPathSchema, shipPreviewSchema } from "./ship.ts";
+import { askIdSchema, stepProgressSchema, stepsSchema } from "./steps.ts";
 
 export type { BrowserSessionRef, ItemLink };
 
@@ -20,132 +27,123 @@ export type AskKind = (typeof ASK_KINDS)[number];
  */
 export const DISMISS_UNDO_MS = 5_000;
 
-/** An open ask, or one answered and still `Sending…` to the Captain. */
-export type AskItem = {
-  kind: "ask";
-  /** `ask:<id>`. */
-  key: string;
-  id: string;
-  askKind: AskKind;
-  text: string;
-  detail: string;
-  /** The first is recommended. */
-  options: string[];
-  /** Each option's one-line explanation, aligned with `options`; absent when none has one. */
-  optionDetails?: (string | null)[];
-  task: string | null;
-  since: number;
-  /** Set once answered; the item stays, `Sending…`, until the Captain has it. */
-  answer: string | null;
-  /** A plan ask's Request changes text, once answered; absent otherwise. */
-  feedback?: string | null;
-  /** Full 40-hex commit id a ship ask covers; null or absent for other kinds. */
-  head?: string | null;
-  /** Review verdict a ship ask covers; null or absent for other kinds. */
-  verdict?: "passed" | "skipped" | null;
-  /** Recorded ship path (`pr` or `direct`) when `verdict --ship` opened the ask. */
-  shipPath?: ShipPath | null;
-  /** Slim ship preview from the snapshot captured when `verdict --ship` opened the ask, if any. */
-  ship?: ShipPreview | null;
-  /** Captain message seq resolved once on thread.idle, if any. */
-  messageSeq?: number | null;
-  /** The Captain thread's own project id, for deep-linking `#msg=<seq>` across split panes. */
-  captainProjectId?: string | null;
-  /** An access ask's direct link, its primary button; absent when it has none. */
-  link?: ItemLink | null;
-  /** An access ask's browser-automation session, opened from the banner; absent when none. */
-  browser?: BrowserSessionRef | null;
-  /** A steps ask's steps, which the banner walks one at a time; absent for any other ask. */
-  steps?: Step[];
-  /** Where the user is in `steps`, saved on the server; absent until the first move. */
-  stepProgress?: StepProgress;
-  snoozedUntil: number | null;
-  skipOrder: number | null;
+export const deferFields = {
+  snoozedUntil: z.number().nullable(),
+  skipOrder: z.number().nullable(),
 };
 
-/**
- * What a pending secret request asks for: the variable names and the purpose,
- * never a value. Read from the request's own form data.
- */
-export type SecretRequestRef = {
-  names: string[];
-  purpose: string | null;
-  /** The dotenv file the request writes, so a secret step finds its request; absent on older reads. */
-  path?: string;
-  /** Every variable the request names, before `names` is capped for the banner. */
-  count?: number;
-};
+/** A pending secret request's names and purpose; never a value. */
+export const secretRequestSchema = z
+  .object({
+    names: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u)).min(1),
+    purpose: z.string().nullable(),
+    /** The dotenv file the request writes, so a secret step finds its request; absent on older reads. */
+    path: z.string().max(4_000).optional(),
+    /** Every variable the request names, before `names` is capped for the banner. */
+    count: z.number().int().positive().optional(),
+  })
+  .strict();
+export type SecretRequestRef = z.infer<typeof secretRequestSchema>;
 
-/**
- * What a pending `bb secret sudo` approval runs: the command, the machine and
- * the purpose, never the password. Read from the request's own form data.
- */
-export type SudoRequestRef = { command: string; host: string | null; purpose: string | null };
+/** The open steps ask and step a pending secret request is bound to. */
+export const stepClaimSchema = z
+  .object({ askId: askIdSchema, step: z.number().int().nonnegative() })
+  .strict();
+
+/** A pending sudo approval's command, machine and purpose; never the password. */
+export const sudoRequestSchema = z
+  .object({
+    command: z.string().min(1).max(400),
+    host: z.string().max(200).nullable(),
+    purpose: z.string().max(400).nullable(),
+  })
+  .strict();
+export type SudoRequestRef = z.infer<typeof sudoRequestSchema>;
 
 /** A browser-automation session found open in a crew thread, for the item about its task. */
-export type TaskSession = {
-  task: string;
-  browser: BrowserSessionRef;
-  /** Sessions stored on this task's items that have ended; `browser` takes their place. */
-  replaces?: string[];
-};
+export const taskSessionSchema = z
+  .object({
+    task: z.string(),
+    browser: browserSessionRefSchema,
+    /** Sessions stored on this task's items that have ended; `browser` takes their place. */
+    replaces: z.array(z.string()).optional(),
+  })
+  .strict();
+export type TaskSession = z.infer<typeof taskSessionSchema>;
+
+/** An open ask, or one answered and still `Sending…` to the Captain. */
+export const askItemSchema = z
+  .object({
+    kind: z.literal("ask"),
+    key: z.string(),
+    id: askIdSchema,
+    askKind: z.enum(ASK_KINDS),
+    text: z.string(),
+    detail: z.string(),
+    options: z.array(z.string()),
+    optionDetails: z.array(z.string().nullable()).optional(),
+    task: z.string().nullable(),
+    since: z.number(),
+    answer: z.string().nullable(),
+    feedback: z.string().nullable().optional(),
+    head: z.string().nullable().optional(),
+    verdict: z.enum(["passed", "skipped"]).nullable().optional(),
+    shipPath: shipPathSchema.nullable().optional(),
+    ship: shipPreviewSchema.nullable().optional(),
+    messageSeq: z.number().int().nonnegative().nullable().optional(),
+    captainProjectId: z.string().min(1).nullable().optional(),
+    link: itemLinkSchema.nullable().optional(),
+    browser: browserSessionRefSchema.nullable().optional(),
+    steps: stepsSchema.optional(),
+    stepProgress: stepProgressSchema.optional(),
+    ...deferFields,
+  })
+  .strict();
+export type AskItem = z.infer<typeof askItemSchema>;
 
 /** A crew thread paused on a bb interaction: a form, an approval or a question. */
-export type BlockedItem = {
-  kind: "blocked";
-  /** `blocked:<interaction id>`. */
-  key: string;
-  threadId: string;
-  title: string;
-  /** The interaction payload's kind, such as `approval` or `form`. */
-  interactionKind: string;
-  /**
-   * Set for a pending `bb secret request` form, in a crew thread or in the
-   * Captain's own (`threadId` is then the Captain's); absent otherwise.
-   */
-  secret?: SecretRequestRef | null;
-  /**
-   * The open steps ask and step this secret request is bound to (by
-   * `bb captain ask bind`, stored on the ask); the banner shows it inline there.
-   */
-  claim?: { askId: string; step: number } | null;
-  /** Set for a pending `bb secret sudo` approval, in a crew thread or the Captain's own. */
-  sudo?: SudoRequestRef | null;
-  /**
-   * Set for a crew thread's pending plan-mode request: the plan's Markdown,
-   * which the banner shows. The user still answers it in the thread's form.
-   */
-  plan?: string | null;
-  /** An open browser-automation session the thread owns, found on its own; absent when none. */
-  browser?: BrowserSessionRef | null;
-  /** Its place among the thread's pending interactions, the order bb shows their forms in. */
-  formIndex?: number;
-  task: string | null;
-  role: string | null;
-  since: number;
-  snoozedUntil: number | null;
-  skipOrder: number | null;
-};
+export const blockedItemSchema = z
+  .object({
+    kind: z.literal("blocked"),
+    key: z.string(),
+    threadId: threadIdSchema,
+    title: z.string(),
+    interactionKind: z.string(),
+    secret: secretRequestSchema.nullable().optional(),
+    claim: stepClaimSchema.nullable().optional(),
+    sudo: sudoRequestSchema.nullable().optional(),
+    plan: z.string().nullable().optional(),
+    browser: browserSessionRefSchema.nullable().optional(),
+    formIndex: z.number().int().nonnegative().optional(),
+    task: z.string().nullable(),
+    role: z.string().nullable(),
+    since: z.number(),
+    ...deferFields,
+  })
+  .strict();
+export type BlockedItem = z.infer<typeof blockedItemSchema>;
 
-export type HealthAction =
-  | { kind: "retry-thread"; threadId: string }
-  /** Send the ask's recorded answer again, by its id. */
-  | { kind: "retry-answer"; askId: string }
-  | { kind: "open-thread"; threadId: string };
+export const healthActionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("retry-thread"), threadId: threadIdSchema }).strict(),
+  z.object({ kind: z.literal("retry-answer"), askId: askIdSchema }).strict(),
+  z.object({ kind: z.literal("open-thread"), threadId: threadIdSchema }).strict(),
+]);
+export type HealthAction = z.infer<typeof healthActionSchema>;
 
 /** Something wrong with the threads that watch everyone else. */
-export type HealthItem = {
-  kind: "health";
-  /** `health:<…>`. */
-  key: string;
-  title: string;
-  detail: string | null;
-  task: string | null;
-  since: number | null;
-  action: HealthAction | null;
-  snoozedUntil: number | null;
-  skipOrder: number | null;
-};
+export const healthItemSchema = z
+  .object({
+    kind: z.literal("health"),
+    key: z.string(),
+    title: z.string(),
+    detail: z.string().nullable(),
+    task: z.string().nullable(),
+    since: z.number().nullable(),
+    action: healthActionSchema.nullable(),
+    ...deferFields,
+  })
+  .strict();
+export type HealthItem = z.infer<typeof healthItemSchema>;
 
 export const NOTE_KINDS = ["answer", "result", "blocker"] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
@@ -158,36 +156,32 @@ export const NOTE_SEEN_TTL_MS = 60 * 60_000;
 /** Note tabs the banner shows before the rest collapse into `+N more`. */
 export const NOTE_TAB_LIMIT = 3;
 
+export const noteIdSchema = z.string().regex(/^n\d+$/u);
+
 /**
  * Something the Captain tells the user that needs no click: an answer, a
  * result, or a blocker. Dismissed by the user; answers and results also expire.
  */
-export type NoteItem = {
-  kind: "note";
-  /** `note:<id>`. */
-  key: string;
-  id: string;
-  noteKind: NoteKind;
-  text: string;
-  detail: string;
-  task: string | null;
-  since: number;
-  /** Captain message seq resolved once on thread.idle, if any. */
-  messageSeq: number | null;
-  /** The Captain thread's own project id, for deep-linking `#msg=<seq>`. */
-  captainProjectId: string | null;
-  /** When the user first had it open in the banner; null until then. */
-  seenAt: number | null;
-  /** When it leaves the banner on its own; null for a blocker, which never does. */
-  expiresAt: number | null;
-  /** A blocker's direct link, its primary button; absent when it has none. */
-  link?: ItemLink | null;
-  /** A blocker's browser-automation session, opened from the banner; absent when none. */
-  browser?: BrowserSessionRef | null;
-  /** Notes take no Later or Skip; always null from the server. */
-  snoozedUntil: number | null;
-  skipOrder: number | null;
-};
+export const noteItemSchema = z
+  .object({
+    kind: z.literal("note"),
+    key: z.string(),
+    id: noteIdSchema,
+    noteKind: z.enum(NOTE_KINDS),
+    text: z.string(),
+    detail: z.string(),
+    task: z.string().nullable(),
+    since: z.number(),
+    messageSeq: z.number().int().nonnegative().nullable(),
+    captainProjectId: z.string().min(1).nullable(),
+    seenAt: z.number().nullable(),
+    expiresAt: z.number().nullable(),
+    link: itemLinkSchema.nullable().optional(),
+    browser: browserSessionRefSchema.nullable().optional(),
+    ...deferFields,
+  })
+  .strict();
+export type NoteItem = z.infer<typeof noteItemSchema>;
 
 /** When a note leaves the banner on its own: answers and results only. */
 export function noteExpiresAt(
@@ -343,4 +337,37 @@ export function age(now: number, since: number): string {
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   return hours < 48 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
+/** The crew fields telemetry reads; `since` and `reportedAt` are absent from older servers. */
+export type CrewActivity = {
+  state: "working" | "needs-input" | "errored" | "idle";
+  /** When its current stretch began: its last tell from the Captain or its last report, whichever is later. */
+  since?: number | null;
+  /** When it last posted a report; null when it never has. */
+  reportedAt?: number | null;
+};
+
+/**
+ * Whose move it is: the user's while the crew waits on a bb interaction, the
+ * Captain's when an idle crew has reported since it was last told, else null.
+ */
+export function crewWaitingOn(crew: CrewActivity): "user" | "captain" | null {
+  if (crew.state === "needs-input") return "user";
+  const reported = crew.reportedAt ?? null;
+  if (crew.state !== "idle" || reported === null) return null;
+  return crew.since === undefined || crew.since === null || reported >= crew.since
+    ? "captain"
+    : null;
+}
+
+/** `45s`, `4m 05s`, `2h 05m`: a stretch of work, steady in width as it ticks. */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  if (minutes < 60) return `${minutes}m ${pad(seconds % 60)}s`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours}h ${pad(minutes % 60)}m` : `${Math.floor(hours / 24)}d`;
 }

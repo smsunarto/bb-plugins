@@ -36,6 +36,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -84,6 +85,25 @@ export type StepRequests = {
 const NO_REQUESTS: StepRequests = { secretSteps: undefined, failed: false, refetch: () => {} };
 const StepRequestsContext = createContext<StepRequests>(NO_REQUESTS);
 export const StepRequestsProvider = StepRequestsContext.Provider;
+
+/** Builds the `StepRequests` context value from a surface's `crew` and `asks` queries. */
+export function useStepRequests(
+  crew: { data?: { secretSteps?: SecretStepState[] }; error: unknown; refetch: () => unknown },
+  asks: { refetch: () => unknown },
+): StepRequests {
+  return useMemo<StepRequests>(
+    () => ({
+      secretSteps: crew.data === undefined ? undefined : (crew.data.secretSteps ?? []),
+      failed: crew.error !== null,
+      refetch: () => {
+        void crew.refetch();
+        void asks.refetch();
+      },
+    }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- refetch is stable per query
+    [crew.data, crew.error],
+  );
+}
 
 /**
  * What a secret step shows: no binding yet, a cancelled one, or a live one
@@ -509,7 +529,9 @@ function StepControl({
           </CompactButton>
         </div>
       ) : (
-        <DoneLine text="Done" />
+        <StepNote icon="CircleCheck" done>
+          Done
+        </StepNote>
       );
     }
     case "choice":
@@ -547,7 +569,9 @@ function StepControl({
       );
     case "secret":
       return outcome?.kind === "sent" ? (
-        <DoneLine text={SENT_TEXT(action)} />
+        <StepNote icon="CircleCheck" done>
+          {SENT_TEXT(action)}
+        </StepNote>
       ) : (
         <SecretBox
           ask={ask}
@@ -614,7 +638,9 @@ function LinkControl({
         <span className="min-w-0 truncate font-normal opacity-60">{host}</span>
       </CompactButton>
       {outcome !== null ? (
-        <DoneLine text={outcome.kind === "opened" ? "Opened" : "Done"} />
+        <StepNote icon="CircleCheck" done>
+          {outcome.kind === "opened" ? "Opened" : "Done"}
+        </StepNote>
       ) : unconfirmed !== null && check.ok ? (
         <ConfirmOpen
           why={unconfirmed}
@@ -714,26 +740,29 @@ const SECRET_NOTE = {
 } as const;
 
 /** A muted status under a step, with its glyph: sentences, so they wrap. */
-function StepNote({ icon, children }: { icon: string; children: string }) {
+function StepNote({
+  icon,
+  done = false,
+  children,
+}: {
+  icon: string;
+  done?: boolean;
+  children: string;
+}) {
   return (
     <p
       data-captain-prose=""
-      className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-muted-foreground"
+      className={cn(
+        "m-0 flex min-w-0 items-start text-xs leading-snug text-muted-foreground",
+        done ? "gap-1" : "gap-1.5",
+      )}
     >
-      <Icon name={icon} aria-hidden className="mt-px size-3.5 shrink-0" />
+      <Icon
+        name={icon}
+        aria-hidden
+        className={cn("mt-px size-3.5 shrink-0", done && "text-foreground")}
+      />
       <span className="min-w-0 wrap-anywhere">{children}</span>
-    </p>
-  );
-}
-
-function DoneLine({ text }: { text: string }) {
-  return (
-    <p
-      data-captain-prose=""
-      className="m-0 flex min-w-0 items-start gap-1 text-xs leading-snug text-muted-foreground"
-    >
-      <Icon name="CircleCheck" aria-hidden className="mt-px size-3.5 shrink-0 text-foreground" />
-      <span className="min-w-0 wrap-anywhere">{text}</span>
     </p>
   );
 }
@@ -775,7 +804,12 @@ function SecretBox({
     return <StepNote icon="CircleX">{SECRET_NOTE.cancelled(action)}</StepNote>;
   }
   if (bound === null) return null;
-  if (bound.status === "sent") return <DoneLine text={SENT_TEXT(action)} />;
+  if (bound.status === "sent")
+    return (
+      <StepNote icon="CircleCheck" done>
+        {SENT_TEXT(action)}
+      </StepNote>
+    );
   // Checking keeps the same form, disabled, so the card holds its height and Back and Finish stay put.
   return (
     <SecretForm

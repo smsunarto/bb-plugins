@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { LadderRole, Rung } from "../contract/ladder.ts";
+import type { LadderRole } from "../contract/ladder.ts";
 import { withDeadline } from "./deadline.ts";
 import { resolveRoleDefaults, type RoleExecutionDefaults } from "./roles.ts";
 import type { TasksPreset } from "./tasks-client.ts";
@@ -34,24 +34,12 @@ type ProviderStateView = Pick<ProviderState, "status" | "loginCommand" | "localL
 
 type Refusal = { reason: string; fix: string };
 
-/** What one rung is checked against. */
+/** What one rung check produces: whether a required read failed/timed out, and any bb refusal. */
 export type RungCheck = {
   /** A read this check needs failed or timed out: the presets, the machine list, the project, or the machine's providers. */
   unread: boolean;
-  /** Why the rung's machine cannot take the thread, whatever its provider. */
-  hostRefusal: Refusal | null;
-  /** Server-wide provider catalog (enabled / pluginEnabled); null when not read. */
-  catalog: CatalogViews | null;
-  /** Providers on the machine the thread spawns on; null when that machine is unknown or unread. */
-  providers: ProviderViews | null;
-  /** Readiness/auth state for this rung's provider on `hostId`; null when not checked or unknown. */
-  providerState: ProviderStateView | null;
-  /** The mode the role preset gives the rung's preset. */
-  permissionMode: string | null;
-  /** The role preset that mode comes from, such as `Implement`. */
-  presetName: string;
-  /** The machine the thread spawns on, when known. */
-  hostId: string | null;
+  /** Why bb would refuse to start this rung's thread, or null when nothing stops it or it is unread. */
+  refusal: Refusal | null;
 };
 
 /**
@@ -72,14 +60,13 @@ export function disabledProviderRefusal(
 
 function listRefusal(
   providerId: string,
-  providers: ProviderViews | null,
-  hostId: string | null,
+  providers: ProviderViews,
+  hostId: string,
   permissionMode: string | null,
   presetName: string,
 ): Refusal | null {
-  if (providers === null) return null;
   const provider = providers.get(providerId);
-  const where = hostId === null ? "" : ` on ${hostId}`;
+  const where = ` on ${hostId}`;
   if (provider === undefined || !provider.available) {
     return {
       reason: `${providerId} is not available${where}`,
@@ -95,29 +82,29 @@ function listRefusal(
   return null;
 }
 
-function stateRefusal(spec: Rung, where: string, state: ProviderStateView): Refusal | null {
+function stateRefusal(providerId: string, where: string, state: ProviderStateView): Refusal | null {
   switch (state.status) {
     case "unauthenticated":
     case "expired": {
       const cmd = (state.loginCommand ?? state.localLoginCommand)?.trim() || null;
       const suffix = state.status === "expired" ? " (session expired)" : "";
       return {
-        reason: `${spec.providerId} is not signed in${where}${suffix}`,
+        reason: `${providerId} is not signed in${where}${suffix}`,
         fix:
           cmd === null
-            ? `sign in to ${spec.providerId}${where}, or use another rung`
-            : `sign in to ${spec.providerId}${where} (run \`${cmd}\`), or use another rung`,
+            ? `sign in to ${providerId}${where}, or use another rung`
+            : `sign in to ${providerId}${where} (run \`${cmd}\`), or use another rung`,
       };
     }
     case "not_installed":
       return {
-        reason: `${spec.providerId} is not installed${where}`,
-        fix: `install ${spec.providerId}${where}, or use another rung`,
+        reason: `${providerId} is not installed${where}`,
+        fix: `install ${providerId}${where}, or use another rung`,
       };
     case "unsupported_version":
       return {
-        reason: `${spec.providerId} is an unsupported version${where}`,
-        fix: `update ${spec.providerId}${where}, or use another rung`,
+        reason: `${providerId} is an unsupported version${where}`,
+        fix: `update ${providerId}${where}, or use another rung`,
       };
     case "ready":
     case "unknown":
@@ -127,23 +114,6 @@ function stateRefusal(spec: Rung, where: string, state: ProviderStateView): Refu
       return _exhaustive;
     }
   }
-}
-
-/** Why bb would refuse to start this rung's thread, or null when nothing stops it or it is unread. */
-export function rungRefusal(spec: Rung, check: RungCheck): Refusal | null {
-  if (check.hostRefusal !== null) return check.hostRefusal;
-  const disabled = disabledProviderRefusal(spec.providerId, check.catalog);
-  if (disabled !== null) return disabled;
-  const listed = listRefusal(
-    spec.providerId,
-    check.providers,
-    check.hostId,
-    check.permissionMode,
-    check.presetName,
-  );
-  if (listed !== null) return listed;
-  const where = check.hostId === null ? "" : ` on ${check.hostId}`;
-  return check.providerState === null ? null : stateRefusal(spec, where, check.providerState);
 }
 
 const DEADLINE_MS = 5_000;
@@ -206,16 +176,15 @@ export function readProviderCatalog(
   });
 }
 
-function resolvePresetFields(input: RungCheckInput): {
-  presetName: string;
-  preset: PresetFields;
-  permissionMode: string | null;
-} {
-  const defaults = resolveRoleDefaults(input.role, input.presets, input.rungPresetName(input.rung));
-  return {
-    presetName: defaults.presetName,
-    preset: defaults,
-    permissionMode: defaults.permissionMode,
+function memoMap<V>(load: (key: string) => Promise<V>): (key: string) => Promise<V> {
+  const cache = new Map<string, Promise<V>>();
+  return (key: string) => {
+    let entry = cache.get(key);
+    if (entry === undefined) {
+      entry = load(key);
+      cache.set(key, entry);
+    }
+    return entry;
   };
 }
 
@@ -237,9 +206,6 @@ export function createCheckReader(
     options.totalBudgetMs === undefined ? null : Date.now() + options.totalBudgetMs;
   let hosts: Promise<Hosts | null> | undefined;
   let catalogPromise: Promise<CatalogViews | null> | undefined;
-  const projects = new Map<string, Promise<Project | null>>();
-  const lists = new Map<string, Promise<ProviderViews | null>>();
-  const states = new Map<string, Promise<ProviderStateView | null>>();
 
   const budgetFor = (maxMs: number): number => {
     if (options.signal?.aborted) return 0;
@@ -271,115 +237,100 @@ export function createCheckReader(
       }
       return readProviderCatalog(bb, { deadlineMs: ms, signal: options.signal });
     })());
-  const project = (projectId: string) => {
-    let entry = projects.get(projectId);
-    if (entry === undefined) {
-      entry = read(`project ${projectId}`, (signal) => bb.sdk.projects.get({ projectId, signal }));
-      projects.set(projectId, entry);
-    }
-    return entry;
-  };
-  const providers = (hostId: string) => {
-    let entry = lists.get(hostId);
-    if (entry === undefined) {
-      entry = read(`provider list on ${hostId}`, async (signal) => {
-        const listed = await bb.sdk.providers.list({ hostId, signal });
-        return new Map(
-          listed.map((provider) => [
-            provider.id,
-            {
-              available: provider.available,
-              permissionModes: [...provider.capabilities.permissionModes],
-              reportsHealth: provider.maintenance?.health !== false,
-            },
-          ]),
-        ) as ProviderViews;
-      });
-      lists.set(hostId, entry);
-    }
-    return entry;
-  };
-  const providerState = (hostId: string, providerId: string) => {
-    const key = `${hostId}\0${providerId}`;
-    let entry = states.get(key);
-    if (entry === undefined) {
-      entry = read(
-        `provider state for ${providerId} on ${hostId}`,
-        async (signal) => {
-          const listed = await bb.sdk.system.providerStates({ hostId, providerId, signal });
-          const found = listed.providers.find((candidate) => candidate.providerId === providerId);
-          if (found === undefined) return null;
-          return {
-            status: found.status,
-            loginCommand: found.loginCommand,
-            localLoginCommand: found.localLoginCommand,
-          };
-        },
-        healthDeadlineMs,
-      );
-      states.set(key, entry);
-    }
-    return entry;
-  };
+  const project = memoMap((projectId) =>
+    read(`project ${projectId}`, (signal) => bb.sdk.projects.get({ projectId, signal })),
+  );
+  const providers = memoMap((hostId) =>
+    read(`provider list on ${hostId}`, async (signal) => {
+      const listed = await bb.sdk.providers.list({ hostId, signal });
+      return new Map(
+        listed.map((provider) => [
+          provider.id,
+          {
+            available: provider.available,
+            permissionModes: [...provider.capabilities.permissionModes],
+            reportsHealth: provider.maintenance?.health !== false,
+          },
+        ]),
+      ) as ProviderViews;
+    }),
+  );
+  const providerStateByKey = memoMap((key) => {
+    const [hostId, providerId] = key.split("\0") as [string, string];
+    return read(
+      `provider state for ${providerId} on ${hostId}`,
+      async (signal) => {
+        const listed = await bb.sdk.system.providerStates({ hostId, providerId, signal });
+        const found = listed.providers.find((candidate) => candidate.providerId === providerId);
+        return found === undefined
+          ? null
+          : {
+              status: found.status,
+              loginCommand: found.loginCommand,
+              localLoginCommand: found.localLoginCommand,
+            };
+      },
+      healthDeadlineMs,
+    );
+  });
 
   return {
     hostList,
     project,
-    /**
-     * One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`.
-     */
+    /** One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`. */
     async rungCheck(input: RungCheckInput): Promise<RungCheck> {
-      const { presetName, preset, permissionMode } = resolvePresetFields(input);
-      const base = {
-        presetName,
-        hostId: null,
-        catalog: null,
-        providers: null,
-        providerState: null,
-        hostRefusal: null,
-      };
-      if (input.presets === null) return { ...base, unread: true, permissionMode: null };
-      const unread: RungCheck = { ...base, unread: true, permissionMode };
-
+      if (input.presets === null) return { unread: true, refusal: null };
+      const defaults = resolveRoleDefaults(
+        input.role,
+        input.presets,
+        input.rungPresetName(input.rung),
+      );
       const [place, cat] = await Promise.all([
-        spawnPlace(preset, input.bbProjectId, hostList, project),
+        spawnPlace(defaults, input.bbProjectId, hostList, project),
         catalog(),
       ]);
-      if (place.kind === "unread") return unread;
-      if (place.kind === "refused") {
-        return { ...base, unread: false, permissionMode, hostRefusal: place.refusal };
-      }
-      const hostId = place.kind === "host" ? place.hostId : null;
-      if (disabledProviderRefusal(input.providerId, cat) !== null) {
-        return { ...base, unread: false, permissionMode, hostId, catalog: cat };
-      }
-      if (hostId === null) {
-        // Unknown spawn machine (e.g. personal project): fail open, unread: false as on main.
-        return { ...base, unread: false, permissionMode, catalog: cat };
-      }
-      const list = await providers(hostId);
-      if (list === null) return { ...unread, hostId, catalog: cat };
-      if (
-        listRefusal(input.providerId, list, hostId, permissionMode, presetName) !== null ||
-        list.get(input.providerId)?.reportsHealth === false
-      ) {
-        return { ...base, unread: false, permissionMode, hostId, catalog: cat, providers: list };
+      if (place.kind === "unread") return { unread: true, refusal: null };
+      if (place.kind === "refused") return { unread: false, refusal: place.refusal };
+      const disabled = disabledProviderRefusal(input.providerId, cat);
+      if (disabled !== null) return { unread: false, refusal: disabled };
+      // Unknown spawn machine (e.g. personal project): fail open, unread: false.
+      if (place.kind === "unknown") return { unread: false, refusal: null };
+      const list = await providers(place.hostId);
+      if (list === null) return { unread: true, refusal: null };
+      const listed = listRefusal(
+        input.providerId,
+        list,
+        place.hostId,
+        defaults.permissionMode,
+        defaults.presetName,
+      );
+      if (listed !== null) return { unread: false, refusal: listed };
+      if (list.get(input.providerId)?.reportsHealth === false) {
+        return { unread: false, refusal: null };
       }
       // Probe error, timeout, or missing row fails open (treated as unknown, unread: false).
-      const state = await providerState(hostId, input.providerId);
+      const state = await providerStateByKey(`${place.hostId}\0${input.providerId}`);
       return {
-        ...base,
         unread: false,
-        permissionMode,
-        hostId,
-        catalog: cat,
-        providers: list,
-        providerState: state,
+        refusal:
+          state === null ? null : stateRefusal(input.providerId, ` on ${place.hostId}`, state),
       };
     },
   };
 }
 export type CheckReader = ReturnType<typeof createCheckReader>;
+
+/** Default source folder of `project` on a connected host, else its first connected source. */
+export function findConnectedSource(
+  project: Pick<Project, "sources">,
+  hosts: readonly Pick<Hosts[number], "id" | "status">[],
+): Project["sources"][number] | undefined {
+  const connected = new Set(
+    hosts.filter((host) => host.status === "connected").map((host) => host.id),
+  );
+  const sources = project.sources.filter((source) => connected.has(source.hostId));
+  return sources.find((candidate) => candidate.isDefault) ?? sources[0];
+}
 
 type Place =
   | { kind: "host"; hostId: string }
@@ -405,11 +356,8 @@ async function spawnPlace(
   if (machineId === null && bbProjectId === null) return { kind: "unknown" };
   const hosts = await hostList();
   if (hosts === null) return { kind: "unread" };
-  const connected = new Set(
-    hosts.filter((host) => host.status === "connected").map((host) => host.id),
-  );
   if (machineId !== null) {
-    return connected.has(machineId)
+    return hosts.some((host) => host.id === machineId && host.status === "connected")
       ? { kind: "host", hostId: machineId }
       : {
           kind: "refused",
@@ -424,8 +372,7 @@ async function spawnPlace(
   if (preset.environmentKind === "project-default" && found.kind === "personal") {
     return { kind: "unknown" };
   }
-  const sources = found.sources.filter((source) => connected.has(source.hostId));
-  const source = sources.find((candidate) => candidate.isDefault) ?? sources[0];
+  const source = findConnectedSource(found, hosts);
   if (source !== undefined) return { kind: "host", hostId: source.hostId };
   return {
     kind: "refused",

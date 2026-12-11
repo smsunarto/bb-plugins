@@ -1,28 +1,31 @@
-import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
+import { cliCommand } from "@get-bb/plugin-sdk";
 import { askAdvice } from "../ask-advice.ts";
 import {
   ASK_OPTION_COLUMNS,
   askItem,
-  askState,
   askOrRefuse,
+  askState,
   openAsk,
   resolveAsk,
   splitOptions,
 } from "../asks.ts";
-import { actingFor, readCallerFile } from "../caller.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
-import { DRIVE_FILE_MAX_BYTES } from "../drive.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { guard, Refusal, render } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
 import { destination } from "../../contract/steps.ts";
-import { answerLine } from "../../contract/ask-answer.ts";
-import { PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/plan.ts";
+import { answerLine, PLAN_FEEDBACK_MAX, PLAN_MAX_BYTES } from "../../contract/ask-answer.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { TasksError } from "../tasks-client.ts";
-import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
+import {
+  CAPTAIN_JSON_OPTIONS,
+  JSON_OPTION,
+  runCaptainCommand,
+  textOption,
+  type CommandDeps,
+} from "./deps.ts";
 
 export function askCommand(deps: CommandDeps) {
   return cliCommand({
@@ -76,16 +79,12 @@ export function askCommand(deps: CommandDeps) {
         description: STEPS_FILE_HELP,
       },
       ...ACTION_OPTIONS,
-      captain: CAPTAIN_OPTION,
-      json: JSON_OPTION,
+      ...CAPTAIN_JSON_OPTIONS,
     },
     constraints: [{ kind: "at-most-one", options: ["detail", "detail-file", "plan-file"] }],
     run(input, ctx) {
       const json = input.options.json;
-      return guard("captain ask", json, async () => {
-        const { captain } = await actingFor(deps, ctx, {
-          captain: input.options.captain,
-        });
+      return runCaptainCommand(deps, "captain ask", ctx, input.options, async ({ captain }) => {
         const kind = input.options.kind as AskKind;
         if (kind === "ship") {
           // A ship ask must name the head its review judged, which only verdict records.
@@ -314,35 +313,4 @@ export function askShowCommand(deps: CommandDeps) {
       });
     },
   });
-}
-
-/** An inline text option or a file on the invoking machine; `-` is not stdin here. */
-export async function textOption(
-  deps: CommandDeps,
-  ctx: PluginCliContext,
-  inline: string | undefined,
-  file: string | undefined,
-  stdinFlag: string,
-): Promise<string> {
-  if (file === undefined) {
-    const text = inline ?? "";
-    if (Buffer.byteLength(text) > DRIVE_FILE_MAX_BYTES) {
-      throw new Refusal([
-        {
-          reason: `the text is over ${DRIVE_FILE_MAX_BYTES} bytes`,
-          fix: "shorten it; put the long part in a Drive file and name its path",
-        },
-      ]);
-    }
-    return text;
-  }
-  if (file.trim() === "-") {
-    throw new Refusal([
-      {
-        reason: "a file option cannot read stdin here",
-        fix: `write the text to a file and pass its path; ${stdinFlag} takes one line only`,
-      },
-    ]);
-  }
-  return await readCallerFile(deps.bb, ctx, file);
 }

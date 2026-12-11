@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { nextWake, orderQueue, type AskKind, type QueueItem } from "./queue.ts";
+import {
+  crewWaitingOn,
+  formatElapsed,
+  nextWake,
+  orderQueue,
+  type AskKind,
+  type QueueItem,
+} from "./queue.ts";
 
 const ask = (id: string, askKind: AskKind, since: number, extra: Partial<QueueItem> = {}) =>
   ({
@@ -91,4 +98,21 @@ describe("the Needs you order", () => {
     const items = [ask("a1", "access", 1, { answer: "Grant" }), ask("a2", "improve", 2)];
     expect(keys(orderQueue(items, 100))).toEqual(["ask:a2", "ask:a1"]);
   });
+});
+
+test("whose move: the user for needs-input, the Captain once an idle crew reported since its tell", () => {
+  expect(crewWaitingOn({ state: "needs-input" })).toBe("user");
+  expect(crewWaitingOn({ state: "idle", since: 10, reportedAt: 10 })).toBe("captain");
+  expect(crewWaitingOn({ state: "idle", since: 20, reportedAt: 10 })).toBeNull();
+  expect(crewWaitingOn({ state: "idle", since: null, reportedAt: null })).toBeNull();
+  expect(crewWaitingOn({ state: "working", since: 10, reportedAt: 10 })).toBeNull();
+  expect(crewWaitingOn({ state: "idle" })).toBeNull();
+});
+
+test("elapsed reads in seconds, then minutes and seconds, then hours and minutes", () => {
+  expect(formatElapsed(-5)).toBe("0s");
+  expect(formatElapsed(45_000)).toBe("45s");
+  expect(formatElapsed(4 * 60_000 + 5_000)).toBe("4m 05s");
+  expect(formatElapsed(2 * 3_600_000 + 5 * 60_000)).toBe("2h 05m");
+  expect(formatElapsed(3 * 86_400_000)).toBe("3d");
 });

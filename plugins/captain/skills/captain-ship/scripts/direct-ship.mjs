@@ -200,6 +200,43 @@ function exitStatus(body, code, { rollback = true, keepEphemeral = false } = {})
   process.exit(code);
 }
 
+/** @param {unknown} error */
+function errMsg(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * @template T
+ * @param {{ ok: true } & T | { ok: false; error: string }} res
+ * @returns {{ ok: true } & T}
+ */
+function unwrap(res) {
+  if (!res.ok) fail(res.error);
+  return res;
+}
+
+/**
+ * @param {string} reason
+ * @param {string} dir
+ * @returns {never}
+ */
+function exitLandingUncertain(reason, dir) {
+  exitStatus(`status: landing-uncertain\nreason: ${reason}\nephemeral_dir: ${dir}`, 4, {
+    rollback: false,
+    keepEphemeral: true,
+  });
+}
+
+/**
+ * @param {CliOptions} opts
+ * @returns {{ repo: string; ssh: boolean; url: string }}
+ */
+function parseRepoOpts(opts) {
+  const repo = assertRepo(opts.repo);
+  const ssh = Boolean(opts.ssh);
+  return { repo, ssh, url: buildRepoUrl(repo, { ssh, baseUrl: readTestBaseUrl() }) };
+}
+
 /**
  * @param {string} targetSha
  * @returns {never}
@@ -363,9 +400,7 @@ function trySpawnGitSync(args, { trimStdout = true } = {}) {
  * @returns {GitResult}
  */
 function spawnGitSync(args, options) {
-  const spawned = trySpawnGitSync(args, options);
-  if (!spawned.ok) fail(spawned.error);
-  return spawned.result;
+  return unwrap(trySpawnGitSync(args, options)).result;
 }
 
 /**
@@ -401,9 +436,7 @@ function tryRunGitChecked(flags, args, { allowExit1 = false, trimStdout = true }
  * @returns {GitResult}
  */
 function runGitChecked(flags, args, options) {
-  const res = tryRunGitChecked(flags, args, options);
-  if (!res.ok) fail(res.error);
-  return res.result;
+  return unwrap(tryRunGitChecked(flags, args, options)).result;
 }
 
 /**
@@ -437,9 +470,7 @@ function tryRevParse(bareDir, rev) {
  * @returns {string | null}
  */
 function revParseOptional(bareDir, rev) {
-  const res = tryRevParse(bareDir, rev);
-  if (!res.ok) fail(res.error);
-  return res.sha;
+  return unwrap(tryRevParse(bareDir, rev)).sha;
 }
 
 /**
@@ -492,8 +523,7 @@ function tryVerifyOriginUrls(repoDir, expectedUrl, flags) {
  * @param {readonly string[]} flags
  */
 function verifyOriginUrls(repoDir, expectedUrl, flags) {
-  const res = tryVerifyOriginUrls(repoDir, expectedUrl, flags);
-  if (!res.ok) fail(res.error);
+  unwrap(tryVerifyOriginUrls(repoDir, expectedUrl, flags));
 }
 
 /**
@@ -522,9 +552,7 @@ function parseExactLsRemote(stdout, ref) {
  */
 function exactLsRemote(bareDir, ref) {
   const { stdout } = runGitChecked(BARE_FLAGS, ["-C", bareDir, "ls-remote", "origin", ref]);
-  const parsed = parseExactLsRemote(stdout, ref);
-  if (!parsed.ok) fail(parsed.error);
-  return parsed.sha;
+  return unwrap(parseExactLsRemote(stdout, ref)).sha;
 }
 
 /**
@@ -620,8 +648,7 @@ function createScriptWorkdir(requestedDir, repo, ssh) {
     try {
       mkdirSync(dir);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      fail(`stop: could not create ${dir}: ${msg}`);
+      fail(`stop: could not create ${dir}: ${errMsg(error)}`);
     }
   }
   const markerPath = join(dir, WORKDIR_MARKER);
@@ -633,8 +660,7 @@ function createScriptWorkdir(requestedDir, repo, ssh) {
     );
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
-    const msg = error instanceof Error ? error.message : String(error);
-    fail(`stop: could not write workdir marker in ${dir}: ${msg}`);
+    fail(`stop: could not write workdir marker in ${dir}: ${errMsg(error)}`);
   }
   registerRollback(dir);
   return { dir, markerPath };
@@ -678,9 +704,7 @@ function tryCreateEphemeralBareClone(repo, url, ssh) {
 
 /** @param {CliOptions} opts */
 function cmdClone(opts) {
-  const repo = assertRepo(opts.repo);
-  const ssh = Boolean(opts.ssh);
-  const url = buildRepoUrl(repo, { ssh, baseUrl: readTestBaseUrl() });
+  const { repo, ssh, url } = parseRepoOpts(opts);
   const { dir } = createScriptWorkdir(opts.dir, repo, ssh);
   const bareDir = join(dir, "bare.git");
   registerRollback(dir, bareDir);
@@ -720,8 +744,7 @@ function markWorkdirVerified(dir, marker) {
       `${JSON.stringify({ kind: WORKDIR_MARKER_KIND, version: 1, repo: marker.repo, ssh: marker.ssh, verified: true })}\n`,
     );
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    fail(`stop: could not update workdir marker in ${dir}: ${msg}`);
+    fail(`stop: could not update workdir marker in ${dir}: ${errMsg(error)}`);
   }
 }
 
@@ -791,9 +814,7 @@ function assertVerifyPreconditions(dir, repo, ssh, bareDir, checksDir, verifiedP
 /** @param {CliOptions} opts */
 function cmdVerify(opts) {
   const dir = assertDir(opts.dir);
-  const repo = assertRepo(opts.repo);
-  const ssh = Boolean(opts.ssh);
-  const url = buildRepoUrl(repo, { ssh, baseUrl: readTestBaseUrl() });
+  const { repo, ssh, url } = parseRepoOpts(opts);
   const target = assertRef(opts.target, "--target");
   const branch = assertRef(opts.branch, "--branch");
   const sha = assertSha(opts.sha);
@@ -897,8 +918,9 @@ function readVerifiedState(dir) {
   try {
     parsed = JSON.parse(readFileSync(verifiedPath, "utf8"));
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    fail(`stop: unreadable ${VERIFIED_FILE} (${msg}); run cleanup, then clone and verify again`);
+    fail(
+      `stop: unreadable ${VERIFIED_FILE} (${errMsg(error)}); run cleanup, then clone and verify again`,
+    );
   }
   if (
     typeof parsed !== "object" ||
@@ -998,9 +1020,7 @@ function assertPushMatchesVerified(dir, repo, ssh, target, sha) {
 /** @param {CliOptions} opts */
 function cmdPush(opts) {
   const dir = assertDir(opts.dir);
-  const repo = assertRepo(opts.repo);
-  const ssh = Boolean(opts.ssh);
-  const url = buildRepoUrl(repo, { ssh, baseUrl: readTestBaseUrl() });
+  const { repo, ssh, url } = parseRepoOpts(opts);
   const target = assertRef(opts.target, "--target");
   const sha = assertSha(opts.sha);
 
@@ -1011,20 +1031,15 @@ function cmdPush(opts) {
   try {
     // Create a brand-new bare clone outside `<workdir>`. Never read `<workdir>/bare.git` or
     // `<workdir>/checks` after checks ran.
-    const fresh = tryCreateEphemeralBareClone(repo, url, ssh);
-    if (!fresh.ok) fail(fresh.error);
+    const fresh = unwrap(tryCreateEphemeralBareClone(repo, url, ssh));
     const freshBareDir = fresh.bareDir;
 
     const targetRef = `refs/heads/${target}`;
-    const prePush = tryCheckTargetAndLanded(freshBareDir, targetRef, sha, { fetchFirst: false });
-    if (!prePush.ok) {
-      // We have not pushed yet; any failure here is a non-landing stop, never landing-uncertain.
-      fail(prePush.error);
-    }
+    const prePush = unwrap(
+      tryCheckTargetAndLanded(freshBareDir, targetRef, sha, { fetchFirst: false }),
+    );
     if (prePush.targetSha !== verified.target_sha) {
-      if (prePush.landed) {
-        exitAlreadyLanded(prePush.targetSha);
-      }
+      if (prePush.landed) exitAlreadyLanded(prePush.targetSha);
       exitTargetMovedOrNotFf(freshBareDir, targetRef, sha, prePush.targetSha, verified.target_sha);
     }
 
@@ -1038,26 +1053,16 @@ function cmdPush(opts) {
     ]);
     if (!pushSpawn.ok) {
       keepEphemeral = true;
-      exitStatus(
-        `status: landing-uncertain\nreason: ${pushSpawn.error}\nephemeral_dir: ${fresh.dir}`,
-        4,
-        { rollback: false, keepEphemeral: true },
-      );
+      exitLandingUncertain(pushSpawn.error, fresh.dir);
     }
     const res = pushSpawn.result;
     if (res.status !== 0) {
       const check = tryCheckTargetAndLanded(freshBareDir, targetRef, sha, { fetchFirst: true });
       if (!check.ok) {
         keepEphemeral = true;
-        exitStatus(
-          `status: landing-uncertain\nreason: ${check.error}\nephemeral_dir: ${fresh.dir}`,
-          4,
-          { rollback: false, keepEphemeral: true },
-        );
+        exitLandingUncertain(check.error, fresh.dir);
       }
-      if (check.landed) {
-        exitAlreadyLanded(check.targetSha);
-      }
+      if (check.landed) exitAlreadyLanded(check.targetSha);
       if (AMBIGUOUS_LINE_RE.test(res.stderr)) {
         fail(`stop: push failed with ambiguous ref: ${res.stderr}`);
       }
@@ -1068,11 +1073,7 @@ function cmdPush(opts) {
     }
     if (AMBIGUOUS_LINE_RE.test(res.stderr)) {
       keepEphemeral = true;
-      exitStatus(
-        `status: landing-uncertain\nreason: push exited 0 with ambiguous ref warning: ${res.stderr}\nephemeral_dir: ${fresh.dir}`,
-        4,
-        { rollback: false, keepEphemeral: true },
-      );
+      exitLandingUncertain(`push exited 0 with ambiguous ref warning: ${res.stderr}`, fresh.dir);
     }
     clearRollback();
     process.stdout.write(`status: pushed\nsha: ${sha}\ntarget: ${target}\n`);
@@ -1083,9 +1084,7 @@ function cmdPush(opts) {
 
 /** @param {CliOptions} opts */
 function cmdConfirm(opts) {
-  const repo = assertRepo(opts.repo);
-  const ssh = Boolean(opts.ssh);
-  const url = buildRepoUrl(repo, { ssh, baseUrl: readTestBaseUrl() });
+  const { repo, ssh, url } = parseRepoOpts(opts);
   const target = assertRef(opts.target, "--target");
   const sha = assertSha(opts.sha);
 
@@ -1096,22 +1095,14 @@ function cmdConfirm(opts) {
     const fresh = tryCreateEphemeralBareClone(repo, url, ssh);
     if (!fresh.ok) {
       keepEphemeral = true;
-      exitStatus(
-        `status: landing-uncertain\nreason: ${fresh.error}\nephemeral_dir: ${fresh.dir}`,
-        4,
-        { rollback: false, keepEphemeral: true },
-      );
+      exitLandingUncertain(fresh.error, fresh.dir);
     }
 
     const targetRef = `refs/heads/${target}`;
     const check = tryCheckTargetAndLanded(fresh.bareDir, targetRef, sha, { fetchFirst: false });
     if (!check.ok) {
       keepEphemeral = true;
-      exitStatus(
-        `status: landing-uncertain\nreason: ${check.error}\nephemeral_dir: ${fresh.dir}`,
-        4,
-        { rollback: false, keepEphemeral: true },
-      );
+      exitLandingUncertain(check.error, fresh.dir);
     }
     if (!check.landed) {
       fail(`stop: ${sha} is not an ancestor of ${targetRef} (${check.targetSha})`);
@@ -1181,8 +1172,7 @@ function main(argv) {
       strict: true,
     }));
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    fail(`invalid arguments: ${msg}`);
+    fail(`invalid arguments: ${errMsg(error)}`);
   }
   switch (command) {
     case "clone":

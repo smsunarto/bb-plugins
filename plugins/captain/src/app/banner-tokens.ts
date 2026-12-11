@@ -1,4 +1,5 @@
-/** Shared layout/touch-target tokens used by both the banner and ship-ask components. */
+/** Shared layout/touch-target tokens and small UI hooks used by banner and ship-ask components. */
+import { useLayoutEffect, useRef, type RefObject } from "react";
 
 /** Every control a phone user taps gets a 44px target. */
 export const TAP = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
@@ -33,3 +34,44 @@ export const TEXT_ACTION_PRESS =
  * Each call site sets its weight.
  */
 export const DISCLOSURE_TOGGLE = "-ml-1.5 h-6 gap-1 self-start px-1.5 text-xs [&[hidden]]:hidden";
+
+/**
+ * Show a More/Less toggle only while `box` overflows or needs disclosure (`measure(node)`).
+ * Runs in a ResizeObserver so `button.hidden` lands before paint; restores focus via
+ * `onToggleGone` if the button hides while focused.
+ */
+export function useDisclosureToggle(
+  box: RefObject<HTMLElement | null>,
+  open: boolean,
+  content: string,
+  onToggleGone: () => void,
+  measure: (node: HTMLElement) => boolean,
+  onOpen?: (node: HTMLElement) => void,
+): RefObject<HTMLButtonElement | null> {
+  const toggle = useRef<HTMLButtonElement>(null);
+  const measureRef = useRef(measure);
+  const onOpenRef = useRef(onOpen);
+  useLayoutEffect(() => {
+    measureRef.current = measure;
+    onOpenRef.current = onOpen;
+  });
+  useLayoutEffect(() => {
+    const node = box.current;
+    const button = toggle.current;
+    if (node === null || button === null) return;
+    if (open) {
+      onOpenRef.current?.(node);
+      return;
+    }
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(() => {
+      const show = measureRef.current(node);
+      if (!show && button.contains(document.activeElement)) onToggleGone();
+      button.hidden = !show;
+    });
+    sizes.observe(node);
+    return () => sizes.disconnect();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new content is measured afresh.
+  }, [box, onToggleGone, open, content]);
+  return toggle;
+}

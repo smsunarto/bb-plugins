@@ -410,17 +410,19 @@ const SURFACES: Surface[] = [
           {},
           {
             routineAction: () => ({ runId: "arun_1", requestedAt: NOW }),
-            routineRun: () => ({
-              run: {
-                id: 3,
-                routineId: ROUTINES[0]!.id,
-                trigger: "test",
-                automationRunId: "arun_1",
-                status: "failed",
-                reason:
-                  "the Captain thread was busy with a turn for over ten minutes and timed out",
-                at: NOW - HOUR / 60,
-              },
+            routineRuns: () => ({
+              runs: [
+                {
+                  id: 3,
+                  routineId: ROUTINES[0]!.id,
+                  trigger: "test",
+                  automationRunId: "arun_1",
+                  status: "failed",
+                  reason:
+                    "the Captain thread was busy with a turn for over ten minutes and timed out",
+                  at: NOW - HOUR / 60,
+                },
+              ],
             }),
           },
         ),

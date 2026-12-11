@@ -19,15 +19,105 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { useMemo } from "react";
-import type { QueueItem } from "../contract/queue.ts";
+import { DISMISS_UNDO_MS, type QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
-import {
-  dismissItems,
-  undoDismissals,
-  useDismissState,
-  type DismissRefusal,
-} from "./dismiss-store.ts";
+import { createKeyedStore } from "./collapsed-storage.ts";
+
+/** How long a refused Dismiss's reason stays under the banner. */
+const DISMISS_FAILURE_MS = 10_000;
+
+/** One refused Dismiss: the item's name and the server's reason. */
+export type DismissRefusal = { label: string; reason: string };
+
+type DismissState = {
+  pending: readonly QueueItem[];
+  sending: ReadonlySet<string>;
+  refused: readonly DismissRefusal[];
+};
+
+type DismissSend = {
+  send: (item: QueueItem) => Promise<unknown>;
+  refused: (item: QueueItem) => void;
+  labelOf: (item: QueueItem) => string;
+};
+
+const EMPTY_DISMISS: DismissState = { pending: [], sending: new Set(), refused: [] };
+const dismissStore = createKeyedStore<DismissState>(EMPTY_DISMISS);
+const timers = new Map<string, number>();
+const refusalTimers = new Map<string, number>();
+const timerKey = (captainId: string, key: string) => `${captainId}\u0000${key}`;
+
+function setRefused(captainId: string, refused: readonly DismissRefusal[]): void {
+  window.clearTimeout(refusalTimers.get(captainId));
+  refusalTimers.delete(captainId);
+  dismissStore.update(captainId, (state) => ({ ...state, refused }));
+  if (refused.length === 0) return;
+  refusalTimers.set(
+    captainId,
+    window.setTimeout(() => setRefused(captainId, []), DISMISS_FAILURE_MS),
+  );
+}
+
+function commitDismiss(captainId: string, item: QueueItem, how: DismissSend): void {
+  timers.delete(timerKey(captainId, item.key));
+  dismissStore.update(captainId, (state) => ({
+    ...state,
+    pending: state.pending.filter((each) => each.key !== item.key),
+    sending: new Set([...state.sending, item.key]),
+  }));
+  how
+    .send(item)
+    .catch((error: unknown) => {
+      const refusal = { label: how.labelOf(item), reason: (error as Error).message };
+      setRefused(captainId, [...dismissStore.get(captainId).refused, refusal]);
+      how.refused(item);
+    })
+    .finally(() =>
+      dismissStore.update(captainId, (state) => {
+        const sending = new Set(state.sending);
+        sending.delete(item.key);
+        return { ...state, sending };
+      }),
+    );
+}
+
+function dismissItems(captainId: string, items: readonly QueueItem[], how: DismissSend) {
+  const state = dismissStore.get(captainId);
+  const fresh = items.filter(
+    (item) => !timers.has(timerKey(captainId, item.key)) && !state.sending.has(item.key),
+  );
+  if (fresh.length === 0) return;
+  setRefused(captainId, []);
+  for (const item of fresh) {
+    timers.set(
+      timerKey(captainId, item.key),
+      window.setTimeout(() => commitDismiss(captainId, item, how), DISMISS_UNDO_MS),
+    );
+  }
+  dismissStore.update(captainId, (current) => ({
+    ...current,
+    pending: [...current.pending, ...fresh],
+  }));
+}
+
+function undoDismissals(captainId: string): readonly QueueItem[] {
+  const { pending } = dismissStore.get(captainId);
+  for (const item of pending) {
+    window.clearTimeout(timers.get(timerKey(captainId, item.key)));
+    timers.delete(timerKey(captainId, item.key));
+  }
+  dismissStore.update(captainId, (state) => ({ ...state, pending: [] }));
+  return pending;
+}
+
+/** Drop every window and refusal without sending; for tests, between cases. */
+export function resetDismissals(): void {
+  for (const timer of [...timers.values(), ...refusalTimers.values()]) window.clearTimeout(timer);
+  timers.clear();
+  refusalTimers.clear();
+  dismissStore.clear();
+}
 
 /** The reads banner items come from. */
 export type ItemRead = "asks" | "crew" | "notes";
@@ -113,21 +203,14 @@ export function useDismiss(
     method: "dismiss",
     optimistic: ({ key }, cache) => remove(key, cache),
   });
-  const dismissNote = useRpcMutation({
-    contract: captainContract,
-    method: "dismissNote",
-    optimistic: ({ noteId }, cache) => remove(`note:${noteId}`, cache),
-  });
-  const state = useDismissState(captainId);
+  const state = dismissStore.use(captainId);
   // The calls are taken at the press, so they still send once the banner is gone.
   const send = (item: QueueItem) =>
-    item.kind === "note"
-      ? dismissNote.mutate({ captainId, noteId: item.id })
-      : dismissItem.mutate({
-          captainId,
-          key: item.key,
-          ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
-        });
+    dismissItem.mutate({
+      captainId,
+      key: item.key,
+      ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
+    });
   const dismiss = (list: readonly QueueItem[]) =>
     dismissItems(captainId, list, {
       send,
