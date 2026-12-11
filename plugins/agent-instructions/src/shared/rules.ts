@@ -69,7 +69,8 @@ export type Rule = z.infer<typeof ruleSchema>;
 
 /** The parts of a thread's agent configuration that rules can match. */
 export type Session = {
-  host: { id: string };
+  /** `null` for a thread whose agent runs in the bb server, such as bb's harness. */
+  host: { id: string } | null;
   provider: { id: string; model: string };
   project: { id: string };
 };
@@ -114,7 +115,8 @@ export function ruleMatches(rule: Rule, session: Session): boolean {
   return (
     rule.enabled &&
     rule.instructions.trim().length > 0 &&
-    allows(when.hosts, (id) => id === session.host.id) &&
+    // A thread with no host matches only rules that name no host.
+    allows(when.hosts, (id) => id === session.host?.id) &&
     allows(when.providers, (id) => id === session.provider.id) &&
     allows(when.models, (glob) => globMatches(glob, session.provider.model)) &&
     allows(when.projects, (id) => id === session.project.id)

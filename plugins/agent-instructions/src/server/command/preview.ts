@@ -26,15 +26,16 @@ export function preview(ctx: AgentInstructionsContext) {
         });
       }
       await ctx.store.reloadFromDisk("disk");
-      const header = describeConditions(
+      const conditions = describeConditions(
         {
-          hosts: [session.host.id],
+          hosts: session.host === null ? [] : [session.host.id],
           providers: [session.provider.id],
           models: [session.provider.model],
           projects: [session.project.id],
         },
         await loadTargets(ctx.bb),
       );
+      const header = session.host === null ? `no host · ${conditions}` : conditions;
       const text = compose(ctx.store.rulesState().rules, session);
       if (text === null) return { exitCode: 0, stdout: `${header}\n\n(no rule matches)\n` };
       // bb cuts a plugin's instructions here, so show only what the agent gets.
