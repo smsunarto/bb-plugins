@@ -377,7 +377,7 @@ export function PromptBoxInternal({
   onEscape,
   placeholder = "Ask anything. @ to mention files, folders, or sections",
   autoFocus = true,
-  handoff,
+  destination,
   executionControls,
   compactBeforeSend,
   submission,
@@ -1732,7 +1732,7 @@ export function PromptBoxInternal({
   // BB only handles /handoff when its built-in mention comes before the follow-up.
   const prepareHandoff = useCallback(() => {
     const { scope } = composer;
-    if (surface !== "thread" || handoff != null || scope.kind !== "thread") return;
+    if (surface !== "thread" || destination != null || scope.kind !== "thread") return;
     if (composer.key.startsWith("sent-message:")) return;
     const { text, mentions } = composer.draft;
     const picked = mentions.find(
@@ -1785,7 +1785,7 @@ export function PromptBoxInternal({
         ],
       });
     };
-  }, [composer, handoff, surface]);
+  }, [composer, destination, surface]);
 
   const submitPrompt = useCallback(() => {
     const shouldBlurAfterSubmit = blurAfterPointerSubmitRef.current;
@@ -2053,14 +2053,14 @@ export function PromptBoxInternal({
         className="hidden"
         onChange={handleAttachmentInputChange}
       />
-      {handoff ? (
+      {destination ? (
         // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- keeps focus on BB's buttons inside; adds no interaction of its own.
         <div
           inert={showVoiceActionGroup ? true : undefined}
           className="px-3 pt-1"
           onMouseDown={keepEditorFocusOnButtonPress}
         >
-          {handoff}
+          {destination}
         </div>
       ) : null}
       {voice && failedVoiceRecordings.length > 0 ? (
