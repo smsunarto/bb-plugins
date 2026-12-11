@@ -1,6 +1,7 @@
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
+import { makeBranch, makePullRequest, makeWorkspace } from "../../test/builders.ts";
 import {
   changeKeyForBranch,
   type Branch,
@@ -17,17 +18,11 @@ import { createThreadChanges } from "./thread-changes.ts";
 import type { HostCalls } from "./host-calls.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 
-function branch(name: string, head = "aaa1111"): Branch {
-  return {
+const branch = (name: string, head = "aaa1111"): Branch =>
+  makeBranch({
     name,
     head,
-    remote: null,
-    status: "unpushed",
     push: "none",
-    ahead: 1,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
     commits: [
       {
         id: head,
@@ -36,49 +31,29 @@ function branch(name: string, head = "aaa1111"): Branch {
         conflicted: false,
       },
     ],
-    moreCommits: 0,
-    upstreamCommits: [],
-  };
-}
+  });
 
-function workspace(path: string, branchNames: string[]): WorkspaceValue {
-  return {
+const workspace = (path: string, branchNames: string[]): WorkspaceValue =>
+  makeWorkspace({
     provider: "git",
     path,
-    commonDir: `${path}/.git`,
-    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
     target: { ref: "origin/main", head: "0000000", behind: 0, base: null, lastFetched: null },
     checkedOut: branchNames[0] ?? null,
-    uncommitted: [],
-    moreUncommitted: 0,
-    conflicted: [],
-    stacks: branchNames.map((name) => ({
-      key: name,
-      branches: [branch(name)],
-      assigned: [],
-    })),
-  };
-}
+    stacks: branchNames.map((name) => ({ key: name, branches: [branch(name)], assigned: [] })),
+  });
 
-function pr(number: number): PullRequest {
-  return {
+const pr = (number: number): PullRequest =>
+  makePullRequest({
     number,
-    url: `https://github.com/smsunarto/bb-plugins/pull/${number}`,
     title: `PR #${number}`,
-    state: "open",
     isDraft: false,
     headRefOid: "aaa1111",
-    baseRef: "main",
-    reviewDecision: null,
-    approvals: 0,
-    mergeable: "mergeable",
     additions: 1,
     deletions: 0,
     changedFiles: 1,
     commits: 1,
     checks: { passed: 1, failed: 0, pending: 0 },
-  };
-}
+  });
 
 function openInstrumentedStore() {
   const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });

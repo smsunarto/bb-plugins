@@ -1,70 +1,54 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
-import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { Branch, ThreadChange, WorkspaceValue } from "../core/change.ts";
+import {
+  makeBranch,
+  makeCheckoutChange,
+  makeKey,
+  makeWorkspace,
+  mapKeys,
+} from "../../test/builders.ts";
+import { renderSourceControl } from "../../test/review-harness.ts";
+import type { Branch, WorkspaceValue } from "../core/change.ts";
 import { checkoutWorkKey, pathChangeKey, type CheckoutWork } from "../core/checkout-work.ts";
-import { changeKeySchema } from "../core/ids.ts";
-import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
 
 afterEach(cleanup);
 
 const PATH = "/home/scott/git/dotfiles";
 const BRANCH = "scott/zsh";
-const KEY = changeKeySchema.parse(`gh:scott/dotfiles:scott:${BRANCH}`);
+const KEY = makeKey(BRANCH, "scott/dotfiles", "scott");
 /** The branch by where it is checked out: what the branch card's review opens. */
 const PATH_KEY = pathChangeKey({ hostId: "host-a", path: PATH, branch: BRANCH });
 const message = { id: "m1", threadId: "thread-a", turnId: null, projectId: null };
 
-const branch = (overrides: Partial<Branch> = {}): Branch => ({
-  name: BRANCH,
-  head: "abc1234",
-  remote: null,
-  status: "unpushed",
-  push: "push",
-  ahead: 2,
-  behind: 0,
-  newUpstream: 0,
-  reviewId: null,
-  commits: [
-    { id: "abc1234", subject: "Load zsh plugins lazily", createdAt: null, conflicted: false },
-    { id: "abc1233", subject: "Add the plugin list", createdAt: null, conflicted: false },
-  ],
-  moreCommits: 0,
-  upstreamCommits: [],
-  ...overrides,
-});
+const branch = (overrides: Partial<Branch> = {}): Branch =>
+  makeBranch({
+    name: BRANCH,
+    head: "abc1234",
+    ahead: 2,
+    commits: [
+      { id: "abc1234", subject: "Load zsh plugins lazily", createdAt: null, conflicted: false },
+      { id: "abc1233", subject: "Add the plugin list", createdAt: null, conflicted: false },
+    ],
+    ...overrides,
+  });
 
 /** The named checkout as the server read it: `only` on its checked-out branch. */
 function work(only: Branch, overrides: Partial<WorkspaceValue> = {}): CheckoutWork {
-  const row: ThreadChange = {
-    state: "checkout",
+  const row = makeCheckoutChange({
     placement: { hostId: "host-a", hostName: "dev-pc", path: PATH, environmentId: "env" },
-    readAsGit: false,
     branch: only.name,
     key: KEY,
-    local: {
-      read: {
-        value: {
-          provider: "git",
-          path: PATH,
-          commonDir: `${PATH}/.git`,
-          checkedOut: only.name,
-          github: { repo: { owner: "scott", name: "dotfiles" }, headOwner: "scott" },
-          uncommitted: [],
-          moreUncommitted: 0,
-          conflicted: [],
-          stacks: [{ key: only.name, branches: [only], assigned: [] }],
-          target: { ref: "origin/main", head: "a41c9e2", behind: 0, base: null, lastFetched: null },
-          ...overrides,
-        },
-        at: Date.now(),
-      },
-      problem: null,
-    },
-    forge: { read: { value: null, at: Date.now() }, problem: null },
-  };
+    workspace: makeWorkspace({
+      provider: "git",
+      path: PATH,
+      checkedOut: only.name,
+      github: { repo: { owner: "scott", name: "dotfiles" }, headOwner: "scott" },
+      branch: only,
+      ...overrides,
+    }),
+  });
   return { row, reviewable: false };
 }
 
@@ -75,24 +59,20 @@ function render(
 ) {
   const asked: string[] = [];
   const shipped: unknown[] = [];
-  const slot = renderSlot(
-    { component: ChangeDirective },
+  const slot = renderSourceControl(
+    ChangeDirective,
     { attributes, source: "::source-control", message, openWorkspaceFile: null },
     {
-      experimental_rpcContract: sourceControlContract,
-      experimental_panel: panel,
-      pluginId: "source-control",
-      rpc: {
-        workAtCheckout: ({ keys }: { keys: string[] }) => {
-          asked.push(...keys);
-          return Object.fromEntries(keys.map((key) => [key, answer]));
-        },
-        shipThread: (input: unknown) => {
-          shipped.push(input);
-          return { ok: true };
-        },
-      } as never,
+      workAtCheckout: ({ keys }) => {
+        asked.push(...keys);
+        return mapKeys(keys, answer);
+      },
+      shipThread: (input) => {
+        shipped.push(input);
+        return { ok: true as const };
+      },
     },
+    { experimental_panel: panel },
   );
   return { slot, asked, shipped };
 }

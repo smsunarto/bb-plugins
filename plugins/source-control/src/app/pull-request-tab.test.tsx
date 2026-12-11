@@ -7,8 +7,8 @@ import {
   type ExperimentalPanelTabs,
 } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema } from "../core/ids.ts";
-import type { ChangeDetail, ChangeRow } from "../core/review.ts";
+import { makeChangeDetail, makeChangeRow, makeKey } from "../../test/builders.ts";
+import type { ChangeDetail } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import {
   knownPullRequest,
@@ -30,7 +30,7 @@ const reviewTab = app.tabs.find((tab) => tab.id === "review") as unknown as {
 };
 
 const LOOKUP = "pr:acme/api#12";
-const KEY = changeKeySchema.parse("gh:acme/api:scott:scott/route");
+const KEY = makeKey("scott/route", "acme/api", "scott");
 
 afterEach(() => {
   vi.useRealTimers();
@@ -60,42 +60,22 @@ const SELF: ExperimentalPanelTabs = {
   ],
 };
 
-function detailShowing(number: number | null): ChangeDetail {
-  const row: ChangeRow = {
-    key: KEY,
-    repo: "acme/api",
-    title: "Route links",
-    branch: "scott/route",
-    baseRef: "main",
-    number,
-    url: null,
-    author: "scott",
-    state: "open",
-    mine: true,
-    asked: false,
-    stack: null,
-    hostId: null,
-    line: "",
-    chips: [],
-    sort: 0,
-    updatedAt: new Date().toISOString(),
-  };
-  return {
-    state: "change",
-    row,
+const detailShowing = (number: number | null): ChangeDetail =>
+  makeChangeDetail({
+    row: makeChangeRow({
+      key: KEY,
+      repo: "acme/api",
+      title: "Route links",
+      branch: "scott/route",
+      number,
+      author: "scott",
+      sort: 0,
+    }),
     head: "c0ffee",
-    files: 1,
     additions: 1,
     deletions: 0,
-    revision: null,
-    stack: null,
-    canMarkReady: false,
-    ship: [],
     status: { label: "Open", tone: "open", number, noPullRequest: number === null },
-    problem: null,
-    at: Date.now(),
-  };
-}
+  });
 
 function render(
   legacyChange: (input: { keys: string[]; threadId?: string }) => unknown,

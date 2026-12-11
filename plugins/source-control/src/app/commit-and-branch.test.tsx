@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import { makeBranch, makePullRequest } from "../../test/builders.ts";
 import type { Branch, FileChange, PullRequest, Stack, VcsResult } from "../core/change.ts";
 import { changeKeySchema } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
@@ -20,28 +21,20 @@ afterEach(cleanup);
 
 type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
-const branch = (overrides: Partial<Branch> = {}): Branch => ({
-  name: "scott/work",
-  head: "a".repeat(40),
-  remote: null,
-  status: "unpushed",
-  push: "push",
-  ahead: 1,
-  behind: 0,
-  newUpstream: 0,
-  reviewId: null,
-  commits: [
-    {
-      id: "a".repeat(40),
-      subject: "feat: first",
-      createdAt: "2026-12-01T00:00:00Z",
-      conflicted: false,
-    },
-  ],
-  moreCommits: 0,
-  upstreamCommits: [],
-  ...overrides,
-});
+const branch = (overrides: Partial<Branch> = {}): Branch =>
+  makeBranch({
+    name: "scott/work",
+    head: "a".repeat(40),
+    commits: [
+      {
+        id: "a".repeat(40),
+        subject: "feat: first",
+        createdAt: "2026-12-01T00:00:00Z",
+        conflicted: false,
+      },
+    ],
+    ...overrides,
+  });
 
 const file = (i: number): FileChange => ({ path: `src/file-${i}.ts`, kind: "modified" });
 
@@ -217,23 +210,19 @@ test("UncommittedCard stays folded when transitioning from 0 files to 12 files, 
   ).toBe("true");
 });
 
-const cachedPr = (number: number, isDraft: boolean): PullRequest => ({
-  number,
-  url: `https://github.com/smsunarto/world-engine/pull/${number}`,
-  title: `PR #${number}`,
-  state: "open",
-  isDraft,
-  headRefOid: "a".repeat(40),
-  baseRef: "main",
-  reviewDecision: null,
-  approvals: 0,
-  mergeable: "mergeable",
-  additions: 10,
-  deletions: 2,
-  changedFiles: 1,
-  commits: 1,
-  checks: { passed: 1, failed: 0, pending: 0 },
-});
+const cachedPr = (number: number, isDraft: boolean): PullRequest =>
+  makePullRequest({
+    number,
+    url: `https://github.com/smsunarto/world-engine/pull/${number}`,
+    title: `PR #${number}`,
+    isDraft,
+    headRefOid: "a".repeat(40),
+    additions: 10,
+    deletions: 2,
+    changedFiles: 1,
+    commits: 1,
+    checks: { passed: 1, failed: 0, pending: 0 },
+  });
 
 test("StackLane gates lower branches in a plain-git stack to Push/Force push only and shows cached PR chips", async () => {
   const vcsAction = vi.fn(async (): Promise<VcsResult> => ({ status: "done" }));

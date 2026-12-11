@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { makeBranch, makeChangeRow, makeWorkspace } from "../../test/builders.ts";
 import type { ChangeKey } from "./ids.ts";
 import {
   mergeChanges,
@@ -14,27 +15,16 @@ import type { Branch, WorkspaceValue } from "./change.ts";
 
 const key = (raw: string) => raw as ChangeKey;
 
-function row(overrides: Partial<ChangeRow> & { key: ChangeKey }): ChangeRow {
-  return {
-    repo: "smsunarto/bb-plugins",
+const row = (overrides: Partial<ChangeRow> & { key: ChangeKey }): ChangeRow =>
+  makeChangeRow({
     title: "t",
     branch: overrides.key.split(":").at(-1)!,
-    baseRef: "main",
-    number: null,
-    url: null,
     author: null,
     state: "local",
-    mine: true,
-    asked: false,
-    stack: null,
-    hostId: null,
-    line: "",
-    chips: [],
     sort: 5,
     updatedAt: null,
     ...overrides,
-  };
-}
+  });
 
 describe("ChangeKey", () => {
   test.each([
@@ -180,45 +170,32 @@ describe("the phone line's tone", () => {
 });
 
 describe("workspaceRows", () => {
-  function branch(name: string, commits: number): Branch {
-    return {
+  const branch = (name: string, commits: number): Branch =>
+    makeBranch({
       name,
       head: commits > 0 ? "c0ffee" : null,
-      remote: null,
       status: commits > 0 ? "unpushed" : "empty",
       push: "none",
       ahead: 0,
-      behind: 0,
-      newUpstream: 0,
-      reviewId: null,
       commits: Array.from({ length: commits }, (_, n) => ({
         id: `c0ffee${n}`,
         subject: `${name} commit ${n}`,
         createdAt: null,
         conflicted: false,
       })),
-      moreCommits: 0,
-      upstreamCommits: [],
-    };
-  }
+    });
 
-  function gitbutler(branches: Branch[], uncommitted = 0): WorkspaceValue {
-    return {
-      provider: "gitbutler",
+  const gitbutler = (branches: Branch[], uncommitted = 0): WorkspaceValue =>
+    makeWorkspace({
       path: "/srv/bb-plugins",
-      commonDir: "/srv/bb-plugins/.git",
-      checkedOut: null,
       github: null,
       uncommitted: Array.from({ length: uncommitted }, (_, n) => ({
         path: `f${n}.ts`,
         kind: "modified" as const,
       })),
-      moreUncommitted: 0,
-      conflicted: [],
       stacks: [{ key: branches.at(-1)!.name, branches, assigned: [] }],
       target: { ref: "origin/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
-    };
-  }
+    });
 
   const rows = (workspace: WorkspaceValue, listed: boolean) =>
     workspaceRows({ hostId: "h1", workspace, forgeOf: () => null, listed });

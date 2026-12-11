@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
+import { makeBranch, makePullRequest } from "../../test/builders.ts";
 import type { Branch, CheckoutChange, PullRequest, WorkspaceValue } from "./change.ts";
 import type { ChangeKey } from "./ids.ts";
 import {
@@ -15,44 +16,24 @@ import {
   type ChangeSummary,
 } from "./status.ts";
 
-function branch(overrides: Partial<Branch> = {}): Branch {
-  return {
-    name: "scott/forge-host",
+const branch = (overrides: Partial<Branch> = {}): Branch =>
+  makeBranch({
     head: "c0ffee",
     remote: { ref: "origin/scott/forge-host", name: "scott/forge-host" },
     status: "pushed",
     push: "none",
     ahead: 0,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
     commits: [{ id: "c0ffee", subject: "Route gh", createdAt: null, conflicted: false }],
     moreCommits: 2,
-    upstreamCommits: [],
     ...overrides,
-  };
-}
+  });
 
-function pr(overrides: Partial<PullRequest> = {}): PullRequest {
-  return {
-    number: 482,
-    url: "https://github.com/smsunarto/bb-plugins/pull/482",
-    title: "Route gh through the checkout host",
-    state: "open",
-    isDraft: true,
-    headRefOid: "c0ffee",
-    baseRef: "main",
+const pr = (overrides: Partial<PullRequest> = {}): PullRequest =>
+  makePullRequest({
     reviewDecision: "review-required",
-    approvals: 0,
-    mergeable: "mergeable",
-    additions: 412,
-    deletions: 96,
-    changedFiles: 14,
-    commits: 3,
     checks: { passed: 9, failed: 0, pending: 2 },
     ...overrides,
-  };
-}
+  });
 
 function summary(overrides: Partial<ChangeSummary> = {}): ChangeSummary {
   return {

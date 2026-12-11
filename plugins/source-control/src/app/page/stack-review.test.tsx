@@ -1,10 +1,22 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import {
+  makeChangeDetail,
+  makeChangeFile,
+  makeChangeRow,
+  makeFilePatch,
+  mapKeys,
+} from "../../../test/builders.ts";
+import { installJsdomShims } from "../../../test/jsdom.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
 import { EMPTY_GUIDE_VIEW, type GuideView } from "../../core/guide.ts";
 import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
-import type { ChangeReview } from "../../core/items.ts";
+import { EMPTY_REVIEW } from "../../core/items.ts";
 import {
   reviewPath,
   type ChangeDetail,
@@ -12,47 +24,30 @@ import {
   type ChangeRow,
 } from "../../core/review.ts";
 import { summarizeRevisionFiles, type StackSummary } from "../../core/stack-summary.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
-import { resetPendingViewed } from "../guide-data.ts";
-import { resetPendingWrites } from "../review-data.ts";
 import { ReviewPanel } from "../review-entry.tsx";
-import { resetComposerDrafts } from "./composer-drafts.ts";
-import { PatchStore, resetPatchStores } from "./patches.ts";
-import { resetNavStores } from "./sources.ts";
+import { PatchStore } from "./patches.ts";
 
-const sheet = CSSStyleSheet.prototype as unknown as { replaceSync?: (text: string) => void };
-sheet.replaceSync ??= () => {};
-globalThis.ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-} as unknown as typeof ResizeObserver;
-Element.prototype.scrollTo ??= () => {};
-
-type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
+installJsdomShims();
 
 const KEY_TOP = changeKeySchema.parse("gh:acme/engine:scott:scott/cardinal-stack-review");
 const KEY_01 = changeKeySchema.parse("gh:acme/engine:scott:scott/cardinal-01-core");
 const KEY_02 = changeKeySchema.parse("gh:acme/engine:scott:scott/cardinal-02-wire");
 const blob = (tag: string) => tag.repeat(40).slice(0, 40);
 
-function makeFile(
+const makeFile = (
   path: string,
   tag: string,
   additions: number,
   deletions = 0,
   kind: ChangeFile["kind"] = "modified",
-): ChangeFile {
-  return {
-    path,
+): ChangeFile =>
+  makeChangeFile(path, {
     kind,
     previousPath: kind === "renamed" ? `old/${path}` : null,
     additions,
     deletions,
-    binary: false,
     blob: blob(tag),
-  };
-}
+  });
 
 const FILES_01: ChangeFile[] = [
   makeFile("pkg/cardinal/world.go", "1", 120, 12),
@@ -64,27 +59,22 @@ const FILES_01: ChangeFile[] = [
 
 const FILES_02: ChangeFile[] = [makeFile("pkg/wire/codec.go", "6", 85, 4)];
 
-function makeRow(key: ChangeKey, branch: string, number: number | null, pos: number): ChangeRow {
-  return {
+const makeRow = (key: ChangeKey, branch: string, number: number | null, pos: number): ChangeRow =>
+  makeChangeRow({
     key,
     repo: "acme/engine",
     title: number ? `PR #${number}: ${branch}` : branch,
     branch,
     baseRef: pos === 1 ? "main" : "scott/cardinal-01-core",
     number,
-    url: null,
     author: "scott",
     state: number ? "draft" : "local",
-    mine: true,
-    asked: false,
     stack: { id: "stack-cardinal", position: pos, size: 2 },
     hostId: "host-a",
     line: number ? "Draft" : "Local",
-    chips: [],
     sort: 5,
     updatedAt: "2026-04-01T00:00:00Z",
-  };
-}
+  });
 
 function makeDetail(key: ChangeKey): ChangeDetail {
   const stack = [
@@ -114,8 +104,7 @@ function makeDetail(key: ChangeKey): ChangeDetail {
     },
   ];
   if (key === KEY_TOP) {
-    return {
-      state: "change",
+    return makeChangeDetail({
       row: makeRow(KEY_TOP, "scott/cardinal-stack-review", null, 3),
       head: null,
       files: null,
@@ -123,17 +112,12 @@ function makeDetail(key: ChangeKey): ChangeDetail {
       deletions: null,
       revision: null,
       stack,
-      canMarkReady: false,
-      ship: [],
       status: { label: "Empty", tone: "local", number: null, noPullRequest: true },
-      problem: null,
-      at: Date.now(),
-    };
+    });
   }
   const is01 = key === KEY_01;
   const files = is01 ? FILES_01 : FILES_02;
-  return {
-    state: "change",
+  return makeChangeDetail({
     row: makeRow(
       key,
       is01 ? "scott/cardinal-01-core" : "scott/cardinal-02-wire",
@@ -151,11 +135,8 @@ function makeDetail(key: ChangeKey): ChangeDetail {
     },
     stack,
     canMarkReady: true,
-    ship: [],
     status: { label: "Draft", tone: "draft", number: is01 ? 1242 : 1243, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  };
+  });
 }
 
 function makeStackSummary(currentKey: ChangeKey): StackSummary {
@@ -232,24 +213,11 @@ function makeStackSummary(currentKey: ChangeKey): StackSummary {
   };
 }
 
-const EMPTY_REVIEW: ChangeReview = {
-  items: [],
-  drafts: [],
-  selected: [],
-  runs: [],
-  forge: { at: null, problem: null },
-  batches: [],
-  tray: { destination: "agent", target: null },
-  viewer: null,
-};
-
 function makeHandlers(guideByKey: Record<string, GuideView> = {}): Partial<Handlers> {
   return {
-    changeDetail: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, makeDetail(key as ChangeKey)])),
+    changeDetail: ({ keys }) => mapKeys(keys, (key) => makeDetail(key as ChangeKey)),
     stackSummary: ({ key }) => makeStackSummary(key as ChangeKey),
-    checksForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
+    checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
     changeFiles: ({ key }) => ({
       ok: true as const,
       files: key === KEY_01 ? FILES_01 : FILES_02,
@@ -258,31 +226,23 @@ function makeHandlers(guideByKey: Record<string, GuideView> = {}): Partial<Handl
     changePatches: ({ paths }) => ({
       ok: true as const,
       value: {
-        files: paths.map((path) => ({
-          path,
-          kind: "modified" as const,
-          previousPath: null,
-          patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`,
-          truncated: false,
-        })),
+        files: paths.map((path) =>
+          makeFilePatch(
+            path,
+            `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`,
+          ),
+        ),
       },
     }),
-    reviewForChange: ({ keys }) => Object.fromEntries(keys.map((key) => [key, EMPTY_REVIEW])),
-    guideForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, guideByKey[key] ?? EMPTY_GUIDE_VIEW])),
+    reviewForChange: ({ keys }) => mapKeys(keys, EMPTY_REVIEW),
+    guideForChange: ({ keys }) => mapKeys(keys, (key) => guideByKey[key] ?? EMPTY_GUIDE_VIEW),
     openGuide: ({ key }) => guideByKey[key] ?? EMPTY_GUIDE_VIEW,
     setViewed: () => ({ ok: true as const }),
     setViewedBatch: () => ({ ok: true as const }),
   };
 }
 
-beforeEach(() => {
-  resetPendingViewed();
-  resetPendingWrites();
-  resetComposerDrafts();
-  resetNavStores();
-  resetPatchStores();
-});
+beforeEach(resetReviewStores);
 
 afterEach(() => {
   cleanup();
@@ -303,19 +263,15 @@ test("PatchStore isolates large files into dedicated single-file batches", async
 
 test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure renames, filters categories, and bulk-marks viewed", async () => {
   const batchCalls: { marks: { path: string; blob: string }[]; viewed: boolean }[] = [];
-  const slot = renderSlot(
-    { component: ReviewPanel },
+  const slot = renderSourceControl(
+    ReviewPanel,
     { subPath: reviewPath({ key: KEY_01, tab: "files" }) },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        ...makeHandlers(),
-        setViewedBatch: ({ marks, viewed }) => {
-          batchCalls.push({ marks, viewed });
-          return { ok: true as const };
-        },
-      } as Handlers,
+      ...makeHandlers(),
+      setViewedBatch: ({ marks, viewed }) => {
+        batchCalls.push({ marks, viewed });
+        return { ok: true as const };
+      },
     },
   );
 
@@ -381,14 +337,10 @@ test("FilesView keeps Code and Tests expanded, folds Generated/Test data/pure re
 });
 
 test("StackStepper steps in merge order with buttons and [ / ] shortcuts, and StackOverview shows stack totals", async () => {
-  const slot = renderSlot(
-    { component: ReviewPanel },
+  const slot = renderSourceControl(
+    ReviewPanel,
     { subPath: reviewPath({ key: KEY_01, tab: "files" }) },
-    {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: makeHandlers() as Handlers,
-    },
+    makeHandlers(),
   );
 
   const stepper = await slot.findByTestId("sc-stack-stepper");
@@ -406,14 +358,10 @@ test("StackStepper steps in merge order with buttons and [ / ] shortcuts, and St
 
   // Opening Stack Overview from the stepper shows bottom-first branch rows and findings/drafts.
   cleanup();
-  const overviewSlot = renderSlot(
-    { component: ReviewPanel },
+  const overviewSlot = renderSourceControl(
+    ReviewPanel,
     { subPath: reviewPath({ key: KEY_TOP, tab: "overview" }) },
-    {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: makeHandlers() as Handlers,
-    },
+    makeHandlers(),
   );
   // An empty 0-commit top wrapper branch lands straight on StackOverview!
   const overview = await overviewSlot.findByTestId("sc-stack-overview");

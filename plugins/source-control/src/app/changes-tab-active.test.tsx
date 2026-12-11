@@ -9,8 +9,8 @@ import type { ComponentType } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { PluginRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
-import type { Branch, ThreadChange, WorkspaceValue } from "../core/change.ts";
-import { changeKeySchema } from "../core/ids.ts";
+import { makeBranch, makeCheckoutChange, makeWorkspace } from "../../test/builders.ts";
+import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { writeSnapshot } from "./snapshot.ts";
 
@@ -23,55 +23,29 @@ const tab = app.tabs.find((registration) => registration.id === "changes") as un
 const BRANCH = "scott/forge-host";
 
 /** A checkout whose own branch has commits and no pull request: Create PR shows. */
-function unpublished(now: number): ThreadChange {
-  const branch: Branch = {
-    name: BRANCH,
-    head: "f00d001",
-    remote: null,
-    status: "ahead",
-    push: "push",
-    ahead: 1,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
-    commits: [
-      {
-        id: "f00d001",
-        subject: "Route forge reads",
-        createdAt: new Date(now - 60 * 60_000).toISOString(),
-        conflicted: false,
-      },
-    ],
-    moreCommits: 0,
-    upstreamCommits: [],
-  };
-  const workspace: WorkspaceValue = {
-    provider: "gitbutler",
-    path: "/work/forge",
-    commonDir: "/work/forge/.git",
-    checkedOut: null,
-    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
-    uncommitted: [],
-    moreUncommitted: 0,
-    conflicted: [],
-    stacks: [{ key: BRANCH, branches: [branch], assigned: [] }],
-    target: null,
-  };
-  return {
-    state: "checkout",
-    placement: {
-      hostId: "host-a",
-      hostName: "studio-mac",
-      path: "/work/forge",
-      environmentId: "env",
-    },
-    readAsGit: false,
+const unpublished = (now: number): ThreadChange =>
+  makeCheckoutChange({
     branch: BRANCH,
-    key: changeKeySchema.parse(`gh:smsunarto/bb-plugins:smsunarto:${BRANCH}`),
-    local: { read: { value: workspace, at: now - 12 * 60_000 }, problem: null },
-    forge: { read: { value: null, at: now }, problem: null },
-  };
-}
+    localAt: now - 12 * 60_000,
+    forgeAt: now,
+    workspace: makeWorkspace({
+      path: "/work/forge",
+      branch: makeBranch({
+        name: BRANCH,
+        head: "f00d001",
+        status: "ahead",
+        commits: [
+          {
+            id: "f00d001",
+            subject: "Route forge reads",
+            createdAt: new Date(now - 60 * 60_000).toISOString(),
+            conflicted: false,
+          },
+        ],
+      }),
+      target: null,
+    }),
+  });
 
 let page: DocumentVisibilityState = "visible";
 

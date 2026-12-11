@@ -2,134 +2,72 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import MarkdownIt from "markdown-it";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import {
+  makeChangeDetail,
+  makeChangeFile,
+  makeChangeReview,
+  makeChangeRow,
+  makeFilePatch,
+  makePatch,
+  makeReviewItem,
+  mapKeys,
+} from "../../../test/builders.ts";
+import { installJsdomShims } from "../../../test/jsdom.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
 import { EMPTY_GUIDE_VIEW, type Guide, type GuideView } from "../../core/guide.ts";
 import { changeKeySchema, changeTag, guideTag, type ChangeKey } from "../../core/ids.ts";
-import type { ChangeReview, ReviewItem } from "../../core/items.ts";
-import {
-  reviewPath,
-  type ChangeDetail,
-  type ChangeFile,
-  type ChangeRow,
-} from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
+import type { ReviewItem } from "../../core/items.ts";
+import { reviewPath, type ChangeDetail, type ChangeFile } from "../../core/review.ts";
 import { FindingsCard } from "../findings-card.tsx";
-import { resetPendingViewed } from "../guide-data.ts";
-import { resetPendingWrites } from "../review-data.ts";
 import { ReviewPanel } from "../review-entry.tsx";
-import { resetComposerDrafts } from "./composer-drafts.ts";
-import { resetNavStores } from "./sources.ts";
-import { resetPatchStores } from "./patches.ts";
 
-const sheet = CSSStyleSheet.prototype as unknown as { replaceSync?: (text: string) => void };
-sheet.replaceSync ??= () => {};
-globalThis.ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-} as unknown as typeof ResizeObserver;
-// jsdom has no scrolling; an outline pick scrolls the column.
-Element.prototype.scrollTo ??= () => {};
-
-type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
+installJsdomShims();
 
 const KEY: ChangeKey = changeKeySchema.parse("local:host-a:/work/.git:scott/guided");
 const HEAD = "c0ffee1";
 const blob = (n: number) => String(n).repeat(40);
 
-const ROW: ChangeRow = {
+const ROW = makeChangeRow({
   key: KEY,
-  repo: "smsunarto/bb-plugins",
   title: "Route gh through the checkout host",
   branch: "scott/guided",
-  baseRef: "main",
   number: 482,
-  url: null,
-  author: "smsunarto",
   state: "draft",
-  mine: true,
-  asked: false,
-  stack: null,
   hostId: "host-a",
   line: "Draft",
-  chips: [],
-  sort: 6,
-  updatedAt: new Date().toISOString(),
-};
+});
 
-function detail(head = HEAD, files = 3): ChangeDetail {
-  return {
-    state: "change",
+const detail = (head = HEAD, files = 3): ChangeDetail =>
+  makeChangeDetail({
     row: ROW,
     head,
     files,
     additions: 6,
     deletions: 3,
     revision: { head, base: "b0", source: { kind: "host", hostId: "host-a", path: "/work" } },
-    stack: null,
-    canMarkReady: false,
-    ship: [],
     status: { label: "Draft", tone: "draft", number: 482, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  };
-}
+  });
 
-function file(path: string, n: number | undefined): ChangeFile {
-  return {
-    path,
-    kind: "modified",
-    previousPath: null,
-    additions: 2,
-    deletions: 1,
-    binary: false,
-    ...(n === undefined ? {} : { blob: blob(n) }),
-  };
-}
+const file = (path: string, n: number | undefined): ChangeFile =>
+  makeChangeFile(path, n === undefined ? {} : { blob: blob(n) });
 
 const FILES = [file("src/a.ts", 1), file("src/b.ts", 2), file("src/c.ts", 3)];
 
-const patchOf = (path: string) =>
-  [
-    `diff --git a/${path} b/${path}`,
-    `--- a/${path}`,
-    `+++ b/${path}`,
-    "@@ -1,3 +1,4 @@",
-    " one",
-    "-two",
-    "+TWO",
-    "+three",
-    " four",
-    "",
-  ].join("\n");
-
-function comment(path: string): ReviewItem {
-  return {
+const comment = (path: string): ReviewItem =>
+  makeReviewItem({
     id: `gh:${path}`,
     origin: { kind: "forge", author: "mira", bot: false, slopcop: false },
     priority: null,
     title: null,
     body: "Why here?",
     anchor: { path, line: 2, startLine: null, side: "RIGHT", head: HEAD },
-    state: "open",
-    url: null,
-    createdAt: new Date().toISOString(),
-    replies: [],
-  };
-}
+  });
 
-function review(items: ReviewItem[] = []): ChangeReview {
-  return {
-    items,
-    drafts: [],
-    selected: [],
-    runs: [],
-    forge: { at: null, problem: null },
-    batches: [],
-    tray: { destination: "agent", target: null },
-    viewer: null,
-  };
-}
+const review = (items: ReviewItem[] = []) => makeChangeReview({ items });
 
 /** c first, then b, then a: the reverse of the derived order. */
 function guideFor(revision: string): Guide {
@@ -170,28 +108,16 @@ type Server = {
 
 function handlers(server: Server): Partial<Handlers> {
   return {
-    changeDetail: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, detail(server.head, server.files.length)])),
-    checksForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, { read: null, problem: null }])),
+    changeDetail: ({ keys }) => mapKeys(keys, detail(server.head, server.files.length)),
+    checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
     changeFiles: () => ({ ok: true as const, files: server.files, more: false }),
     changePatches: ({ paths }) => ({
       ok: true as const,
-      value: {
-        files: paths.map((path) => ({
-          path,
-          kind: "modified" as const,
-          previousPath: null,
-          patch: patchOf(path),
-          truncated: false,
-        })),
-      },
+      value: { files: paths.map((path) => makeFilePatch(path, makePatch(path))) },
     }),
-    reviewForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((key) => [key, review(server.items)])),
+    reviewForChange: ({ keys }) => mapKeys(keys, review(server.items)),
     guideForChange:
-      server.guideRead ??
-      (({ keys }) => Object.fromEntries(keys.map((key) => [key, structuredClone(server.guide)]))),
+      server.guideRead ?? (({ keys }) => mapKeys(keys, () => structuredClone(server.guide))),
     openGuide: () => server.guide,
     rewriteGuide: () => {
       if (server.rewrite) return server.rewrite();
@@ -220,17 +146,8 @@ function handlers(server: Server): Partial<Handlers> {
   };
 }
 
-function render(server: Server, component: () => React.ReactNode = Guided) {
-  return renderSlot(
-    { component },
-    {},
-    {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: handlers(server) as Handlers,
-    },
-  );
-}
+const render = (server: Server, component: () => React.ReactNode = Guided) =>
+  renderSourceControl(component, {}, handlers(server));
 
 /** The label the callout's button shows: its accessible name, from the one visible cell. */
 const label = (button: HTMLElement) =>
@@ -261,15 +178,25 @@ const server = (extra: Partial<Server> = {}): Server => ({
   ...extra,
 });
 
-const width = window.innerWidth;
-beforeEach(() => {
-  localStorage.clear();
-  resetNavStores();
-  resetPendingWrites();
-  resetPendingViewed();
-  resetPatchStores();
-  resetComposerDrafts();
+const failedGuide = (detail: string, revision: string | null = HEAD): GuideView => ({
+  ...EMPTY_GUIDE_VIEW,
+  state: "failed",
+  phase: "failed",
+  revision,
+  problem: { kind: "failed", site: "bb", detail },
 });
+
+const doneGuide = (revision: string, extra: Partial<GuideView> = {}): GuideView => ({
+  ...EMPTY_GUIDE_VIEW,
+  state: "done",
+  phase: "done",
+  revision,
+  guide: guideFor(revision),
+  ...extra,
+});
+
+const width = window.innerWidth;
+beforeEach(resetReviewStores);
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -496,19 +423,15 @@ test("an empty change that gets commits while open asks for its guide once at th
 test("an openGuide that fails is asked again on the next guide read", async () => {
   const state = server();
   let refuse = true;
-  const page = renderSlot(
-    { component: Guided },
+  const page = renderSourceControl(
+    Guided,
     {},
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        ...handlers(state),
-        openGuide: () => {
-          if (refuse) throw new Error("offline");
-          return state.guide;
-        },
-      } as Handlers,
+      ...handlers(state),
+      openGuide: () => {
+        if (refuse) throw new Error("offline");
+        return state.guide;
+      },
     },
   );
   await page.findByTestId("sc-guided-cards");
@@ -828,19 +751,15 @@ test("binary files and 0-change renames skip changePatches and render empty text
       },
     ],
   });
-  const slot = renderSlot(
-    { component: ReviewPanel },
+  const slot = renderSourceControl(
+    ReviewPanel,
     { subPath: reviewPath({ key: KEY, tab: "files" }) },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        ...handlers(state),
-        changePatches: ({ paths }) => {
-          requested.push(...paths);
-          return { ok: true as const, value: { files: [] } };
-        },
-      } as Handlers,
+      ...handlers(state),
+      changePatches: ({ paths }) => {
+        requested.push(...paths);
+        return { ok: true as const, value: { files: [] } };
+      },
     },
   );
   // Pure 0-change renames start folded; expanding still renders empty text without calling changePatches.
@@ -865,14 +784,7 @@ const reason = (slot: ReturnType<typeof render>) =>
   slot.getByTestId("sc-guide-status").querySelector("p")!;
 
 test("a run that starts on its own keeps the callout with the latest failure, dimmed, never an older one", async () => {
-  const failed = (detail: string): GuideView => ({
-    ...EMPTY_GUIDE_VIEW,
-    state: "failed",
-    phase: "failed",
-    revision: HEAD,
-    problem: { kind: "failed", site: "bb", detail },
-  });
-  const state = server({ guide: failed("First failure, a long quota message.") });
+  const state = server({ guide: failedGuide("First failure, a long quota message.") });
   const slot = render(state);
   await waitFor(() => expect(heading(slot)).toBe("bb couldn't write the guide"));
   // Try again; that run fails with another reason.
@@ -882,7 +794,7 @@ test("a run that starts on its own keeps the callout with the latest failure, di
   );
   await slot.experimental_invalidateRpc([guideTag(KEY)]);
   await waitFor(() => expect(heading(slot)).toBe("Writing the guide"));
-  state.guide = failed("Second failure.");
+  state.guide = failedGuide("Second failure.");
   await slot.experimental_invalidateRpc([guideTag(KEY)]);
   await waitFor(() => expect(reason(slot).textContent).toBe("Second failure."));
   // A new head starts a run with no click: the frame holds the second reason, dimmed and hidden from readers.
@@ -904,15 +816,7 @@ test("a run that starts on its own keeps the callout with the latest failure, di
 });
 
 test("Regenerate guide keeps the out-of-date callout's frame while it rewrites", async () => {
-  const state = server({
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "done",
-      phase: "done",
-      revision: "0dd0dd",
-      guide: guideFor("0dd0dd"),
-    },
-  });
+  const state = server({ guide: doneGuide("0dd0dd") });
   const slot = render(state);
   await waitFor(() => expect(heading(slot)).toBe("This guide is out of date"));
   const text = reason(slot).textContent;
@@ -927,14 +831,7 @@ test("Regenerate guide keeps the out-of-date callout's frame while it rewrites",
 });
 
 test("the callout's button is as wide as the longest label it can show, through its run", async () => {
-  const state = server({
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "failed",
-      phase: "failed",
-      problem: { kind: "failed", site: "bb", detail: "Quota reached." },
-    },
-  });
+  const state = server({ guide: failedGuide("Quota reached.", null) });
   const slot = render(state);
   const cells = () =>
     [...slot.getByTestId("sc-guide-action").querySelectorAll("span.col-start-1")].map((cell) => [
@@ -957,17 +854,7 @@ test("the callout's button is as wide as the longest label it can show, through 
     ["Writing…", false],
   ]);
   cleanup();
-  const stale = render(
-    server({
-      guide: {
-        ...EMPTY_GUIDE_VIEW,
-        state: "done",
-        phase: "done",
-        revision: "0dd0dd",
-        guide: guideFor("0dd0dd"),
-      },
-    }),
-  );
+  const stale = render(server({ guide: doneGuide("0dd0dd") }));
   const button = await stale.findByTestId("sc-guide-action");
   expect([...button.querySelectorAll("span.col-start-1")].map((cell) => cell.textContent)).toEqual([
     "Regenerate guide",
@@ -977,12 +864,7 @@ test("the callout's button is as wide as the longest label it can show, through 
 });
 
 test("Try again stays pending until the guide's read shows the run, and comes back if none started", async () => {
-  const failed: GuideView = {
-    ...EMPTY_GUIDE_VIEW,
-    state: "failed",
-    phase: "failed",
-    problem: { kind: "failed", site: "bb", detail: "Quota reached." },
-  };
+  const failed = failedGuide("Quota reached.", null);
   const running: GuideView = { ...failed, state: "running", phase: "waiting", problem: null };
   // Reads answer only when the test lets them, to hold the gap between the answer and the read.
   let release = () => {};
@@ -990,7 +872,7 @@ test("Try again stays pending until the guide's read shows the run, and comes ba
   const state = server({ guide: failed });
   state.guideRead = async ({ keys }) => {
     await gate;
-    return Object.fromEntries(keys.map((key) => [key, structuredClone(state.guide)]));
+    return mapKeys(keys, () => structuredClone(state.guide));
   };
   state.rewrite = () => {
     gate = new Promise((resolve) => (release = resolve));
@@ -1025,18 +907,16 @@ test("Try again stays pending until the guide's read shows the run, and comes ba
 });
 
 test("Try again comes back when the run fails before the guide's read shows it", async () => {
-  const failed = (detail: string): GuideView => ({
-    ...EMPTY_GUIDE_VIEW,
-    state: "failed",
-    phase: "failed",
-    revision: HEAD,
-    problem: { kind: "failed", site: "bb", detail },
-  });
-  const running: GuideView = { ...failed("x"), state: "running", phase: "waiting", problem: null };
-  const state = server({ guide: failed("Quota reached.") });
+  const running: GuideView = {
+    ...failedGuide("x"),
+    state: "running",
+    phase: "waiting",
+    problem: null,
+  };
+  const state = server({ guide: failedGuide("Quota reached.") });
   // The answer says the run is waiting; by the read, it has failed with a new reason.
   state.rewrite = () => {
-    state.guide = failed("Add acme/api as a bb project first.");
+    state.guide = failedGuide("Add acme/api as a bb project first.");
     return running;
   };
   const slot = render(state);

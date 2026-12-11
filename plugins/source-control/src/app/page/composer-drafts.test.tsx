@@ -2,30 +2,29 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
-import { EMPTY_REVIEW, type ChangeReview, type Draft, type ReviewItem } from "../../core/items.ts";
-import { reviewPath, type ChangeDetail, type ChangeFile } from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
-import { resetPendingWrites } from "../review-data.ts";
-import { ReviewPanel } from "../review-entry.tsx";
 import {
-  getComposerDraft,
-  newComposerKey,
-  openNewComposer,
-  resetComposerDrafts,
-} from "./composer-drafts.ts";
-import { resetNavStores } from "./sources.ts";
-import { resetPatchStores } from "./patches.ts";
+  makeChangeDetail,
+  makeChangeFile,
+  makeChangeReview,
+  makeChangeRow,
+  makeDraft as buildDraft,
+  makeFilePatch,
+  makeReviewItem,
+  mapKeys,
+} from "../../../test/builders.ts";
+import { installJsdomShims } from "../../../test/jsdom.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
+import { changeKeySchema, type ChangeKey } from "../../core/ids.ts";
+import type { Draft, ReviewItem } from "../../core/items.ts";
+import { reviewPath, type ChangeDetail } from "../../core/review.ts";
+import { ReviewPanel } from "../review-entry.tsx";
+import { getComposerDraft, newComposerKey, openNewComposer } from "./composer-drafts.ts";
 
-const sheet = CSSStyleSheet.prototype as unknown as { replaceSync?: (text: string) => void };
-sheet.replaceSync ??= () => {};
-globalThis.ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-} as unknown as typeof ResizeObserver;
-Element.prototype.scrollTo ??= () => {};
+installJsdomShims();
 
 const KEY: ChangeKey = changeKeySchema.parse("local:host-a:/work/.git:scott/drafts");
 const HEAD = "head-1";
@@ -42,80 +41,44 @@ const PATCH = [
   "+const d = 4;",
 ].join("\n");
 
-const FILE: ChangeFile = {
-  path: PATH,
-  kind: "modified",
-  previousPath: null,
-  additions: 3,
-  deletions: 0,
-  binary: false,
-  blob: "b".repeat(40),
-};
+const FILE = makeChangeFile(PATH, { additions: 3, deletions: 0, blob: "b".repeat(40) });
 
-function makeDetail(head: string): ChangeDetail {
-  return {
-    state: "change",
-    row: {
+const makeDetail = (head: string): ChangeDetail =>
+  makeChangeDetail({
+    row: makeChangeRow({
       key: KEY,
       repo: "o/r",
       title: "Zero draft loss",
       branch: "scott/drafts",
-      baseRef: "main",
       number: 42,
-      url: null,
       author: "scott",
-      state: "open",
-      mine: true,
-      asked: false,
-      stack: null,
       hostId: "host-a",
-      line: "",
-      chips: [],
-      sort: 6,
-      updatedAt: new Date().toISOString(),
-    },
+    }),
     head,
     files: 1,
     additions: 3,
     deletions: 0,
     revision: { head, base: "base-0", source: { kind: "host", hostId: "host-a", path: "/work" } },
-    stack: null,
-    canMarkReady: false,
-    ship: [],
     status: { label: "Open", tone: "open", number: 42, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  };
-}
+  });
 
-function makeItem(): ReviewItem {
-  return {
+const makeItem = (): ReviewItem =>
+  makeReviewItem({
     id: "gh:thread-1",
     origin: { kind: "forge", author: "alex", bot: false, slopcop: false },
     anchor: { path: PATH, line: 2, startLine: null, side: "RIGHT", head: HEAD },
     title: null,
     body: "Please check this.",
     priority: null,
-    state: "open",
-    url: null,
-    replies: [],
     createdAt: "2026-01-01T00:00:00Z",
-  };
-}
+  });
 
-function makeDraft(): Draft {
-  return {
-    id: "draft-1",
+const makeDraft = (): Draft =>
+  buildDraft({
     anchor: { path: PATH, line: 3, startLine: null, side: "RIGHT", head: HEAD },
-    body: "Original draft body",
-    replyTo: null,
-    state: "pending",
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
-  };
-}
-
-type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
+  });
 
 function mountReview({
   head = HEAD,
@@ -130,12 +93,11 @@ function mountReview({
   rpc?: Partial<Handlers>;
   tab?: "files" | "overview" | "commits" | "conversation";
 } = {}) {
-  const review: ChangeReview = {
-    ...EMPTY_REVIEW,
+  const review = makeChangeReview({
     viewer: { login: "scott", avatarUrl: null },
     items,
     drafts,
-  };
+  });
   let currentHead = head;
   const saved: unknown[] = [];
   let setSubPath!: (next: string) => void;
@@ -146,56 +108,37 @@ function mountReview({
     }, []);
     return <ReviewPanel subPath={subPath} />;
   }
-  const slot = renderSlot(
-    { component: Harness },
+  const slot = renderSourceControl(
+    Harness,
     {},
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: {
-        changeDetail: ({ keys }) =>
-          Object.fromEntries(keys.map((k) => [k, makeDetail(currentHead)])),
-        checksForChange: ({ keys }) =>
-          Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
-        changeFiles: () => ({ ok: true as const, files: [FILE], more: false }),
-        changePatches: () => ({
+      changeDetail: ({ keys }) => mapKeys(keys, () => makeDetail(currentHead)),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [FILE], more: false }),
+      changePatches: () => ({ ok: true as const, value: { files: [makeFilePatch(PATH, PATCH)] } }),
+      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+      changeConversation: () => ({
+        ok: true as const,
+        description: null,
+        items: [],
+        readAt: Date.now(),
+        stale: null,
+      }),
+      reviewForChange: ({ keys }) => mapKeys(keys, review),
+      saveDraft: ({ draft }) => {
+        saved.push(draft);
+        return {
           ok: true as const,
-          value: {
-            files: [
-              {
-                path: PATH,
-                kind: "modified" as const,
-                previousPath: null,
-                patch: PATCH,
-                truncated: false,
-              },
-            ],
+          draft: {
+            ...draft,
+            state: "pending" as const,
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000,
           },
-        }),
-        changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-        changeConversation: () => ({
-          ok: true as const,
-          description: null,
-          items: [],
-          readAt: Date.now(),
-          stale: null,
-        }),
-        reviewForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, review])),
-        saveDraft: ({ draft }) => {
-          saved.push(draft);
-          return {
-            ok: true as const,
-            draft: {
-              ...draft,
-              state: "pending" as const,
-              createdAt: 1_700_000_000_000,
-              updatedAt: 1_700_000_000_000,
-            },
-          };
-        },
-        askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: null }])),
-        ...rpc,
-      } as Handlers,
+        };
+      },
+      askForChange: ({ keys }) => mapKeys(keys, { threadId: null }),
+      ...rpc,
     },
   );
   return {
@@ -210,13 +153,7 @@ function mountReview({
   };
 }
 
-beforeEach(() => {
-  localStorage.clear();
-  resetNavStores();
-  resetPendingWrites();
-  resetPatchStores();
-  resetComposerDrafts();
-});
+beforeEach(resetReviewStores);
 
 afterEach(() => {
   cleanup();

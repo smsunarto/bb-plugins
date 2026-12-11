@@ -2,9 +2,11 @@
 import { afterEach, expect, test } from "vitest";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { makeChangeDetail, makeChangeRow, makeKey } from "../../test/builders.ts";
 import { groupDirective } from "../core/directive.ts";
-import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
+import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail } from "../core/review.ts";
+import type { ShipStep } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangeDirective } from "./chat-card.tsx";
 import { resetEscapeLayers } from "./escape.ts";
@@ -18,12 +20,12 @@ afterEach(() => {
 });
 
 const message = { id: "m1", threadId: "thread-a", turnId: null, projectId: null };
-const one = changeKeySchema.parse("gh:acme/api:scott:scott/one");
-const two = changeKeySchema.parse("gh:acme/api:scott:scott/two");
+const one = makeKey("scott/one", "acme/api", "scott");
+const two = makeKey("scott/two", "acme/api", "scott");
 const HEADS: Record<string, string> = { [one]: "a".repeat(40), [two]: "b".repeat(40) };
 const NUMBERS: Record<string, number> = { [one]: 11, [two]: 12 };
 
-const done = (id: string) => ({ id, label: id, state: "done", detail: [] });
+const done = (id: ShipStep["id"]): ShipStep => ({ id, label: id, state: "done", detail: [] });
 
 /** How a Change reads on the card: an open pull request (ready or still checking), merged, or not read yet. */
 type Shape = "ready" | "running" | "merged" | "pending" | "missing";
@@ -33,35 +35,23 @@ function detail(key: ChangeKey, ready: boolean | Shape): ChangeDetail {
   if (shape === "pending") return { state: "pending" };
   if (shape === "missing") return { state: "missing", problem: null };
   const merged = shape === "merged";
-  return {
-    state: "change",
-    row: {
+  return makeChangeDetail({
+    row: makeChangeRow({
       key,
       repo: "acme/api",
       title: `Change ${NUMBERS[key]}`,
       branch: key.split(":").at(-1)!,
-      baseRef: "main",
       number: NUMBERS[key]!,
-      url: null,
       author: null,
-      mine: true,
-      asked: false,
       state: merged ? "merged" : "open",
-      stack: null,
-      hostId: null,
-      line: "",
-      chips: [],
       sort: 0,
       updatedAt: null,
-    },
+    }),
     head: HEADS[key]!,
     files: null,
     additions: null,
     deletions: null,
-    revision: null,
-    stack: null,
-    canMarkReady: false,
-    ship: ["committed", "pushed", "pullRequest", "approval", "merged"].map(done).concat([
+    ship: (["committed", "pushed", "pullRequest", "approval", "merged"] as const).map(done).concat([
       {
         id: "checks",
         label: "checks",
@@ -72,9 +62,7 @@ function detail(key: ChangeKey, ready: boolean | Shape): ChangeDetail {
     status: merged
       ? { label: "Merged", tone: "merged", number: NUMBERS[key]!, noPullRequest: false }
       : { label: "Open", tone: "open", number: NUMBERS[key]!, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  } as ChangeDetail;
+  });
 }
 
 function attributesOf(directive: string) {

@@ -3,36 +3,27 @@ import { afterEach, expect, test } from "vitest";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema } from "../core/ids.ts";
+import { makeChangeRow, makeKey } from "../../test/builders.ts";
 import { reviewPath, type ChangeRow } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { OtherMachinesCard } from "./other-machines.tsx";
 
 afterEach(cleanup);
 
-const KEY = changeKeySchema.parse("gh:acme/api:scott:scott/route");
+const KEY = makeKey("scott/route", "acme/api", "scott");
 
-function row(branch: string, repo = "acme/api"): ChangeRow {
-  return {
-    key: changeKeySchema.parse(`gh:${repo}:scott:${branch}`),
+const row = (branch: string, repo = "acme/api"): ChangeRow =>
+  makeChangeRow({
+    key: makeKey(branch, repo, "scott"),
     repo,
     title: branch,
     branch,
-    baseRef: "main",
-    number: null,
-    url: null,
     author: null,
-    mine: true,
-    asked: false,
     state: "local",
-    stack: null,
     hostId: "host-b",
-    line: "",
-    chips: [],
     sort: 0,
     updatedAt: null,
-  };
-}
+  });
 
 function render(
   hostChanges: (keys: string[]) => unknown,

@@ -10,7 +10,18 @@ import {
 } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import {
+  makeChangeDetail,
+  makeChangeFile,
+  makeChangeRow,
+  mapKeys,
+} from "../../../test/builders.ts";
+import { installJsdomShims } from "../../../test/jsdom.ts";
+import {
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
 import type { CheckRow, FilePatch } from "../../core/change.ts";
 import { changeKeySchema, checksTag, reviewTag, type ChangeKey } from "../../core/ids.ts";
 import { EMPTY_REVIEW, type ChangeReview } from "../../core/items.ts";
@@ -20,73 +31,39 @@ import {
   type ChangeFile,
   type ChangeRow,
 } from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
-import { resetPendingWrites } from "../review-data.ts";
 import { ReviewPanel } from "../review-entry.tsx";
-import { resetComposerDrafts } from "./composer-drafts.ts";
 import { FileTree } from "./file-tree.tsx";
-import { MAX_CONCURRENT_BATCHES, PATCH_BATCH, PatchStore, resetPatchStores } from "./patches.ts";
-import { resetNavStores, useMergedChanges } from "./sources.ts";
+import { MAX_CONCURRENT_BATCHES, PATCH_BATCH, PatchStore } from "./patches.ts";
+import { useMergedChanges } from "./sources.ts";
 import { scrollParent, useListWindow } from "./use-window.ts";
 
-const sheet = CSSStyleSheet.prototype as unknown as { replaceSync?: (text: string) => void };
-sheet.replaceSync ??= () => {};
-Element.prototype.scrollTo ??= function (
-  this: Element,
-  options?: ScrollToOptions | number,
-  y?: number,
-) {
-  if (typeof options === "number") {
-    this.scrollTop = y ?? 0;
-  } else if (options && typeof options.top === "number") {
-    this.scrollTop = options.top;
-  }
-};
+installJsdomShims({ resizeObserver: false });
 
 const KEY: ChangeKey = changeKeySchema.parse("gh:smsunarto/bb-plugins:smsunarto:scott/polish");
 
-function makeRow(branch: string, overrides: Partial<ChangeRow> = {}): ChangeRow {
-  return {
-    key: changeKeySchema.parse(`gh:smsunarto/bb-plugins:smsunarto:${branch}`),
-    repo: "smsunarto/bb-plugins",
-    title: `PR ${branch}`,
+const makeRow = (branch: string, overrides: Partial<ChangeRow> = {}): ChangeRow =>
+  makeChangeRow({
     branch,
-    baseRef: "main",
+    title: `PR ${branch}`,
     number: 100,
-    url: null,
-    author: "smsunarto",
-    state: "open",
-    mine: true,
-    asked: false,
-    stack: null,
-    hostId: null,
-    line: "",
-    chips: [],
-    sort: 6,
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
-  };
-}
+  });
 
-function makeFile(path: string): ChangeFile {
-  return {
-    path,
-    kind: "modified",
-    previousPath: null,
-    additions: 2,
-    deletions: 1,
-    binary: false,
-    blob: "a".repeat(40),
-  };
-}
+const makeDetail = (): ChangeDetail =>
+  makeChangeDetail({
+    row: makeRow("scott/polish"),
+    head: "head-1",
+    files: 0,
+    additions: 0,
+    deletions: 0,
+    revision: { head: "head-1", base: "base-0", source: { kind: "forge", number: 100 } },
+    status: { label: "Open", tone: "open", number: 100, noPullRequest: false },
+  });
 
-beforeEach(() => {
-  localStorage.clear();
-  resetNavStores();
-  resetPendingWrites();
-  resetPatchStores();
-  resetComposerDrafts();
-});
+const makeFile = (path: string): ChangeFile => makeChangeFile(path, { blob: "a".repeat(40) });
+
+beforeEach(resetReviewStores);
 
 afterEach(() => {
   cleanup();
@@ -237,22 +214,7 @@ test("FileTree supports WAI-ARIA roving tabIndex and arrow keyboard navigation",
 });
 
 test("Rail CheckList collapses passed checks via Hide passed and resets excluded failures on new head", async () => {
-  type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
-  const detail: ChangeDetail = {
-    state: "change",
-    row: makeRow("scott/polish"),
-    head: "head-1",
-    files: 0,
-    additions: 0,
-    deletions: 0,
-    revision: { head: "head-1", base: "base-0", source: { kind: "forge", number: 100 } },
-    stack: null,
-    canMarkReady: false,
-    ship: [],
-    status: { label: "Open", tone: "open", number: 100, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  };
+  const detail = makeDetail();
   let checksHead = "head-1";
   const rows = (): CheckRow[] => [
     {
@@ -272,29 +234,19 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
       completedAt: null,
     },
   ];
-  const rpc: Partial<Handlers> = {
-    changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail])),
-    checksForChange: ({ keys }) =>
-      Object.fromEntries(
-        keys.map((k) => [
-          k,
-          {
-            read: { value: { head: checksHead, rows: rows(), more: false }, at: Date.now() },
-            problem: null,
-          },
-        ]),
-      ),
-    changeFiles: () => ({ ok: true as const, files: [], more: false }),
-    changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-    askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: null }])),
-  };
-  const slot = renderSlot(
-    { component: ReviewPanel },
+  const slot = renderSourceControl(
+    ReviewPanel,
     { subPath: reviewPath({ key: KEY }) },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: rpc as Handlers,
+      changeDetail: ({ keys }) => mapKeys(keys, detail),
+      checksForChange: ({ keys }) =>
+        mapKeys(keys, {
+          read: { value: { head: checksHead, rows: rows(), more: false }, at: Date.now() },
+          problem: null,
+        }),
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+      askForChange: ({ keys }) => mapKeys(keys, { threadId: null }),
     },
   );
 
@@ -327,22 +279,7 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
 });
 
 test("ReviewSection renders failed startReview warning inline without hiding existing run status and clears on newer run", async () => {
-  type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
-  const detail: ChangeDetail = {
-    state: "change",
-    row: makeRow("scott/polish"),
-    head: "head-1",
-    files: 0,
-    additions: 0,
-    deletions: 0,
-    revision: { head: "head-1", base: "base-0", source: { kind: "forge", number: 100 } },
-    stack: null,
-    canMarkReady: false,
-    ship: [],
-    status: { label: "Open", tone: "open", number: 100, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  };
+  const detail = makeDetail();
   let review: ChangeReview = {
     ...EMPTY_REVIEW,
     viewer: { login: "scott", avatarUrl: null },
@@ -357,22 +294,16 @@ test("ReviewSection renders failed startReview warning inline without hiding exi
       },
     ],
   };
-  const rpc: Partial<Handlers> = {
-    changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail])),
-    checksForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
-    changeFiles: () => ({ ok: true as const, files: [], more: false }),
-    changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-    reviewForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, review])),
-    startReview: () => ({ ok: false as const, message: "Agent quota exceeded" }),
-  };
-  const slot = renderSlot(
-    { component: ReviewPanel },
+  const slot = renderSourceControl(
+    ReviewPanel,
     { subPath: reviewPath({ key: KEY }) },
     {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: rpc as Handlers,
+      changeDetail: ({ keys }) => mapKeys(keys, detail),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
+      reviewForChange: ({ keys }) => mapKeys(keys, () => review),
+      startReview: () => ({ ok: false as const, message: "Agent quota exceeded" }),
     },
   );
 
@@ -412,7 +343,6 @@ test("ReviewSection renders failed startReview warning inline without hiding exi
 });
 
 test("ConversationView uses unique useId for Activity heading and DescriptionCard measures overflow via ResizeObserver", async () => {
-  type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
   const callbacks: ResizeObserverCallback[] = [];
   const targets = new Map<ResizeObserverCallback, Element>();
   vi.stubGlobal(
@@ -430,21 +360,7 @@ test("ConversationView uses unique useId for Activity heading and DescriptionCar
       disconnect() {}
     },
   );
-  const detail: ChangeDetail = {
-    state: "change",
-    row: makeRow("scott/polish"),
-    head: "head-1",
-    files: 0,
-    additions: 0,
-    deletions: 0,
-    revision: { head: "head-1", base: "base-0", source: { kind: "forge", number: 100 } },
-    stack: null,
-    canMarkReady: false,
-    ship: [],
-    status: { label: "Open", tone: "open", number: 100, noPullRequest: false },
-    problem: null,
-    at: Date.now(),
-  };
+  const detail = makeDetail();
   let setSubPath!: (next: string) => void;
   function Harness() {
     const [subPath, set] = useState(reviewPath({ key: KEY, tab: "overview" }));
@@ -454,9 +370,8 @@ test("ConversationView uses unique useId for Activity heading and DescriptionCar
     return <ReviewPanel subPath={subPath} />;
   }
   const rpc: Partial<Handlers> = {
-    changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, detail])),
-    checksForChange: ({ keys }) =>
-      Object.fromEntries(keys.map((k) => [k, { read: null, problem: null }])),
+    changeDetail: ({ keys }) => mapKeys(keys, detail),
+    checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
     changeFiles: () => ({ ok: true as const, files: [], more: false }),
     changeCommits: () => ({ ok: true as const, commits: [], more: false }),
     changeConversation: () => ({
@@ -472,15 +387,7 @@ test("ConversationView uses unique useId for Activity heading and DescriptionCar
       stale: null,
     }),
   };
-  const slot = renderSlot(
-    { component: Harness },
-    {},
-    {
-      experimental_rpcContract: sourceControlContract,
-      pluginId: "source-control",
-      rpc: rpc as Handlers,
-    },
-  );
+  const slot = renderSourceControl(Harness, {}, rpc);
 
   // Short text (< 800 chars) does not initially show the expand button.
   const desc = await slot.findByTestId("sc-description");

@@ -5,6 +5,7 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
+import { deferred, makeBranch, makeChangeFile, makeWorkspace } from "../../test/builders.ts";
 import type {
   Branch,
   PullRequest,
@@ -86,17 +87,14 @@ type Harness = Awaited<ReturnType<typeof start>>["harness"];
 
 const PLUGIN = "source-control";
 
-function branch(overrides: Partial<Branch> = {}): Branch {
-  return {
+const branch = (overrides: Partial<Branch> = {}): Branch =>
+  makeBranch({
     name: "scott/route-gh",
     head: "c0ffee",
     remote: { ref: "origin/scott/route-gh", name: "scott/route-gh" },
     status: "pushed",
     push: "none",
     ahead: 0,
-    behind: 0,
-    newUpstream: 0,
-    reviewId: null,
     commits: [
       {
         id: "c0ffee",
@@ -105,28 +103,21 @@ function branch(overrides: Partial<Branch> = {}): Branch {
         conflicted: false,
       },
     ],
-    moreCommits: 0,
-    upstreamCommits: [],
     ...overrides,
-  };
-}
+  });
 
-function workspace(path: string, overrides: Partial<WorkspaceValue> = {}): WorkspaceValue {
+const workspace = (path: string, overrides: Partial<WorkspaceValue> = {}): WorkspaceValue => {
   const only = branch();
-  return {
+  return makeWorkspace({
     provider: "git",
     path,
-    commonDir: `${path}/.git`,
     checkedOut: only.name,
-    github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
     uncommitted: [{ path: "src/a.ts", kind: "modified" }],
-    moreUncommitted: 0,
-    conflicted: [],
-    stacks: [{ key: only.name, branches: [only], assigned: [] }],
+    branch: only,
     target: { ref: "origin/main", head: "aaa111", behind: 0, base: null, lastFetched: null },
     ...overrides,
-  };
-}
+  });
+};
 
 const PR = {
   number: 482,
@@ -842,6 +833,104 @@ function twoHosts(): World {
   };
 }
 
+const refresh = async (instance: Harness, ...threadIds: string[]) => {
+  for (const threadId of threadIds) await instance.behavior.callRpc("refreshThread", { threadId });
+};
+
+const hostRowsOf = async (instance: Harness, hostId: string) =>
+  (
+    (await instance.behavior.callRpc("hostChanges", { keys: [hostId] })) as Record<string, HostRows>
+  )[hostId]!;
+
+const statusOf = async (instance: Harness, threadId: string) =>
+  (
+    (await instance.behavior.callRpc("statusForThread", { keys: [threadId] })) as Record<
+      string,
+      ThreadStatus
+    >
+  )[threadId];
+
+const detailOf = async <T = any>(
+  instance: Harness,
+  key: string,
+  extra: Record<string, unknown> = {},
+): Promise<T> =>
+  (
+    (await instance.behavior.callRpc("changeDetail", { keys: [key], ...extra })) as Record<
+      string,
+      T
+    >
+  )[key]!;
+
+const guideOf = async (instance: Harness, key: string): Promise<GuideView> =>
+  (
+    (await instance.behavior.callRpc("guideForChange", { keys: [key] })) as Record<
+      string,
+      GuideView
+    >
+  )[key]!;
+
+const reviewOf = async <T = any>(instance: Harness, key: string): Promise<T> =>
+  ((await instance.behavior.callRpc("reviewForChange", { keys: [key] })) as Record<string, T>)[
+    key
+  ]!;
+
+const emitDeleted = (instance: Harness, id: string) =>
+  instance.behavior.emitThreadEvent("thread.deleted", {
+    thread: makeThreadResponse({ id }),
+  } as never);
+
+const emitIdle = (instance: Harness, id: string, lastAssistantText?: string) =>
+  instance.behavior.emitThreadEvent("thread.idle", {
+    thread: makeThreadResponse({ id }),
+    ...(lastAssistantText === undefined ? {} : { lastAssistantText }),
+  } as never);
+
+const tagCounts = (instance: Harness, tags: readonly string[]) => {
+  const all = instance.inspection.experimental_rpcInvalidations.flatMap((entry) => entry ?? []);
+  return tags.map((tag) => all.filter((each) => each === tag).length);
+};
+
+const tagCount = (instance: Harness, tag: string) => tagCounts(instance, [tag])[0]!;
+
+const workspaceReadCount = (instance: Harness, path: string) =>
+  instance.inspection.experimental_hostRpcCalls.filter(
+    (call) => call.method === "workspace" && (call.input as { path?: string }).path === path,
+  ).length;
+
+const spawnedGuides = (world: World) =>
+  (world.spawned ?? []).filter((each: any) => each.pluginMetadata?.kind === "guide");
+
+/** Two forks (`alice` on host-a, `bob` on host-b) plus a removed `thread-c` on `scott/route-gh`. */
+function forkAmbiguityWorld(): World {
+  const world = twoHosts();
+  const repo = { owner: "smsunarto", name: "bb-plugins" };
+  const branchName = "scott/route-gh";
+  world.projects = [{ id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" }];
+  for (const [host, owner] of [
+    ["host-a", "alice"],
+    ["host-b", "bob"],
+  ] as const) {
+    const path = world.hosts[host]!.workspace!.path;
+    world.hosts[host]!.workspace = workspace(path, { github: { repo, headOwner: owner } });
+  }
+  world.pullRequests[branchName] = [{ ...PR, headRepositoryOwner: { login: "alice" } }];
+  world.threads["thread-c"] = {
+    hostId: "host-b",
+    path: "/gone",
+    removed: true,
+    branchName,
+  };
+  return world;
+}
+
+async function startForkAmbiguity() {
+  const world = forkAmbiguityWorld();
+  const started = await start(world);
+  await refresh(started.harness, "thread-a", "thread-c");
+  return { world, ...started };
+}
+
 afterEach(() => vi.useRealTimers());
 
 describe("identity", () => {
@@ -995,14 +1084,14 @@ describe("a slow host", () => {
   test("a connected host past the workspace deadline is slow on that checkout, keeps its last read, and is logged once", async () => {
     const world = twoHosts();
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 50 });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     const before = await checkout("thread-a");
     world.hosts["host-a"]!.hung = true;
     const started = performance.now();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     expect(performance.now() - started).toBeLessThan(1_000);
     // A second read while it stays slow says nothing new to the log.
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     const after = await checkout("thread-a");
     expect(after.local.problem).toEqual({
       kind: "host-slow",
@@ -1017,13 +1106,10 @@ describe("a slow host", () => {
     expect(warnings[0]!.message).toContain("studio-mac");
     expect(warnings[0]!.message).toMatch(/took \d+ ms, past its 50 ms deadline/);
     // The host's list keeps its rows and names the slow checkout, not the host, as the problem.
-    const hosts = (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
-      string,
-      HostRows
-    >;
-    expect(hosts["host-a"]!.problem).toBeNull();
-    expect(hosts["host-a"]!.read?.rows.length).toBeGreaterThan(0);
-    expect(hosts["host-a"]!.checkouts).toEqual([
+    const hostA = await hostRowsOf(harness, "host-a");
+    expect(hostA.problem).toBeNull();
+    expect(hostA.read?.rows.length).toBeGreaterThan(0);
+    expect(hostA.checkouts).toEqual([
       { path: HOME, problem: after.local.problem, at: before.local.read!.at },
     ]);
   });
@@ -1031,11 +1117,10 @@ describe("a slow host", () => {
   test("bb's host daemon running out of time is slow too, and is logged once", async () => {
     const world = twoHosts();
     const { harness, checkout } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     const before = await checkout("thread-a");
     world.hosts["host-a"]!.daemonDeadline = true;
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a", "thread-a");
     const after = await checkout("thread-a");
     expect(after.local.problem).toMatchObject({ kind: "host-slow", path: HOME });
     expect(after.local.read).toEqual(before.local.read);
@@ -1046,22 +1131,18 @@ describe("a slow host", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const world = twoHosts();
     const { harness } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    const hostRows = async () =>
-      (
-        (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
-          string,
-          HostRows
-        >
-      )["host-a"]!;
+    await refresh(harness, "thread-a");
     world.hosts["host-a"]!.online = false;
     vi.setSystemTime(Date.now() + 6_000);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    expect((await hostRows()).problem).toEqual({ kind: "host-offline", host: "studio-mac" });
+    await refresh(harness, "thread-a");
+    expect((await hostRowsOf(harness, "host-a")).problem).toEqual({
+      kind: "host-offline",
+      host: "studio-mac",
+    });
     // Back before any read of the checkout: bb's word is what counts once the lookup TTL expires.
     world.hosts["host-a"]!.online = true;
     vi.setSystemTime(Date.now() + 6_000);
-    const back = await hostRows();
+    const back = await hostRowsOf(harness, "host-a");
     expect(back.problem).toBeNull();
     expect(back.checkouts).toEqual([]);
     expect(back.read?.rows.length).toBeGreaterThan(0);
@@ -1164,29 +1245,17 @@ describe("a slow host", () => {
     };
     world.threads["thread-c"] = { hostId: "host-a", path: DOTFILES };
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 50 });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
-    const rowsBefore = (
-      (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
-        string,
-        HostRows
-      >
-    )["host-a"]!.read!.rows;
+    await refresh(harness, "thread-a", "thread-c");
+    const rowsBefore = (await hostRowsOf(harness, "host-a")).read!.rows;
 
     world.hosts["host-a"]!.hungPaths = [DOTFILES];
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+    await refresh(harness, "thread-a", "thread-c");
     expect((await checkout("thread-a")).local.problem).toBeNull();
     expect((await checkout("thread-c")).local.problem).toMatchObject({
       kind: "host-slow",
       path: DOTFILES,
     });
-    const slow = (
-      (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
-        string,
-        HostRows
-      >
-    )["host-a"]!;
+    const slow = await hostRowsOf(harness, "host-a");
     expect(slow.problem).toBeNull();
     expect(slow.checkouts.map((each) => each.path)).toEqual([DOTFILES]);
     expect(slow.read!.rows.map((row) => row.key).sort()).toEqual(
@@ -1194,13 +1263,8 @@ describe("a slow host", () => {
     );
 
     world.hosts["host-a"]!.online = false;
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    const away = (
-      (await harness.behavior.callRpc("hostChanges", { keys: ["host-a"] })) as Record<
-        string,
-        HostRows
-      >
-    )["host-a"]!;
+    await refresh(harness, "thread-a");
+    const away = await hostRowsOf(harness, "host-a");
     expect(away.problem).toEqual({ kind: "host-offline", host: "studio-mac" });
     expect(away.checkouts).toEqual([]);
   });
@@ -1210,18 +1274,18 @@ describe("a slow host", () => {
     const world = twoHosts();
     world.pullRequests["scott/route-gh"] = [PR];
     const { harness, hostCalls } = await start(world, { workspaceDeadlineMs: 50 });
-    const refresh = async () => {
-      const done = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const tickRefresh = async () => {
+      const done = refresh(harness, "thread-a");
       await vi.advanceTimersByTimeAsync(100);
       await done;
     };
-    await refresh();
+    await tickRefresh();
     world.hosts["host-a"]!.hungPaths = [HOME];
     // Slow twice: the next background read of the checkout waits two minutes.
     await vi.advanceTimersByTimeAsync(6 * 60_000);
-    await refresh();
+    await tickRefresh();
     await vi.advanceTimersByTimeAsync(60_000);
-    await refresh();
+    await tickRefresh();
     world.pullRequests["scott/route-gh"] = [{ ...PR, title: "Renamed while the host is slow" }];
     // A minute on, the pull request is due again and the checkout is not.
     await vi.advanceTimersByTimeAsync(61_000);
@@ -1232,10 +1296,7 @@ describe("a slow host", () => {
     stop();
     expect(hostCalls("workspace")).toHaveLength(reads);
     expect(world.ghCalls.length - gh).toBe(1);
-    const rows = (await harness.behavior.callRpc("statusForThread", {
-      keys: ["thread-a"],
-    })) as Record<string, ThreadStatus>;
-    expect(rows["thread-a"]).toMatchObject({
+    expect(await statusOf(harness, "thread-a")).toMatchObject({
       pullRequest: { title: "Renamed while the host is slow" },
     });
   });
@@ -1243,40 +1304,34 @@ describe("a slow host", () => {
   test("a work card on a checkout that stays slow reads it on its back-off, not every minute", async () => {
     vi.useFakeTimers();
     const world = elsewhere();
-    const { harness, hostCalls } = await start(world, { workspaceDeadlineMs: 50 });
-    const reads = () =>
-      hostCalls("workspace").filter((call) => (call.input as { path: string }).path === DOTFILES)
-        .length;
+    const { harness } = await start(world, { workspaceDeadlineMs: 50 });
     const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(reads()).toBe(1);
+    expect(workspaceReadCount(harness, DOTFILES)).toBe(1);
     world.hosts["host-a"]!.hungPaths = [DOTFILES];
     await vi.advanceTimersByTimeAsync(60_000);
-    const slowSince = reads();
+    const slowSince = workspaceReadCount(harness, DOTFILES);
     // Fifteen minute passes; the back-off allows a read at about +2, +4, +8 and +16 min.
     await vi.advanceTimersByTimeAsync(15 * 60_000);
-    expect(reads() - slowSince).toBeLessThanOrEqual(4);
+    expect(workspaceReadCount(harness, DOTFILES) - slowSince).toBeLessThanOrEqual(4);
     // …and does read it again once each wait ends.
-    expect(reads() - slowSince).toBeGreaterThanOrEqual(3);
+    expect(workspaceReadCount(harness, DOTFILES) - slowSince).toBeGreaterThanOrEqual(3);
     stop();
   });
 
   test("an open path review of a checkout that stays slow reads it on its back-off, not every minute", async () => {
-    const { world, harness, hostCalls } = await namedOnce();
-    const reads = () =>
-      hostCalls("workspace").filter((call) => (call.input as { path: string }).path === DOTFILES)
-        .length;
+    const { world, harness } = await namedOnce();
     const stop = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     world.hosts["host-a"]!.hungPaths = [DOTFILES];
     // The next minute's read waits out its 30 s deadline and finds the checkout slow.
     await vi.advanceTimersByTimeAsync(PATH_READ_MS + 31_000);
-    const slowSince = reads();
+    const slowSince = workspaceReadCount(harness, DOTFILES);
     // Every pass would read about ten times in fifteen minutes; the back-off allows four.
     await vi.advanceTimersByTimeAsync(15 * 60_000);
-    expect(reads() - slowSince).toBeLessThanOrEqual(4);
+    expect(workspaceReadCount(harness, DOTFILES) - slowSince).toBeLessThanOrEqual(4);
     // …and does read it again once each wait ends.
-    expect(reads() - slowSince).toBeGreaterThanOrEqual(3);
+    expect(workspaceReadCount(harness, DOTFILES) - slowSince).toBeGreaterThanOrEqual(3);
     stop();
   });
 
@@ -1340,32 +1395,53 @@ describe("a slow host", () => {
 describe("a slow host: Retries and lease renewals", () => {
   const HOME = "/Users/scott/bb-plugins";
 
+  const tickRefresh = async (harness: Harness, ...threadIds: string[]) => {
+    for (const threadId of threadIds) {
+      const done = refresh(harness, threadId);
+      await vi.advanceTimersByTimeAsync(100);
+      await done;
+    }
+  };
+  const tickRetry = async (harness: Harness, hostId = "host-a") => {
+    const retry = harness.behavior.callRpc("retryHost", { hostId });
+    await vi.advanceTimersByTimeAsync(100);
+    await retry;
+  };
+  const troubledCheckouts = async (paths: readonly string[]) => {
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    host.checkouts = Object.fromEntries(paths.map((path) => [path, workspace(path)]));
+    const threadIds = paths.map((path, index) => {
+      const id = `thread-w${index}`;
+      world.threads[id] = { hostId: "host-a", path };
+      return id;
+    });
+    const started = await start(world, { workspaceDeadlineMs: 5_000 });
+    host.failure = { code: "failed", message: "but crashed" };
+    await tickRefresh(started.harness, ...threadIds);
+    host.failure = undefined;
+    return { world, host, threadIds, ...started };
+  };
+
   test("a Retry that fails at once leaves a slower background read that succeeds to land", async () => {
     vi.useFakeTimers();
     const world = twoHosts();
     const host = world.hosts["host-a"]!;
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
-    const refresh = async () => {
-      const done = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-      await vi.advanceTimersByTimeAsync(100);
-      await done;
-    };
-    await refresh();
+    await tickRefresh(harness, "thread-a");
     host.failure = { code: "failed", message: "but crashed" };
-    await refresh();
+    await tickRefresh(harness, "thread-a");
     const before = (await checkout("thread-a")).local;
     expect(before.problem).toMatchObject({ kind: "failed" });
     // A background read starts that answers in 2 s…
     host.failure = undefined;
     host.delayMs = 2_000;
-    const background = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const background = refresh(harness, "thread-a");
     await vi.advanceTimersByTimeAsync(100);
     // …and a Retry pressed after it fails at once.
     host.delayMs = undefined;
     host.failure = { code: "failed", message: "but crashed again" };
-    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
-    await vi.advanceTimersByTimeAsync(100);
-    await retry;
+    await tickRetry(harness);
     expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
     await vi.advanceTimersByTimeAsync(2_000);
     await background;
@@ -1379,21 +1455,15 @@ describe("a slow host: Retries and lease renewals", () => {
     const world = twoHosts();
     const host = world.hosts["host-a"]!;
     const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
-    const placed = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await vi.advanceTimersByTimeAsync(100);
-    await placed;
+    await tickRefresh(harness, "thread-a");
     host.failure = { code: "failed", message: "but crashed" };
-    const failing = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await vi.advanceTimersByTimeAsync(100);
-    await failing;
+    await tickRefresh(harness, "thread-a");
     // A background read hangs; the Retry after it fails at once.
     host.hungPaths = [HOME];
-    const slow = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const slow = refresh(harness, "thread-a");
     await vi.advanceTimersByTimeAsync(100);
     host.hungPaths = [];
-    const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
-    await vi.advanceTimersByTimeAsync(100);
-    await retry;
+    await tickRetry(harness);
     const retried = (await checkout("thread-a")).local;
     expect(retried.problem).toMatchObject({ kind: "failed" });
     // The older read times out later: its slow answer is older news, so the checkout stays as Retry left it.
@@ -1404,21 +1474,12 @@ describe("a slow host: Retries and lease renewals", () => {
 
   test("Retry reads a host's troubled checkouts at once, within the shared permits", async () => {
     vi.useFakeTimers();
-    const world = twoHosts();
-    const host = world.hosts["host-a"]!;
-    const paths = ["/w/one", "/w/two", "/w/three", "/w/four"];
-    host.checkouts = Object.fromEntries(paths.map((path) => [path, workspace(path)]));
-    paths.forEach((path, index) => {
-      world.threads[`thread-w${index}`] = { hostId: "host-a", path };
-    });
-    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
-    host.failure = { code: "failed", message: "but crashed" };
-    for (const index of paths.keys()) {
-      const done = harness.behavior.callRpc("refreshThread", { threadId: `thread-w${index}` });
-      await vi.advanceTimersByTimeAsync(100);
-      await done;
-    }
-    host.failure = undefined;
+    const { world, host, threadIds, harness, checkout } = await troubledCheckouts([
+      "/w/one",
+      "/w/two",
+      "/w/three",
+      "/w/four",
+    ]);
     host.delayMs = 1_000;
     world.maxInFlight = 0;
     const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
@@ -1426,8 +1487,7 @@ describe("a slow host: Retries and lease renewals", () => {
     await vi.advanceTimersByTimeAsync(2_100);
     await retry;
     expect(world.maxInFlight).toBe(3);
-    for (const index of paths.keys())
-      expect((await checkout(`thread-w${index}`)).local.problem).toBeNull();
+    for (const id of threadIds) expect((await checkout(id)).local.problem).toBeNull();
   });
 
   test("a watch tick reads the pull request while its lease renewal hangs", async () => {
@@ -1455,18 +1515,10 @@ describe("a slow host: Retries and lease renewals", () => {
     host.checkouts = { "/w/a": workspace("/w/a"), "/w/b": workspace("/w/b") };
     world.threads["ta"] = { hostId: "host-a", path: "/w/a" };
     world.threads["tb"] = { hostId: "host-a", path: "/w/b" };
-    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 5_000 });
-    const refresh = async (threadId: string) => {
-      const done = harness.behavior.callRpc("refreshThread", { threadId });
-      await vi.advanceTimersByTimeAsync(100);
-      await done;
-    };
-    const readsOf = (path: string) =>
-      hostCalls("workspace").filter((call) => (call.input as { path: string }).path === path)
-        .length;
-    await refresh("tb");
+    const { harness, checkout } = await start(world, { workspaceDeadlineMs: 5_000 });
+    await tickRefresh(harness, "tb");
     host.failure = { code: "failed", message: "but crashed" };
-    await refresh("ta");
+    await tickRefresh(harness, "ta");
     // Retry reads /w/a, which takes a second.
     host.failure = undefined;
     host.delayMs = 1_000;
@@ -1475,17 +1527,17 @@ describe("a slow host: Retries and lease renewals", () => {
     // /w/b fails meanwhile, then recovers; Retry is pressed again.
     host.delayMs = undefined;
     host.failure = { code: "failed", message: "but crashed" };
-    await refresh("tb");
+    await tickRefresh(harness, "tb");
     expect((await checkout("tb")).local.problem).toMatchObject({ kind: "failed" });
     host.failure = undefined;
-    const aBefore = readsOf("/w/a");
+    const aBefore = workspaceReadCount(harness, "/w/a");
     const second = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
     await vi.advanceTimersByTimeAsync(1_300);
     await Promise.all([first, second]);
     expect((await checkout("tb")).local.problem).toBeNull();
     expect((await checkout("ta")).local.problem).toBeNull();
     // /w/a's Retry was still running: the second press joined it.
-    expect(readsOf("/w/a")).toBe(aBefore);
+    expect(workspaceReadCount(harness, "/w/a")).toBe(aBefore);
   });
 
   test("a Retry of a host with many troubled checkouts leaves another host's Retry a permit between its waves", async () => {
@@ -1502,7 +1554,7 @@ describe("a slow host: Retries and lease renewals", () => {
         const path = `/work/${index}`;
         (host.checkouts ??= {})[path] = workspace(path);
         world.threads[`${hostId}-${index}`] = { hostId, path };
-        const done = harness.behavior.callRpc("refreshThread", { threadId: `${hostId}-${index}` });
+        const done = refresh(harness, `${hostId}-${index}`);
         await vi.advanceTimersByTimeAsync(50);
         await done;
       }
@@ -1523,21 +1575,11 @@ describe("a slow host: Retries and lease renewals", () => {
 
   test("a Retry pressed while the host's Retry runs joins it: each checkout is read once", async () => {
     vi.useFakeTimers();
-    const world = twoHosts();
-    const host = world.hosts["host-a"]!;
-    const paths = ["/w/one", "/w/two", "/w/three"];
-    host.checkouts = Object.fromEntries(paths.map((path) => [path, workspace(path)]));
-    paths.forEach((path, index) => {
-      world.threads[`thread-w${index}`] = { hostId: "host-a", path };
-    });
-    const { harness, checkout, hostCalls } = await start(world, { workspaceDeadlineMs: 5_000 });
-    host.failure = { code: "failed", message: "but crashed" };
-    for (const index of paths.keys()) {
-      const done = harness.behavior.callRpc("refreshThread", { threadId: `thread-w${index}` });
-      await vi.advanceTimersByTimeAsync(100);
-      await done;
-    }
-    host.failure = undefined;
+    const { host, threadIds, harness, checkout, hostCalls } = await troubledCheckouts([
+      "/w/one",
+      "/w/two",
+      "/w/three",
+    ]);
     host.delayMs = 1_000;
     const before = hostCalls("workspace").length;
     const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
@@ -1546,8 +1588,7 @@ describe("a slow host: Retries and lease renewals", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await Promise.all([retry, again]);
     expect(hostCalls("workspace").length - before).toBe(3);
-    for (const index of paths.keys())
-      expect((await checkout(`thread-w${index}`)).local.problem).toBeNull();
+    for (const id of threadIds) expect((await checkout(id)).local.problem).toBeNull();
   });
 });
 
@@ -2107,13 +2148,7 @@ describe("status for other surfaces", () => {
 });
 
 describe("a thread whose worktree is gone", () => {
-  const status = async (harness: Harness, threadId: string) =>
-    (
-      (await harness.behavior.callRpc("statusForThread", { keys: [threadId] })) as Record<
-        string,
-        ThreadStatus
-      >
-    )[threadId];
+  const status = statusOf;
   const KEY = "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh";
 
   test("keeps its last Change's pull request, read by branch with no checkout, until it merges", async () => {
@@ -2327,32 +2362,11 @@ describe("a thread whose worktree is gone", () => {
   );
 
   test("a second fork without a PR makes recovery ambiguous", async () => {
-    const world = twoHosts();
-    const repo = { owner: "smsunarto", name: "bb-plugins" };
-    const branch = "scott/route-gh";
-    world.projects = [
-      { id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" },
-    ];
-    for (const [host, owner] of [
-      ["host-a", "alice"],
-      ["host-b", "bob"],
-    ] as const) {
-      const path = world.hosts[host]!.workspace!.path;
-      world.hosts[host]!.workspace = workspace(path, { github: { repo, headOwner: owner } });
-    }
-    world.pullRequests[branch] = [{ ...PR, headRepositoryOwner: { login: "alice" } }];
-    world.threads["thread-c"] = {
-      hostId: "host-b",
-      path: "/gone",
-      removed: true,
-      branchName: branch,
-    };
-    const { harness } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    const { harness } = await start(forkAmbiguityWorld());
+    await refresh(harness, "thread-a", "thread-b");
     expect(await status(harness, "thread-a")).toMatchObject({ pullRequest: { number: 482 } });
     expect(await status(harness, "thread-b")).toMatchObject({ line: "Pushed, no pull request" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+    await refresh(harness, "thread-c");
     expect(await status(harness, "thread-c")).toEqual({ state: "none" });
   });
 
@@ -3850,6 +3864,62 @@ const ZSH_COMMITS = [
   { id: "abc122", subject: "Add the plugin list", createdAt: null, conflicted: false },
 ];
 
+const ARRIVAL_TAGS = [
+  PAGE_SOURCES_TAG,
+  hostTag("host-a"),
+  changeTag(KEY as ChangeKey),
+  changeTag(PATH_KEY),
+  guideTag(PATH_KEY),
+] as const;
+
+function addGitBranch(world: World): Branch {
+  const git = branch({
+    name: "scott/git",
+    head: "abc456",
+    remote: null,
+    status: "unpushed",
+    push: "push",
+    ahead: 1,
+  });
+  world.hosts["host-a"]!.checkouts![DOTFILES]!.stacks.push({
+    key: git.name,
+    branches: [git],
+    assigned: [],
+  });
+  return git;
+}
+
+const savePathDraft = (
+  instance: Harness,
+  id: string,
+  line: number,
+  body = "Keep it lazy.",
+  head = "abc123",
+  key: string = PATH_KEY,
+) =>
+  instance.behavior.callRpc("saveDraft", {
+    key,
+    draft: {
+      id,
+      anchor: { path: "src/a.ts", line, startLine: null, side: "RIGHT", head },
+      body,
+      replyTo: null,
+    },
+  });
+
+function seedBusyGuides(bb: Parameters<typeof openStore>[0], threadIds: readonly string[]) {
+  const store = openStore(bb);
+  const claimed: string[] = [];
+  for (const threadId of threadIds) {
+    const key = `gh:acme/api:acme:${threadId}` as ChangeKey;
+    if (store.claimGuide(key, Date.now(), false, null)) {
+      claimed.push(threadId);
+      store.putGuide(key, { ...store.guide(key)!, threadId });
+    }
+  }
+  return { store, claimed };
+}
+
 /** The dotfiles branch with a target, as a card showed it once and then left the screen. */
 async function namedOnce(world = elsewhere()) {
   const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
@@ -3864,10 +3934,8 @@ async function namedOnce(world = elsewhere()) {
   world.hosts["host-a"]!.patches = { "src/a.ts": "@@ -1 +1 @@\n-lazy = false\n+lazy = true" };
   const shownOnce = await shown(world, at(DOTFILES));
   shownOnce.stop();
-  const detail = async (harness = shownOnce.harness) =>
-    ((await harness.behavior.callRpc("changeDetail", { keys: [PATH_KEY] })) as any)[PATH_KEY];
-  const reads = (tag = changeTag(PATH_KEY)) =>
-    shownOnce.invalidations().filter((each) => each === tag).length;
+  const detail = (harness = shownOnce.harness) => detailOf(harness, PATH_KEY);
+  const reads = (tag = changeTag(PATH_KEY)) => tagCount(shownOnce.harness, tag);
   return { world, ...shownOnce, detail, reads };
 }
 
@@ -4348,15 +4416,11 @@ describe("work a card names by checkout", () => {
 
 describe("a branch review once a thread works in its checkout", () => {
   test("a path Change no thread works in starts no guide and says why; once one works there, the branch has one review", async () => {
-    const { world, harness, invalidations } = await namedOnce();
-    const guideOf = async (key: string) =>
-      ((await harness.behavior.callRpc("guideForChange", { keys: [key] })) as any)[key];
-    const detailOf = async (key: string) =>
-      ((await harness.behavior.callRpc("changeDetail", { keys: [key] })) as any)[key];
-    const count = (tag: string) => invalidations().filter((each) => each === tag).length;
+    const { world, harness } = await namedOnce();
+    const count = (tag: string) => tagCount(harness, tag);
     const noThread = expect.stringContaining(`No thread works in ${DOTFILES}`);
     // As the page reads it, before anything opens it.
-    expect(await guideOf(PATH_KEY)).toMatchObject({
+    expect(await guideOf(harness, PATH_KEY)).toMatchObject({
       state: "none",
       problem: { kind: "unavailable", detail: noThread },
     });
@@ -4372,26 +4436,26 @@ describe("a branch review once a thread works in its checkout", () => {
       message: noThread,
     });
     expect(world.spawned ?? []).toEqual([]);
-    expect((await detailOf(PATH_KEY)).listed).toBeUndefined();
+    expect((await detailOf(harness, PATH_KEY)).listed).toBeUndefined();
     // A thread is placed there, its checkout read already stored by the card.
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     const before = [count(guideTag(PATH_KEY)), count(changeTag(PATH_KEY))];
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     expect([count(guideTag(PATH_KEY)), count(changeTag(PATH_KEY))]).toEqual([
       before[0]! + 1,
       before[1]! + 1,
     ]);
     // The path review links to the listed Change, which the checkout's thread has.
-    expect(await detailOf(PATH_KEY)).toMatchObject({ state: "change", listed: KEY });
-    expect(await detailOf(KEY)).toMatchObject({
+    expect(await detailOf(harness, PATH_KEY)).toMatchObject({ state: "change", listed: KEY });
+    expect(await detailOf(harness, KEY)).toMatchObject({
       state: "change",
       revision: { head: "abc123", source: { kind: "host", path: DOTFILES } },
     });
     // The open review's guide started on the thread's arrival: the listed Change's, the branch's one.
     const handedOver = expect.stringContaining(`A thread works in ${DOTFILES} now`);
-    expect((await guideOf(KEY)).state).toBe("running");
-    expect(await guideOf(PATH_KEY)).toMatchObject({
+    expect((await guideOf(harness, KEY)).state).toBe("running");
+    expect(await guideOf(harness, PATH_KEY)).toMatchObject({
       state: "none",
       problem: { kind: "unavailable", detail: handedOver },
     });
@@ -4400,11 +4464,9 @@ describe("a branch review once a thread works in its checkout", () => {
     await harness.behavior.callRpc("openGuide", { key: KEY });
     await harness.behavior.callRpc("rewriteGuide", { key: PATH_KEY });
     await vi.waitFor(() =>
-      expect(
-        (world.spawned ?? []).filter((each: any) => each.pluginMetadata?.kind === "guide"),
-      ).toMatchObject([{ pluginMetadata: { changeKey: KEY } }]),
+      expect(spawnedGuides(world)).toMatchObject([{ pluginMetadata: { changeKey: KEY } }]),
     );
-    expect((await guideOf(PATH_KEY)).state).toBe("none");
+    expect((await guideOf(harness, PATH_KEY)).state).toBe("none");
     // Review with bb runs on the listed Change too, not on the path.
     expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toEqual({
       ok: false,
@@ -4422,10 +4484,9 @@ describe("a branch review once a thread works in its checkout", () => {
   });
 
   test("a thread leaving the checkout tells the path review and the cards naming it", async () => {
-    const { world, harness, invalidations, read, detail: shownOnce } = await namedOnce();
+    const { world, harness, read, detail: shownOnce } = await namedOnce();
     // The review was shown once, so its reader's cache is told.
     expect((await shownOnce()).state).toBe("change");
-    const count = (tag: string) => invalidations().filter((each) => each === tag).length;
     const tags = [
       guideTag(PATH_KEY),
       changeTag(PATH_KEY),
@@ -4439,45 +4500,36 @@ describe("a branch review once a thread works in its checkout", () => {
     ];
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    let before = tags.map(count);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    let before = tagCounts(harness, tags);
+    await refresh(harness, "thread-d");
     // Arriving: the card can open the listed Change's review now.
-    expect(tags.map(count)).toEqual(before.map((each) => each + 1));
+    expect(tagCounts(harness, tags)).toEqual(before.map((each) => each + 1));
     expect((await read()).reviewable).toBe(true);
     // Leaving: its worktree is removed, with nothing read.
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES, removed: true };
-    before = tags.map(count);
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    expect(tags.map(count)).toEqual(before.map((each) => each + 1));
+    before = tagCounts(harness, tags);
+    await refresh(harness, "thread-d");
+    expect(tagCounts(harness, tags)).toEqual(before.map((each) => each + 1));
     // Back, then deleted in bb: it leaves the checkout as well.
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     expect((await read()).reviewable).toBe(true);
-    before = tags.map(count);
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-d" }),
-    } as never);
-    expect(tags.map(count)).toEqual(before.map((each) => each + 1));
+    before = tagCounts(harness, tags);
+    await emitDeleted(harness, "thread-d");
+    expect(tagCounts(harness, tags)).toEqual(before.map((each) => each + 1));
     expect((await read()).reviewable).toBe(false);
-    const guide = ((await harness.behavior.callRpc("guideForChange", { keys: [PATH_KEY] })) as any)[
-      PATH_KEY
-    ];
-    expect(guide.problem).toMatchObject({
+    expect((await guideOf(harness, PATH_KEY)).problem).toMatchObject({
       kind: "unavailable",
       detail: expect.stringContaining(`No thread works in ${DOTFILES}`),
     });
-    const detail = ((await harness.behavior.callRpc("changeDetail", { keys: [PATH_KEY] })) as any)[
-      PATH_KEY
-    ];
+    const detail = await detailOf(harness, PATH_KEY);
     expect(detail.state).toBe("change");
     expect(detail.listed).toBeUndefined();
     // The card's own thread deleted: its card says so, told though its checkout is read the same.
     const card = checkoutWorkTag(at(DOTFILES));
-    const told = count(card);
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-a" }),
-    } as never);
-    expect(count(card)).toBe(told + 1);
+    const told = tagCount(harness, card);
+    await emitDeleted(harness, "thread-a");
+    expect(tagCount(harness, card)).toBe(told + 1);
     expect((await read()).row).toEqual({ state: "none", reason: "This thread was deleted." });
     // Leaving opened no guide on the path review.
     expect(world.spawned ?? []).toEqual([]);
@@ -4487,17 +4539,8 @@ describe("a branch review once a thread works in its checkout", () => {
     const { world, harness } = await namedOnce();
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    for (const id of ["d-1", "d-2", "d-3"])
-      await harness.behavior.callRpc("saveDraft", {
-        key: PATH_KEY,
-        draft: {
-          id,
-          anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc123" },
-          body: `Comment ${id}.`,
-          replyTo: null,
-        },
-      });
+    await refresh(harness, "thread-d");
+    for (const id of ["d-1", "d-2", "d-3"]) await savePathDraft(harness, id, 1, `Comment ${id}.`);
     // The thread in the checkout, on the branch, is offered; the opener works elsewhere.
     const { targets } = (await harness.behavior.callRpc("agentTargets", {
       key: PATH_KEY,
@@ -4561,35 +4604,27 @@ describe("a branch review once a thread works in its checkout", () => {
   });
 
   test("a range read that times out backs the checkout's settle off rather than reading every minute", async () => {
-    const { world, harness, hostCalls, invalidations } = await namedOnce();
+    const { world, harness, hostCalls } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
-    await harness.behavior.callRpc("saveDraft", {
-      key: PATH_KEY,
-      draft: {
-        id: "d-1",
-        anchor: { path: "src/a.ts", line: 5, startLine: null, side: "RIGHT", head: "abc123" },
-        body: "Keep it lazy.",
-        replyTo: null,
-      },
-    });
+    await savePathDraft(harness, "d-1", 5);
     const host = world.hosts["host-a"]!;
     const checkout = host.checkouts![DOTFILES]!;
     host.rangeHung = true;
     checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
     const ranges = hostCalls("range").length;
-    const told = () => invalidations().filter((tag) => tag === reviewTag(PATH_KEY)).length;
-    const fanned = () => invalidations().filter((tag) => tag === changeTag(PATH_KEY)).length;
-    const toldBefore = told();
-    const fannedBefore = fanned();
+    const toldBefore = tagCount(harness, reviewTag(PATH_KEY));
+    const fannedBefore = tagCount(harness, changeTag(PATH_KEY));
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     // Its settles try again in the background, 1, 2 then 4 minutes apart; the next waits 8.
     const timedOut = hostCalls("range").length - ranges;
     expect(timedOut).toBe(4);
     // Nothing moved, so the review's items were never told to read again.
-    expect(told()).toBe(toldBefore);
+    expect(tagCount(harness, reviewTag(PATH_KEY))).toBe(toldBefore);
     // The new head, then for each timed-out read the checkout marked away and read back: no more.
-    expect(fanned() - fannedBefore).toBeLessThanOrEqual(1 + 2 * timedOut);
+    expect(tagCount(harness, changeTag(PATH_KEY)) - fannedBefore).toBeLessThanOrEqual(
+      1 + 2 * timedOut,
+    );
     // The host answers again: the next background try settles the draft, with no Try again.
     host.rangeHung = false;
     host.patches = {
@@ -4597,9 +4632,7 @@ describe("a branch review once a thread works in its checkout", () => {
         "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n-lazy = false\n+lazy = true\n+eager = false\n",
     };
     await vi.advanceTimersByTimeAsync(8 * 60_000);
-    const after = (
-      (await harness.behavior.callRpc("reviewForChange", { keys: [PATH_KEY] })) as any
-    )[PATH_KEY];
+    const after = await reviewOf(harness, PATH_KEY);
     expect(after.drafts.map((draft: any) => [draft.anchor.line, draft.anchor.head])).toEqual([
       [6, "abc999"],
     ]);
@@ -4609,19 +4642,9 @@ describe("a branch review once a thread works in its checkout", () => {
     await vi.advanceTimersByTimeAsync(70_000);
     host.rangeHung = false;
     // ...but a draft the reader writes now settles the others at once.
-    await harness.behavior.callRpc("saveDraft", {
-      key: PATH_KEY,
-      draft: {
-        id: "d-2",
-        anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abcaaa" },
-        body: "And here.",
-        replyTo: null,
-      },
-    });
+    await savePathDraft(harness, "d-2", 1, "And here.", "abcaaa");
     await vi.advanceTimersByTimeAsync(1);
-    const later = (
-      (await harness.behavior.callRpc("reviewForChange", { keys: [PATH_KEY] })) as any
-    )[PATH_KEY];
+    const later = await reviewOf(harness, PATH_KEY);
     expect(later.drafts.map((draft: any) => [draft.id, draft.anchor.head])).toEqual([
       ["d-1", "abcaaa"],
       ["d-2", "abcaaa"],
@@ -4636,9 +4659,7 @@ describe("a branch review once a thread works in its checkout", () => {
     host.rangeHung = false;
     await harness.behavior.callRpc("refreshChange", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1);
-    const retried = (
-      (await harness.behavior.callRpc("reviewForChange", { keys: [PATH_KEY] })) as any
-    )[PATH_KEY];
+    const retried = await reviewOf(harness, PATH_KEY);
     expect(retried.drafts.find((draft: any) => draft.id === "d-1").anchor.head).toBe("abcbbb");
     review();
   });
@@ -4647,26 +4668,16 @@ describe("a branch review once a thread works in its checkout", () => {
     vi.useFakeTimers();
     const world = elsewhere();
     const { harness } = await start(world);
-    const guideOf = async (key: string) =>
-      ((await harness.behavior.callRpc("guideForChange", { keys: [key] })) as any)[key];
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     await harness.behavior.callRpc("openGuide", { key: PATH_KEY });
     // Nothing read: the path review shows nothing it could run.
-    expect(await guideOf(PATH_KEY)).toMatchObject({
+    expect(await guideOf(harness, PATH_KEY)).toMatchObject({
       state: "none",
       problem: { kind: "unavailable", detail: expect.stringContaining(`bb has no read of`) },
     });
     // A new thread has no checkout to start in yet: the send fails, saying why.
-    await harness.behavior.callRpc("saveDraft", {
-      key: PATH_KEY,
-      draft: {
-        id: "d-1",
-        anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc123" },
-        body: "Keep it lazy.",
-        replyTo: null,
-      },
-    });
+    await savePathDraft(harness, "d-1", 1);
     expect(
       await harness.behavior.callRpc("sendBatch", {
         key: PATH_KEY,
@@ -4686,12 +4697,10 @@ describe("a branch review once a thread works in its checkout", () => {
     expect(world.spawned ?? []).toEqual([]);
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    await vi.waitFor(async () => expect((await guideOf(KEY)).state).toBe("running"));
-    expect((await guideOf(PATH_KEY)).state).toBe("none");
-    expect(
-      (world.spawned ?? []).filter((each: any) => each.pluginMetadata?.kind === "guide"),
-    ).toMatchObject([{ pluginMetadata: { changeKey: KEY } }]);
+    await refresh(harness, "thread-d");
+    await vi.waitFor(async () => expect((await guideOf(harness, KEY)).state).toBe("running"));
+    expect((await guideOf(harness, PATH_KEY)).state).toBe("none");
+    expect(spawnedGuides(world)).toMatchObject([{ pluginMetadata: { changeKey: KEY } }]);
     review();
   });
 
@@ -4701,8 +4710,6 @@ describe("a branch review once a thread works in its checkout", () => {
     const harness = await restart();
     const host = world.hosts["host-a"]!;
     host.delayMs = 60;
-    const guideOf = async (key: string) =>
-      ((await harness.behavior.callRpc("guideForChange", { keys: [key] })) as any)[key];
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(10);
     // Read but not seen this lifetime: still being read, so nothing runs yet.
@@ -4711,12 +4718,12 @@ describe("a branch review once a thread works in its checkout", () => {
       problem: { kind: "unavailable", detail: `bb is still reading ${DOTFILES}.` },
     });
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    const refreshed = harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    const refreshed = refresh(harness, "thread-d");
     await vi.advanceTimersByTimeAsync(500);
     await refreshed;
     await vi.advanceTimersByTimeAsync(500);
-    expect((await guideOf(KEY)).state).toBe("running");
-    expect((await guideOf(PATH_KEY)).state).toBe("none");
+    expect((await guideOf(harness, KEY)).state).toBe("running");
+    expect((await guideOf(harness, PATH_KEY)).state).toBe("none");
     await harness.behavior.callRpc("openGuide", { key: KEY });
     expect(
       (world.spawned ?? []).filter((each: any) => each.pluginMetadata?.kind === "guide"),
@@ -4873,15 +4880,7 @@ describe("a branch review once a thread works in its checkout", () => {
     const { world, harness, hostCalls, restart } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
-    await harness.behavior.callRpc("saveDraft", {
-      key: PATH_KEY,
-      draft: {
-        id: "d-1",
-        anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc123" },
-        body: "Keep it lazy.",
-        replyTo: null,
-      },
-    });
+    await savePathDraft(harness, "d-1", 1);
     const host = world.hosts["host-a"]!;
     const checkout = host.checkouts![DOTFILES]!;
     host.rangeHung = true;
@@ -4910,11 +4909,12 @@ describe("a branch review once a thread works in its checkout", () => {
     world.threads["thread-e"] = { hostId: "host-a", path: COPY };
     const { harness, detail } = await namedOnce(world);
     vi.useRealTimers();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
+    await refresh(harness, "thread-e");
     // The branch's pull request key resolves through the copy...
-    expect(
-      ((await harness.behavior.callRpc("changeDetail", { keys: [KEY] })) as any)[KEY],
-    ).toMatchObject({ state: "change", revision: { source: { kind: "host", path: COPY } } });
+    expect(await detailOf(harness, KEY)).toMatchObject({
+      state: "change",
+      revision: { source: { kind: "host", path: COPY } },
+    });
     // ...but no thread works in the checkout the path review names.
     expect((await detail()).listed).toBeUndefined();
     const noThread = expect.stringContaining(`No thread works in ${DOTFILES}`);
@@ -4922,30 +4922,27 @@ describe("a branch review once a thread works in its checkout", () => {
       ok: false,
       message: noThread,
     });
-    expect(
-      ((await harness.behavior.callRpc("guideForChange", { keys: [PATH_KEY] })) as any)[PATH_KEY]
-        .problem,
-    ).toMatchObject({ kind: "unavailable", detail: noThread });
+    expect((await guideOf(harness, PATH_KEY)).problem).toMatchObject({
+      kind: "unavailable",
+      detail: noThread,
+    });
   });
 
   test("a review open before its checkout was read this lifetime is told when a card reads it", async () => {
     vi.useFakeTimers();
-    const { harness, invalidations } = await start(elsewhere());
-    const detail = async () =>
-      ((await harness.behavior.callRpc("changeDetail", { keys: [PATH_KEY] })) as any)[PATH_KEY];
+    const { harness } = await start(elsewhere());
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await detail()).toMatchObject({
+    expect(await detailOf(harness, PATH_KEY)).toMatchObject({
       state: "missing",
       problem: { detail: expect.stringContaining(`bb has no read of ${DOTFILES}`) },
     });
-    const told = () => invalidations().filter((tag) => tag === changeTag(PATH_KEY)).length;
-    const before = told();
+    const before = tagCount(harness, changeTag(PATH_KEY));
     const card = harness.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
     await vi.advanceTimersByTimeAsync(1_000);
     // Told as the host's first thread arrives, and again as the card's read stores the checkout.
-    expect(told()).toBe(before + 2);
-    expect((await detail()).state).toBe("change");
+    expect(tagCount(harness, changeTag(PATH_KEY))).toBe(before + 2);
+    expect((await detailOf(harness, PATH_KEY)).state).toBe("change");
     card();
     review();
   });
@@ -4992,13 +4989,14 @@ describe("a branch review once a thread works in its checkout", () => {
     const { harness, stop } = await shown(world, at(BARE));
     stop();
     vi.useRealTimers();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-w" });
+    await refresh(harness, "thread-w");
     const key = pathChangeKey({ hostId: "host-a", path: BARE, branch: "scott/bare" });
     // It reads as a path key, but the placement table resolves it.
     expect(parsePathChangeKey(key)).not.toBeNull();
-    expect(
-      ((await harness.behavior.callRpc("changeDetail", { keys: [key] })) as any)[key],
-    ).toMatchObject({ state: "change", revision: { source: { kind: "host", path: WORKTREE } } });
+    expect(await detailOf(harness, key)).toMatchObject({
+      state: "change",
+      revision: { source: { kind: "host", path: WORKTREE } },
+    });
     // The worktree's thread writes its guide: nothing says no thread works at the bare path.
     expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
       state: "running",
@@ -5013,15 +5011,7 @@ describe("a branch review once a thread works in its checkout", () => {
     stop();
     vi.useRealTimers();
     const key = pathChangeKey({ hostId: "host-a", path: odd, branch: "scott/zsh" });
-    await harness.behavior.callRpc("saveDraft", {
-      key,
-      draft: {
-        id: "d-1",
-        anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc123" },
-        body: "Keep it lazy.",
-        replyTo: null,
-      },
-    });
+    await savePathDraft(harness, "d-1", 1, "Keep it lazy.", "abc123", key);
     expect(
       await harness.behavior.callRpc("sendBatch", {
         key,
@@ -5046,9 +5036,8 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     const { world, harness, restart, bb } = await namedOnce();
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    const guides = () =>
-      (world.spawned ?? []).filter((each: any) => each.pluginMetadata?.kind === "guide");
+    await refresh(harness, "thread-d");
+    const guideKeys = () => spawnedGuides(world).map((each: any) => each.pluginMetadata.changeKey);
     // A failed row, as BBP-189 stored one on the path key while a thread worked there.
     openStore(bb).putGuide(PATH_KEY, {
       state: "failed",
@@ -5062,22 +5051,18 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     });
     // Files marked viewed there stay marked behind the hand-over.
     openStore(bb).setViewed(PATH_KEY, "src/a.ts", "blob-a", true);
-    const guideOf = async (key: string) =>
-      ((await harness.behavior.callRpc("guideForChange", { keys: [key] })) as any)[key];
     const handedOver = {
       state: "none",
       problem: { kind: "unavailable", detail: expect.stringContaining("A thread works in") },
     };
-    expect(await guideOf(PATH_KEY)).toMatchObject(handedOver);
-    expect((await guideOf(PATH_KEY)).viewed).toHaveLength(1);
+    expect(await guideOf(harness, PATH_KEY)).toMatchObject(handedOver);
+    expect((await guideOf(harness, PATH_KEY)).viewed).toHaveLength(1);
     // Try again from the path review runs the listed Change's guide and still shows the hand-over.
     expect(await harness.behavior.callRpc("rewriteGuide", { key: PATH_KEY })).toMatchObject(
       handedOver,
     );
-    expect((await guideOf(KEY)).state).toBe("running");
-    await vi.waitFor(() =>
-      expect(guides().map((each: any) => each.pluginMetadata.changeKey)).toEqual([KEY]),
-    );
+    expect((await guideOf(harness, KEY)).state).toBe("running");
+    await vi.waitFor(() => expect(guideKeys()).toEqual([KEY]));
     // A run left waiting on the path key: after a restart the listed Change's runs instead.
     const store = openStore(bb);
     store.putGuide(KEY as ChangeKey, {
@@ -5089,157 +5074,126 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     const next = await restart();
     next.runService("guides");
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(guides().map((each: any) => each.pluginMetadata.changeKey)).not.toContain(PATH_KEY);
+    expect(guideKeys()).not.toContain(PATH_KEY);
     // Still being read after the restart: no guide of its own either way.
-    expect(
-      ((await next.behavior.callRpc("guideForChange", { keys: [PATH_KEY] })) as any)[PATH_KEY],
-    ).toMatchObject({ state: "none", problem: { kind: "unavailable" } });
+    expect(await guideOf(next, PATH_KEY)).toMatchObject({
+      state: "none",
+      problem: { kind: "unavailable" },
+    });
   });
 
   test("a run left waiting on a path Change, met unread after a restart, reads the checkout and starts the listed Change's", async () => {
     const { world, harness, restart, bb } = await namedOnce();
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     expect(openStore(bb).claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
     const next = await restart();
     next.runService("guides");
-    const guides = () =>
-      (world.spawned ?? []).filter((each: any) => each.pluginMetadata?.kind === "guide");
     await vi.waitFor(() =>
-      expect(guides().map((each: any) => each.pluginMetadata.changeKey)).toEqual([KEY]),
+      expect(spawnedGuides(world).map((each: any) => each.pluginMetadata.changeKey)).toEqual([KEY]),
     );
-    expect(
-      ((await next.behavior.callRpc("guideForChange", { keys: [PATH_KEY] })) as any)[PATH_KEY],
-    ).toMatchObject({
+    expect(await guideOf(next, PATH_KEY)).toMatchObject({
       state: "none",
       problem: { kind: "unavailable", detail: expect.stringContaining("A thread works in") },
     });
   });
 
   test("a path review hears when its host's first thread arrives or its last leaves, wherever on the host", async () => {
-    const { world, harness, invalidations, detail } = await namedOnce();
+    const { world, harness, detail } = await namedOnce();
     vi.useRealTimers();
     // A path review on the other host hears none of host-a's moves.
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    await refresh(harness, "thread-b");
     const OTHER = pathChangeKey({
       hostId: "host-b",
       path: "/home/scott/bb-plugins",
       branch: "scott/route-gh",
     });
-    await harness.behavior.callRpc("changeDetail", { keys: [OTHER] });
-    const count = () =>
-      [changeTag(PATH_KEY), guideTag(PATH_KEY), changeTag(OTHER)].map(
-        (tag) => invalidations().filter((each) => each === tag).length,
-      );
+    await detailOf(harness, OTHER);
+    const tags = [changeTag(PATH_KEY), guideTag(PATH_KEY), changeTag(OTHER)];
+    const count = () => tagCounts(harness, tags);
     expect((await detail()).state).toBe("change");
     let before = count();
     // A second thread at the host's checkout, then the host's one thread moving within it: not told.
     world.threads["thread-e"] = { hostId: "host-a", path: "/Users/scott/bb-plugins" };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
+    await refresh(harness, "thread-e");
     world.threads["thread-e"] = {
       hostId: "host-a",
       path: "/Users/scott/bb-plugins",
       removed: true,
     };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
+    await refresh(harness, "thread-e");
     world.threads["thread-a"] = { hostId: "host-a", path: "/Users/scott/elsewhere" };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     expect(count()).toEqual(before);
     world.threads["thread-a"] = { hostId: "host-a", path: "/Users/scott/bb-plugins" };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     // thread-a, host-a's only thread, works in another checkout.
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-a" }),
-    } as never);
+    await emitDeleted(harness, "thread-a");
     expect((await detail()).state).not.toBe("change");
     expect(count()).toEqual([before[0]! + 1, before[1]! + 1, before[2]]);
     before = count();
     world.threads["thread-f"] = { hostId: "host-a", path: "/Users/scott/bb-plugins" };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-f" });
+    await refresh(harness, "thread-f");
     expect((await detail()).state).toBe("change");
     expect(count()).toEqual([before[0]! + 1, before[1]! + 1, before[2]]);
     // The host's first thread at the path review's own checkout: told once, as bb lists it.
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-f" }),
-    } as never);
+    await emitDeleted(harness, "thread-f");
     before = count();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     expect(count()).toEqual([before[0]! + 1, before[1]! + 1, before[2]]);
   });
 
   test("a thread arriving with a path review open and the checkout moved reads it once; the host's list hears at the move and from the read, each other reader once", async () => {
-    const { world, harness, invalidations, hostCalls } = await namedOnce();
+    const { world, harness } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
     checkout.uncommitted = [{ path: "notes.txt", kind: "added", staged: false } as never];
-    const tags = [
-      PAGE_SOURCES_TAG,
-      hostTag("host-a"),
-      changeTag(KEY as ChangeKey),
-      changeTag(PATH_KEY),
-      guideTag(PATH_KEY),
-    ];
-    const count = () => tags.map((tag) => invalidations().filter((each) => each === tag).length);
-    const reads = () =>
-      hostCalls("workspace").filter((call) => (call.input as { path?: string }).path === DOTFILES)
-        .length;
+    const count = () => tagCounts(harness, ARRIVAL_TAGS);
+    const reads = () => workspaceReadCount(harness, DOTFILES);
     const before = [count(), reads()] as const;
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     await new Promise((resolve) => setTimeout(resolve, 50));
     // The host's list hears twice: as bb lists the checkout, then from the read that moved it.
     expect(count()).toEqual(before[0].map((each, index) => each + (index === 1 ? 2 : 1)));
     expect(reads() - before[1]).toBe(1);
-    expect(
-      ((await harness.behavior.callRpc("guideForChange", { keys: [KEY] })) as any)[KEY].state,
-    ).toBe("running");
+    expect((await guideOf(harness, KEY)).state).toBe("running");
     review();
   });
 
   test("a thread arriving with a path review open and the checkout unchanged tells each reader once the read ends, and starts the listed guide", async () => {
-    const { world, harness, invalidations } = await namedOnce();
+    const { world, harness } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     world.hosts["host-a"]!.delayMs = 200;
     const tags = [changeTag(PATH_KEY), guideTag(PATH_KEY)];
-    const count = () => tags.map((tag) => invalidations().filter((each) => each === tag).length);
-    const before = count();
+    const before = tagCounts(harness, tags);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     // The read found nothing new, so told nobody: the arrival tells the review once.
-    await vi.waitFor(() => expect(count()).toEqual(before.map((each) => each + 1)));
     await vi.waitFor(() =>
-      expect(
-        (world.spawned ?? [])
-          .filter((each: any) => each.pluginMetadata?.kind === "guide")
-          .map((each: any) => each.pluginMetadata.changeKey),
-      ).toEqual([KEY]),
+      expect(tagCounts(harness, tags)).toEqual(before.map((each) => each + 1)),
+    );
+    await vi.waitFor(() =>
+      expect(spawnedGuides(world).map((each: any) => each.pluginMetadata.changeKey)).toEqual([KEY]),
     );
     review();
   });
 
   test("a first thread arriving at a path review's checkout tells the page's hosts at once, and its Changes once the read ends, though the host hangs", async () => {
-    const { world, harness, invalidations } = await namedOnce();
+    const { world, harness } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
-    const tags = [
-      PAGE_SOURCES_TAG,
-      hostTag("host-a"),
-      changeTag(KEY as ChangeKey),
-      changeTag(PATH_KEY),
-      guideTag(PATH_KEY),
-    ];
-    const count = () => tags.map((tag) => invalidations().filter((each) => each === tag).length);
-    const before = count();
-    const told = () => count().map((each, index) => each - before[index]!);
+    const before = tagCounts(harness, ARRIVAL_TAGS);
+    const told = () => tagCounts(harness, ARRIVAL_TAGS).map((each, index) => each - before[index]!);
     world.hosts["host-a"]!.hung = true;
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    const pending = harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    const pending = refresh(harness, "thread-d");
     await vi.advanceTimersByTimeAsync(100);
     expect(told()).toEqual([1, 1, 0, 0, 0]);
     const hosts = (await harness.behavior.callRpc("checkoutHosts", {})) as any;
@@ -5252,30 +5206,27 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
   });
 
   test("a thread leaving tells its readers at once, without waiting on a read of the checkout", async () => {
-    const { world, harness, invalidations } = await namedOnce();
+    const { world, harness } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     await new Promise((resolve) => setTimeout(resolve, 20));
-    const told = () => invalidations().filter((tag) => tag === changeTag(PATH_KEY)).length;
-    const before = told();
+    const before = tagCount(harness, changeTag(PATH_KEY));
     world.hosts["host-a"]!.hung = true;
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-d" }),
-    } as never);
-    expect(told()).toBe(before + 1);
+    await emitDeleted(harness, "thread-d");
+    expect(tagCount(harness, changeTag(PATH_KEY))).toBe(before + 1);
     review();
   });
 
   test("a listed Change's send tray hears a second thread leave its checkout", async () => {
-    const { world, harness, invalidations } = await namedOnce();
+    const { world, harness } = await namedOnce();
     vi.useRealTimers();
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
     world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
+    await refresh(harness, "thread-d");
+    await refresh(harness, "thread-e");
     const targets = async () =>
       (
         (await harness.behavior.callRpc("agentTargets", { key: KEY })) as {
@@ -5289,35 +5240,55 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     expect(
       sourceControlContract.agentTargets.tags!({ key: KEY } as never, undefined as never),
     ).toContain(tag);
-    const before = invalidations().filter((each) => each === tag).length;
+    const before = tagCount(harness, tag);
     world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES, removed: true };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
-    expect(invalidations().filter((each) => each === tag).length).toBe(before + 1);
+    await refresh(harness, "thread-e");
+    expect(tagCount(harness, tag)).toBe(before + 1);
     expect(await targets()).toEqual(["thread-d"]);
   });
 
   test("a deleted thread's card says it was deleted, though it had no checkout left", async () => {
-    const { world, harness, invalidations, read } = await namedOnce();
+    const { world, harness, read } = await namedOnce();
     vi.useRealTimers();
     const card = checkoutWorkTag(at(DOTFILES));
-    const cardTold = () => invalidations().filter((tag) => tag === card).length;
-    const moved = cardTold();
+    const moved = tagCount(harness, card);
     world.threads["thread-a"] = {
       hostId: "host-a",
       path: "/Users/scott/bb-plugins",
       removed: true,
     };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     // The card names the thread, not its checkout: told as the thread leaves its own.
     expect((await read()).row.state).toBe("none");
-    expect(cardTold()).toBe(moved + 1);
-    const before = cardTold();
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-a" }),
-    } as never);
+    expect(tagCount(harness, card)).toBe(moved + 1);
+    const before = tagCount(harness, card);
+    await emitDeleted(harness, "thread-a");
     expect((await read()).row).toEqual({ state: "none", reason: "This thread was deleted." });
-    expect(invalidations().filter((tag) => tag === card).length).toBe(before + 1);
+    expect(tagCount(harness, card)).toBe(before + 1);
   });
+
+  const seedPendingPathDraft = (
+    store: ReturnType<typeof openStore>,
+    id: string,
+    head: string,
+    side: "LEFT" | "RIGHT" = "RIGHT",
+  ) =>
+    store.putDraft(PATH_KEY, {
+      id,
+      anchor: { path: "src/a.ts", line: 1, startLine: null, side, head },
+      body: `Comment ${id}.`,
+      replyTo: null,
+      state: "pending",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+
+  const hangRangeAtHead = (world: World, head = "abc999") => {
+    const host = world.hosts["host-a"]!;
+    host.rangeHung = true;
+    const checkout = host.checkouts![DOTFILES]!;
+    checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head };
+  };
 
   test("a settle stops at the first head it cannot read: one range read per try", async () => {
     const { world, harness, hostCalls, bb } = await namedOnce();
@@ -5325,23 +5296,9 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     await vi.advanceTimersByTimeAsync(1_000);
     // Two drafts, at two heads behind the Change's, stored as they were written then.
     const store = openStore(bb);
-    for (const [id, head] of [
-      ["d-1", "abc000"],
-      ["d-2", "abc111"],
-    ] as const)
-      store.putDraft(PATH_KEY, {
-        id,
-        anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head },
-        body: `Comment ${id}.`,
-        replyTo: null,
-        state: "pending",
-        createdAt: 1,
-        updatedAt: 1,
-      });
-    const host = world.hosts["host-a"]!;
-    host.rangeHung = true;
-    const checkout = host.checkouts![DOTFILES]!;
-    checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
+    seedPendingPathDraft(store, "d-1", "abc000");
+    seedPendingPathDraft(store, "d-2", "abc111");
+    hangRangeAtHead(world);
     const ranges = hostCalls("range").length;
     await vi.advanceTimersByTimeAsync(90_000);
     expect(hostCalls("range").length - ranges).toBe(1);
@@ -5352,19 +5309,8 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     const { world, harness, hostCalls, bb } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
-    openStore(bb).putDraft(PATH_KEY, {
-      id: "d-1",
-      anchor: { path: "src/a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc000" },
-      body: "Comment d-1.",
-      replyTo: null,
-      state: "pending",
-      createdAt: 1,
-      updatedAt: 1,
-    });
-    const host = world.hosts["host-a"]!;
-    host.rangeHung = true;
-    const checkout = host.checkouts![DOTFILES]!;
-    checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
+    seedPendingPathDraft(openStore(bb), "d-1", "abc000");
+    hangRangeAtHead(world);
     const ranges = () => hostCalls("range").length;
     const start = ranges();
     for (let tick = 0; tick < 70 && ranges() === start; tick++)
@@ -5390,21 +5336,8 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     const store = openStore(bb);
-    const put = (id: string, side: "LEFT" | "RIGHT", head: string) =>
-      store.putDraft(PATH_KEY, {
-        id,
-        anchor: { path: "src/a.ts", line: 1, startLine: null, side, head },
-        body: `Comment ${id}.`,
-        replyTo: null,
-        state: "pending",
-        createdAt: 1,
-        updatedAt: 1,
-      });
-    const host = world.hosts["host-a"]!;
-    host.rangeHung = true;
-    const checkout = host.checkouts![DOTFILES]!;
-    checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
-    put("d-1", "RIGHT", "abc000");
+    hangRangeAtHead(world);
+    seedPendingPathDraft(store, "d-1", "abc000", "RIGHT");
     const ranges = () => hostCalls("range").length;
     const start = ranges();
     // The next minute's read finds d-1 behind: one range read, away; the checkout waits a minute.
@@ -5413,27 +5346,11 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     await vi.advanceTimersByTimeAsync(11_000);
     // A draft on the old side only settles with nothing read; then a line on the new side is away again.
     store.dropDraft(PATH_KEY, "d-1");
-    put("d-2", "LEFT", "abc000");
-    await harness.behavior.callRpc("saveDraft", {
-      key: PATH_KEY,
-      draft: {
-        id: "d-3",
-        anchor: { path: "src/a.ts", line: 2, startLine: null, side: "RIGHT", head: "abc999" },
-        body: "Now.",
-        replyTo: null,
-      },
-    });
+    seedPendingPathDraft(store, "d-2", "abc000", "LEFT");
+    await savePathDraft(harness, "d-3", 2, "Now.", "abc999");
     await vi.advanceTimersByTimeAsync(1);
-    put("d-4", "RIGHT", "abc000");
-    await harness.behavior.callRpc("saveDraft", {
-      key: PATH_KEY,
-      draft: {
-        id: "d-5",
-        anchor: { path: "src/a.ts", line: 2, startLine: null, side: "RIGHT", head: "abc999" },
-        body: "Again.",
-        replyTo: null,
-      },
-    });
+    seedPendingPathDraft(store, "d-4", "abc000", "RIGHT");
+    await savePathDraft(harness, "d-5", 2, "Again.", "abc999");
     await vi.advanceTimersByTimeAsync(11_000);
     const away = ranges();
     // Not reset by the settle with nothing to read: the wait doubled to two minutes.
@@ -5444,15 +5361,6 @@ describe("who hears a thread arrive at a path review's checkout or leave it", ()
     review();
   });
 });
-
-/** A promise the test settles by hand. */
-function held() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 /**
  * DOTFILES as a bare repository whose `scott/zsh` is checked out in a linked
@@ -5484,17 +5392,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
   for (const open of [1, 2])
     test(`a thread arriving at an unchanged checkout with ${open} path review(s) open reads it once, and their guides start from that read`, async () => {
       const world = elsewhere();
-      const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
-      const git = branch({
-        name: "scott/git",
-        head: "abc456",
-        remote: null,
-        status: "unpushed",
-        push: "push",
-        ahead: 1,
-      });
-      checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
-      const { harness, hostCalls } = await namedOnce(world);
+      const git = addGitBranch(world);
+      const { harness } = await namedOnce(world);
       const paths = [
         PATH_KEY,
         pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: git.name }),
@@ -5506,21 +5405,17 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       await vi.advanceTimersByTimeAsync(1_000);
       vi.useRealTimers();
       world.hosts["host-a"]!.delayMs = 200;
-      const reads = () =>
-        hostCalls("workspace").filter((call) => (call.input as { path?: string }).path === DOTFILES)
-          .length;
-      const before = reads();
+      const before = workspaceReadCount(harness, DOTFILES);
       world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      await refresh(harness, "thread-d");
       await vi.waitFor(() =>
         expect(
-          (world.spawned ?? [])
-            .filter((each: any) => each.pluginMetadata?.kind === "guide")
+          spawnedGuides(world)
             .map((each: any) => each.pluginMetadata.changeKey)
             .toSorted(),
         ).toEqual(listed),
       );
-      expect(reads() - before).toBe(1);
+      expect(workspaceReadCount(harness, DOTFILES) - before).toBe(1);
       for (const stop of reviews) stop();
     });
 
@@ -5529,24 +5424,17 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
-    const store = openStore(bb);
-    for (const threadId of ["busy-1", "busy-2"]) {
-      const key = `gh:acme/api:acme:${threadId}` as ChangeKey;
-      expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
-      store.putGuide(key, { ...store.guide(key)!, threadId });
-    }
+    const { store, claimed } = seedBusyGuides(bb, ["busy-1", "busy-2"]);
+    expect(claimed).toEqual(["busy-1", "busy-2"]);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     await vi.waitFor(() => expect(store.guide(KEY as ChangeKey)?.state).toBe("running"));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(world.spawned ?? []).toEqual([]);
     // A commit lands while the run waits; no reader has read it yet.
     const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
     checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "busy-1" }),
-      lastAssistantText: "Done.",
-    } as never);
+    await emitIdle(harness, "busy-1", "Done.");
     await vi.waitFor(() =>
       expect(world.spawned ?? []).toMatchObject([
         { pluginMetadata: { kind: "guide", changeKey: KEY, revision: "abc999" } },
@@ -5557,16 +5445,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
 
   test("an arrival that claims runs for several path reviews while both slots are taken resolves the waiting runs once", async () => {
     const world = elsewhere();
-    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
-    const git = branch({
-      name: "scott/git",
-      head: "abc456",
-      remote: null,
-      status: "unpushed",
-      push: "push",
-      ahead: 1,
-    });
-    checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
+    const git = addGitBranch(world);
     const { harness, bb } = await namedOnce(world);
     const reviews = [
       PATH_KEY,
@@ -5574,17 +5453,13 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     ].map((key) => harness.behavior.experimental_watchRpc("changeDetail", { key }));
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
-    const store = openStore(bb);
-    for (const threadId of ["busy-1", "busy-2"]) {
-      const key = `gh:acme/api:acme:${threadId}` as ChangeKey;
-      expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
-      store.putGuide(key, { ...store.guide(key)!, threadId });
-    }
+    const { store, claimed } = seedBusyGuides(bb, ["busy-1", "busy-2"]);
+    expect(claimed).toEqual(["busy-1", "busy-2"]);
     const waiting = Array.from({ length: 4 }, (_, n) => `gh:acme/api:acme:wait-${n}` as ChangeKey);
     for (const key of waiting) expect(store.claimGuide(key, Date.now(), false, null)).toBe(true);
     const asked = runsAtCalls.length;
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     const listed = [KEY, "gh:smsunarto/dotfiles:smsunarto:scott/git"];
     await vi.waitFor(() =>
       expect(listed.map((key) => store.guide(key as ChangeKey)?.state)).toEqual([
@@ -5599,96 +5474,81 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     for (const stop of reviews) stop();
   });
 
-  test("a second thread arriving at a checkout already read as having no branch checked out tells each reader once per move", async () => {
-    const { world, harness, invalidations } = await namedOnce();
-    const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
-    await vi.advanceTimersByTimeAsync(1_000);
-    vi.useRealTimers();
-    world.hosts["host-a"]!.detachedPaths = [DOTFILES];
-    world.threads["thread-x"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-x" });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const tags = [
-      PAGE_SOURCES_TAG,
-      hostTag("host-a"),
-      changeTag(KEY as ChangeKey),
-      changeTag(PATH_KEY),
-      guideTag(PATH_KEY),
-    ];
-    const count = () => tags.map((tag) => invalidations().filter((each) => each === tag).length);
-    const before = count();
-    world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    // Two moves: the arrival, and the read clearing the thread. Each tells the page's hosts at
-    // once; the checkout's Changes hear once, from the clear, not again when the read ends.
-    expect(count().map((each, index) => each - before[index]!)).toEqual([2, 2, 1, 1, 1]);
-    review();
-  });
-
-  test("a second thread arriving at a checkout already read as no repository tells each reader once per move", async () => {
-    const { world, harness, invalidations } = await namedOnce();
-    const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
-    await vi.advanceTimersByTimeAsync(1_000);
-    vi.useRealTimers();
-    world.hosts["host-a"]!.checkouts![DOTFILES] = null;
-    world.threads["thread-x"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-x" });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const tags = [PAGE_SOURCES_TAG, hostTag("host-a"), changeTag(PATH_KEY), guideTag(PATH_KEY)];
-    const count = () => tags.map((tag) => invalidations().filter((each) => each === tag).length);
-    const before = count();
-    world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(count().map((each, index) => each - before[index]!)).toEqual([2, 2, 1, 1]);
-    review();
-  });
+  test.each([
+    {
+      label: "having no branch checked out",
+      breakCheckout: (world: World) => {
+        world.hosts["host-a"]!.detachedPaths = [DOTFILES];
+      },
+      tags: ARRIVAL_TAGS,
+      expected: [2, 2, 1, 1, 1],
+    },
+    {
+      label: "no repository",
+      breakCheckout: (world: World) => {
+        world.hosts["host-a"]!.checkouts![DOTFILES] = null;
+      },
+      tags: [PAGE_SOURCES_TAG, hostTag("host-a"), changeTag(PATH_KEY), guideTag(PATH_KEY)],
+      expected: [2, 2, 1, 1],
+    },
+  ])(
+    "a second thread arriving at a checkout already read as $label tells each reader once per move",
+    async ({ breakCheckout, tags, expected }) => {
+      const { world, harness } = await namedOnce();
+      const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+      breakCheckout(world);
+      world.threads["thread-x"] = { hostId: "host-a", path: DOTFILES };
+      await refresh(harness, "thread-x");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const before = tagCounts(harness, tags);
+      world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES };
+      await refresh(harness, "thread-e");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      // Two moves: the arrival, and the read clearing the thread. Each tells the page's hosts at
+      // once; the checkout's Changes hear once, from the clear, not again when the read ends.
+      expect(tagCounts(harness, tags).map((each, index) => each - before[index]!)).toEqual(
+        expected,
+      );
+      review();
+    },
+  );
 
   test("a thread arriving, deleted, and another arriving within one read tells each reader once per move", async () => {
-    const { world, harness, invalidations } = await namedOnce();
+    const { world, harness } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     world.hosts["host-a"]!.delayMs = 200;
-    const tags = [
-      PAGE_SOURCES_TAG,
-      hostTag("host-a"),
-      changeTag(KEY as ChangeKey),
-      changeTag(PATH_KEY),
-      guideTag(PATH_KEY),
-    ];
-    const count = () => tags.map((tag) => invalidations().filter((each) => each === tag).length);
-    const before = count();
+    const before = tagCounts(harness, ARRIVAL_TAGS);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    const first = harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    const first = refresh(harness, "thread-d");
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-d" }),
-    } as never);
+    await emitDeleted(harness, "thread-d");
     await new Promise((resolve) => setTimeout(resolve, 30));
     world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES };
-    const second = harness.behavior.callRpc("refreshThread", { threadId: "thread-e" });
+    const second = refresh(harness, "thread-e");
     await Promise.all([first, second]);
     await new Promise((resolve) => setTimeout(resolve, 400));
     // Three moves. The page's hosts hear each at once; the checkout's Changes hear the departure
     // at once and the last arrival once the read ends, and not the first arrival, which left.
-    expect(count().map((each, index) => each - before[index]!)).toEqual([3, 3, 2, 2, 2]);
+    expect(tagCounts(harness, ARRIVAL_TAGS).map((each, index) => each - before[index]!)).toEqual([
+      3, 3, 2, 2, 2,
+    ]);
     review();
   });
 
   test("a deleted thread that worked in a checkout tells its cards once", async () => {
-    const { harness, invalidations, read } = await namedOnce();
+    const { harness, read } = await namedOnce();
     vi.useRealTimers();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     const card = checkoutWorkTag(at(DOTFILES));
-    const before = invalidations().filter((tag) => tag === card).length;
+    const before = tagCount(harness, card);
     const lookups = cardLookups.length;
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-a" }),
-    } as never);
+    await emitDeleted(harness, "thread-a");
     expect((await read()).row).toEqual({ state: "none", reason: "This thread was deleted." });
-    expect(invalidations().filter((tag) => tag === card).length).toBe(before + 1);
+    expect(tagCount(harness, card)).toBe(before + 1);
     // Its cards are looked up once: leaving the checkout finds them, and the delete adds no scan.
     expect(cardLookups.slice(lookups)).toEqual(["thread-a"]);
   });
@@ -5703,13 +5563,13 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     copy.path = first;
     host.checkouts![first] = copy;
     world.threads["thread-first"] = { hostId: "host-a", path: first };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-first" });
+    await refresh(harness, "thread-first");
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await new Promise((resolve) => setTimeout(resolve, 50));
     // A commits; then a thread arrives at clone B, whose read says nothing of A.
     copy.stacks[0]!.branches[0]!.head = "abc999";
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     await vi.waitFor(() => expect(world.spawned ?? []).toHaveLength(1));
     expect(world.spawned![0]!.pluginMetadata).toMatchObject({ changeKey: KEY, revision: "abc999" });
     review();
@@ -5718,18 +5578,17 @@ describe("an arrival's read of a path review's checkout, and the moves around it
   test("a run claimed on arrival takes a free slot at once, from the arrival's read, while another run's start is slow", async () => {
     const { world, harness, bb, checkout } = await namedOnce();
     vi.useRealTimers();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    await refresh(harness, "thread-b");
     const prior = (await checkout("thread-b")).key!;
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const store = openStore(bb);
-    expect(store.claimGuide(prior, Date.now(), false, null)).toBe(true);
+    expect(openStore(bb).claimGuide(prior, Date.now(), false, null)).toBe(true);
     // The earlier run's start reads a slow host; a slot stays free behind it.
     world.hosts["host-b"]!.delayMs = 800;
     harness.runService("guides");
     await new Promise((resolve) => setTimeout(resolve, 70));
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     // It waits on nothing: it spawns at the read's head while the earlier start still reads.
     await vi.waitFor(() =>
       expect(
@@ -5744,22 +5603,18 @@ describe("an arrival's read of a path review's checkout, and the moves around it
   });
 
   test("a run claimed on arrival starts alongside an older waiting run, not behind its slow start", async () => {
-    const { world, harness, bb, checkout, hostCalls } = await namedOnce();
+    const { world, harness, bb, checkout } = await namedOnce();
     vi.useRealTimers();
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    await refresh(harness, "thread-b");
     const prior = (await checkout("thread-b")).key!;
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
     await new Promise((resolve) => setTimeout(resolve, 100));
     // An older run waits with no pass running yet; its start reads a slow host.
-    const store = openStore(bb);
-    expect(store.claimGuide(prior, Date.now(), false, null)).toBe(true);
+    expect(openStore(bb).claimGuide(prior, Date.now(), false, null)).toBe(true);
     world.hosts["host-b"]!.delayMs = 800;
-    const reads = () =>
-      hostCalls("workspace").filter((call) => (call.input as { path?: string }).path === DOTFILES)
-        .length;
-    const before = reads();
+    const before = workspaceReadCount(harness, DOTFILES);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     // Both take a slot in one pass and start together: the arrival's run spawns first.
     await vi.waitFor(() =>
       expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toEqual([
@@ -5767,7 +5622,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       ]),
     );
     expect(world.spawned![0]!.pluginMetadata).toMatchObject({ revision: "abc123" });
-    expect(reads() - before).toBe(1);
+    expect(workspaceReadCount(harness, DOTFILES) - before).toBe(1);
     await vi.waitFor(() => expect(world.spawned).toHaveLength(2), { timeout: 4_000 });
     review();
   });
@@ -5775,28 +5630,16 @@ describe("an arrival's read of a path review's checkout, and the moves around it
   test("two guides from one arrival start together, so a slow first spawn holds up neither the other nor its read", async () => {
     const world = elsewhere();
     world.firstSpawnMs = 1_000;
-    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
-    const git = branch({
-      name: "scott/git",
-      head: "abc456",
-      remote: null,
-      status: "unpushed",
-      push: "push",
-      ahead: 1,
-    });
-    checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
-    const { harness, hostCalls } = await namedOnce(world);
+    const git = addGitBranch(world);
+    const { harness } = await namedOnce(world);
     const keys = [PATH_KEY, pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: git.name })];
     const reviews = keys.map((key) =>
       harness.behavior.experimental_watchRpc("changeDetail", { key }),
     );
     await vi.advanceTimersByTimeAsync(1_000);
-    const reads = () =>
-      hostCalls("workspace").filter((call) => (call.input as { path?: string }).path === DOTFILES)
-        .length;
-    const before = reads();
+    const before = workspaceReadCount(harness, DOTFILES);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    const arrived = harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    const arrived = refresh(harness, "thread-d");
     await vi.advanceTimersByTimeAsync(100);
     await arrived;
     // Both spawned within 100 ms, though the first spawn answers only after a second.
@@ -5808,22 +5651,14 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       ["gh:smsunarto/dotfiles:smsunarto:scott/git", "abc456"],
       [KEY, "abc123"],
     ]);
-    expect(reads() - before).toBe(1);
+    expect(workspaceReadCount(harness, DOTFILES) - before).toBe(1);
     for (const stop of reviews) stop();
   });
 
   test("of two guides from one arrival, the one that waits for a slot reads its checkout when it starts", async () => {
     const world = elsewhere();
     const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
-    const git = branch({
-      name: "scott/git",
-      head: "abc456",
-      remote: null,
-      status: "unpushed",
-      push: "push",
-      ahead: 1,
-    });
-    checkout.stacks.push({ key: git.name, branches: [git], assigned: [] });
+    const git = addGitBranch(world);
     const { harness, bb } = await namedOnce(world);
     const keys = [PATH_KEY, pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: git.name })];
     const reviews = keys.map((key) =>
@@ -5832,42 +5667,31 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     // One slot held by another run.
-    const store = openStore(bb);
-    const busy = "gh:acme/api:acme:busy" as ChangeKey;
-    expect(store.claimGuide(busy, Date.now(), false, null)).toBe(true);
-    store.putGuide(busy, { ...store.guide(busy)!, threadId: "busy-1" });
+    expect(seedBusyGuides(bb, ["busy-1"]).claimed).toEqual(["busy-1"]);
     world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+    await refresh(harness, "thread-d");
     await vi.waitFor(() => expect(world.spawned ?? []).toHaveLength(1));
     const first = (world.spawned![0]!.pluginMetadata as { changeKey: string }).changeKey;
     const waiting = first === KEY ? git : checkout.stacks[0]!.branches[0]!;
     // The waiting run's branch moves; then the slot frees.
     waiting.head = "abc999";
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "busy-1" }),
-      lastAssistantText: "Done.",
-    } as never);
+    await emitIdle(harness, "busy-1", "Done.");
     await vi.waitFor(() => expect(world.spawned ?? []).toHaveLength(2));
     expect(world.spawned![1]!.pluginMetadata).toMatchObject({ revision: "abc999" });
     for (const stop of reviews) stop();
   });
 
   test("a host's path reviews hear nothing of a new thread arriving at, or leaving, a second checkout there", async () => {
-    const { world, harness, invalidations, detail } = await namedOnce();
+    const { world, harness, detail } = await namedOnce();
     vi.useRealTimers();
     expect((await detail()).state).toBe("change");
-    const count = () =>
-      [changeTag(PATH_KEY), guideTag(PATH_KEY)].map(
-        (tag) => invalidations().filter((each) => each === tag).length,
-      );
-    const before = count();
+    const tags = [changeTag(PATH_KEY), guideTag(PATH_KEY)];
+    const before = tagCounts(harness, tags);
     // thread-a keeps its checkout on host-a; thread-g is the first in another.
     world.threads["thread-g"] = { hostId: "host-a", path: "/Users/scott/elsewhere" };
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-g" });
-    await harness.behavior.emitThreadEvent("thread.deleted", {
-      thread: makeThreadResponse({ id: "thread-g" }),
-    } as never);
-    expect(count()).toEqual(before);
+    await refresh(harness, "thread-g");
+    await emitDeleted(harness, "thread-g");
+    expect(tagCounts(harness, tags)).toEqual(before);
   });
 
   describe("runs an earlier version left on path Changes", () => {
@@ -5877,7 +5701,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       const { bb, restart } = await namedOnce(world);
       leave(openStore(bb));
       const next = await restart();
-      const spawn = held();
+      const spawn = deferred<void>();
       let spawns = 0;
       next.sdk.stub("threads.spawn", async (args: any) => {
         if (args.pluginMetadata.changeKey === PATH_KEY) {
@@ -5890,16 +5714,14 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       await vi.advanceTimersByTimeAsync(100);
       // A thread in the worktree lists the branch; the next scan gives the run a slot.
       world.threads["thread-d"] = { hostId: "host-a", path: work };
-      const placed = next.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      const placed = refresh(next, "thread-d");
       await vi.advanceTimersByTimeAsync(100);
       await placed;
       await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:unrelated" });
       await vi.advanceTimersByTimeAsync(100);
       expect(spawns).toBe(1);
       // The thread leaves while the spawn is pending, and the recovery read returns.
-      await next.behavior.emitThreadEvent("thread.deleted", {
-        thread: makeThreadResponse({ id: "thread-d" }),
-      } as never);
+      await emitDeleted(next, "thread-d");
       await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
       expect(next.store.guide(PATH_KEY)).toMatchObject({ state: "running", threadId: null });
       spawn.resolve();
@@ -5919,7 +5741,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       });
       const { harness, bb, restart, checkout } = await namedOnce(world);
       vi.useRealTimers();
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+      await refresh(harness, "thread-b");
       const busy = (await checkout("thread-b")).key!;
       const busier = busy.replace(/:[^:]+$/, ":scott/other") as ChangeKey;
       const store = openStore(bb);
@@ -5929,7 +5751,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       vi.useFakeTimers();
       const next = await restart();
       // Both slots go to starts whose spawns are held, then fail.
-      const spawns = [held(), held()];
+      const spawns = [deferred<void>(), deferred<void>()];
       const starts: string[] = [];
       next.sdk.stub("threads.spawn", async (args: any) => {
         const key = args.pluginMetadata.changeKey;
@@ -5944,7 +5766,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       expect(starts.toSorted()).toEqual([busy, busier].toSorted());
       const place = async (threadId: string) => {
         world.threads[threadId] = { hostId: "host-a", path: work };
-        const placed = next.behavior.callRpc("refreshThread", { threadId });
+        const placed = refresh(next, threadId);
         await vi.advanceTimersByTimeAsync(100);
         await placed;
       };
@@ -5952,9 +5774,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       await place("thread-d");
       await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:unrelated" });
       await vi.advanceTimersByTimeAsync(100);
-      await next.behavior.emitThreadEvent("thread.deleted", {
-        thread: makeThreadResponse({ id: "thread-d" }),
-      } as never);
+      await emitDeleted(next, "thread-d");
       await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
       expect(next.store.guide(PATH_KEY)?.state).toBe("failed");
       // Another thread arrives with the review closed, and both slots free.
@@ -5983,16 +5803,14 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       const next = await restart();
       next.runService("guides");
       await vi.advanceTimersByTimeAsync(30_000);
-      const reads = next.inspection.experimental_hostRpcCalls.filter(
-        (call) =>
-          call.method === "workspace" && (call.input as { path?: string }).path === DOTFILES,
-      );
-      expect(reads).toHaveLength(1);
+      expect(workspaceReadCount(next, DOTFILES)).toBe(1);
       // Each branch is gone from the checkout, so each run says so rather than waiting.
-      const views = (await next.behavior.callRpc("guideForChange", {
-        keys: [pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: "retired-0" })],
-      })) as Record<string, GuideView>;
-      expect(Object.values(views)[0]).toMatchObject({ problem: { kind: "unavailable" } });
+      expect(
+        await guideOf(
+          next,
+          pathChangeKey({ hostId: "host-a", path: DOTFILES, branch: "retired-0" }),
+        ),
+      ).toMatchObject({ problem: { kind: "unavailable" } });
       // Every run settled from that read: another restart finds none waiting, so reads nothing.
       const after = await restart();
       after.runService("guides");
@@ -6006,7 +5824,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       const { world, harness, restart, bb } = await namedOnce();
       vi.useRealTimers();
       world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
+      await refresh(harness, "thread-d");
       expect(openStore(bb).claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
       world.hosts["host-a"]!.delayMs = 200;
       const next = await restart();
@@ -6014,10 +5832,6 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       // claim's scan settles the path run before the recovery read's own end.
       const review = next.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
       next.runService("guides");
-      const told = () =>
-        next.inspection.experimental_rpcInvalidations
-          .flatMap((tags) => tags ?? [])
-          .filter((tag) => tag === guideTag(PATH_KEY)).length;
       await vi.waitFor(() =>
         expect((world.spawned ?? []).map((each: any) => each.pluginMetadata?.changeKey)).toEqual([
           KEY,
@@ -6026,7 +5840,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       await new Promise((resolve) => setTimeout(resolve, 300));
       // Told twice: once as the read lands on the review, once as the run hands over. Not a third
       // time when the recovery read ends: the run it was read for is settled already.
-      expect(told()).toBe(2);
+      expect(tagCount(next, guideTag(PATH_KEY))).toBe(2);
       review();
     });
 
@@ -6050,27 +5864,21 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       const next = await restart();
       next.runService("guides");
       await vi.advanceTimersByTimeAsync(100);
-      const reads = () =>
-        next.inspection.experimental_hostRpcCalls.filter(
-          (call) =>
-            call.method === "workspace" && (call.input as { path?: string }).path === DOTFILES,
-        ).length;
-      expect(reads()).toBe(0);
+      expect(workspaceReadCount(next, DOTFILES)).toBe(0);
       // A card reads DOTFILES, and the next pass settles its run: no thread works there.
       const stop = next.behavior.experimental_watchRpc("workAtCheckout", { key: at(DOTFILES) });
       await vi.advanceTimersByTimeAsync(200);
       stop();
-      expect(reads()).toBe(1);
+      expect(workspaceReadCount(next, DOTFILES)).toBe(1);
       await next.behavior.callRpc("openGuide", { key: "gh:acme/api:acme:another" });
       await vi.advanceTimersByTimeAsync(200);
-      const told = () =>
-        next.inspection.experimental_rpcInvalidations
-          .flatMap((tags) => tags ?? [])
-          .filter((tag) => tag === guideTag(PATH_KEY)).length;
-      const before = told();
+      const before = tagCount(next, guideTag(PATH_KEY));
       // The hung reads give up and free their turns: the queued checkout is not read, nor told again.
       await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 1_000);
-      expect([reads(), told() - before]).toEqual([1, 0]);
+      expect([
+        workspaceReadCount(next, DOTFILES),
+        tagCount(next, guideTag(PATH_KEY)) - before,
+      ]).toEqual([1, 0]);
     });
 
     test("a run queued for recovery that another pass settled starts no guide when a thread arrives before its turn", async () => {
@@ -6093,7 +5901,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       await vi.advanceTimersByTimeAsync(100);
       // A thread arrives with the review closed, then the hung reads give up.
       world.threads["new-arrival"] = { hostId: "host-a", path: DOTFILES };
-      const arrived = next.behavior.callRpc("refreshThread", { threadId: "new-arrival" });
+      const arrived = refresh(next, "new-arrival");
       await vi.advanceTimersByTimeAsync(1_000);
       await arrived;
       await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS + 100);
@@ -6103,7 +5911,7 @@ describe("an arrival's read of a path review's checkout, and the moves around it
     test("after a restart, hung recovery reads on one host hold up neither an ordinary start, another host's recovery, nor the next checkout's turn", async () => {
       const { world, harness, restart, bb, checkout } = await namedOnce();
       vi.useRealTimers();
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+      await refresh(harness, "thread-b");
       const store = openStore(bb);
       const route = (await checkout("thread-b")).key!;
       const saved = store.local("host-a", DOTFILES);
@@ -6172,8 +5980,8 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       const { world, harness, restart, bb, checkout } = await namedOnce();
       vi.useRealTimers();
       world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+      await refresh(harness, "thread-d");
+      await refresh(harness, "thread-b");
       const store = openStore(bb);
       // The older run, left on the path key; then a run on host-b's Change.
       expect(store.claimGuide(PATH_KEY, Date.now() - 1_000, false, null)).toBe(true);
@@ -6183,46 +5991,35 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       vi.useFakeTimers();
       const next = await restart();
       next.runService("guides");
-      const guides = () =>
-        (world.spawned ?? [])
-          .filter((each: any) => each.pluginMetadata?.kind === "guide")
-          .map((each: any) => each.pluginMetadata.changeKey);
+      const guideKeys = () =>
+        spawnedGuides(world).map((each: any) => each.pluginMetadata.changeKey);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(guides()).toEqual([route]);
+      expect(guideKeys()).toEqual([route]);
       // More passes of the pump while the path read hangs: the row still settles once.
-      const pathTold = () =>
-        next.inspection.experimental_rpcInvalidations
-          .flatMap((tags) => tags ?? [])
-          .filter((tag) => tag === guideTag(PATH_KEY)).length;
-      const before = pathTold();
+      const before = tagCount(next, guideTag(PATH_KEY));
       next.runService("guides");
       next.runService("guides");
       await vi.advanceTimersByTimeAsync(1_000);
       // The path read gives up at its deadline; the listed Change's run starts from it, not after another.
       await vi.advanceTimersByTimeAsync(WORKSPACE_DEADLINE_MS);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(guides()).toEqual([route, KEY]);
+      expect(guideKeys()).toEqual([route, KEY]);
       // Told once, as the row hands over: no second pass settles it again.
-      expect(pathTold() - before).toBe(1);
+      expect(tagCount(next, guideTag(PATH_KEY)) - before).toBe(1);
     });
 
     test("a run left on a path Change whose checkout was read earlier hands over to a run that reads it first", async () => {
       const { world, harness, bb } = await namedOnce();
       vi.useRealTimers();
       world.threads["thread-d"] = { hostId: "host-a", path: DOTFILES };
-      await harness.behavior.callRpc("refreshThread", { threadId: "thread-d" });
-      const store = openStore(bb);
-      const busy = "gh:acme/api:acme:busy" as ChangeKey;
-      expect(store.claimGuide(busy, Date.now(), false, null)).toBe(true);
-      store.putGuide(busy, { ...store.guide(busy)!, threadId: "busy-1" });
+      await refresh(harness, "thread-d");
+      const { store, claimed } = seedBusyGuides(bb, ["busy-1"]);
+      expect(claimed).toEqual(["busy-1"]);
       expect(store.claimGuide(PATH_KEY, Date.now(), false, null)).toBe(true);
       // A commit lands after the last read; then the pump runs, as when a slot frees.
       const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
       checkout.stacks[0]!.branches[0] = { ...checkout.stacks[0]!.branches[0]!, head: "abc999" };
-      await harness.behavior.emitThreadEvent("thread.idle", {
-        thread: makeThreadResponse({ id: "busy-1" }),
-        lastAssistantText: "Done.",
-      } as never);
+      await emitIdle(harness, "busy-1", "Done.");
       await vi.waitFor(() =>
         expect(world.spawned ?? []).toMatchObject([
           { pluginMetadata: { kind: "guide", changeKey: KEY, revision: "abc999" } },
@@ -6234,16 +6031,21 @@ describe("an arrival's read of a path review's checkout, and the moves around it
 
 describe("guided diff", () => {
   const blob = (tag: string) => tag.repeat(40);
-  const file = (path: string, tag: string) => ({
-    path,
-    kind: "modified",
-    previousPath: null,
-    additions: 2,
-    deletions: 1,
-    binary: false,
-    blob: blob(tag),
-  });
+  const file = (path: string, tag: string) => makeChangeFile(path, { blob: blob(tag) });
   const keyOf = (n: number) => `gh:smsunarto/bb-plugins:smsunarto:scott/g${n}`;
+  const pushHead = (world: World, head: string, files?: ChangeFile[]) => {
+    const host = world.hosts.h1!;
+    const next = branch({
+      name: "scott/g1",
+      head,
+      remote: { ref: "origin/scott/g1", name: "scott/g1" },
+    });
+    host.workspace = {
+      ...host.workspace,
+      stacks: [{ key: next.name, branches: [next], assigned: [] }],
+    };
+    if (files !== undefined) host.files = files;
+  };
 
   /** `count` hosts, each with one thread on its own branch `scott/g<n>`, so `count` Changes. */
   function changes(count: number): World {
@@ -6277,14 +6079,6 @@ describe("guided diff", () => {
     return { world, ...started };
   }
 
-  type Harness = Awaited<ReturnType<typeof start>>["harness"];
-  const guideOf = async (harness: Harness, key: string) =>
-    (
-      (await harness.behavior.callRpc("guideForChange", { keys: [key] })) as Record<
-        string,
-        GuideView
-      >
-    )[key]!;
   const write = (
     harness: Harness,
     threadId: string,
@@ -6454,10 +6248,7 @@ describe("guided diff", () => {
     const key = keyOf(1);
     await harness.behavior.callRpc("openGuide", { key });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: world.spawned![0]!.id }),
-      lastAssistantText: "Quota reached.",
-    } as never);
+    await emitIdle(harness, world.spawned![0]!.id, "Quota reached.");
     expect(await guideOf(harness, key)).toMatchObject({ state: "failed", revision: "c0ffee" });
     // The same head: opening again does not retry.
     expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
@@ -6465,17 +6256,8 @@ describe("guided diff", () => {
     });
     expect(world.spawned).toHaveLength(1);
 
-    const host = world.hosts.h1!;
-    const next = branch({
-      name: "scott/g1",
-      head: "d00d1e",
-      remote: { ref: "origin/scott/g1", name: "scott/g1" },
-    });
-    host.workspace = {
-      ...host.workspace,
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
-    };
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    pushHead(world, "d00d1e");
+    await refresh(harness, "t1");
     await Promise.all([
       harness.behavior.callRpc("openGuide", { key }),
       harness.behavior.callRpc("openGuide", { key }),
@@ -6497,25 +6279,13 @@ describe("guided diff", () => {
     await harness.behavior.callRpc("openGuide", { key });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
     // A commit lands while the run reads c0ffee; the claim is held, so the open starts nothing.
-    const host = world.hosts.h1!;
-    const next = branch({
-      name: "scott/g1",
-      head: "d00d1e",
-      remote: { ref: "origin/scott/g1", name: "scott/g1" },
-    });
-    host.workspace = {
-      ...host.workspace,
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
-    };
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    pushHead(world, "d00d1e");
+    await refresh(harness, "t1");
     expect(await harness.behavior.callRpc("openGuide", { key })).toMatchObject({
       phase: "writing",
     });
     // The run stops without a guide: it stays failed with its reason; the server starts nothing.
-    await harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: world.spawned![0]!.id }),
-      lastAssistantText: "Quota reached.",
-    } as never);
+    await emitIdle(harness, world.spawned![0]!.id, "Quota reached.");
     expect(await guideOf(harness, key)).toMatchObject({
       state: "failed",
       revision: "c0ffee",
@@ -6535,7 +6305,7 @@ describe("guided diff", () => {
     const world = changes(1);
     world.hosts.h1!.files = [];
     const { harness } = await start(world);
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    await refresh(harness, "t1");
     const key = keyOf(1);
     await harness.behavior.callRpc("openGuide", { key });
     await vi.waitFor(async () =>
@@ -6554,18 +6324,8 @@ describe("guided diff", () => {
     expect(world.spawned ?? []).toEqual([]);
 
     // A commit with files: the next open writes a guide for it.
-    const host = world.hosts.h1!;
-    const next = branch({
-      name: "scott/g1",
-      head: "d00d1e",
-      remote: { ref: "origin/scott/g1", name: "scott/g1" },
-    });
-    host.workspace = {
-      ...host.workspace,
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
-    };
-    host.files = [file("src/a.ts", "a")];
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
+    pushHead(world, "d00d1e", [file("src/a.ts", "a")]);
+    await refresh(harness, "t1");
     await harness.behavior.callRpc("openGuide", { key });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
   });
@@ -6621,16 +6381,7 @@ describe("guided diff", () => {
   test("a run is given the head the checkout has now, not the last one stored", async () => {
     const { world, harness } = await opened(1);
     // The branch moved since the server last read it, and nothing has read it again.
-    const host = world.hosts.h1!;
-    const next = branch({
-      name: "scott/g1",
-      head: "d00d1e",
-      remote: { ref: "origin/scott/g1", name: "scott/g1" },
-    });
-    host.workspace = {
-      ...host.workspace,
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
-    };
+    pushHead(world, "d00d1e");
     await harness.behavior.callRpc("openGuide", { key: keyOf(1) });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
     expect(world.spawned![0]!.pluginMetadata).toMatchObject({ revision: "d00d1e" });
@@ -6640,14 +6391,10 @@ describe("guided diff", () => {
   test("with its host away and no pull request, a checkout's Change keeps its last revision, files, guide and marks", async () => {
     const { world, harness } = await opened(1);
     const key = keyOf(1);
-    const detailOf = async () =>
-      (
-        (await harness.behavior.callRpc("changeDetail", { keys: [key] })) as Record<
-          string,
-          { revision: ReviewRevision | null; problem: unknown }
-        >
-      )[key]!;
-    const before = await detailOf();
+    const before = await detailOf<{ revision: ReviewRevision | null; problem: unknown }>(
+      harness,
+      key,
+    );
     await harness.behavior.callRpc("changeFiles", { key, revision: before.revision });
     await harness.behavior.callRpc("openGuide", { key });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
@@ -6662,8 +6409,11 @@ describe("guided diff", () => {
     });
 
     world.hosts.h1!.online = false;
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
-    const after = await detailOf();
+    await refresh(harness, "t1");
+    const after = await detailOf<{ revision: ReviewRevision | null; problem: unknown }>(
+      harness,
+      key,
+    );
     expect(after.problem).toMatchObject({ kind: "host-offline" });
     expect(after.revision).toEqual(before.revision);
     expect(
@@ -6699,21 +6449,19 @@ describe("guided diff", () => {
       const store = openStore(bb);
       for (const n of [1, 2, 3])
         expect(store.claimGuide(keyOf(n) as ChangeKey, n, false, null)).toBe(true);
-      let open = () => {};
-      let reached = () => {};
-      const gate = new Promise<void>((resolve) => (open = resolve));
-      const held = new Promise<void>((resolve) => (reached = resolve));
+      const gate = deferred();
+      const reached = deferred();
       harness.sdk.stub("threads.spawn", async (args: any) => {
         const key = args.pluginMetadata.changeKey;
         if (key === keyOf(2)) {
-          reached();
-          await gate;
+          reached.resolve();
+          await gate.promise;
         }
         (world.spawned ??= []).push({ id: key, ...args });
         return makeThreadResponse({ id: key, status: "active" } as never);
       });
       harness.runService("guides");
-      await held;
+      await reached.promise;
       try {
         await vi.waitFor(() => expect(store.guide(keyOf(1) as ChangeKey)?.state).toBe("none"));
         await vi.waitFor(
@@ -6721,7 +6469,7 @@ describe("guided diff", () => {
           { timeout: 500 },
         );
       } finally {
-        open();
+        gate.resolve();
       }
       await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
     });
@@ -6815,24 +6563,13 @@ describe("guided diff", () => {
     expect((await guideOf(harness, key)).viewed).toHaveLength(2);
 
     // A commit changes a.ts and adds c.ts.
-    const host = world.hosts.h1!;
-    const next = branch({
-      name: "scott/g1",
-      head: "d00d1e",
-      remote: { ref: "origin/scott/g1", name: "scott/g1" },
-    });
-    host.workspace = {
-      ...host.workspace,
-      stacks: [{ key: next.name, branches: [next], assigned: [] }],
-    };
-    host.files = [file("src/a.ts", "c"), file("src/b.ts", "b"), file("src/c.ts", "d")];
-    await harness.behavior.callRpc("refreshThread", { threadId: "t1" });
-    const detail = (
-      (await harness.behavior.callRpc("changeDetail", { keys: [key] })) as Record<
-        string,
-        { revision: ReviewRevision }
-      >
-    )[key]!;
+    pushHead(world, "d00d1e", [
+      file("src/a.ts", "c"),
+      file("src/b.ts", "b"),
+      file("src/c.ts", "d"),
+    ]);
+    await refresh(harness, "t1");
+    const detail = await detailOf<{ revision: ReviewRevision }>(harness, key);
     expect(detail.revision.head).toBe("d00d1e");
     await harness.behavior.callRpc("openGuide", { key });
     expect(world.spawned).toHaveLength(1);
@@ -7317,45 +7054,19 @@ test("opening another PR on the same head preserves the current branch PR", asyn
 });
 
 test("late evidence of ambiguity retires an inferred fork", async () => {
-  const world = twoHosts();
-  const repo = { owner: "smsunarto", name: "bb-plugins" };
-  const branch = "scott/route-gh";
-  world.projects = [{ id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" }];
-  for (const [host, owner] of [
-    ["host-a", "alice"],
-    ["host-b", "bob"],
-  ] as const) {
-    const path = world.hosts[host]!.workspace!.path;
-    world.hosts[host]!.workspace = workspace(path, { github: { repo, headOwner: owner } });
-  }
-  world.pullRequests[branch] = [{ ...PR, headRepositoryOwner: { login: "alice" } }];
-  world.threads["thread-c"] = {
-    hostId: "host-b",
-    path: "/gone",
-    removed: true,
-    branchName: branch,
-  };
-  const { harness, restart, invalidations } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
-  const statusOf = async (instance: Harness, threadId: string) => {
-    const rows = (await instance.behavior.callRpc("statusForThread", {
-      keys: [threadId],
-    })) as Record<string, unknown>;
-    return rows[threadId];
-  };
+  const { world, harness, restart, invalidations } = await startForkAmbiguity();
   expect(await statusOf(harness, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
   const told = invalidations().length;
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  await refresh(harness, "thread-b");
   expect(invalidations().slice(told)).toContain("thread:thread-c");
   expect(await statusOf(harness, "thread-c")).toEqual({ state: "none" });
   expect(await statusOf(harness, "thread-b")).toMatchObject({ line: "Pushed, no pull request" });
   world.threads["thread-a"]!.removed = true;
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await refresh(harness, "thread-a");
 
   const next = await restart();
   expect(await statusOf(next, "thread-c")).toEqual({ state: "none" });
-  await next.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  await refresh(next, "thread-c");
   expect(await statusOf(next, "thread-c")).toEqual({ state: "none" });
   expect(await statusOf(next, "thread-a")).toMatchObject({
     source: "remembered",
@@ -7364,45 +7075,18 @@ test("late evidence of ambiguity retires an inferred fork", async () => {
 });
 
 test("transient project lookup preserves inferred PR", async () => {
-  const world = twoHosts();
-  const repo = { owner: "smsunarto", name: "bb-plugins" };
-  const branch = "scott/route-gh";
-  world.projects = [{ id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" }];
-  for (const [host, owner] of [
-    ["host-a", "alice"],
-    ["host-b", "bob"],
-  ] as const) {
-    const path = world.hosts[host]!.workspace!.path;
-    world.hosts[host]!.workspace = workspace(path, { github: { repo, headOwner: owner } });
-  }
-  world.pullRequests[branch] = [{ ...PR, headRepositoryOwner: { login: "alice" } }];
-  world.threads["thread-c"] = {
-    hostId: "host-b",
-    path: "/gone",
-    removed: true,
-    branchName: branch,
-  };
-  const { harness, restart } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
-  const statusOf = async (instance: Harness, threadId: string) => {
-    const rows = (await instance.behavior.callRpc("statusForThread", {
-      keys: [threadId],
-    })) as Record<string, unknown>;
-    return rows[threadId];
-  };
+  const { world, harness, restart } = await startForkAmbiguity();
   expect(await statusOf(harness, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
   const next = await restart();
   world.failProjectLookup = true;
-  await next.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  await refresh(next, "thread-c");
   expect(await statusOf(next, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
 
   // A positive read with no PR still identifies Alice as the branch's only known owner.
-  world.pullRequests[branch] = [];
-  await next.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await next.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  world.pullRequests["scott/route-gh"] = [];
+  await refresh(next, "thread-a", "thread-c");
   expect(await statusOf(next, "thread-c")).toMatchObject({ source: "remembered" });
-  await next.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  await refresh(next, "thread-b");
   expect(await statusOf(next, "thread-c")).toEqual({ state: "none" });
 });
 
@@ -7422,20 +7106,14 @@ test.each(["PR link", "checkout", "Review", "remembered"] as const)(
     const key = "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh";
     const read = (threadId: string, prNumber: number) =>
       harness.behavior.callRpc("changeDetail", { keys: [key], threadId, prNumber });
-    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    await refresh(harness, "thread-a");
     if (source === "remembered") world.threads["thread-a"]!.removed = true;
     vi.setSystemTime(Date.now() + 61_000);
-    let markArrived!: () => void;
-    let release!: () => void;
-    const arrived = new Promise<void>((resolve) => {
-      markArrived = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const arrived = deferred();
+    const blocked = deferred();
     world.delayResponse = () => {
-      markArrived();
-      return blocked;
+      arrived.resolve();
+      return blocked.promise;
     };
     const old = (() => {
       if (source === "PR link") return read("thread-a", 482);
@@ -7445,22 +7123,20 @@ test.each(["PR link", "checkout", "Review", "remembered"] as const)(
           action: { kind: "close" },
           expected: { number: 482, head: PR.headRefOid },
         });
-      return harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+      return refresh(harness, "thread-a");
     })();
-    await arrived;
+    await arrived.promise;
     world.pullRequests[branch] = [
       { ...PR, number: 483, headRefOid: "decade", url: PR.url.replace(/482$/, "483") },
     ];
     try {
       expect(await read("thread-b", 483)).toMatchObject({ [key]: { row: { number: 483 } } });
     } finally {
-      release();
+      blocked.resolve();
     }
     const verdict = await old;
     if (source === "PR link") expect(verdict).toMatchObject({ [key]: { row: { number: 483 } } });
-    expect(await harness.behavior.callRpc("changeDetail", { keys: [key] })).toMatchObject({
-      [key]: { row: { number: 483 } },
-    });
+    expect(await detailOf(harness, key)).toMatchObject({ row: { number: 483 } });
     expect(await harness.behavior.callRpc("checksForChange", { keys: [key] })).toMatchObject({
       [key]: { read: { value: { head: "decade" } } },
     });
@@ -7468,83 +7144,51 @@ test.each(["PR link", "checkout", "Review", "remembered"] as const)(
 );
 
 test("a confirmed branch change clears an inference even when project lookup fails", async () => {
-  const world = twoHosts();
-  const repo = { owner: "smsunarto", name: "bb-plugins" };
-  const branch = "scott/route-gh";
-  world.projects = [{ id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" }];
-  for (const [host, owner] of [
-    ["host-a", "alice"],
-    ["host-b", "bob"],
-  ] as const) {
-    const path = world.hosts[host]!.workspace!.path;
-    world.hosts[host]!.workspace = workspace(path, { github: { repo, headOwner: owner } });
-  }
-  world.pullRequests[branch] = [{ ...PR, headRepositoryOwner: { login: "alice" } }];
-  world.threads["thread-c"] = {
-    hostId: "host-b",
-    path: "/gone",
-    removed: true,
-    branchName: branch,
-  };
-  const { harness, restart } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
-  const statusOf = async (instance: Harness, threadId: string) => {
-    const rows = (await instance.behavior.callRpc("statusForThread", {
-      keys: [threadId],
-    })) as Record<string, unknown>;
-    return rows[threadId];
-  };
+  const { world, harness, restart } = await startForkAmbiguity();
   expect(await statusOf(harness, "thread-c")).toMatchObject({ pullRequest: { number: 482 } });
   const next = await restart();
   world.threads["thread-c"]!.branchName = "release";
   world.failProjectLookup = true;
-  await next.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  await refresh(next, "thread-c");
   expect(await statusOf(next, "thread-c")).toEqual({ state: "none" });
 });
+
 test("a newer failure stays with the host that made the request", async () => {
   const world = twoHosts();
   const key = "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh";
   world.pullRequests["scott/route-gh"] = [PR];
   const { harness, restart } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  await refresh(harness, "thread-b");
   world.threads["thread-b"]!.removed = true;
   world.serverAccounts = [];
   world.hosts["host-a"]!.ghAccounts = ["smsunarto"];
   world.hosts["host-a"]!.forgeLive = true;
   const next = await restart();
-  let arrived!: () => void;
-  let release!: () => void;
-  const pending = new Promise<void>((r) => {
-    arrived = r;
-  });
-  const blocked = new Promise<void>((r) => {
-    release = r;
-  });
+  const pending = deferred();
+  const blocked = deferred();
   world.delayResponse = () => {
-    arrived();
-    return blocked;
+    pending.resolve();
+    return blocked.promise;
   };
   const onA = next.behavior.callRpc("changeDetail", {
     keys: [key],
     prNumber: 482,
     threadId: "thread-a",
   });
-  await pending;
+  await pending.promise;
   try {
-    await next.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+    await refresh(next, "thread-b");
   } finally {
-    release();
+    blocked.resolve();
   }
   expect(await onA).toMatchObject({ [key]: { row: { number: 482 }, problem: null } });
-  expect(await next.behavior.callRpc("changeDetail", { keys: [key] })).toMatchObject({
-    [key]: { row: { number: 482 }, problem: null },
-  });
+  expect(await detailOf(next, key)).toMatchObject({ row: { number: 482 }, problem: null });
   expect(await next.behavior.callRpc("checksForChange", { keys: [key] })).toMatchObject({
     [key]: { problem: null },
   });
-  expect(await next.behavior.callRpc("statusForThread", { keys: ["thread-b"] })).toMatchObject({
-    "thread-b": { pullRequest: { number: 482 }, forge: { state: "failed" } },
+  expect(await statusOf(next, "thread-b")).toMatchObject({
+    pullRequest: { number: 482 },
+    forge: { state: "failed" },
   });
 });
 
@@ -7621,9 +7265,26 @@ describe("refresh, signal, and idle efficiency", () => {
   });
 });
 
+function checkoutCardWorld(
+  path: string,
+  only: Branch,
+  overrides: Partial<WorkspaceValue> = {},
+): World {
+  const world = twoHosts();
+  world.hosts["host-a"]!.checkouts = {
+    [path]: workspace(path, {
+      checkedOut: only.name,
+      uncommitted: [],
+      stacks: [{ key: only.name, branches: [only], assigned: [] }],
+      target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
+      ...overrides,
+    }),
+  };
+  return world;
+}
+
 test("a pull request from the repository's default branch never becomes a checkout's card (BBP-198)", async () => {
   const path = "/Users/scott/git/dotfiles";
-  const world = twoHosts();
   const main = branch({
     name: "main",
     head: "abc123",
@@ -7632,36 +7293,25 @@ test("a pull request from the repository's default branch never becomes a checko
     push: "push",
     ahead: 1,
   });
-  world.hosts["host-a"]!.checkouts = {
-    [path]: workspace(path, {
-      checkedOut: "main",
-      github: { repo: { owner: "smsunarto", name: "dotfiles" }, headOwner: "smsunarto" },
-      uncommitted: [],
-      stacks: [{ key: "main", branches: [main], assigned: [] }],
-      target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
-    }),
-  };
+  const world = checkoutCardWorld(path, main, {
+    github: { repo: { owner: "smsunarto", name: "dotfiles" }, headOwner: "smsunarto" },
+  });
   // `main` into a release branch: its head is `main`, merged long ago.
   world.pullRequests["main"] = [
     { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
   ];
-  vi.useFakeTimers();
-  const { harness } = await start(world);
-  const key = checkoutWorkKey({ threadId: "thread-a", path, branch: "main" });
-  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key });
-  await vi.advanceTimersByTimeAsync(1_000);
-  const shown = ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as any)[key];
-  expect(shown).toMatchObject({ reviewable: false, row: { state: "checkout", branch: "main" } });
-  expect(shown.row.key).toMatch(/^local:host-a:/);
-  expect(shown.row.forge.read).toBeNull();
-  const detail = await harness.behavior.callRpc("changeDetail", { keys: [shown.row.key] });
+  const { harness, read, stop } = await shown(world, at(path, "main"));
+  const card = await read();
+  expect(card).toMatchObject({ reviewable: false, row: { state: "checkout", branch: "main" } });
+  expect(card.row.key).toMatch(/^local:host-a:/);
+  expect(card.row.forge.read).toBeNull();
+  const detail = await harness.behavior.callRpc("changeDetail", { keys: [card.row.key] });
   expect(JSON.stringify(detail)).not.toContain("gitops");
   stop();
 });
 
 test("a card naming a branch cut from main shows that branch, never main's pull request (BBP-198)", async () => {
   const path = "/Users/scott/git/monorepo-simplify";
-  const world = twoHosts();
   // As the host read it before keeping to its own name: upstream origin/main.
   const cut = branch({
     name: "simplify/audit",
@@ -7671,25 +7321,13 @@ test("a card naming a branch cut from main shows that branch, never main's pull 
     push: "push",
     ahead: 15,
   });
-  world.hosts["host-a"]!.checkouts = {
-    [path]: workspace(path, {
-      checkedOut: "simplify/audit",
-      github: { repo: { owner: "smsunarto", name: "bb-plugins" }, headOwner: "smsunarto" },
-      uncommitted: [],
-      stacks: [{ key: "simplify/audit", branches: [cut], assigned: [] }],
-      target: { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null },
-    }),
-  };
+  const world = checkoutCardWorld(path, cut);
   world.pullRequests["main"] = [
     { ...PR, number: 299, state: "MERGED", headRefName: "main", baseRefName: "gitops" },
   ];
-  vi.useFakeTimers();
-  const { harness } = await start(world);
-  const key = checkoutWorkKey({ threadId: "thread-a", path, branch: "simplify/audit" });
-  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key });
-  await vi.advanceTimersByTimeAsync(1_000);
-  const shown = ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as any)[key];
-  expect(shown).toMatchObject({
+  const { read, stop } = await shown(world, at(path, "simplify/audit"));
+  const card = await read();
+  expect(card).toMatchObject({
     reviewable: false,
     row: {
       state: "checkout",
@@ -7697,7 +7335,7 @@ test("a card naming a branch cut from main shows that branch, never main's pull 
       key: "gh:smsunarto/bb-plugins:smsunarto:simplify/audit",
     },
   });
-  expect(shown.row.forge.read?.value ?? null).toBeNull();
+  expect(card.row.forge.read?.value ?? null).toBeNull();
   expect(world.ghCalls).not.toContain("main");
   stop();
 });
@@ -7705,7 +7343,7 @@ test("a card naming a branch cut from main shows that branch, never main's pull 
 test("Ship it first has the host point the branch at its own name, and a refusal sends nothing (BBP-198)", async () => {
   const world = twoHosts();
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await refresh(harness, "thread-a");
   world.hosts["host-a"]!.action = {
     status: "failed",
     problem: {
@@ -7743,7 +7381,7 @@ test("Ship all first has each checkout's branch point at its own name, and one r
     ],
   });
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await refresh(harness, "thread-a");
   const changes = [
     { key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: branch().head },
     { key: "gh:smsunarto/bb-plugins:smsunarto:scott/second", revision: "beef01" },
@@ -7765,7 +7403,6 @@ test("Ship all first has each checkout's branch point at its own name, and one r
 
 test("Ship it from a card naming another checkout tracks the branch in that checkout (BBP-198)", async () => {
   const path = "/Users/scott/git/monorepo-simplify";
-  const world = twoHosts();
   const cut = branch({
     name: "simplify/audit",
     head: "3359f619",
@@ -7774,21 +7411,12 @@ test("Ship it from a card naming another checkout tracks the branch in that chec
     push: "push",
     ahead: 15,
   });
-  world.hosts["host-a"]!.checkouts = {
-    [path]: workspace(path, {
-      checkedOut: "simplify/audit",
-      uncommitted: [],
-      stacks: [{ key: "simplify/audit", branches: [cut], assigned: [] }],
-    }),
-  };
-  vi.useFakeTimers();
-  const { harness, hostCalls } = await start(world);
-  const at = checkoutWorkKey({ threadId: "thread-a", path, branch: "simplify/audit" });
-  const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key: at });
-  await vi.advanceTimersByTimeAsync(1_000);
+  const world = checkoutCardWorld(path, cut);
+  const key = at(path, "simplify/audit");
+  const { harness, hostCalls, stop } = await shown(world, key);
   // The card has read its checkout; the host call runs on real time.
   vi.useRealTimers();
-  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a", at })).toEqual({
+  expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a", at: key })).toEqual({
     ok: true,
   });
   expect(tracked(hostCalls("vcsAction"))).toEqual([{ path, branch: "simplify/audit" }]);
@@ -7799,7 +7427,7 @@ test("Ship it from a card naming another checkout tracks the branch in that chec
 test("the public vcsAction refuses `track`, the server's own step, and asks no host (BBP-198)", async () => {
   const world = twoHosts();
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await refresh(harness, "thread-a");
   const result = await harness.behavior.callRpc("vcsAction", {
     threadId: "thread-a",
     action: { kind: "track", branch: "scott/route-gh" },
@@ -7821,9 +7449,9 @@ test("Ship all refuses a branch no listed checkout has, and ships a pull request
     },
   ];
   const { harness } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await refresh(harness, "thread-a");
   const pr = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
-  await harness.behavior.callRpc("changeDetail", { keys: [pr], prNumber: 501 });
+  await detailOf(harness, pr, { prNumber: 501 });
   const orphan = "local:host-b:/gone/.git:scott/orphan";
   expect(
     await harness.behavior.callRpc("shipGroup", {
@@ -7854,7 +7482,7 @@ test("Ship all ships a pull request no listed checkout has untracked, writing no
   const world = twoHosts();
   delete world.threads["thread-b"];
   world.pullRequests["scott/route-gh"] = [PR];
-  const elsewhere = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
+  const elsewhereKey = "gh:smsunarto/bb-plugins:smsunarto:scott/elsewhere";
   world.pullRequests["scott/elsewhere"] = [
     {
       ...PR,
@@ -7864,15 +7492,15 @@ test("Ship all ships a pull request no listed checkout has untracked, writing no
     },
   ];
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("changeDetail", { keys: [elsewhere], prNumber: 501 });
+  await refresh(harness, "thread-a");
+  await detailOf(harness, elsewhereKey, { prNumber: 501 });
   world.hosts["host-a"]!.action = { status: "done" };
   expect(
     await harness.behavior.callRpc("shipGroup", {
       threadId: "thread-a",
       changes: [
         { key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null },
-        { key: elsewhere, revision: null },
+        { key: elsewhereKey, revision: null },
       ],
     }),
   ).toEqual({ ok: true });
@@ -7889,8 +7517,7 @@ test("Ship all never tracks another thread's checkout on the same host (BBP-215)
   world.threads["thread-c"] = { hostId: "host-a", path: other };
   world.hosts["host-a"]!.checkouts = { [other]: workspace(other) };
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  await refresh(harness, "thread-a", "thread-c");
   world.hosts["host-a"]!.action = { status: "done" };
   const changes = [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null }];
   expect(await harness.behavior.callRpc("shipGroup", { threadId: "thread-a", changes })).toEqual({
@@ -7913,8 +7540,7 @@ test("Ship all refuses a branch only another thread's checkout on the same host 
   world.threads["thread-c"] = { hostId: "host-a", path: other };
   world.hosts["host-a"]!.checkouts = { [other]: workspace(other) };
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  await refresh(harness, "thread-a", "thread-c");
   world.hosts["host-a"]!.action = { status: "done" };
   const changes = [{ key: "gh:smsunarto/bb-plugins:smsunarto:scott/route-gh", revision: null }];
   expect(
@@ -7930,8 +7556,7 @@ test("Ship all refuses a branch only another thread's checkout on the same host 
 test("Ship all tracks the branch only on the receiving thread's host: another host's checkout is never waited on (BBP-215)", async () => {
   const world = twoHosts();
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  await refresh(harness, "thread-a", "thread-b");
   world.hosts["host-a"]!.action = { status: "done" };
   world.hosts["host-b"]!.action = {
     status: "failed",
@@ -7950,7 +7575,7 @@ test("Ship all tracks the branch only on the receiving thread's host: another ho
     checkedOut: "scott/b-only",
     stacks: [{ key: "scott/b-only", branches: [branch({ name: "scott/b-only" })], assigned: [] }],
   });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
+  await refresh(harness, "thread-b");
   expect(
     await harness.behavior.callRpc("shipGroup", {
       threadId: "thread-a",
@@ -7975,7 +7600,7 @@ test("Ship it on the repository's default branch is sent: main publishes as main
   });
   world.hosts["host-a"]!.action = { status: "upToDate" };
   const { harness, hostCalls } = await start(world);
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+  await refresh(harness, "thread-a");
   expect(await harness.behavior.callRpc("shipThread", { threadId: "thread-a" })).toEqual({
     ok: true,
   });
@@ -8000,20 +7625,16 @@ test("a thread remembered on its repository's default branch before BBP-198 show
   const { bb, harness } = await start(world);
   const main = "gh:smsunarto/bb-plugins:smsunarto:main";
   // #299's read is stored under main's key, and an old forge read remembered the thread there.
-  await harness.behavior.callRpc("changeDetail", { keys: [main], prNumber: 299 });
+  await detailOf(harness, main, { prNumber: 299 });
   bb.storage
     .database()
     .prepare(
       "INSERT INTO thread_change (thread_id, change_key, host_id, host_name, inferred) VALUES (?, ?, ?, ?, 0)",
     )
     .run("thread-c", main, "host-a", "studio-mac");
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  await refresh(harness, "thread-c");
   const reads = world.ghCalls.length;
-  const status = async () =>
-    ((await harness.behavior.callRpc("statusForThread", { keys: ["thread-c"] })) as any)[
-      "thread-c"
-    ];
-  expect(await status()).toEqual({ state: "none" });
-  await harness.behavior.callRpc("refreshThread", { threadId: "thread-c" });
+  expect(await statusOf(harness, "thread-c")).toEqual({ state: "none" });
+  await refresh(harness, "thread-c");
   expect(world.ghCalls.length).toBe(reads);
 });

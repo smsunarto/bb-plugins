@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { changeKeySchema } from "../core/ids.ts";
+import { makeChangeReview, makeDraft, makeKey, makeReviewItem } from "../../test/builders.ts";
 import type { BatchView, ChangeReview, Draft, ReviewItem } from "../core/items.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { resetPendingWrites } from "./review-data.ts";
@@ -21,45 +21,27 @@ afterEach(() => {
   resetBatchCommands();
 });
 
-const KEY = changeKeySchema.parse("gh:acme/api:scott:scott/fix");
+const KEY = makeKey("scott/fix", "acme/api", "scott");
 const HEAD = "a".repeat(40);
 
-const item = (id: string): ReviewItem => ({
-  id,
-  origin: { kind: "bb", threadId: "thr_1" },
-  priority: 1,
-  title: `Finding ${id}`,
-  body: `Body ${id}`,
-  anchor: { path: "src/a.ts", line: 10, startLine: null, side: "RIGHT", head: HEAD },
-  state: "open",
-  url: null,
-  createdAt: "2026-12-01T00:00:00Z",
-  replies: [],
-});
+const item = (id: string): ReviewItem =>
+  makeReviewItem({
+    id,
+    origin: { kind: "bb", threadId: "thr_1" },
+    title: `Finding ${id}`,
+    body: `Body ${id}`,
+    anchor: { path: "src/a.ts", line: 10, startLine: null, side: "RIGHT", head: HEAD },
+    createdAt: "2026-12-01T00:00:00Z",
+  });
 
-const draft = (id: string): Draft => ({
-  id,
-  anchor: { path: "src/a.ts", line: 12, startLine: null, side: "RIGHT", head: HEAD },
-  body: `Draft comment ${id}`,
-  replyTo: null,
-  state: "pending",
-  createdAt: 1,
-  updatedAt: 1,
-});
+const draft = (id: string): Draft =>
+  makeDraft({
+    id,
+    anchor: { path: "src/a.ts", line: 12, startLine: null, side: "RIGHT", head: HEAD },
+    body: `Draft comment ${id}`,
+  });
 
-function makeReview(overrides: Partial<ChangeReview> = {}): ChangeReview {
-  return {
-    items: [],
-    drafts: [],
-    selected: [],
-    batches: [],
-    runs: [],
-    tray: { destination: "agent", target: null },
-    forge: { at: null, problem: null },
-    viewer: null,
-    ...overrides,
-  };
-}
+const makeReview = makeChangeReview;
 
 type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
