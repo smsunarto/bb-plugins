@@ -126,6 +126,9 @@ function HostChip({ name, phone }: { name: string; phone: boolean }) {
     // centred content that overflowed would push it off the chip's middle.
     <Badge
       variant={phone ? "secondary" : "outline"}
+      // The name on hover, once the chip has squeezed down to its icon.
+      title={name}
+      data-testid="sc-host-chip"
       className={cx("h-5 justify-start gap-1 rounded-full px-2 py-0", HOST_CHIP_MIN)}
     >
       <HostIcon />

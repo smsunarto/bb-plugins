@@ -352,6 +352,8 @@ function slotScheduler(deps: {
   fork: (work: Effect.Effect<void>) => void;
   /** Runs whose start holds their slot and so owns their row; see the header's ownership. */
   starting: Set<ChangeKey>;
+  /** A waiting run got its slot: it is no longer queued. */
+  reserved: (key: ChangeKey) => void;
 }) {
   const { starting } = deps;
   /** Runs owning a slot: with a thread at the last scan, starting, or spawned since. */
@@ -372,6 +374,7 @@ function slotScheduler(deps: {
       if (!waiting(deps.store, key, row)) continue;
       owners.add(key);
       starting.add(key);
+      deps.reserved(key);
       // Marks stand only until the scan that follows their claim ends: see the header.
       deps.fork(
         deps
@@ -737,6 +740,7 @@ export function createGuides(deps: {
     start,
     fork: deps.fork,
     starting,
+    reserved: (key) => changed(key),
   });
   const startPump = slots.scan;
   /** Claims made together, as from one read, all share the scan that follows them. */
@@ -823,14 +827,17 @@ export function createGuides(deps: {
       row.problem?.kind === "moved" && row.problem.detail === LEGACY_ENDED
         ? failedAt(ENDED_SILENT)
         : row.problem;
+    const phase = phaseOf(row);
     return {
       state: row.state,
-      phase: phaseOf(row),
+      phase,
       threadId: row.threadId,
       revision: row.revision,
       guide: row.guide,
       problem,
       viewed,
+      // A start holds its slot from its reservation until its thread is stored.
+      ...(phase === "waiting" ? { queued: !starting.has(key) } : {}),
     };
   };
 

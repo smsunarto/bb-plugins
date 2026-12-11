@@ -201,6 +201,19 @@ const UNTIL = " Files are in path order until then.";
 /** Why a run has no thread yet: the server's limit, which starts runs in the order they were asked for. */
 const TURN = `bb writes ${GUIDE_RUNS_AT_ONCE} guides at a time, oldest first.`;
 
+/**
+ * A waiting run: behind others for a slot, or holding one while its thread
+ * starts. A server that does not say which is taken to be queueing it.
+ */
+function waitingText(view: GuideView): string {
+  const until = " Files stay in path order until it's written.";
+  if (view.queued === false)
+    return view.guide ? "Preparing to rewrite the guide…" : `Preparing the guide…${until}`;
+  return view.guide
+    ? `Waiting its turn to rewrite the guide: ${TURN}`
+    : `Waiting its turn: ${TURN}${until}`;
+}
+
 /** One plain sentence on the guide's state, and the action that moves it on; null when all is well. */
 function statusOf(
   view: GuideView | undefined,
@@ -219,11 +232,8 @@ function statusOf(
   const why = view.problem ? ` ${problemText(view.problem)}` : "";
   switch (view.phase) {
     case "waiting":
-      // Waiting covers both a run queued behind others and one whose thread is starting.
       return {
-        text: view.guide
-          ? `Waiting its turn to rewrite the guide: ${TURN}`
-          : `Waiting its turn: ${TURN} Files stay in path order until it's written.`,
+        text: waitingText(view),
         action: null,
         label: "",
         warning: false,

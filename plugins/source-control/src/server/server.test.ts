@@ -6136,12 +6136,24 @@ describe("guided diff", () => {
 
   test("three Changes opened at once: two run, the third waits in order until a slot frees", async () => {
     const { world, harness } = await opened(3);
+    // The first start's spawn is held: it owns a slot but has no thread yet.
+    world.firstSpawnMs = 300;
     for (const n of [1, 2, 3]) await harness.behavior.callRpc("openGuide", { key: keyOf(n) });
     await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
     expect(
       world.spawned!.map((run) => (run.pluginMetadata as { changeKey: string }).changeKey),
     ).toEqual([keyOf(1), keyOf(2)]);
-    expect(await guideOf(harness, keyOf(3))).toMatchObject({ state: "running", phase: "waiting" });
+    // Both wait for a thread; only the third waits for a slot.
+    expect(await guideOf(harness, keyOf(1))).toMatchObject({ phase: "waiting", queued: false });
+    expect(await guideOf(harness, keyOf(3))).toMatchObject({
+      state: "running",
+      phase: "waiting",
+      queued: true,
+    });
+    await vi.waitFor(async () =>
+      expect(await guideOf(harness, keyOf(1))).toMatchObject({ phase: "writing" }),
+    );
+    expect(await guideOf(harness, keyOf(1))).not.toHaveProperty("queued");
     await write(harness, world.spawned![0]!.id, [
       { title: "All", files: ["src/a.ts", "src/b.ts"] },
     ]);

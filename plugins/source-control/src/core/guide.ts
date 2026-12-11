@@ -80,6 +80,11 @@ export const guideViewSchema = z
     problem: problemSchema.nullable(),
     /** Files marked viewed, each at the blob it had then. */
     viewed: z.array(viewedSchema).max(10_000),
+    /**
+     * A waiting run's place: true while it waits behind others for a slot,
+     * false once it holds one and is preparing its thread. Absent in other phases.
+     */
+    queued: z.boolean().optional(),
   })
   .strict();
 export type GuideView = z.infer<typeof guideViewSchema>;

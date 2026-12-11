@@ -880,9 +880,16 @@ function OrderedBar({
   );
 }
 
-/** Tells the frame whether this Change draws the stack bar, for the next step's loading page. */
-function useReportStacked(stacked: boolean, onStacked: (stacked: boolean) => void): void {
-  useEffect(() => onStacked(stacked), [stacked, onStacked]);
+/** Joins stack members' keys into one value, so an unchanged stack sets no state. */
+const STACK_KEYS_SEPARATOR = "\n";
+
+/** Tells the frame the stack this Change's bar walks, for the loading page of a step along it. */
+function useReportStack(detail: Ready, onStack: (keys: string) => void): void {
+  const keys =
+    detail.stack && detail.stack.length >= 2
+      ? detail.stack.map((each) => each.key).join(STACK_KEYS_SEPARATOR)
+      : "";
+  useEffect(() => onStack(keys), [keys, onStack]);
 }
 
 function ReviewReady({
@@ -891,14 +898,14 @@ function ReviewReady({
   width,
   focus,
   sendControls,
-  onStacked,
+  onStack,
 }: {
   location: Here;
   detail: Ready;
   width: number;
   focus: ReviewFocus;
   sendControls: ReturnType<typeof useSendControls>;
-  onStacked: (stacked: boolean) => void;
+  onStack: (keys: string) => void;
 }) {
   const { key } = location;
   const go = useGo();
@@ -906,7 +913,7 @@ function ReviewReady({
   const showNav = width >= THREE_PANE;
   const phone = width < PHONE;
   const hasStack = Boolean(detail.stack && detail.stack.length >= 2);
-  useReportStacked(hasStack, onStacked);
+  useReportStack(detail, onStack);
   const stackSummaryQuery = useRpcQuery({
     contract: sourceControlContract,
     method: "stackSummary",
@@ -1023,9 +1030,12 @@ function ReviewReady({
 }
 
 type StackHint = {
-  /** Whether the last Change drawn had a stack bar, which a step's loading page keeps. */
-  stacked: boolean;
-  onStacked: (stacked: boolean) => void;
+  /**
+   * The stack the last Change drawn walks, its keys joined. A Change in it,
+   * as a step from the bar opens, keeps the bar's row while it is read.
+   */
+  stackKeys: string;
+  onStack: (keys: string) => void;
 };
 
 function Review({ location, width, hint }: { location: Here; width: number; hint: StackHint }) {
@@ -1085,7 +1095,7 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
           </EmptyContent>
         </Empty>
       );
-    return <HeaderSkeleton stacked={hint.stacked} />;
+    return <HeaderSkeleton stacked={hint.stackKeys.split(STACK_KEYS_SEPARATOR).includes(key)} />;
   }
   if (detail.state === "missing") return <Missing changeKey={key} problem={detail.problem} />;
   return (
@@ -1095,7 +1105,7 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
       width={width}
       focus={focus}
       sendControls={sendControls}
-      onStacked={hint.onStacked}
+      onStack={hint.onStack}
     />
   );
 }
@@ -1162,8 +1172,8 @@ function ReviewFrame({
   // A narrow viewport means a phone-wide page now, a render before its measured width says so.
   const phoneList = usePhoneViewport() || (width !== null && width < PHONE);
   // Outlives each Change's keyed page, so a step to one still being read keeps the bar's row.
-  const [stacked, onStacked] = useState(false);
-  const hint = useMemo(() => ({ stacked, onStacked }), [stacked]);
+  const [stackKeys, onStack] = useState("");
+  const hint = useMemo(() => ({ stackKeys, onStack }), [stackKeys]);
   return (
     <div
       ref={root}
