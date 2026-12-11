@@ -20,31 +20,21 @@ const skill = (name: string, scope: string, reader: Record<string, unknown>) => 
 });
 
 describe("deliveredSkills", () => {
-  test("bb 0.51: skips skills an agent reads natively, by `providers`", async () => {
+  test("skips skills an agent reads natively, by `providers`", async () => {
     const result = await deliveredSkills(
       bbListing([
-        skill("kitchen-sink:demo", "plugin", { providers: [], provider: null }),
-        skill("bb-guide", "bb-builtin", { providers: [], provider: null }),
-        skill("mine", "bb-user", { providers: [], provider: null }),
-        // A shared native skill: several readers, and `provider` is null.
-        skill("shared", "bb-user", { providers: ["claude-code", "codex"], provider: null }),
-        skill("claude-only", "plugin", { providers: ["claude-code"], provider: "claude-code" }),
+        skill("kitchen-sink:demo", "plugin", { providers: [] }),
+        skill("bb-guide", "bb-builtin", { providers: [] }),
+        skill("mine", "bb-user", { providers: [] }),
+        // A shared native skill: several readers.
+        skill("shared", "bb-user", { providers: ["claude-code", "codex"] }),
+        skill("claude-only", "plugin", { providers: ["claude-code"] }),
       ]),
     );
     expect([...result.owners]).toEqual([
       ["demo", "plugin kitchen-sink"],
       ["bb-guide", "bb's built-in skills"],
     ]);
-    expect([...result.user]).toEqual(["mine"]);
-  });
-
-  test("older bb: falls back to `provider` when `providers` is absent", async () => {
-    const result = await deliveredSkills(
-      bbListing([
-        skill("mine", "bb-user", { provider: null }),
-        skill("codex-only", "bb-user", { provider: "codex" }),
-      ]),
-    );
     expect([...result.user]).toEqual(["mine"]);
   });
 });
