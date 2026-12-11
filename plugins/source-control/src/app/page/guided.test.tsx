@@ -280,6 +280,20 @@ test("an empty description says so", async () => {
   expect(description.textContent).toContain("No description provided.");
 });
 
+test("a queued run says why it waits and what comes next, on one line", async () => {
+  const state = server();
+  state.guide = { ...state.guide, phase: "waiting" };
+  const slot = render(state);
+  const status = await slot.findByTestId("sc-guide-status");
+  await waitFor(() => expect(status.getAttribute("data-phase")).toBe("waiting"));
+  const line = status.querySelector("p")!;
+  expect(line.textContent).toBe(
+    "Waiting its turn: bb writes 2 guides at a time, oldest first. Files stay in path order until it's written.",
+  );
+  expect(line.getAttribute("title")).toBe(line.textContent);
+  expect(line.className).toContain("truncate");
+});
+
 test("the guide landing reorders cards without remounting: focus, composer text and collapsed state stay", async () => {
   const state = server({ items: [comment("src/b.ts")] });
   const slot = render(state);

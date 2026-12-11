@@ -54,6 +54,7 @@ import type { Problem } from "../core/change.ts";
 import {
   EMPTY_GUIDE_VIEW,
   ENDED_SILENT,
+  GUIDE_RUNS_AT_ONCE,
   type Guide,
   type GuidePhase,
   type GuideView,
@@ -78,7 +79,7 @@ const files = instructionFiles(import.meta.url);
 
 export const WRITE_GUIDE = "source_control_write_guide";
 /** Guide runs one server starts at once; the rest wait in the order they were asked for. */
-export const MAX_RUNS = 2;
+export const MAX_RUNS = GUIDE_RUNS_AT_ONCE;
 /** Checkouts of one host that runs an earlier version left read at once to hand them over. */
 export const GUIDE_RECOVERY_READS = 2;
 /** Files listed in the prompt; a bigger change lists these and says how many more. */

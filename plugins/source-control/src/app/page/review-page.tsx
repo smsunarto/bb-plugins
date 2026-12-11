@@ -15,6 +15,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -83,7 +84,7 @@ import { RailSections } from "./rail.tsx";
 import { FocusContext, ReviewFocus } from "./review-focus.ts";
 import { ReviewSection } from "./review-section.tsx";
 import { StackOverview } from "./stack-overview.tsx";
-import { StackStepper } from "./stack-stepper.tsx";
+import { StackStepper, StackStepperPlaceholder } from "./stack-stepper.tsx";
 import {
   Empty,
   EmptyContent,
@@ -339,12 +340,11 @@ function Header({ detail }: { detail: Ready }) {
   const conflict = conflictText(row);
   const stackMeta = useMemo(() => {
     if (detail.stack && detail.stack.length >= 2) {
-      const ordered = walkableStackBranches(detail.stack);
-      const pos = ordered.findIndex((entry) => entry.key === row.key) + 1;
-      if (ordered.length > 1 && pos > 0) return { position: pos, size: ordered.length };
+      // The stack bar above the header shows the position whenever it draws.
+      if (walkableStackBranches(detail.stack).length > 0) return null;
     }
     return row.stack && row.stack.size > 1 ? row.stack : null;
-  }, [detail.stack, row.key, row.stack]);
+  }, [detail.stack, row.stack]);
   return (
     <header
       data-testid="sc-review-header"
@@ -483,7 +483,9 @@ function ReviewTabs({
             key={tab.id}
             value={tab.id}
             data-testid={`sc-tab-${tab.id}`}
-            className="cursor-pointer gap-2 rounded-none border-b-2 border-solid border-b-transparent px-0 py-2 text-[13px] max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:py-3 leading-5 font-normal hover:text-foreground data-[state=active]:border-b-foreground data-[state=active]:bg-transparent data-[state=active]:font-semibold data-[state=active]:shadow-none"
+            // Each tab keeps its label's width and the list scrolls: a finger's 44px minimum
+            // would otherwise stand in for that width and let a label run into the next.
+            className="flex-none cursor-pointer gap-2 rounded-none border-b-2 border-solid border-b-transparent px-0 py-2 text-[13px] max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:py-3 leading-5 font-normal hover:text-foreground data-[state=active]:border-b-foreground data-[state=active]:bg-transparent data-[state=active]:font-semibold data-[state=active]:shadow-none"
           >
             {tab.label}
             {tab.count !== null ? <Badge variant="count">{tab.count}</Badge> : null}
@@ -497,7 +499,8 @@ function ReviewTabs({
 
 // ── States ─────────────────────────────────────────────────────────────
 
-function HeaderSkeleton() {
+/** The page while its Change is read; stepping along a stack keeps the stack bar's row. */
+function HeaderSkeleton({ stacked = false }: { stacked?: boolean }) {
   return (
     <div
       aria-busy="true"
@@ -505,6 +508,7 @@ function HeaderSkeleton() {
       data-testid="sc-review-loading"
       className="flex flex-col"
     >
+      {stacked ? <StackStepperPlaceholder /> : null}
       <div className={cx("flex flex-col gap-3 pt-5 pb-4", PAD)}>
         <Skeleton className="h-3 w-40" />
         <Skeleton className="h-6 w-96 max-w-full" />
@@ -876,18 +880,25 @@ function OrderedBar({
   );
 }
 
+/** Tells the frame whether this Change draws the stack bar, for the next step's loading page. */
+function useReportStacked(stacked: boolean, onStacked: (stacked: boolean) => void): void {
+  useEffect(() => onStacked(stacked), [stacked, onStacked]);
+}
+
 function ReviewReady({
   location,
   detail,
   width,
   focus,
   sendControls,
+  onStacked,
 }: {
   location: Here;
   detail: Ready;
   width: number;
   focus: ReviewFocus;
   sendControls: ReturnType<typeof useSendControls>;
+  onStacked: (stacked: boolean) => void;
 }) {
   const { key } = location;
   const go = useGo();
@@ -895,6 +906,7 @@ function ReviewReady({
   const showNav = width >= THREE_PANE;
   const phone = width < PHONE;
   const hasStack = Boolean(detail.stack && detail.stack.length >= 2);
+  useReportStacked(hasStack, onStacked);
   const stackSummaryQuery = useRpcQuery({
     contract: sourceControlContract,
     method: "stackSummary",
@@ -957,6 +969,16 @@ function ReviewReady({
   return (
     <FocusContext.Provider value={focus}>
       <WrapContext.Provider value={estimatedDiffWidth < DIFF_WRAP}>
+        {/* The stack's walk leads the page, above the Change it steps through, on every tab. */}
+        {hasStack ? (
+          <StackStepper
+            detail={detail}
+            summary={stackSummary}
+            activeTab={location.tab}
+            lastContentTab={lastContentTab}
+            go={go}
+          />
+        ) : null}
         {phone ? (
           <PhoneHeader detail={detail} />
         ) : (
@@ -967,15 +989,6 @@ function ReviewReady({
             </div>
           </>
         )}
-        {hasStack ? (
-          <StackStepper
-            detail={detail}
-            summary={stackSummary}
-            activeTab={location.tab}
-            lastContentTab={lastContentTab}
-            go={go}
-          />
-        ) : null}
         <ReviewTabs location={location} files={detail.files} stackCount={stackCount} go={go}>
           {phone ? null : <TabControls location={location} detail={detail} send={send} />}
         </ReviewTabs>
@@ -1009,7 +1022,13 @@ function ReviewReady({
   );
 }
 
-function Review({ location, width }: { location: Here; width: number }) {
+type StackHint = {
+  /** Whether the last Change drawn had a stack bar, which a step's loading page keeps. */
+  stacked: boolean;
+  onStacked: (stacked: boolean) => void;
+};
+
+function Review({ location, width, hint }: { location: Here; width: number; hint: StackHint }) {
   const { key } = location;
   const reviewRead = useChangeReview(key);
   const guideRead = useGuide(key);
@@ -1018,13 +1037,13 @@ function Review({ location, width }: { location: Here; width: number }) {
   return (
     <ChangeReviewContext.Provider value={sharedReview}>
       <ChangeGuideContext.Provider value={sharedGuide}>
-        <ReviewBody location={location} width={width} />
+        <ReviewBody location={location} width={width} hint={hint} />
       </ChangeGuideContext.Provider>
     </ChangeReviewContext.Provider>
   );
 }
 
-function ReviewBody({ location, width }: { location: Here; width: number }) {
+function ReviewBody({ location, width, hint }: { location: Here; width: number; hint: StackHint }) {
   const { key } = location;
   const keys = useMemo(() => [key], [key]);
   const query = useRpcKeyedQuery({
@@ -1066,7 +1085,7 @@ function ReviewBody({ location, width }: { location: Here; width: number }) {
           </EmptyContent>
         </Empty>
       );
-    return <HeaderSkeleton />;
+    return <HeaderSkeleton stacked={hint.stacked} />;
   }
   if (detail.state === "missing") return <Missing changeKey={key} problem={detail.problem} />;
   return (
@@ -1076,6 +1095,7 @@ function ReviewBody({ location, width }: { location: Here; width: number }) {
       width={width}
       focus={focus}
       sendControls={sendControls}
+      onStacked={hint.onStacked}
     />
   );
 }
@@ -1141,6 +1161,9 @@ function ReviewFrame({
   const { key } = location;
   // A narrow viewport means a phone-wide page now, a render before its measured width says so.
   const phoneList = usePhoneViewport() || (width !== null && width < PHONE);
+  // Outlives each Change's keyed page, so a step to one still being read keeps the bar's row.
+  const [stacked, onStacked] = useState(false);
+  const hint = useMemo(() => ({ stacked, onStacked }), [stacked]);
   return (
     <div
       ref={root}
@@ -1153,7 +1176,7 @@ function ReviewFrame({
       {width === null ? null : (
         <AskHost changeKey={key} phone={width < PHONE}>
           {key ? (
-            <Review key={key} location={{ ...location, key }} width={width} />
+            <Review key={key} location={{ ...location, key }} width={width} hint={hint} />
           ) : phoneList ? (
             <PhoneList subPath={subPath} />
           ) : (

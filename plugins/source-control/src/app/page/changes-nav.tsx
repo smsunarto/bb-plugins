@@ -117,9 +117,17 @@ const LINE_TONE = {
   merged: "text-(--pr-merged)",
 } as const;
 
+/** The narrowest a host chip draws: its icon alone, between the chip's padding. */
+const HOST_CHIP_MIN = "min-w-7.5";
+
 function HostChip({ name, phone }: { name: string; phone: boolean }) {
   return (
-    <Badge variant={phone ? "secondary" : "outline"} className="h-5 gap-1 rounded-full px-2 py-0">
+    // Squeezed, the name truncates and then goes: the icon keeps its place at the start, where
+    // centred content that overflowed would push it off the chip's middle.
+    <Badge
+      variant={phone ? "secondary" : "outline"}
+      className={cx("h-5 justify-start gap-1 rounded-full px-2 py-0", HOST_CHIP_MIN)}
+    >
       <HostIcon />
       <span
         className={cx(
@@ -222,8 +230,14 @@ const ChangeRowView = memo(function ChangeRowView({
                 <Chips chips={row.chips} />
               </span>
               {hosts.length > 0 ? (
-                // Status chips keep their room; a host chip that no longer fits wraps out of sight whole.
-                <span className="flex h-5 min-w-0 shrink-[100] flex-wrap gap-2 overflow-hidden">
+                // Status chips keep their room. The first host chip truncates down to its icon; another
+                // that no longer fits wraps out of sight whole.
+                <span
+                  className={cx(
+                    "flex h-5 shrink-[100] flex-wrap gap-2 overflow-hidden",
+                    HOST_CHIP_MIN,
+                  )}
+                >
                   {hosts.map((name) => (
                     <HostChip key={name} name={name} phone={false} />
                   ))}

@@ -455,6 +455,44 @@ test("a late changeDetail answer for A never draws in B's pane", async () => {
   expect(slot.getByTestId("sc-review-page").textContent).not.toContain("Change A");
 });
 
+test("a step along a stack to a Change still being read keeps the stack bar's row on top", async () => {
+  const a = row("scott/a", { number: 1, title: "Change A" });
+  const b = row("scott/b", { number: 2, title: "Change B" });
+  const stack = (current: ChangeRow) =>
+    [b, a].map((each) => ({
+      key: each.key,
+      branch: each.branch,
+      number: each.number,
+      state: each.state,
+      commits: 1,
+      current: each.key === current.key,
+    }));
+  const late = deferred<Record<string, ChangeDetail>>();
+  const slot = render(
+    {
+      inbox: () => ({ smsunarto: read([a, b]) }),
+      changeDetail: ({ keys }) =>
+        keys.includes(b.key) ? late.promise : { [a.key]: detail(a, { stack: stack(a) }) },
+    },
+    reviewPath({ key: a.key }),
+  );
+  const stepper = await slot.findByTestId("sc-stack-stepper");
+  expect(stepper.compareDocumentPosition(slot.getByTestId("sc-review-header"))).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  act(() => moveTo(reviewPath({ key: b.key })));
+  const loading = await slot.findByTestId("sc-review-loading");
+  expect(loading.firstElementChild?.getAttribute("data-testid")).toBe(
+    "sc-stack-stepper-placeholder",
+  );
+  await act(async () => {
+    late.resolve({ [b.key]: detail(b, { stack: stack(b) }) });
+    await late.promise;
+  });
+  expect(await slot.findByTestId("sc-stack-stepper")).toBeTruthy();
+  expect(slot.queryByTestId("sc-stack-stepper-placeholder")).toBeNull();
+});
+
 test("late patches for A never draw in B's pane", async () => {
   const a = row("scott/a", { number: 1, title: "Change A" });
   const b = row("scott/b", { number: 2, title: "Change B" });
