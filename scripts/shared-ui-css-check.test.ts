@@ -104,7 +104,10 @@ test("reads only app.js from an unchunked build", () => {
   expect(checkSharedUiCss(missingCss)).toEqual([`kitchen-sink: missing ${TOKEN} in built CSS`]);
 });
 
-test("exempts monokai, which imports only non-control helpers", () => {
-  const plugins = consumer("monokai", { "dist/app.js": "", "dist/app.css": "" });
-  expect(checkSharedUiCss(plugins)).toEqual([]);
-});
+test.each(["monokai", "linear-agent"])(
+  "exempts %s, which imports only non-control helpers",
+  (id) => {
+    const plugins = consumer(id, { "dist/app.js": "", "dist/app.css": "" });
+    expect(checkSharedUiCss(plugins)).toEqual([]);
+  },
+);

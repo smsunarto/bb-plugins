@@ -50,7 +50,10 @@ function checkPlugin(pluginsDir: string, id: string, missing: string[]): void {
   // A plugin using only non-control helpers (such as monokai importing native-shell)
   // has no shared control styles in its tree-shaken bundle.
   if (!candidates.size) {
-    if (!["monokai"].includes(id)) missing.push(`${id}: shared controls missing from app bundle`);
+    // linear-agent uses only helpers (Icon, Skeleton, StatusDot, cn), no shared controls.
+    if (!["monokai", "linear-agent"].includes(id)) {
+      missing.push(`${id}: shared controls missing from app bundle`);
+    }
     return;
   }
   const path = join(dist, "app.css");
