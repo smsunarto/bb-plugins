@@ -266,11 +266,15 @@ function load(
       }),
     )
     .then(async (result) => {
-      // A read its host's reconnect superseded lists nothing; a watched one is read again.
+      // A read its host's reconnect superseded lists no providers.
       const entered =
         !read.superseded && storeEligibility(routing, providerId, seq, readEpoch, result.providers);
-      // Started before the machine's providers last changed: read again for a fresh list.
-      if (readEpoch !== epoch && watched.has(key)) queueRerun(key, { revalidate: true });
+      // Started before the machine's providers last changed, or before its host connected again,
+      // as one a composer joined after remounting may have: read again for a fresh list. An
+      // unwatched read is read again when next watched (see `watchRead`).
+      if ((readEpoch !== epoch || read.superseded) && watched.has(key)) {
+        queueRerun(key, { revalidate: true });
+      }
       const provider = result.providers.find((entry) => entry.id === providerId);
       const ceiling = await answeredCeiling(sdk, routing, key, result, signal);
       // A read queued behind this one has the newer limit, unless there is none to keep.

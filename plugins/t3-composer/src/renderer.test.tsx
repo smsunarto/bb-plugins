@@ -2614,6 +2614,49 @@ describe("providers the model picker offers", () => {
       .filter((tab) => tab !== "favorites");
   }
 
+  it.each([
+    ["before", true],
+    ["after", false],
+  ])(
+    "offers eligible providers on returning to a reconnected host %s its superseded read answers",
+    async (_when, remountFirst) => {
+      // Host A's first read is under way when its composer unmounts and host A connects again.
+      const listed = () => [{ id: "claude-code" }];
+      const onHost = (hostId: string) => ({
+        type: "host" as const,
+        hostId,
+        workspace: { type: "unmanaged" as const, path: null },
+      });
+      const hostB = machine(
+        {
+          providerId: "codex",
+          model: "gpt-6-luna",
+          environment: onHost("host-b"),
+        },
+        listed,
+      );
+      const hostA = machine({ ...OPUS_HIGH, environment: onHost("host-a") }, listed);
+      const b = await mountComposer({}, undefined, hostB.options);
+      hostA.control.hold = () => true;
+      const first = await mountComposer({}, undefined, hostA.options);
+      await waitFor(() => expect(hostA.control.held.length).toBeGreaterThan(0));
+      first.slot.lifecycle.unmount();
+      hostB.hostConnected("host-a");
+      hostA.control.hold = () => false;
+      const answer = () => act(async () => hostA.control.release());
+      if (!remountFirst) await answer();
+      const back = await mountComposer({}, undefined, hostA.options);
+      try {
+        if (remountFirst) await answer();
+        await openModelPicker(back.slot);
+        await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      } finally {
+        back.slot.lifecycle.unmount();
+        b.slot.lifecycle.unmount();
+      }
+    },
+  );
+
   it("leaves out a provider disabled in bb Settings, and its models", async () => {
     const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
     const { slot } = await mountComposer({}, undefined, options);
