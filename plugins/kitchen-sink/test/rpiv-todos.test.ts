@@ -6,7 +6,12 @@ import { replayTodoArgs } from "../src/server/lib/rpiv-todo-replay.ts";
 type Event = Parameters<typeof todoArgsFromEvent>[0];
 function pageOf(
   rows: Event[],
-  input: { afterSeq?: string; beforeSeq?: string; limit?: string; order?: "asc" | "desc" },
+  input: {
+    afterSeq?: number | string;
+    beforeSeq?: number | string;
+    limit?: number | string;
+    order?: "asc" | "desc";
+  },
 ) {
   const selected = rows.filter(
     (row) => row.seq > Number(input.afterSeq ?? 0) && row.seq < Number(input.beforeSeq ?? Infinity),
@@ -193,7 +198,7 @@ test("keeps completed pages when a later history read fails", async () => {
     event(i + 1, i === 0 ? { action: "create", subject: "First" } : { action: "list" }),
   );
   let fail = true;
-  const after: (string | undefined)[] = [];
+  const after: (number | string | undefined)[] = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "kitchen-sink",
     sdk: {

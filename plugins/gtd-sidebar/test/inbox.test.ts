@@ -49,6 +49,7 @@ function thread(overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThre
     lastReadAt: 100,
     latestAttentionAt: 100,
     experimental_statusChangedAt: 100,
+    experimental_workEnvironmentIds: [],
     ...overrides,
   };
 }

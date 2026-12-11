@@ -92,6 +92,7 @@ if (process.env.GTD_LIFECYCLE_TEST_CHILD !== "1") {
       lastReadAt: 100,
       latestAttentionAt: 100,
       experimental_statusChangedAt: 100,
+      experimental_workEnvironmentIds: [],
     };
   }
 
