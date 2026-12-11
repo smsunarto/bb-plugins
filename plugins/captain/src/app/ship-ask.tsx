@@ -1,79 +1,31 @@
 /**
- * Ship-ask review surface inside the Needs you banner, plus an in-bb diff
- * dialog backed by BB's host `experimental_Diff` renderer.
+ * Ship-ask review surface inside the Needs you banner.
  *
  * Renders immediately from the slim `ShipPreview` on `AskItem`, refreshes live
- * head-moved and CI checks via `shipReview`, and loads patches on demand via
- * `shipDiff` (pinned to the snapshot's `mergeBase..head`).
+ * head-moved and CI checks via `shipReview`, and delegates diff inspection to
+ * Source Control's PR Review tab (falling back to GitHub / pinned compare).
  */
-import {
-  experimental_Diff as HostDiff,
-  experimental_useRpcQuery as useRpcQuery,
-} from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { requestPullRequestReview } from "@bb-plugins/review-request";
+import { experimental_useRpcQuery as useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useId, useMemo, useRef, useState } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import {
-  HOLD_ANSWER,
-  SHIP_ANSWER,
+  buildSourceControlLink,
   shortSha,
   type ShipChecks,
-  type ShipCommit,
-  type ShipFile,
-  type ShipFilePatch,
-  type ShipFileStatus,
   type ShipHeadMoved,
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import {
-  DISCLOSURE_TOGGLE,
-  FOCUS_OUTLINE,
-  HORIZONTAL_SCROLL,
-  TAP,
-  TEXT_ACTION_PRESS,
-  useDisclosureToggle,
-} from "./banner-tokens.ts";
+import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
 import { GithubPrLink } from "./ship-links-card.tsx";
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@bb-plugins/ui/dialog";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
-
-const COMMITS_PREVIEW = 4;
-const FILES_PREVIEW = 6;
-const EAGER_DIFF_CARDS = 3;
-
-const FILE_STATUS_META: Readonly<
-  Record<ShipFileStatus, { letter: string; label: string; tone: string }>
-> = {
-  added: { letter: "A", label: "Added", tone: "text-success-foreground" },
-  modified: { letter: "M", label: "Modified", tone: "text-warning-text" },
-  deleted: { letter: "D", label: "Deleted", tone: "text-destructive-text" },
-  renamed: { letter: "R", label: "Renamed", tone: "text-muted-foreground" },
-  copied: { letter: "C", label: "Copied", tone: "text-muted-foreground" },
-};
-
-type DiffTarget = { kind: "all" } | { kind: "commits" } | { kind: "file"; path: string };
-
-function pickFocusReturnTarget(
-  trigger: HTMLElement | null,
-  viewDiff: HTMLButtonElement | null,
-): HTMLElement | null {
-  if (trigger?.isConnected && trigger !== document.body) return trigger;
-  return viewDiff?.isConnected ? viewDiff : null;
-}
 
 /** `Ship KEY: ` or a pre-rename ask's `Merge KEY: `: the verb the server wrote. */
 const SHIP_TEXT_VERB = /^(Ship|Merge) /u;
@@ -208,58 +160,100 @@ export type ShipReviewQueryState = {
   refetch: () => unknown;
 };
 
+function buildDiffOpener(
+  captainId: string,
+  preview: ShipSummary | ShipPreview | null,
+  openUrl: (url: string) => boolean,
+): (() => void) | null {
+  if (preview === null) return null;
+  const openExternal = (url: string) => {
+    if (!openUrl(url)) window.open(url, "_blank", "noopener,noreferrer");
+  };
+  if (preview.path !== "direct" && preview.pr !== null) {
+    const prUrl = preview.pr.url;
+    return () => {
+      if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false })) {
+        openExternal(prUrl);
+      }
+    };
+  }
+  const compareHref = buildSourceControlLink(preview)?.href ?? null;
+  return compareHref === null ? null : () => openExternal(compareHref);
+}
+
+function ShipPreviewBody({
+  captainId,
+  detail,
+  summary,
+  preview,
+  errorMessage,
+  openUrl,
+  onRetry,
+}: {
+  captainId: string;
+  detail: string;
+  summary: ShipSummary | null;
+  preview: ShipSummary | ShipPreview;
+  errorMessage: string | null;
+  openUrl: (url: string) => boolean;
+  onRetry: () => void;
+}) {
+  const counts = previewCounts(summary, preview);
+  const hasChanges = counts.commitCount > 0 || counts.fileCount > 0;
+  const onOpenDiff = buildDiffOpener(captainId, preview, openUrl);
+  return (
+    <>
+      <div className={GROUP} data-ship-group="where">
+        <ShipHeaderLine summary={preview} />
+      </div>
+      <div className={GROUP} data-ship-group="evidence">
+        <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+        {preview.headMoved !== null ? (
+          <HeadMovedNote
+            moved={preview.headMoved}
+            head={preview.head}
+            hasFiles={counts.fileCount > 0}
+          />
+        ) : null}
+        {hasChanges ? (
+          <WorkSummaryRow
+            fileCount={counts.fileCount}
+            filesTruncated={preview.filesTruncated}
+            totalAdditions={preview.totalAdditions}
+            totalDeletions={preview.totalDeletions}
+            onOpenDiff={onOpenDiff}
+          />
+        ) : errorMessage !== null ? (
+          <UnavailableRow message={errorMessage} detail={detail} onRetry={onRetry} />
+        ) : (
+          <p className="m-0 text-xs leading-snug text-muted-foreground">
+            No file changes between <code className="font-mono">{preview.targetBranch}</code> and{" "}
+            <code className="font-mono">{shortSha(preview.head)}</code>.
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function ShipAskBody({
   captainId,
   item,
   review,
-  caution,
-  onAnswer,
-  disabled,
 }: {
   captainId: string;
   item: AskItem;
   review: ShipReviewQueryState;
-  caution: boolean;
-  /** Optional Ship / Don't ship callbacks exposed inside the diff dialog footer. */
-  onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
-  disabled?: boolean;
 }) {
-  const [showAllCommits, setShowAllCommits] = useState(false);
-  const [showAllFiles, setShowAllFiles] = useState(false);
-  const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
-  const viewDiffRef = useRef<HTMLButtonElement | null>(null);
-  const wasDialogOpenRef = useRef(false);
-
-  const selectDiff = (next: DiffTarget | null) => {
-    if (next !== null && diffTarget === null && document.activeElement instanceof HTMLElement) {
-      returnFocusRef.current = document.activeElement;
-    }
-    setDiffTarget(next);
-  };
-
-  useEffect(() => {
-    const isOpen = diffTarget !== null;
-    if (wasDialogOpenRef.current && !isOpen) {
-      const target = pickFocusReturnTarget(returnFocusRef.current, viewDiffRef.current);
-      returnFocusRef.current = null;
-      target?.focus();
-    }
-    wasDialogOpenRef.current = isOpen;
-  }, [diffTarget]);
-
+  const navigate = useBbNavigate();
   const summary = review.data?.summary ?? null;
   const preview = summary ?? item.ship ?? null;
   const loading = preview === null && review.data === undefined && review.error === null;
   const errorMessage =
     review.error?.message ?? review.data?.unavailableReason ?? preview?.unavailableReason ?? null;
-
   const head = preview?.head ?? item.head ?? null;
   const verdict = preview?.verdict ?? item.verdict ?? null;
-
   const onRetry = () => void review.refetch();
-  const counts = preview === null ? null : previewCounts(summary, preview);
-  const hasChanges = counts !== null && (counts.commitCount > 0 || counts.fileCount > 0);
 
   return (
     <div
@@ -269,90 +263,16 @@ export function ShipAskBody({
     >
       {loading ? (
         <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
-      ) : preview !== null && counts !== null ? (
-        <>
-          <div className={GROUP} data-ship-group="where">
-            <ShipHeaderLine summary={preview} />
-          </div>
-          <div className={GROUP} data-ship-group="evidence">
-            <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
-            {preview.headMoved !== null ? (
-              <HeadMovedNote
-                moved={preview.headMoved}
-                head={preview.head}
-                hasFiles={counts.fileCount > 0}
-              />
-            ) : null}
-            {hasChanges ? (
-              <WorkSummaryRow
-                commitCount={counts.commitCount}
-                fileCount={counts.fileCount}
-                filesTruncated={preview.filesTruncated}
-                totalAdditions={preview.totalAdditions}
-                totalDeletions={preview.totalDeletions}
-                diffAvailable={preview.diffAvailable}
-                viewDiffRef={viewDiffRef}
-                onOpenAll={() => selectDiff({ kind: "all" })}
-                onOpenCommits={() => selectDiff({ kind: "commits" })}
-              />
-            ) : errorMessage !== null ? (
-              <UnavailableRow message={errorMessage} detail={item.detail} onRetry={onRetry} />
-            ) : (
-              <p className="m-0 text-xs leading-snug text-muted-foreground">
-                No file changes between <code className="font-mono">{preview.targetBranch}</code>{" "}
-                and <code className="font-mono">{shortSha(preview.head)}</code>.
-              </p>
-            )}
-          </div>
-          {hasChanges ? (
-            summary !== null ? (
-              <DesktopWorkList
-                summary={summary}
-                showAllCommits={showAllCommits}
-                showAllFiles={showAllFiles}
-                onToggleCommits={() => setShowAllCommits((value) => !value)}
-                onToggleFiles={() => setShowAllFiles((value) => !value)}
-                onOpenFile={(path) => selectDiff({ kind: "file", path })}
-              />
-            ) : errorMessage !== null ? (
-              <div
-                className={cn(
-                  DESKTOP_LISTS,
-                  "flex-row items-center justify-between gap-2 text-xs text-muted-foreground",
-                )}
-                data-testid="ship-worklist-error"
-              >
-                <span className="min-w-0 break-words">
-                  Couldn’t load commits and files: {errorMessage}
-                </span>
-                <RetryGhostButton onRetry={onRetry} className="-mr-1.5" />
-              </div>
-            ) : (
-              <DesktopWorkListSkeleton
-                commitCount={counts.commitCount}
-                fileCount={counts.fileCount}
-                filesTruncated={preview.filesTruncated}
-                diffAvailable={preview.diffAvailable}
-              />
-            )
-          ) : null}
-          {diffTarget !== null ? (
-            <ShipDiffDialog
-              captainId={captainId}
-              askId={item.id}
-              summary={summary}
-              preview={preview}
-              errorMessage={errorMessage}
-              caution={caution}
-              target={diffTarget}
-              onSelectTarget={selectDiff}
-              onClose={() => selectDiff(null)}
-              onRetry={onRetry}
-              onAnswer={onAnswer}
-              disabled={disabled}
-            />
-          ) : null}
-        </>
+      ) : preview !== null ? (
+        <ShipPreviewBody
+          captainId={captainId}
+          detail={item.detail}
+          summary={summary}
+          preview={preview}
+          errorMessage={errorMessage}
+          openUrl={navigate.openUrl}
+          onRetry={onRetry}
+        />
       ) : (
         <UnavailableRow
           message={errorMessage ?? "Ship review details unavailable"}
@@ -367,12 +287,6 @@ export function ShipAskBody({
 /** One group of related lines: tight inside (4px), the ask's 8px gap between groups. */
 const GROUP = "flex min-w-0 flex-col gap-1";
 
-/**
- * Desktop lists of commits and files, under one hairline instead of a box.
- * Phones skip them: the counts row opens the same lists in the diff dialog.
- */
-const DESKTOP_LISTS = cn(surface.divider, "flex min-w-0 flex-col gap-2 pt-2 max-sm:hidden");
-
 function RetryGhostButton({ onRetry, className }: { onRetry: () => void; className?: string }) {
   return (
     <CompactButton
@@ -385,20 +299,6 @@ function RetryGhostButton({ onRetry, className }: { onRetry: () => void; classNa
     >
       Retry
     </CompactButton>
-  );
-}
-
-/** Shared head-moved warning in the diff dialog. */
-function HeadMovedAlert({ moved, head }: { moved: ShipHeadMoved; head: string }) {
-  const actor = moved.source === "pr" ? "PR" : "Branch";
-  return (
-    <Alert variant="warning" role="none" className="mt-1 px-2.5 py-1.5 text-xs">
-      <Icon name="AlertTriangle" aria-hidden className="size-3.5 shrink-0" />
-      <AlertDescription className="text-xs leading-snug">
-        {actor} moved to <code className="font-mono">{shortSha(moved.currentHead)}</code>
-        {` — this diff shows only reviewed ${shortSha(head)}.`}
-      </AlertDescription>
-    </Alert>
   );
 }
 
@@ -436,31 +336,21 @@ function countLabel(count: number, singular: string, plural: string, truncated: 
 
 /**
  * What changed, on one line at every width: the file count, the line totals,
- * and View diff. View diff opens the change, or its commits when no patch can
- * load; the dialog switches between the two.
+ * and View diff (delegated to Source Control's PR Review tab or GitHub compare).
  */
 function WorkSummaryRow({
-  commitCount,
   fileCount,
   filesTruncated,
   totalAdditions,
   totalDeletions,
-  diffAvailable,
-  viewDiffRef,
-  onOpenAll,
-  onOpenCommits,
+  onOpenDiff,
 }: {
-  commitCount: number;
   fileCount: number;
   filesTruncated: boolean;
   totalAdditions: number;
   totalDeletions: number;
-  diffAvailable: boolean;
-  viewDiffRef: RefObject<HTMLButtonElement | null>;
-  onOpenAll: () => void;
-  onOpenCommits: () => void;
+  onOpenDiff: (() => void) | null;
 }) {
-  const showDiffButton = diffAvailable || commitCount > 0;
   return (
     <div
       className="flex min-w-0 items-center justify-between gap-2 text-xs tabular-nums"
@@ -473,9 +363,8 @@ function WorkSummaryRow({
           <span className="text-destructive-text">−{totalDeletions}</span>
         </span>
       </div>
-      {showDiffButton ? (
+      {onOpenDiff !== null ? (
         <CompactButton
-          ref={viewDiffRef}
           type="button"
           size="xs"
           variant="ghost"
@@ -486,154 +375,11 @@ function WorkSummaryRow({
             TEXT_ACTION_PRESS,
             "-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground",
           )}
-          onClick={diffAvailable ? onOpenAll : onOpenCommits}
+          onClick={onOpenDiff}
         >
           <Icon name="FileDiff" aria-hidden className="size-3.5!" />
           <span>View diff</span>
         </CompactButton>
-      ) : null}
-    </div>
-  );
-}
-
-/** A list section's label and its Show all toggle, on a fixed-height line. */
-function ListHeading({
-  label,
-  count,
-  limit,
-  expanded,
-  onToggle,
-}: {
-  label: string;
-  count: number;
-  limit: number;
-  expanded?: boolean;
-  onToggle?: () => void;
-}) {
-  return (
-    <div className="flex h-6 items-center justify-between gap-2 px-1.5 text-2xs font-medium text-muted-foreground pointer-coarse:h-11">
-      <span>{label}</span>
-      {count > limit && onToggle !== undefined ? (
-        <CompactButton
-          type="button"
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            TEXT_ACTION_PRESS,
-            "-mr-1.5 h-6 px-1.5 text-2xs font-normal",
-          )}
-          onClick={onToggle}
-        >
-          {expanded ? "Show fewer" : `Show all ${count}`}
-        </CompactButton>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * Desktop list placeholder shown immediately from `ShipPreview` before `shipReview` resolves.
- * Reserves the exact commit and file row count so hydrating `DesktopWorkList` causes no layout jump.
- */
-function DesktopWorkListSkeleton({
-  commitCount,
-  fileCount,
-  filesTruncated,
-  diffAvailable,
-}: {
-  commitCount: number;
-  fileCount: number;
-  filesTruncated: boolean;
-  /** Loaded file rows are buttons, 44px on touch, only when a diff can open. */
-  diffAvailable: boolean;
-}) {
-  const commitRows = Math.min(commitCount, COMMITS_PREVIEW);
-  const fileRows = Math.min(fileCount, FILES_PREVIEW);
-  const pulse = "animate-pulse rounded bg-muted motion-reduce:animate-none";
-  return (
-    <div className={DESKTOP_LISTS} data-testid="ship-worklist-skeleton" aria-busy="true">
-      {commitRows > 0 ? (
-        <div className="flex min-w-0 flex-col">
-          <ListHeading label="Commits" count={commitCount} limit={COMMITS_PREVIEW} />
-          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-            {Array.from({ length: commitRows }, (_, index) => (
-              <li
-                key={`c-${index}`}
-                className="flex min-w-0 items-baseline gap-2 px-1.5 text-xs leading-snug"
-              >
-                <span className={cn(pulse, "w-12 shrink-0 font-mono text-2xs")}>&nbsp;</span>
-                <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {fileRows > 0 ? (
-        <div className="flex min-w-0 flex-col">
-          <ListHeading
-            label={filesTruncated ? "Files (first ones)" : "Files"}
-            count={fileCount}
-            limit={FILES_PREVIEW}
-          />
-          <ul className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0">
-            {Array.from({ length: fileRows }, (_, index) => (
-              <li key={`f-${index}`} className={cn("min-w-0", index > 0 && surface.divider)}>
-                <div
-                  className={cn(
-                    "flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs",
-                    diffAvailable && "pointer-coarse:min-h-11",
-                  )}
-                >
-                  <span className={cn(pulse, "w-3 shrink-0 text-2xs")}>&nbsp;</span>
-                  <span className={cn(pulse, "min-w-0 flex-1")}>&nbsp;</span>
-                  <span className={cn(pulse, "w-12 shrink-0 text-2xs")}>&nbsp;</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function DesktopWorkList({
-  summary,
-  showAllCommits,
-  showAllFiles,
-  onToggleCommits,
-  onToggleFiles,
-  onOpenFile,
-}: {
-  summary: ShipSummary;
-  showAllCommits: boolean;
-  showAllFiles: boolean;
-  onToggleCommits: () => void;
-  onToggleFiles: () => void;
-  onOpenFile: (path: string) => void;
-}) {
-  if (summary.commits.length === 0 && summary.files.length === 0) return null;
-  return (
-    <div className={DESKTOP_LISTS} data-testid="ship-worklist">
-      {summary.commits.length > 0 ? (
-        <CommitsSection
-          commits={summary.commits}
-          expanded={showAllCommits}
-          onToggle={onToggleCommits}
-        />
-      ) : null}
-      {summary.files.length > 0 ? (
-        <FilesSection
-          files={summary.files}
-          truncated={summary.filesTruncated}
-          expanded={showAllFiles}
-          diffAvailable={summary.diffAvailable}
-          onToggleExpanded={onToggleFiles}
-          onOpenFile={onOpenFile}
-        />
       ) : null}
     </div>
   );
@@ -911,150 +657,6 @@ function formatFailedCheckNames(names: readonly string[]): string {
   return ` (${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""})`;
 }
 
-function CommitsSection({
-  commits,
-  expanded,
-  onToggle,
-}: {
-  commits: readonly ShipSummary["commits"][number][];
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const shown = expanded ? commits : commits.slice(0, COMMITS_PREVIEW);
-  return (
-    <div className="flex min-w-0 flex-col" data-testid="ship-commits">
-      <ListHeading
-        label="Commits"
-        count={commits.length}
-        limit={COMMITS_PREVIEW}
-        expanded={expanded}
-        onToggle={onToggle}
-      />
-      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-        {shown.map((commit) => (
-          <li
-            key={commit.sha}
-            className="flex min-w-0 items-baseline gap-2 px-1.5 text-xs leading-snug"
-          >
-            <span
-              className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
-              title={commit.sha}
-            >
-              {shortSha(commit.sha)}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-foreground" title={commit.subject}>
-              {commit.subject}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function FilesSection({
-  files,
-  truncated,
-  expanded,
-  diffAvailable,
-  onToggleExpanded,
-  onOpenFile,
-}: {
-  files: readonly ShipFile[];
-  truncated: boolean;
-  expanded: boolean;
-  diffAvailable: boolean;
-  onToggleExpanded: () => void;
-  onOpenFile: (path: string) => void;
-}) {
-  const shown = expanded ? files : files.slice(0, FILES_PREVIEW);
-  return (
-    <div className="flex min-w-0 flex-col" data-testid="ship-files">
-      <ListHeading
-        label={truncated ? "Files (first ones)" : "Files"}
-        count={files.length}
-        limit={FILES_PREVIEW}
-        expanded={expanded}
-        onToggle={onToggleExpanded}
-      />
-      <ul
-        aria-label="Changed files"
-        className="m-0 flex max-h-44 list-none flex-col overflow-y-auto p-0"
-      >
-        {shown.map((file, index) => (
-          <li key={file.path} className={cn("min-w-0", index > 0 && surface.divider)}>
-            <FileRow
-              file={file}
-              diffAvailable={diffAvailable}
-              onOpen={() => onOpenFile(file.path)}
-            />
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function FileRow({
-  file,
-  diffAvailable,
-  onOpen,
-}: {
-  file: ShipFile;
-  diffAvailable: boolean;
-  onOpen: () => void;
-}) {
-  const status = FILE_STATUS_META[file.status];
-  const { dir, name } = splitFilePath(file.path);
-  const content = (
-    <>
-      <span
-        className={cn("w-3 shrink-0 text-center font-mono text-2xs font-medium", status.tone)}
-        title={status.label}
-      >
-        <span aria-hidden>{status.letter}</span>
-        <span className="sr-only">{status.label}</span>
-      </span>
-      <span className="flex min-w-0 flex-1 items-baseline font-mono text-xs" title={file.path}>
-        {dir !== "" ? (
-          <span className="min-w-0 shrink truncate text-muted-foreground">{dir}</span>
-        ) : null}
-        <span
-          className={cn(
-            "max-w-full shrink-0 truncate text-foreground",
-            file.status === "deleted" && "line-through",
-          )}
-        >
-          {name}
-        </span>
-      </span>
-      <FileDiffStats file={file} className="gap-1.5" dimZero />
-      {diffAvailable ? (
-        <Icon name="ChevronRight" aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-      ) : null}
-    </>
-  );
-
-  if (!diffAvailable) {
-    return <div className="flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs">{content}</div>;
-  }
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={`Open diff for ${file.path}`}
-      className={cn(
-        TAP,
-        FOCUS_OUTLINE,
-        surface.bannerHover,
-        "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 text-start text-xs transition-colors motion-reduce:transition-none",
-      )}
-    >
-      {content}
-    </button>
-  );
-}
-
 /**
  * Before any preview is known (an ask from before previews were cached):
  * the reviewed head and verdict if the queue has them, and placeholders the
@@ -1071,7 +673,6 @@ function ShipSkeleton({
   verdict: ShipSummary["verdict"];
   isPr: boolean;
 }) {
-  const pulse = "animate-pulse rounded bg-muted motion-reduce:animate-none";
   return (
     <div
       className="flex min-w-0 flex-col gap-2"
@@ -1082,14 +683,14 @@ function ShipSkeleton({
       <div className={GROUP}>
         <div className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug">
           <div className="flex h-[1lh] items-center gap-1.5 pointer-coarse:h-11">
-            <span className={cn(pulse, "h-3 w-40")} />
+            <Skeleton className="h-3 w-40 motion-reduce:animate-none" />
             {head !== null ? (
               <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
             ) : null}
           </div>
           {isPr ? (
             <div className="flex h-[1lh] items-center">
-              <span className={cn(pulse, "h-3 w-48")} />
+              <Skeleton className="h-3 w-48 motion-reduce:animate-none" />
             </div>
           ) : null}
         </div>
@@ -1111,10 +712,10 @@ function ShipSkeleton({
               {verdict === "passed" ? "Review passed" : "Review skipped"}
             </span>
           ) : null}
-          <span className={cn(pulse, "h-3 w-24")} />
+          <Skeleton className="h-3 w-24 motion-reduce:animate-none" />
         </div>
         <div className="flex h-6 items-center pointer-coarse:h-11">
-          <span className={cn(pulse, "h-3 w-36")} />
+          <Skeleton className="h-3 w-36 motion-reduce:animate-none" />
         </div>
       </div>
     </div>
@@ -1167,604 +768,4 @@ function previewCounts(
         ? preview.files.length
         : preview.fileCount;
   return { commitCount, fileCount };
-}
-
-function diffHeading(preview: ShipSummary | ShipPreview, showPr: boolean): string {
-  if (showPr && preview.pr !== null) {
-    return `Ships PR #${preview.pr.number} into ${preview.targetBranch} · ${preview.pr.title}`;
-  }
-  return preview.path === "direct"
-    ? `Ships directly to ${preview.targetBranch}, no PR`
-    : `Target ${preview.targetBranch}`;
-}
-
-function DiffDialogHeader({
-  preview,
-  showPr,
-  commitCount,
-  fileCount,
-}: {
-  preview: ShipSummary | ShipPreview;
-  showPr: boolean;
-  commitCount: number;
-  fileCount: number;
-}) {
-  return (
-    <DialogHeader className="shrink-0 gap-1.5 border-b border-border px-4 py-3 pr-10">
-      <DialogTitle className="truncate text-sm font-medium">
-        {diffHeading(preview, showPr)}
-      </DialogTitle>
-      <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-        <span className="font-mono">
-          {preview.targetBranch} ← {shortSha(preview.head)}
-        </span>
-        {commitCount > 0 ? (
-          <>
-            <span aria-hidden>·</span>
-            <span className="tabular-nums">
-              {commitCount} {commitCount === 1 ? "commit" : "commits"}
-            </span>
-          </>
-        ) : null}
-        <span aria-hidden>·</span>
-        <span className="tabular-nums">
-          {fileCount} {fileCount === 1 ? "file" : "files"}
-        </span>
-        <span className="font-mono text-success">+{preview.totalAdditions}</span>
-        <span className="font-mono text-destructive">−{preview.totalDeletions}</span>
-      </DialogDescription>
-      {preview.headMoved !== null ? (
-        <HeadMovedAlert moved={preview.headMoved} head={preview.head} />
-      ) : null}
-    </DialogHeader>
-  );
-}
-
-function ShipDiffDialog({
-  captainId,
-  askId,
-  summary,
-  preview,
-  errorMessage,
-  caution,
-  target,
-  onSelectTarget,
-  onClose,
-  onRetry,
-  onAnswer,
-  disabled,
-}: {
-  captainId: string;
-  askId: string;
-  summary: ShipSummary | null;
-  preview: ShipSummary | ShipPreview;
-  errorMessage: string | null;
-  caution: boolean;
-  target: DiffTarget;
-  onSelectTarget: (next: DiffTarget) => void;
-  onClose: () => void;
-  onRetry: () => void;
-  onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
-  disabled?: boolean;
-}) {
-  const path = target.kind === "file" ? target.path : null;
-  const input = useMemo(() => ({ captainId, askId, path }), [captainId, askId, path]);
-  const diff = useRpcQuery({
-    contract: captainContract,
-    method: "shipDiff",
-    input,
-    enabled: target.kind !== "commits",
-  });
-
-  const showPr = preview.path !== "direct" && preview.pr !== null;
-  const commits = summary?.commits ?? [];
-  const files = summary?.files ?? [];
-  const { commitCount, fileCount } = previewCounts(summary, preview);
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        className="flex h-[min(85vh,52rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(64rem,calc(100%-3rem))]"
-        data-testid="captain-ship-diff-dialog"
-        onCloseAutoFocus={(event) => event.preventDefault()}
-      >
-        <DiffDialogHeader
-          preview={preview}
-          showPr={showPr}
-          commitCount={commitCount}
-          fileCount={fileCount}
-        />
-
-        {files.length > 1 || commitCount > 0 ? (
-          <DiffFileTabs
-            files={files}
-            fileCount={fileCount}
-            commitCount={commitCount}
-            diffAvailable={preview.diffAvailable}
-            target={target}
-            onSelectTarget={onSelectTarget}
-          />
-        ) : null}
-
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-background p-4">
-          {target.kind === "commits" ? (
-            <DiffCommitsList
-              commits={summary !== null ? commits : null}
-              truncated={preview.commitsTruncated}
-              errorMessage={errorMessage}
-              onRetry={onRetry}
-            />
-          ) : (
-            <DiffDialogBody
-              diff={diff}
-              isAllFiles={target.kind === "all"}
-              onSelectFile={(filePath) => onSelectTarget({ kind: "file", path: filePath })}
-            />
-          )}
-        </div>
-
-        <DiffDialogFooter
-          pr={showPr ? preview.pr : null}
-          caution={caution}
-          disabled={disabled}
-          onAnswer={onAnswer}
-          onClose={onClose}
-        />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function DiffTab({
-  active,
-  title,
-  className,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  title?: string;
-  className?: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <CompactButton
-      type="button"
-      role="tab"
-      size="xs"
-      variant={active ? "default" : "ghost"}
-      tone={active ? "default" : "muted"}
-      aria-selected={active}
-      title={title}
-      className={cn(TAP, "shrink-0", className)}
-      onClick={onClick}
-    >
-      {children}
-    </CompactButton>
-  );
-}
-
-function DiffFileTabs({
-  files,
-  fileCount,
-  commitCount,
-  diffAvailable,
-  target,
-  onSelectTarget,
-}: {
-  files: readonly ShipFile[];
-  fileCount: number;
-  commitCount: number;
-  diffAvailable: boolean;
-  target: DiffTarget;
-  onSelectTarget: (next: DiffTarget) => void;
-}) {
-  return (
-    <div
-      className={cn(
-        HORIZONTAL_SCROLL,
-        "flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-4 py-1.5",
-      )}
-      role="tablist"
-      aria-label="Diff views"
-    >
-      {diffAvailable && fileCount > 0 ? (
-        <DiffTab active={target.kind === "all"} onClick={() => onSelectTarget({ kind: "all" })}>
-          All files ({fileCount})
-        </DiffTab>
-      ) : null}
-      {commitCount > 0 ? (
-        <DiffTab
-          active={target.kind === "commits"}
-          onClick={() => onSelectTarget({ kind: "commits" })}
-        >
-          Commits ({commitCount})
-        </DiffTab>
-      ) : null}
-      {diffAvailable
-        ? files.map((file) => (
-            <DiffTab
-              key={file.path}
-              active={target.kind === "file" && target.path === file.path}
-              title={file.path}
-              className="max-w-52 font-mono"
-              onClick={() => onSelectTarget({ kind: "file", path: file.path })}
-            >
-              <span className="truncate">{splitFilePath(file.path).name}</span>
-            </DiffTab>
-          ))
-        : null}
-    </div>
-  );
-}
-
-function DiffCommitsList({
-  commits,
-  truncated,
-  errorMessage,
-  onRetry,
-}: {
-  commits: readonly ShipCommit[] | null;
-  truncated: boolean;
-  errorMessage: string | null;
-  onRetry: () => void;
-}) {
-  if (commits === null) {
-    if (errorMessage !== null) {
-      return (
-        <Alert variant="destructive" role="alert" data-testid="ship-dialog-commits-error">
-          <AlertDescription className="flex items-center justify-between gap-2">
-            <span>Couldn’t load commits: {errorMessage}</span>
-            <Button size="sm" variant="outline" className={TAP} onClick={onRetry}>
-              Retry
-            </Button>
-          </AlertDescription>
-        </Alert>
-      );
-    }
-    return (
-      <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading commits">
-        <Skeleton className="h-5 w-48 motion-reduce:animate-none" />
-        <Skeleton className="h-5 w-72 motion-reduce:animate-none" />
-      </div>
-    );
-  }
-  if (commits.length === 0) {
-    return (
-      <p className="m-0 text-xs text-muted-foreground">No commits recorded in this snapshot.</p>
-    );
-  }
-  return (
-    <section
-      className={cn(surface.edge, "flex shrink-0 flex-col overflow-hidden rounded-md bg-popover")}
-      data-testid="ship-dialog-commits"
-    >
-      <ul className="m-0 flex list-none flex-col p-0">
-        {commits.map((commit, index) => (
-          <li
-            key={commit.sha}
-            className={cn(
-              "flex min-w-0 items-baseline gap-2.5 px-3 py-2 text-xs leading-snug",
-              index > 0 && surface.divider,
-            )}
-          >
-            <code
-              className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
-              title={commit.sha}
-            >
-              {shortSha(commit.sha)}
-            </code>
-            <span className="min-w-0 flex-1 truncate text-foreground" title={commit.subject}>
-              {commit.subject}
-            </span>
-          </li>
-        ))}
-      </ul>
-      {truncated ? (
-        <p className={cn(surface.divider, "m-0 px-3 py-1.5 text-2xs text-muted-foreground")}>
-          Showing the snapshot’s first {commits.length} commits.
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-function DiffDialogBody({
-  diff,
-  isAllFiles,
-  onSelectFile,
-}: {
-  diff: {
-    data:
-      | { files: ShipFilePatch[]; truncated: boolean; unavailableReason: string | null }
-      | undefined;
-    error: { message: string } | null;
-    refetch: () => unknown;
-  };
-  isAllFiles: boolean;
-  onSelectFile: (path: string) => void;
-}) {
-  if (diff.error !== null) {
-    return (
-      <Alert variant="destructive" role="alert">
-        <AlertDescription className="flex items-center justify-between gap-2">
-          <span>{diff.error.message}</span>
-          <Button size="sm" variant="outline" className={TAP} onClick={() => void diff.refetch()}>
-            Retry
-          </Button>
-        </AlertDescription>
-      </Alert>
-    );
-  }
-  if (diff.data === undefined) {
-    return (
-      <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading diff">
-        <Skeleton className="h-6 w-64 motion-reduce:animate-none" />
-        <Skeleton className="h-48 w-full motion-reduce:animate-none" />
-      </div>
-    );
-  }
-  if (diff.data.unavailableReason !== null && diff.data.files.length === 0) {
-    return (
-      <Alert variant="destructive" role="alert">
-        <AlertDescription>{diff.data.unavailableReason}</AlertDescription>
-      </Alert>
-    );
-  }
-  return (
-    <>
-      {diff.data.truncated ? (
-        <Alert role="none" className="shrink-0 px-3 py-2 text-xs">
-          <AlertDescription className="text-xs">
-            Large diff: some files were skipped from the combined view. Pick a file tab above to
-            load its patch.
-          </AlertDescription>
-        </Alert>
-      ) : null}
-      {diff.data.files.map((file, index) => (
-        <LazyDiffFileCard
-          key={file.path}
-          file={file}
-          eager={!isAllFiles || index < EAGER_DIFF_CARDS}
-          onOpenSingle={() => onSelectFile(file.path)}
-        />
-      ))}
-    </>
-  );
-}
-
-function DiffDialogFooter({
-  pr,
-  caution,
-  disabled,
-  onAnswer,
-  onClose,
-}: {
-  pr: ShipSummary["pr"];
-  caution: boolean;
-  disabled?: boolean;
-  onAnswer?: (answer: typeof SHIP_ANSWER | typeof HOLD_ANSWER) => void;
-  onClose: () => void;
-}) {
-  return (
-    <DialogFooter className="shrink-0 items-center justify-between border-t border-border px-4 py-2.5 sm:justify-between">
-      <div className="flex items-center gap-2">
-        {pr !== null ? (
-          <GithubPrLink
-            pr={pr}
-            className={cn(
-              TAP,
-              "inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
-            )}
-          >
-            <Icon name="ExternalLink" aria-hidden className="size-3.5" />
-            <span>Open PR #{pr.number}</span>
-          </GithubPrLink>
-        ) : null}
-      </div>
-      <div className="flex items-center gap-2">
-        {onAnswer && !disabled ? (
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant={caution ? "outline" : "default"}
-              className={TAP}
-              onClick={() => {
-                onAnswer(SHIP_ANSWER);
-                onClose();
-              }}
-            >
-              <Icon name="GitMerge" aria-hidden data-icon="inline-start" className="size-3.5!" />
-              {SHIP_ANSWER}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={TAP}
-              onClick={() => {
-                onAnswer(HOLD_ANSWER);
-                onClose();
-              }}
-            >
-              Don’t ship
-            </Button>
-          </>
-        ) : null}
-        <Button type="button" size="sm" variant="ghost" className={TAP} onClick={onClose}>
-          Close
-        </Button>
-      </div>
-    </DialogFooter>
-  );
-}
-
-/** Lazy-mounts offscreen diff cards in the "All files" view via IntersectionObserver. */
-function LazyDiffFileCard({
-  file,
-  eager,
-  onOpenSingle,
-}: {
-  file: ShipFilePatch;
-  eager: boolean;
-  onOpenSingle: () => void;
-}) {
-  const [mounted, setMounted] = useState(
-    () => eager || typeof IntersectionObserver === "undefined",
-  );
-  const holderRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (mounted) return;
-    const node = holderRef.current;
-    if (node === null || typeof IntersectionObserver === "undefined") {
-      setMounted(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setMounted(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "200px 0px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [mounted]);
-
-  if (!mounted) {
-    return (
-      <div
-        ref={holderRef}
-        className={cn(surface.edge, "h-28 shrink-0 rounded-md bg-muted/30")}
-        aria-label={`Pending diff of ${file.path}`}
-      />
-    );
-  }
-  return <DiffFileCard file={file} onOpenSingle={onOpenSingle} />;
-}
-
-function DiffFileCard({ file, onOpenSingle }: { file: ShipFilePatch; onOpenSingle: () => void }) {
-  const status = FILE_STATUS_META[file.status];
-  const { dir, name } = splitFilePath(file.path);
-  return (
-    <section
-      className={cn(
-        surface.edge,
-        "flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md bg-popover",
-      )}
-      aria-label={`Diff of ${file.path}`}
-    >
-      <header className="flex min-w-0 items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs">
-        <div className="flex min-w-0 items-baseline gap-2 font-mono" title={file.path}>
-          <span className={cn("shrink-0 font-medium", status.tone)} title={status.label}>
-            {status.letter}
-          </span>
-          <span className="flex min-w-0 items-baseline">
-            {file.previousPath !== null ? (
-              <span className="min-w-0 shrink truncate text-muted-foreground">
-                {file.previousPath} →{" "}
-              </span>
-            ) : null}
-            {dir !== "" ? (
-              <span className="min-w-0 shrink truncate text-muted-foreground">{dir}</span>
-            ) : null}
-            <span className="shrink-0 text-foreground">{name}</span>
-          </span>
-        </div>
-        <FileDiffStats file={file} className="gap-2" />
-      </header>
-      <DiffFileBody file={file} onOpenSingle={onOpenSingle} />
-    </section>
-  );
-}
-
-function DiffFileBody({ file, onOpenSingle }: { file: ShipFilePatch; onOpenSingle: () => void }) {
-  if (file.binary) {
-    return (
-      <p className="m-0 px-3 py-2 text-xs text-muted-foreground">
-        Binary file: no text diff available.
-      </p>
-    );
-  }
-  if (file.patch !== null && file.patch.trim() !== "") {
-    return (
-      <div className="min-w-0 overflow-x-auto bg-background text-xs">
-        <HostDiff patch={file.patch} path={file.path} view="unified" overflow="scroll" />
-      </div>
-    );
-  }
-  if (file.unavailableReason !== null) {
-    return (
-      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-muted-foreground">
-        <span>{file.unavailableReason}</span>
-        {file.truncated ? (
-          <CompactButton
-            type="button"
-            size="xs"
-            variant="outline"
-            className={TAP}
-            onClick={onOpenSingle}
-          >
-            Load file diff
-          </CompactButton>
-        ) : null}
-      </div>
-    );
-  }
-  return (
-    <p className="m-0 px-3 py-2 text-xs text-muted-foreground">
-      No line changes (mode or rename only).
-    </p>
-  );
-}
-
-function FileDiffStats({
-  file,
-  className,
-  dimZero = false,
-}: {
-  file: Pick<ShipFile, "binary" | "additions" | "deletions">;
-  className?: string;
-  dimZero?: boolean;
-}) {
-  if (file.binary) {
-    return <span className="shrink-0 font-mono text-2xs text-muted-foreground">binary</span>;
-  }
-  return (
-    <span className={cn("flex shrink-0 items-center font-mono text-2xs tabular-nums", className)}>
-      <span
-        className={
-          dimZero
-            ? file.additions === 0
-              ? "text-muted-foreground"
-              : "text-success-foreground"
-            : "text-success"
-        }
-      >
-        +{file.additions}
-      </span>
-      <span
-        className={
-          dimZero
-            ? file.deletions === 0
-              ? "text-muted-foreground"
-              : "text-destructive-text"
-            : "text-destructive"
-        }
-      >
-        −{file.deletions}
-      </span>
-    </span>
-  );
-}
-
-function splitFilePath(path: string): { dir: string; name: string } {
-  const index = path.lastIndexOf("/");
-  if (index <= 0) return { dir: "", name: path };
-  return { dir: path.slice(0, index + 1), name: path.slice(index + 1) };
 }

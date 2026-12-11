@@ -2,8 +2,7 @@
  * Ship-ask review data: classifies PR vs direct ship path and captures a single
  * immutable snapshot pinned to the ask's recorded 40-hex `head` and `mergeBase`.
  *
- * `review()` and `diff()` read only that stored snapshot (backfilling once for
- * legacy rows opened before `ship_data` existed). Live refresh checks only the
+ * `review()` reads only that stored snapshot. Live refresh checks only the
  * current PR/branch tip (`headMoved`) and CI checks, never re-deriving commits,
  * files, repo, or target branch from changing task state.
  */
@@ -20,9 +19,7 @@ import {
   type ShipCheckItem,
   type ShipChecks,
   type ShipCommit,
-  type ShipDiffResult,
   type ShipFile,
-  type ShipFilePatch,
   type ShipFileStatus,
   type ShipHeadMoved,
   type ShipPullRequest,
@@ -49,10 +46,6 @@ const CAPTURE_DEADLINE_MS = 10_000;
 const REVIEW_TTL_MS = 15_000;
 /** Max cached review entries kept in memory. */
 const REVIEW_CACHE_MAX = 64;
-/** Max cumulative patch bytes returned by a whole-diff `shipDiff` call. */
-export const DIFF_BUDGET_BYTES = 512 * 1024;
-/** Max cumulative patch bytes retained across all entries in the in-memory diff cache. */
-export const PATCH_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
 
 /** Reject leading `-`, `..` path traversal, and empty segments. */
@@ -78,8 +71,6 @@ export type CompareData = {
   filesTruncated: boolean;
   totalAdditions: number;
   totalDeletions: number;
-  /** Patches keyed by file path when the source returned them alongside the file list. */
-  patches: ReadonlyMap<string, string>;
 };
 
 export type ShipClassification =
@@ -136,13 +127,6 @@ export type ShipDataProvider = {
     head: string,
     signal: AbortSignal,
   ): Promise<CompareData>;
-  readFilePatch(
-    repo: string,
-    baseRef: string,
-    head: string,
-    path: string,
-    signal: AbortSignal,
-  ): Promise<string | null>;
   readChecks(repo: string, head: string, signal: AbortSignal): Promise<ShipChecks>;
   readBranchHead(repo: string, branch: string, signal: AbortSignal): Promise<string | null>;
 };
@@ -275,38 +259,6 @@ export function countReviewRounds(
   }
   const rounds = Math.max(finalComments, verdictComments);
   return rounds > 0 ? rounds : null;
-}
-
-/** Splits a multi-file `git diff` / GitHub `.diff` response into per-path patches. */
-export function splitUnifiedDiffByPath(raw: string): Map<string, string> {
-  const result = new Map<string, string>();
-  if (raw.trim() === "") return result;
-  const chunks = raw.split(/^diff --git /mu);
-  for (const chunk of chunks) {
-    if (chunk.trim() === "") continue;
-    const full = `diff --git ${chunk}`;
-    const firstLine = chunk.split(/\r?\n/u, 1)[0] ?? "";
-    const path = extractDiffPath(full, firstLine);
-    if (path !== null) result.set(path, full.trimEnd());
-  }
-  return result;
-}
-
-function extractDiffPath(full: string, firstLine: string): string | null {
-  const plusLine = /^\+\+\+ b\/(.+)$/mu.exec(full)?.[1];
-  if (plusLine !== undefined) return unquoteGitPath(plusLine);
-  const minusLine = /^--- a\/(.+)$/mu.exec(full)?.[1];
-  if (minusLine !== undefined) return unquoteGitPath(minusLine);
-  const header = /^a\/(.+?) b\/(.+)$/u.exec(firstLine);
-  return header?.[2] ? unquoteGitPath(header[2]) : null;
-}
-
-function unquoteGitPath(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\"/gu, '"').replace(/\\\\/gu, "\\");
-  }
-  return trimmed;
 }
 
 export type RawCheckRun = {
@@ -547,7 +499,6 @@ function parseCompareResponse(raw: string): CompareData {
     sha: commit.sha.toLowerCase(),
     subject: commit.commit.message.split(/\r?\n/u, 1)[0] ?? "",
   }));
-  const patches = new Map<string, string>();
   let totalAdditions = 0;
   let totalDeletions = 0;
   const files: ShipFile[] = data.files.map((file) => {
@@ -559,7 +510,6 @@ function parseCompareResponse(raw: string): CompareData {
       file.additions === 0 &&
       file.deletions === 0 &&
       status !== "renamed";
-    if (file.patch !== undefined) patches.set(file.filename, file.patch);
     return {
       path: file.filename,
       previousPath: file.previous_filename ?? null,
@@ -577,7 +527,6 @@ function parseCompareResponse(raw: string): CompareData {
     filesTruncated: files.length >= 300,
     totalAdditions,
     totalDeletions,
-    patches,
   };
 }
 
@@ -646,21 +595,6 @@ export function createShipDataProvider(): ShipDataProvider {
       );
       return parseCompareResponse(raw);
     },
-    async readFilePatch(repo, baseRef, head, path, signal) {
-      assertSafe(isSafeRepo(repo), "repository", repo);
-      assertSafe(isSafeRef(baseRef), "git ref", baseRef);
-      assertSafe(FULL_SHA_RE.test(head), "commit sha", head);
-      const raw = await runGh(
-        [
-          "api",
-          "-H",
-          "Accept: application/vnd.github.v3.diff",
-          `repos/${repo}/compare/${encodeURIComponent(baseRef)}...${head}`,
-        ],
-        signal,
-      );
-      return splitUnifiedDiffByPath(raw).get(path) ?? null;
-    },
     async readChecks(repo, head, signal) {
       assertSafe(isSafeRepo(repo), "repository", repo);
       assertSafe(FULL_SHA_RE.test(head), "commit sha", head);
@@ -691,61 +625,6 @@ export function createShipDataProvider(): ShipDataProvider {
         if (/\b404\b|Not Found/iu.test(errorMessage(error))) return null;
         throw error;
       }
-    },
-  };
-}
-
-// ── Byte-bounded LRU cache for `shipDiff` patches ──────────────────────
-
-type CachedPatches = {
-  files: ShipFile[];
-  patches: ReadonlyMap<string, string>;
-  bytes: number;
-};
-
-function createByteBoundedPatchCache(maxBytes: number) {
-  const entries = new Map<string, CachedPatches>();
-  let totalBytes = 0;
-
-  function measureBytes(patches: ReadonlyMap<string, string>): number {
-    let bytes = 0;
-    for (const [path, patch] of patches) {
-      bytes += Buffer.byteLength(path, "utf8") + Buffer.byteLength(patch, "utf8");
-    }
-    return bytes;
-  }
-
-  function remove(key: string): void {
-    const existing = entries.get(key);
-    if (existing === undefined) return;
-    entries.delete(key);
-    totalBytes = Math.max(0, totalBytes - existing.bytes);
-  }
-
-  return {
-    get(key: string): CachedPatches | undefined {
-      const entry = entries.get(key);
-      if (entry === undefined) return undefined;
-      entries.delete(key);
-      entries.set(key, entry);
-      return entry;
-    },
-    set(key: string, files: ShipFile[], patches: ReadonlyMap<string, string>): CachedPatches {
-      remove(key);
-      const bytes = measureBytes(patches);
-      const entry: CachedPatches = { files, patches, bytes };
-      if (bytes > maxBytes) return entry;
-      entries.set(key, entry);
-      totalBytes += bytes;
-      while (totalBytes > maxBytes && entries.size > 1) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        remove(oldest);
-      }
-      return entry;
-    },
-    get totalBytes(): number {
-      return totalBytes;
     },
   };
 }
@@ -1059,7 +938,7 @@ function pickDirectOrPrPath(input: {
   };
 }
 
-// ── Service: classify, capture, live review, and on-demand diff ────────
+// ── Service: classify, capture, and live review ────────────────────────
 
 type LastLiveChecks = { checks: ShipChecks; capturedAt: number | null };
 
@@ -1078,10 +957,6 @@ function withStaleChecks(
   };
 }
 
-function diffError(head: string | null, unavailableReason: string): ShipDiffResult {
-  return { head, files: [], truncated: false, unavailableReason };
-}
-
 function capMapSize(map: Map<string, unknown>, max: number): void {
   while (map.size > max) {
     const oldest = map.keys().next().value;
@@ -1093,7 +968,6 @@ function capMapSize(map: Map<string, unknown>, max: number): void {
 export type ShipService = ReturnType<typeof createShipService>;
 
 export function createShipService(provider: ShipDataProvider) {
-  const patchCache = createByteBoundedPatchCache(PATCH_CACHE_MAX_BYTES);
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
   const lastLiveChecks = new Map<string, LastLiveChecks>();
   const inFlightReview = new Map<string, Promise<ShipReviewResult>>();
@@ -1317,25 +1191,6 @@ export function createShipService(provider: ShipDataProvider) {
     return withStaleChecks(snapshot, lastLiveChecks.get(cacheKey), headMoved ?? snapshot.headMoved);
   }
 
-  async function loadDiffPatches(
-    snapshot: ShipSummary,
-    signal: AbortSignal,
-  ): Promise<{ ok: true; cached: CachedPatches } | { ok: false; reason: string }> {
-    if (snapshot.repo === null) {
-      return { ok: false, reason: "diff source unavailable: snapshot has no repository" };
-    }
-    const baseRef = snapshot.mergeBase ?? snapshot.targetBranch;
-    const key = `${snapshot.repo}\0${baseRef}\0${snapshot.head}`;
-    const existing = patchCache.get(key);
-    if (existing !== undefined) return { ok: true, cached: existing };
-    try {
-      const compare = await provider.readCompare(snapshot.repo, baseRef, snapshot.head, signal);
-      return { ok: true, cached: patchCache.set(key, snapshot.files, compare.patches) };
-    } catch (error) {
-      return { ok: false, reason: errorMessage(error) };
-    }
-  }
-
   return {
     /** Evict any cached live review result for an ask (call on answer/supersede). */
     evict: evictAsk,
@@ -1428,35 +1283,6 @@ export function createShipService(provider: ShipDataProvider) {
       inFlightReview.set(cacheKey, promise);
       return promise;
     },
-
-    /** Unified file patch(es) for one ship ask, pinned to `snapshot.mergeBase..snapshot.head`. */
-    async diff(ask: Ask, path: string | null): Promise<ShipDiffResult> {
-      if (ask.kind !== "ship" || ask.head === null || !FULL_SHA_RE.test(ask.head)) {
-        return diffError(ask.head, "ship ask has no recorded full head SHA");
-      }
-      const head = ask.head.toLowerCase();
-      const signal = AbortSignal.timeout(LIVE_DEADLINE_MS);
-      const snapshot = parseStoredShipSummary(ask.shipData, head);
-      if (snapshot === null) return diffError(head, "ship snapshot unavailable for this ask");
-      const loaded = await loadDiffPatches(snapshot, signal);
-      if (!loaded.ok) return diffError(head, loaded.reason);
-      if (path !== null) {
-        return buildSingleFileDiff({
-          provider,
-          snapshot,
-          cached: loaded.cached,
-          path,
-          baseRef: snapshot.mergeBase ?? snapshot.targetBranch,
-          signal,
-        });
-      }
-      return buildCombinedDiff(snapshot, loaded.cached);
-    },
-
-    /** Exposed for unit tests verifying byte-bounded patch cache eviction. */
-    get patchCacheBytes(): number {
-      return patchCache.totalBytes;
-    },
   };
 }
 
@@ -1484,64 +1310,4 @@ async function readLiveHeadMoved(
     }
   }
   return null;
-}
-
-async function buildSingleFileDiff(input: {
-  provider: ShipDataProvider;
-  snapshot: ShipSummary;
-  cached: CachedPatches;
-  path: string;
-  baseRef: string;
-  signal: AbortSignal;
-}): Promise<ShipDiffResult> {
-  const { provider, snapshot, cached, path, baseRef, signal } = input;
-  const meta = snapshot.files.find((file) => file.path === path);
-  if (meta === undefined)
-    return diffError(snapshot.head, `file ${path} is not in this ask's snapshot`);
-  let patch = cached.patches.get(path) ?? null;
-  if (patch === null && !meta.binary && snapshot.repo !== null) {
-    patch = await provider
-      .readFilePatch(snapshot.repo, baseRef, snapshot.head, path, signal)
-      .catch(() => null);
-  }
-  const unavailableReason =
-    patch === null && !meta.binary ? "patch unavailable for this file" : null;
-  return {
-    head: snapshot.head,
-    files: [{ ...meta, patch, truncated: false, unavailableReason }],
-    truncated: false,
-    unavailableReason: null,
-  };
-}
-
-function buildCombinedDiff(snapshot: ShipSummary, cached: CachedPatches): ShipDiffResult {
-  let budget = 0;
-  let truncated = false;
-  const files: ShipFilePatch[] = [];
-  for (const file of snapshot.files) {
-    const rawPatch = cached.patches.get(file.path) ?? null;
-    if (rawPatch === null || file.binary) {
-      files.push({
-        ...file,
-        patch: null,
-        truncated: false,
-        unavailableReason: file.binary ? null : "patch omitted by compare; open file to load",
-      });
-      continue;
-    }
-    const bytes = Buffer.byteLength(rawPatch, "utf8");
-    if (budget + bytes > DIFF_BUDGET_BYTES && files.length > 0) {
-      truncated = true;
-      files.push({
-        ...file,
-        patch: null,
-        truncated: true,
-        unavailableReason: "omitted from combined diff (size limit); open file to load",
-      });
-      continue;
-    }
-    budget += bytes;
-    files.push({ ...file, patch: rawPatch, truncated: false, unavailableReason: null });
-  }
-  return { head: snapshot.head, files, truncated, unavailableReason: null };
 }

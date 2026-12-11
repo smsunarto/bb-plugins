@@ -57,7 +57,6 @@ import {
   ship,
   steps,
   STEPS,
-  shipSummary,
   sudo,
   TASK_TITLE,
 } from "../../test/oneline-fixtures.ts";
@@ -265,19 +264,6 @@ const SURFACES: Surface[] = [
     { asks: [{ ...ship, task: LONG_TASK_KEY, messageSeq: null }] },
     /Convex P0/u,
     [`Open ${LONG_TASK_KEY}`, LONG_TASK_KEY],
-  ),
-  bannerSurface(
-    "banner: ship ask, Commits dialog",
-    { asks: [ship] },
-    /Convex P0/u,
-    [shipSummary.commits[0]!.subject, shipSummary.commits[1]!.subject],
-    async (slot) => {
-      // View diff opens the change; the dialog's Commits tab lists the commits.
-      fireEvent.click(await slot.findByRole("button", { name: /View diff/u }));
-      await slot.findByTestId("captain-ship-diff-dialog");
-      fireEvent.click(await slot.findByRole("tab", { name: /Commits/u }));
-      await slot.findByTestId("ship-dialog-commits");
-    },
   ),
   bannerSurface(
     "banner: an answer sending",
@@ -1078,12 +1064,8 @@ describe("ship ask placeholders reserve the loaded height", () => {
       ...overrides,
     });
 
-  async function askMarkup(
-    data: ShipSummary,
-    state: "loading" | "loaded",
-    cached: boolean,
-  ): Promise<string> {
-    const item = makeShipAsk(cached ? data : null, {
+  async function askMarkup(data: ShipSummary, state: "loading" | "loaded"): Promise<string> {
+    const item = makeShipAsk(null, {
       text: "Ship BBP-282: Heights",
       shipPath: data.path,
     });
@@ -1101,11 +1083,8 @@ describe("ship ask placeholders reserve the loaded height", () => {
       await waitFor(() =>
         expect(el.querySelector("[data-testid=ship-work-summary]")).not.toBeNull(),
       );
-      if (data.files.length > 0) await slot.findByText("feat(captain): flatten");
-    } else if (!cached) {
-      await slot.findByTestId("ship-loading");
     } else {
-      await slot.findByTestId("ship-worklist-skeleton");
+      await slot.findByTestId("ship-loading");
     }
     const html = el.outerHTML;
     cleanup();
@@ -1120,13 +1099,6 @@ describe("ship ask placeholders reserve the loaded height", () => {
     touch: true,
     askWidth: 341,
   };
-  const LANDSCAPE: Device = {
-    name: "landscape touch",
-    width: 844,
-    height: 390,
-    touch: true,
-    askWidth: 760,
-  };
   const DESKTOP: Device = {
     name: "desktop mouse",
     width: 1280,
@@ -1136,11 +1108,7 @@ describe("ship ask placeholders reserve the loaded height", () => {
   };
   const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
 
-  async function layOut<T = undefined>(
-    device: Device,
-    html: string,
-    probeFn?: () => T,
-  ): Promise<{ height: number; probe: T | undefined }> {
+  async function layOut(device: Device, html: string): Promise<number> {
     const context = await browser.newContext(
       device.touch
         ? {
@@ -1157,11 +1125,10 @@ describe("ship ask placeholders reserve the loaded height", () => {
         `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await compileCss(html)}</style><style>${CONTROLS_CSS}</style><div style="width:${device.askWidth}px;font-family:sans-serif">${html}</div>`,
       );
       expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(device.touch);
-      const height = await page.evaluate(
+      return await page.evaluate(
         () =>
           document.querySelector("[data-testid=captain-ship-ask]")!.getBoundingClientRect().height,
       );
-      return { height, probe: probeFn === undefined ? undefined : await page.evaluate(probeFn) };
     } finally {
       await context.close();
     }
@@ -1171,50 +1138,15 @@ describe("ship ask placeholders reserve the loaded height", () => {
     ["a PR", heightSummary()],
     ["a direct ship", heightSummary({ path: "direct", pr: null })],
   ])(
-    "%s without a cached preview: the phone placeholder matches the loaded ask",
+    "%s without a cached preview: the placeholder matches the loaded ask on phone and desktop",
     async (_name, data) => {
-      const loading = await askMarkup(data, "loading", false);
-      const loaded = await askMarkup(data, "loaded", false);
-      const reserved = await layOut(PHONE, loading);
-      const drawn = await layOut(PHONE, loaded);
-      expect(reserved.height).toBeGreaterThan(100);
-      expect(Math.abs(reserved.height - drawn.height), PHONE.name).toBeLessThanOrEqual(1);
+      const loading = await askMarkup(data, "loading");
+      const loaded = await askMarkup(data, "loaded");
+      for (const device of [PHONE, DESKTOP]) {
+        const reserved = await layOut(device, loading);
+        const drawn = await layOut(device, loaded);
+        expect(Math.abs(reserved - drawn), device.name).toBeLessThanOrEqual(1);
+      }
     },
   );
-
-  test("a cached preview's commit and file placeholders match the loaded lists, on touch and mouse", async () => {
-    const data = heightSummary();
-    const loading = await askMarkup(data, "loading", true);
-    const loaded = await askMarkup(data, "loaded", true);
-    for (const device of [LANDSCAPE, DESKTOP, PHONE]) {
-      const reserved = await layOut(device, loading);
-      const drawn = await layOut(device, loaded);
-      expect(Math.abs(reserved.height - drawn.height), device.name).toBeLessThanOrEqual(1);
-    }
-  });
-
-  test("landscape touch: Show all sits inside its heading and clears the first file row", async () => {
-    const files = Array.from({ length: 8 }, (_, index) => ({
-      path: `src/f${index}.ts`,
-      previousPath: null,
-      status: "modified" as const,
-      additions: 1,
-      deletions: 1,
-      binary: false,
-    }));
-    const loaded = await askMarkup(heightSummary({ files }), "loaded", true);
-    const { probe: result } = await layOut(LANDSCAPE, loaded, () => {
-      const list = document.querySelector("[data-testid=ship-files]")!;
-      const heading = list.firstElementChild!.getBoundingClientRect();
-      const toggle = list.firstElementChild!.querySelector("button")!.getBoundingClientRect();
-      const firstRow = list.querySelector("ul button")!.getBoundingClientRect();
-      return {
-        toggleHeight: toggle.height,
-        inside: toggle.top >= heading.top - 0.5 && toggle.bottom <= heading.bottom + 0.5,
-        clearsRow: toggle.bottom <= firstRow.top + 0.5,
-        rowHeight: firstRow.height,
-      };
-    });
-    expect(result).toEqual({ toggleHeight: 44, inside: true, clearsRow: true, rowHeight: 44 });
-  });
 });

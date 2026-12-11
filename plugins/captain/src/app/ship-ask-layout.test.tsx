@@ -163,10 +163,8 @@ describe("ship ask layout", () => {
     const slot = renderShip(data, review);
     const ask = await slot.findByTestId("captain-ship-ask");
     await slot.findByTestId("ship-path-line");
-    if (_name === "review failed") await slot.findByTestId("ship-worklist-error");
-    if (_name !== "review loading" && _name !== "review failed") {
-      await slot.findByText("feat(captain): flatten the ship ask");
-    }
+    if (_name === "review failed") await slot.findByTestId("ship-error-reason");
+    if (_name === "CI failing, head moved") await slot.findByTestId("ship-head-moved");
     expect(nestedSurfaces(ask)).toEqual([]);
     // Where it goes, then the evidence, in reading order.
     const where = ask.querySelector('[data-ship-group="where"]')!;
@@ -359,7 +357,7 @@ describe("ship ask layout, round 1", () => {
   test("a surface drawn on the ask's own wrapper fails the contract", async () => {
     const slot = renderShip(summary());
     const ask = await slot.findByTestId("captain-ship-ask");
-    await slot.findByText("feat(captain): flatten the ship ask");
+    await slot.findByTestId("ship-work-summary");
     expect(nestedSurfaces(ask)).toEqual([]);
     expect(EDGE.length).toBeGreaterThan(0);
     ask.classList.add(...EDGE);
@@ -407,7 +405,7 @@ describe("ship ask layout, round 1", () => {
     );
     cleanup();
     const short = renderShip(summary());
-    await short.findByText("feat(captain): flatten the ship ask");
+    await short.findByTestId("ship-work-summary");
     expect(titleReads).toBe(0);
   });
 

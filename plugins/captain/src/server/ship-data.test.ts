@@ -14,7 +14,6 @@ import {
   parseBriefTargetBranch,
   parseExactHeadPullRequest,
   parseRepoFromPrUrl,
-  splitUnifiedDiffByPath,
   summarizeChecks,
   type CompareData,
   type ShipDataProvider,
@@ -70,7 +69,6 @@ function makeProvider(
     readPullRequest: async () => null,
     findPullRequestForHead: async () => null,
     readCompare: async (_repo, _base, head) => makeCompare(head),
-    readFilePatch: async () => null,
     readChecks: async () => EMPTY_CHECKS,
     readBranchHead: async () => null,
     ...overrides,
@@ -107,11 +105,7 @@ async function shipSession(
 
 const DEFAULT_MERGE_BASE = "0".repeat(40);
 
-function makeCompare(
-  head: string,
-  filePath = "src/a.ts",
-  patch = "@@ -1 +1 @@\n-old\n+new",
-): CompareData {
+function makeCompare(head: string, filePath = "src/a.ts"): CompareData {
   return {
     mergeBase: DEFAULT_MERGE_BASE,
     commits: [{ sha: head, subject: `feat: commit ${head.slice(0, 7)}` }],
@@ -129,7 +123,6 @@ function makeCompare(
     filesTruncated: false,
     totalAdditions: 4,
     totalDeletions: 1,
-    patches: new Map([[filePath, patch]]),
   };
 }
 
@@ -255,26 +248,6 @@ describe("ship-data pure parsers & validators", () => {
     expect(failed).toMatchObject({ status: "failed", passed: 0, pending: 1, failed: 1, total: 2 });
   });
 
-  test("splits multi-file unified diffs by path", () => {
-    const raw = [
-      "diff --git a/a.ts b/a.ts",
-      "--- a/a.ts",
-      "+++ b/a.ts",
-      "@@ -1 +1 @@",
-      "-old",
-      "+new",
-      "diff --git a/b.ts b/b.ts",
-      "--- a/b.ts",
-      "+++ b/b.ts",
-      "@@ -1 +1 @@",
-      "-1",
-      "+2",
-    ].join("\n");
-    const map = splitUnifiedDiffByPath(raw);
-    expect([...map.keys()]).toEqual(["a.ts", "b.ts"]);
-    expect(map.get("a.ts")).toContain("+new");
-  });
-
   test("parseExactHeadPullRequest matches only exact headRefOid and never falls back to list[0]", () => {
     const head = "a".repeat(40);
     const other = "b".repeat(40);
@@ -350,8 +323,8 @@ describe("ship-data pure parsers & validators", () => {
   });
 });
 
-describe("snapshot-only shipReview and shipDiff", () => {
-  test("captures snapshot once; review() never re-fetches compare; diff() compares mergeBase..head and bounds patch cache", async () => {
+describe("snapshot-only shipReview", () => {
+  test("captures snapshot once and review() never re-fetches compare", async () => {
     const head1 = "1".repeat(40);
     const head2 = "2".repeat(40);
     const mergeBase = "9".repeat(40);
@@ -408,15 +381,8 @@ describe("snapshot-only shipReview and shipDiff", () => {
           filesTruncated: false,
           totalAdditions: 10,
           totalDeletions: 2,
-          patches: new Map([
-            [
-              "plugins/captain/src/a.ts",
-              "@@ -1,2 +1,3 @@\n const x = 1;\n-const y = 2;\n+const y = 3;\n+const z = 4;",
-            ],
-          ]),
         };
       },
-      readFilePatch: async () => null,
       async readChecks(_repo, head) {
         expect(head).toBe(head1);
         if (checksFail) throw new Error("GitHub 503");
@@ -448,9 +414,8 @@ describe("snapshot-only shipReview and shipDiff", () => {
 
     const verdictRes = await shipVerdict("BBPLUGINS-1", head1);
     expect(verdictRes.exitCode).toBe(0);
-    // Capture ran readCompare once and did NOT populate the diff patch cache.
+    // Capture ran readCompare once.
     expect(compareCalls).toEqual([{ repo: "smsunarto/bb-plugins", baseRef: "main", head: head1 }]);
-    expect(host.server.ship.patchCacheBytes).toBe(0);
 
     // `asks` returns a slim preview (counts only, no commits/files arrays).
     const asks = (await host.callRpc("asks", { captainId })) as {
@@ -527,22 +492,6 @@ describe("snapshot-only shipReview and shipDiff", () => {
         unavailableReason: null,
       }),
     ).toBe(true);
-
-    // shipDiff compares mergeBase..head (not main..head) and populates the byte-bounded patch cache.
-    const diff = (await host.callRpc("shipDiff", {
-      captainId,
-      askId: "a1",
-      path: "plugins/captain/src/a.ts",
-    })) as { head: string; files: { path: string; patch: string | null }[] };
-    expect(compareCalls).toHaveLength(2);
-    expect(compareCalls[1]).toEqual({
-      repo: "smsunarto/bb-plugins",
-      baseRef: mergeBase,
-      head: head1,
-    });
-    expect(diff.head).toBe(head1);
-    expect(diff.files[0]?.patch).toContain("+const z = 4;");
-    expect(host.server.ship.patchCacheBytes).toBeGreaterThan(0);
   });
 
   test("direct-path reads crew branch from real SDK threads.list environmentBranchName and detects headMoved", async () => {
@@ -844,12 +793,6 @@ describe("fail-closed verdict --ship classification", () => {
     };
     expect(review.summary).toBeNull();
     expect(review.unavailableReason).toBeTruthy();
-    const diff = (await host.callRpc("shipDiff", { captainId, askId: ask.id, path: null })) as {
-      files: unknown[];
-      unavailableReason: string | null;
-    };
-    expect(diff.files).toEqual([]);
-    expect(diff.unavailableReason).toBeTruthy();
   });
 
   test("fork owned by smsunarto ships by PR to parent and refuses without an open PR", async () => {
@@ -943,13 +886,85 @@ describe("fail-closed verdict --ship classification", () => {
       });
     }
 
-    test("an archived Review thread's failed lookup does not block the Implement PR", async () => {
-      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-60");
-      addReview(host, captainId, task.id, "thr_old_review", true);
-      host.tasks.pullRequests.set(task.id, [
-        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
-      ]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_old_review"]);
+    const attachedPr = {
+      url: pr.url,
+      number: 310,
+      title: pr.title,
+      state: "open" as const,
+      threadIds: ["thr_impl"],
+    };
+    const attachFreeform = (host: CaptainHost, taskId: string, id: string, deletedAt?: number) => {
+      host.addThread({
+        id,
+        parentThreadId: null,
+        ...(deletedAt === undefined ? {} : { deletedAt }),
+      });
+      host.attach(taskId, id, "Freeform");
+    };
+
+    test.each([
+      [
+        "archived Review thread",
+        "BBPLUGINS-60",
+        true,
+        (h: CaptainHost, c: string, t: string) => {
+          addReview(h, c, t, "thr_old_review", true);
+          return ["thr_old_review"];
+        },
+      ],
+      [
+        "live Review thread",
+        "BBPLUGINS-61",
+        true,
+        (h: CaptainHost, c: string, t: string) => {
+          addReview(h, c, t, "thr_live_review", false);
+          return ["thr_live_review"];
+        },
+      ],
+      [
+        "archived + deleted with head fallback",
+        "BBPLUGINS-62",
+        false,
+        (h: CaptainHost, c: string, t: string) => {
+          addReview(h, c, t, "thr_old_review", true);
+          return ["thr_old_review", "thr_deleted"];
+        },
+      ],
+      [
+        "released Review by role or attachment",
+        "BBPLUGINS-65",
+        true,
+        (h: CaptainHost, _c: string, t: string) => {
+          attachFreeform(h, t, "thr_rev");
+          h.server.store.putCrewRole({
+            threadId: "thr_rev",
+            captainId: "thr_old_captain",
+            role: "review",
+            reportDueSince: null,
+            contractSent: true,
+            baseBranch: "main",
+          });
+          h.addThread({ id: "thr_rev_attached", parentThreadId: null });
+          h.attach(t, "thr_rev_attached", "Captain Review · 2");
+          return ["thr_rev", "thr_rev_attached"];
+        },
+      ],
+      [
+        "soft-deleted thread bb still returns",
+        "BBPLUGINS-66",
+        true,
+        (h: CaptainHost, _c: string, t: string) => {
+          attachFreeform(h, t, "thr_gone", 4_000);
+          return ["thr_gone"];
+        },
+      ],
+    ] as const)("ignores unread %s and ships PR #310", async (_name, key, attachPr, setup) => {
+      const { host, captainId, task, verdict } = await prTask(
+        key,
+        attachPr ? {} : { findPullRequestForHead: async () => pr },
+      );
+      if (attachPr) host.tasks.pullRequests.set(task.id, [attachedPr]);
+      host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
       const res = await verdict();
       expect(res.stderr).toBe("");
       expect(res.exitCode).toBe(0);
@@ -957,121 +972,62 @@ describe("fail-closed verdict --ship classification", () => {
       expect(host.server.store.ask("a1")?.detail).toContain("Ships PR #310 into main.");
     });
 
-    test("a live Review thread's failed lookup does not block the Implement PR", async () => {
-      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-61");
-      addReview(host, captainId, task.id, "thr_live_review", false);
-      host.tasks.pullRequests.set(task.id, [
-        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
-      ]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_live_review"]);
-      const res = await verdict();
-      expect(res.exitCode).toBe(0);
-      expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
-    });
-
-    test("with only archived and deleted threads unread and no PR attached, the head lookup finds the PR", async () => {
-      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-62", {
-        findPullRequestForHead: async () => pr,
-      });
-      addReview(host, captainId, task.id, "thr_old_review", true);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_old_review", "thr_deleted"]);
-      const res = await verdict();
-      expect(res.exitCode).toBe(0);
-      expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
-    });
-
-    test("the Implement thread's failed lookup refuses with a fix that is not a bare retry", async () => {
-      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-63");
-      addReview(host, captainId, task.id, "thr_old_review", true);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_old_review", "thr_impl"]);
-      const res = await verdict();
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain(
-        "pull request lookup unavailable for thr_impl, BBPLUGINS-63's Implement thread",
-      );
-      expect(res.stderr).toContain("wake thr_impl's host so Tasks can read its PR");
-      expect(res.stderr).toContain("bb tasks detach BBPLUGINS-63 --thread thr_impl");
-      expect(res.stderr).not.toContain("thr_old_review");
-      expect(res.stderr).not.toContain("retry");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-      expectVerdictUntouched(host);
-    });
-
-    test("a Review thread a Captain released is ignored by its crew role or its attachment", async () => {
-      const { host, task, verdict } = await prTask("BBPLUGINS-65");
-      // Released by `bb captain archive`: no parent, the old Captain's Review role still on record.
-      host.addThread({ id: "thr_rev", parentThreadId: null });
-      host.attach(task.id, "thr_rev", "Freeform");
-      host.server.store.putCrewRole({
-        threadId: "thr_rev",
-        captainId: "thr_old_captain",
-        role: "review",
-        reportDueSince: null,
-        contractSent: true,
-        baseBranch: "main",
-      });
-      // Off the crew with no role on record, attached as a Review thread.
-      host.addThread({ id: "thr_rev_attached", parentThreadId: null });
-      host.attach(task.id, "thr_rev_attached", "Captain Review · 2");
-      host.tasks.pullRequests.set(task.id, [
-        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
-      ]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_rev", "thr_rev_attached"]);
-      const res = await verdict();
-      expect(res.stderr).toBe("");
-      expect(res.exitCode).toBe(0);
-      expect(host.server.store.ask("a1")).toMatchObject({ shipPath: "pr" });
-    });
-
-    test("a deleted thread bb still returns is ignored like an archived one", async () => {
-      const { host, task, verdict } = await prTask("BBPLUGINS-66");
-      host.addThread({ id: "thr_gone", parentThreadId: null, deletedAt: 4_000 });
-      host.attach(task.id, "thr_gone", "Freeform");
-      host.tasks.pullRequests.set(task.id, [
-        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
-      ]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_gone"]);
-      const res = await verdict();
-      expect(res.stderr).toBe("");
-      expect(res.exitCode).toBe(0);
-    });
-
-    test("a thread bb cannot read refuses, with a fix for the bb read", async () => {
-      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-67");
-      host.addThread({ id: "thr_unread", parentThreadId: null });
-      host.attach(task.id, "thr_unread", "Freeform");
-      host.tasks.pullRequests.set(task.id, [
-        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
-      ]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_unread"]);
-      host.threadFaults.get = Object.assign(new Error("bb answered 500"), { status: 500 });
-      const res = await verdict();
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain(
-        "pull request lookup unavailable for thr_unread, and bb could not read the thread (bb answered 500)",
-      );
-      expect(res.stderr).toContain(
-        "bb could not read thr_unread; if it can't own the change, detach it: bb tasks detach BBPLUGINS-67 --thread thr_unread",
-      );
-      expect(res.stderr).not.toContain("wake");
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-    });
-
-    test("a live thread outside the crew could own the change, so its failed lookup refuses", async () => {
-      const { host, captainId, task, verdict } = await prTask("BBPLUGINS-64");
-      host.addThread({ id: "thr_outsider", parentThreadId: null });
-      host.attach(task.id, "thr_outsider", "Freeform");
-      host.tasks.pullRequests.set(task.id, [
-        { url: pr.url, number: 310, title: pr.title, state: "open", threadIds: ["thr_impl"] },
-      ]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_outsider"]);
-      const res = await verdict();
-      expect(res.exitCode).toBe(1);
-      expect(res.stderr).toContain(
-        "pull request lookup unavailable for thr_outsider, a live thread outside the crew on BBPLUGINS-64",
-      );
-      expect(host.server.store.asksOf(captainId)).toHaveLength(0);
-    });
+    test.each([
+      [
+        "Implement thread",
+        "BBPLUGINS-63",
+        (h: CaptainHost, c: string, t: string) => {
+          addReview(h, c, t, "thr_old_review", true);
+          return ["thr_old_review", "thr_impl"];
+        },
+        [
+          "pull request lookup unavailable for thr_impl, BBPLUGINS-63's Implement thread",
+          "wake thr_impl's host so Tasks can read its PR",
+          "bb tasks detach BBPLUGINS-63 --thread thr_impl",
+        ],
+        ["thr_old_review", "retry"],
+      ],
+      [
+        "thread bb cannot read",
+        "BBPLUGINS-67",
+        (h: CaptainHost, _c: string, t: string) => {
+          attachFreeform(h, t, "thr_unread");
+          h.tasks.pullRequests.set(t, [attachedPr]);
+          h.threadFaults.get = Object.assign(new Error("bb answered 500"), { status: 500 });
+          return ["thr_unread"];
+        },
+        [
+          "pull request lookup unavailable for thr_unread, and bb could not read the thread (bb answered 500)",
+          "bb could not read thr_unread; if it can't own the change, detach it: bb tasks detach BBPLUGINS-67 --thread thr_unread",
+        ],
+        ["wake"],
+      ],
+      [
+        "live thread outside crew",
+        "BBPLUGINS-64",
+        (h: CaptainHost, _c: string, t: string) => {
+          attachFreeform(h, t, "thr_outsider");
+          h.tasks.pullRequests.set(t, [attachedPr]);
+          return ["thr_outsider"];
+        },
+        [
+          "pull request lookup unavailable for thr_outsider, a live thread outside the crew on BBPLUGINS-64",
+        ],
+        [],
+      ],
+    ] as const)(
+      "refuses unread %s without mutating state",
+      async (_name, key, setup, expectIn, expectOut) => {
+        const { host, captainId, task, verdict } = await prTask(key);
+        host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
+        const res = await verdict();
+        expect(res.exitCode).toBe(1);
+        for (const s of expectIn) expect(res.stderr).toContain(s);
+        for (const s of expectOut) expect(res.stderr).not.toContain(s);
+        expect(host.server.store.asksOf(captainId)).toHaveLength(0);
+        expectVerdictUntouched(host);
+      },
+    );
   });
 
   describe("fails closed on every error path without mutating Tasks or opening an ask", () => {

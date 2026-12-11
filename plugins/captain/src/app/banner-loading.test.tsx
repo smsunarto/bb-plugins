@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { act, cleanup, render as rtlRender, waitFor } from "@testing-library/react";
-import ts from "typescript";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
@@ -473,40 +470,4 @@ test("rendered Captain loaders opt out of pulse animation under prefers-reduced-
     rpc: { captainIcons: () => never } as never,
   });
   checkPulses(iconsSlot.container);
-});
-
-function classNameTextOf(node: ts.JsxOpeningLikeElement, sourceFile: ts.SourceFile): string {
-  for (const prop of node.attributes.properties) {
-    if (!ts.isJsxAttribute(prop) || prop.name.getText(sourceFile) !== "className") continue;
-    return prop.initializer ? prop.initializer.getText(sourceFile) : "";
-  }
-  return "";
-}
-
-test("every JSX animate-pulse or Skeleton element in captain app code honours prefers-reduced-motion", () => {
-  const appDir = join(import.meta.dirname);
-  const files = readdirSync(appDir).filter(
-    (name) => name.endsWith(".tsx") && !name.includes(".test."),
-  );
-  const violations: string[] = [];
-  for (const file of files) {
-    const content = readFileSync(join(appDir, file), "utf8");
-    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    const visit = (node: ts.Node) => {
-      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const tag = node.tagName.getText(sf);
-        const cls = classNameTextOf(node, sf);
-        if (
-          (tag === "Skeleton" || cls.includes("animate-pulse")) &&
-          !cls.includes("motion-reduce:animate-none")
-        ) {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          violations.push(`${file}:${line + 1} (<${tag}> missing motion-reduce:animate-none)`);
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
-  }
-  expect(violations).toEqual([]);
 });

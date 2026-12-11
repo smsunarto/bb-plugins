@@ -284,18 +284,6 @@ export function registerRpc(
       const task = await deps.tasks.getTaskByKey(ask.taskKey).catch(() => null);
       return { title: task?.title ?? null };
     },
-    shipDiff: async ({ captainId, askId, path }) => {
-      live(captainId);
-      const ask = ownedAsk(captainId, askId);
-      return ask === null
-        ? {
-            head: null,
-            files: [],
-            truncated: false,
-            unavailableReason: `no ask ${askId} on ${captainId}`,
-          }
-        : deps.ship.diff(ask, path);
-    },
   });
 
   const captainOf = (read: object) => captainOfRead(deps.registry, read);

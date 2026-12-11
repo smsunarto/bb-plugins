@@ -2,8 +2,7 @@
  * Shared contract types and schemas for a ship ask's reviewable work: PR or
  * direct-ship path, commits and changed files pinned to the ask's recorded
  * head and merge-base, verification verdict/rounds, CI checks at that head,
- * slim queue previews, and on-demand file patches. Pure, so both app and
- * server import it.
+ * and slim queue previews. Pure, so both app and server import it.
  */
 import { z } from "zod";
 import { answerIs } from "./ask-answer.ts";
@@ -433,15 +432,6 @@ export function isShipCaution(
   );
 }
 
-export const shipFilePatchSchema = shipFileSchema
-  .extend({
-    patch: z.string().nullable(),
-    truncated: z.boolean(),
-    unavailableReason: z.string().nullable(),
-  })
-  .strict();
-export type ShipFilePatch = z.infer<typeof shipFilePatchSchema>;
-
 export const shipReviewResultSchema = z
   .object({
     summary: shipSummarySchema.nullable(),
@@ -449,13 +439,3 @@ export const shipReviewResultSchema = z
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;
-
-export const shipDiffResultSchema = z
-  .object({
-    head: z.string().nullable(),
-    files: z.array(shipFilePatchSchema),
-    truncated: z.boolean(),
-    unavailableReason: z.string().nullable(),
-  })
-  .strict();
-export type ShipDiffResult = z.infer<typeof shipDiffResultSchema>;
