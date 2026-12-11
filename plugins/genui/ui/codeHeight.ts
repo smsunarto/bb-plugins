@@ -80,18 +80,24 @@ function heights(): CodeHeights {
 }
 
 /**
+ * A pulsing skeleton: bb 0.51's `animate-pulse`, or 0.52's activity motion
+ * (`bb-motion-pulse`, from `useActivityMotion("pulse")` in shared-ui's Skeleton).
+ */
+export const PULSE = ".animate-pulse, .bb-motion-pulse";
+
+/**
  * Holds `body` (a Code or Snippet frame's body, `lines` lines long; null
  * when unknown) at the height the viewer will draw it at, then lets it
  * follow its content and learns what the viewer drew. The file's loading
- * rows and the viewer's skeleton both pulse (`animate-pulse`): a body without
- * one is drawn, so if BB's skeleton ever stops pulsing nothing is held.
+ * rows and the viewer's skeleton both pulse: a body without a pulse is drawn,
+ * so if BB's skeleton ever stops pulsing nothing is held.
  */
 export function useCodeHeight(body: RefObject<HTMLDivElement | null>, lines: number | null): void {
   useLayoutEffect(() => {
     const box = body.current;
     if (box === null || lines === null) return;
     const store = heights();
-    const loading = () => box.querySelector(".animate-pulse") !== null;
+    const loading = () => box.querySelector(PULSE) !== null;
     const release = () => {
       box.style.height = "";
       box.style.overflow = "";
@@ -99,8 +105,8 @@ export function useCodeHeight(body: RefObject<HTMLDivElement | null>, lines: num
     const cap = Number.parseFloat(getComputedStyle(box).maxHeight);
     const expected = loading() ? store.predict(lines, Number.isFinite(cap) ? cap : Number.POSITIVE_INFINITY) : null;
     if (expected !== null) {
-      box.style.height = `${expected}px`;
-      box.style.overflow = "hidden";
+      box.style.setProperty("height", `${expected}px`);
+      box.style.setProperty("overflow", "hidden");
     }
     // A body held at a fixed height doesn't resize as its content changes: watch the content.
     const content = new MutationObserver(() => {
