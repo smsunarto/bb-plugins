@@ -160,7 +160,7 @@ export function buildDraftConditions(draft: RuleDraft, rule: RuleView | null): C
 
 /**
  * What the agent settings still need before a rule can dispatch, in the order
- * the section asks for them. An existing rule keeps its saved workspace while
+ * the section asks for them. An existing rule keeps its saved folder while
  * its project is unchanged.
  */
 export function missingAgentSettings(
@@ -169,9 +169,9 @@ export function missingAgentSettings(
 ): string[] {
   const missing: string[] = [];
   if (!request.projectId) missing.push("project");
-  const keepsSavedWorkspace =
+  const keepsSavedFolder =
     existingRequest !== null && request.projectId === existingRequest.projectId;
-  if (!request.environment && !keepsSavedWorkspace) missing.push("workspace");
+  if (!request.environment && !keepsSavedFolder) missing.push("folder");
   if (!request.model) missing.push("model");
   return missing;
 }

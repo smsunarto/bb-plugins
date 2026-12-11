@@ -12,6 +12,10 @@ Last synced with upstream `main` at `400594e4b85e080ba1ba49e3cc44e24fde9eeec9`
 on 2026-12-06 (latest `plugins/secrets` commit `70167bcd251d4e103f97ecfe68f6ded0bf8066b0`,
 [#8977](https://github.com/get-bb/bb/pull/8977)). bb `desktop-v0.51.0` ships no
 `plugins/secrets` change after the previous sync point (`b0ddaad7`, 2026-11-26).
+bb `desktop-v0.52.0` (`d7a3c5d7`, 2026-12-10) ships two after this sync point:
+[#9152](https://github.com/get-bb/bb/pull/9152) (`101aad05`), which renames the
+skill's "workspace sandbox" to "folder sandbox" and is ported, and
+[#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`), skipped below.
 
 ## Local changes
 
@@ -49,6 +53,8 @@ on 2026-12-06 (latest `plugins/secrets` commit `70167bcd251d4e103f97ecfe68f6ded0
 - [#7882](https://github.com/get-bb/bb/pull/7882) vitest global setup and the
   [#8910](https://github.com/get-bb/bb/pull/8910) test deletions: upstream's vitest
   suite only.
+- [#9223](https://github.com/get-bb/bb/pull/9223) (`ec9b087e`) swaps the request
+  form's `animate-spin` loader for bb's `ActivityMotion`. The fork draws no loader.
 
 ## Upstream changes deferred to a shared lockfile update
 

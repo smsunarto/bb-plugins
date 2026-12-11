@@ -45,6 +45,11 @@ const accountSummarySchema = z.object({
   heldUntil: timestampSchema,
   error: z.string().nullable(),
   inFlight: z.number().int().min(0).catch(0),
+  /**
+   * Whether the pool would start a new conversation on this account (bb 0.52+,
+   * `plugins/account-pool/src/hub.ts` `newConversationAccounts`). Absent before 0.52.
+   */
+  active: z.boolean().optional().catch(undefined),
   status: z.enum(["disabled", "ready", "held", "exhausted", "error"]),
 });
 
@@ -100,6 +105,11 @@ export interface MenuAccount {
   restriction?: MenuRestriction | null;
   /** The best observable guess at the pool's active account. It drives the menu bar percent. */
   current: boolean;
+  /**
+   * The enabled account used most recently, which earns the "Last used" badge. Sources
+   * without a use history leave it out, and the badge follows `current`.
+   */
+  lastUsed?: boolean;
   /** The pool's last recorded use. Null when unknown (built-in fallback, or never used). */
   lastUsedAt: number | null;
   observedAt: number | null;
@@ -265,14 +275,21 @@ function planName(account: AccountSummary): string | null {
 }
 
 /**
- * The pool keeps routing to its current fallback until that account is unavailable,
- * but it does not expose which one that is, and affinity can pin threads elsewhere.
+ * The pool's own answer when it gives one: the enabled account it marks `active`, the
+ * first by priority when `spread` marks several. `accounts` is already in priority order.
+ * Under `stay` the pool keeps a disabled account's `active` mark, but never routes to it.
+ *
+ * Before bb 0.52 the pool sends no `active` flag, and under `stay` before first use
+ * it marks none, so the guess stands in: the pool keeps routing to its current
+ * fallback until that account is unavailable, and affinity can pin threads elsewhere.
  * An account with requests in flight is in use now. Otherwise the latest recorded
  * use stands in, though the pool throttles `lastUsedAt` writes to once a minute.
  * Before any use, the first enabled account in priority order stands in.
  */
 function currentAccountId(accounts: AccountSummary[]): string | null {
   const enabled = accounts.filter((account) => account.enabled);
+  const active = enabled.find((account) => account.active === true);
+  if (active !== undefined) return active.id;
   const busy = enabled.filter((account) => account.inFlight > 0);
   const candidates = busy.length > 0 ? busy : enabled;
   let current = candidates[0] ?? null;
@@ -280,6 +297,16 @@ function currentAccountId(accounts: AccountSummary[]): string | null {
     if ((account.lastUsedAt ?? -1) > (current?.lastUsedAt ?? -1)) current = account;
   }
   return current?.id ?? null;
+}
+
+/** The enabled account with the latest recorded use; the first by priority on a tie. */
+function lastUsedAccountId(accounts: AccountSummary[]): string | null {
+  let last: AccountSummary | null = null;
+  for (const account of accounts) {
+    if (!account.enabled || account.lastUsedAt === null) continue;
+    if (last === null || account.lastUsedAt > (last.lastUsedAt ?? -1)) last = account;
+  }
+  return last?.id ?? null;
 }
 
 /**
@@ -304,6 +331,7 @@ export function poolProviders(
       .sort((left, right) => left.priority - right.priority);
     if (owned.length === 0) return [];
     const currentId = currentAccountId(owned);
+    const lastUsedId = lastUsedAccountId(owned);
     return [
       {
         id,
@@ -317,6 +345,7 @@ export function poolProviders(
           statusUntil: account.status === "exhausted" ? nextReset(account, now) : null,
           restriction: account.status === "exhausted" ? restriction(account, now) : null,
           current: account.id === currentId,
+          lastUsed: account.id === lastUsedId,
           lastUsedAt: account.lastUsedAt,
           observedAt: account.observedAt,
           heldUntil: account.heldUntil,

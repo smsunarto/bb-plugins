@@ -89,6 +89,7 @@ test("Codex windows read as Session then Weekly, skipping the empty header place
           statusUntil: null,
           restriction: null,
           current: true,
+          lastUsed: false,
           lastUsedAt: null,
           observedAt: null,
           heldUntil: null,
@@ -208,6 +209,73 @@ test("an unused pool marks its first enabled account current, and empty provider
   ]);
   expect(providers.map((provider) => provider.id)).toEqual(["codex"]);
   expect(providers[0]?.accounts.find((entry) => entry.current)?.id).toBe("a");
+});
+
+test("the pool's active flag names the current account over the guess", () => {
+  const providers = poolProviders([
+    account({ id: "busy", priority: 1, lastUsedAt: 90, inFlight: 2, active: false }),
+    account({ id: "next", priority: 2, active: true }),
+  ]);
+  expect(providers[0]?.accounts.find((entry) => entry.current)?.id).toBe("next");
+});
+
+test("when spread marks several accounts active, the first by priority is current", () => {
+  const providers = poolProviders([
+    account({ id: "c", priority: 3, active: true, lastUsedAt: 90 }),
+    account({ id: "a", priority: 1, active: false }),
+    account({ id: "b", priority: 2, active: true }),
+  ]);
+  expect(providers[0]?.accounts.filter((entry) => entry.current).map(({ id }) => id)).toEqual([
+    "b",
+  ]);
+});
+
+test("with no account marked active, or no flag at all, the guess stands in", () => {
+  const none = poolProviders([
+    account({ id: "a", priority: 1, lastUsedAt: 10, active: false }),
+    account({ id: "b", priority: 2, lastUsedAt: 90, active: false }),
+  ]);
+  expect(none[0]?.accounts.find((entry) => entry.current)?.id).toBe("b");
+  // bb 0.51's pool sends no `active` field; the list still parses.
+  const { active: _active, ...legacy } = account({ id: "old", lastUsedAt: 5 });
+  const parsed = accountListSchema.parse([legacy]);
+  expect(parsed[0]?.active).toBeUndefined();
+  expect(poolProviders(parsed)[0]?.accounts[0]?.current).toBe(true);
+  // A malformed flag reads as absent instead of failing the whole list.
+  expect(accountListSchema.parse([{ ...legacy, active: "yes" }])[0]?.active).toBeUndefined();
+});
+
+test("a disabled account the pool still marks active is never current", () => {
+  // Under `stay`, disabling the account in use keeps its `active` mark (bb 0.52 hub.ts:564-567).
+  const parsed = accountListSchema.parse([
+    {
+      ...account({ id: "off", priority: 1, lastUsedAt: 90, active: true }),
+      enabled: false,
+      status: "disabled",
+    },
+    { ...account({ id: "ready", priority: 2, lastUsedAt: 10 }), active: false },
+  ]);
+  const accounts = poolProviders(parsed)[0]?.accounts ?? [];
+  expect(accounts.map(({ id, current }) => [id, current])).toEqual([
+    ["off", false],
+    ["ready", true],
+  ]);
+});
+
+test("Last used follows the latest use, apart from where the next conversation goes", () => {
+  const accounts =
+    poolProviders([
+      account({ id: "first", priority: 1, lastUsedAt: 10, active: true }),
+      account({ id: "recent", priority: 2, lastUsedAt: 90, active: true }),
+      account({ id: "never", priority: 3, lastUsedAt: null, active: true }),
+      account({ id: "off", priority: 4, lastUsedAt: 999, enabled: false, status: "disabled" }),
+    ])[0]?.accounts ?? [];
+  expect(accounts.map(({ id, current, lastUsed }) => [id, current, lastUsed])).toEqual([
+    ["first", true, false],
+    ["recent", false, true],
+    ["never", false, false],
+    ["off", false, false],
+  ]);
 });
 
 test("invalid timestamps and fractional native integers preserve valid quota without crashing", () => {
