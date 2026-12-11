@@ -1,3 +1,3 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
-export type SidebarMachine = NonNullable<PluginSidebarThread["host"]>;
+export type SidebarMachine = Pick<NonNullable<PluginSidebarThread["host"]>, "id" | "name">;

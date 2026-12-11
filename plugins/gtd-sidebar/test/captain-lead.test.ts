@@ -49,7 +49,11 @@ if (process.env.GTD_CAPTAIN_LEAD_TEST_CHILD !== "1") {
 
   afterEach(() => cleanup());
 
-  const REMOTE = { id: "remote-host", name: "Remote computer" };
+  const REMOTE = {
+    id: "remote-host",
+    name: "Remote computer",
+    experimental_icon: "machine:unknown",
+  };
   type Row = Pick<PluginSidebarThread, "id" | "host" | "originPluginId" | "parentThreadId">;
   const captain = (id: string): Row => ({
     id,
