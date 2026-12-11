@@ -1,0 +1,132 @@
+/**
+ * app.css against bb's markup on 0.51 and 0.52, laid out in Chromium.
+ *
+ * - Footer machine label: bb 0.51 draws `<Icon name="Laptop">` (MachineLabel.tsx:45 at
+ *   desktop-v0.51.0); bb 0.52 draws the host's own icon, an svg with `data-machine-kind`
+ *   (MachineLabel.tsx:46 and shared-ui machine-icon.tsx:128 at desktop-v0.52.0). Both get
+ *   the 28px pill.
+ * - Editor min-height: when bb caps the composer pane through
+ *   `--composer-editor-available-height` (bb 0.52 does it above an open keyboard,
+ *   3d75511af0), the editor's lines yield to the cap down to one; unset, nothing changes.
+ */
+import { readFileSync } from "node:fs";
+import { chromium, type Browser, type BrowserContextOptions } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+
+let browser: Browser;
+beforeAll(async () => {
+  browser = await chromium.launch();
+});
+afterAll(async () => {
+  await browser.close();
+});
+
+async function measure<T>(
+  device: BrowserContextOptions,
+  body: string,
+  read: () => T,
+): Promise<{ coarse: boolean; result: T }> {
+  const ctx = await browser.newContext(device);
+  try {
+    const page = await ctx.newPage();
+    await page.setContent(
+      `<!doctype html><html class="dark"><head><meta name="viewport" content="width=device-width"><style>${APP_CSS}</style></head><body>${body}</body></html>`,
+    );
+    const coarse = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+    return { coarse, result: await page.evaluate(read) };
+  } finally {
+    await ctx.close();
+  }
+}
+
+const PHONE: BrowserContextOptions = {
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  isMobile: true,
+};
+const TABLET: BrowserContextOptions = {
+  viewport: { width: 820, height: 1180 },
+  hasTouch: true,
+  isMobile: true,
+};
+const DESKTOP: BrowserContextOptions = { viewport: { width: 1280, height: 900 } };
+
+describe("the footer machine label pill", () => {
+  const footer = (icon: string) => `
+    <div data-follow-up-composer="" data-t3-composer-host="">
+      <div data-follow-up-composer-footer="">
+        <div><span data-label="">${icon}<span>dev-pc</span></span></div>
+      </div>
+    </div>`;
+  const pill = () => {
+    const style = getComputedStyle(document.querySelector("[data-label]")!);
+    return { height: style.height, radius: style.borderRadius, padding: style.padding };
+  };
+
+  it.each([
+    ["bb 0.51 Laptop icon", '<svg data-icon="Laptop"></svg>'],
+    [
+      "bb 0.52 machine icon",
+      '<svg data-icon="machine:desktop:linux" data-icon-root="" data-machine-kind="desktop" data-machine-os="linux"></svg>',
+    ],
+  ])("styles the label beside the %s", async (_name, icon) => {
+    const { result } = await measure(DESKTOP, footer(icon), pill);
+    expect(result).toEqual({ height: "28px", radius: "9999px", padding: "0px 8px" });
+  });
+
+  it("leaves a label with another icon alone", async () => {
+    const { result } = await measure(DESKTOP, footer('<svg data-icon="GitBranch"></svg>'), pill);
+    expect(result.height).not.toBe("28px");
+  });
+});
+
+describe("the editor's min-height under bb's composer pane cap", () => {
+  const composer = (cap: string | null) => `
+    <div data-follow-up-composer="">
+      <form data-t3-composer="" data-promptbox=""${
+        cap === null ? "" : ` style="--composer-editor-available-height: ${cap}"`
+      }>
+        <div data-promptbox-input-region="">
+          <div data-promptbox-editor-scroll="">
+            <div data-promptbox-editor-content=""><div class="ProseMirror"></div></div>
+          </div>
+        </div>
+      </form>
+    </div>`;
+  const heights = () => {
+    const min = (selector: string) => getComputedStyle(document.querySelector(selector)!).minHeight;
+    return {
+      editor: min("[data-promptbox-editor-scroll]"),
+      prose: min(".ProseMirror"),
+    };
+  };
+
+  it.each([
+    // [cap, editor, ProseMirror]: two 24px lines + 8px uncapped; one line at the floor.
+    [null, "56px", "48px"],
+    ["400px", "56px", "48px"],
+    ["40px", "40px", "32px"],
+    ["10px", "32px", "24px"],
+  ])("on a phone with cap %s: editor %s, text %s", async (cap, editor, prose) => {
+    const { coarse, result } = await measure(PHONE, composer(cap), heights);
+    expect(coarse).toBe(true);
+    expect(result).toEqual({ editor, prose });
+  });
+
+  it.each([
+    [null, "32px"],
+    ["10px", "32px"],
+  ])("keeps one line on a tablet with cap %s", async (cap, editor) => {
+    const { coarse, result } = await measure(TABLET, composer(cap), heights);
+    expect(coarse).toBe(true);
+    expect(result.editor).toBe(editor);
+  });
+
+  it.each([null, "10px"])("leaves the desktop editor at 48px with cap %s", async (cap) => {
+    const { coarse, result } = await measure(DESKTOP, composer(cap), heights);
+    expect(coarse).toBe(false);
+    expect(result.editor).toBe("48px");
+  });
+});

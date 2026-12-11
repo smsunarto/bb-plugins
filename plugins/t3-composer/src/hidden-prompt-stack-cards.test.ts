@@ -12,6 +12,9 @@
  *   commands and a working child), `agents-only` (Background agents), and a child's
  *   pending question or permission with the card collapsed, expanded, and open.
  *   The collapsed and expanded markup is the same for a question and a permission.
+ * - derived: `scripts-only`, the `own` stack relabelled as bb 0.52 labels a card that
+ *   holds only background scripts (ThreadBackgroundCommandsCard.tsx:77 at
+ *   desktop-v0.52.0); bb 0.51 has no such label.
  */
 import { readFileSync } from "node:fs";
 import { chromium, type Browser } from "playwright";
@@ -19,16 +22,29 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const HIDE_CSS = readFileSync(new URL("./hidden-prompt-stack-cards.css", import.meta.url), "utf8");
 const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
-const fixture = (name: string) =>
+const recorded = (name: string) =>
   readFileSync(
     new URL(`../../../scripts/fixtures/bb-0.51-prompt-stack/${name}.html`, import.meta.url),
     "utf8",
   );
+const DERIVED: Record<string, () => string> = {
+  "scripts-only": () => {
+    const own = recorded("own");
+    const relabelled = own.replace(
+      'aria-label="Background commands"',
+      'aria-label="Background scripts"',
+    );
+    if (relabelled === own) throw new Error("own.html no longer holds a Background commands card");
+    return relabelled;
+  },
+};
+const fixture = (name: string) => DERIVED[name]?.() ?? recorded(name);
 
 const ACTIVITY_LABELS = [
   "Background agents",
   "Background commands",
   "Background activity",
+  "Background scripts",
   "Child threads",
 ];
 
@@ -120,6 +136,7 @@ const CASES: ReadonlyArray<{ name: string; hidden: readonly string[] }> = [
   { name: "question", hidden: ["Child threads"] },
   { name: "passive-child", hidden: ["Background commands", "Child threads"] },
   { name: "agents-only", hidden: ["Background agents"] },
+  { name: "scripts-only", hidden: ["Background scripts"] },
   { name: "child-pending-collapsed", hidden: [] },
   { name: "child-pending-expanded", hidden: [] },
   { name: "child-question-open", hidden: [] },

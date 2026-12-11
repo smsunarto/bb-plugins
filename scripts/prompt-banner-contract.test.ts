@@ -69,7 +69,7 @@ const HIDDEN_CORE_CARDS_CSS = "plugins/t3-composer/src/hidden-prompt-stack-cards
 const HIDDEN_CORE_CARDS = new Map<string, RegExp>([
   [
     HIDDEN_CORE_CARDS_CSS,
-    /^(?:section)?\[aria-label="(?:Background agents|Background commands|Background activity|Child threads)"\]$/,
+    /^(?:section)?\[aria-label="(?:Background agents|Background commands|Background activity|Background scripts|Child threads)"\]$/,
   ],
 ]);
 // workaround:t3-composer/hide-prompt-stack-activity end

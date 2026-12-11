@@ -11,6 +11,9 @@ import { PromptSuggestionOverlay } from "./prompt-suggestion/PromptSuggestionOve
 
 export const COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY = "--composer-editor-available-height";
 
+/** The floor a capped editor keeps: one line (bb's composer, desktop-v0.52.0 3d75511af0). */
+const COMPOSER_EDITOR_SINGLE_LINE_HEIGHT = 28;
+
 export type ComposerEditorLayout = "thread" | "root-compose";
 
 const COMPOSER_EDITOR_MAX_HEIGHT_BY_LAYOUT: Record<ComposerEditorLayout, string> = {
@@ -51,7 +54,8 @@ export function ComposerEditorSlot({
         "leading-relaxed",
       )}
       style={{
-        minHeight: `${minHeight}px`,
+        // Yields to the composer pane's cap down to one line, so the draft scrolls inside.
+        minHeight: `min(${minHeight}px, max(${COMPOSER_EDITOR_SINGLE_LINE_HEIGHT}px, var(${COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY}, ${minHeight}px)))`,
         maxHeight: `min(${COMPOSER_EDITOR_MAX_HEIGHT_BY_LAYOUT[layout]}, var(${COMPOSER_EDITOR_AVAILABLE_HEIGHT_PROPERTY}, 100dvh))`,
       }}
     >
