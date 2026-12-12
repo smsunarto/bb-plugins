@@ -18,7 +18,7 @@ import { registerUsageSource } from "./usage-source.js";
 import { createUpstreamTransport, transportErrorCode } from "./upstream-transport.js";
 import path from "node:path";
 import { z } from "zod";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerPoolCli } from "./cli.js";
 import {
   AVAILABILITY_PATH,
@@ -45,6 +45,7 @@ import {
   HubTokenStore,
   moveAccountSecretFiles,
   PoolAffinityStore,
+  type PluginInstallation,
   QUOTA_MIGRATIONS,
   QuotaStore,
   RoutingStore,
@@ -149,18 +150,29 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
     const accounts = new AccountStore(bb.storage.kv, secretDir);
     await accounts.initialize();
     const now = options.now ?? Date.now;
-    // Concurrent plugin-token checks share one listing.
-    let pluginListing: Promise<ReadonlySet<string>> | null = null;
-    const installedPluginIds = (): Promise<ReadonlySet<string>> => {
-      pluginListing ??= bb.sdk.plugins
-        .list()
-        .then((result) => new Set(result.plugins.map((plugin) => plugin.id)))
-        .finally(() => {
-          pluginListing = null;
-        });
-      return pluginListing;
+    // Concurrent checks of one plugin share one lookup; nothing is cached once it settles.
+    const installationLookups = new Map<string, Promise<PluginInstallation>>();
+    const pluginInstallation = (pluginId: string): Promise<PluginInstallation> => {
+      const pending = installationLookups.get(pluginId);
+      if (pending !== undefined) return pending;
+      const lookup = bb.sdk.plugins
+        .getSource({ pluginId })
+        .then(
+          (source): PluginInstallation => source.installedAt ?? null,
+          (error: unknown): PluginInstallation => {
+            if (error instanceof experimental_BbHttpError && error.status === 404) return "absent";
+            throw error;
+          },
+        )
+        .finally(() => installationLookups.delete(pluginId));
+      installationLookups.set(pluginId, lookup);
+      return lookup;
     };
-    const hubTokens = new HubTokenStore(secretDir, now, installedPluginIds);
+    const hubTokens = new HubTokenStore(secretDir, now, {
+      installed: async () =>
+        new Set((await bb.sdk.plugins.list()).plugins.map((plugin) => plugin.id)),
+      installation: pluginInstallation,
+    });
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
@@ -314,7 +326,7 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
           canServe,
           baseUrl: (provider) =>
             `${bb.server.loopbackBaseUrl}${HUB_BASE_PATH}${PLUGIN_ROUTE_PATH[provider]}`,
-          tokenFor: (principal) => hubTokens.forHost(principal),
+          tokenFor: (principal) => hubTokens.forPlugin(principal),
         }),
       },
       {

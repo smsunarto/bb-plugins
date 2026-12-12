@@ -9,6 +9,7 @@ import fs, { mkdtemp } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { experimental_BbHttpError } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -92,8 +93,29 @@ function sdkStubs() {
           { id: "bb-harness", enabled: true },
         ],
       }),
+      getSource: async ({ pluginId }: { pluginId: string }) => pluginSource(pluginId, 1_000),
     },
   };
+}
+
+function pluginSource(pluginId: string, installedAt: number) {
+  if (pluginId !== "account-pool" && pluginId !== "bb-harness") throw unknownPlugin();
+  return {
+    requested: `builtin:${pluginId}`,
+    resolved: "builtin",
+    engines: {},
+    installedAt,
+    history: [],
+  };
+}
+
+function unknownPlugin() {
+  return new experimental_BbHttpError({
+    body: null,
+    code: null,
+    message: "unknown plugin",
+    status: 404,
+  });
 }
 
 async function resolveToken(
@@ -559,9 +581,9 @@ describe("Account Pool plugin routes", () => {
     const before = await send();
     expect(before.status).toBe(200);
     await before.text();
-    fixture.host.harness.sdk.stub("plugins.list", async () => ({
-      plugins: [{ id: "account-pool", enabled: true }],
-    }));
+    fixture.host.harness.sdk.stub("plugins.getSource", async () => {
+      throw unknownPlugin();
+    });
     const after = await send();
     expect(after.status).toBe(401);
     await after.text();
@@ -569,6 +591,76 @@ describe("Account Pool plugin routes", () => {
       JSON.parse((await fixture.host.harness.behavior.runCli(["status", "--json"])).stdout),
     );
     expect(status.hosts.map((host) => host.hostId)).not.toContain("plugin-bb-harness");
+  });
+
+  it("replaces a plugin's token when the plugin is reinstalled before any check sees it gone", async () => {
+    const upstream = await startUpstream((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({ upstreamUrl: upstream.url });
+    const send = async (token: string) => {
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: { "x-bb-account-pool-token": token, "content-type": "application/json" },
+        body: "{}",
+      });
+      await response.text();
+      return response.status;
+    };
+    const first = await routeFor(fixture, "bb-harness");
+    if (first.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(await send(first.token)).toBe(200);
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 2_000),
+    );
+    const second = await routeFor(fixture, "bb-harness");
+    if (second.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(second.token).not.toBe(first.token);
+    expect(await send(first.token)).toBe(401);
+    expect(await send(second.token)).toBe(200);
+  });
+
+  it("refuses a reinstalled plugin's earlier token even before a new route is issued", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 2_000),
+    );
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+      headers: { "x-bb-account-pool-token": route.token, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(response.status).toBe(401);
+    await response.text();
+  });
+
+  it("refuses but keeps a plugin token while bb cannot report the plugin", async () => {
+    const upstream = await startUpstream((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({ upstreamUrl: upstream.url });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    const send = async () => {
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: { "x-bb-account-pool-token": route.token, "content-type": "application/json" },
+        body: "{}",
+      });
+      await response.text();
+      return response.status;
+    };
+    fixture.host.harness.sdk.stub("plugins.getSource", async () => {
+      throw new Error("bb unavailable");
+    });
+    expect(await send()).toBe(401);
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 1_000),
+    );
+    expect(await send()).toBe(200);
   });
 
   it("drops an uninstalled plugin's token from status without a request", async () => {

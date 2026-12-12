@@ -100,6 +100,8 @@ const storedHubTokenSchema = z
     mintedAt: z.number().int().nonnegative(),
     lastUsedAt: z.number().int().nonnegative().nullable(),
     previous: z.array(priorHubTokenSchema),
+    /** For a plugin token, the installedAt of the plugin installation it was issued to. */
+    installedAt: z.number().nullable().optional(),
   })
   .strict();
 type StoredHubToken = z.infer<typeof storedHubTokenSchema>;
@@ -375,6 +377,16 @@ export class AccountStore {
   }
 }
 
+/** A plugin's installedAt (null when bb reports none), or "absent" when it is not installed. */
+export type PluginInstallation = number | null | "absent";
+
+export interface PluginInstallations {
+  /** Installed plugin ids, for bulk reconciliation. */
+  installed: () => Promise<ReadonlySet<string>>;
+  /** One plugin's installation; rejects when bb cannot say. */
+  installation: (pluginId: string) => Promise<PluginInstallation>;
+}
+
 export class HubTokenStore {
   private readonly hostLocks = new Map<string, Promise<void>>();
   private readonly tokens = new Map<string, StoredHubToken>();
@@ -382,13 +394,13 @@ export class HubTokenStore {
   private initialization: Promise<void> | null = null;
 
   /**
-   * @param installedPlugins lists the installed plugin ids; with it, a plugin's token stops
-   * authenticating and is removed once that plugin is no longer installed.
+   * @param plugins with it, a plugin token authenticates only while its plugin is installed with
+   * the installation it was issued to; otherwise the token is removed.
    */
   constructor(
     private readonly secretsDir: string,
     private readonly now: () => number = Date.now,
-    private readonly installedPlugins: (() => Promise<ReadonlySet<string>>) | null = null,
+    private readonly plugins: PluginInstallations | null = null,
   ) {}
 
   async initialize(): Promise<void> {
@@ -447,7 +459,7 @@ export class HubTokenStore {
       if (matchesStoredToken(token, presented, now)) matchedHostId = token.hostId;
     }
     if (matchedHostId === null) return null;
-    if (!(await this.pluginStillInstalled(matchedHostId))) return null;
+    if (!(await this.pluginInstallationMatches(matchedHostId))) return null;
     return this.serialized(matchedHostId, async () => {
       const matched = this.read(matchedHostId);
       if (matched === null || !matchesStoredToken(matched, presented, this.now())) return null;
@@ -481,25 +493,66 @@ export class HubTokenStore {
   }
 
   /**
+   * A plugin's token, bound to the plugin's current installation. A token issued to an earlier
+   * installation of the same plugin id is replaced.
+   */
+  async forPlugin(principal: string): Promise<string> {
+    const pluginId = pluginIdOf(principal);
+    if (pluginId === null) throw new Error(`${principal} is not a plugin principal.`);
+    const installation = this.plugins === null ? null : await this.plugins.installation(pluginId);
+    if (installation === "absent") throw new Error(`Plugin ${pluginId} is not installed.`);
+    await this.initialize();
+    return this.serialized(principal, async () => {
+      const existing = this.read(principal);
+      if (existing !== null && (existing.installedAt ?? null) === installation) {
+        return existing.value;
+      }
+      const created = storedHubTokenSchema.parse({
+        ...this.create(principal),
+        installedAt: installation,
+      });
+      await this.write(principal, created);
+      return created.value;
+    });
+  }
+
+  /**
    * Removes the tokens of plugins that are no longer installed. Lists installed plugins only when
    * a plugin token is stored; a failed listing leaves the tokens for the next call.
    */
   async reconcilePlugins(): Promise<void> {
     await this.initialize();
-    if (this.installedPlugins === null) return;
+    if (this.plugins === null) return;
     if (![...this.tokens.keys()].some(isPluginPrincipal)) return;
-    const installed = await this.installedPlugins().catch(() => null);
+    const installed = await this.plugins.installed().catch(() => null);
     if (installed !== null) await this.prunePlugins([...installed]);
   }
 
-  /** Fails closed: a plugin token authenticates only while a listing shows its plugin installed. */
-  private async pluginStillInstalled(principal: string): Promise<boolean> {
+  /**
+   * Fails closed: a plugin token authenticates only while bb reports its plugin installed with the
+   * installation the token was issued to. A token for a removed or reinstalled plugin is deleted;
+   * one bb cannot check is refused and kept.
+   */
+  private async pluginInstallationMatches(principal: string): Promise<boolean> {
     const pluginId = pluginIdOf(principal);
-    if (pluginId === null || this.installedPlugins === null) return true;
-    const installed = await this.installedPlugins().catch(() => null);
-    if (installed === null) return false;
-    if (installed.has(pluginId)) return true;
-    await this.prunePlugins([...installed]);
+    if (pluginId === null || this.plugins === null) return true;
+    let installation: PluginInstallation;
+    try {
+      installation = await this.plugins.installation(pluginId);
+    } catch {
+      return false;
+    }
+    const matches = (token: StoredHubToken | null) =>
+      token !== null && installation !== "absent" && (token.installedAt ?? null) === installation;
+    if (matches(this.read(principal))) return true;
+    await this.serialized(principal, async () => {
+      // A token issued meanwhile for the current installation stays.
+      const current = this.read(principal);
+      if (current === null || matches(current)) return;
+      await fs.rm(this.tokenPath(principal), { force: true });
+      this.tokens.delete(principal);
+      this.persistedLastUsedAt.delete(principal);
+    });
     return false;
   }
 
