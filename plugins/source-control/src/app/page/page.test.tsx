@@ -418,7 +418,12 @@ test("the status menu closes the reader's own pull request, and offers nothing o
     item.focus();
     fireEvent.keyDown(item, { key: "Enter" });
   });
+  // Close asks once more; nothing reaches GitHub until the reader answers.
+  const confirm = await slot.findByTestId("sc-close-confirm");
+  expect(calls).toHaveLength(0);
+  fireEvent.click(within(confirm).getByRole("button", { name: "Close pull request" }));
   await waitFor(() => expect(calls).toHaveLength(1));
+  expect(slot.queryByTestId("sc-close-confirm")).toBeNull();
   expect(calls[0]).toEqual({
     key: own.key,
     action: { kind: "close" },

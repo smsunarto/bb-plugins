@@ -7,7 +7,7 @@ import {
   experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   describeProblem,
   type CheckRow,
@@ -24,6 +24,7 @@ import {
   type StackSummary,
 } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
+import { useEscapeLayer } from "../escape.ts";
 import { FixDialog, type FixTarget } from "../fix-dialog.tsx";
 import { cx } from "../format.ts";
 import { Checkbox } from "../review-ui.tsx";
@@ -38,6 +39,15 @@ import {
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { cn } from "@bb-plugins/ui/utils";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
+import {
+  BulkBar,
+  openStackKeys,
+  RowCheck,
+  SelectLink,
+  useSelectionKeys,
+  useStackSelection,
+  useRailScope,
+} from "./bulk-bar.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
@@ -107,20 +117,54 @@ function stackRowMeta(entry: StackEntry, summary: StackBranchSummary | undefined
 const StackRow = memo(function StackRow({
   entry,
   summary,
+  checked,
+  selecting,
   onOpen,
+  onCheck,
+  onKey,
 }: {
   entry: StackEntry;
   summary: StackBranchSummary | undefined;
+  checked: boolean;
+  /** Select mode: each row shows its checkbox, and a click checks the row. */
+  selecting: boolean;
   onOpen: (key: ChangeKey) => void;
+  onCheck: (key: ChangeKey, shift: boolean) => void;
+  onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
 }) {
   const meta = stackRowMeta(entry, summary);
   return (
-    <li className="min-w-0">
-      <Item asChild size="xs" className="min-w-0 cursor-pointer flex-col items-stretch gap-1">
+    <li className="flex min-w-0 items-start gap-2">
+      {selecting ? (
+        <RowCheck
+          rowKey={entry.key}
+          checked={checked}
+          selecting={selecting}
+          label={`Select ${entry.number !== null ? `#${entry.number} ` : ""}${entry.branch}`}
+          onCheck={onCheck}
+          onKey={onKey}
+          className="mt-2.5 ms-1"
+        />
+      ) : null}
+      <Item
+        asChild
+        size="xs"
+        className={cx(
+          "min-w-0 flex-1 cursor-pointer flex-col items-stretch gap-1",
+          checked && "bg-state-active hover:bg-state-active",
+        )}
+      >
         <button
           type="button"
+          data-testid="sc-rail-stack-row"
+          data-key={entry.key}
           aria-current={entry.current ? "page" : undefined}
-          onClick={() => onOpen(entry.key)}
+          onClick={(event) => {
+            if (selecting || event.shiftKey || event.metaKey || event.ctrlKey)
+              onCheck(entry.key, event.shiftKey);
+            else onOpen(entry.key);
+          }}
+          onKeyDown={(event) => onKey(event, entry.key)}
         >
           <span className="flex w-full min-w-0 items-center gap-2">
             <span
@@ -190,9 +234,23 @@ function StackSection({
     for (const branch of walkable) if (isBranchReviewed(branch)) done += 1;
     return { done, total: walkable.length };
   }, [summary]);
-  if (!detail.stack || detail.stack.length < 2) return null;
+  const stackKeys = useMemo(() => (detail.stack ?? []).map((entry) => entry.key), [detail.stack]);
+  const openKeys = useMemo(() => openStackKeys(detail.stack ?? []), [detail.stack]);
+  const scope = useRailScope(detail.row.key);
+  const selection = useStackSelection(stackKeys, scope);
+  const onKey = useSelectionKeys(selection);
+  const root = useRef<HTMLElement>(null);
+  useEscapeLayer(root, selection.clear, { open: selection.selecting });
+  const stack = detail.stack ?? [];
+  // A run's bar outlives the stack it acted on, so its outcome shows after the stack folds.
+  if (stack.length < 2 && !selection.open) return null;
   return (
-    <section className="flex flex-col gap-1" aria-label="Stack" data-testid="sc-rail-stack">
+    <section
+      ref={root}
+      className="flex flex-col gap-1"
+      aria-label="Stack"
+      data-testid="sc-rail-stack"
+    >
       <div className="flex min-w-0 items-center justify-between gap-2 pb-2">
         <div className="flex min-w-0 items-center gap-2">
           <StackIcon />
@@ -200,29 +258,44 @@ function StackSection({
             {reviewedStats ? `Stack · ${reviewedStats.done}/${reviewedStats.total}` : "Stack"}
           </h2>
         </div>
-        {onOverview ? (
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            data-testid="sc-rail-stack-overview"
-            onClick={onOverview}
-            className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
-          >
-            Overview
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-3">
+          <SelectLink selection={selection} open={openKeys} testId="sc-rail-stack-select" />
+          {onOverview ? (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              data-testid="sc-rail-stack-overview"
+              onClick={onOverview}
+              className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+            >
+              Overview
+            </Button>
+          ) : null}
+        </div>
       </div>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
-        {detail.stack.map((entry) => (
+        {stack.map((entry) => (
           <StackRow
             key={entry.key}
             entry={entry}
             summary={summaryByKey.get(entry.key)}
+            checked={selection.selected.has(entry.key)}
+            selecting={selection.selecting}
             onOpen={onOpen}
+            onCheck={selection.check}
+            onKey={onKey}
           />
         ))}
       </ol>
+      {selection.open ? (
+        <BulkBar
+          selection={selection}
+          variant="inline"
+          scope={scope}
+          className="items-start pt-2"
+        />
+      ) : null}
     </section>
   );
 }
