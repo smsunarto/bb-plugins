@@ -117,13 +117,16 @@ function EnvironmentProbe({
   report,
 }: {
   id: string;
-  report(id: string, state: EnvironmentState): void;
+  report(id: string, state: EnvironmentState | null): void;
 }) {
   const state = useEnvironment(id);
   // Hooks cannot read a list of environments, so each probe reports its read up
   // to one flat selection. Before paint, so a cached checkout shows at once.
   // react-doctor-disable-next-line react-doctor/no-prop-callback-in-effect
   useLayoutEffect(() => report(id, state), [id, state, report]);
+  // An unlinked environment's last read must not choose a checkout if it is linked again.
+  // react-doctor-disable-next-line react-doctor/no-prop-callback-in-effect
+  useLayoutEffect(() => () => report(id, null), [id, report]);
   return null;
 }
 
@@ -134,16 +137,44 @@ function EnvironmentProbe({
 function useLinkedEnvironments(thread: PluginSidebarThread | null) {
   const ids = thread && !thread.environment?.id ? thread.experimental_workEnvironmentIds : NO_IDS;
   const [states, setStates] = useState<EnvironmentStates>(() => new Map());
-  const report = useCallback((id: string, state: EnvironmentState) => {
+  const report = useCallback((id: string, state: EnvironmentState | null) => {
     setStates((previous) => {
       const known = previous.get(id);
+      if (state === null) {
+        if (!known) return previous;
+        const next = new Map(previous);
+        next.delete(id);
+        return next;
+      }
       if (known?.status === state.status && known.environment === state.environment)
         return previous;
-      return new Map(previous).set(id, state);
+      // A snapshot: what this probe last reported, not a live view of the read.
+      return new Map(previous).set(id, {
+        status: state.status,
+        environment: state.environment,
+      } as EnvironmentState);
     });
   }, []);
-  const probes = ids.map((id) => <EnvironmentProbe key={id} id={id} report={report} />);
+  const probes = probedIds(ids, states).map((id) => (
+    <EnvironmentProbe key={id} id={id} report={report} />
+  ));
   return { ids, states, probes };
+}
+
+/**
+ * The environments to read: each next one only once every earlier one has
+ * reported and is not usable. One still loading lets the next be read, so a
+ * slow read holds up no usable checkout; a usable one stops the reads, so a
+ * cached preferred checkout costs no read of the others.
+ */
+function probedIds(ids: readonly string[], states: EnvironmentStates): readonly string[] {
+  const probed: string[] = [];
+  for (const id of ids) {
+    probed.push(id);
+    const state = states.get(id);
+    if (!state || state.environment?.unavailableLabel === null) break;
+  }
+  return probed;
 }
 
 function linkedCheckout(environment: LinkedEnvironment): Checkout {
@@ -439,6 +470,25 @@ async function restoreScript(
 }
 
 /**
+ * Threads with a terminal launch in flight. One guard per thread, outside the
+ * rows: they remount when the chosen checkout or a narrow pane's popover
+ * changes, and a launch must not become clickable again until it settles.
+ */
+const launchingThreads = new Set<string>();
+const launchListeners = new Set<() => void>();
+
+function setLaunching(threadId: string, launching: boolean) {
+  if (launching) launchingThreads.add(threadId);
+  else launchingThreads.delete(threadId);
+  for (const listener of launchListeners) listener();
+}
+
+function subscribeLaunches(listener: () => void) {
+  launchListeners.add(listener);
+  return () => launchListeners.delete(listener);
+}
+
+/**
  * A terminal pending to open, so a slow host is not asked twice; one that cannot
  * be shown is closed. A linked checkout is named, since bb refuses to guess
  * among several.
@@ -446,13 +496,13 @@ async function restoreScript(
 function useThreadTerminal(threadId: string, checkout: Checkout | null) {
   const sdk = useSdk();
   const navigate = useBbNavigate();
-  const [pending, setPending] = useState(false);
+  const pending = useSyncExternalStore(subscribeLaunches, () => launchingThreads.has(threadId));
   const open = async (
     options: { title?: string; command?: string },
     failure: string,
   ): Promise<void> => {
-    if (pending) return;
-    setPending(true);
+    if (launchingThreads.has(threadId)) return;
+    setLaunching(threadId, true);
     try {
       const terminal = await sdk.terminals.create({
         scope: {
@@ -474,7 +524,7 @@ function useThreadTerminal(threadId: string, checkout: Checkout | null) {
     } catch (error) {
       toast.error(failure, { description: errorMessage(error) });
     } finally {
-      setPending(false);
+      setLaunching(threadId, false);
     }
   };
   return { pending, open };

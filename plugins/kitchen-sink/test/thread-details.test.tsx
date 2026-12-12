@@ -264,8 +264,18 @@ test("Share thread link shows while a harness thread's checkout loads", async ()
   }
 });
 
+/** A terminal request held open, as on a slow host, until the test releases it. */
+function heldTerminal() {
+  let release = () => {};
+  const create = () =>
+    new Promise<{ id: string }>((resolve) => {
+      release = () => resolve({ id: "term_held" });
+    });
+  return { create, release: () => act(async () => release()) };
+}
+
 test("detaching a pending link keeps a launch in flight from running twice", async () => {
-  // The terminal request never settles, as on a slow host.
+  const held = heldTerminal();
   const { slot, create, setThreads } = await renderWorkspace(
     [{ id: "s1", name: "Check", command: "true" }],
     undefined,
@@ -275,7 +285,7 @@ test("detaching a pending link keeps a launch in flight from running twice", asy
         env_new: { status: "loading", environment: null },
         env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
       },
-      createTerminal: () => new Promise<{ id: string }>(() => {}),
+      createTerminal: held.create,
     },
   );
   fireEvent.click(await slot.findByText("Run Check"));
@@ -290,6 +300,93 @@ test("detaching a pending link keeps a launch in flight from running twice", asy
   expect(run()?.disabled).toBe(true);
   fireEvent.click(slot.getByText("Run Check"));
   expect(create).toHaveBeenCalledTimes(1);
+  await held.release();
+  slot.unmount();
+});
+
+test("reattaching a once-usable checkout keeps a launch in flight from running twice", async () => {
+  const held = heldTerminal();
+  const preferred = linked("env_new", "/cloud/bb-plugins", devPc);
+  const { slot, create, setThreads } = await renderWorkspace(
+    [{ id: "s1", name: "Check", command: "true" }],
+    undefined,
+    {
+      shown: harnessThread,
+      environments: {
+        env_new: preferred,
+        env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+      },
+      createTerminal: held.create,
+    },
+  );
+  await waitFor(() => expect(machineRow(slot).title).toBe("/cloud/bb-plugins"));
+  // Detach the preferred checkout, then launch in the other one and hold it.
+  act(() =>
+    setThreads([thread, { ...harnessThread, experimental_workEnvironmentIds: ["env_old"] }]),
+  );
+  await waitFor(() => expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins"));
+  fireEvent.click(await slot.findByText("Run Check"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  // Its machine goes offline, and it is attached again.
+  preferred.environment = { ...preferred.environment, unavailableLabel: "Offline" };
+  act(() => setThreads([thread, harnessThread]));
+  expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins");
+  const run = slot.getByText("Run Check").closest("button");
+  expect(run?.disabled).toBe(true);
+  fireEvent.click(slot.getByText("Run Check"));
+  expect(create).toHaveBeenCalledTimes(1);
+  await held.release();
+  slot.unmount();
+});
+
+test("a launch in flight keeps Run off when another checkout becomes the chosen one", async () => {
+  const held = heldTerminal();
+  const { slot, create, setThreads } = await renderWorkspace(
+    [{ id: "s1", name: "Check", command: "true" }],
+    undefined,
+    {
+      shown: {
+        ...harnessThread,
+        experimental_workEnvironmentIds: ["env_old"],
+      } as object as typeof thread,
+      environments: {
+        env_new: linked("env_new", "/cloud/bb-plugins", devPc),
+        env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+      },
+      createTerminal: held.create,
+    },
+  );
+  fireEvent.click(await slot.findByText("Run Check"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  // The preferred checkout is attached again, usable, and takes over the rows.
+  act(() => setThreads([thread, harnessThread]));
+  await waitFor(() => expect(machineRow(slot).title).toBe("/cloud/bb-plugins"));
+  expect(slot.getByText("Run Check").closest("button")?.disabled).toBe(true);
+  fireEvent.click(slot.getByText("Run Check"));
+  expect(create).toHaveBeenCalledTimes(1);
+  await held.release();
+  slot.unmount();
+});
+
+test("a later checkout is not read while an earlier one is usable", async () => {
+  let reads = 0;
+  const later = linked("env_old", "/home/scott/git/bb-plugins", devPc);
+  const counted = {
+    get status() {
+      reads += 1;
+      return later.status;
+    },
+    environment: later.environment,
+  };
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: {
+      env_new: linked("env_new", "/cloud/bb-plugins", devPc),
+      env_old: counted,
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).title).toBe("/cloud/bb-plugins"));
+  expect(reads).toBe(0);
   slot.unmount();
 });
 
