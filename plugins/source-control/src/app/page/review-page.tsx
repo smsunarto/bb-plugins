@@ -34,6 +34,7 @@ import {
 } from "../../core/review.ts";
 import { walkableStackBranches, type StackSummary } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
+import { Confirm } from "../branch-actions.tsx";
 import { cx, plural, shortRef } from "../format.ts";
 import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
 import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
@@ -119,6 +120,8 @@ function outcomeText(outcome: Outcome, head: string | null): string | null {
 function useStateActions(detail: Ready) {
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "changeForgeAction" });
   const [outcome, setOutcome] = useState<Outcome>(null);
+  // Close asks once more first, as Close on the Changes tab and in a bulk selection do.
+  const [asking, setAsking] = useState<string | null>(null);
   const mutate = useRef(mutation.mutate);
   useLayoutEffect(() => {
     mutate.current = mutation.mutate;
@@ -148,13 +151,22 @@ function useStateActions(detail: Ready) {
           }),
       );
     };
+    const close = run({ kind: "close" });
     return {
       toggle: canToggle ? run({ kind: "setDraft", draft: row.state !== "draft" }) : null,
-      close: canClose ? run({ kind: "close" }) : null,
+      close: canClose ? () => setAsking(head) : null,
+      /** Close is waiting on the reader's answer, at the head it was asked at. */
+      asking: canClose && asking !== null && asking === head,
+      confirmClose: () => {
+        setAsking(null);
+        close();
+      },
+      cancelClose: () => setAsking(null),
+      number: row.number,
       pending,
       message: outcomeText(outcome, head),
     };
-  }, [canToggle, canClose, row.key, row.state, row.number, head, pending, outcome]);
+  }, [canToggle, canClose, row.key, row.state, row.number, head, pending, outcome, asking]);
 }
 
 /** The status chip's pill, its glyphs at 12px rather than the shared Button's 16px. */
@@ -277,17 +289,29 @@ function PrNumber({ number, className }: { number: number | null; className?: st
 /** Shared state-action feedback and stale-read notice for desktop and phone headers. */
 function HeaderNotices({
   detail,
-  draftMessage,
+  draft,
   className,
 }: {
   detail: Ready;
-  draftMessage: string | null;
+  draft: ReturnType<typeof useStateActions>;
   className?: string;
 }) {
   return (
     <>
-      {draftMessage ? (
-        <output className={cx("text-xs leading-4 text-warning", className)}>{draftMessage}</output>
+      {draft.asking ? (
+        <div className={className} data-testid="sc-close-confirm">
+          <Confirm
+            tone="destructive"
+            prompt={`Close #${draft.number} without merging? It can be reopened on GitHub.`}
+            label="Close pull request"
+            pending={draft.pending}
+            onConfirm={draft.confirmClose}
+            onCancel={draft.cancelClose}
+          />
+        </div>
+      ) : null}
+      {draft.message ? (
+        <output className={cx("text-xs leading-4 text-warning", className)}>{draft.message}</output>
       ) : null}
       {detail.problem ? (
         <span
@@ -414,7 +438,7 @@ function Header({ detail }: { detail: Ready }) {
             </>
           ) : null}
         </div>
-        <HeaderNotices detail={detail} draftMessage={draft.message} />
+        <HeaderNotices detail={detail} draft={draft} />
         <HandedOver listed={detail.listed} />
       </div>
       <div className="flex shrink-0 items-center gap-2 @3xl:pt-5">
@@ -654,7 +678,7 @@ function PhoneHeader({ detail }: { detail: Ready }) {
           {conflict}
         </span>
       ) : null}
-      <HeaderNotices detail={detail} draftMessage={draft.message} className="px-4" />
+      <HeaderNotices detail={detail} draft={draft} className="px-4" />
       <HandedOver listed={detail.listed} className="px-4" />
     </header>
   );
