@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
@@ -914,8 +914,16 @@ describe("in-progress phone row layout", () => {
   let longKeyHtml = "";
   let listCss = "";
   beforeAll(async () => {
-    listHtml = await renderList(IP_TASKS);
-    longKeyHtml = await renderList(LONG_KEY_TASKS);
+    // Render the crew clocks at NOW, so the elapsed labels do not depend on how
+    // long the run took to get here. Only Date is faked: polling stays real.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    try {
+      listHtml = await renderList(IP_TASKS);
+      longKeyHtml = await renderList(LONG_KEY_TASKS);
+    } finally {
+      vi.useRealTimers();
+    }
     listCss =
       (await compileCss(listHtml + longKeyHtml)) +
       readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
@@ -1066,7 +1074,7 @@ describe("in-progress phone row layout", () => {
     }
     // A running crew shows its label and its elapsed time, both visible.
     const label = (key: string) => rows.find((row) => row.key === key)!.crew!.label;
-    expect(label("GAMESTUDIO-143")).toMatch(/^Working · 1m \d{2}s$/u);
+    expect(label("GAMESTUDIO-143")).toBe("Working · 1m 29s");
     expect(label("GAMESTUDIO-140")).toMatch(/^Reviewing · \d+h \d+m$/u);
   }, 60_000);
 
