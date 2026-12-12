@@ -7107,6 +7107,52 @@ describe("sequential pool recovery", () => {
     },
   );
 
+  it("returns Codex usage_limit_reached with the spending cap's reset when no window is available", async () => {
+    const now = 1_800_000_000_000;
+    const resetAt = now + 10 * 60 * 1_000;
+    let calls = 0;
+    const fixture = await createFixture({
+      upstreamUrl: "https://upstream.example",
+      provider: "codex",
+      source: "oauth",
+      options: {
+        now: () => now,
+        codexUsageUrl: "https://upstream.example/usage",
+        codexLogin: async () => ({
+          accessToken: "codex-capped",
+          refreshToken: "refresh",
+          expiresAt: now + 3600000,
+          idToken: null,
+          accountId: "codex-capped",
+          email: null,
+        }),
+        fetch: async (input) => {
+          if (new URL(String(input)).pathname === "/usage")
+            return Response.json({
+              rate_limit: {},
+              credits: funded,
+              spend_control: {
+                reached: true,
+                individual_limit: { remaining_percent: 0, reset_at: resetAt / 1_000 },
+              },
+            });
+          calls++;
+          return Response.json({ ok: true });
+        },
+      },
+    });
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/responses", {
+      headers: authHeaders(fixture.key),
+      body: "{}",
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("600");
+    expect(await response.json()).toMatchObject({
+      error: { type: "usage_limit_reached", resets_at: resetAt / 1_000 },
+    });
+    expect(calls).toBe(0);
+  });
+
   it("returns Codex paid pins to recovered subscriptions and persists spending restrictions", async () => {
     let now = Date.now();
     let signIns = 0;
