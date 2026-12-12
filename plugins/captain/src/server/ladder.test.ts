@@ -63,6 +63,39 @@ const NONE_READY: FakePool = {
   ],
 };
 
+const presetNamed = (host: CaptainHost, name: string) =>
+  host.tasks.presets.find((preset) => preset.name === name);
+const setPreset = (host: CaptainHost, name: string, patch: Record<string, unknown>) => {
+  const preset = presetNamed(host, name);
+  if (preset === undefined) throw new Error(`no preset ${name}`);
+  Object.assign(preset, patch);
+};
+const toCaptain = (host: CaptainHost, captainId: string) =>
+  host.sent.filter((message) => message.threadId === captainId);
+const captainTexts = (host: CaptainHost, captainId: string) =>
+  toCaptain(host, captainId).map((message) => message.text);
+const firstResult = (res: { stdout: string }) => json(res.stdout).results[0];
+const blockersOf = (res: { stdout: string }) => firstResult(res)?.["blockers"];
+const taskCalls = (host: CaptainHost, ...methods: string[]) =>
+  host.tasks.calls.filter((call) => methods.includes(call.method));
+const restartedRung = (host: CaptainHost) => host.server.store.crewRole(lastCrew(host))?.rung;
+const touchThread = (
+  host: CaptainHost,
+  threadId: string,
+  status: "idle" | "active" | "error" = "idle",
+  deltaMs = 1_000,
+) => {
+  if (deltaMs > 0) host.setNow(host.now() + deltaMs);
+  host.updateThread(threadId, { status, updatedAt: host.now() });
+};
+async function passN(host: CaptainHost, count = 1) {
+  let last!: Awaited<ReturnType<typeof host.server.check.pass>>;
+  for (let i = 0; i < count; i++) last = await host.server.check.pass();
+  return last;
+}
+const blockedLine = (failed: string) =>
+  expect.stringMatching(new RegExp(`^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed}`, "u"));
+
 async function ladderHost(pool: FakePool = ALL_READY, options?: FakeOptions) {
   const session = await captainSession({
     ...options,
@@ -89,11 +122,6 @@ function pinLegacyRungPreset(host: CaptainHost, rung: number, machineId: string)
     machineId,
   } as never);
 }
-
-const presetNamed = (host: CaptainHost, name: string) =>
-  host.tasks.presets.find((preset) => preset.name === name);
-const toCaptain = (host: CaptainHost, captainId: string) =>
-  host.sent.filter((message) => message.threadId === captainId);
 
 describe("rung eligibility", () => {
   test("a ready account counts only while its weekly cap for the rung's model family is not hit", () => {
@@ -123,29 +151,28 @@ describe("rung eligibility", () => {
   });
 });
 
-/** Set a Tasks preset's permission mode, as a user editing it in Tasks would. */
-function setPermission(host: CaptainHost, name: string, mode: string) {
-  const preset = presetNamed(host, name);
-  if (preset === undefined) throw new Error(`no preset ${name}`);
-  preset.permissionMode = mode;
-}
+const setPermission = (host: CaptainHost, name: string, permissionMode: string) =>
+  setPreset(host, name, { permissionMode });
 
-/** Take a provider off one machine's list, or off every machine's. */
 function dropProvider(host: CaptainHost, id: string, hostId?: string) {
   const list = (host.providerList.value ?? []).filter((provider) => provider.id !== id);
   if (hostId === undefined) host.providerList.value = list;
   else host.providerList.byHost[hostId] = list;
 }
 
-/** Disable a provider in bb's server-wide catalog (Settings -> Providers or its plugin). */
-function disableProvider(host: CaptainHost, id: string, mode: "provider" | "plugin" = "provider") {
+function setCatalog(
+  host: CaptainHost,
+  id: string,
+  patch: Partial<{ enabled: boolean; pluginEnabled: boolean }>,
+) {
   const entry = host.providerCatalog.value?.find((provider) => provider.id === id);
   if (entry === undefined) throw new Error(`no catalog entry ${id}`);
-  if (mode === "provider") entry.enabled = false;
-  else entry.pluginEnabled = false;
+  Object.assign(entry, patch);
 }
 
-/** Set a provider's readiness/auth state on one machine or on every machine. */
+const disableProvider = (host: CaptainHost, id: string, mode: "provider" | "plugin" = "provider") =>
+  setCatalog(host, id, mode === "provider" ? { enabled: false } : { pluginEnabled: false });
+
 function setProviderState(
   host: CaptainHost,
   providerId: string,
@@ -167,10 +194,9 @@ function setProviderState(
     hostId !== undefined && Object.hasOwn(host.providerStates.byHost, hostId)
       ? (host.providerStates.byHost[hostId] ?? [])
       : (host.providerStates.value ?? []);
-  const next = [];
-  for (const entry of source) {
-    next.push(entry.providerId === providerId ? Object.assign({}, entry, patch) : { ...entry });
-  }
+  const next = source.map((entry) =>
+    entry.providerId === providerId ? Object.assign({}, entry, patch) : Object.assign({}, entry),
+  );
   if (hostId === undefined) host.providerStates.value = next;
   else host.providerStates.byHost[hostId] = next;
 }
@@ -206,10 +232,9 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       `rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity does not take permission mode auto`,
     );
 
-    // Forcing the rung skips the pool, not bb: it refuses before Tasks starts a thread bb rejects.
     const forced = await impl("--rung", "1", "--json");
     expect(forced.exitCode).toBe(1);
-    expect(json(forced.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(forced)).toEqual([
       {
         reason:
           "rung 1 acp-antigravity gemini-4-neon high: acp-antigravity does not take permission mode auto",
@@ -224,23 +249,19 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     await setLadder([ANTIGRAVITY, CODEX]);
     dropProvider(host, "acp-antigravity");
 
-    const missing = await impl("--dry-run");
-    expect(missing.stdout).toContain(
+    expect((await impl("--dry-run")).stdout).toContain(
       `rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not available on ${SERVER_HOST}`,
     );
 
-    const forced = await impl("--rung", "1", "--json");
-    expect(json(forced.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(await impl("--rung", "1", "--json"))).toEqual([
       {
         reason: `rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not available on ${SERVER_HOST}`,
         fix: `install, enable or sign in to acp-antigravity on ${SERVER_HOST}, or use another rung`,
       },
     ]);
 
-    // Every rung refused by bb: --rung would refuse too, so the fix does not offer it.
     dropProvider(host, "codex");
-    const none = await impl("--json");
-    expect(json(none.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(await impl("--json"))).toEqual([
       {
         reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not available on ${SERVER_HOST}; rung 2 codex gpt-6-astra high: codex is not available on ${SERVER_HOST}`,
         fix: `rung 1: install, enable or sign in to acp-antigravity on ${SERVER_HOST}, or use another rung; rung 2: install, enable or sign in to codex on ${SERVER_HOST}, or use another rung; or add a rung in Captain settings`,
@@ -248,14 +269,12 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     ]);
 
     host.providerList.value = null;
-    const unread = await impl("--dry-run");
-    expect(unread.stdout).toContain("rung 1 acp-antigravity gemini-4-neon high");
+    expect((await impl("--dry-run")).stdout).toContain("rung 1 acp-antigravity gemini-4-neon high");
   });
 
   test("providers are read on the machine the thread spawns on: the preset's machine, else the project's connected source", async () => {
     const { host, setLadder, impl } = await ladderHost(UNROUTED);
     await setLadder([ANTIGRAVITY]);
-    // Antigravity is missing on the server, present on the Mac where the repo lives.
     dropProvider(host, "acp-antigravity", SERVER_HOST);
     host.connectedHosts.add("host_mac");
     host.projectSources.set("proj_plugins", [
@@ -268,35 +287,25 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     expect(onMac.stdout).toContain("rung 1 acp-antigravity gemini-4-neon high");
     expect(host.providerList.reads).toEqual(["host_mac"]);
 
-    // A preset pinned to a machine spawns there, wherever the project lives.
-    const implement = presetNamed(host, "Implement");
-    if (implement !== undefined) implement.machineId = SERVER_HOST;
-    const pinned = await impl("--json");
-    expect(json(pinned.stdout).results[0]?.["blockers"]).toEqual([
-      expect.objectContaining({
-        reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not available on ${SERVER_HOST}`,
-      }),
-    ]);
+    const expectReason = async (reason: string) =>
+      expect(blockersOf(await impl("--json"))).toEqual([expect.objectContaining({ reason })]);
 
-    // A known machine that is not connected is refused, as Tasks would refuse it.
-    if (implement !== undefined) implement.machineId = "host_mac";
+    setPreset(host, "Implement", { machineId: SERVER_HOST });
+    await expectReason(
+      `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not available on ${SERVER_HOST}`,
+    );
+
+    setPreset(host, "Implement", { machineId: "host_mac" });
     host.connectedHosts.delete("host_mac");
-    const asleep = await impl("--json");
-    expect(json(asleep.stdout).results[0]?.["blockers"]).toEqual([
-      expect.objectContaining({
-        reason:
-          "no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: host_mac is not connected",
-      }),
-    ]);
-    if (implement !== undefined) implement.machineId = null;
+    await expectReason(
+      "no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: host_mac is not connected",
+    );
+
+    setPreset(host, "Implement", { machineId: null });
     host.projectSources.set("proj_plugins", [{ hostId: "host_mac", isDefault: true }]);
-    const noSource = await impl("--json");
-    expect(json(noSource.stdout).results[0]?.["blockers"]).toEqual([
-      expect.objectContaining({
-        reason:
-          "no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: no connected machine holds proj_plugins",
-      }),
-    ]);
+    await expectReason(
+      "no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: no connected machine holds proj_plugins",
+    );
   });
 
   test("a listed provider that is not available is skipped", async () => {
@@ -375,7 +384,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
     const started = await impl("--json");
     expect(started.exitCode).toBe(0);
-    expect(json(started.stdout).results[0]).toMatchObject({
+    expect(firstResult(started)).toMatchObject({
       state: "started",
       rung: 2,
       providerId: "codex",
@@ -384,34 +393,27 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
     const forced = await impl("--rung", "1", "--again", "--json");
     expect(forced.exitCode).toBe(1);
-    expect(json(forced.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(forced)).toEqual([
       {
         reason: "rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled",
         fix: "enable acp-antigravity in Settings → Providers, or use another rung",
       },
     ]);
 
-    // A disabled provider is also skipped on a personal project whose spawn machine is unknown.
     host.projectKinds.set("proj_plugins", "personal");
-    const implement = presetNamed(host, "Implement");
-    if (implement !== undefined) implement.environmentKind = "project-default";
+    setPreset(host, "Implement", { environmentKind: "project-default" });
     const personal = await impl("--again", "--dry-run");
     expect(personal.exitCode).toBe(0);
     expect(personal.stdout).toContain(
       "rung 2 codex gpt-6-astra high; skipped rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled",
     );
 
-    // Disabling the supplying plugin skips the provider as disabled too.
     host.projectKinds.set("proj_plugins", "standard");
-    if (implement !== undefined) implement.environmentKind = "new-worktree";
-    const entry = host.providerCatalog.value?.find((p) => p.id === "acp-antigravity");
-    if (entry !== undefined) {
-      entry.enabled = true;
-      entry.pluginEnabled = false;
-    }
+    setPreset(host, "Implement", { environmentKind: "new-worktree" });
+    setCatalog(host, "acp-antigravity", { enabled: true, pluginEnabled: false });
     const pluginDisabled = await impl("--rung", "1", "--again", "--json");
     expect(pluginDisabled.exitCode).toBe(1);
-    expect(json(pluginDisabled.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(pluginDisabled)).toEqual([
       {
         reason: "rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled",
         fix: "enable acp-antigravity (plugin Antigravity (ACP)) in Settings → Providers, or use another rung",
@@ -422,7 +424,6 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
   test("dispatch skips a signed-out or expired provider on the target host even when providers.list says available", async () => {
     const { host, setLadder, impl } = await ladderHost(UNROUTED);
     await setLadder([CODEX, OPUS]);
-    // Real bb's providers.list keeps available: true when codex/claude-code is unauthenticated on a host.
     setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" });
 
     const dryRun = await impl("--dry-run");
@@ -433,7 +434,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
     const started = await impl("--json");
     expect(started.exitCode).toBe(0);
-    expect(json(started.stdout).results[0]).toMatchObject({
+    expect(firstResult(started)).toMatchObject({
       state: "started",
       rung: 2,
       providerId: "claude-code",
@@ -442,14 +443,13 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
     const forced = await impl("--rung", "1", "--again", "--json");
     expect(forced.exitCode).toBe(1);
-    expect(json(forced.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(forced)).toEqual([
       {
         reason: `rung 1 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}`,
         fix: `sign in to codex on ${SERVER_HOST} (run \`codex login\`), or use another rung`,
       },
     ]);
 
-    // An expired session is also skipped as not signed in, checked on the target host.
     host.connectedHosts.add("host_mac");
     host.projectSources.set("proj_plugins", [{ hostId: "host_mac", isDefault: true }]);
     setProviderState(host, "codex", { status: "ready" });
@@ -471,7 +471,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
     const result = await impl("--json");
     expect(result.exitCode).toBe(0);
-    expect(json(result.stdout).results[0]).toMatchObject({
+    expect(firstResult(result)).toMatchObject({
       state: "started",
       rung: 2,
       providerId: "claude-code",
@@ -485,10 +485,9 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     disableProvider(host, "acp-antigravity");
     setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" });
 
-    // 1. All rungs refused by bb or pool (keeps each bb rung's own fix plus the pool --rung hint).
     const withPool = await impl("--json");
     expect(withPool.exitCode).toBe(1);
-    expect(json(withPool.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(withPool)).toEqual([
       {
         reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled; rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}; rung 3 claude-code claude-opus-5-5 high: no ready claude account with opus left`,
         fix: `rung 1: enable acp-antigravity in Settings → Providers, or use another rung; rung 2: sign in to codex on ${SERVER_HOST} (run \`codex login\`), or use another rung; bb captain dispatch BBPLUGINS-1 --role Implement --rung <n> to start on a rung the pool skipped anyway; bb pool status shows when accounts reset`,
@@ -496,13 +495,11 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     ]);
     expect(crewSpawns(host)).toEqual([]);
 
-    // 2. Every rung refused by bb (disabled, not signed in, not connected -> each rung's fix, no --rung hint).
-    // Remove the template row so the legacy rung preset supplies rung 3's offline machine.
     host.pool.status = UNROUTED;
     pinLegacyRungPreset(host, 3, "host_mac");
     const allBb = await impl("--json");
     expect(allBb.exitCode).toBe(1);
-    expect(json(allBb.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(allBb)).toEqual([
       {
         reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is disabled; rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}; rung 3 claude-code claude-opus-5-5 high: host_mac is not connected`,
         fix: `rung 1: enable acp-antigravity in Settings → Providers, or use another rung; rung 2: sign in to codex on ${SERVER_HOST} (run \`codex login\`), or use another rung; rung 3: reconnect host_mac, or use another rung; or add a rung in Captain settings`,
@@ -516,8 +513,6 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     host.addTask("BBPLUGINS-2", { title: "Check memoization" });
     await setLadder([ANTIGRAVITY, CODEX]);
 
-    // Disabled rung 1 is caught by catalog without probing providerStates for it;
-    // two tasks in one dispatch share one catalog read and one providerStates read for rung 2.
     disableProvider(host, "acp-antigravity");
     const memo = await as([
       "dispatch",
@@ -531,50 +526,39 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
     expect(host.providerCatalog.reads).toBe(1);
     expect(host.providerStates.reads).toEqual([{ hostId: SERVER_HOST, providerId: "codex" }]);
 
-    // Re-enable Antigravity; unread providerStates fails open on dispatch (rung 1 picked, skipped empty).
-    const cat = host.providerCatalog.value?.find((entry) => entry.id === "acp-antigravity");
-    if (cat !== undefined) cat.enabled = true;
-    host.providerStates.value = null;
-    const unread = await impl("--dry-run", "--json");
-    expect(unread.exitCode).toBe(0);
-    expect(json(unread.stdout).results[0]).toMatchObject({
-      state: "planned",
-      rung: 1,
-      providerId: "acp-antigravity",
-      skipped: [],
-    });
+    setCatalog(host, "acp-antigravity", { enabled: true });
+    for (const states of [
+      null,
+      [
+        { providerId: "acp-antigravity", status: "unknown" as const },
+        { providerId: "codex", status: "ready" as const },
+      ],
+    ]) {
+      host.providerStates.value = states;
+      const res = await impl("--dry-run", "--json");
+      expect(res.exitCode).toBe(0);
+      expect(firstResult(res)).toMatchObject({
+        state: "planned",
+        rung: 1,
+        providerId: "acp-antigravity",
+        skipped: [],
+      });
+    }
 
-    // status: "unknown" fails open (e.g. a provider that does not report readiness).
-    host.providerStates.value = [
-      { providerId: "acp-antigravity", status: "unknown" },
-      { providerId: "codex", status: "ready" },
-    ];
-    const unknown = await impl("--dry-run", "--json");
-    expect(unknown.exitCode).toBe(0);
-    expect(json(unknown.stdout).results[0]).toMatchObject({
-      state: "planned",
-      rung: 1,
-      providerId: "acp-antigravity",
-      skipped: [],
-    });
-
-    // maintenance.health: false skips the providerStates probe altogether.
     host.providerStates.reads.length = 0;
     const listed = host.providerList.value?.find((entry) => entry.id === "acp-antigravity");
     if (listed !== undefined) listed.reportsHealth = false;
-    const noHealth = await impl("--dry-run");
-    expect(noHealth.exitCode).toBe(0);
+    expect((await impl("--dry-run")).exitCode).toBe(0);
     expect(host.providerStates.reads).toEqual([]);
     if (listed !== undefined) listed.reportsHealth = true;
 
-    // not_installed and unsupported_version are skipped with specific reasons and fixes.
     host.providerStates.value = [
       { providerId: "acp-antigravity", status: "not_installed" },
       { providerId: "codex", status: "unsupported_version" },
     ];
     const broken = await impl("--json");
     expect(broken.exitCode).toBe(1);
-    expect(json(broken.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(broken)).toEqual([
       {
         reason: `no rung of Implement's ladder can start now: rung 1 acp-antigravity gemini-4-neon high: acp-antigravity is not installed on ${SERVER_HOST}; rung 2 codex gpt-6-astra high: codex is an unsupported version on ${SERVER_HOST}`,
         fix: `rung 1: install acp-antigravity on ${SERVER_HOST}, or use another rung; rung 2: update codex on ${SERVER_HOST}, or use another rung; or add a rung in Captain settings`,
@@ -585,9 +569,9 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
 
 describe("bb captain dispatch on a ladder", () => {
   test("starts on the first rung with an eligible account, directly via threads.spawn, and says which", async () => {
-    const { host, as } = await ladderHost(CLAUDE_CAPPED);
+    const { host, impl } = await ladderHost(CLAUDE_CAPPED);
 
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
+    const result = await impl();
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain(
@@ -606,11 +590,7 @@ describe("bb captain dispatch on a ladder", () => {
         },
       }),
     ]);
-    expect(
-      host.tasks.calls.filter((call) =>
-        ["createPreset", "updatePreset", "delegate"].includes(call.method),
-      ),
-    ).toEqual([]);
+    expect(taskCalls(host, "createPreset", "updatePreset", "delegate")).toEqual([]);
     const threadId = result.stdout.trim().split(/\s{2,}/u)[1] ?? "";
     expect(host.server.store.crewRole(threadId)).toMatchObject({ role: "implement", rung: 2 });
   });
@@ -632,10 +612,7 @@ describe("bb captain dispatch on a ladder", () => {
     expect(result.stdout).toBe(
       "BBPLUGINS-1  -  Review  planned  rung 2 codex gpt-6-astra high; skipped rung 1 claude-code claude-fable-5-2 high: no ready claude account with fable left · preset Captain Review · 2 · machine the repo's source machine · branch crew/x\n",
     );
-    const writes = host.tasks.calls.filter((call) =>
-      ["createPreset", "updatePreset", "delegate"].includes(call.method),
-    );
-    expect(writes).toEqual([]);
+    expect(taskCalls(host, "createPreset", "updatePreset", "delegate")).toEqual([]);
     expect(crewSpawns(host)).toEqual([]);
   });
 
@@ -660,12 +637,12 @@ describe("bb captain dispatch on a ladder", () => {
   });
 
   test("with no eligible rung it refuses, names each rung's reason, and starts nothing", async () => {
-    const { host, as } = await ladderHost(NONE_READY);
+    const { host, impl } = await ladderHost(NONE_READY);
 
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const result = await impl("--json");
 
     expect(result.exitCode).toBe(1);
-    expect(json(result.stdout).results[0]?.["blockers"]).toEqual([
+    expect(blockersOf(result)).toEqual([
       {
         reason:
           "no rung of Implement's ladder can start now: rung 1 claude-code claude-opus-5-5 high: no ready claude account with opus left; rung 2 codex gpt-6-astra high: no ready codex account",
@@ -676,12 +653,11 @@ describe("bb captain dispatch on a ladder", () => {
   });
 
   test("a rerun with no eligible rung reports the live thread as exists, not refused", async () => {
-    const { host, as } = await ladderHost(ALL_READY);
-    const first = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
-    expect(first.exitCode).toBe(0);
+    const { host, impl } = await ladderHost(ALL_READY);
+    expect((await impl()).exitCode).toBe(0);
     host.pool.status = NONE_READY;
 
-    const rerun = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
+    const rerun = await impl();
 
     expect(rerun.exitCode).toBe(0);
     expect(rerun.stdout).toContain("exists");
@@ -710,13 +686,9 @@ describe("bb captain dispatch on a ladder", () => {
       model: "claude-sonnet-5-5",
       reasoningLevel: "medium",
     });
-    // Tasks' own Implement preset, which other dispatches use, keeps its model.
     expect(presetNamed(host, "Implement")).toEqual(shared);
-    expect(
-      host.tasks.calls.filter((call) => ["createPreset", "updatePreset"].includes(call.method)),
-    ).toEqual([]);
+    expect(taskCalls(host, "createPreset", "updatePreset")).toEqual([]);
 
-    // A later ladder change updates the next spawn directly, still never touching Tasks presets.
     await setLadder([
       { providerId: "claude-code", model: "claude-haiku-5-5", reasoningLevel: "low" },
     ]);
@@ -729,12 +701,11 @@ describe("bb captain dispatch on a ladder", () => {
     expect(presetNamed(host, "Implement")).toEqual(shared);
   });
 
-  test("one dispatch of two tasks onto rung 2 starts both without creating rung presets in Tasks", async () => {
-    const { host, as } = await ladderHost();
-    host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
-    expect(presetNamed(host, "Captain Implement · 2")).toBeUndefined();
-
-    const result = await as([
+  test("two tasks dispatched together or concurrently onto rung 2 both spawn cleanly with no preset creation", async () => {
+    const batch = await ladderHost();
+    batch.host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+    expect(presetNamed(batch.host, "Captain Implement · 2")).toBeUndefined();
+    const res = await batch.as([
       "dispatch",
       "BBPLUGINS-1",
       "BBPLUGINS-2",
@@ -744,31 +715,23 @@ describe("bb captain dispatch on a ladder", () => {
       "2",
       "--json",
     ]);
-
-    expect(result.exitCode).toBe(0);
-    expect(json(result.stdout).results.map((item) => item["state"])).toEqual([
-      "started",
-      "started",
-    ]);
-    expect(host.tasks.calls.filter((call) => call.method === "createPreset")).toEqual([]);
-    expect(crewSpawns(host)).toEqual([
+    expect(res.exitCode).toBe(0);
+    expect(json(res.stdout).results.map((item) => item["state"])).toEqual(["started", "started"]);
+    expect(taskCalls(batch.host, "createPreset")).toEqual([]);
+    expect(crewSpawns(batch.host)).toEqual([
       expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
       expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
     ]);
-  });
 
-  test("two dispatch commands at once onto rung 2 both spawn cleanly with no preset collision", async () => {
-    const { host, as } = await ladderHost();
-    host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
-
+    const concurrent = await ladderHost();
+    concurrent.host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
     const [one, two] = await Promise.all([
-      as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--rung", "2"]),
-      as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--rung", "2"]),
+      concurrent.as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--rung", "2"]),
+      concurrent.as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--rung", "2"]),
     ]);
-
     expect([one.exitCode, two.exitCode]).toEqual([0, 0]);
-    expect(host.tasks.calls.filter((call) => call.method === "createPreset")).toEqual([]);
-    expect(crewSpawns(host)).toEqual([
+    expect(taskCalls(concurrent.host, "createPreset")).toEqual([]);
+    expect(crewSpawns(concurrent.host)).toEqual([
       expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
       expect.objectContaining({ providerId: "codex", model: "gpt-6-astra" }),
     ]);
@@ -828,14 +791,30 @@ async function rateLimited(
   return { ...setup, failed };
 }
 
+/** Add a second task, dispatch Implement, and mirror `first`'s rate-limit error onto it. */
+async function addSecondRateLimited(
+  setup: Awaited<ReturnType<typeof rateLimited>>,
+  pool: FakePool,
+) {
+  const { host, as, failed: first } = setup;
+  host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
+  host.pool.status = ALL_READY;
+  const dispatched = await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
+  const second = String(firstResult(dispatched)?.["thread"]);
+  host.pool.status = pool;
+  host.updateThread(second, { status: "error", updatedAt: host.now() });
+  host.events.set(second, host.events.get(first) ?? []);
+  host.retryDecisions.set(second, host.retryDecisions.get(first));
+  return second;
+}
+
 describe("rate-limit fallback", () => {
   test("restarts the task and role on the next eligible rung, archives the failed thread, and wakes the Captain once", async () => {
     const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED);
 
-    await host.server.check.pass();
+    await passN(host);
 
-    const restarts = crewSpawns(host).slice(1);
-    expect(restarts).toEqual([
+    expect(crewSpawns(host).slice(1)).toEqual([
       expect.objectContaining({
         providerId: "codex",
         model: "gpt-6-astra",
@@ -849,7 +828,7 @@ describe("rate-limit fallback", () => {
         originPluginId: "captain",
       }),
     ]);
-    expect(host.tasks.calls.filter((call) => call.method === "delegate")).toEqual([]);
+    expect(taskCalls(host, "delegate")).toEqual([]);
     const restarted = lastCrew(host);
     expect(restarted).not.toBe(failed);
     expect(host.server.store.crewRole(restarted)).toMatchObject({ role: "implement", rung: 2 });
@@ -857,12 +836,11 @@ describe("rate-limit fallback", () => {
     expect(toCaptain(host, captainId).map((message) => message.senderThreadId)).toEqual([
       undefined,
     ]);
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       `[captain] BBPLUGINS-1 Implement ${failed} hit a provider rate limit on rung 1 (claude-code claude-opus-5-5 high); restarted on rung 2 (codex gpt-6-astra high) as ${restarted} with the same brief, and archived ${failed}.`,
     ]);
 
-    // A second pass, and a thread.failed nudge, find nothing left to do.
-    await host.server.check.pass();
+    await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
     expect(toCaptain(host, captainId)).toHaveLength(1);
   });
@@ -871,35 +849,27 @@ describe("rate-limit fallback", () => {
     const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED);
     host.archiveFails.add(failed);
 
-    await host.server.check.pass();
+    await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
     expect(toCaptain(host, captainId)).toEqual([]);
 
     host.archiveFails.delete(failed);
-    await host.server.check.pass();
+    await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
     expect(toCaptain(host, captainId)).toHaveLength(1);
   });
 
   test("a thread the Captain already dispatched by hand counts as the restart: no second start", async () => {
-    const { host, as, captainId, failed } = await rateLimited(CLAUDE_CAPPED);
-    const manual = await as([
-      "dispatch",
-      "BBPLUGINS-1",
-      "--role",
-      "Implement",
-      "--again",
-      "--json",
-    ]);
-    const manualId = String(json(manual.stdout).results[0]?.["thread"]);
+    const { host, impl, captainId, failed } = await rateLimited(CLAUDE_CAPPED);
+    const manualId = String(firstResult(await impl("--again", "--json"))?.["thread"]);
     expect(manualId).not.toBe(failed);
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       expect.stringContaining(`as ${manualId} with the same brief`),
     ]);
   });
@@ -907,32 +877,31 @@ describe("rate-limit fallback", () => {
   test("after the last rung it wakes the Captain as blocked, starts nothing and keeps the failed thread", async () => {
     const { host, captainId, failed } = await rateLimited(NONE_READY, { rung: "2" });
 
-    await host.server.check.pass();
-    await host.server.check.pass();
+    await passN(host, 2);
 
     expect(crewSpawns(host)).toHaveLength(1);
     expect(host.threads.get(failed)?.archivedAt).toBeNull();
-    const wakes = toCaptain(host, captainId).map((message) => message.text);
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]).toMatch(
-      new RegExp(
-        `^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed} hit a provider rate limit on rung 2 \\(codex gpt-6-astra high\\), and no later rung`,
-        "u",
+    expect(captainTexts(host, captainId)).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed} hit a provider rate limit on rung 2 \\(codex gpt-6-astra high\\), and no later rung`,
+          "u",
+        ),
       ),
-    );
+    ]);
   });
 
   test("leaves a retry bb queued to bb, and waits out the grace when provider-retry has not decided", async () => {
     const queued = await rateLimited(CLAUDE_CAPPED, { decision: "retry" });
-    await queued.host.server.check.pass();
+    await passN(queued.host);
     expect(crewSpawns(queued.host)).toHaveLength(1);
     expect(toCaptain(queued.host, queued.captainId)).toEqual([]);
 
     const undecided = await rateLimited(CLAUDE_CAPPED, { decision: "none" });
-    await undecided.host.server.check.pass();
+    await passN(undecided.host);
     expect(crewSpawns(undecided.host)).toHaveLength(1);
     undecided.host.setNow(undecided.host.now() + RETRY_GRACE_MS);
-    await undecided.host.server.check.pass();
+    await passN(undecided.host);
     expect(crewSpawns(undecided.host)).toHaveLength(2);
   });
 
@@ -941,83 +910,74 @@ describe("rate-limit fallback", () => {
       error: ACP_QUOTA_ERROR,
     });
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       expect.stringContaining(`${failed} hit a provider rate limit on rung 1`),
     ]);
   });
 
-  const restartedRung = (host: CaptainHost) => host.server.store.crewRole(lastCrew(host))?.rung;
-
-  test("passes over a rung bb would refuse: a provider lacking the role preset's mode, or missing", async () => {
-    const mode = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
-    setPermission(mode.host, "Implement", "auto");
-    await mode.host.server.check.pass();
-    expect(restartedRung(mode.host)).toBe(3);
-    expect(toCaptain(mode.host, mode.captainId).map((message) => message.text)).toEqual([
-      expect.stringContaining(
+  test.each([
+    {
+      label: "permission mode unsupported",
+      ladder: [OPUS, ANTIGRAVITY, CODEX],
+      setup: (host: CaptainHost) => setPermission(host, "Implement", "auto"),
+      skipped:
         "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity does not take permission mode auto.",
-      ),
-    ]);
-
-    const missing = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
-    dropProvider(missing.host, "acp-antigravity");
-    await missing.host.server.check.pass();
-    expect(restartedRung(missing.host)).toBe(3);
-  });
-
-  test("never restarts onto a disabled or signed-out provider, skipping to the next eligible rung", async () => {
-    const disabled = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
-    disableProvider(disabled.host, "acp-antigravity");
-    await disabled.host.server.check.pass();
-    expect(restartedRung(disabled.host)).toBe(3);
-    expect(toCaptain(disabled.host, disabled.captainId).map((message) => message.text)).toEqual([
-      expect.stringContaining(
-        "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is disabled.",
-      ),
-    ]);
-
-    const signedOut = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, CODEX, ANTIGRAVITY] });
-    setProviderState(signedOut.host, "codex", {
-      status: "unauthenticated",
-      loginCommand: "codex login",
-    });
-    await signedOut.host.server.check.pass();
-    expect(restartedRung(signedOut.host)).toBe(3);
-    expect(toCaptain(signedOut.host, signedOut.captainId).map((message) => message.text)).toEqual([
-      expect.stringContaining(
-        `Skipped rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}.`,
-      ),
-    ]);
+    },
+    {
+      label: "provider missing",
+      ladder: [OPUS, ANTIGRAVITY, CODEX],
+      setup: (host: CaptainHost) => dropProvider(host, "acp-antigravity"),
+      skipped: null,
+    },
+    {
+      label: "provider disabled",
+      ladder: [OPUS, ANTIGRAVITY, CODEX],
+      setup: (host: CaptainHost) => disableProvider(host, "acp-antigravity"),
+      skipped: "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is disabled.",
+    },
+    {
+      label: "provider signed out",
+      ladder: [OPUS, CODEX, ANTIGRAVITY],
+      setup: (host: CaptainHost) =>
+        setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" }),
+      skipped: `Skipped rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}.`,
+    },
+  ])("passes over an ineligible rung ($label) to rung 3", async ({ ladder, setup, skipped }) => {
+    const { host, captainId } = await rateLimited(CLAUDE_CAPPED, { ladder });
+    setup(host);
+    await passN(host);
+    expect(restartedRung(host)).toBe(3);
+    if (skipped !== null) {
+      expect(captainTexts(host, captainId)).toEqual([expect.stringContaining(skipped)]);
+    }
   });
 
   test("fails open when providerStates throws, returns missing rows, or on an unknown spawn place, so fallback still restarts", async () => {
-    // 1. providerStates throws (null in test host): treated as unknown, restarts on rung 2.
-    const throwsState = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
-    throwsState.host.providerStates.value = null;
-    await throwsState.host.server.check.pass();
-    expect(throwsState.host.server.store.fallback(throwsState.failed)).toMatchObject({ toRung: 2 });
-    expect(restartedRung(throwsState.host)).toBe(2);
-
-    // 2. providerStates returns no row for the candidate provider: treated as unknown, restarts on rung 2.
-    const missingRow = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
-    missingRow.host.providerStates.value = [];
-    await missingRow.host.server.check.pass();
-    expect(missingRow.host.server.store.fallback(missingRow.failed)).toMatchObject({ toRung: 2 });
-    expect(restartedRung(missingRow.host)).toBe(2);
-
-    // 3. Unknown spawn place (personal project-default) stays unread: false even if catalog fails.
-    const personal = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
-    personal.host.projectKinds.set("proj_plugins", "personal");
-    const implement = presetNamed(personal.host, "Implement");
-    if (implement !== undefined) implement.environmentKind = "project-default";
-    personal.host.providerCatalog.value = null;
-    await personal.host.server.check.pass();
-    expect(personal.host.server.store.fallback(personal.failed)).toMatchObject({ toRung: 2 });
-    expect(restartedRung(personal.host)).toBe(2);
+    for (const mutate of [
+      (host: CaptainHost) => {
+        host.providerStates.value = null;
+      },
+      (host: CaptainHost) => {
+        host.providerStates.value = [];
+      },
+      (host: CaptainHost) => {
+        host.projectKinds.set("proj_plugins", "personal");
+        setPreset(host, "Implement", { environmentKind: "project-default" });
+        host.providerCatalog.value = null;
+      },
+    ]) {
+      const { host, failed } = await rateLimited(CLAUDE_CAPPED, {
+        ladder: [OPUS, ANTIGRAVITY, CODEX],
+      });
+      mutate(host);
+      await passN(host);
+      expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 2 });
+      expect(restartedRung(host)).toBe(2);
+    }
   });
 
   test("a slow providerStates probe is capped inside the fallback budget and never makes the pass log check skipped", async () => {
@@ -1034,7 +994,7 @@ describe("rate-limit fallback", () => {
       },
     });
     host.providerStates.hold = hung.promise;
-    const pass = await host.server.check.pass();
+    const pass = await passN(host);
     hung.resolve();
 
     expect(pass.skipped).toEqual([]);
@@ -1044,17 +1004,10 @@ describe("rate-limit fallback", () => {
   });
 
   test("aborting a pass after one fallback's wake is claimed stops the next spawn without losing either wake line", async () => {
-    const { host, as, captainId, failed: first } = await rateLimited(CLAUDE_CAPPED);
-    host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
-    host.pool.status = ALL_READY;
-    const dispatchedSecond = await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
-    const second = String(json(dispatchedSecond.stdout).results[0]?.["thread"]);
-    host.pool.status = CLAUDE_CAPPED;
-    host.updateThread(second, { status: "error", updatedAt: host.now() });
-    host.events.set(second, host.events.get(first) ?? []);
-    host.retryDecisions.set(second, host.retryDecisions.get(first));
+    const setup = await rateLimited(CLAUDE_CAPPED);
+    const { host, captainId, failed: first } = setup;
+    const second = await addSecondRateLimited(setup, CLAUDE_CAPPED);
 
-    // Abort the pass as soon as the first fallback claims its wake notice, before the second spawns.
     const passAbort = new AbortController();
     const originalClaim = host.server.store.claimNotice.bind(host.server.store);
     let claimedFirst: string | null = null;
@@ -1070,68 +1023,68 @@ describe("rate-limit fallback", () => {
     };
 
     await host.server.check.pass(passAbort.signal).catch(() => undefined);
-    // Let the in-flight fallback loop settle after `withDeadline` rejected on abort.
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(claimedFirst).not.toBeNull();
     const pending = claimedFirst === first ? second : first;
-    // The second fallback was stopped before spawning, and the aborted pass released its claim instead of steering.
     expect(crewSpawns(host)).toHaveLength(3);
     expect(host.server.store.fallback(pending)?.newThreadId).toBeNull();
     expect(host.server.store.fallback(String(claimedFirst))?.wokeAt).toBeNull();
     expect(toCaptain(host, captainId)).toEqual([]);
 
-    // The next pass finishes the second fallback and delivers both wakes without losing the first.
-    await host.server.check.pass();
+    await passN(host);
     expect(crewSpawns(host)).toHaveLength(4);
-    const wakes = toCaptain(host, captainId).map((message) => message.text);
+    const wakes = captainTexts(host, captainId);
     expect(wakes).toHaveLength(1);
     expect(wakes.join("\n")).toContain(`BBPLUGINS-1 Implement ${first}`);
     expect(wakes.join("\n")).toContain(`BBPLUGINS-2 Implement ${second}`);
   });
 
-  test("opens nothing while presets or a provider list are unread, then picks the right rung on a later pass", async () => {
-    for (const unread of ["providers", "presets"] as const) {
-      const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED, {
-        ladder: [OPUS, ANTIGRAVITY, CODEX],
-      });
-      setPermission(host, "Implement", "auto");
-      if (unread === "providers") host.providerList.value = null;
-      else host.tasks.failing.add("listPresets");
+  test.each([
+    {
+      label: "providers",
+      breakIt: (h: CaptainHost) => {
+        h.providerList.value = null;
+      },
+      restore: (h: CaptainHost) => {
+        h.providerList.value = [
+          { id: "claude-code", available: true, permissionModes: ["accept-edits", "auto", "full"] },
+          { id: "codex", available: true, permissionModes: ["accept-edits", "auto", "full"] },
+          { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
+        ];
+      },
+    },
+    {
+      label: "presets",
+      breakIt: (h: CaptainHost) => h.tasks.failing.add("listPresets"),
+      restore: (h: CaptainHost) => h.tasks.failing.delete("listPresets"),
+    },
+    {
+      label: "hosts.list",
+      breakIt: (h: CaptainHost) => h.sdkFailing.add("hosts.list"),
+      restore: (h: CaptainHost) => h.sdkFailing.delete("hosts.list"),
+    },
+    {
+      label: "projects.get",
+      breakIt: (h: CaptainHost) => h.sdkFailing.add("projects.get"),
+      restore: (h: CaptainHost) => h.sdkFailing.delete("projects.get"),
+    },
+  ])("waits while $label is unread, then restarts on rung 3", async ({ breakIt, restore }) => {
+    const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED, {
+      ladder: [OPUS, ANTIGRAVITY, CODEX],
+    });
+    setPermission(host, "Implement", "auto");
+    breakIt(host);
 
-      await host.server.check.pass();
-      expect(host.server.store.fallback(failed)).toBeNull();
-      expect(crewSpawns(host)).toHaveLength(1);
-      expect(toCaptain(host, captainId)).toEqual([]);
+    await passN(host);
+    expect(host.server.store.fallback(failed)).toBeNull();
+    expect(crewSpawns(host)).toHaveLength(1);
+    expect(toCaptain(host, captainId)).toEqual([]);
 
-      host.providerList.value = [
-        { id: "claude-code", available: true, permissionModes: ["accept-edits", "auto", "full"] },
-        { id: "codex", available: true, permissionModes: ["accept-edits", "auto", "full"] },
-        { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
-      ];
-      host.tasks.failing.delete("listPresets");
-      await host.server.check.pass();
-      expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 3 });
-      expect(restartedRung(host)).toBe(3);
-    }
-  });
-
-  test("waits while a candidate rung's machine or project cannot be read, then restarts", async () => {
-    for (const failing of ["hosts.list", "projects.get"]) {
-      const { host, failed } = await rateLimited(CLAUDE_CAPPED, {
-        ladder: [OPUS, ANTIGRAVITY, CODEX],
-      });
-      setPermission(host, "Implement", "auto");
-      host.sdkFailing.add(failing);
-
-      await host.server.check.pass();
-      expect(host.server.store.fallback(failed)).toBeNull();
-      expect(crewSpawns(host)).toHaveLength(1);
-
-      host.sdkFailing.delete(failing);
-      await host.server.check.pass();
-      expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 3 });
-    }
+    restore(host);
+    await passN(host);
+    expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 3 });
+    expect(restartedRung(host)).toBe(3);
   });
 
   test("a rung pinned to a machine that is not connected is passed over", async () => {
@@ -1140,7 +1093,7 @@ describe("rate-limit fallback", () => {
     });
     pinLegacyRungPreset(host, 2, "host_mac");
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(host.server.store.fallback(failed)).toMatchObject({
       toRung: 3,
@@ -1153,36 +1106,27 @@ describe("rate-limit fallback", () => {
     pinLegacyRungPreset(used.host, 1, "host_mac");
     used.host.connectedHosts.add("host_mac");
     used.host.providerList.byHost["host_mac"] = null;
-    await used.host.server.check.pass();
+    await passN(used.host);
     expect(restartedRung(used.host)).toBe(2);
     expect(used.host.providerList.reads).not.toContain("host_mac");
 
-    // After the last rung there is nothing to read: the Captain is woken as blocked.
     const last = await rateLimited(NONE_READY, { rung: "2", ladder: [OPUS, CODEX] });
     last.host.providerList.value = null;
-    await last.host.server.check.pass();
-    expect(toCaptain(last.host, last.captainId).map((message) => message.text)).toEqual([
+    await passN(last.host);
+    expect(captainTexts(last.host, last.captainId)).toEqual([
       expect.stringMatching(/^\[captain\] Blocked: /u),
     ]);
   });
 
   test("one pass reads each machine and project once across every failed thread", async () => {
-    const { host, as, failed } = await rateLimited(CLAUDE_CAPPED, {
-      ladder: [OPUS, ANTIGRAVITY, CODEX],
-    });
-    host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
-    host.pool.status = ALL_READY;
-    const second = await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
-    const other = String(json(second.stdout).results[0]?.["thread"]);
-    host.pool.status = CLAUDE_CAPPED;
-    host.updateThread(other, { status: "error", updatedAt: host.now() });
-    host.events.set(other, host.events.get(failed) ?? []);
-    host.retryDecisions.set(other, host.retryDecisions.get(failed));
+    const setup = await rateLimited(CLAUDE_CAPPED, { ladder: [OPUS, ANTIGRAVITY, CODEX] });
+    const { host, failed } = setup;
+    const other = await addSecondRateLimited(setup, CLAUDE_CAPPED);
     host.providerList.reads.length = 0;
     host.sdkReads.hostsList = 0;
     host.sdkReads.projectsGet = 0;
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 2 });
     expect(host.server.store.fallback(other)).toMatchObject({ toRung: 2 });
@@ -1197,7 +1141,7 @@ describe("rate-limit fallback", () => {
     dropProvider(host, "acp-antigravity");
     host.tasks.presets = host.tasks.presets.filter((preset) => preset.name !== "Implement");
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 3 });
   });
@@ -1206,16 +1150,16 @@ describe("rate-limit fallback", () => {
     const { host } = await rateLimited(CLAUDE_CAPPED);
     host.tasks.calls.length = 0;
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(crewSpawns(host)).toHaveLength(2);
-    expect(host.tasks.calls.filter((call) => call.method === "listPresets")).toHaveLength(1);
+    expect(taskCalls(host, "listPresets")).toHaveLength(1);
   });
 
   test("a thread that reported before it failed is not restarted", async () => {
     const { host, captainId } = await rateLimited(CLAUDE_CAPPED, { reported: true });
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(crewSpawns(host)).toHaveLength(1);
     expect(toCaptain(host, captainId).filter((m) => m.text.includes("rate limit"))).toEqual([]);
@@ -1305,10 +1249,6 @@ async function agyQuotaIdle(
   return { ...setup, failed };
 }
 
-/**
- * Two Blocked wakes, one per quota turn, and the hold now open is the second
- * turn's own: its `held_seq` is the newest `turn/completed`, still held.
- */
 function expectSecondBlocked(host: CaptainHost, captainId: string, failed: string) {
   const events = host.events.get(failed) ?? [];
   const secondSeq = events.findLastIndex((event) => event.type === "turn/completed");
@@ -1317,11 +1257,7 @@ function expectSecondBlocked(host: CaptainHost, captainId: string, failed: strin
     heldSeq: secondSeq,
     holdReleased: false,
   });
-  const blocked = new RegExp(`^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed}`, "u");
-  expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
-    expect.stringMatching(blocked),
-    expect.stringMatching(blocked),
-  ]);
+  expect(captainTexts(host, captainId)).toEqual([blockedLine(failed), blockedLine(failed)]);
 }
 
 type StatusRows = { rows: { thread: string | null; state: string; note: string }[] };
@@ -1330,7 +1266,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
   test("restarts on the next rung, archives the idle thread, and wakes the Captain once", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(ALL_READY);
 
-    await host.server.check.pass();
+    await passN(host);
 
     expect(crewSpawns(host)).toEqual([
       expect.objectContaining({ providerId: "antigravity", model: "gemini-4-carbon" }),
@@ -1338,12 +1274,12 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     ]);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
     const restarted = lastCrew(host);
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       `[captain] BBPLUGINS-1 Implement ${failed} hit a provider rate limit on rung 1 (antigravity gemini-4-carbon high); restarted on rung 2 (codex gpt-6-astra high) as ${restarted} with the same brief, and archived ${failed}.`,
     ]);
 
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
-    await host.server.check.pass();
+    await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
     expect(toCaptain(host, captainId)).toHaveLength(1);
   });
@@ -1351,28 +1287,20 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
   test("after the last rung the thread is held as failed: one Blocked wake, even after a mark-read", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
 
-    await host.server.check.pass();
-    // Opening the thread marks it read: bb bumps updatedAt, but no turn runs.
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
-    await host.server.check.pass();
+    await passN(host);
+    touchThread(host, failed);
+    await passN(host);
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
-    await host.server.check.pass();
-    await host.server.check.pass();
+    await passN(host, 2);
 
     expect(crewSpawns(host)).toHaveLength(1);
     expect(host.threads.get(failed)?.archivedAt).toBeNull();
-    const wakes = toCaptain(host, captainId).map((message) => message.text);
-    expect(wakes).toEqual([
-      expect.stringMatching(
-        new RegExp(`^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed}`, "u"),
-      ),
-    ]);
+    expect(captainTexts(host, captainId)).toEqual([blockedLine(failed)]);
   });
 
   test("a held thread reads as failed in status, tell --stalled skips it, and dispatch starts fresh", async () => {
-    const { host, as, failed } = await agyQuotaIdle(CODEX_OUT);
-    await host.server.check.pass();
+    const { host, as, impl, failed } = await agyQuotaIdle(CODEX_OUT);
+    await passN(host);
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
 
     const status = JSON.parse((await as(["status", "--all", "--json"])).stdout) as StatusRows;
@@ -1385,62 +1313,50 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     await as(["tell", "--stalled", "--message", "Post your report."]);
     expect(host.sent.filter((message) => message.threadId === failed)).toEqual([]);
 
-    const again = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const thread = String(json(again.stdout).results[0]?.["thread"]);
-    expect(json(again.stdout).results[0]?.["state"]).toBe("started");
-    expect(thread).not.toBe(failed);
+    const again = firstResult(await impl("--json"));
+    expect(again?.["state"]).toBe("started");
+    expect(String(again?.["thread"])).not.toBe(failed);
     expect(crewSpawns(host)).toHaveLength(2);
   });
 
   test("a held thread that runs again is released, and stalls as before when it still does not report", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
-    await host.server.check.pass();
+    await passN(host);
     expect(toCaptain(host, captainId)).toHaveLength(1);
 
     runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
-    await host.server.check.pass();
-    // The blocked fallback closed with the hold: a later quota turn is judged afresh.
+    await passN(host);
     expect(host.server.store.fallback(failed)).toBeNull();
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
-    await host.server.check.pass();
+    await passN(host);
 
     expect(crewSpawns(host)).toHaveLength(1);
-    const wakes = toCaptain(host, captainId).map((message) => message.text);
+    const wakes = captainTexts(host, captainId);
     expect(wakes).toHaveLength(2);
     expect(wakes[1]).toContain(failed);
   });
 
   test("the ACP route to agy falls back the same way (assumed: no ACP quota turn was observed)", async () => {
-    // The event shape is the first-class provider's; agy over ACP may report a JSON-RPC error instead.
     const { host, failed } = await agyQuotaIdle(ALL_READY, { providerId: "acp-antigravity" });
-
-    await host.server.check.pass();
-
+    await passN(host);
     expect(crewSpawns(host)).toHaveLength(2);
     expect(host.threads.get(failed)?.archivedAt).not.toBeNull();
   });
 
   test("an idle thread that is not an agy quota turn is left to the stall check", async () => {
-    const cases = [
-      // A normal last message.
-      await agyQuotaIdle(ALL_READY, { lastText: "Implemented the change; reporting now." }),
-      // The notice quoted inside prose, not as agy's last line.
-      await agyQuotaIdle(ALL_READY, {
+    for (const opts of [
+      { lastText: "Implemented the change; reporting now." },
+      {
         lastText: `The crew thread printed "${AGY_QUOTA_TEXT.trim()}" and went idle; fallback should catch it.`,
-      }),
-      // A provider that does not run agy.
-      await agyQuotaIdle(ALL_READY, { providerId: "claude-code" }),
-      // A thread that already reported.
-      await agyQuotaIdle(ALL_READY, { reported: true }),
-      // A thread run again after the quota turn, whose last turn ended normally.
-      await agyQuotaIdle(ALL_READY, { laterTurn: "Resumed after the reset; tests pass." }),
-      // An interrupted or empty later turn, with no item of its own after the quota turn.
-      await agyQuotaIdle(ALL_READY, { laterTurn: null }),
-      // A thread waiting on a question or approval.
-      await agyQuotaIdle(ALL_READY, { pendingInteraction: true }),
-    ];
-    for (const { host, failed } of cases) {
-      await host.server.check.pass();
+      },
+      { providerId: "claude-code" },
+      { reported: true },
+      { laterTurn: "Resumed after the reset; tests pass." },
+      { laterTurn: null },
+      { pendingInteraction: true },
+    ]) {
+      const { host, failed } = await agyQuotaIdle(ALL_READY, opts);
+      await passN(host);
       expect(crewSpawns(host)).toHaveLength(1);
       expect(host.threads.get(failed)?.archivedAt).toBeNull();
       expect(host.server.store.fallback(failed)).toBeNull();
@@ -1449,57 +1365,49 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
   test("a held thread runs again into another quota: its own Blocked wake, and no stall wake", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
-    await host.server.check.pass();
+    await passN(host);
 
     runAgain(host, failed, "da6422a8c2-t9", AGY_QUOTA_TEXT);
-    await host.server.check.pass();
+    await passN(host);
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
-    await host.server.check.pass();
-    await host.server.check.pass();
+    await passN(host, 2);
 
     expect(crewSpawns(host)).toHaveLength(1);
     expect(host.server.store.fallback(failed)?.heldSeq).not.toBeNull();
-    const blocked = new RegExp(`^\\[captain\\] Blocked: BBPLUGINS-1 Implement ${failed}`, "u");
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
-      expect.stringMatching(blocked),
-      expect.stringMatching(blocked),
-    ]);
+    expect(captainTexts(host, captainId)).toEqual([blockedLine(failed), blockedLine(failed)]);
   });
 
   test("a never-attached held thread is not reused: dispatch starts a fresh one", async () => {
-    const { host, as, captainId, failed } = await agyQuotaIdle(CODEX_OUT, { unattached: true });
-    await host.server.check.pass();
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    const { host, impl, captainId, failed } = await agyQuotaIdle(CODEX_OUT, { unattached: true });
+    await passN(host);
+    expect(captainTexts(host, captainId)).toEqual([
       expect.stringContaining(`Blocked: BBPLUGINS-1 Implement ${failed}`),
     ]);
     expect(host.tasks.taskThreads.some((row) => row.threadId === failed)).toBe(false);
 
-    await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-
+    await impl("--json");
     expect(crewSpawns(host)).toHaveLength(2);
-    const fresh = lastCrew(host);
-    expect(fresh).not.toBe(failed);
+    expect(lastCrew(host)).not.toBe(failed);
   });
 
   test("a hold check whose events read fails costs only that hold: another thread's stall still wakes", async () => {
     const { host, as, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
-    await host.server.check.pass();
+    await passN(host);
     host.addTask("BBPLUGINS-2", { title: "Fix the sidebar" });
     await as(["dispatch", "BBPLUGINS-2", "--role", "Implement", "--json"]);
     const second = lastCrew(host);
     host.setNow(host.now() + 1_000);
     host.events.set(second, turnEvents("db0000000-t1", "Still on it.", host.now()));
-    host.updateThread(second, { status: "idle", updatedAt: host.now() });
-    // A mark-read moves the held thread's updatedAt, so the pass reads its events, which fail.
-    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
+    touchThread(host, second, "idle", 0);
+    touchThread(host, failed, "idle", 0);
     host.eventsFail.add(failed);
     host.sent.length = 0;
 
-    await host.server.check.pass();
+    await passN(host);
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
-    await host.server.check.pass();
+    await passN(host);
 
-    const wakes = toCaptain(host, captainId).map((message) => message.text);
+    const wakes = captainTexts(host, captainId);
     expect(wakes).toEqual([
       expect.stringContaining(`stalled, no report since it fell due: BBPLUGINS-2 ${second}`),
     ]);
@@ -1512,19 +1420,16 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
   test("a held thread that turns active, then idle with no new turn, gets no second Blocked", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
-    await host.server.check.pass();
+    await passN(host);
 
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failed, { status: "active", updatedAt: host.now() });
-    await host.server.check.pass();
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
-    await host.server.check.pass();
-    await host.server.check.pass();
+    touchThread(host, failed, "active");
+    await passN(host);
+    touchThread(host, failed, "idle");
+    await passN(host, 2);
 
     expect(crewSpawns(host)).toHaveLength(1);
     expect(host.server.store.fallback(failed)).toMatchObject({ holdReleased: true });
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       expect.stringContaining(`Blocked: BBPLUGINS-1 Implement ${failed}`),
     ]);
   });
@@ -1532,16 +1437,15 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
   test("a Blocked wake still owed when the thread runs again is sent once sending works", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
     host.sendFails.add(captainId);
-    await host.server.check.pass();
+    await passN(host);
 
     runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
-    await host.server.check.pass();
+    await passN(host);
     host.sendFails.delete(captainId);
-    await host.server.check.pass();
-    await host.server.check.pass();
+    await passN(host, 2);
 
     expect(crewSpawns(host)).toHaveLength(1);
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       expect.stringContaining(`Blocked: BBPLUGINS-1 Implement ${failed}`),
     ]);
   });
@@ -1549,14 +1453,12 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
   test("a second quota turn after an unsent Blocked wake gets its own Blocked once sending works", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
     host.sendFails.add(captainId);
-    await host.server.check.pass();
+    await passN(host);
 
     runAgain(host, failed, "da6422a8c2-t9", AGY_QUOTA_TEXT);
-    await host.server.check.pass();
+    await passN(host);
     host.sendFails.delete(captainId);
-    await host.server.check.pass();
-    await host.server.check.pass();
-    await host.server.check.pass();
+    await passN(host, 3);
 
     expectSecondBlocked(host, captainId, failed);
   });
@@ -1569,20 +1471,18 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     async ({ sentBefore }) => {
       const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
       host.sendFails.add(captainId);
-      await host.server.check.pass();
+      await passN(host);
       runAgain(host, failed, "da6422a8c2-t9", AGY_QUOTA_TEXT);
-      await host.server.check.pass();
+      await passN(host);
 
-      // What the version before BBP-231 saved at this point: the released hold stamped checked.
       const db = host.bb.storage.database();
       db.prepare("UPDATE fallbacks SET held_checked_at = ? WHERE failed_thread_id = ?").run(
         host.threads.get(failed)?.updatedAt,
         failed,
       );
       if (sentBefore) {
-        // The earlier version then sent the owed wake, and kept skipping the hold.
         host.sendFails.delete(captainId);
-        await host.server.check.pass();
+        await passN(host);
         expect(host.server.store.fallback(failed)?.wokeAt).toEqual(expect.any(Number));
       }
       db.prepare("DELETE FROM _bb_migrations WHERE id = ?").run(
@@ -1590,9 +1490,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
       );
       await host.reload();
       host.sendFails.delete(captainId);
-      await host.server.check.pass();
-      await host.server.check.pass();
-      await host.server.check.pass();
+      await passN(host, 3);
 
       expectSecondBlocked(host, captainId, failed);
     },
@@ -1600,21 +1498,17 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
   test("a turn a closed hold already answered is never judged again, even when read as the newest", async () => {
     const { host, captainId, failed } = await agyQuotaIdle(CODEX_OUT);
-    await host.server.check.pass();
+    await passN(host);
     const answered = host.events.get(failed) ?? [];
     runAgain(host, failed, "da6422a8c2-t9", "Picked the task back up after the reset.");
-    await host.server.check.pass();
+    await passN(host);
     expect(host.server.store.fallback(failed)).toBeNull();
 
-    // No live flow reads the held turn as newest after a close, since a close needs a later
-    // turn: an events read that has lost the later turn stands in for one, keeping seqs.
     host.events.set(failed, answered);
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
-    await host.server.check.pass();
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
-    await host.server.check.pass();
+    touchThread(host, failed);
+    await passN(host);
+    touchThread(host, failed);
+    await passN(host);
 
     expect(host.server.store.fallback(failed)).toBeNull();
     expect(
@@ -1634,9 +1528,9 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
       await as(["dispatch", `BBPLUGINS-${n}`, "--role", "Implement", "--json"]);
       const id = lastCrew(host);
       host.events.set(id, turnEvents(`dc${n}-t1`, AGY_QUOTA_TEXT, host.now()));
-      host.updateThread(id, { status: "idle", updatedAt: host.now() });
+      touchThread(host, id, "idle", 0);
     }
-    await host.server.check.pass();
+    await passN(host);
     const held = [...host.threads.keys()].filter(
       (id) => host.server.store.fallback(id)?.heldSeq != null,
     );
@@ -1647,20 +1541,19 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     const stalling = lastCrew(host);
     host.setNow(host.now() + 1_000);
     host.events.set(stalling, turnEvents("dd17-t1", "Still on it.", host.now()));
-    host.updateThread(stalling, { status: "idle", updatedAt: host.now() });
-    // Every held thread was opened since its last check, and its events read hangs.
+    touchThread(host, stalling, "idle", 0);
     for (const id of held) {
-      host.updateThread(id, { status: "idle", updatedAt: host.now() });
+      touchThread(host, id, "idle", 0);
       host.eventsHang.add(id);
     }
     host.sent.length = 0;
 
-    await host.server.check.pass();
+    await passN(host);
     host.setNow(host.now() + STALL_WAKE_AFTER_MS + 1_000);
-    const pass = await host.server.check.pass();
+    const pass = await passN(host);
 
     expect(pass.skipped).toEqual([]);
-    expect(toCaptain(host, captainId).map((message) => message.text)).toEqual([
+    expect(captainTexts(host, captainId)).toEqual([
       expect.stringContaining(`stalled, no report since it fell due: BBPLUGINS-17 ${stalling}`),
     ]);
   });
@@ -1669,17 +1562,15 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     const { host, failed } = await agyQuotaIdle(ALL_READY, { lastText: "Reporting now." });
     const readFailed = () =>
       host.logs().filter((entry) => entry.message.includes(`events of ${failed} failed`)).length;
-    await host.server.check.pass();
+    await passN(host);
     expect(host.server.store.agyJudgedAt(failed)).toBe(host.now());
 
-    // Any events read now fails and is logged; an unchanged thread must not read.
     host.eventsFail.add(failed);
-    await host.server.check.pass();
+    await passN(host);
     expect(readFailed()).toBe(0);
 
-    host.setNow(host.now() + 1_000);
-    host.updateThread(failed, { status: "idle", updatedAt: host.now() });
-    await host.server.check.pass();
+    touchThread(host, failed);
+    await passN(host);
     expect(readFailed()).toBe(1);
     expect(crewSpawns(host)).toHaveLength(1);
   });

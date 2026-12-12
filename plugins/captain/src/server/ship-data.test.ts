@@ -126,39 +126,88 @@ function makeCompare(head: string, filePath = "src/a.ts"): CompareData {
   };
 }
 
+function makePr(
+  number: number,
+  headSha: string | null,
+  overrides: Partial<ShipPullRequest> = {},
+): ShipPullRequest {
+  const repo = "smsunarto/bb-plugins";
+  return {
+    number,
+    title: `PR #${number}`,
+    url: `https://github.com/${repo}/pull/${number}`,
+    state: "open",
+    baseBranch: "main",
+    headSha,
+    ...overrides,
+  };
+}
+
+function attachPr(
+  host: CaptainHost,
+  taskId: string,
+  pr: ShipPullRequest,
+  threadIds: string[] = [],
+) {
+  host.tasks.pullRequests.set(taskId, [
+    { url: pr.url, number: pr.number, title: pr.title, state: pr.state, threadIds },
+  ]);
+}
+
+function makeChecks(
+  status: "passed" | "failed",
+  items: ShipChecks["items"] = [{ name: "Test", state: status, url: null }],
+): ShipChecks {
+  const passed = items.filter((i) => i.state === "passed").length;
+  const failed = items.filter((i) => i.state === "failed").length;
+  return { status, passed, pending: 0, failed, total: items.length, items };
+}
+
 describe("ship-data pure parsers & validators", () => {
   test("validates safe repos, refs, and HTTPS-only PR URLs", () => {
-    expect(isSafeRepo("smsunarto/bb-plugins")).toBe(true);
-    expect(isSafeRepo("-evil/repo")).toBe(false);
-    expect(isSafeRepo("owner/-repo")).toBe(false);
-    expect(isSafeRepo("owner/..repo")).toBe(false);
-
-    expect(isSafeRef("main")).toBe(true);
-    expect(isSafeRef("release/v2.1")).toBe(true);
-    expect(isSafeRef("-main")).toBe(false);
-    expect(isSafeRef("a/../b")).toBe(false);
-    expect(isSafeRef("..")).toBe(false);
-    expect(isSafeRef("main/")).toBe(false);
-
+    for (const [val, ok] of [
+      ["smsunarto/bb-plugins", true],
+      ["-evil/repo", false],
+      ["owner/-repo", false],
+      ["owner/..repo", false],
+    ] as const) {
+      expect(isSafeRepo(val)).toBe(ok);
+    }
+    for (const [val, ok] of [
+      ["main", true],
+      ["release/v2.1", true],
+      ["-main", false],
+      ["a/../b", false],
+      ["..", false],
+      ["main/", false],
+    ] as const) {
+      expect(isSafeRef(val)).toBe(ok);
+    }
     expect(parseRepoFromPrUrl("https://github.com/smsunarto/bb-plugins/pull/285")).toEqual({
       repo: "smsunarto/bb-plugins",
       number: 285,
     });
-    // Non-HTTPS or deep file links are rejected by review-request's parser.
-    expect(parseRepoFromPrUrl("http://github.com/smsunarto/bb-plugins/pull/285")).toBeNull();
-    expect(parseRepoFromPrUrl("https://github.com/org/repo/pull/12/files")).toBeNull();
-    expect(parseRepoFromPrUrl("https://example.com/pull/12")).toBeNull();
+    for (const bad of [
+      "http://github.com/smsunarto/bb-plugins/pull/285",
+      "https://github.com/org/repo/pull/12/files",
+      "https://example.com/pull/12",
+    ]) {
+      expect(parseRepoFromPrUrl(bad)).toBeNull();
+    }
   });
 
   test("classifies direct-ship repos and canonical brief Remote: lines", () => {
-    expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb-plugins", isFork: false })).toBe(true);
-    expect(isDirectShipRepo({ nameWithOwner: "SMSUNARTO/tools", isFork: false })).toBe(true);
-    expect(isDirectShipRepo({ nameWithOwner: "smsunarto/bb", isFork: true })).toBe(false);
-    expect(isDirectShipRepo({ nameWithOwner: "Argus-Labs/game-studio", isFork: false })).toBe(true);
-    expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: false })).toBe(true);
-    expect(isDirectShipRepo({ nameWithOwner: "argus-labs/game-studio", isFork: true })).toBe(false);
-    expect(isDirectShipRepo({ nameWithOwner: "get-bb/bb-plugins", isFork: false })).toBe(false);
-    // Missing or non-boolean isFork is never eligible for direct ship.
+    for (const [nameWithOwner, isFork, expected] of [
+      ["smsunarto/bb-plugins", false, true],
+      ["SMSUNARTO/tools", false, true],
+      ["smsunarto/bb", true, false],
+      ["Argus-Labs/game-studio", false, true],
+      ["argus-labs/game-studio", false, true],
+      ["argus-labs/game-studio", true, false],
+      ["get-bb/bb-plugins", false, false],
+    ] as const) {
+      expect(isDirectShipRepo({ nameWithOwner, isFork })).toBe(expected);
+    }
     for (const invalidIsFork of [undefined, null, 0, "", "false"]) {
       expect(
         isDirectShipRepo({
@@ -168,26 +217,31 @@ describe("ship-data pure parsers & validators", () => {
       ).toBe(false);
     }
 
-    // H1 / L1: accept bare direct ship and captain-brief template tails; reject trailing negations & free-form text.
-    expect(briefRemoteSaysDirectShip("Target branch: main\nRemote: direct ship\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: `direct ship`\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: direct-ship.\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: direct ship: push the branch; no PR.\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: direct ship; no PR\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: direct ship (bug fix).\n")).toBe(true);
-    expect(briefRemoteSaysDirectShip("Remote: yes: direct ship to main\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: direct ship not allowed\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: direct-ship is forbidden here\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: direct ship? no, open a PR\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: direct ship: not allowed\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: no direct ship\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: not direct ship, open a PR\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: never direct ship\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("Remote: yes: open a PR\n")).toBe(false);
-    expect(briefRemoteSaysDirectShip("This repo uses direct ship.\nRemote: push branch\n")).toBe(
-      false,
-    );
-    expect(briefRemoteSaysDirectShip("```md\nRemote: direct ship\n```\n")).toBe(false);
+    for (const line of [
+      "Target branch: main\nRemote: direct ship\n",
+      "Remote: `direct ship`\n",
+      "Remote: direct-ship.\n",
+      "Remote: direct ship: push the branch; no PR.\n",
+      "Remote: direct ship; no PR\n",
+      "Remote: direct ship (bug fix).\n",
+    ]) {
+      expect(briefRemoteSaysDirectShip(line)).toBe(true);
+    }
+    for (const line of [
+      "Remote: yes: direct ship to main\n",
+      "Remote: direct ship not allowed\n",
+      "Remote: direct-ship is forbidden here\n",
+      "Remote: direct ship? no, open a PR\n",
+      "Remote: direct ship: not allowed\n",
+      "Remote: no direct ship\n",
+      "Remote: not direct ship, open a PR\n",
+      "Remote: never direct ship\n",
+      "Remote: yes: open a PR\n",
+      "This repo uses direct ship.\nRemote: push branch\n",
+      "```md\nRemote: direct ship\n```\n",
+    ]) {
+      expect(briefRemoteSaysDirectShip(line)).toBe(false);
+    }
 
     expect(parseBriefTargetBranch("Target branch: main. Review diffs against it.")).toBe("main");
     expect(parseBriefTargetBranch("Target branch: `release/v2`\n")).toBe("release/v2");
@@ -550,22 +604,14 @@ describe("snapshot-only shipReview", () => {
     const head1 = "1".repeat(40);
     const head2 = "2".repeat(40);
     let prMode: "matched" | "throw" | "null" | "no-sha" | "moved" = "matched";
-    const prObj = (headSha: string | null): ShipPullRequest => ({
-      number: 285,
-      title: "Live head state test",
-      url: "https://github.com/smsunarto/bb-plugins/pull/285",
-      state: "open",
-      baseBranch: "main",
-      headSha,
-    });
-
     const { host, captainId, task, shipVerdict } = await shipSession({
       provider: {
         readPullRequest: async () => {
           if (prMode === "throw") throw new Error("gh api timeout");
           if (prMode === "null") return null;
-          if (prMode === "no-sha") return prObj(null);
-          return prObj(prMode === "moved" ? head2 : head1);
+          return makePr(285, prMode === "no-sha" ? null : prMode === "moved" ? head2 : head1, {
+            title: "Live head state test",
+          });
         },
         readCompare: async () => makeCompare(head1, "plugins/captain/src/a.ts"),
       },
@@ -573,68 +619,31 @@ describe("snapshot-only shipReview", () => {
       title: "Live head state test",
       description: "Target branch: main\nRemote: yes\n",
     });
-    host.tasks.pullRequests.set(task!.id, [
-      {
-        url: "https://github.com/smsunarto/bb-plugins/pull/285",
-        number: 285,
-        title: "Live head state test",
-        state: "open",
-        threadIds: [],
-      },
-    ]);
+    attachPr(host, task!.id, makePr(285, head1, { title: "Live head state test" }));
     expect((await shipVerdict("BBPLUGINS-3", head1)).exitCode).toBe(0);
 
     type ReviewResp = {
       summary: { headMoved: { currentHead: string; source: string } | null } | null;
       liveHead?: string;
     };
-    const read = async () => {
+    for (const [mode, liveHead, headMoved] of [
+      ["matched", "matched", null],
+      ["throw", "unknown", null],
+      ["null", "unknown", null],
+      ["no-sha", "unknown", null],
+      ["moved", "moved", { currentHead: head2, source: "pr" }],
+    ] as const) {
+      prMode = mode;
       host.setNow(host.now() + 20_000);
-      return (await host.callRpc("shipReview", { captainId, askId: "a1" })) as ReviewResp;
-    };
-
-    const matched = await read();
-    expect(matched.liveHead).toBe("matched");
-    expect(matched.summary?.headMoved).toBeNull();
-
-    prMode = "throw";
-    const failed = await read();
-    expect(failed.liveHead).toBe("unknown");
-    expect(failed.summary?.headMoved).toBeNull();
-
-    prMode = "null";
-    const missing = await read();
-    expect(missing.liveHead).toBe("unknown");
-    expect(missing.summary?.headMoved).toBeNull();
-
-    prMode = "no-sha";
-    const noSha = await read();
-    expect(noSha.liveHead).toBe("unknown");
-    expect(noSha.summary?.headMoved).toBeNull();
-
-    prMode = "moved";
-    const moved = await read();
-    expect(moved.liveHead).toBe("moved");
-    expect(moved.summary?.headMoved).toEqual({ currentHead: head2, source: "pr" });
+      const res = (await host.callRpc("shipReview", { captainId, askId: "a1" })) as ReviewResp;
+      expect(res.liveHead).toBe(liveHead);
+      expect(res.summary?.headMoved).toEqual(headMoved);
+    }
   });
 
   test("review result cache eviction stays independent of retained check history after TTL expiry", async () => {
-    const passing: ShipChecks = {
-      status: "passed",
-      passed: 1,
-      pending: 0,
-      failed: 0,
-      total: 1,
-      items: [{ name: "Test", state: "passed", url: null }],
-    };
-    const failing: ShipChecks = {
-      status: "failed",
-      passed: 0,
-      pending: 0,
-      failed: 1,
-      total: 1,
-      items: [{ name: "Test", state: "failed", url: null }],
-    };
+    const passing = makeChecks("passed");
+    const failing = makeChecks("failed");
     let readChecksCalls = 0;
     let offline = false;
     let firstAskFails = false;
@@ -642,10 +651,7 @@ describe("snapshot-only shipReview", () => {
 
     const { host, captainId } = await captainSession({
       shipData: makeProvider({
-        readBranchHead: async (_repo, branch) => {
-          const index = Number(branch.replace("crew/t", ""));
-          return headOf(index);
-        },
+        readBranchHead: async (_repo, branch) => headOf(Number(branch.replace("crew/t", ""))),
         readChecks: async (_repo, head) => {
           readChecksCalls += 1;
           if (offline) throw new Error("GitHub offline");
@@ -657,30 +663,6 @@ describe("snapshot-only shipReview", () => {
     const askIds: string[] = [];
     for (let i = 1; i <= 65; i += 1) {
       const head = headOf(i);
-      const snapshot = {
-        path: "direct",
-        head,
-        mergeBase: DEFAULT_MERGE_BASE,
-        targetBranch: "main",
-        repo: "smsunarto/bb-plugins",
-        crewBranch: `crew/t${i}`,
-        pr: null,
-        verdict: "passed",
-        reviewRounds: 1,
-        note: null,
-        commits: [{ sha: head, subject: `feat: task ${i}` }],
-        commitsTruncated: false,
-        files: [],
-        filesTruncated: false,
-        totalAdditions: 0,
-        totalDeletions: 0,
-        checks: passing,
-        checksCapturedAt: host.now(),
-        checksStale: false,
-        headMoved: null,
-        unavailableReason: null,
-        diffAvailable: true,
-      };
       const ask = host.server.store.openAsk({
         captainId,
         kind: "ship",
@@ -688,7 +670,30 @@ describe("snapshot-only shipReview", () => {
         head,
         verdict: "passed",
         shipPath: "direct",
-        shipData: JSON.stringify(snapshot),
+        shipData: JSON.stringify({
+          path: "direct",
+          head,
+          mergeBase: DEFAULT_MERGE_BASE,
+          targetBranch: "main",
+          repo: "smsunarto/bb-plugins",
+          crewBranch: `crew/t${i}`,
+          pr: null,
+          verdict: "passed",
+          reviewRounds: 1,
+          note: null,
+          commits: [{ sha: head, subject: `feat: task ${i}` }],
+          commitsTruncated: false,
+          files: [],
+          filesTruncated: false,
+          totalAdditions: 0,
+          totalDeletions: 0,
+          checks: passing,
+          checksCapturedAt: host.now(),
+          checksStale: false,
+          headMoved: null,
+          unavailableReason: null,
+          diffAvailable: true,
+        }),
         text: `Ship BBPLUGINS-${i}`,
         detail: "Review passed.",
         options: ["Ship", "Hold"],
@@ -697,42 +702,29 @@ describe("snapshot-only shipReview", () => {
       askIds.push(ask.id);
     }
 
-    type ReviewResp = { summary: { checks: ShipChecks; checksStale: boolean } };
-    // Prime 64 asks with passing checks.
-    for (let i = 0; i < 64; i += 1) {
-      await host.callRpc("shipReview", { captainId, askId: askIds[i]! });
-    }
+    const review = (askId: string) =>
+      host.callRpc("shipReview", { captainId, askId }) as Promise<{
+        summary: { checks: ShipChecks; checksStale: boolean };
+      }>;
+    for (let i = 0; i < 64; i += 1) await review(askIds[i]!);
     expect(readChecksCalls).toBe(64);
 
-    // Expire the 20s cache window, refresh the first ask with failed CI, then read the 65th ask.
     host.setNow(host.now() + 21_000);
     firstAskFails = true;
-    const refreshed = (await host.callRpc("shipReview", {
-      captainId,
-      askId: askIds[0]!,
-    })) as ReviewResp;
-    expect(refreshed.summary.checks.status).toBe("failed");
+    expect((await review(askIds[0]!)).summary.checks.status).toBe("failed");
     expect(readChecksCalls).toBe(65);
 
-    await host.callRpc("shipReview", { captainId, askId: askIds[64]! });
+    await review(askIds[64]!);
     expect(readChecksCalls).toBe(66);
 
-    // Disconnect provider and revisit the first ask immediately: must hit fresh cache (no 67th read).
     offline = true;
-    const immediate = (await host.callRpc("shipReview", {
-      captainId,
-      askId: askIds[0]!,
-    })) as ReviewResp;
+    const immediate = await review(askIds[0]!);
     expect(readChecksCalls).toBe(66);
     expect(immediate.summary.checks.status).toBe("failed");
     expect(immediate.summary.checksStale).toBe(false);
 
-    // Even after TTL expires while offline, retained check history keeps the failed status (never older passing snapshot).
     host.setNow(host.now() + 21_000);
-    const stale = (await host.callRpc("shipReview", {
-      captainId,
-      askId: askIds[0]!,
-    })) as ReviewResp;
+    const stale = await review(askIds[0]!);
     expect(stale.summary.checks.status).toBe("failed");
     expect(stale.summary.checksStale).toBe(true);
   });
