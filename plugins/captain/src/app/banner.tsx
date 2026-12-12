@@ -154,7 +154,6 @@ function CaptainGate({ threadId }: { threadId: string }) {
   const { layout, save, clear } = useBannerLayoutCache(threadId, isCaptain !== false);
   const placeholderHeightRef = useRef<PlaceholderHeightRecord>(null);
   const loadingId = useId();
-  const overviewAnchor = useOverviewOnOpen(threadId, isCaptain);
   useEffect(() => {
     if (
       placeholderHeightRef.current !== null &&
@@ -168,9 +167,7 @@ function CaptainGate({ threadId }: { threadId: string }) {
   }, [clear, isCaptain, layout]);
   return (
     <>
-      {isCaptain === false ? null : (
-        <span ref={overviewAnchor} hidden data-captain-overview-anchor="" />
-      )}
+      <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
       {isCaptain === true ? (
         <Banner
           key={threadId}
@@ -190,6 +187,15 @@ function CaptainGate({ threadId }: { threadId: string }) {
       ) : null}
     </>
   );
+}
+
+/**
+ * Rides on the banner's slot, mounted on every thread before bb says which
+ * are Captains, so a panel opened meanwhile still lands on Overview.
+ */
+function OverviewOnOpen({ threadId, isCaptain }: { threadId: string; isCaptain: boolean | null }) {
+  const anchor = useOverviewOnOpen(threadId, isCaptain);
+  return isCaptain === false ? null : <span ref={anchor} hidden data-captain-overview-anchor="" />;
 }
 
 export type Action = {

@@ -5,14 +5,15 @@
  * head-moved and CI checks via `shipReview`, and delegates diff inspection to
  * Source Control's PR Review tab (falling back to GitHub / pinned compare).
  */
-import { requestPullRequestReview } from "@bb-plugins/review-request";
+import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { experimental_useRpcQuery as useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useId, useMemo, useRef, useState } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
 import {
-  buildSourceControlLink,
+  FULL_SHA_RE,
+  githubCompareUrl,
   shortSha,
   type ShipChecks,
   type ShipHeadMoved,
@@ -160,6 +161,27 @@ export type ShipReviewQueryState = {
   refetch: () => unknown;
 };
 
+function reviewedCompareUrl(preview: ShipSummary | ShipPreview): string | null {
+  const mergeBase = preview.mergeBase ?? null;
+  if (mergeBase === null || !FULL_SHA_RE.test(mergeBase)) return null;
+  let repo = preview.repo ?? null;
+  if (repo === null && preview.pr !== null) {
+    const parsed = parsePullRequestUrl(preview.pr.url);
+    if (parsed !== null) repo = `${parsed.owner}/${parsed.repo}`;
+  }
+  return repo === null ? null : githubCompareUrl(repo, mergeBase, preview.head);
+}
+
+function reviewedPrDiffUrl(preview: ShipSummary | ShipPreview, prUrl: string): string | null {
+  const compareHref = reviewedCompareUrl(preview);
+  if (compareHref !== null) return compareHref;
+  const commitCount = "commits" in preview ? preview.commits.length : preview.commitCount;
+  if (commitCount !== 1) return null;
+  const parsed = parsePullRequestUrl(prUrl);
+  if (parsed === null) return null;
+  return `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pull/${parsed.number}/commits/${encodeURIComponent(preview.head)}`;
+}
+
 function buildDiffOpener(
   captainId: string,
   preview: ShipSummary | ShipPreview | null,
@@ -170,14 +192,22 @@ function buildDiffOpener(
     if (!openUrl(url)) window.open(url, "_blank", "noopener,noreferrer");
   };
   if (preview.path !== "direct" && preview.pr !== null) {
-    const prUrl = preview.pr.url;
-    return () => {
-      if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false })) {
-        openExternal(prUrl);
-      }
-    };
+    const prMoved =
+      preview.headMoved !== null ||
+      (preview.pr.headSha !== null &&
+        preview.pr.headSha.toLowerCase() !== preview.head.toLowerCase());
+    if (!prMoved) {
+      const prUrl = preview.pr.url;
+      return () => {
+        if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false })) {
+          openExternal(prUrl);
+        }
+      };
+    }
+    const pinnedHref = reviewedPrDiffUrl(preview, preview.pr.url);
+    return pinnedHref === null ? null : () => openExternal(pinnedHref);
   }
-  const compareHref = buildSourceControlLink(preview)?.href ?? null;
+  const compareHref = reviewedCompareUrl(preview);
   return compareHref === null ? null : () => openExternal(compareHref);
 }
 

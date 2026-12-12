@@ -12,7 +12,7 @@ import { DEFAULT_ICON_GLYPH } from "../contract/icon.ts";
 import type { QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
 import { takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
-import type { ShipReviewResult } from "../contract/ship.ts";
+import { toShipPreview, type ShipReviewResult } from "../contract/ship.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { planReserve, useNow } from "./banner.tsx";
@@ -31,13 +31,52 @@ import {
   renderCaptainBanner,
 } from "../../test/app-fixtures.ts";
 
+const sdkHooks = vi.hoisted(() => {
+  let panelTabsOverride: import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null = null;
+  const panelTabsListeners = new Set<() => void>();
+  let rpcQueryHook: ((method: string) => void) | null = null;
+  return {
+    getPanelTabs: () => panelTabsOverride,
+    setPanelTabs(next: import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null) {
+      panelTabsOverride = next;
+      for (const listener of panelTabsListeners) listener();
+    },
+    subscribePanelTabs(listener: () => void) {
+      panelTabsListeners.add(listener);
+      return () => {
+        panelTabsListeners.delete(listener);
+      };
+    },
+    onRpcQuery(fn: ((method: string) => void) | null) {
+      rpcQueryHook = fn;
+    },
+    recordRpcQuery(method: string) {
+      rpcQueryHook?.(method);
+    },
+  };
+});
+
 // Wrap the SDK's UrlLink, keeping its behavior, so a test can tell it from a plain anchor.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
-  const { createElement } = await import("react");
+  const { createElement, useSyncExternalStore } = await import("react");
   const SdkUrlLink: typeof sdk.UrlLink = (props) =>
     createElement(sdk.UrlLink, { ...props, "data-sdk-url-link": "" } as typeof props);
-  return { ...sdk, UrlLink: SdkUrlLink };
+  const usePanelTabs: typeof sdk.experimental_usePanelTabs = () => {
+    const fallback = sdk.experimental_usePanelTabs();
+    const override = useSyncExternalStore(sdkHooks.subscribePanelTabs, sdkHooks.getPanelTabs);
+    return override ?? fallback;
+  };
+  const useRpcQuery: typeof sdk.experimental_useRpcQuery = ((options: { method: string }) => {
+    sdkHooks.recordRpcQuery(options.method);
+    return sdk.experimental_useRpcQuery(options as never);
+  }) as typeof sdk.experimental_useRpcQuery;
+  return {
+    ...sdk,
+    UrlLink: SdkUrlLink,
+    experimental_usePanelTabs: usePanelTabs,
+    experimental_useRpcQuery: useRpcQuery,
+  };
 });
 
 /** Whether `element` is rendered by the SDK's UrlLink, not a plain anchor. */
@@ -61,6 +100,8 @@ function snoozeWith(trigger: HTMLElement, preset: string): void {
 const layoutCleanups: (() => void)[] = [];
 
 afterEach(() => {
+  sdkHooks.onRpcQuery(null);
+  sdkHooks.setPanelTabs(null);
   while (layoutCleanups.length > 0) layoutCleanups.pop()!();
   cleanupBannerTest();
 });
@@ -504,6 +545,103 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "openUrl", url: "https://github.com/smsunarto/bb-plugins/pull/285" },
   ]);
+});
+
+test("View diff on a moved PR opens the pinned reviewed revision, never the live PR in Source Control or GitHub", async () => {
+  const reviewedHead = "a".repeat(40);
+  const movedHead = "b".repeat(40);
+  const mergeBase = "0".repeat(40);
+  const baseSummary = makeShipSummary({
+    head: reviewedHead,
+    mergeBase,
+    crewBranch: "scott/bbp-155",
+    pr: {
+      number: 285,
+      title: "Moved PR ask",
+      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      state: "open",
+      baseBranch: "main",
+      headSha: reviewedHead,
+    },
+    commits: [
+      { sha: "c".repeat(40), subject: "feat: first" },
+      { sha: reviewedHead, subject: "feat: second" },
+    ],
+    files: [fileChange("plugins/captain/src/app/ship-ask.tsx", 12, 4)],
+    totalAdditions: 12,
+    totalDeletions: 4,
+  });
+  const movedSummary = {
+    ...baseSummary,
+    headMoved: { currentHead: movedHead, source: "pr" as const },
+  };
+  // Slim preview preserves mergeBase so View diff stays pinned even before shipReview resolves.
+  expect(toShipPreview(movedSummary).mergeBase).toBe(mergeBase);
+  const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
+    shipReview: () => ({ summary: movedSummary, unavailableReason: null }),
+  });
+
+  const movedNote = await slot.findByTestId("ship-head-moved");
+  expect(movedNote.textContent).toContain("showing reviewed aaaaaaa only");
+
+  const taken: PullRequestReviewRequest[] = [];
+  const controller = new AbortController();
+  takePullRequestReviews((request) => {
+    taken.push(request);
+    return true;
+  }, controller.signal);
+  try {
+    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+    expect(taken).toEqual([]);
+    expect(slot.inspection.navigateCalls).toEqual([
+      {
+        method: "openUrl",
+        url: `https://github.com/smsunarto/bb-plugins/compare/${mergeBase}...${reviewedHead}`,
+      },
+    ]);
+  } finally {
+    controller.abort();
+  }
+  cleanup();
+
+  // Single-commit moved PR without mergeBase opens that reviewed commit on the PR, never the live PR.
+  const singleCommitMoved = makeShipSummary({
+    head: reviewedHead,
+    mergeBase: null,
+    pr: {
+      number: 285,
+      title: "Single commit moved PR",
+      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      state: "open",
+      baseBranch: "main",
+      headSha: movedHead,
+    },
+    headMoved: { currentHead: movedHead, source: "pr" },
+    commits: [{ sha: reviewedHead, subject: "feat: only commit" }],
+    files: [fileChange("plugins/captain/src/app/ship-ask.tsx", 4, 1)],
+    totalAdditions: 4,
+    totalDeletions: 1,
+  });
+  const singleSlot = render(CAPTAIN, [makeShipAsk(singleCommitMoved, { since: decision.since })], {
+    shipReview: () => ({ summary: singleCommitMoved, unavailableReason: null }),
+  }).slot;
+  await singleSlot.findByTestId("ship-head-moved");
+  fireEvent.click(singleSlot.getByRole("button", { name: "View diff" }));
+  expect(singleSlot.inspection.navigateCalls).toEqual([
+    {
+      method: "openUrl",
+      url: `https://github.com/smsunarto/bb-plugins/pull/285/commits/${reviewedHead}`,
+    },
+  ]);
+  cleanup();
+
+  // Multi-commit moved PR without mergeBase hides View diff rather than opening the live PR.
+  const noBaseMoved = { ...movedSummary, mergeBase: null };
+  const noBaseSlot = render(CAPTAIN, [makeShipAsk(noBaseMoved, { since: decision.since })], {
+    shipReview: () => ({ summary: noBaseMoved, unavailableReason: null }),
+  }).slot;
+  await noBaseSlot.findByTestId("ship-head-moved");
+  expect(noBaseSlot.queryByRole("button", { name: "View diff" })).toBeNull();
 });
 
 /**
@@ -1004,6 +1142,79 @@ test.each([
   expect(slot.inspection.experimental_panelCalls).toEqual([]);
 });
 
+test("changing the selected side-panel tab does not rerender CaptainGate or Banner", async () => {
+  const tabs = [
+    {
+      key: "info",
+      title: "Info",
+      status: null,
+      closable: false,
+      detail: { kind: "info" as const },
+    },
+    {
+      key: "source-control:changes",
+      title: "Changes",
+      status: null,
+      closable: false,
+      detail: {
+        kind: "plugin" as const,
+        pluginId: "source-control",
+        tab: {
+          id: "changes",
+          context: { kind: "thread" as const },
+          availability: "fixed" as const,
+        },
+        params: null,
+      },
+    },
+    {
+      key: "file:README.md",
+      title: "README.md",
+      status: null,
+      closable: true,
+      detail: { kind: "file" as const, path: "README.md" } as never,
+    },
+  ];
+  sdkHooks.setPanelTabs({ open: true, selectedKey: "info", tabs });
+
+  const renderCounts = { captains: 0, asks: 0 };
+  sdkHooks.onRpcQuery((method) => {
+    if (method === "captains") renderCounts.captains += 1;
+    if (method === "asks") renderCounts.asks += 1;
+  });
+
+  const { slot } = render(CAPTAIN, [decision]);
+  await slot.findByTestId("captain-needs-you");
+  const before = { ...renderCounts };
+  expect(before.captains).toBeGreaterThan(0);
+  expect(before.asks).toBeGreaterThan(0);
+
+  act(() => {
+    sdkHooks.setPanelTabs({ open: true, selectedKey: "source-control:changes", tabs });
+  });
+  act(() => {
+    sdkHooks.setPanelTabs({ open: true, selectedKey: "file:README.md", tabs });
+  });
+  expect(renderCounts).toEqual(before);
+
+  // OverviewOnOpen itself is still subscribed: closing and reopening onto Info opens Overview without rerendering the gate.
+  act(() => {
+    sdkHooks.setPanelTabs({ open: false, selectedKey: "file:README.md", tabs });
+  });
+  act(() => {
+    sdkHooks.setPanelTabs({ open: true, selectedKey: "info", tabs });
+  });
+  expect(slot.inspection.experimental_panelCalls).toEqual([
+    {
+      method: "openTab",
+      options: {
+        tab: { id: "overview", context: { kind: "thread" }, availability: "fixed" },
+      },
+    },
+  ]);
+  expect(renderCounts).toEqual(before);
+});
+
 test("a ship panel does not answer on implicit Enter, uses plain action labels with tooltips, and Ship/Don't ship + shortcuts work", async () => {
   const ship = { ...decision, askKind: "ship", options: ["Ship", "Hold"] } as const;
   const { slot, of } = render(CAPTAIN, [{ ...ship, options: [...ship.options] }]);
@@ -1168,14 +1379,35 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   expect(slot.getByRole("button", { name: "Ship" })).toBeTruthy();
   expect(slot.getByTestId("captain-ship-ask").textContent).not.toContain("PR #999");
 
-  // Direct-ship View diff opens the pinned GitHub compare URL.
+  // Direct-ship View diff compares the captured mergeBase against the reviewed head, never the moving target branch.
+  expect(toShipPreview(summary).mergeBase).toBe("1".repeat(40));
   fireEvent.click(slot.getByRole("button", { name: "View diff" }));
   expect(slot.inspection.navigateCalls).toEqual([
     {
       method: "openUrl",
-      url: `https://github.com/smsunarto/bb-plugins/compare/main...${head}`,
+      url: `https://github.com/smsunarto/bb-plugins/compare/${"1".repeat(40)}...${head}`,
     },
   ]);
+  cleanup();
+
+  // Direct ship without a captured mergeBase hides View diff rather than comparing the moving target branch.
+  const withoutMergeBase = directShipSummary({
+    head,
+    mergeBase: null,
+    commits: [{ sha: head, subject: "feat: unpinned" }],
+    files: [fileChange("src/a.ts", 5, 1)],
+    totalAdditions: 5,
+    totalDeletions: 1,
+  });
+  const unpinnedSlot = render(
+    CAPTAIN,
+    [makeShipAsk(withoutMergeBase, { task: "PLUG-8", since: decision.since })],
+    {
+      shipReview: () => ({ summary: withoutMergeBase, unavailableReason: null }),
+    },
+  ).slot;
+  await unpinnedSlot.findByTestId("ship-work-summary");
+  expect(unpinnedSlot.queryByRole("button", { name: "View diff" })).toBeNull();
 });
 
 test("r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship", async () => {
