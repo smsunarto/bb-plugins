@@ -60,7 +60,11 @@ Code or Codex sessions receive the pool route and a distinct secret token for
 their machine. Claude Code also receives `ENABLE_TOOL_SEARCH=true`, so tool
 search stays on through the pool, and
 `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1`, so Opus keeps its 1M context
-window instead of the 200k fallback for custom base URLs.
+window instead of the 200k fallback for custom base URLs. Its token is also sent
+as `x-bb-account-pool-token` through `ANTHROPIC_CUSTOM_HEADERS`, because a
+remote machine's bb proxy replaces `Authorization` with the machine's host key.
+A thread's `provider.env-resolved` diagnostics show the pool's URLs and flags
+with their values and its tokens by name only.
 Routed Claude Code also receives `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1`, so it
 neither reads nor refreshes this machine's Claude login. Features that need
 that login (Claude in Chrome, claude.ai connectors, Remote Control) stay off in
@@ -192,6 +196,11 @@ percent utilization. The pool answers with its own HTTP 429 only when no
 account can serve. Its `Retry-After`, the time in its message, and
 `provider-retry.v1.availability` count only refused windows, and `account list`
 and `status` report `exhausted` only for an account the provider refused.
+When every usable Codex account is out of quota, that 429 carries Codex's
+`usage_limit_reached` error type, with `resets_at` when the earliest reset is
+known, so Codex ends the turn instead of reconnecting and Provider Retry can
+schedule it. Accounts that are only briefly held, and Claude pools, keep the
+`rate_limit_error` shape.
 
 Claude accounts with an exhausted subscription window remain eligible as a
 fallback when Anthropic reports extra usage enabled with remaining allowance,
@@ -227,6 +236,22 @@ sequence without moving the current account. `bb pool account priority <id> <n>`
 sets an individual priority; the same operations are available through the
 `account.reorder` and `account.setPriority` plugin RPCs.
 
+## Plugins in the bb server
+
+A plugin that calls a model API from inside the bb server, such as bb harness,
+asks for a route with the discoverable `account-pool.v1.route` RPC, naming the
+model API it speaks: `{ api: "anthropic-messages" }` for the pool's Claude
+accounts, served at `<baseUrl>/v1/messages`, or
+`{ api: "openai-codex-responses" }` for its Codex accounts, served at
+`<baseUrl>/responses` over HTTP (no WebSocket), with the ChatGPT account id
+added by the hub. It answers `routed` with the base URL and a bearer token that
+belongs to the calling plugin, or `unavailable` while that routing is off or no
+account can serve. Only plugins may call it; the app and the CLI are refused.
+`bb pool status` lists the token as `plugin-<plugin id>` beside the machines.
+The token survives the machine pruning and is removed when its plugin is no
+longer installed. Callers take the first plugin that serves the method, so keep
+`builtin:account-pool` disabled while Account Pooler+ is on.
+
 ## Nested bb servers
 
 A bb server started from inside another bb server's thread inherits that parent's
@@ -250,9 +275,9 @@ In `isolate` mode the nested server contributes empty routing variables, which
 overrides the inherited values so threads fall back to that instance's own
 accounts or to each provider's own credentials.
 
-A newer parent pool may also send its token in `ANTHROPIC_CUSTOM_HEADERS`. A
-nested server clears that variable whenever its Claude threads do not route
-through the parent: isolated, bypassed, or served by its own hub.
+A parent pool also sends its token in `ANTHROPIC_CUSTOM_HEADERS`. A nested
+server replaces it with its own hub's header while it routes Claude, and clears
+it while its Claude threads are isolated or bypassed.
 
 Proxied traffic authenticates as the parent machine's token, so `bb pool status`
 on the parent attributes it to the parent host rather than to the nested

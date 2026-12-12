@@ -9,6 +9,7 @@ import fs, { mkdtemp } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { experimental_BbHttpError } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -28,6 +29,7 @@ import {
 import { z } from "zod";
 import { PARENT_TOKEN_ENV, PARENT_URL_ENV } from "./parent-pool.js";
 import { AccountPoolHub } from "./hub.js";
+import { pluginRouteMethod, pluginRouteSchema } from "./plugin-route.js";
 import { AccountStore, HubTokenStore, QuotaStore } from "./store.js";
 import {
   createAccountPoolPlugin,
@@ -86,10 +88,34 @@ function sdkStubs() {
     },
     plugins: {
       list: async () => ({
-        plugins: [{ id: "account-pool", enabled: true }],
+        plugins: [
+          { id: "account-pool", enabled: true },
+          { id: "bb-harness", enabled: true },
+        ],
       }),
+      getSource: async ({ pluginId }: { pluginId: string }) => pluginSource(pluginId, 1_000),
     },
   };
+}
+
+function pluginSource(pluginId: string, installedAt: number) {
+  if (pluginId !== "account-pool" && pluginId !== "bb-harness") throw unknownPlugin();
+  return {
+    requested: `builtin:${pluginId}`,
+    resolved: "builtin",
+    engines: {},
+    installedAt,
+    history: [],
+  };
+}
+
+function unknownPlugin() {
+  return new experimental_BbHttpError({
+    body: null,
+    code: null,
+    message: "unknown plugin",
+    status: 404,
+  });
 }
 
 async function resolveToken(
@@ -444,6 +470,294 @@ async function movePoolToOtherAccount(
 
 const EMPTY_USAGE_URL = "data:application/json,{}";
 const CODEX_USAGE_STUB_URL = "https://usage.example/wham/usage";
+
+describe("Account Pool plugin routes", () => {
+  async function routeFor(fixture: Fixture, pluginId: string) {
+    return pluginRouteSchema.parse(
+      await fixture.host.harness.behavior.callRpc(
+        pluginRouteMethod,
+        { api: "anthropic-messages" },
+        { experimental_caller: { kind: "plugin", pluginId } },
+      ),
+    );
+  }
+
+  it("gives a plugin the hub's base URL and a token of its own that the hub serves", async () => {
+    const seen: Array<{ url: string | undefined; apiKey: unknown }> = [];
+    const upstream = await startUpstream((request, response) => {
+      seen.push({ url: request.url, apiKey: request.headers["x-api-key"] });
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({
+      upstreamUrl: upstream.url,
+      apiKey: "sk-pooled",
+    });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(route.baseUrl).toBe("http://127.0.0.1:38886/api/v1/plugins/account-pool-plus/http");
+    expect(route.token).not.toBe(fixture.key);
+    expect(await routeFor(fixture, "bb-harness")).toEqual(route);
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+      headers: {
+        "x-bb-account-pool-token": route.token,
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+      },
+      body: "{}",
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(seen).toEqual([{ url: "/v1/messages", apiKey: "sk-pooled" }]);
+    const status = statusReportSchema.parse(
+      JSON.parse((await fixture.host.harness.behavior.runCli(["status", "--json"])).stdout),
+    );
+    expect(status.hosts.map((host) => host.hostId)).toContain("plugin-bb-harness");
+  });
+
+  it("routes a plugin to the Codex Responses API under the hub's /v1", async () => {
+    const seen: Array<{ url: string | undefined; account: unknown }> = [];
+    const upstream = await startUpstream((request, response) => {
+      seen.push({
+        url: request.url,
+        account: request.headers["chatgpt-account-id"],
+      });
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({
+      upstreamUrl: upstream.url,
+      provider: "codex",
+      source: "oauth",
+      options: {
+        codexUsageUrl: EMPTY_USAGE_URL,
+        codexLogin: async () => ({
+          accessToken: "codex-access",
+          refreshToken: "codex-refresh",
+          idToken: null,
+          accountId: "chatgpt-account",
+          email: "codex@example.com",
+          expiresAt: Date.now() + 60 * 60 * 1_000,
+        }),
+      },
+    });
+    const route = pluginRouteSchema.parse(
+      await fixture.host.harness.behavior.callRpc(
+        pluginRouteMethod,
+        { api: "openai-codex-responses" },
+        { experimental_caller: { kind: "plugin", pluginId: "bb-harness" } },
+      ),
+    );
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(route.baseUrl).toBe("http://127.0.0.1:38886/api/v1/plugins/account-pool-plus/http/v1");
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/responses", {
+      headers: {
+        authorization: `Bearer ${route.token}`,
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(seen).toEqual([{ url: "/responses", account: "chatgpt-account" }]);
+  });
+
+  it("revokes a plugin's token once that plugin is uninstalled while the pool keeps running", async () => {
+    const upstream = await startUpstream((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({ upstreamUrl: upstream.url });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    const send = () =>
+      fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: { "x-bb-account-pool-token": route.token, "content-type": "application/json" },
+        body: "{}",
+      });
+    const before = await send();
+    expect(before.status).toBe(200);
+    await before.text();
+    fixture.host.harness.sdk.stub("plugins.getSource", async () => {
+      throw unknownPlugin();
+    });
+    const after = await send();
+    expect(after.status).toBe(401);
+    await after.text();
+    const status = statusReportSchema.parse(
+      JSON.parse((await fixture.host.harness.behavior.runCli(["status", "--json"])).stdout),
+    );
+    expect(status.hosts.map((host) => host.hostId)).not.toContain("plugin-bb-harness");
+  });
+
+  it("replaces a plugin's token when the plugin is reinstalled before any check sees it gone", async () => {
+    const upstream = await startUpstream((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({ upstreamUrl: upstream.url });
+    const send = async (token: string) => {
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: { "x-bb-account-pool-token": token, "content-type": "application/json" },
+        body: "{}",
+      });
+      await response.text();
+      return response.status;
+    };
+    const first = await routeFor(fixture, "bb-harness");
+    if (first.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(await send(first.token)).toBe(200);
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 2_000),
+    );
+    const second = await routeFor(fixture, "bb-harness");
+    if (second.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(second.token).not.toBe(first.token);
+    expect(await send(first.token)).toBe(401);
+    expect(await send(second.token)).toBe(200);
+  });
+
+  it("refuses a reinstalled plugin's earlier token even before a new route is issued", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 2_000),
+    );
+    const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+      headers: { "x-bb-account-pool-token": route.token, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(response.status).toBe(401);
+    await response.text();
+  });
+
+  it("refuses but keeps a plugin token while bb cannot report the plugin", async () => {
+    const upstream = await startUpstream((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({ upstreamUrl: upstream.url });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    const send = async () => {
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: { "x-bb-account-pool-token": route.token, "content-type": "application/json" },
+        body: "{}",
+      });
+      await response.text();
+      return response.status;
+    };
+    fixture.host.harness.sdk.stub("plugins.getSource", async () => {
+      throw new Error("bb unavailable");
+    });
+    expect(await send()).toBe(401);
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 1_000),
+    );
+    expect(await send()).toBe(200);
+  });
+
+  it("starts without reading the plugin catalog while a plugin token is stored", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    const restarted = createFakePluginHost({
+      pluginId: "account-pool",
+      dataDir: fixture.dataDir,
+      sdk: sdkStubs(),
+    });
+    restarted.harness.sdk.stub("plugins.list", async () => {
+      throw new Error("plugin catalog unavailable");
+    });
+    // The fake host keeps storage per instance: carry the stored plugin token across the restart.
+    const tokenFile = "hub-token-plugin-bb-harness.json";
+    const restartedAccounts = resolveAccountsSecretDir(restarted.bb);
+    await fs.mkdir(restartedAccounts, { recursive: true });
+    await fs.copyFile(
+      path.join(resolveAccountsSecretDir(fixture.host.bb), tokenFile),
+      path.join(restartedAccounts, tokenFile),
+    );
+    await createAccountPoolPlugin({ usageUrl: "data:application/json,{}" })(restarted.bb);
+    cleanups.push(() => restarted.harness.lifecycle.dispose());
+    expect(restarted.harness.sdk.callsTo("plugins.list")).toEqual([]);
+    await expect(
+      restarted.harness.behavior.callRpc(
+        pluginRouteMethod,
+        { api: "anthropic-messages" },
+        { experimental_caller: { kind: "plugin", pluginId: "bb-harness" } },
+      ),
+    ).resolves.toMatchObject({ kind: expect.any(String) });
+    const models = await restarted.harness.behavior.fetchHttp("GET", "/claude/v1/models", {
+      headers: { "x-bb-account-pool-token": route.token },
+    });
+    expect(models.status).not.toBe(401);
+    await models.text();
+  });
+
+  it("keeps a token issued while a status read is still open", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    const first = await routeFor(fixture, "bb-harness");
+    if (first.kind !== "routed") throw new Error("The plugin was not routed.");
+    // The plugin is gone while status starts: every catalog read it might make sees it absent.
+    let releaseStatus!: () => void;
+    const statusHeld = new Promise<void>((resolve) => {
+      releaseStatus = resolve;
+    });
+    const absentCatalog = async () => {
+      await statusHeld;
+      return { plugins: [{ id: "account-pool", enabled: true }] };
+    };
+    fixture.host.harness.sdk.stub("plugins.list", absentCatalog);
+    fixture.host.harness.sdk.stub("hosts.list", async () => {
+      await statusHeld;
+      return [{ id: "host-one", name: "One" }];
+    });
+    const status = fixture.host.harness.behavior.callRpc("status.get", null);
+    // Reinstalled with a new installation, and routed again before status finishes.
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 2_000),
+    );
+    const second = await routeFor(fixture, "bb-harness");
+    if (second.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(second.token).not.toBe(first.token);
+    releaseStatus();
+    const report = statusSchema.parse(await status);
+    expect(report.hosts.map((host) => host.hostId)).toContain("plugin-bb-harness");
+    expect(await routeFor(fixture, "bb-harness")).toEqual(second);
+    const models = await fixture.host.harness.behavior.fetchHttp("GET", "/claude/v1/models", {
+      headers: { "x-bb-account-pool-token": second.token },
+    });
+    expect(models.status).not.toBe(401);
+    await models.text();
+  });
+
+  it("refuses a caller that is not a plugin", async () => {
+    const fixture = await createFixture({
+      upstreamUrl: "http://127.0.0.1:9",
+    });
+    await expect(
+      fixture.host.harness.behavior.callRpc(pluginRouteMethod, {
+        api: "anthropic-messages",
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("answers unavailable while routing is off for the provider", async () => {
+    const fixture = await createFixture({
+      upstreamUrl: "http://127.0.0.1:9",
+    });
+    await fixture.host.harness.behavior.runCli(["routing", "claude", "--off"]);
+    expect(await routeFor(fixture, "bb-harness")).toEqual({
+      kind: "unavailable",
+    });
+  });
+});
 
 describe("Account Pool config schema", () => {
   it("fills defaults and rejects invalid URLs and thresholds", () => {
@@ -1738,6 +2052,7 @@ describe("Account Pool plugin", () => {
         name: "ANTHROPIC_BASE_URL",
         value: { serverPath: "/api/v1/plugins/account-pool-plus/http" },
         reason: "Routed through the Account Pooler hub",
+        recordValue: true,
       },
       {
         name: "ANTHROPIC_AUTH_TOKEN",
@@ -1745,22 +2060,31 @@ describe("Account Pool plugin", () => {
         reason: "Account Pooler hub token for this machine",
       },
       {
+        name: "ANTHROPIC_CUSTOM_HEADERS",
+        value: `x-bb-account-pool-token: ${fixture.key}`,
+        reason:
+          "A remote machine's bb proxy replaces Authorization with its host key, so the hub reads this machine's token from its own header",
+      },
+      {
         name: "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
         value: "1",
         reason:
           "Claude Code otherwise refreshes this machine's own Claude login while routed, which can spend its single-use refresh token and sign it out",
+        recordValue: true,
       },
       {
         name: "ENABLE_TOOL_SEARCH",
         value: "true",
         reason:
           "Claude Code turns tool search off behind a custom base URL; the hub forwards tool_reference blocks",
+        recordValue: true,
       },
       {
         name: "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
         value: "1",
         reason:
           "Claude Code limits Opus to a 200k context window behind a custom base URL; the hub forwards to Anthropic's API",
+        recordValue: true,
       },
       {
         name: "BB_CLAUDE_MODELS_URL",
@@ -1769,11 +2093,13 @@ describe("Account Pool plugin", () => {
         },
         reason:
           "Claude Code lists only its cached models behind a custom base URL; bb lists the pooled accounts' models from the hub",
+        recordValue: true,
       },
       {
         name: "BB_ACCOUNT_POOL_PARENT_URL",
         value: { serverPath: "/api/v1/plugins/account-pool-plus/http" },
         reason: "Account Pooler hub for nested bb servers on this machine",
+        recordValue: true,
       },
       {
         name: "BB_ACCOUNT_POOL_PARENT_TOKEN",
@@ -1904,6 +2230,7 @@ describe("Account Pool plugin", () => {
         name: "CODEX_OPENAI_BASE_URL",
         value: { serverPath: "/api/v1/plugins/account-pool-plus/http/v1" },
         reason: "Routed through the Account Pooler hub",
+        recordValue: true,
       },
       {
         name: "CODEX_POOL_AUTH_TOKEN",
@@ -1945,6 +2272,7 @@ describe("Account Pool plugin", () => {
       value: "1",
       reason:
         "Claude Code uses a 5-minute prompt cache behind a custom base URL; subscription accounts get the 1-hour cache Claude Code uses for a direct subscription login",
+      recordValue: true,
     });
     await fixture.host.harness.behavior.callRpc("account.disable", {
       id: subscription.id,
@@ -4710,6 +5038,165 @@ describe("Account Pool plugin", () => {
         );
       },
     );
+
+    it("returns Codex usage_limit_reached with earliest resets_at only when all usable accounts are quota-exhausted", async () => {
+      const now = 1_800_000_000_000;
+      const fixture = await affinityFixture(
+        "codex",
+        async (_input, init) => {
+          const key = new Headers(init?.headers).get("authorization");
+          const first = key === "Bearer sk-first";
+          return Response.json(
+            { error: { message: "Account usage exhausted." } },
+            {
+              status: 429,
+              headers: {
+                "x-codex-primary-used-percent": "100",
+                "x-codex-primary-window-minutes": "300",
+                "x-codex-primary-reset-after-seconds": first ? "180" : "360",
+              },
+            },
+          );
+        },
+        () => now,
+      );
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/responses", {
+        headers: authHeaders(fixture.key),
+        body: JSON.stringify({ model: "gpt-5", input: [] }),
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get("retry-after")).toBe("180");
+      const body = (await response.json()) as {
+        error: Record<string, unknown>;
+      };
+      expect(body.error.type).toBe("usage_limit_reached");
+      expect(body.error.resets_at).toBe(now / 1_000 + 180);
+      expect("code" in body.error).toBe(false);
+    });
+
+    it("omits resets_at on Codex usage_limit_reached when no reset time is known", async () => {
+      const now = 1_800_000_000_000;
+      const fixture = await createFixture({
+        upstreamUrl: "https://upstream.example",
+        provider: "codex",
+        source: "oauth",
+        options: {
+          now: () => now,
+          codexUsageUrl: EMPTY_USAGE_URL,
+          codexLogin: async () => ({
+            accessToken: "sk-only",
+            refreshToken: "refresh",
+            idToken: null,
+            accountId: "codex-unknown-reset",
+            email: null,
+            expiresAt: now + 24 * 60 * 60 * 1_000,
+          }),
+          fetch: async (input) => {
+            if (String(input) === EMPTY_USAGE_URL) return Response.json({});
+            return Response.json(
+              { error: { message: "Account usage exhausted." } },
+              {
+                status: 429,
+                headers: {
+                  "x-codex-primary-used-percent": "100",
+                  "x-codex-primary-window-minutes": "300",
+                },
+              },
+            );
+          },
+        },
+      });
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/responses", {
+        headers: authHeaders(fixture.key),
+        body: JSON.stringify({ model: "gpt-5", input: [] }),
+      });
+      expect(response.status).toBe(429);
+      const body = (await response.json()) as {
+        error: Record<string, unknown>;
+      };
+      expect(body.error.type).toBe("usage_limit_reached");
+      expect("resets_at" in body.error).toBe(false);
+      expect("code" in body.error).toBe(false);
+    });
+
+    it("keeps generic Codex rate_limit_error when an account is only transiently held", async () => {
+      const now = 1_800_000_000_000;
+      const fixture = await affinityFixture(
+        "codex",
+        async (_input, init) => {
+          const key = new Headers(init?.headers).get("authorization");
+          if (key === "Bearer sk-first") {
+            return Response.json(
+              { error: { message: "Account usage exhausted." } },
+              {
+                status: 429,
+                headers: {
+                  "x-codex-primary-used-percent": "100",
+                  "x-codex-primary-window-minutes": "300",
+                  "x-codex-primary-reset-after-seconds": "3600",
+                },
+              },
+            );
+          }
+          return Response.json(
+            { error: { message: "Slow down." } },
+            {
+              status: 429,
+              headers: {
+                "retry-after": "30",
+              },
+            },
+          );
+        },
+        () => now,
+      );
+      const first = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/responses", {
+        headers: authHeaders(fixture.key),
+        body: JSON.stringify({ model: "gpt-5", input: [] }),
+      });
+      expect(first.status).toBe(429);
+      await first.text();
+
+      const second = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/responses", {
+        headers: authHeaders(fixture.key),
+        body: JSON.stringify({ model: "gpt-5", input: [] }),
+      });
+      expect(second.status).toBe(429);
+      expect(second.headers.get("retry-after")).toBe("30");
+      const body = (await second.json()) as {
+        error: Record<string, unknown>;
+      };
+      expect(body.error.type).toBe("rate_limit_error");
+      expect(body.error.code).toBe("rate_limit_exceeded");
+    });
+
+    it("keeps Claude rate_limit_error when all Claude accounts are quota-exhausted", async () => {
+      const now = 1_800_000_000_000;
+      const fixture = await affinityFixture(
+        "claude",
+        async () =>
+          Response.json(
+            { error: { message: "Account usage exhausted." } },
+            {
+              status: 429,
+              headers: {
+                "anthropic-ratelimit-unified-5h-status": "rejected",
+                "anthropic-ratelimit-unified-5h-reset": String(now / 1_000 + 180),
+              },
+            },
+          ),
+        () => now,
+      );
+      const response = await fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: authHeaders(fixture.key),
+        body: claudeBody("exhausted-claude"),
+      });
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({
+        type: "error",
+        error: { type: "rate_limit_error" },
+      });
+    });
 
     it.each(["claude", "codex"] as const)(
       "handles %s quota exhaustion and reset with session affinity",
@@ -7906,6 +8393,7 @@ describe("Account Pool nested proxy", () => {
       name,
       value: "",
       reason: "Account Pooler is isolated from the parent bb server's pool on this instance",
+      recordValue: true,
     }));
 
   it.each([
@@ -7953,11 +8441,26 @@ describe("Account Pool nested proxy", () => {
   });
 
   it.each([
-    { label: "serving through its own hub", parentMode: undefined, bypass: false },
-    { label: "isolated from the parent", parentMode: "isolate" as const, bypass: false },
-    { label: "bypassed for the thread", parentMode: undefined, bypass: true },
+    {
+      label: "serving through its own hub",
+      parentMode: undefined,
+      bypass: false,
+      expected: (token: string) => `x-bb-account-pool-token: ${token}`,
+    },
+    {
+      label: "isolated from the parent",
+      parentMode: "isolate" as const,
+      bypass: false,
+      expected: () => "",
+    },
+    {
+      label: "bypassed for the thread",
+      parentMode: undefined,
+      bypass: true,
+      expected: () => "",
+    },
   ])(
-    "clears an inherited parent pool header without contributing a token when $label",
+    "replaces an inherited parent pool header with this hub's own or clears it when $label",
     async (args) => {
       const parent = await startParent({});
       cleanups.push(parent.upstream.close);
@@ -7977,7 +8480,10 @@ describe("Account Pool nested proxy", () => {
       });
       const headers = entries.filter((entry) => entry.name === "ANTHROPIC_CUSTOM_HEADERS");
       expect(headers).toHaveLength(1);
-      expect(headers[0]?.value).toBe("");
+      const token = entries.find((entry) => entry.name === "ANTHROPIC_AUTH_TOKEN")?.value;
+      expect(headers[0]?.value).toBe(args.expected(String(token)));
+      expect(headers[0]?.value).not.toContain(PARENT_TOKEN);
+      expect(headers[0]?.recordValue).toBe(args.expected("x") === "" ? true : undefined);
     },
   );
 
@@ -8003,12 +8509,12 @@ describe("Account Pool nested proxy", () => {
     expect(envNames(entries)).toEqual([
       "ANTHROPIC_BASE_URL",
       "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_CUSTOM_HEADERS",
       "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
       "ENABLE_TOOL_SEARCH",
       "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
       "BB_CLAUDE_MODELS_URL",
       "ENABLE_PROMPT_CACHING_1H",
-      "ANTHROPIC_CUSTOM_HEADERS",
       "BB_ACCOUNT_POOL_PARENT_URL",
       "BB_ACCOUNT_POOL_PARENT_TOKEN",
     ]);

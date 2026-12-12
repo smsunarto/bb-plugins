@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Account } from "./contracts.js";
 import {
   AccountStore,
+  HubTokenStore,
+  type PluginInstallation,
   PoolAffinityStore,
   QUOTA_MIGRATIONS,
   QUOTA_SCHEMA_VERSION,
@@ -396,5 +398,49 @@ describe("QuotaStore", () => {
 
     expect(quotas.get(accountId).representativeClaim).toBe("five_hour");
     database.close();
+  });
+});
+
+describe("HubTokenStore pruning", () => {
+  async function tokenStore(): Promise<HubTokenStore> {
+    const dir = await mkdtemp(path.join(tmpdir(), "bb-account-pool-tokens-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
+    return new HubTokenStore(dir);
+  }
+
+  it("keeps plugin tokens when it prunes machines", async () => {
+    const tokens = await tokenStore();
+    const machine = await tokens.forHost("host_one");
+    const plugin = await tokens.forHost("plugin-bb-harness");
+    await tokens.prune([]);
+    expect(await tokens.authenticate(machine)).toBeNull();
+    expect(await tokens.authenticate(plugin)).toBe("plugin-bb-harness");
+  });
+});
+
+describe("HubTokenStore plugin installations", () => {
+  it("keeps a token issued during a stale lookup that refuses an earlier token", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "bb-account-pool-tokens-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
+    let lookup: () => Promise<PluginInstallation> = async () => 1_000;
+    const tokens = new HubTokenStore(dir, Date.now, () => lookup());
+    const first = await tokens.forPlugin("plugin-bb-harness");
+    let reportAbsent!: () => void;
+    const staleLookupStarted = new Promise<void>((started) => {
+      lookup = () =>
+        new Promise((resolve) => {
+          reportAbsent = () => resolve("absent");
+          started();
+        });
+    });
+    const staleCheck = tokens.authenticate(first);
+    await staleLookupStarted;
+    lookup = async () => 2_000;
+    const second = await tokens.forPlugin("plugin-bb-harness");
+    expect(second).not.toBe(first);
+    reportAbsent();
+    expect(await staleCheck).toBeNull();
+    expect(await tokens.authenticate(second)).toBe("plugin-bb-harness");
+    expect(await tokens.forPlugin("plugin-bb-harness")).toBe(second);
   });
 });

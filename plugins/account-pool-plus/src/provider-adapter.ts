@@ -113,6 +113,7 @@ export interface ProviderAdapter {
   ): Promise<{ secret: AccountSecret; refreshed: boolean }>;
   refreshUsage(context: AdapterUsageContext): Promise<UsageRefreshResult>;
   errorResponse(status: number, message: string, headers?: HeadersInit): Response;
+  quotaExhaustedResponse(message: string, resetAt: number | null, headers: HeadersInit): Response;
 }
 
 export function oauthSecretDueForRefresh(
