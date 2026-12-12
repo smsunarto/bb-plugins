@@ -13,7 +13,9 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -104,89 +106,90 @@ function machineOf(environment: LinkedEnvironment | null): Machine | null {
     : { name: environment.hostId, icon: unknownMachineIcon() };
 }
 
-/**
- * The thread's checkout and machine. A thread that runs in no environment of its
- * own (a bb harness thread on the bb server) works in the environments it made
- * or had attached: use the first one bb can use now, as bb's own terminal does.
- */
-function ThreadWorkplace({
-  thread,
-  children,
+type EnvironmentState = ReturnType<typeof useEnvironment>;
+type EnvironmentStates = ReadonlyMap<string, EnvironmentState>;
+
+const NO_IDS: readonly string[] = [];
+
+/** Reads one linked environment for the selection below; draws nothing. */
+function EnvironmentProbe({
+  id,
+  report,
 }: {
-  thread: PluginSidebarThread;
-  children(place: Workplace): ReactNode;
+  id: string;
+  report(id: string, state: EnvironmentState): void;
 }) {
-  const own = thread.environment?.id ? thread.environment : null;
-  const planned = thread.host
-    ? { name: thread.host.name, icon: thread.host.experimental_icon }
-    : null;
-  const ids = thread.experimental_workEnvironmentIds;
-  if (own?.id || ids.length === 0) {
-    const checkout = own?.id
-      ? { environmentId: own.id, path: own.path, isWorktree: own.isWorktree, linked: false }
-      : null;
-    return children({ checkout, machine: planned, loading: false });
-  }
-  return (
-    <LinkedWorkplace
-      ids={ids}
-      index={0}
-      planned={planned}
-      seen={null}
-      loadingBefore={false}
-      render={children}
-    />
-  );
+  const state = useEnvironment(id);
+  // Hooks cannot read a list of environments, so each probe reports its read up
+  // to one flat selection. Before paint, so a cached checkout shows at once.
+  // react-doctor-disable-next-line react-doctor/no-prop-callback-in-effect
+  useLayoutEffect(() => report(id, state), [id, state, report]);
+  return null;
 }
 
 /**
- * One linked environment. A usable one is offered at once, even while an
- * earlier one still loads; an earlier one that turns out usable takes over,
- * since bb lists them in order of preference. Otherwise the next one decides.
+ * The environments a thread with none of its own works in (a bb harness thread
+ * on the bb server), read side by side so one slow read holds up no other.
  */
-function LinkedWorkplace({
-  ids,
-  index,
-  planned,
-  seen,
-  loadingBefore,
-  render,
-}: {
-  ids: readonly string[];
-  index: number;
-  /** The machine bb names for the thread itself, which wins when it has one. */
-  planned: Machine | null;
-  /** The first machine an earlier, unusable environment named. */
-  seen: Machine | null;
-  /** An earlier environment is still being read. */
-  loadingBefore: boolean;
-  render(place: Workplace): ReactNode;
-}) {
-  const { status, environment } = useEnvironment(ids[index] ?? "");
-  if (environment && environment.unavailableLabel === null) {
+function useLinkedEnvironments(thread: PluginSidebarThread | null) {
+  const ids = thread && !thread.environment?.id ? thread.experimental_workEnvironmentIds : NO_IDS;
+  const [states, setStates] = useState<EnvironmentStates>(() => new Map());
+  const report = useCallback((id: string, state: EnvironmentState) => {
+    setStates((previous) => {
+      const known = previous.get(id);
+      if (known?.status === state.status && known.environment === state.environment)
+        return previous;
+      return new Map(previous).set(id, state);
+    });
+  }, []);
+  const probes = ids.map((id) => <EnvironmentProbe key={id} id={id} report={report} />);
+  return { ids, states, probes };
+}
+
+function linkedCheckout(environment: LinkedEnvironment): Checkout {
+  return {
+    environmentId: environment.id,
+    path: environment.path,
+    isWorktree: environment.isWorktree,
+    linked: true,
+  };
+}
+
+/**
+ * The thread's checkout and machine. A thread with none of its own uses the
+ * first linked environment bb can use now, in bb's order of preference, as bb's
+ * own terminal does; one confirmed usable is offered while earlier ones load.
+ */
+function selectWorkplace(
+  thread: PluginSidebarThread,
+  ids: readonly string[],
+  states: EnvironmentStates,
+): Workplace {
+  const planned = thread.host
+    ? { name: thread.host.name, icon: thread.host.experimental_icon }
+    : null;
+  const own = thread.environment;
+  if (own?.id) {
     const checkout = {
-      environmentId: environment.id,
-      path: environment.path,
-      isWorktree: environment.isWorktree,
-      linked: true,
+      environmentId: own.id,
+      path: own.path,
+      isWorktree: own.isWorktree,
+      linked: false,
     };
-    return render({ checkout, machine: planned ?? machineOf(environment), loading: false });
+    return { checkout, machine: planned, loading: false };
   }
-  const named = seen ?? machineOf(environment);
-  const loading = loadingBefore || status === "loading";
-  if (index + 1 < ids.length) {
-    return (
-      <LinkedWorkplace
-        ids={ids}
-        index={index + 1}
-        planned={planned}
-        seen={named}
-        loadingBefore={loading}
-        render={render}
-      />
-    );
+  const environments = ids.map((id) => states.get(id)?.environment ?? null);
+  const usable = environments.find((environment) => environment?.unavailableLabel === null);
+  if (usable) {
+    return {
+      checkout: linkedCheckout(usable),
+      machine: planned ?? machineOf(usable),
+      loading: false,
+    };
   }
-  return render({ checkout: null, machine: planned ?? named, loading });
+  const named = environments.map(machineOf).find((machine) => machine !== null) ?? null;
+  const loading = ids.some((id) => (states.get(id)?.status ?? "loading") === "loading");
+  return { checkout: null, machine: planned ?? named, loading };
 }
 
 /** The machine row's place while bb's thread list, or a harness thread's checkout, loads. */
@@ -249,26 +252,27 @@ function subscribeEditor(listener: () => void) {
 
 function Workspace({ threadId, projectId }: CardProps) {
   const { thread, projects, loading } = useSidebarThread(threadId);
+  const linked = useLinkedEnvironments(thread);
   if (!thread) return loading ? <LoadingMachineRow /> : null;
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
+  const place = selectWorkplace(thread, linked.ids, linked.states);
   return (
     <>
-      <ThreadWorkplace thread={thread}>
-        {(place) =>
-          // Only while a linked checkout is read for the first time does bb know no machine.
-          place.loading && place.machine === null ? (
-            <LoadingMachineRow />
-          ) : (
-            <WorkspaceCardRows
-              threadId={threadId}
-              projectId={projectId}
-              projectName={projectName}
-              checkout={place.checkout}
-              machine={place.machine}
-            />
-          )
-        }
-      </ThreadWorkplace>
+      {linked.probes}
+      {/* Only while a linked checkout is read for the first time does bb know no machine. */}
+      {place.loading && place.machine === null ? (
+        <LoadingMachineRow />
+      ) : (
+        <WorkspaceCardRows
+          // One instance per checkout, so a launch in flight survives link changes.
+          key={place.checkout?.environmentId ?? "none"}
+          threadId={threadId}
+          projectId={projectId}
+          projectName={projectName}
+          checkout={place.checkout}
+          machine={place.machine}
+        />
+      )}
       <ShareThreadRow thread={thread} />
     </>
   );
@@ -532,21 +536,24 @@ export function ScriptsInfoRow(props: ExperimentalThreadInfoProps) {
 
 function ScriptsInfoRowContent({ threadId, projectId }: ExperimentalThreadInfoProps) {
   const { thread, projects } = useSidebarThread(threadId);
+  const linked = useLinkedEnvironments(thread);
   if (!thread) return null;
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
+  const { checkout } = selectWorkplace(thread, linked.ids, linked.states);
   return (
-    <ThreadWorkplace thread={thread}>
-      {(place) =>
-        place.checkout ? (
-          <ScriptsInfoRowBody
-            threadId={threadId}
-            projectId={projectId}
-            projectName={projectName}
-            checkout={place.checkout}
-          />
-        ) : null
-      }
-    </ThreadWorkplace>
+    <>
+      {linked.probes}
+      {checkout ? (
+        <ScriptsInfoRowBody
+          // One instance per checkout, so a launch in flight survives link changes.
+          key={checkout.environmentId}
+          threadId={threadId}
+          projectId={projectId}
+          projectName={projectName}
+          checkout={checkout}
+        />
+      ) : null}
+    </>
   );
 }
 

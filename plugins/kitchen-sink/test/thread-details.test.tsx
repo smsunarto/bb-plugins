@@ -81,6 +81,7 @@ async function renderWorkspace(
     shown = thread as object & { id: string; projectId: string },
     environments = {} as Record<string, unknown>,
     hosts = HOSTS as readonly object[],
+    createTerminal = async (_args: unknown) => ({ id: "term_1" }),
   } = {},
 ) {
   queryClient.clear();
@@ -88,11 +89,13 @@ async function renderWorkspace(
   const registration = app.threadContextCardRows.find((row) => row.id === "workspace");
   const overlay = app.appOverlays.find((entry) => entry.id === "script-editor");
   if (!registration || !overlay) throw new Error("Missing workspace rows or script editor");
-  const create = mock(async (_args: unknown) => ({ id: "term_1" }));
+  const create = mock(createTerminal);
   const gitRead = mock(async () => {
     throw new Error("Workspace rows must not query Git");
   });
   const save = mock(async (input: unknown) => ({ scripts: saved(input) }));
+  // bb's harness copies the sidebar state but keeps this array, so edits reach the rows.
+  const threads: object[] = [thread, shown];
   const props = {
     threadId: shown.id,
     projectId: shown.projectId,
@@ -113,7 +116,7 @@ async function renderWorkspace(
       pluginId: "kitchen-sink",
       sidebarThreads: {
         status: "ready",
-        threads: [thread, shown] as never,
+        threads: threads as never,
         projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
         experimental_hosts: hosts as never,
       },
@@ -129,7 +132,12 @@ async function renderWorkspace(
     },
   );
   const showRows = (rows: boolean) => slot.rerender(createElement(Host, { rows }));
-  return { slot, create, gitRead, save, showRows };
+  /** Replace bb's thread list, as a realtime update does, and re-render. */
+  const setThreads = (next: readonly object[]) => {
+    threads.splice(0, threads.length, ...next);
+    showRows(true);
+  };
+  return { slot, create, gitRead, save, showRows, setThreads };
 }
 
 /**
@@ -254,6 +262,35 @@ test("Share thread link shows while a harness thread's checkout loads", async ()
     if (original) Object.defineProperty(navigator, "share", original);
     else Reflect.deleteProperty(navigator, "share");
   }
+});
+
+test("detaching a pending link keeps a launch in flight from running twice", async () => {
+  // The terminal request never settles, as on a slow host.
+  const { slot, create, setThreads } = await renderWorkspace(
+    [{ id: "s1", name: "Check", command: "true" }],
+    undefined,
+    {
+      shown: harnessThread,
+      environments: {
+        env_new: { status: "loading", environment: null },
+        env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+      },
+      createTerminal: () => new Promise<{ id: string }>(() => {}),
+    },
+  );
+  fireEvent.click(await slot.findByText("Run Check"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  const run = () => slot.getByText("Run Check").closest("button");
+  await waitFor(() => expect(run()?.disabled).toBe(true));
+  // The still-pending newer link is detached; the chosen checkout is unchanged.
+  act(() =>
+    setThreads([thread, { ...harnessThread, experimental_workEnvironmentIds: ["env_old"] }]),
+  );
+  expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins");
+  expect(run()?.disabled).toBe(true);
+  fireEvent.click(slot.getByText("Run Check"));
+  expect(create).toHaveBeenCalledTimes(1);
+  slot.unmount();
 });
 
 test("a thread with no environment yet keeps the machine bb plans to run it on", async () => {
