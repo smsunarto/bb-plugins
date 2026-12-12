@@ -7,7 +7,10 @@
  * read once the page is hidden.
  */
 import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  experimental_machineIconName as machineIconName,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Placement } from "../core/change.ts";
 import type { Viewer } from "../core/items.ts";
@@ -53,14 +56,15 @@ export function createReview(deps: {
   /** Whether a checkout currently has an active watch lease so signals keep it fresh. */
   hasActiveLease?: (placement: Placement) => boolean;
 }) {
+  // A machine still being created is listed too, so only removed machines are missing.
+  const hosts = Effect.tryPromise((signal) =>
+    deps.bb.sdk.hosts.list({ includeCreating: true, signal }),
+  ).pipe(Effect.timeout(deps.deadlineMs));
   const sources = createReviewSources({
     ...deps,
-    // A machine still being created is listed too, so only removed machines are missing.
-    knownHosts: Effect.tryPromise((signal) =>
-      deps.bb.sdk.hosts.list({ includeCreating: true, signal }),
-    ).pipe(
-      Effect.timeout(deps.deadlineMs),
-      Effect.map((hosts) => hosts.map((host) => host.id)),
+    knownHosts: hosts.pipe(Effect.map((list) => list.map((host) => host.id))),
+    machineIcons: hosts.pipe(
+      Effect.map((list) => new Map(list.map((host) => [host.id, machineIconName(host)]))),
     ),
   });
   const change = createReviewChange({

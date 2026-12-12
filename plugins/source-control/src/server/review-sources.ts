@@ -5,7 +5,13 @@
  */
 import { Effect } from "effect";
 import type { Placement, Problem, WorkspaceValue } from "../core/change.ts";
-import { accountTag, hostTag, PAGE_SOURCES_TAG, threadTag } from "../core/ids.ts";
+import {
+  accountTag,
+  hostTag,
+  MACHINE_ICONS_TAG,
+  PAGE_SOURCES_TAG,
+  threadTag,
+} from "../core/ids.ts";
 import {
   inboxRow,
   workspaceRows,
@@ -93,6 +99,10 @@ function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
 
 /** How long the list waits for bb to say whether a host is connected; past it, or on a failed answer, it counts as connected. */
 const CONNECTED_LOOKUP_MS = 2_000;
+/** How long a read of bb's machine icons may take before it is given up. */
+const MACHINE_ICON_MS = 10_000;
+/** How long bb's machine icons are kept before the list reads them again; a machine's kind and OS rarely change. */
+const MACHINE_ICON_TTL_MS = 5 * 60_000;
 
 /** How long to wait before an inbox is due again. */
 function inboxWait(rows: SourceRows, now: number): number {
@@ -111,6 +121,8 @@ export function createReviewSources(deps: {
   hasActiveLease?: (placement: Placement) => boolean;
   /** The ids of every machine bb has, connected or not. */
   knownHosts: Effect.Effect<readonly string[], unknown>;
+  /** bb's icon for each machine it has (its kind and operating system), by id. */
+  machineIcons: Effect.Effect<ReadonlyMap<string, string>, unknown>;
 }) {
   const { store } = deps;
   /** Hosts currently watched by an open Review page, ref-counted. */
@@ -148,6 +160,59 @@ export function createReviewSources(deps: {
     const { threads, rows } = store.forgetHost(hostId, deps.now());
     if (rows > 0) deps.invalidate([PAGE_SOURCES_TAG, hostTag(hostId), ...threads.map(threadTag)]);
     return rows;
+  };
+
+  /** bb's icon for each machine, by id, from its last answer; read apart from the rows. */
+  let icons: ReadonlyMap<string, string> = new Map();
+  let iconsReadAt = Number.NEGATIVE_INFINITY;
+  /**
+   * Reads bb's machine icons again, and tells the list when one changed. A
+   * failed or slow answer keeps the icons it had.
+   */
+  const readIcons = deps.share(
+    "machine-icons",
+    Effect.gen(function* () {
+      iconsReadAt = deps.now();
+      const next = yield* deps.machineIcons.pipe(
+        Effect.timeout(MACHINE_ICON_MS),
+        Effect.orElseSucceed(() => null),
+      );
+      if (!next) return;
+      const changed =
+        next.size !== icons.size || [...next].some(([id, icon]) => icons.get(id) !== icon);
+      icons = next;
+      if (changed) deps.invalidate([MACHINE_ICONS_TAG]);
+    }),
+  );
+
+  /** The placement table's hosts, each with bb's icon for it once bb has said. */
+  const checkoutHostsOf = () => {
+    const hosts = new Map<
+      string,
+      {
+        hostId: string;
+        name: string;
+        icon?: string;
+        checkouts: { path: string; repo: string | null }[];
+      }
+    >();
+    for (const each of store.checkouts()) {
+      const icon = icons.get(each.hostId);
+      const host = hosts.get(each.hostId) ?? {
+        hostId: each.hostId,
+        name: each.hostName,
+        ...(icon ? { icon } : {}),
+        checkouts: [],
+      };
+      hosts.set(each.hostId, host);
+      if (host.checkouts.some((checkout) => checkout.path === each.path)) continue;
+      const github = store.local(each.hostId, each.path).read?.value.github;
+      host.checkouts.push({
+        path: each.path,
+        repo: github ? `${github.repo.owner}/${github.repo.name}` : null,
+      });
+    }
+    return { hosts: [...hosts.values()] };
   };
 
   let pruneAttemptAt = Number.NEGATIVE_INFINITY;
@@ -251,28 +316,17 @@ export function createReviewSources(deps: {
       return Object.fromEntries(keys.map((login) => [login, store.inbox(login)]));
     },
     watchInbox,
-    /** The hosts the placement table has checkouts on, without asking any of them. */
-    checkoutHosts() {
-      const hosts = new Map<
-        string,
-        { hostId: string; name: string; checkouts: { path: string; repo: string | null }[] }
-      >();
-      for (const each of store.checkouts()) {
-        const host = hosts.get(each.hostId) ?? {
-          hostId: each.hostId,
-          name: each.hostName,
-          checkouts: [],
-        };
-        hosts.set(each.hostId, host);
-        if (host.checkouts.some((checkout) => checkout.path === each.path)) continue;
-        const github = store.local(each.hostId, each.path).read?.value.github;
-        host.checkouts.push({
-          path: each.path,
-          repo: github ? `${github.repo.owner}/${github.repo.name}` : null,
-        });
-      }
-      return { hosts: [...hosts.values()] };
-    },
+    /**
+     * The hosts the placement table has checkouts on, without asking any of
+     * them, at once. Each carries bb's icon for it once bb has said: the icons
+     * are read in the background when due, and the list is told when one
+     * changes, so a slow machine list never holds the rows.
+     */
+    checkoutHosts: () =>
+      Effect.gen(function* () {
+        if (deps.now() - iconsReadAt >= MACHINE_ICON_TTL_MS) yield* Effect.forkDetach(readIcons);
+        return checkoutHostsOf();
+      }),
     hostChanges: (keys: readonly string[]) =>
       Effect.forEach(
         keys,

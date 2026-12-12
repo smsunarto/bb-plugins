@@ -9,11 +9,10 @@
 import {
   UrlLink,
   experimental_Icon as Icon,
-  experimental_useSidebarThreads as useSidebarThreads,
+  experimental_useThread as useThread,
+  type ExperimentalThread,
   experimental_useThreadActions as useThreadActions,
   useRpc,
-  useSdk,
-  type PluginBrowserBbSdk,
   type PluginMessageDirectiveProps,
 } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -59,10 +58,9 @@ const ARCHIVE_KEYS = ["bb--core/archive"];
 const LONG_LIVED_ORIGIN_PLUGIN_IDS: ReadonlySet<string> = new Set(["captain"]);
 const LONG_LIVED_REASON = "Captain threads stay open";
 
-function isLongLivedThread(thread: {
-  originPluginId?: string | null;
-  parentThreadId: string | null;
-}): boolean {
+function isLongLivedThread(
+  thread: Pick<ExperimentalThread, "originPluginId" | "parentThreadId">,
+): boolean {
   const origin = thread.originPluginId;
   return (
     origin != null && LONG_LIVED_ORIGIN_PLUGIN_IDS.has(origin) && thread.parentThreadId === null
@@ -327,12 +325,11 @@ function CommitRow({ refValue, read }: { refValue: CommitRef; read?: Landed["com
   );
 }
 
-type StoredThread = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["get"]>>;
-
 /**
  * Settles the thread with bb's own Archive, so its confirmation, split-pane
- * cleanup and Undo toast all apply. The sidebar's live list answers for an
- * active thread; a thread missing from it is read from bb.
+ * cleanup and Undo toast all apply. bb reads this one thread, from the
+ * sidebar when it holds it and once from the server otherwise, and keeps it
+ * current, so an archive or its Undo flips the button.
  */
 const SettleButton = memo(function SettleButton({
   threadId,
@@ -341,39 +338,11 @@ const SettleButton = memo(function SettleButton({
   threadId: string;
   unverified: boolean;
 }) {
-  const sidebar = useSidebarThreads();
-  const row = sidebar.threads.find((each) => each.id === threadId);
-  const sdk = useSdk();
-  const [stored, setStored] = useState<StoredThread | null>(null);
-  const [asked, setAsked] = useState(0);
-  const needRead = row === undefined && sidebar.status === "ready";
-  // Archiving asks again: each ask is a new read of the same thread.
-  const readRequest = useMemo(
-    () => (needRead ? { threadId, asked } : null),
-    [needRead, threadId, asked],
-  );
-  useEffect(() => {
-    if (!readRequest) return;
-    let live = true;
-    sdk.threads.get({ threadId: readRequest.threadId }).then(
-      (thread) => live && setStored(thread),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [sdk, readRequest]);
-  const resolved = row ?? stored;
+  const resolved = useThread(threadId).thread;
   if (resolved && resolved.archivedAt === null && isLongLivedThread(resolved))
     return <StaysOpenButton />;
   if (resolved && resolved.archivedAt === null)
-    return (
-      <ArchiveButton
-        threadId={threadId}
-        unverified={unverified}
-        onDone={() => setAsked((n) => n + 1)}
-      />
-    );
+    return <ArchiveButton threadId={threadId} unverified={unverified} />;
   const settled = resolved !== null;
   return (
     <CompactButton
@@ -411,15 +380,7 @@ function StaysOpenButton() {
 }
 
 /** Settle thread; while bb could not check that the work landed, the quieter "Settle anyway". */
-function ArchiveButton({
-  threadId,
-  unverified,
-  onDone,
-}: {
-  threadId: string;
-  unverified: boolean;
-  onDone: () => void;
-}) {
+function ArchiveButton({ threadId, unverified }: { threadId: string; unverified: boolean }) {
   // bb reads only the id and resolves the thread as its own menus do.
   const [entry] = useThreadActions({ id: threadId }, { keys: ARCHIVE_KEYS });
   const [running, setRunning] = useState(false);
@@ -437,10 +398,7 @@ function ArchiveButton({
         void entry.action
           .run()
           .catch(() => {})
-          .finally(() => {
-            setRunning(false);
-            onDone();
-          });
+          .finally(() => setRunning(false));
       }}
     >
       {unverified ? "Settle anyway" : "Settle thread"}

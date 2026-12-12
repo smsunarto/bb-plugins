@@ -42,15 +42,17 @@ function render(
       rpc: {
         checkoutHosts: () => ({
           hosts: [
-            { hostId: "host-a", name: "this-mac", checkouts: [] },
+            { hostId: "host-a", name: "this-mac", icon: "machine:laptop:apple", checkouts: [] },
             {
               hostId: "host-b",
               name: "build-linux",
+              icon: "machine:server:linux",
               checkouts: [
                 { path: "/home/scott/api", repo: "acme/api" },
                 { path: "/home/scott/web", repo: "acme/web" },
               ],
             },
+            // An older server, or one bb has not told its machines yet, sends no icon.
             { hostId: "host-c", name: "laptop", checkouts: [] },
           ],
         }),
@@ -96,6 +98,10 @@ test("folded, it reads nothing; opened, it lists this repository's branches on e
     "On build-linux",
     "On laptop",
   ]);
+  // Each machine shows bb's icon for its kind and operating system; a row with none, a plain one.
+  expect(
+    hosts.map((host) => host.querySelector("header [data-icon]")?.getAttribute("data-icon")),
+  ).toEqual(["machine:server:linux", "machine:unknown"]);
   await waitFor(() => expect(hosts[0]!.textContent).toContain("This change"));
   // This thread's Change first; another repository's branch not at all.
   expect([...hosts[0]!.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
@@ -367,7 +373,9 @@ test("when checkoutHosts or hostChanges fails, OtherMachinesCard offers Retry in
         checkoutHosts: () => {
           if (failHosts) throw new Error("hosts rpc down");
           return {
-            hosts: [{ hostId: "host-b", name: "build-linux", checkouts: [] }],
+            hosts: [
+              { hostId: "host-b", name: "build-linux", icon: "machine:unknown", checkouts: [] },
+            ],
           };
         },
         hostChanges: () => {

@@ -353,7 +353,8 @@ function registerRpc(
         ),
       hostChanges: ({ keys }, context) =>
         runtime.run(changes.review.hostChanges(keys), context.experimental_signal),
-      checkoutHosts: () => changes.review.checkoutHosts(),
+      checkoutHosts: (_input, context) =>
+        runtime.run(changes.review.checkoutHosts(), context.experimental_signal),
       ...changeReadHandlers(runtime, changes.review, disposed),
       ...changes.checkoutWork.handlers,
       ...forgeHandlers(runtime, changes),
