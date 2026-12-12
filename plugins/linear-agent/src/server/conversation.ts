@@ -14,6 +14,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Option, Schema } from "effect";
 import { final } from "./activities.ts";
 import type { FinalActivity } from "./session-store.ts";
+import { publicUrl } from "./settings.ts";
 
 const PromptedEvent = Schema.Struct({
   type: Schema.Literal("AgentSessionEvent"),
@@ -90,7 +91,8 @@ export function questionNotice(
   threadUrl: string | null,
 ): FinalActivity {
   const kind = KIND[(interaction.payload as { kind?: string }).kind ?? ""] ?? "a request";
-  const where = threadUrl ?? `the bb thread ${interaction.threadId}`;
+  // Without credentials: a thread URL recorded before base URLs were checked may hold some.
+  const where = publicUrl(threadUrl) ?? `the bb thread ${interaction.threadId}`;
   return final(`ask:${interaction.id}`, {
     type: "elicitation",
     body: `bb's thread is waiting for an answer to ${kind}. Answer it in bb: ${where}. A reply here goes to the thread as a new message; it does not answer the ${kind.replace(/^an? /, "")}.`,

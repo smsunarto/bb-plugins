@@ -170,6 +170,8 @@ export async function loadPlugin(options: {
   fetch?: typeof globalThis.fetch;
   settings?: Record<string, string | number>;
   clock?: { now: number };
+  /** What `bb.server.experimental_appUrl` serves (null by default). */
+  appUrl?: string | null;
   oauthRecheckMs?: number;
   sdk?: Parameters<typeof createFakePluginHost>[0] extends infer O
     ? O extends { sdk?: infer S }
@@ -181,6 +183,7 @@ export async function loadPlugin(options: {
   const { bb, harness } = createFakePluginHost({
     pluginId: "linear-agent",
     ...(options.sdk ? { sdk: options.sdk } : {}),
+    ...(options.appUrl === undefined ? {} : { appUrl: options.appUrl }),
     settings: {
       clientId: "client-123",
       clientSecret: SECRETS.clientSecret,

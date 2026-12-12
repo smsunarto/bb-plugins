@@ -39,6 +39,7 @@ import {
 import { addSessionUrls, createActivity, postActivity, setPlan } from "./agent-api.ts";
 import { type PendingInteraction, questionNotice } from "./conversation.ts";
 import type { SessionRow } from "./session-store.ts";
+import { withoutUrlCredentials } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
 
@@ -271,7 +272,12 @@ export function threadMirror(deps: MirrorDeps) {
   const postFinal = (session: SessionRow & { finalKey: string; finalBody: string }) =>
     Effect.gen(function* () {
       if ((session.finalDueAt ?? 0) > now()) return false;
-      const content = JSON.parse(session.finalBody) as ActivityContent;
+      const stored = JSON.parse(session.finalBody) as ActivityContent;
+      // A question notice owed before base URLs were checked may link a URL with credentials.
+      const content =
+        stored.type === "elicitation"
+          ? { ...stored, body: withoutUrlCredentials(stored.body) }
+          : stored;
       const outcome = yield* postActivity(session.organizationId, {
         sessionId: session.sessionId,
         key: session.finalKey,

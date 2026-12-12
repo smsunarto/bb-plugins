@@ -1056,6 +1056,7 @@ export async function startPlugin(
     linear?: ReturnType<typeof agentLinear>;
     settings?: Record<string, string | number>;
     clock?: { now: number };
+    appUrl?: string | null;
     services?: boolean;
     before?: (loaded: Loaded) => void;
   } = {},
@@ -1067,6 +1068,7 @@ export async function startPlugin(
     clock: options.clock ?? realClock,
     settings: { ...SETTINGS, ...options.settings },
     sdk: threadSdk(world) as never,
+    ...(options.appUrl === undefined ? {} : { appUrl: options.appUrl }),
   });
   const now = options.clock?.now ?? Date.now();
   seedWorkspace(loaded.store, "org-1", now);

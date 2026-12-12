@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, test } from "vitest";
+import { final } from "../src/server/activities.ts";
+import { questionNotice } from "../src/server/conversation.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
+import { settingsDescriptors, withoutUrlCredentials } from "../src/server/settings.ts";
 import { openStore } from "../src/server/store.ts";
 import { SECRETS, sign } from "./fixtures.ts";
 import {
@@ -503,6 +506,122 @@ describe("activity streaming", () => {
     await waitFor(
       () => reloaded.store.session("session-1")?.state,
       (state) => state === "ended",
+    );
+  });
+});
+
+describe("BBP-369 #3: credentials in bb's base URL never reach Linear", () => {
+  const USERINFO = "linkuser:hunter22-link";
+  const linkedUrls = (started: Started) =>
+    started.linear
+      .opsNamed("AgentSessionUpdate")
+      .flatMap(
+        (op) =>
+          (op.variables.input as { addedExternalUrls?: Array<{ url: string }> })
+            .addedExternalUrls ?? [],
+      )
+      .map((link) => link.url);
+
+  test("the base URL setting refuses userinfo", async () => {
+    const schema = settingsDescriptors.oauthRedirectBaseUrl.experimental_schema["~standard"];
+    const refused = await schema.validate(`https://${USERINFO}@bb.example.com`);
+    expect(JSON.stringify(refused)).toMatch(/credentials/);
+    const user = await schema.validate("https://linkuser@bb.example.com");
+    expect("issues" in user && user.issues?.length).toBeTruthy();
+    expect(await schema.validate("https://bb.example.com")).toEqual({
+      value: "https://bb.example.com",
+    });
+  });
+
+  for (const [name, options] of [
+    [
+      "bb's own app URL",
+      { settings: { oauthRedirectBaseUrl: "" }, appUrl: `https://${USERINFO}@bb.example.net` },
+    ],
+    [
+      "a stored setting from before it was checked",
+      { settings: { oauthRedirectBaseUrl: `https://${USERINFO}@bb.example.net/` } },
+    ],
+  ] as const) {
+    test(`the thread link drops userinfo from ${name}`, async () => {
+      const started = await start(options);
+      await started.deliver(createdEvent(Date.now()));
+      const urls = await waitFor(
+        () => linkedUrls(started),
+        (u) => u.length === 1,
+      );
+      expect(urls[0]).toMatch(/^https:\/\/bb\.example\.net\/projects\/proj_eng\/threads\/thr_/);
+      expect(JSON.stringify(started.linear.ops)).not.toContain("hunter22");
+      expect(started.loaded.store.session("session-1")!.threadUrl).not.toContain("hunter22");
+    });
+  }
+
+  test("a session row stored with userinfo in its thread URL publishes neither link nor notice with it", async () => {
+    const world = threadWorld();
+    world.events.set("thr_bb", turnEvents(1, [], "old"));
+    const stored = `https://${USERINFO}@bb.example.com/projects/proj_1/threads/thr_bb`;
+    // Recorded before the plugin runs, as an earlier version wrote it.
+    const started = await start({
+      world,
+      before: (loaded) =>
+        loaded.store.insertOutboundSession(
+          { sessionId: "sess-old", sessionUrl: null },
+          {
+            threadId: "thr_bb",
+            organizationId: "org-1",
+            issueId: "issue-1",
+            issueIdentifier: "ENG-42",
+            issueTitle: "Fix login redirect",
+            teamKey: "ENG",
+            projectId: "proj_1",
+            environmentId: null,
+            threadUrl: stored,
+            cursorSeq: 3,
+            createdAt: Date.now(),
+          },
+          Date.now(),
+        ) &&
+        void (
+          // A question notice an earlier version owed, with the URL in its text.
+          loaded.store.oweReply(
+            "sess-old",
+            final("ask:pint_old", {
+              type: "elicitation",
+              // Unnormalized, with a literal @ inside its password.
+              body: `bb's thread is waiting for an answer to a question. Answer it in bb: ${stored.replace("hunter22-link", "hunter22@tail-secret")}.`,
+            }),
+            Date.now(),
+          )
+        ),
+    });
+    const urls = await waitFor(
+      () => linkedUrls(started),
+      (u) => u.length === 1,
+    );
+    expect(urls[0]).toBe("https://bb.example.com/projects/proj_1/threads/thr_bb");
+    const [owed] = await waitFor(
+      () => started.linear.of("sess-old").filter((a) => a.content.type === "elicitation"),
+      (a) => a.length === 1,
+    );
+    expect(owed!.content.body).toContain("https://bb.example.com/projects/proj_1/threads/thr_bb");
+    const notice = questionNotice(
+      { id: "pint_1", threadId: "thr_bb", payload: { kind: "user_question" } } as never,
+      stored,
+    );
+    expect(notice.body).not.toContain("hunter22");
+    expect(notice.body).toContain("https://bb.example.com/projects/proj_1/threads/thr_bb");
+    expect(JSON.stringify(started.linear.ops)).not.toContain("hunter22");
+    expect(JSON.stringify(started.linear.ops)).not.toContain("tail-secret");
+  });
+
+  test("review 5: a URL with a literal @ in its password loses the whole userinfo", () => {
+    expect(
+      withoutUrlCredentials(
+        "Answer it in bb: https://linkuser:hunter22@tail-secret@bb.example.com/projects/p/threads/t.",
+      ),
+    ).toBe("Answer it in bb: https://bb.example.com/projects/p/threads/t.");
+    expect(withoutUrlCredentials("see https://bb.example.com/a@b and http://x/y")).toBe(
+      "see https://bb.example.com/a@b and http://x/y",
     );
   });
 });
