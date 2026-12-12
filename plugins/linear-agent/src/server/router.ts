@@ -19,7 +19,13 @@ import {
 } from "./routing.ts";
 import type { SessionRow } from "./session-store.ts";
 import type { SessionDeps } from "./sessions.ts";
-import { mappedProject } from "./settings.ts";
+import {
+  mappedProject,
+  otherWorkspacesProjects,
+  parseProjectMap,
+  type RouteScope,
+  workspaceDefault,
+} from "./settings.ts";
 import { errorText, fromLinear, type StepFailed } from "./steps.ts";
 
 /** Where the thread starts; `decided` when this call chose it (rather than reusing a choice). */
@@ -53,8 +59,45 @@ export function projectRouter(deps: SessionDeps) {
     );
   };
 
-  const byDefault = (session: SessionRow, why: string) =>
-    decide(session, "default", why, deps.settings().defaultProject || null);
+  /** The workspace's own default (`workspace:*`), else `defaultProject`, every workspace's. */
+  const byDefault = (session: SessionRow, why: string) => {
+    const own = workspaceDefault(deps.settings(), scopeOf(session));
+    return own === null
+      ? decide(session, "default", why, deps.settings().defaultProject || null)
+      : decide(session, "default", `${why}; the workspace's default`, own);
+  };
+
+  const scopeOf = (session: SessionRow): RouteScope => ({
+    organizationId: session.organizationId,
+    urlKey: store.installation(session.organizationId)?.organizationUrlKey ?? "",
+  });
+
+  /** Whether the "entries with no workspace are ignored" warning was logged since bb started. */
+  let warnedUnscoped = false;
+
+  /**
+   * Whether `projectMap` entries with no workspace count: only while exactly
+   * one Linear workspace is installed. With more, they neither route nor
+   * exclude anything (two workspaces may have the same team key), and bb says
+   * once to prefix them with their workspace.
+   */
+  const unscopedEntriesCount = Effect.suspend(() => {
+    if (store.installations().length <= 1) return Effect.succeed(true);
+    const parsed = parseProjectMap(deps.settings().projectMap);
+    const unscoped = parsed.ok ? parsed.entries.filter((entry) => entry.workspace === null) : [];
+    if (unscoped.length === 0 || warnedUnscoped) return Effect.succeed(false);
+    warnedUnscoped = true;
+    return Effect.as(
+      Effect.logWarning(
+        `Several Linear workspaces are installed, so projectMap entries without a workspace (${unscoped
+          .map((entry) => entry.team + (entry.label === null ? "" : `/${entry.label}`))
+          .join(
+            ", ",
+          )}) are ignored. Prefix each with its workspace's URL key, as workspace:TEAM=projectId.`,
+      ),
+      false,
+    );
+  });
 
   /** The projects a thread can start in. Best effort: a failed listing offers none. */
   const listCandidates = Effect.tryPromise(() => deps.sdk.projects.list({})).pipe(
@@ -112,13 +155,24 @@ export function projectRouter(deps: SessionDeps) {
         };
       }
       const labels = JSON.parse(session.issueLabels ?? "[]") as string[];
-      const mapped = mappedProject(deps.settings(), session.teamKey, labels);
+      const workspace = scopeOf(session);
+      const unscoped = yield* unscopedEntriesCount;
+      const mapped = mappedProject(deps.settings(), session.teamKey, labels, {
+        workspace,
+        unscoped,
+      });
       if (mapped !== null) {
-        const detail = mapped.label === null ? mapped.team : `${mapped.team}/${mapped.label}`;
+        const team = mapped.label === null ? mapped.team : `${mapped.team}/${mapped.label}`;
+        const detail = mapped.workspace === null ? team : `${mapped.workspace}:${team}`;
         return yield* decide(session, "mapping", detail, mapped.projectId);
       }
       if (session.issueId === null) return yield* byDefault(session, "no issue to ask about");
-      const top = yield* suggest(session, session.issueId, yield* listCandidates);
+      // A project the map gives only to other workspaces is never this one's suggestion.
+      const elsewhere = otherWorkspacesProjects(deps.settings(), workspace, unscoped);
+      const candidates = (yield* listCandidates).filter(
+        (candidate) => !elsewhere.has(candidate.projectId),
+      );
+      const top = yield* suggest(session, session.issueId, candidates);
       if (top !== null) {
         const detail = `${top.candidate.repo?.fullName ?? top.candidate.name} at ${top.confidence.toFixed(2)}`;
         return yield* decide(session, "suggestion", detail, top.candidate.projectId);

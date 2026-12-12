@@ -679,7 +679,7 @@ export function sessionWorker(deps: SessionDeps) {
       yield* end(
         session,
         "failed",
-        `bb has no project for Linear team ${session.teamKey ?? "(none)"}. Set defaultProject or add the team to projectMap with \`bb plugin config linear-agent\`, then mention bb again.`,
+        `bb has no project for Linear team ${session.teamKey ?? "(none)"}. Set defaultProject, or add the team to projectMap (\`TEAM=projectId\`, or \`workspace:TEAM=projectId\` when several Linear workspaces are installed) with \`bb plugin config linear-agent\`, then mention bb again.`,
       );
       return null;
     }
