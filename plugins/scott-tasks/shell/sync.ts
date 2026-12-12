@@ -135,7 +135,8 @@ function patchTask(taskId: string): Promise<void> {
     }
   })().finally(() => {
     patching.delete(taskId);
-    if (repatch.delete(taskId)) void patchTask(taskId);
+    // Keep trailing failures inside the batch's full-read recovery.
+    if (repatch.delete(taskId)) return patchTask(taskId);
   });
   patching.set(taskId, run);
   return run;

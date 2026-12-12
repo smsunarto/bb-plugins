@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeTask, rpcInput } from "../test-fixtures.js";
@@ -100,6 +100,7 @@ function counters(): Counters {
 beforeEach(() => window.localStorage.clear());
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -389,5 +390,85 @@ describe("incremental board updates", () => {
 
     slotA.unmount();
     slotB.unmount();
+  });
+});
+
+function readGate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
+  });
+  return { promise, resolve };
+}
+
+async function flushBatch() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
+}
+
+describe("overlapping task read recovery", () => {
+  it.each([
+    "single failure",
+    "overlap success",
+    "overlap failure",
+    "continuous updates",
+    "reconnect",
+  ])("renders current data after %s", async (mode) => {
+    const first = task("TSK-1", "todo", 1);
+    const latest = { ...first, title: "Current title", updatedAt: "2027-01-01T00:00:00.000Z" };
+    const store = seed(first);
+    const calls = counters();
+    const rpc = trackedRpc(store, calls) as Record<string, (input: never) => unknown>;
+    const gates = Array.from({ length: 4 }, readGate);
+    let reads = 0;
+    rpc.getTask = async () => {
+      const index = reads++;
+      if (mode === "single failure") throw new Error("read failed");
+      if (index === 0 || (mode === "continuous updates" && index < 4)) {
+        await gates[index]!.promise;
+        return { task: first };
+      }
+      if (mode === "overlap failure") throw new Error("trailing read failed");
+      return { task: store.get(first.id) };
+    };
+    const slot = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc: rpc as never });
+    await slot.findByText(first.title);
+    const baseline = calls.listTasks;
+    // Only control the batching clock after the initial collection has loaded.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const signal = async () => {
+      await slot.emitRealtime("tasks:changed", { taskId: first.id, projectId: PROJECT_ID });
+      await flushBatch();
+    };
+    store.set(first.id, latest);
+    await signal();
+    expect(reads).toBe(1);
+    if (mode !== "single failure") {
+      if (mode === "reconnect") {
+        await slot.behavior.setRealtimeConnectionState("reconnecting");
+        await slot.behavior.setRealtimeConnectionState("connected");
+        await flushBatch();
+      } else {
+        await signal();
+      }
+      const rounds = mode === "continuous updates" ? 4 : 1;
+      for (let index = 0; index < rounds; index++) {
+        if (index > 0) await signal();
+        await act(async () => {
+          gates[index]!.resolve();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+      }
+      expect(reads).toBe(mode === "reconnect" ? 1 : rounds + 1);
+    }
+    vi.useRealTimers();
+    await slot.findByText(latest.title);
+    expect(slot.queryByText(first.title)).toBeNull();
+    if (mode.includes("failure") || mode === "reconnect") {
+      expect(calls.listTasks).toBeGreaterThan(baseline);
+    } else {
+      expect(calls.listTasks).toBe(baseline);
+    }
   });
 });
