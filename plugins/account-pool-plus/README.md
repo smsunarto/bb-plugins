@@ -61,6 +61,9 @@ Known upstream issues, present the same way on `get-bb/bb` `main` at `b007ffd18`
 - `hub.ts`: non-`stay` account selection reads each account's quota from SQLite inside the sort comparator, on every forwarded request.
 - `hub.ts`: when one over-threshold account recovers, the request still waits for the other accounts' serial usage checks on the forwarding path.
 
-Known upstream issue added at `desktop-v0.52.0`:
+Fixed on top of upstream's `desktop-v0.52.0` route port (`003f06633c`):
 
-- Settings lists a plugin route token (`plugin-<id>`, from `account-pool.v1.route`) beside the machine tokens with a Rotate button, but `token.rotate` accepts only machines, so rotating it fails with "Machine plugin-<id> does not exist."
+- A plugin's route token stops authenticating, and leaves status, once that plugin is no longer installed, while the pool keeps running. Upstream removes it only at the next pool start.
+- Startup lists installed plugins only when a plugin route token is stored.
+- Settings offers Rotate only for machine tokens. Upstream also shows it on `plugin-<id>` rows, where `token.rotate` refuses them. A plugin token has no rotation; uninstalling the plugin revokes it.
+- A Codex usage restriction with a known reset, such as a spending cap's `individual_limit.reset_at`, sets the pool's `Retry-After` and `resets_at`. Upstream answers `Retry-After: 1` with no `resets_at`.

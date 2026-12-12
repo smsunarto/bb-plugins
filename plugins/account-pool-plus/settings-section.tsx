@@ -86,6 +86,7 @@ import {
   modelFamilySchema,
   statusSchema,
 } from "./src/contracts.js";
+import { isPluginPrincipal } from "./src/plugin-principal.js";
 import { blockingResetAt } from "./src/quota.js";
 import { ACCOUNT_POOL_ACCOUNTS_CHANGED, ACCOUNT_POOL_CONFIG_CHANGED } from "./src/realtime.js";
 
@@ -1753,22 +1754,24 @@ export function AccountPoolSettings() {
                   <div className="mt-0.5 text-xs text-muted-foreground">{hubHosts}</div>
                 </div>
                 <div className="flex flex-wrap justify-end gap-2 py-2.5">
-                  {status?.hosts.map((host) => (
-                    <Button
-                      key={host.hostId}
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        void run(`rotate-${host.hostId}`, async () => {
-                          await rpc.call("token.rotate", {
-                            machine: host.hostId,
-                          });
-                        })
-                      }
-                    >
-                      Rotate {host.hostName ?? host.hostId}
-                    </Button>
-                  ))}
+                  {status?.hosts
+                    .filter((host) => !isPluginPrincipal(host.hostId))
+                    .map((host) => (
+                      <Button
+                        key={host.hostId}
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void run(`rotate-${host.hostId}`, async () => {
+                            await rpc.call("token.rotate", {
+                              machine: host.hostId,
+                            });
+                          })
+                        }
+                      >
+                        Rotate {host.hostName ?? host.hostId}
+                      </Button>
+                    ))}
                 </div>
               </div>
             </div>
