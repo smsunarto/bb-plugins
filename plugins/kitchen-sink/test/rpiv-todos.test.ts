@@ -206,7 +206,7 @@ test("keeps completed pages when a later history read fails", async () => {
         events: {
           list: async (input) => {
             after.push(input.afterSeq);
-            if (input.afterSeq === "100" && fail) {
+            if (input.afterSeq === 100 && fail) {
               fail = false;
               throw new Error("deadline");
             }
@@ -220,7 +220,7 @@ test("keeps completed pages when a later history read fails", async () => {
   await expect(reader.read("t1")).rejects.toThrow("deadline");
   expect((await reader.read("t1")).items).toEqual([{ id: "1", text: "First", status: "pending" }]);
   // First page, failed second page, then one anchored read from the cursor.
-  expect(after).toEqual([undefined, "100", "99"]);
+  expect(after).toEqual([undefined, 100, 99]);
   await harness.lifecycle.dispose();
 });
 
@@ -241,7 +241,7 @@ test("a warm read validates its anchor and fetches new events in a single events
   rows.push(event(5, { action: "update", id: 1, status: "in_progress" }));
   expect((await reader.read("t1")).items[0]?.status).toBe("in_progress");
   const calls = harness.sdk.callsTo("threads.events.list") as [
-    { afterSeq?: string; beforeSeq?: string; order?: string },
+    { afterSeq?: number; beforeSeq?: number; order?: string },
   ][];
   expect(calls).toHaveLength(3);
   expect(calls.map(([input]) => input.order)).toEqual(["asc", "asc", "asc"]);
@@ -250,8 +250,8 @@ test("a warm read validates its anchor and fetches new events in a single events
   // The next warm read anchors on seq 5, so afterSeq is 4.
   await reader.read("t1");
   expect(harness.sdk.callsTo("threads.events.list")).toHaveLength(4);
-  const last = harness.sdk.callsTo("threads.events.list").at(-1) as [{ afterSeq?: string }];
-  expect(last[0].afterSeq).toBe("4");
+  const last = harness.sdk.callsTo("threads.events.list").at(-1) as [{ afterSeq?: number }];
+  expect(last[0].afterSeq).toBe(4);
   await harness.lifecycle.dispose();
 });
 

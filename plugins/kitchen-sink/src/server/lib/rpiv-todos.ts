@@ -100,8 +100,8 @@ export function createTodoReader(bb: BbPluginApi) {
         threadId,
         types: EVENT_TYPES,
         order: "asc",
-        limit: String(PAGE_SIZE),
-        ...(afterSeq !== undefined && afterSeq > 0 ? { afterSeq: String(afterSeq) } : {}),
+        limit: PAGE_SIZE,
+        ...(afterSeq !== undefined && afterSeq > 0 ? { afterSeq } : {}),
         signal,
       });
       const fullPage = page.length >= PAGE_SIZE;
