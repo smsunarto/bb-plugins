@@ -3,7 +3,7 @@ import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 
 import { cn } from "./utils";
 import { usePortalScopeProps } from "./lib/portal-scope";
-import { isLastInputKeyboard } from "./overlay-trigger";
+import { isLastInputKeyboard, useInputModalityTracking } from "./overlay-trigger";
 
 const TooltipProvider = TooltipPrimitive.Provider;
 
@@ -13,6 +13,7 @@ const TooltipTrigger = React.forwardRef<
   React.ComponentRef<typeof TooltipPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Trigger>
 >(function TooltipTriggerComponent({ onFocus, ...props }, ref) {
+  useInputModalityTracking();
   return (
     <TooltipPrimitive.Trigger
       ref={ref}
