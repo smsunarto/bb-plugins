@@ -145,7 +145,7 @@ export function registerSessions(
     secrets,
     wake,
   });
-  const inbox = sessionInbox({ sdk: bb.sdk, store, now });
+  const inbox = sessionInbox({ sdk: bb.sdk, store, now, secrets });
   const steps: Record<Lane, (row: SessionRow) => Effect.Effect<void, never, Linear>> = {
     ack: worker.ack,
     start: worker.start,

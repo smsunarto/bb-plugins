@@ -235,7 +235,15 @@ export function sessionWorker(deps: SessionDeps) {
       store.finishEvent(event.seq, "not-installed", now());
       return;
     }
-    const inserted = store.insertPrompt({ ...prompted, eventSeq: event.seq }, now(), () =>
+    // Redacted before it is stored, as the first prompt is: the author and the
+    // body each on its own, so the activity-id marker added at send is intact.
+    const secrets = deps.secrets();
+    const redacted = {
+      ...prompted,
+      body: prompted.body === null ? null : redactInbound(prompted.body, secrets),
+      author: prompted.author === null ? null : redactInbound(prompted.author, secrets),
+    };
+    const inserted = store.insertPrompt({ ...redacted, eventSeq: event.seq }, now(), () =>
       stopReply(prompted.activityId, "stale", 0),
     );
     store.finishEvent(event.seq, inserted ? "recorded" : "duplicate", now());
