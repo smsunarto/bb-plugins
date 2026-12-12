@@ -1,9 +1,21 @@
-/**
- * The Overview's Routines section: each routine as a row with its schedule in
- * words and a switch, opening to its instruction, last runs and actions, and
- * the inline form that creates or edits one. The section's read lives in
- * `overview.tsx`; this file renders it and owns the writes.
- */
+import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { Button } from "@bb-plugins/ui/button";
+import { Card, CardContent } from "@bb-plugins/ui/card";
+import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
+import { Input } from "@bb-plugins/ui/input";
+import { Item } from "@bb-plugins/ui/item";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-plugins/ui/select";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { Switch } from "@bb-plugins/ui/switch";
+import { Textarea } from "@bb-plugins/ui/textarea";
+import { cn } from "@bb-plugins/ui/utils";
 import {
   experimental_Icon as Icon,
   experimental_useRpcMutation as useRpcMutation,
@@ -31,97 +43,52 @@ import {
   type RoutineRun,
   type RoutineView,
 } from "../contract/routines.ts";
-import { localDateTimeValue } from "../contract/snooze.ts";
 import {
   captainContract,
   type RoutineDraft,
   type RoutinePreset,
   type RoutineRow,
 } from "../contract/rpc.ts";
+import { localDateTimeValue } from "../contract/snooze.ts";
 import { TAP } from "./banner.tsx";
 import { createKeyedStore, NO_INPUT } from "./collapsed-storage.ts";
-import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Button } from "@bb-plugins/ui/button";
-import { Card, CardContent } from "@bb-plugins/ui/card";
-import { FieldDescription, FieldLabel, Field as KitField } from "@bb-plugins/ui/field";
-import { Input } from "@bb-plugins/ui/input";
-import { Item } from "@bb-plugins/ui/item";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@bb-plugins/ui/select";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { Switch } from "@bb-plugins/ui/switch";
-import { Textarea } from "@bb-plugins/ui/textarea";
-import { cn } from "@bb-plugins/ui/utils";
 
 export type RoutinesListing = { routines: RoutineRow[]; serverTimezone: string };
 
-/** Schedules the form offers by name; anything else is a custom cron. */
 const PRESET_CRONS = ["0 9 * * 1-5", "0 9 * * *", "0 10 * * 1", "0 16 * * 5", "0 * * * *"];
 const CUSTOM = "custom";
 const ONCE = "once";
+const NEW = "new";
 
-/** A form field, by the name its focus is kept under. */
 type Field = "name" | "instruction" | "preset" | "cron" | "timezone" | "at";
 
-/** What the form holds while it is open: text as typed, not yet parsed. */
 type Draft = {
-  /** Tells drafts apart, so a save that finishes late lands only on its own draft. */
   key: number;
-  /** Null for a new routine. */
   routineId: string | null;
-  /** The routine's `updatedAt` this edit opened from; null for a new routine. */
   updatedAt: number | null;
   name: string;
   instruction: string;
-  /** A preset cron, `custom` or `once`. */
   preset: string;
   cron: string;
   timezone: string;
-  /** A `datetime-local` value in the browser's zone. */
   at: string;
-  /**
-   * The stored one-shot time, to the millisecond. `at` drops the seconds, so
-   * the stored time is sent back unchanged until the date field is edited.
-   */
   atMs: number | null;
-  /** The draft owns its save lock across section remounts. */
   saving?: boolean;
-  /** Why the last save of this draft was refused, kept with it through a remount. */
   refusal: readonly string[];
-  /** The last save was refused because the routine changed elsewhere. */
   stale: boolean;
 };
 
-/**
- * One Captain's Routines list state: the open row, a pending delete
- * confirmation, each row's last failed action and Test requests. Kept outside
- * the components: bb remounts a panel tab when its width crosses a
- * breakpoint, and none of this may reset under the user.
- */
-type RoutineTest = {
-  runId: string;
-  outcome: Pick<RoutineRun, "status" | "reason"> | null;
-};
+type RoutineTest = { runId: string; outcome: Pick<RoutineRun, "status" | "reason"> | null };
 
 type RoutinesUi = {
   open: string | null;
   confirm: string | null;
-  /** The last failed action per routine, so a row restored after a failed delete shows it. */
   errors: Readonly<Record<string, string>>;
-  /** The most recent Test this client requested for each routine. */
   tests: Readonly<Record<string, RoutineTest>>;
 };
-const CLOSED: RoutinesUi = { open: null, confirm: null, errors: {}, tests: {} };
-const uiStore = createKeyedStore<RoutinesUi>(CLOSED);
+const uiStore = createKeyedStore<RoutinesUi>({ open: null, confirm: null, errors: {}, tests: {} });
 const patchUi = (captainId: string, patch: Partial<RoutinesUi>) =>
   uiStore.update(captainId, (current) => ({ ...current, ...patch }));
-const useRoutinesUi = (captainId: string) => uiStore.use(captainId);
 
 type FormState = {
   draft: Draft;
@@ -135,31 +102,21 @@ function patchDraft(captainId: string, key: number, patch: Partial<Draft>): void
   if (current === null || current.draft.key !== key) return;
   formStore.set(captainId, { ...current, draft: { ...current.draft, ...patch } });
 }
-const NEW = "new";
-/** Which form is open: `new`, a routine id, or null. A string, so typing changes nothing here. */
 const useFormTarget = (captainId: string): string | null =>
   formStore.useSelect((get) => {
     const draft = get(captainId)?.draft;
     return draft === undefined ? null : (draft.routineId ?? NEW);
   });
-const useForm = (captainId: string): FormState | null => formStore.use(captainId);
 
 const browserTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
-/**
- * The control that opened each Captain's form, focused again when the form
- * closes with focus inside it; else the section's own New routine button.
- */
 const formOpeners = new Map<string, HTMLElement>();
 function rememberOpener(captainId: string): void {
   const active = document.activeElement;
   if (active instanceof HTMLElement && active !== document.body) formOpeners.set(captainId, active);
   else formOpeners.delete(captainId);
 }
-/**
- * Called as the form closes, while it is still in the document. Only a
- * deliberate close: bb remounting the tab keeps the form and its focus.
- */
+
 function returnFormFocus(captainId: string, form: HTMLElement | null): void {
   const active = document.activeElement;
   if (form === null || (active !== document.body && !form.contains(active))) return;
@@ -167,7 +124,6 @@ function returnFormFocus(captainId: string, form: HTMLElement | null): void {
   formOpeners.delete(captainId);
   const section = form.closest("section");
   requestAnimationFrame(() => {
-    // An Edit is redrawn when its row comes back, so find it again by its routine id (r<digits>).
     const edit = opener?.dataset.routineEdit;
     const target =
       opener?.isConnected === true
@@ -181,11 +137,6 @@ function returnFormFocus(captainId: string, form: HTMLElement | null): void {
   });
 }
 
-/**
- * Escape in the form cancels it, as Cancel does. A native listener on the form
- * itself: a Select's list is portalled out of the form's DOM, so its own
- * Escape closes the list and never reaches here.
- */
 function useEscapeCancels(
   root: RefObject<HTMLFormElement | null>,
   saving: boolean,
@@ -209,59 +160,56 @@ function useEscapeCancels(
   }, [root]);
 }
 
-function openForm(captainId: string, draft: Draft): void {
-  rememberOpener(captainId);
-  patchUi(captainId, { confirm: null });
-  setForm(captainId, { draft, focus: { field: "name", start: null, end: null } });
-}
-
-function makeDraft(source?: { routine: RoutineView } | { preset?: RoutinePreset }): Draft {
+function draftScheduleFields(
+  routine: RoutineView | null,
+  preset: RoutinePreset | undefined,
+): Pick<Draft, "preset" | "cron" | "timezone" | "at" | "atMs"> {
   const defaultCron = PRESET_CRONS[0] as string;
-  const isEdit = source !== undefined && "routine" in source;
-  const routine = isEdit ? source.routine : null;
-  const preset = !isEdit ? source?.preset : undefined;
-  const base = {
-    key: ++draftKeys,
-    routineId: routine?.id ?? null,
-    updatedAt: routine?.updatedAt ?? null,
-    name: routine?.name ?? preset?.name ?? "",
-    instruction: routine?.instruction ?? preset?.instruction ?? "",
-    refusal: [] as readonly string[],
-    stale: false,
-  };
-  if (routine !== null && "at" in routine.schedule) {
+  const schedule = routine?.schedule;
+  if (schedule !== undefined && "at" in schedule) {
     return {
-      ...base,
       preset: ONCE,
       cron: defaultCron,
       timezone: browserTimezone(),
-      at: localDateTimeValue(routine.schedule.at),
-      atMs: routine.schedule.at,
+      at: localDateTimeValue(schedule.at),
+      atMs: schedule.at,
     };
   }
-  const cron =
-    routine !== null && "cron" in routine.schedule
-      ? routine.schedule.cron
-      : (preset?.cron ?? defaultCron);
+  const cron = schedule?.cron ?? preset?.cron ?? defaultCron;
   return {
-    ...base,
     preset: PRESET_CRONS.includes(cron) ? cron : CUSTOM,
     cron,
-    timezone:
-      routine !== null && "timezone" in routine.schedule
-        ? routine.schedule.timezone
-        : browserTimezone(),
+    timezone: schedule?.timezone ?? browserTimezone(),
     at: "",
     atMs: null,
   };
 }
 
+function makeDraft(source?: { routine: RoutineView } | { preset?: RoutinePreset }): Draft {
+  const routine = source !== undefined && "routine" in source ? source.routine : null;
+  const preset = source !== undefined && "preset" in source ? source.preset : undefined;
+  return {
+    key: ++draftKeys,
+    routineId: routine?.id ?? null,
+    updatedAt: routine?.updatedAt ?? null,
+    name: routine?.name ?? preset?.name ?? "",
+    instruction: routine?.instruction ?? preset?.instruction ?? "",
+    refusal: [],
+    stale: false,
+    ...draftScheduleFields(routine, preset),
+  };
+}
+
+function openForm(captainId: string, draft: Draft): void {
+  rememberOpener(captainId);
+  patchUi(captainId, { confirm: null });
+  setForm(captainId, { draft, focus: { field: "name", start: null, end: null } });
+}
 const startNew = (captainId: string, preset?: RoutinePreset) =>
   openForm(captainId, makeDraft({ preset }));
 const startEdit = (captainId: string, routine: RoutineView) =>
   openForm(captainId, makeDraft({ routine }));
 
-/** The schedule a draft names, as the server takes it. */
 function draftSchedule(draft: Draft): RoutineDraft["schedule"] {
   if (draft.preset === ONCE) {
     if (draft.atMs !== null && draft.at === localDateTimeValue(draft.atMs)) {
@@ -272,13 +220,11 @@ function draftSchedule(draft: Draft): RoutineDraft["schedule"] {
   return { cron: draft.preset === CUSTOM ? draft.cron : draft.preset, timezone: draft.timezone };
 }
 
-/** The draft's schedule in words, or why it cannot run; the server has the last word. */
 function draftWords(draft: Draft, now: number): { text: string; problem: boolean } {
   const schedule = draftSchedule(draft);
   if ("at" in schedule) {
     if (Number.isNaN(schedule.at)) return { text: "Pick a date and time", problem: true };
     const text = describeSchedule(schedule);
-    // Its own stored time: renaming a one-shot that ran keeps it as it is.
     if (schedule.at === draft.atMs && schedule.at <= now)
       return { text: `${text} · already due; pick a new time to run it again`, problem: false };
     return schedule.at <= now
@@ -287,12 +233,12 @@ function draftWords(draft: Draft, now: number): { text: string; problem: boolean
   }
   const problem = cronProblem(schedule.cron);
   if (problem !== null) return { text: `Cron ${problem}`, problem: true };
-  if (!validTimezone(schedule.timezone.trim()))
+  const zone = schedule.timezone.trim();
+  if (!validTimezone(zone))
     return { text: `Unknown time zone ${JSON.stringify(schedule.timezone)}`, problem: true };
-  return { text: `${describeCron(schedule.cron)} (${schedule.timezone.trim()})`, problem: false };
+  return { text: `${describeCron(schedule.cron)} (${zone})`, problem: false };
 }
 
-/** A time as rows show it, in the browser's zone. */
 const WHEN_FORMAT = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   month: "short",
@@ -300,16 +246,17 @@ const WHEN_FORMAT = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "2-digit",
 });
-function formatWhen(at: number): string {
-  return WHEN_FORMAT.format(new Date(at));
-}
+const formatWhen = (at: number) => WHEN_FORMAT.format(new Date(at));
+const whenOf = (routine: RoutineView) =>
+  "at" in routine.schedule ? describeSchedule(routine.schedule) : routine.when;
 
-/** The schedule in words; a one-shot in the browser's zone, as the form takes it. */
-function whenOf(routine: RoutineView): string {
-  return "at" in routine.schedule ? describeSchedule(routine.schedule) : routine.when;
-}
+const RUN_STATUS: Record<RoutineRun["status"], string> = {
+  sent: "Sent",
+  queued: "Queued behind a turn",
+  skipped: "Skipped",
+  failed: "Failed",
+};
 
-/** The newest run as the closed row's second line, or null before the first. */
 function lastRunLine(routine: RoutineView): { text: string; failed: boolean } | null {
   const run = routine.lastRun;
   if (run === null) return null;
@@ -320,13 +267,11 @@ function lastRunLine(routine: RoutineView): { text: string; failed: boolean } | 
   };
 }
 
-/** What a row's subline says, and whether its switch applies. */
 function rowState(routine: RoutineRow): {
   line: string;
   problem: boolean;
   enabled: boolean | null;
 } {
-  // A one-shot's words start "Once, …"; one that ran reads "Ran once, …".
   if (routine.done)
     return { line: whenOf(routine).replace(/^Once/u, "Ran once"), problem: false, enabled: null };
   if (routine.scheduleLoading)
@@ -341,27 +286,11 @@ function rowState(routine: RoutineRow): {
   return { line: `${whenOf(routine)}${next}`, problem: false, enabled: true };
 }
 
-const RUN_STATUS: Record<RoutineRun["status"], string> = {
-  sent: "Sent",
-  queued: "Queued behind a turn",
-  skipped: "Skipped",
-  failed: "Failed",
-};
-
-/** The Overview's controls on its 4px grid: 32px tall, 44px under a coarse pointer. */
 const CONTROL = cn(TAP, "h-8 leading-4");
-/** A Schedule option: 44px tall on a touch or compact layout. */
+const ACTION_BTN = cn(CONTROL, "px-3");
 const OPTION = "max-md:min-h-11 pointer-coarse:min-h-11";
 
-/** + in the section header: opens the form for a new routine. */
-export function NewRoutineButton({
-  captainId,
-  onOpen,
-}: {
-  captainId: string;
-  /** Expand the section, when it is collapsed. */
-  onOpen: () => void;
-}) {
+export function NewRoutineButton({ captainId, onOpen }: { captainId: string; onOpen: () => void }) {
   return (
     <Button
       type="button"
@@ -379,7 +308,6 @@ export function NewRoutineButton({
   );
 }
 
-/** The routine rows, the new-routine form above them, or the empty state. */
 export function RoutinesBody({
   captainId,
   listing,
@@ -389,23 +317,24 @@ export function RoutinesBody({
   captainId: string;
   listing: RoutinesListing;
   visible: boolean;
-  /** Read the list again, for a row whose schedule did not load. */
   onRetry: () => void;
 }) {
-  const ui = useRoutinesUi(captainId);
+  const ui = uiStore.use(captainId);
   const target = useFormTarget(captainId);
   const creating = target === NEW;
   return (
     <div className="flex min-w-0 flex-col">
       {creating ? (
-        <PresetPicker
-          captainId={captainId}
-          routines={listing.routines}
-          visible={visible}
-          onlyWhileBlank
-        />
+        <>
+          <PresetPicker
+            captainId={captainId}
+            routines={listing.routines}
+            visible={visible}
+            onlyWhileBlank
+          />
+          <RoutineForm captainId={captainId} latest={null} />
+        </>
       ) : null}
-      {creating ? <RoutineForm captainId={captainId} latest={null} /> : null}
       {listing.routines.length === 0 ? (
         creating ? null : (
           <div className="flex min-w-0 flex-col items-start gap-2 px-2 py-2">
@@ -418,7 +347,7 @@ export function RoutinesBody({
               type="button"
               size="sm"
               variant="outline"
-              className={cn(CONTROL, "gap-1 px-3")}
+              className={cn(ACTION_BTN, "gap-1")}
               onClick={() => startNew(captainId)}
             >
               <Icon name="Plus" aria-hidden className="size-4" />
@@ -445,7 +374,6 @@ export function RoutinesBody({
   );
 }
 
-/** The open form is a new routine nothing has been typed into yet. */
 const useBlankNewDraft = (captainId: string): boolean =>
   formStore.useSelect((get) => {
     const draft = get(captainId)?.draft;
@@ -457,11 +385,6 @@ const useBlankNewDraft = (captainId: string): boolean =>
     );
   });
 
-/**
- * Curated routines to start from, as cards: one fills the New routine form
- * for the user to review and save; nothing is created until Save. A preset
- * whose name a routine already has is left out.
- */
 function PresetPicker({
   captainId,
   routines,
@@ -471,7 +394,6 @@ function PresetPicker({
   captainId: string;
   routines: readonly RoutineRow[];
   visible: boolean;
-  /** Over the New routine form: gone once anything is typed, so a keystroke re-renders only this. */
   onlyWhileBlank?: boolean;
 }) {
   const blank = useBlankNewDraft(captainId);
@@ -521,7 +443,6 @@ function PresetPicker({
   );
 }
 
-/** Pause, resume, test and delete, each updating the cached list before the server replies. */
 function useRoutineAction(captainId: string) {
   return useRpcMutation({
     contract: captainContract,
@@ -536,10 +457,9 @@ function useRoutineAction(captainId: string) {
                 routine.id === routineId &&
                 routine.automation !== null &&
                 (action === "pause" || action === "resume")
-                  ? {
-                      ...routine,
+                  ? Object.assign({}, routine, {
                       automation: { ...routine.automation, enabled: action === "resume" },
-                    }
+                    })
                   : routine,
               ),
       }));
@@ -558,7 +478,6 @@ function RoutineRow({
   captainId: string;
   routine: RoutineRow;
   ui: RoutinesUi;
-  /** This routine's edit form is open. */
   editing: boolean;
   visible: boolean;
   onRetry: () => void;
@@ -577,15 +496,14 @@ function RoutineRow({
     if (error !== null) setError(null);
     if (kind === "delete") patchUi(captainId, { confirm: null, open: null });
     void action.mutate({ captainId, routineId: routine.id, action: kind }).then(
-      ({ runId }) =>
-        kind === "run" && runId !== null
-          ? patchUi(captainId, {
-              tests: {
-                ...uiStore.get(captainId).tests,
-                [routine.id]: { runId, outcome: null },
-              },
-            })
-          : undefined,
+      ({ runId }) => {
+        if (kind === "run" && runId !== null) {
+          patchUi(captainId, {
+            tests: { ...uiStore.get(captainId).tests, [routine.id]: { runId, outcome: null } },
+          });
+        }
+        return undefined;
+      },
       (failure: unknown) => setError((failure as Error).message),
     );
   };
@@ -599,7 +517,6 @@ function RoutineRow({
             aria-expanded={open}
             aria-controls={panel}
             onClick={() => {
-              // Closing a row forgets its Test request; its runs stay listed.
               const { [routine.id]: _, ...tests } = uiStore.get(captainId).tests;
               patchUi(captainId, { open: open ? null : routine.id, confirm: null, tests });
             }}
@@ -644,8 +561,6 @@ function RoutineRow({
             </span>
           </button>
         </Item>
-        {/* The track sits in a 32px cell on the Overview's grid; the switch's
-            ::after grows its hit area to that cell, and to 44px on a coarse pointer. */}
         <span className="me-1 inline-flex size-8 shrink-0 items-center justify-center self-center pointer-coarse:size-11">
           <Switch
             checked={state.enabled === true}
@@ -690,7 +605,110 @@ function RoutineRow({
   );
 }
 
-/** An opened routine: why its schedule is missing, its instruction, when it runs, its runs and actions. */
+function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="font-medium text-muted-foreground">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function RoutineActionBar({
+  captainId,
+  routine,
+  enabled,
+  confirming,
+  pending,
+  run,
+}: {
+  captainId: string;
+  routine: RoutineView;
+  enabled: boolean | null;
+  confirming: boolean;
+  pending: { action: RoutineAction } | undefined;
+  run: (action: RoutineAction) => void;
+}) {
+  if (confirming) {
+    return (
+      <fieldset
+        aria-label={`Delete ${routine.name}?`}
+        className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
+      >
+        <span className="min-w-0 text-foreground">
+          Delete this routine? Its schedule stops; the thread keeps its past runs.
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          className={ACTION_BTN}
+          onClick={() => run("delete")}
+        >
+          Delete routine
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={ACTION_BTN}
+          onClick={() => patchUi(captainId, { confirm: null })}
+        >
+          Cancel
+        </Button>
+      </fieldset>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {enabled === null ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={cn(ACTION_BTN, "gap-1")}
+          disabled={pending !== undefined}
+          onClick={() => run(enabled ? "pause" : "resume")}
+        >
+          <Icon name={enabled ? "Pause" : "Play"} aria-hidden className="size-4" />
+          {enabled ? "Pause" : "Resume"}
+        </Button>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={ACTION_BTN}
+        disabled={routine.automationId === null || pending !== undefined}
+        onClick={() => run("run")}
+      >
+        {pending?.action === "run" ? "Running…" : "Test run · starts agent"}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={cn(ACTION_BTN, "gap-1")}
+        data-routine-edit={routine.id}
+        onClick={() => startEdit(captainId, routine)}
+      >
+        <Icon name="Edit" aria-hidden className="size-4" />
+        Edit
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className={cn(ACTION_BTN, "gap-1 text-destructive hover:text-destructive")}
+        onClick={() => patchUi(captainId, { confirm: routine.id })}
+      >
+        <Icon name="Trash2" aria-hidden className="size-4" />
+        Delete
+      </Button>
+    </div>
+  );
+}
+
 function RoutineDetails({
   captainId,
   routine,
@@ -705,9 +723,7 @@ function RoutineDetails({
   captainId: string;
   routine: RoutineView;
   state: ReturnType<typeof rowState>;
-  /** Delete was pressed and waits for its confirmation. */
   confirming: boolean;
-  /** The action on its way to the server, if any. */
   pending: { action: RoutineAction } | undefined;
   test: RoutineTest | null;
   visible: boolean;
@@ -720,6 +736,9 @@ function RoutineDetails({
     input: { captainId, routineId: routine.id, limit: 5 },
     enabled: visible,
   });
+  const zone = "timezone" in routine.schedule ? routine.schedule.timezone : null;
+  const next = routine.automation?.enabled === true ? routine.automation.nextRunAt : null;
+  const when = whenOf(routine);
   return (
     <>
       {routine.automationError === null ? null : (
@@ -747,90 +766,28 @@ function RoutineDetails({
         </p>
       </Detail>
       <Detail label="When to run">
-        <WhenToRun routine={routine} />
+        <p
+          className="m-0 truncate text-foreground"
+          title={zone === null ? when : `${when} · ${zone}`}
+        >
+          {when}
+          {zone === null ? null : <span className="text-muted-foreground"> · {zone}</span>}
+        </p>
+        {next === null ? null : (
+          <p className="m-0 truncate text-muted-foreground">Next run {formatWhen(next)}</p>
+        )}
       </Detail>
       <Detail label="Last runs">
         <RoutineRuns runs={runs} />
       </Detail>
-      {confirming ? (
-        <fieldset
-          aria-label={`Delete ${routine.name}?`}
-          className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
-        >
-          <span className="min-w-0 text-foreground">
-            Delete this routine? Its schedule stops; the thread keeps its past runs.
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="destructive"
-            className={cn(CONTROL, "px-3")}
-            onClick={() => run("delete")}
-          >
-            Delete routine
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={cn(CONTROL, "px-3")}
-            onClick={() => patchUi(captainId, { confirm: null })}
-          >
-            Cancel
-          </Button>
-        </fieldset>
-      ) : (
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {state.enabled === null ? null : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={cn(CONTROL, "gap-1 px-3")}
-              disabled={pending !== undefined}
-              onClick={() => run(state.enabled === true ? "pause" : "resume")}
-            >
-              <Icon
-                name={state.enabled === true ? "Pause" : "Play"}
-                aria-hidden
-                className="size-4"
-              />
-              {state.enabled === true ? "Pause" : "Resume"}
-            </Button>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={cn(CONTROL, "px-3")}
-            disabled={routine.automationId === null || pending !== undefined}
-            onClick={() => run("run")}
-          >
-            {pending?.action === "run" ? "Running…" : "Test run · starts agent"}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={cn(CONTROL, "gap-1 px-3")}
-            data-routine-edit={routine.id}
-            onClick={() => startEdit(captainId, routine)}
-          >
-            <Icon name="Edit" aria-hidden className="size-4" />
-            Edit
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={cn(CONTROL, "gap-1 px-3 text-destructive hover:text-destructive")}
-            onClick={() => patchUi(captainId, { confirm: routine.id })}
-          >
-            <Icon name="Trash2" aria-hidden className="size-4" />
-            Delete
-          </Button>
-        </div>
-      )}
+      <RoutineActionBar
+        captainId={captainId}
+        routine={routine}
+        enabled={state.enabled}
+        confirming={confirming}
+        pending={pending}
+        run={run}
+      />
       {test === null ? null : (
         <TestOutcome captainId={captainId} routineId={routine.id} test={test} visible={visible} />
       )}
@@ -838,60 +795,6 @@ function RoutineDetails({
   );
 }
 
-/** An opened routine's schedule and next run, each one line with its whole text in its tooltip. */
-function WhenToRun({ routine }: { routine: RoutineView }) {
-  const zone = "timezone" in routine.schedule ? routine.schedule.timezone : null;
-  const next = routine.automation?.enabled === true ? routine.automation.nextRunAt : null;
-  const when = whenOf(routine);
-  return (
-    <>
-      <p
-        className="m-0 truncate text-foreground"
-        title={zone === null ? when : `${when} · ${zone}`}
-      >
-        {when}
-        {zone === null ? null : <span className="text-muted-foreground"> · {zone}</span>}
-      </p>
-      {next === null ? null : (
-        <p className="m-0 truncate text-muted-foreground">Next run {formatWhen(next)}</p>
-      )}
-    </>
-  );
-}
-
-/** The draft's schedule in words: a label, on one line; a problem is a sentence, so it wraps. */
-function RoutineWords({ words }: { words: { text: string; problem: boolean } }) {
-  return words.problem ? (
-    <output
-      aria-live="polite"
-      data-testid="captain-routine-words"
-      data-captain-prose=""
-      className="block min-w-0 break-words text-destructive"
-    >
-      {words.text}
-    </output>
-  ) : (
-    <output
-      aria-live="polite"
-      data-testid="captain-routine-words"
-      title={`When to run · ${words.text}`}
-      className="block min-w-0 truncate text-foreground"
-    >
-      When to run · {words.text}
-    </output>
-  );
-}
-
-function Detail({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="font-medium text-muted-foreground">{label}</span>
-      {children}
-    </div>
-  );
-}
-
-/** An opened routine's last five runs, newest first, each one line with its whole text in its tooltip. */
 function RoutineRuns({
   runs,
 }: {
@@ -911,8 +814,7 @@ function RoutineRuns({
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Last runs">
       {runs.data.runs.map((run) => {
-        const reason = run.reason === null ? "" : `: ${run.reason}`;
-        const text = `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${reason}`;
+        const text = `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${run.reason === null ? "" : `: ${run.reason}`}`;
         return (
           <li
             key={run.id}
@@ -937,10 +839,6 @@ const TEST_OUTCOME: Record<RoutineRun["status"], string> = {
   failed: "Test failed",
 };
 
-/**
- * What became of the panel's last Test: requested until fire records a test
- * run with the matching Automations ID, then that run's delivery state and reason.
- */
 function TestOutcome({
   captainId,
   routineId,
@@ -964,9 +862,11 @@ function TestOutcome({
     const tests = uiStore.get(captainId).tests;
     const current = tests[routineId];
     if (match === undefined || current?.runId !== runId || current.outcome !== null) return;
-    const { status, reason } = match;
     patchUi(captainId, {
-      tests: { ...tests, [routineId]: { runId, outcome: { status, reason } } },
+      tests: {
+        ...tests,
+        [routineId]: { runId, outcome: { status: match.status, reason: match.reason } },
+      },
     });
   }, [captainId, routineId, runId, match]);
   const run = outcome ?? match;
@@ -998,21 +898,203 @@ function allTimezones(): string[] {
   return timezones;
 }
 
-/**
- * Create or edit one routine: Name, Instruction, Schedule and Time zone, with
- * the schedule in words as it is typed and the server's reasons when a save
- * is refused. Its draft, refusal and focus live in `formStates`, so a remount
- * keeps them; a save lands only on the draft it was made from.
- */
-function RoutineForm({
-  captainId,
-  latest,
+function useDraftFocus(
+  captainId: string,
+  draft: Draft,
+  root: RefObject<HTMLFormElement | null>,
+  set: (patch: Partial<Draft>) => void,
+) {
+  useLayoutEffect(() => {
+    const focus = formStore.get(captainId)?.focus;
+    if (focus === null || focus === undefined) return;
+    const field = root.current?.querySelector<HTMLElement>(`[data-routine-field="${focus.field}"]`);
+    if (field === null || field === undefined) return;
+    field.focus();
+    if (
+      (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+      focus.start !== null &&
+      field.type !== "datetime-local"
+    ) {
+      field.setSelectionRange(focus.start, focus.end ?? focus.start);
+    }
+  }, [captainId, root]);
+
+  const keepFocus = (focus: FormState["focus"]) => {
+    const current = formStore.get(captainId);
+    if (current !== null && current.draft.key === draft.key) current.focus = focus;
+  };
+  const remember = (field: Field, element: HTMLElement) => {
+    const text =
+      element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+        ? element
+        : null;
+    let start: number | null = null;
+    let end: number | null = null;
+    try {
+      start = text?.selectionStart ?? null;
+      end = text?.selectionEnd ?? null;
+    } catch {
+      // Inputs such as datetime-local have no selection.
+    }
+    keepFocus({ field, start, end });
+  };
+  const track = (field: Field) => ({
+    "data-routine-field": field,
+    onFocus: (event: FocusEvent<HTMLElement>) => remember(field, event.currentTarget),
+    onSelect: (event: SyntheticEvent<HTMLElement>) => remember(field, event.currentTarget),
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      if (event.relatedTarget !== null && formStore.get(captainId)?.focus?.field === field)
+        keepFocus(null);
+    },
+  });
+  const bindText = (name: "name" | "instruction" | "cron" | "timezone") => ({
+    value: draft[name],
+    onChange: (event: { target: { value: string }; currentTarget: HTMLElement }) => {
+      set({ [name]: event.target.value });
+      remember(name, event.currentTarget);
+    },
+    ...track(name),
+  });
+  return { track, bindText };
+}
+
+type FocusBind = ReturnType<typeof useDraftFocus>;
+const FIELD_CLASS = cn(TAP, "h-8 text-sm");
+
+function FormField({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  return (
+    <KitField className="min-w-0 gap-1">
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      {children}
+    </KitField>
+  );
+}
+
+function ScheduleFields({
+  id,
+  draft,
+  set,
+  focus,
 }: {
-  captainId: string;
-  /** The routine as the list has it now, for Reload after a stale save; null for a new one. */
-  latest: RoutineView | null;
+  id: string;
+  draft: Draft;
+  set: (patch: Partial<Draft>) => void;
+  focus: FocusBind;
 }) {
-  const form = useForm(captainId);
+  return (
+    <>
+      <FormField id={`${id}-preset`} label="Schedule">
+        <Select
+          value={draft.preset}
+          onValueChange={(preset) =>
+            set(
+              preset === CUSTOM && PRESET_CRONS.includes(draft.preset)
+                ? { preset, cron: draft.preset }
+                : { preset },
+            )
+          }
+        >
+          <SelectTrigger id={`${id}-preset`} className={FIELD_CLASS} {...focus.track("preset")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="max-w-[min(32rem,calc(100vw-2rem))]">
+            <SelectGroup>
+              {PRESET_CRONS.map((cron) => (
+                <SelectItem key={cron} value={cron} className={OPTION}>
+                  {describeCron(cron)}
+                </SelectItem>
+              ))}
+              <SelectItem value={CUSTOM} className={OPTION}>
+                Custom cron…
+              </SelectItem>
+              <SelectItem value={ONCE} className={OPTION}>
+                Once, at a time…
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        {draft.preset === CUSTOM ? (
+          <Input
+            aria-label="Cron"
+            placeholder="0 9 * * 1-5"
+            spellCheck={false}
+            className={cn(FIELD_CLASS, "font-mono")}
+            {...focus.bindText("cron")}
+          />
+        ) : null}
+        {draft.preset === ONCE ? (
+          <Input
+            aria-label="Date and time"
+            type="datetime-local"
+            value={draft.at}
+            className={FIELD_CLASS}
+            onChange={(event) => set({ at: event.target.value })}
+            {...focus.track("at")}
+          />
+        ) : null}
+      </FormField>
+      {draft.preset === ONCE ? null : (
+        <FormField id={`${id}-timezone`} label="Time zone">
+          <Input
+            id={`${id}-timezone`}
+            list={`${id}-timezones`}
+            spellCheck={false}
+            className={FIELD_CLASS}
+            {...focus.bindText("timezone")}
+          />
+          <datalist id={`${id}-timezones`}>
+            {allTimezones().map((zone) => (
+              <option key={zone} value={zone} aria-label={zone} />
+            ))}
+          </datalist>
+        </FormField>
+      )}
+    </>
+  );
+}
+
+function DraftRefusal({
+  draft,
+  latest,
+  onReload,
+}: {
+  draft: Draft;
+  latest: RoutineView | null;
+  onReload: () => void;
+}) {
+  if (draft.refusal.length === 0) return null;
+  return (
+    <Alert variant="destructive" role="alert" aria-label="Not saved">
+      {draft.stale ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <AlertDescription className="min-w-0 break-words">
+            Not saved · changed elsewhere since you opened it
+          </AlertDescription>
+          {latest === null ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={ACTION_BTN}
+              onClick={onReload}
+            >
+              Reload
+            </Button>
+          )}
+        </div>
+      ) : (
+        draft.refusal.map((reason) => (
+          <AlertDescription key={reason} className="min-w-0 break-words">
+            Not saved · {reason}
+          </AlertDescription>
+        ))
+      )}
+    </Alert>
+  );
+}
+
+function RoutineForm({ captainId, latest }: { captainId: string; latest: RoutineView | null }) {
+  const form = formStore.use(captainId);
   if (form === null) return null;
   return <DraftForm captainId={captainId} draft={form.draft} latest={latest} />;
 }
@@ -1029,67 +1111,24 @@ function DraftForm({
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   const save = useRpcMutation({ contract: captainContract, method: "saveRoutine" });
-  // An edit answers the last refusal; until then it stays, through remounts too.
   const set = (patch: Partial<Draft>) =>
     patchDraft(captainId, draft.key, { refusal: [], stale: false, ...patch });
-  // Put focus back where it was when bb remounted the tab, caret and all.
-  useLayoutEffect(() => {
-    const focus = formStore.get(captainId)?.focus;
-    if (focus === null || focus === undefined) return;
-    const field = root.current?.querySelector<HTMLElement>(`[data-routine-field="${focus.field}"]`);
-    if (field === null || field === undefined) return;
-    field.focus();
-    if (
-      (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
-      focus.start !== null &&
-      field.type !== "datetime-local"
-    ) {
-      field.setSelectionRange(focus.start, focus.end ?? focus.start);
-    }
-  }, [captainId]);
-  /** Record the focused field without notifying: focus alone re-renders nothing. */
-  const keepFocus = (focus: FormState["focus"]) => {
-    const current = formStore.get(captainId);
-    if (current !== null && current.draft.key === draft.key) current.focus = focus;
-  };
-  const track = (field: Field) => ({
-    "data-routine-field": field,
-    onFocus: (event: FocusEvent<HTMLElement>) => remember(field, event.currentTarget),
-    onSelect: (event: SyntheticEvent<HTMLElement>) => remember(field, event.currentTarget),
-    // Focus moving to another element forgets the field; an unmount has no related target.
-    onBlur: (event: FocusEvent<HTMLElement>) => {
-      if (event.relatedTarget !== null && formStore.get(captainId)?.focus?.field === field)
-        keepFocus(null);
-    },
-  });
-  const remember = (field: Field, element: HTMLElement) => {
-    const text =
-      element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-        ? element
-        : null;
-    let start: number | null = null;
-    let end: number | null = null;
-    try {
-      start = text?.selectionStart ?? null;
-      end = text?.selectionEnd ?? null;
-    } catch {
-      // Inputs such as datetime-local have no selection.
-    }
-    keepFocus({ field, start, end });
-  };
+  const focus = useDraftFocus(captainId, draft, root, set);
   const close = () => {
     if (formStore.get(captainId)?.draft.key !== draft.key) return;
     returnFormFocus(captainId, root.current);
     setForm(captainId, null);
   };
   useEscapeCancels(root, draft.saving === true, close);
-  // When the form opened is near enough for "that time has passed".
+
   const [now] = useState(Date.now);
   const words = draftWords(draft, now);
+  const isNew = draft.routineId === null;
   const ready =
     draft.name.trim() !== "" &&
     draft.instruction.trim() !== "" &&
     !(draft.preset === ONCE && Number.isNaN(Date.parse(draft.at)));
+
   const submit = () => {
     const key = draft.key;
     const current = formStore.get(captainId)?.draft;
@@ -1108,17 +1147,19 @@ function DraftForm({
       })
       .then(
         (result) => {
-          // Only the draft this save came from: a later draft keeps its own text.
           if (formStore.get(captainId)?.draft.key !== key) return undefined;
-          if (!result.ok)
-            return patchDraft(captainId, key, {
+          if (!result.ok) {
+            patchDraft(captainId, key, {
               saving: false,
               refusal: result.blockers.map((blocker) => blocker.reason),
               stale: result.stale,
             });
+            return undefined;
+          }
           returnFormFocus(captainId, root.current);
           setForm(captainId, null);
-          return patchUi(captainId, { open: result.routine.id });
+          patchUi(captainId, { open: result.routine.id });
+          return undefined;
         },
         (failure: unknown) =>
           patchDraft(captainId, key, {
@@ -1128,6 +1169,7 @@ function DraftForm({
           }),
       );
   };
+
   const reload = () => {
     if (latest === null) return;
     setForm(captainId, {
@@ -1135,19 +1177,12 @@ function DraftForm({
       focus: { field: "name", start: null, end: null },
     });
   };
-  const bindText = (name: "name" | "instruction" | "cron" | "timezone") => ({
-    value: draft[name],
-    onChange: (event: { target: { value: string }; currentTarget: HTMLElement }) => {
-      set({ [name]: event.target.value });
-      remember(name, event.currentTarget);
-    },
-    ...track(name),
-  });
-  const field = cn(TAP, "h-8 text-sm");
+
+  const submitText = draft.saving ? "Saving…" : isNew ? "Create routine" : "Save";
   const form = (
     <form
       ref={root}
-      aria-label={draft.routineId === null ? "New routine" : `Edit ${draft.name}`}
+      aria-label={isNew ? "New routine" : `Edit ${draft.name}`}
       data-testid="captain-routine-form"
       className="flex min-w-0 flex-col gap-3 text-xs leading-4"
       onSubmit={(event) => {
@@ -1156,147 +1191,51 @@ function DraftForm({
       }}
     >
       <fieldset disabled={draft.saving} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
-        <KitField className="min-w-0 gap-1">
-          <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
+        <FormField id={`${id}-name`} label="Name">
           <Input
             id={`${id}-name`}
             maxLength={ROUTINE_NAME_MAX}
             placeholder="Stalled crew sweep"
-            className={field}
-            {...bindText("name")}
+            className={FIELD_CLASS}
+            {...focus.bindText("name")}
           />
-        </KitField>
-        <KitField className="min-w-0 gap-1">
-          <FieldLabel htmlFor={`${id}-instruction`}>Instruction</FieldLabel>
+        </FormField>
+        <FormField id={`${id}-instruction`} label="Instruction">
           <Textarea
             id={`${id}-instruction`}
             rows={4}
             maxLength={ROUTINE_INSTRUCTION_MAX}
             placeholder="What the Captain does on each run"
             className="min-h-24 resize-y text-sm"
-            {...bindText("instruction")}
+            {...focus.bindText("instruction")}
           />
           <FieldDescription className="self-end tabular-nums">
             {draft.instruction.length} / {ROUTINE_INSTRUCTION_MAX}
           </FieldDescription>
-        </KitField>
-        <KitField className="min-w-0 gap-1">
-          <FieldLabel htmlFor={`${id}-preset`}>Schedule</FieldLabel>
-          <Select
-            value={draft.preset}
-            onValueChange={(preset) =>
-              set(
-                preset === CUSTOM && PRESET_CRONS.includes(draft.preset)
-                  ? { preset, cron: draft.preset }
-                  : { preset },
-              )
-            }
-          >
-            <SelectTrigger id={`${id}-preset`} className={field} {...track("preset")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="max-w-[min(32rem,calc(100vw-2rem))]">
-              <SelectGroup>
-                {PRESET_CRONS.map((cron) => (
-                  <SelectItem key={cron} value={cron} className={OPTION}>
-                    {describeCron(cron)}
-                  </SelectItem>
-                ))}
-                <SelectItem value={CUSTOM} className={OPTION}>
-                  Custom cron…
-                </SelectItem>
-                <SelectItem value={ONCE} className={OPTION}>
-                  Once, at a time…
-                </SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          {draft.preset === CUSTOM ? (
-            <Input
-              aria-label="Cron"
-              placeholder="0 9 * * 1-5"
-              spellCheck={false}
-              className={cn(field, "font-mono")}
-              {...bindText("cron")}
-            />
-          ) : null}
-          {draft.preset === ONCE ? (
-            <Input
-              aria-label="Date and time"
-              type="datetime-local"
-              value={draft.at}
-              className={field}
-              onChange={(event) => set({ at: event.target.value })}
-              {...track("at")}
-            />
-          ) : null}
-        </KitField>
-        {draft.preset === ONCE ? null : (
-          <KitField className="min-w-0 gap-1">
-            <FieldLabel htmlFor={`${id}-timezone`}>Time zone</FieldLabel>
-            <Input
-              id={`${id}-timezone`}
-              list={`${id}-timezones`}
-              spellCheck={false}
-              className={field}
-              {...bindText("timezone")}
-            />
-            <datalist id={`${id}-timezones`}>
-              {allTimezones().map((zone) => (
-                <option key={zone} value={zone} aria-label={zone} />
-              ))}
-            </datalist>
-          </KitField>
-        )}
+        </FormField>
+        <ScheduleFields id={id} draft={draft} set={set} focus={focus} />
       </fieldset>
-      <RoutineWords words={words} />
-      {draft.refusal.length === 0 ? null : (
-        <Alert variant="destructive" role="alert" aria-label="Not saved">
-          {draft.stale ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <AlertDescription className="min-w-0 break-words">
-                Not saved · changed elsewhere since you opened it
-              </AlertDescription>
-              {latest === null ? null : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className={cn(CONTROL, "px-3")}
-                  onClick={reload}
-                >
-                  Reload
-                </Button>
-              )}
-            </div>
-          ) : (
-            draft.refusal.map((reason) => (
-              <AlertDescription key={reason} className="min-w-0 break-words">
-                Not saved · {reason}
-              </AlertDescription>
-            ))
-          )}
-        </Alert>
-      )}
+      <output
+        aria-live="polite"
+        data-testid="captain-routine-words"
+        data-captain-prose={words.problem ? "" : undefined}
+        title={words.problem ? undefined : `When to run · ${words.text}`}
+        className={cn(
+          "block min-w-0",
+          words.problem ? "break-words text-destructive" : "truncate text-foreground",
+        )}
+      >
+        {words.problem ? words.text : `When to run · ${words.text}`}
+      </output>
+      <DraftRefusal draft={draft} latest={latest} onReload={reload} />
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          className={cn(CONTROL, "px-3")}
-          disabled={!ready || draft.saving}
-        >
-          {draft.saving ? "Saving…" : draft.routineId === null ? "Create routine" : "Save"}
+        <Button type="submit" size="sm" className={ACTION_BTN} disabled={!ready || draft.saving}>
+          {submitText}
         </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className={cn(CONTROL, "px-3")}
-          onClick={close}
-        >
+        <Button type="button" size="sm" variant="ghost" className={ACTION_BTN} onClick={close}>
           Cancel
         </Button>
-        {draft.routineId === null ? (
+        {isNew ? (
           <span className="min-w-0 text-muted-foreground">
             It waits for its first time; Test run starts it now.
           </span>
@@ -1304,7 +1243,7 @@ function DraftForm({
       </div>
     </form>
   );
-  return draft.routineId === null ? (
+  return isNew ? (
     <Card size="xs" className="mx-2 my-1">
       <CardContent>{form}</CardContent>
     </Card>
