@@ -26,6 +26,20 @@ export type WorkEnvironment<Environment> =
   /** bb could not say: the read of the work environment failed. */
   | { readonly status: "failed"; readonly message: string };
 
+const READY = "ready";
+
+/**
+ * The checkout path `environment` gives `thread`, or null: the thread's own
+ * environment always stands in; a work environment only once it is ready.
+ */
+export function checkoutRoot(
+  thread: WorkingThread,
+  environment: { readonly status: string; readonly path?: unknown } | null,
+): string | null {
+  if (environment === null || typeof environment.path !== "string") return null;
+  return thread.environmentId !== null || environment.status === READY ? environment.path : null;
+}
+
 /** The id of the environment holding a thread's checkout, as far as the thread alone says: its own, else its first work environment. */
 export function checkoutEnvironmentId(thread: WorkingThread): string | null {
   return thread.environmentId ?? thread.workEnvironmentIds?.[0] ?? null;
@@ -48,5 +62,5 @@ export async function workEnvironment<Environment extends { readonly status: str
   } catch (cause) {
     return { status: "failed", message: cause instanceof Error ? cause.message : String(cause) };
   }
-  return environment.status === "ready" ? { status: "found", environment } : { status: "none" };
+  return environment.status === READY ? { status: "found", environment } : { status: "none" };
 }

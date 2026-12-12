@@ -613,7 +613,7 @@ export function Findings({ props }: { props: Props }) {
   const [mode, setMode] = usePersistedState<Mode>(`${id}:findings-mode`, files === 0 && areas ? "severity" : "file", (stored) =>
     stored === "file" || stored === "area" || stored === "severity" ? stored : null,
   );
-  const root = useWorkspaceRoot(absolute);
+  const { root, resolver } = useWorkspaceRoot(absolute);
   const paths = useMemo(() => ({ root, common }), [root, common]);
   const placeMode: Mode = files === 0 && areas ? "area" : "file";
   const groupMode: Mode = mode === "severity" ? "severity" : placeMode;
@@ -669,6 +669,7 @@ export function Findings({ props }: { props: Props }) {
 
   return (
     <ReportFrame depth={depth} label={heading}>
+      {resolver}
       <CardDepthContext value={depth + 1}>
         <ReportPathsContext value={paths}>
           <div className="flex min-w-0 flex-col gap-3">

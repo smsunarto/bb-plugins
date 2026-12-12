@@ -3,6 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { readFileSync } from "node:fs";
 import { loadGalleryVideo, loadThreadFile, loadThreadImage, MAX_DATA_BYTES, MAX_IMAGE_BYTES } from "./data-source";
 import { checkSpec } from "./fallback";
+import { previewThreadVideo } from "./video-source";
 
 const WORKSPACE = "/work/repo";
 const STORAGE = "/home/u/.bb/thread-storage/thr_1";
@@ -112,6 +113,19 @@ describe("loadThreadFile", () => {
       error: "BB couldn't read the environment this thread works in: 503 Service Unavailable",
     });
     expect(reads).toEqual([]);
+  });
+
+  it("says bb couldn't read a harness thread's work environment when previewing its video, issuing no preview", async () => {
+    const { bb } = harnessBb(async () => {
+      throw new Error("503 Service Unavailable");
+    });
+    const previews: unknown[] = [];
+    Object.assign(bb.sdk, { files: { ...bb.sdk.files, createPreview: async (args: unknown) => (previews.push(args), { baseUrl: "/p", expiresAtMs: 0 }) } });
+    expect(await previewThreadVideo(bb, "thr_1", "demo/clip.mp4")).toEqual({
+      ok: false,
+      error: "BB couldn't read the environment this thread works in: 503 Service Unavailable",
+    });
+    expect(previews).toEqual([]);
   });
 
   it("reports a missing file as a value, not a throw", async () => {

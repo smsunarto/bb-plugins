@@ -645,7 +645,7 @@ export function Tests({ props }: { props: Props }) {
     };
   }, [tests]);
   // Failure traces name absolute paths too; reading the root is one cached request per thread.
-  const root = useWorkspaceRoot(absolute || failures.length > 0);
+  const { root, resolver } = useWorkspaceRoot(absolute || failures.length > 0);
   const paths = useMemo(() => ({ root, common }), [root, common]);
 
   if (!result.ok) return <ErrorLine message={result.error} />;
@@ -667,10 +667,19 @@ export function Tests({ props }: { props: Props }) {
         </div>
       </PathsContext>
     );
-  if (depth > 0) return <div className="min-w-0 text-sm text-foreground">{body}</div>;
+  if (depth > 0)
+    return (
+      <div className="min-w-0 text-sm text-foreground">
+        {resolver}
+        {body}
+      </div>
+    );
   return (
     <CardDepthContext value={1}>
-      <section className="min-w-0 text-sm text-foreground">{body}</section>
+      <section className="min-w-0 text-sm text-foreground">
+        {resolver}
+        {body}
+      </section>
     </CardDepthContext>
   );
 }

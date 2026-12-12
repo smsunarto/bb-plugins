@@ -51,6 +51,9 @@ export async function previewThreadVideo(
         return [];
       return [{ root, file }];
     })[0];
+    // bb couldn't read the work environment a harness thread's checkout is in: say that, not that the path is out of bounds.
+    if (!found && !isStorage && roots.workspaceError !== null)
+      return { ok: false, error: roots.workspaceError };
     if (!found)
       return {
         ok: false,

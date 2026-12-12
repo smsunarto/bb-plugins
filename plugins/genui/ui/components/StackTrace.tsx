@@ -317,7 +317,7 @@ export function StackTrace({ props }: { props: Props }) {
       absolute: paths.some((path) => path.startsWith("/") || path.startsWith("file://")),
     };
   }, [trace]);
-  const root = useWorkspaceRoot(absolute);
+  const { root, resolver } = useWorkspaceRoot(absolute);
   const paths = useMemo(() => ({ root, common }), [root, common]);
   const places = useMemo(() => (trace === null ? [] : memberPlaces(trace.sections)), [trace]);
 
@@ -354,6 +354,7 @@ export function StackTrace({ props }: { props: Props }) {
   );
   return (
     <ReportFrame depth={depth} label={title ?? "Stack trace"}>
+      {resolver}
       {depth > 0 ? body : <CardDepthContext value={1}>{body}</CardDepthContext>}
     </ReportFrame>
   );

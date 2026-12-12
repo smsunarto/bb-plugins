@@ -863,7 +863,7 @@ export function Acceptance({ props }: { props: Props }) {
     () => report?.criteria.some((criterion) => [criterion.own, ...(criterion.cells ?? [])].some((check) => check.evidence.some((item) => item.kind === "file" && item.path.startsWith("/")))) ?? false,
     [report],
   );
-  const root = useWorkspaceRoot(absolute);
+  const { root, resolver } = useWorkspaceRoot(absolute);
   const paths = useMemo(() => ({ root, common: "" }), [root]);
 
   if (!read.ok) return <ErrorLine message={read.error} />;
@@ -897,6 +897,7 @@ export function Acceptance({ props }: { props: Props }) {
 
   return (
     <Frame label={label}>
+      {resolver}
       <ReportPathsContext value={paths}>
         <Heading report={data} verdict={verdict} />
         <div className="flex min-w-0 flex-col gap-1">
