@@ -102,16 +102,8 @@ export function helloResponse(): Response {
   return new Response(null, { status: 200 });
 }
 
-export function resolveAccountsSecretDir(
-  bb: Pick<BbPluginApi, "pluginId" | "server" | "storage">,
-): string {
-  const storage = bb.storage as BbPluginApi["storage"] & {
-    experimental_directory?: () => string;
-  };
-  if (typeof storage.experimental_directory === "function") {
-    return path.join(storage.experimental_directory(), "accounts");
-  }
-  return path.join(bb.server.experimental_dataDir, "plugins", bb.pluginId, "secrets", "accounts");
+export function resolveAccountsSecretDir(bb: Pick<BbPluginApi, "storage">): string {
+  return path.join(bb.storage.experimental_directory(), "accounts");
 }
 
 export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) {
@@ -150,16 +142,10 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       },
     };
     const secretDir = resolveAccountsSecretDir(bb);
-    const legacySecretDir = path.join(
-      bb.server.experimental_dataDir,
-      "plugins",
-      bb.pluginId,
-      "secrets",
-      "accounts",
+    await moveAccountSecretFiles(
+      path.join(bb.server.experimental_dataDir, "plugins", bb.pluginId, "secrets", "accounts"),
+      secretDir,
     );
-    if (legacySecretDir !== secretDir) {
-      await moveAccountSecretFiles(legacySecretDir, secretDir);
-    }
     const accounts = new AccountStore(bb.storage.kv, secretDir);
     await accounts.initialize();
     const now = options.now ?? Date.now;
