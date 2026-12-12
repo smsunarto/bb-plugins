@@ -60,7 +60,11 @@ Code or Codex sessions receive the pool route and a distinct secret token for
 their machine. Claude Code also receives `ENABLE_TOOL_SEARCH=true`, so tool
 search stays on through the pool, and
 `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1`, so Opus keeps its 1M context
-window instead of the 200k fallback for custom base URLs.
+window instead of the 200k fallback for custom base URLs. Its token is also sent
+as `x-bb-account-pool-token` through `ANTHROPIC_CUSTOM_HEADERS`, because a
+remote machine's bb proxy replaces `Authorization` with the machine's host key.
+A thread's `provider.env-resolved` diagnostics show the pool's URLs and flags
+with their values and its tokens by name only.
 Routed Claude Code also receives `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1`, so it
 neither reads nor refreshes this machine's Claude login. Features that need
 that login (Claude in Chrome, claude.ai connectors, Remote Control) stay off in
@@ -250,9 +254,9 @@ In `isolate` mode the nested server contributes empty routing variables, which
 overrides the inherited values so threads fall back to that instance's own
 accounts or to each provider's own credentials.
 
-A newer parent pool may also send its token in `ANTHROPIC_CUSTOM_HEADERS`. A
-nested server clears that variable whenever its Claude threads do not route
-through the parent: isolated, bypassed, or served by its own hub.
+A parent pool also sends its token in `ANTHROPIC_CUSTOM_HEADERS`. A nested
+server replaces it with its own hub's header while it routes Claude, and clears
+it while its Claude threads are isolated or bypassed.
 
 Proxied traffic authenticates as the parent machine's token, so `bb pool status`
 on the parent attributes it to the parent host rather than to the nested

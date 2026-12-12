@@ -1738,6 +1738,7 @@ describe("Account Pool plugin", () => {
         name: "ANTHROPIC_BASE_URL",
         value: { serverPath: "/api/v1/plugins/account-pool-plus/http" },
         reason: "Routed through the Account Pooler hub",
+        recordValue: true,
       },
       {
         name: "ANTHROPIC_AUTH_TOKEN",
@@ -1745,22 +1746,31 @@ describe("Account Pool plugin", () => {
         reason: "Account Pooler hub token for this machine",
       },
       {
+        name: "ANTHROPIC_CUSTOM_HEADERS",
+        value: `x-bb-account-pool-token: ${fixture.key}`,
+        reason:
+          "A remote machine's bb proxy replaces Authorization with its host key, so the hub reads this machine's token from its own header",
+      },
+      {
         name: "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
         value: "1",
         reason:
           "Claude Code otherwise refreshes this machine's own Claude login while routed, which can spend its single-use refresh token and sign it out",
+        recordValue: true,
       },
       {
         name: "ENABLE_TOOL_SEARCH",
         value: "true",
         reason:
           "Claude Code turns tool search off behind a custom base URL; the hub forwards tool_reference blocks",
+        recordValue: true,
       },
       {
         name: "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
         value: "1",
         reason:
           "Claude Code limits Opus to a 200k context window behind a custom base URL; the hub forwards to Anthropic's API",
+        recordValue: true,
       },
       {
         name: "BB_CLAUDE_MODELS_URL",
@@ -1769,11 +1779,13 @@ describe("Account Pool plugin", () => {
         },
         reason:
           "Claude Code lists only its cached models behind a custom base URL; bb lists the pooled accounts' models from the hub",
+        recordValue: true,
       },
       {
         name: "BB_ACCOUNT_POOL_PARENT_URL",
         value: { serverPath: "/api/v1/plugins/account-pool-plus/http" },
         reason: "Account Pooler hub for nested bb servers on this machine",
+        recordValue: true,
       },
       {
         name: "BB_ACCOUNT_POOL_PARENT_TOKEN",
@@ -1904,6 +1916,7 @@ describe("Account Pool plugin", () => {
         name: "CODEX_OPENAI_BASE_URL",
         value: { serverPath: "/api/v1/plugins/account-pool-plus/http/v1" },
         reason: "Routed through the Account Pooler hub",
+        recordValue: true,
       },
       {
         name: "CODEX_POOL_AUTH_TOKEN",
@@ -1945,6 +1958,7 @@ describe("Account Pool plugin", () => {
       value: "1",
       reason:
         "Claude Code uses a 5-minute prompt cache behind a custom base URL; subscription accounts get the 1-hour cache Claude Code uses for a direct subscription login",
+      recordValue: true,
     });
     await fixture.host.harness.behavior.callRpc("account.disable", {
       id: subscription.id,
@@ -7906,6 +7920,7 @@ describe("Account Pool nested proxy", () => {
       name,
       value: "",
       reason: "Account Pooler is isolated from the parent bb server's pool on this instance",
+      recordValue: true,
     }));
 
   it.each([
@@ -7953,11 +7968,26 @@ describe("Account Pool nested proxy", () => {
   });
 
   it.each([
-    { label: "serving through its own hub", parentMode: undefined, bypass: false },
-    { label: "isolated from the parent", parentMode: "isolate" as const, bypass: false },
-    { label: "bypassed for the thread", parentMode: undefined, bypass: true },
+    {
+      label: "serving through its own hub",
+      parentMode: undefined,
+      bypass: false,
+      expected: (token: string) => `x-bb-account-pool-token: ${token}`,
+    },
+    {
+      label: "isolated from the parent",
+      parentMode: "isolate" as const,
+      bypass: false,
+      expected: () => "",
+    },
+    {
+      label: "bypassed for the thread",
+      parentMode: undefined,
+      bypass: true,
+      expected: () => "",
+    },
   ])(
-    "clears an inherited parent pool header without contributing a token when $label",
+    "replaces an inherited parent pool header with this hub's own or clears it when $label",
     async (args) => {
       const parent = await startParent({});
       cleanups.push(parent.upstream.close);
@@ -7977,7 +8007,10 @@ describe("Account Pool nested proxy", () => {
       });
       const headers = entries.filter((entry) => entry.name === "ANTHROPIC_CUSTOM_HEADERS");
       expect(headers).toHaveLength(1);
-      expect(headers[0]?.value).toBe("");
+      const token = entries.find((entry) => entry.name === "ANTHROPIC_AUTH_TOKEN")?.value;
+      expect(headers[0]?.value).toBe(args.expected(String(token)));
+      expect(headers[0]?.value).not.toContain(PARENT_TOKEN);
+      expect(headers[0]?.recordValue).toBe(args.expected("x") === "" ? true : undefined);
     },
   );
 
@@ -8003,12 +8036,12 @@ describe("Account Pool nested proxy", () => {
     expect(envNames(entries)).toEqual([
       "ANTHROPIC_BASE_URL",
       "ANTHROPIC_AUTH_TOKEN",
+      "ANTHROPIC_CUSTOM_HEADERS",
       "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
       "ENABLE_TOOL_SEARCH",
       "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
       "BB_CLAUDE_MODELS_URL",
       "ENABLE_PROMPT_CACHING_1H",
-      "ANTHROPIC_CUSTOM_HEADERS",
       "BB_ACCOUNT_POOL_PARENT_URL",
       "BB_ACCOUNT_POOL_PARENT_TOKEN",
     ]);

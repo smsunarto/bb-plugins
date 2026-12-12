@@ -18,6 +18,10 @@ To clean up, before upgrading:
 
 If you upgraded first, the account list is already gone: look for leftover directories under `~/.bb-plugins/account-pool-plus/antigravity-profiles/` on each host and delete them.
 
+## bb version
+
+Needs bb 0.52 or later. Its provider env entries carry `recordValue` (Plugin SDK 0.6.231), which bb 0.51 rejects, failing the whole contribution. On 0.51 and earlier, use an earlier version of this plugin.
+
 ## Replacing `builtin:account-pool`
 
 BB reserves plugin ID `account-pool` for `builtin:account-pool`. Disable `builtin:account-pool` before enabling `account-pool-plus` so `bb pool` CLI commands and `claude-code`/`codex` env contributions do not collide.
@@ -38,16 +42,13 @@ Kept on purpose, unlike upstream:
   - Active means the account the next fresh request would be routed to now, computed by the router's own selection and hold logic from one quota read per account. Upstream marks every `spread` account and nothing before a first success; ours marks one account per provider, a fresh pool included, and keeps a short-held account marked because requests wait for it.
   - Active is computed only when status is read; the request path does no Active work. The settings page keeps it fresh by reading status when it opens, on account and config events, on window focus, every 30 seconds while visible and connected, and once when the connection returns.
   - To share the router with status, `select` is split into a side-effect-free `pick` and `affinityPick`, and `forward`'s hold handling into `holdStep`. Upstream changes to those parts of `hub.ts` no longer apply as patches; port them by hand.
-  - A nested server clears an inherited `ANTHROPIC_CUSTOM_HEADERS` whenever its Claude threads do not route through the parent pool, so a newer parent's pool header never reaches a hub that is not the parent.
   - Config writes run one at a time, so two overlapping saves both persist.
   - The settings page re-reads status when the config changes elsewhere, keeps an unrelated invalid draft and its error when another setting saves, and keeps a status cache written before `active` existed.
   - Status reads run one at a time: refreshes within 150 ms share one read, an event during a read queues one follow-up read after it, and focus or the 30-second poll is skipped while a read is in flight or the page is hidden, offline or reconnecting. A returning connection reads once. After the page closes, nothing starts a read and no reply touches the page or its saved copy.
 
 Upstream changes skipped in the 2026-12-06 sync:
 
-- `f463e0ff4` (`recordValue` on provider env entries): bb 0.51.0 validates env entries strictly and would reject the whole contribution. Port it once live bb runs Plugin SDK 0.6.231 or later.
 - `69a71af6d` settings layout rework (Configuration card, core `ChoiceDropdownSetting`, settings list rows): its features are ported into our layout instead.
-- `4f4b79007` (hub token in `ANTHROPIC_CUSTOM_HEADERS`), held: bb 0.51.0 records plugin env values verbatim in a thread's `provider.env-resolved` diagnostics, so the header would put one more copy of the reusable machine token there. Port it with `f463e0ff4` once core masks plugin env values. Stock bb 0.51.0 does not need it: the remote machine-auth proxy that replaces `Authorization` with the host key arrived after the 0.51.0 tag (`40401e074`, on `main` and nightly), so remote Claude Code still reaches the hub with `ANTHROPIC_AUTH_TOKEN`. On a bb build with that proxy, remote Claude requests fail with `401` until this commit is ported, and remote Claude model listing also needs upstream's `provider-claude-code` change from the same commit. The token in `ANTHROPIC_AUTH_TOKEN`, `CODEX_POOL_AUTH_TOKEN` and `BB_ACCOUNT_POOL_PARENT_TOKEN` is already recorded that way on 0.51.0; `bb pool token rotate` replaces a token that reached a transcript.
 - `63f6613fc` (input focus ring), partly ported: its change to bb's shared `Input` does not apply to our `@bb-plugins/ui` inputs; its 4px gutter around the dialog's scroll body is ported, so the kit's outer focus rings are not clipped.
 - Upstream's `app.test.tsx` changes (`69a71af6d` rewrites for its layout, `b007ffd18` deletions); our app tests cover our layout. `b007ffd18`'s deletions in `src/` tests are ported.
 - Dependency bumps (`ccbc3ae96`, `bf0a42259`, `d14447c92`, `fc1ae5b3d`) and `a8786f510` (we already use the repository's temp-dir test setup).
