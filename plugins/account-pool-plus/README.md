@@ -31,7 +31,7 @@ BB reserves plugin ID `account-pool` for `builtin:account-pool`. Disable `builti
 Upstream is bb's built-in Account Pooler, [`get-bb/bb` `plugins/account-pool`](https://github.com/get-bb/bb/tree/main/plugins/account-pool).
 
 - **Forked from** `65477919199db8e37ec95e0e86b4efc7d69e72b0` (2026-11-25). The fork commit did not record it; it is the upstream tree closest to the first fork commit.
-- **Last synced** at `b007ffd1864ca7d877c79addbd0f910a79862e44` (2026-12-05), the newest commit touching `plugins/account-pool` on `main` on 2026-12-06. bb 0.51.0 (`desktop-v0.51.0`) ships the plugin as of `a625bfb6b`; this sync goes past it to `main`.
+- **Last synced** at `desktop-v0.52.0` (`d7a3c5d71`, 2026-12-10): the 2026-12-06 sync at `b007ffd18` on `main`, plus `4f4b79007`, `f463e0ff4`, `1167184084` and `003f06633c`, the account-pool commits that sync held or that landed before the tag (BBP-354).
 
 Kept on purpose, unlike upstream:
 
@@ -60,3 +60,7 @@ Known upstream issues, present the same way on `get-bb/bb` `main` at `b007ffd18`
 - `hub.ts`: retry availability ignores the per-provider transport backoff, so it reports ready while forwarding still returns 502 during the backoff.
 - `hub.ts`: non-`stay` account selection reads each account's quota from SQLite inside the sort comparator, on every forwarded request.
 - `hub.ts`: when one over-threshold account recovers, the request still waits for the other accounts' serial usage checks on the forwarding path.
+
+Known upstream issue added at `desktop-v0.52.0`:
+
+- Settings lists a plugin route token (`plugin-<id>`, from `account-pool.v1.route`) beside the machine tokens with a Rotate button, but `token.rotate` accepts only machines, so rotating it fails with "Machine plugin-<id> does not exist."

@@ -17,6 +17,7 @@ import {
   type HubTokenSummary,
   type PoolProvider,
 } from "./contracts.js";
+import { isPluginPrincipal, pluginIdOf } from "./plugin-principal.js";
 
 const ACCOUNTS_KEY = "accounts:v1";
 const ACCOUNT_LAST_USED_PERSIST_MS = 60 * 1_000;
@@ -467,12 +468,26 @@ export class HubTokenStore {
       .sort((left, right) => left.hostId.localeCompare(right.hostId));
   }
 
+  /** Removes machine tokens for hosts no longer enrolled; plugin tokens are left alone. */
   async prune(hostIds: readonly string[]): Promise<void> {
-    await this.initialize();
     const enrolled = new Set(hostIds);
-    const stale = [...this.tokens.keys()].filter((hostId) => !enrolled.has(hostId));
+    await this.pruneWhere((principal) => !isPluginPrincipal(principal) && !enrolled.has(principal));
+  }
+
+  /** Removes the tokens of plugins that are no longer installed. */
+  async prunePlugins(pluginIds: readonly string[]): Promise<void> {
+    const installed = new Set(pluginIds);
+    await this.pruneWhere((principal) => {
+      const pluginId = pluginIdOf(principal);
+      return pluginId !== null && !installed.has(pluginId);
+    });
+  }
+
+  private async pruneWhere(stale: (principal: string) => boolean): Promise<void> {
+    await this.initialize();
+    const pruned = [...this.tokens.keys()].filter(stale);
     await Promise.all(
-      stale.map((hostId) =>
+      pruned.map((hostId) =>
         this.serialized(hostId, async () => {
           await fs.rm(this.tokenPath(hostId), { force: true });
           this.tokens.delete(hostId);

@@ -30,6 +30,11 @@ import {
   type ParentPool,
 } from "./parent-pool.js";
 import { createHub } from "./hub.js";
+import {
+  createPluginRouteHandler,
+  pluginRouteContract,
+  pluginRouteMethod,
+} from "./plugin-route.js";
 import { PoolOperations } from "./operations.js";
 import { accountPoolRpcContract, createRpcHandlers } from "./rpc.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
@@ -67,6 +72,10 @@ const DISPOSE_INSPECTION_TIMEOUT_MS = 2_000;
 const DISPOSE_INSPECTION_TIMEOUT = Symbol("dispose-inspection-timeout");
 const HUB_BASE_PATH = "/api/v1/plugins/account-pool-plus/http";
 const CLAUDE_MODELS_ROUTE = "/claude/v1/models";
+const PLUGIN_ROUTE_PATH: Record<PoolProvider, string> = {
+  claude: "",
+  codex: "/v1",
+};
 
 const PROVIDER_ROUTING_ENV: Record<PoolProvider, readonly string[]> = {
   claude: [
@@ -158,6 +167,8 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
+    const installedPlugins = await bb.sdk.plugins.list();
+    await hubTokens.prunePlugins(installedPlugins.plugins.map((plugin) => plugin.id));
     const routing = new RoutingStore(bb.storage.kv, now);
     const parentPool = readParentPool(options.env ?? process.env);
     const proxyingParent = (): ParentPool | null =>
@@ -300,6 +311,22 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       }
       return operations.hasUsableEnabledAccount(provider);
     };
+    bb.rpc.register(
+      pluginRouteContract,
+      {
+        [pluginRouteMethod]: createPluginRouteHandler({
+          canServe,
+          baseUrl: (provider) =>
+            `${bb.server.loopbackBaseUrl}${HUB_BASE_PATH}${PLUGIN_ROUTE_PATH[provider]}`,
+          tokenFor: (principal) => hubTokens.forHost(principal),
+        }),
+      },
+      {
+        experimental_discoverable: true,
+        experimental_description:
+          "Account Pooler+ routes for plugins that call a provider's model API from inside the bb server.",
+      },
+    );
     const markerEntries = (token: string): PoolEnvEntry[] => [
       {
         name: PARENT_URL_ENV,
