@@ -23,7 +23,28 @@ const thread = {
     providerId: "local",
     workspaceDisplayKind: null,
   },
-  host: { id: "host_mac", name: "Scott's MacBook Pro" },
+  host: { id: "host_mac", name: "Scott's MacBook Pro", experimental_icon: "MachineLaptopApple" },
+  experimental_workEnvironmentIds: [],
+};
+
+/** A bb harness thread: it runs on the bb server in no environment and works in a linked one. */
+const harnessThread = {
+  id: "thr_harness",
+  projectId: "proj_1",
+  environment: null,
+  host: null,
+  experimental_workEnvironmentIds: ["env_work"],
+};
+
+const workEnvironment = {
+  status: "ready",
+  environment: {
+    id: "env_work",
+    path: "/home/scott/git/bb-plugins",
+    isWorktree: true,
+    unavailableLabel: null,
+    host: { id: "host_pc", name: "Dev PC", icon: "MachineDesktopLinux" },
+  },
 };
 
 type Scripts = Array<{ id: string; name: string; command: string }>;
@@ -35,6 +56,11 @@ type Scripts = Array<{ id: string; name: string; command: string }>;
 async function renderWorkspace(
   scripts: Scripts | Error = [],
   saved: (input: unknown) => Scripts = () => [],
+  {
+    shown = thread as object & { id: string; projectId: string },
+    extra = [] as object[],
+    work = workEnvironment as object,
+  } = {},
 ) {
   queryClient.clear();
   const app = await loadPluginApp(() => import("../src/app/app.tsx"));
@@ -46,11 +72,12 @@ async function renderWorkspace(
     throw new Error("Workspace rows must not query Git");
   });
   const save = mock(async (input: unknown) => ({ scripts: saved(input) }));
+  const projectGet = mock(async (_args: unknown) => ({ id: "proj_1", name: "bb-plugins" }));
   const props = {
-    threadId: thread.id,
-    projectId: thread.projectId,
+    threadId: shown.id,
+    projectId: shown.projectId,
     // bb hands rows only the environment id.
-    environment: { id: thread.environment.id },
+    environment: shown === thread ? { id: thread.environment.id } : null,
   };
   const Host = ({ rows = true }: { rows?: boolean }) =>
     createElement(
@@ -64,12 +91,18 @@ async function renderWorkspace(
     {},
     {
       pluginId: "kitchen-sink",
+      // A project-scoped read: bb returns the project's threads and no projects.
       sidebarThreads: {
         status: "ready",
-        threads: [thread] as never,
-        projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
+        threads: [thread, harnessThread, ...extra] as never,
+        projects: [],
       },
-      sdk: { plugins: { callRpc: gitRead }, terminals: { create: create as never } },
+      environments: { env_work: work } as never,
+      sdk: {
+        plugins: { callRpc: gitRead },
+        terminals: { create: create as never },
+        projects: { get: projectGet as never },
+      },
       rpc: {
         projectScripts: () => {
           if (scripts instanceof Error) throw scripts;
@@ -80,7 +113,7 @@ async function renderWorkspace(
     },
   );
   const showRows = (rows: boolean) => slot.rerender(createElement(Host, { rows }));
-  return { slot, create, gitRead, save, showRows };
+  return { slot, create, gitRead, save, showRows, projectGet };
 }
 
 /**
@@ -105,6 +138,64 @@ test("workspace rows retain machine and scripts without Git reads or actions", a
   slot.unmount();
 });
 
+test("the machine row draws bb's icon for the thread's machine", async () => {
+  const { slot } = await renderWorkspace();
+  const row = slot.getByText("Scott's MacBook Pro").closest("[data-icon]");
+  expect(row?.getAttribute("data-icon")).toBe("MachineLaptopApple");
+  slot.unmount();
+});
+
+test("a harness thread shows the machine of the environment it works in", async () => {
+  const { slot, create } = await renderWorkspace([], undefined, { shown: harnessThread });
+  expect(slot.queryByText("No machine")).toBeNull();
+  const row = slot.getByText("Dev PC").closest("[data-icon]");
+  expect(row?.getAttribute("data-icon")).toBe("MachineDesktopLinux");
+  expect(row?.getAttribute("title")).toBe("/home/scott/git/bb-plugins");
+  openMenu(slot.getByRole("button", { name: "Checkout actions" }));
+  fireEvent.click(await slot.findByText("Open terminal"));
+  await waitFor(() => expect(create).toHaveBeenCalled());
+  // bb refuses a thread terminal that links several environments until one is named.
+  expect(create.mock.calls[0]?.[0]).toMatchObject({
+    scope: { kind: "thread", threadId: "thr_harness", environmentId: "env_work" },
+  });
+  slot.unmount();
+});
+
+test("a harness thread holds a loading row, not No machine, while its checkout loads", async () => {
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    work: { status: "loading", environment: null },
+  });
+  // bb's loading label shows its text only after a delay; the row is busy at once.
+  expect(slot.container.querySelector("[aria-busy=true]")).toBeTruthy();
+  expect(slot.queryByText("No machine")).toBeNull();
+  slot.unmount();
+});
+
+test("a harness thread's unavailable checkout names its machine without actions", async () => {
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    work: {
+      ...workEnvironment,
+      environment: { ...workEnvironment.environment, unavailableLabel: "Offline" },
+    },
+  });
+  expect(slot.getByText("Dev PC")).toBeTruthy();
+  expect(slot.queryByRole("button", { name: "Checkout actions" })).toBeNull();
+  expect(slot.queryByText("Add project script")).toBeNull();
+  slot.unmount();
+});
+
+test("a thread with no environment yet keeps the machine bb plans to run it on", async () => {
+  const scheduled = { ...harnessThread, id: "thr_scheduled", host: thread.host };
+  scheduled.experimental_workEnvironmentIds = [];
+  const { slot } = await renderWorkspace([], undefined, { shown: scheduled, extra: [scheduled] });
+  const row = slot.getByText("Scott's MacBook Pro").closest("[data-icon]");
+  expect(row?.getAttribute("data-icon")).toBe("MachineLaptopApple");
+  expect(slot.queryByRole("button", { name: "Checkout actions" })).toBeNull();
+  slot.unmount();
+});
+
 test("a saved script still runs in the owning thread's terminal", async () => {
   const { slot, create } = await renderWorkspace([
     { id: "s1", name: "Dev server", command: "bun run dev" },
@@ -115,6 +206,8 @@ test("a saved script still runs in the owning thread's terminal", async () => {
     scope: { kind: "thread", threadId: "thr_1" },
     start: { mode: "command", command: "bun run dev" },
   });
+  // A thread with its own environment lets bb pick it.
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty("scope.environmentId");
   slot.unmount();
 });
 
@@ -127,9 +220,12 @@ test("failed script reads offer retry without an empty-list edit action", async 
 });
 
 test("the script editor and its draft outlive the rows that opened it", async () => {
-  const { slot, showRows, save } = await renderWorkspace();
+  const { slot, showRows, save, projectGet } = await renderWorkspace();
   fireEvent.click(await slot.findByText("Add project script"));
   const name = await slot.findByRole("textbox", { name: "Name" });
+  // The scoped thread list carries no projects, so the editor asks bb for the name.
+  expect(await slot.findByText(/Saved for every thread in bb-plugins/)).toBeTruthy();
+  expect(projectGet).toHaveBeenCalledWith({ projectId: "proj_1" });
   fireEvent.change(name, { target: { value: "Dev server" } });
   fireEvent.change(slot.getByRole("textbox", { name: "Command" }), {
     target: { value: "bun run dev" },
