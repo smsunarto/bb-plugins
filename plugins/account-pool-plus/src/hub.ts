@@ -1615,21 +1615,17 @@ export class AccountPoolHub {
       const quota = this.options.quotas.get(account.id);
       if (quota.error !== null) continue;
       usable += 1;
-      // A usage restriction with a known reset counts like an exhausted window ending then.
-      const restricted = isUsageRestricted(quota, now);
-      const restrictedUntil = restricted ? (quota.usageRestriction?.resetAt ?? null) : now;
-      if (restrictedUntil === null) {
-        unknown = true;
-        continue;
-      }
-      const exhausted = isQuotaExhausted(quota, family, now) && !hasExtraUsage(quota);
-      if (!exhausted && !restricted) quotaExhausted = false;
+      // Extra usage covers exhausted windows but not a usage restriction.
+      const exhausted =
+        isUsageRestricted(quota, now) ||
+        (isQuotaExhausted(quota, family, now) && !hasExtraUsage(quota));
+      if (!exhausted) quotaExhausted = false;
       const resetAt = exhausted ? blockingResetAt(quota, family, now) : now;
       if (resetAt === null) {
         unknown = true;
         continue;
       }
-      const availableAt = Math.max(resetAt, restrictedUntil, quota.heldUntil ?? 0);
+      const availableAt = Math.max(resetAt, quota.heldUntil ?? 0);
       if (availableAt <= now) {
         return { availability: { kind: "ready" }, quotaExhausted: false };
       }

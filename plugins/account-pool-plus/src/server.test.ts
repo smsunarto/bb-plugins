@@ -7199,9 +7199,20 @@ describe("sequential pool recovery", () => {
     },
   );
 
-  it("returns Codex usage_limit_reached with the spending cap's reset when no window is available", async () => {
+  it.each([
+    {
+      label: "the spending cap's reset when no window is available",
+      windowResetIn: null,
+      retryAfter: 600,
+    },
+    {
+      label: "the later exhausted window's reset when it outlasts the spending cap",
+      windowResetIn: 3600,
+      retryAfter: 3600,
+    },
+  ])("returns Codex usage_limit_reached with $label", async ({ windowResetIn, retryAfter }) => {
     const now = 1_800_000_000_000;
-    const resetAt = now + 10 * 60 * 1_000;
+    const capResetAt = now + 600 * 1_000;
     let calls = 0;
     const fixture = await createFixture({
       upstreamUrl: "https://upstream.example",
@@ -7221,11 +7232,19 @@ describe("sequential pool recovery", () => {
         fetch: async (input) => {
           if (new URL(String(input)).pathname === "/usage")
             return Response.json({
-              rate_limit: {},
-              credits: funded,
+              rate_limit:
+                windowResetIn === null
+                  ? {}
+                  : {
+                      primary_window: {
+                        used_percent: 100,
+                        reset_at: (now + windowResetIn * 1_000) / 1_000,
+                      },
+                    },
+              credits: windowResetIn === null ? funded : depleted,
               spend_control: {
                 reached: true,
-                individual_limit: { remaining_percent: 0, reset_at: resetAt / 1_000 },
+                individual_limit: { remaining_percent: 0, reset_at: capResetAt / 1_000 },
               },
             });
           calls++;
@@ -7238,9 +7257,9 @@ describe("sequential pool recovery", () => {
       body: "{}",
     });
     expect(response.status).toBe(429);
-    expect(response.headers.get("retry-after")).toBe("600");
+    expect(response.headers.get("retry-after")).toBe(String(retryAfter));
     expect(await response.json()).toMatchObject({
-      error: { type: "usage_limit_reached", resets_at: resetAt / 1_000 },
+      error: { type: "usage_limit_reached", resets_at: now / 1_000 + retryAfter },
     });
     expect(calls).toBe(0);
   });

@@ -198,8 +198,13 @@ export function blockingResetAt(
   family: ModelFamily | null,
   now: number,
 ): number | null {
-  if (isUsageRestricted(quota, now)) return quota.usageRestriction?.resetAt ?? null;
+  // The account recovers only when every blocker has cleared: the latest known reset wins, and
+  // any blocker without a known reset makes the recovery time unknown.
   let latest: number | null = null;
+  if (isUsageRestricted(quota, now)) {
+    latest = quota.usageRestriction?.resetAt ?? null;
+    if (latest === null) return null;
+  }
   for (const window of quotaWindows(quota, family)) {
     if (!isRefusedWindow(window, now)) continue;
     if (window.resetAt === null) return null;
