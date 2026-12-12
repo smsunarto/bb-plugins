@@ -16,7 +16,6 @@ const { banner } = await loadCaptainSlots();
 afterEach(cleanupBannerTest);
 
 const NOW = Date.now();
-/** What the user types into the secret box; it must reach only the secret request. */
 const VALUE = "cvx-deploy-SENTINEL-9f3a71";
 
 const STEPS: Step[] = [
@@ -56,21 +55,33 @@ const secretRequest: BlockedItem = makeBlocked({
     path: "/repo/.env.local",
     count: 1,
   },
-  // Bound to step 4 of a7, so the crew read folds it into the step.
   claim: { askId: "a7", step: 3 },
   task: "GAMESTUDIO-37",
   since: NOW - 30_000,
 });
 
+const otherRequest: BlockedItem = {
+  ...secretRequest,
+  key: "blocked:pint_other",
+  threadId: "thr_other",
+  task: "GAMESTUDIO-40",
+  claim: null,
+};
+
 type MoveInput = { at: number; mark?: { index: number; outcome: { kind: string } } };
 
-/** Step 4 of a7 bound on the server to `pint_key` in the crew thread. */
 const BINDING = {
   threadId: "thr_crew",
   interaction: "pint_key",
   host: "Dev PC",
   path: "/home/u/game-studio/.env.local",
 };
+const DONE_THREE = [
+  { kind: "opened" },
+  { kind: "done" },
+  { kind: "chose", option: "EU" },
+  null,
+] as StepProgress["outcomes"];
 const boundAt = (at: number, outcomes: StepProgress["outcomes"] = [null, null, null, null]) =>
   ({ at, outcomes, bindings: [null, null, null, BINDING] }) satisfies StepProgress;
 const state = (status: SecretStepState["status"], interaction = "pint_key"): SecretStepState => ({
@@ -81,11 +92,6 @@ const state = (status: SecretStepState["status"], interaction = "pint_key"): Sec
   status,
 });
 
-/**
- * The banner over a fake server. `server.secretSteps` is what the crew read
- * says of each bound step, and `server.progress` the ask's saved progress;
- * a test changes them as the server would, then refetches.
- */
 function render(
   item: AskItem,
   crew: QueueItem[] = [],
@@ -96,7 +102,6 @@ function render(
     progress: item.stepProgress ?? { at: 0, outcomes: STEPS.map(() => null) },
     secretSteps: options.secretSteps ?? ([] as SecretStepState[]),
     crew,
-    /** What the server does once the bound request is submitted: it reads it sent. */
     onRespond: () => {},
   };
   const { slot, calls, of } = renderCaptainBanner(banner, {
@@ -124,11 +129,19 @@ function render(
       },
     } as never,
   });
-  return { slot, calls, responds, server, of };
+  const inputsOf = (method: string) => of(method).map((call) => call.input);
+  return { slot, calls, responds, server, of, inputsOf };
 }
 
-/** The server reading the bound request submitted: the step's outcome and the crew read say sent. */
-function readsSent(server: ReturnType<typeof render>["server"]) {
+type Rendered = ReturnType<typeof render>;
+
+const renderSecret = (
+  status: SecretStepState["status"] = "pending",
+  outcomes: StepProgress["outcomes"] = DONE_THREE,
+  crew: QueueItem[] = [secretRequest],
+) => render(stepsAsk(boundAt(3, outcomes)), crew, { secretSteps: [state(status)] });
+
+function readsSent(server: Rendered["server"]) {
   const outcomes = [...server.progress.outcomes];
   outcomes[3] = { kind: "sent" };
   server.progress = { ...server.progress, outcomes };
@@ -139,14 +152,22 @@ function readsSent(server: ReturnType<typeof render>["server"]) {
 const SENT_LINE =
   "Handed CONVEX_DEPLOY_KEY to its secret request. The agent that ran the request confirms the write to .env.local.";
 
-/** Select the steps ask's tab once the queue has rendered it. */
-function openAskTab(slot: ReturnType<typeof render>["slot"]): void {
+const secretInput = (slot: Rendered["slot"]) =>
+  slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement;
+const openAskTab = (slot: Rendered["slot"]) =>
   slot.getByRole("tab", { name: /Set up the Convex/u }).click();
+
+async function fillAndSend(slot: Rendered["slot"], focusSend = false) {
+  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
+  fireEvent.change(box, { target: { value: VALUE } });
+  const send = slot.getByRole("button", { name: /Send to secret request/u });
+  if (focusSend) act(() => send.focus());
+  act(() => send.click());
 }
 
 test("one step at a time: Next unlocks once the step is done, and Back returns", async () => {
   const opened = vi.spyOn(window, "open").mockReturnValue({ opener: window } as unknown as Window);
-  const { slot, of } = render(stepsAsk());
+  const { slot, inputsOf } = render(stepsAsk());
   await slot.findByText("Step 1 of 4");
   expect(slot.getByText("Sign in to the Convex dashboard")).toBeDefined();
   expect(slot.queryByText("Create a project named game-studio")).toBeNull();
@@ -156,7 +177,7 @@ test("one step at a time: Next unlocks once the step is done, and Back returns",
 
   act(() => slot.getByRole("button", { name: /Open dashboard/u }).click());
   await waitFor(() =>
-    expect(of("moveSteps").map((call) => call.input)).toEqual([
+    expect(inputsOf("moveSteps")).toEqual([
       { askId: "a7", at: 0, mark: { index: 0, outcome: { kind: "opened" } } },
     ]),
   );
@@ -166,7 +187,6 @@ test("one step at a time: Next unlocks once the step is done, and Back returns",
   act(() => next.click());
   await slot.findByText("Step 2 of 4");
   expect(slot.getByText("Create a project named game-studio")).toBeDefined();
-  // Focus moves to the new step's title, so a screen reader hears it.
   await waitFor(() =>
     expect(document.activeElement?.textContent).toBe("Create a project named game-studio"),
   );
@@ -178,18 +198,18 @@ test("one step at a time: Next unlocks once the step is done, and Back returns",
 
 test("a blocked pop-up does not mark the step opened: the user opens the link and confirms", async () => {
   const opened = vi.spyOn(window, "open").mockReturnValue(null);
-  const { slot, of } = render(stepsAsk());
+  const { slot, inputsOf } = render(stepsAsk());
   const open = await slot.findByRole("button", { name: /Open dashboard/u });
   act(() => open.click());
   await slot.findByText("Pop-up blocked.");
   const link = slot.getByRole("link", { name: "Open dashboard.example.dev" }) as HTMLAnchorElement;
   expect(link.href).toBe("https://dashboard.example.dev/login");
   expect(link.rel).toBe("noopener noreferrer");
-  expect(of("moveSteps")).toEqual([]);
+  expect(inputsOf("moveSteps")).toEqual([]);
   expect((slot.getByRole("button", { name: /Next/u }) as HTMLButtonElement).disabled).toBe(true);
   act(() => slot.getByRole("button", { name: "Done" }).click());
   await waitFor(() =>
-    expect(of("moveSteps").map((call) => call.input)).toEqual([
+    expect(inputsOf("moveSteps")).toEqual([
       { askId: "a7", at: 0, mark: { index: 0, outcome: { kind: "done" } } },
     ]),
   );
@@ -198,21 +218,14 @@ test("a blocked pop-up does not mark the step opened: the user opens the link an
 });
 
 test("after Send, focus the user moved elsewhere stays there when the step reads sent", async () => {
-  const { slot, server } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("pending")],
-  });
+  const { slot, server } = renderSecret("pending");
   const elsewhere = document.createElement("textarea");
   document.body.append(elsewhere);
   server.onRespond = () => {
-    // The user goes on typing in the composer before the server reads the request.
     elsewhere.focus();
     readsSent(server);
   };
-  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
-  fireEvent.change(box, { target: { value: VALUE } });
-  const send = slot.getByRole("button", { name: /Send to secret request/u });
-  act(() => send.focus());
-  act(() => send.click());
+  await fillAndSend(slot, true);
   await slot.findByText(SENT_LINE);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(document.activeElement).toBe(elsewhere);
@@ -232,16 +245,16 @@ test("a link bb opens in its own browser cannot be confirmed, so the step needs 
       ...rest,
     ],
   } as AskItem;
-  const { slot, of } = render(ask);
+  const { slot, inputsOf } = render(ask);
   const open = await slot.findByRole("button", { name: /Open dashboard/u });
   act(() => open.click());
   await slot.findByText("Opened through bb; press Done once the page is done.");
   expect(opened).not.toHaveBeenCalled();
-  expect(of("moveSteps")).toEqual([]);
+  expect(inputsOf("moveSteps")).toEqual([]);
   expect((slot.getByRole("button", { name: /Next/u }) as HTMLButtonElement).disabled).toBe(true);
   act(() => slot.getByRole("button", { name: "Done" }).click());
   await waitFor(() =>
-    expect(of("moveSteps").map((call) => call.input)).toEqual([
+    expect(inputsOf("moveSteps")).toEqual([
       { askId: "a7", at: 0, mark: { index: 0, outcome: { kind: "done" } } },
     ]),
   );
@@ -257,49 +270,29 @@ test("a reload resumes at the step the server saved", async () => {
   expect(slot.getByRole("button", { name: "EU" }).getAttribute("aria-pressed")).toBe("false");
 });
 
-const DONE_THREE = [
-  { kind: "opened" },
-  { kind: "done" },
-  { kind: "chose", option: "EU" },
-  null,
-] as StepProgress["outcomes"];
-
 test("the last step's Finish answers the ask once the server reads the secret sent", async () => {
-  const { slot, of, server } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("pending")],
-  });
+  const { slot, inputsOf, server } = renderSecret("pending");
   server.onRespond = () => readsSent(server);
   await slot.findByText("Step 4 of 4");
   const finish = (await slot.findByRole("button", { name: /Finish/u })) as HTMLButtonElement;
   expect(finish.disabled).toBe(true);
-  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
-  fireEvent.change(box, { target: { value: VALUE } });
-  act(() => slot.getByRole("button", { name: /Send to secret request/u }).click());
+  await fillAndSend(slot);
   await slot.findByText(SENT_LINE);
   await waitFor(() => expect(finish.disabled).toBe(false));
   act(() => finish.click());
-  await waitFor(() =>
-    expect(of("finishSteps").map((call) => call.input)).toEqual([{ askId: "a7" }]),
-  );
+  await waitFor(() => expect(inputsOf("finishSteps")).toEqual([{ askId: "a7" }]));
 });
 
 test("the secret box hands the value to its bound request only, never to Captain", async () => {
-  const { slot, calls, responds, of, server } = render(
-    stepsAsk(boundAt(3, DONE_THREE)),
-    [secretRequest],
-    { secretSteps: [state("pending")] },
-  );
+  const { slot, calls, responds, inputsOf, server } = renderSecret("pending");
   server.onRespond = () => readsSent(server);
   const box = (await slot.findByLabelText("CONVEX_DEPLOY_KEY")) as HTMLInputElement;
   expect(box.type).toBe("password");
-  // The request's own row is folded into the step: no second tab for it.
   expect(slot.queryByRole("tab")).toBeNull();
-  // Typing shortcut letters in the box neither defers nor answers.
   act(() => box.focus());
   expect(document.activeElement).toBe(box);
   for (const key of ["l", "s", "o", "1"]) fireEvent.keyDown(box, { key });
-  fireEvent.change(box, { target: { value: VALUE } });
-  act(() => slot.getByRole("button", { name: /Send to secret request/u }).click());
+  await fillAndSend(slot);
   await waitFor(() =>
     expect(responds).toEqual([
       {
@@ -310,26 +303,20 @@ test("the secret box hands the value to its bound request only, never to Captain
     ]),
   );
   await slot.findByText(SENT_LINE);
-  // The banner saves nothing for a secret step: the server read it sent.
-  expect(of("moveSteps")).toEqual([]);
+  expect(inputsOf("moveSteps")).toEqual([]);
   expect(slot.getByRole("button", { name: /Finish/u })).toBeDefined();
-  expect(of("defer")).toEqual([]);
+  expect(inputsOf("defer")).toEqual([]);
   expect(JSON.stringify(calls)).not.toContain(VALUE);
   expect(slot.container.innerHTML).not.toContain(VALUE);
 });
 
 test("after the hand-off the step says checking until the server reads it, never sent on its own", async () => {
-  const { slot, responds } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("pending")],
-  });
-  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
-  fireEvent.change(box, { target: { value: VALUE } });
-  act(() => slot.getByRole("button", { name: /Send to secret request/u }).click());
+  const { slot, responds } = renderSecret("pending");
+  await fillAndSend(slot);
   await slot.findByText("Checking the secret request…");
   expect(responds).toHaveLength(1);
   expect(slot.queryByText(SENT_LINE)).toBeNull();
-  // The box stays, emptied and disabled, until the server reads the request.
-  const after = slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement;
+  const after = secretInput(slot);
   expect(after.value).toBe("");
   expect(after.disabled).toBe(true);
   expect((slot.getByRole("button", { name: /Finish/u }) as HTMLButtonElement).disabled).toBe(true);
@@ -338,109 +325,84 @@ test("after the hand-off the step says checking until the server reads it, never
 test("a bound step the server has not read yet says checking, with the box disabled", async () => {
   const { slot } = render(stepsAsk(boundAt(3)), [secretRequest], { secretSteps: [] });
   await slot.findByText("Checking the secret request…");
-  expect((slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement).disabled).toBe(true);
+  expect(secretInput(slot).disabled).toBe(true);
   expect(slot.getByRole("button", { name: "Retry" })).toBeDefined();
 });
 
 test("the secret step shows the bound request's host and whole path before the user types", async () => {
-  const { slot } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("pending")],
-  });
+  const { slot } = renderSecret("pending");
   await slot.findByLabelText("CONVEX_DEPLOY_KEY");
-  const where = slot.container.querySelector("[data-captain-secret-destination]");
-  expect(where?.textContent).toBe(
+  expect(slot.container.querySelector("[data-captain-secret-destination]")?.textContent).toBe(
     "Goes to Dev PC · /home/u/game-studio/.env.local. Captain never sees it.",
   );
 });
 
 test("a status still checking is read again on its own, and the box opens once it reads pending", async () => {
-  const { slot, server, of } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("checking")],
-  });
+  const { slot, server, of } = renderSecret("checking");
   await slot.findByText("Checking the secret request…");
   const reads = of("crew").length;
   server.secretSteps = [state("pending")];
-  // The first recheck comes after RECHECK_MS[0], with no click.
-  await waitFor(
-    () =>
-      expect((slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement).disabled).toBe(false),
-    { timeout: RECHECK_MS[0] + 2_000 },
-  );
+  await waitFor(() => expect(secretInput(slot).disabled).toBe(false), {
+    timeout: RECHECK_MS[0] + 2_000,
+  });
   expect(of("crew").length).toBeGreaterThan(reads);
   expect(slot.queryByText("Checking the secret request…")).toBeNull();
 }, 10_000);
 
 test("Retry reads a checking status again at once", async () => {
-  const { slot, server } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("checking")],
-  });
+  const { slot, server } = renderSecret("checking");
   const retry = await slot.findByRole("button", { name: "Retry" });
   server.secretSteps = [state("pending")];
   act(() => retry.click());
-  await waitFor(
-    () =>
-      expect((slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement).disabled).toBe(false),
-    { timeout: RECHECK_MS[0] - 500 },
-  );
+  await waitFor(() => expect(secretInput(slot).disabled).toBe(false), {
+    timeout: RECHECK_MS[0] - 500,
+  });
 });
 
 test("checking keeps the same form in place, so Back and Finish do not move", async () => {
-  const { slot, server } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("checking")],
-  });
+  const { slot, server } = renderSecret("checking");
   await slot.findByText("Checking the secret request…");
   const form = slot.container.querySelector("[data-captain-secret-step]");
   const actions = form?.querySelector("[data-captain-secret-actions]");
-  // Retry sits beside Send in one row, two columns on a phone: checking adds no line.
   expect(slot.getByRole("button", { name: "Retry" }).parentElement).toBe(actions);
   expect(actions?.className).toContain("max-sm:grid-cols-[minmax(0,1fr)_auto]");
   expect(actions?.className).not.toContain("max-sm:grid-cols-1");
   server.secretSteps = [state("pending")];
   act(() => slot.getByRole("button", { name: "Retry" }).click());
-  await waitFor(() =>
-    expect((slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement).disabled).toBe(false),
-  );
-  // The very same nodes, now enabled: nothing was swapped in or out.
+  await waitFor(() => expect(secretInput(slot).disabled).toBe(false));
   expect(slot.container.querySelector("[data-captain-secret-step]")).toBe(form);
   expect(form?.querySelector("[data-captain-secret-actions]")).toBe(actions);
   expect(actions?.children).toHaveLength(1);
 });
 
 test("after Send, focus moves to Finish once the box is gone, though the browser dropped it", async () => {
-  const { slot, server } = render(stepsAsk(boundAt(3, DONE_THREE)), [secretRequest], {
-    secretSteps: [state("pending")],
-  });
+  const { slot, server } = renderSecret("pending");
   server.onRespond = () => {
-    // Chrome drops focus to the page once the pressed Send goes disabled; jsdom does not.
     (document.activeElement as HTMLElement | null)?.blur();
     readsSent(server);
   };
-  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
-  fireEvent.change(box, { target: { value: VALUE } });
-  const send = slot.getByRole("button", { name: /Send to secret request/u });
-  act(() => send.focus());
-  act(() => send.click());
+  await fillAndSend(slot, true);
   await slot.findByText(SENT_LINE);
-  const finish = slot.getByRole("button", { name: /Finish/u });
-  await waitFor(() => expect(document.activeElement).toBe(finish));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(slot.getByRole("button", { name: /Finish/u })),
+  );
 });
 
 test("a request submitted through bb's own form reads sent, with no second hand-off", async () => {
-  const { slot, responds } = render(stepsAsk(boundAt(3, DONE_THREE)), [], {
-    secretSteps: [state("sent")],
-  });
+  const { slot, responds } = renderSecret("sent", DONE_THREE, []);
   await slot.findByText(SENT_LINE);
   expect(slot.queryByLabelText("CONVEX_DEPLOY_KEY")).toBeNull();
   expect(responds).toEqual([]);
 });
 
 test("a cancelled request says so, and the step waits for a new binding", async () => {
-  const cancelled = {
-    at: 3,
-    outcomes: [null, null, null, null],
-    bindings: [null, null, null, { ...BINDING, cancelled: true as const }],
-  } satisfies StepProgress;
-  const { slot } = render(stepsAsk(cancelled));
+  const { slot } = render(
+    stepsAsk({
+      at: 3,
+      outcomes: [null, null, null, null],
+      bindings: [null, null, null, { ...BINDING, cancelled: true }],
+    }),
+  );
   await slot.findByText(
     /Request cancelled\. Captain or the task's crew runs a new bb secret request/u,
   );
@@ -448,12 +410,10 @@ test("a cancelled request says so, and the step waits for a new binding", async 
 });
 
 test("a new binding starts with an empty box: text typed for the old request is gone", async () => {
-  const { slot, server } = render(stepsAsk(boundAt(3)), [secretRequest], {
-    secretSteps: [state("pending")],
+  const { slot, server } = renderSecret("pending", [null, null, null, null]);
+  fireEvent.change(await slot.findByLabelText("CONVEX_DEPLOY_KEY"), {
+    target: { value: "typed-for-the-old-one" },
   });
-  const box = (await slot.findByLabelText("CONVEX_DEPLOY_KEY")) as HTMLInputElement;
-  fireEvent.change(box, { target: { value: "typed-for-the-old-one" } });
-  // The old request is cancelled and a new one bound in one refresh.
   server.progress = {
     ...server.progress,
     bindings: [null, null, null, { threadId: "thr_crew", interaction: "pint_new" }],
@@ -461,15 +421,11 @@ test("a new binding starts with an empty box: text typed for the old request is 
   server.secretSteps = [state("pending", "pint_new")];
   server.crew = [{ ...secretRequest, key: "blocked:pint_new" }];
   await act(() => slot.experimental_invalidateRpc(null));
-  await waitFor(() =>
-    expect((slot.getByLabelText("CONVEX_DEPLOY_KEY") as HTMLInputElement).value).toBe(""),
-  );
+  await waitFor(() => expect(secretInput(slot).value).toBe(""));
 });
 
 test("a bad value is refused before it spends the request", async () => {
-  const { slot, responds } = render(stepsAsk(boundAt(3)), [secretRequest], {
-    secretSteps: [state("pending")],
-  });
+  const { slot, responds } = renderSecret("pending", [null, null, null, null]);
   await slot.findByLabelText("CONVEX_DEPLOY_KEY");
   act(() => slot.getByRole("button", { name: /Send to secret request/u }).click());
   await slot.findByText(/Enter a value/u);
@@ -496,19 +452,10 @@ test("Done moves focus on to Next, so the keyboard never drops to the page", asy
 });
 
 test("a pending request nobody bound is never filled: the step waits and its row stays", async () => {
-  // Same variable and file, but no bind named it, so nothing guesses it is this step's.
-  const unbound: BlockedItem = {
-    ...secretRequest,
-    key: "blocked:pint_other",
-    threadId: "thr_other",
-    task: "GAMESTUDIO-40",
-    claim: null,
-  };
   const { slot, responds } = render(stepsAsk({ at: 3, outcomes: [null, null, null, null] }), [
-    unbound,
+    otherRequest,
   ]);
   await slot.findAllByRole("tab");
-  // The request row sorts ahead of an access ask: pick the ask's tab.
   act(() => openAskTab(slot));
   await slot.findByText(/Waiting for the request/u);
   expect(slot.queryByLabelText("CONVEX_DEPLOY_KEY")).toBeNull();
@@ -517,22 +464,15 @@ test("a pending request nobody bound is never filled: the step waits and its row
 });
 
 test("the step fills only the request bound to it, beside another pending one", async () => {
-  const other: BlockedItem = {
-    ...secretRequest,
-    key: "blocked:pint_other",
-    threadId: "thr_other",
-    task: "GAMESTUDIO-40",
-    claim: null,
-  };
-  const { slot, responds } = render(stepsAsk(boundAt(3)), [other, secretRequest], {
-    secretSteps: [state("pending")],
-  });
+  const { slot, responds } = renderSecret(
+    "pending",
+    [null, null, null, null],
+    [otherRequest, secretRequest],
+  );
   await slot.findAllByRole("tab");
   act(() => openAskTab(slot));
   expect(slot.getAllByRole("tab")).toHaveLength(2);
-  const box = await slot.findByLabelText("CONVEX_DEPLOY_KEY");
-  fireEvent.change(box, { target: { value: VALUE } });
-  act(() => slot.getByRole("button", { name: /Send to secret request/u }).click());
+  await fillAndSend(slot);
   await waitFor(() =>
     expect(responds).toEqual([expect.objectContaining({ interactionId: "pint_key" })]),
   );

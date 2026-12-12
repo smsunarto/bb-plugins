@@ -21,11 +21,8 @@ import {
 } from "../../test/app-fixtures.ts";
 
 const { banner, overview } = await loadCaptainSlots();
-
-// jsdom has no scrollIntoView; tests spy on this stand-in.
 Element.prototype.scrollIntoView ??= () => undefined;
 
-/** Record the text of every element scrolled into view until the test ends. */
 function spyScroll(): string[] {
   const scrolled: string[] = [];
   vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
@@ -58,7 +55,6 @@ const decisionTwo: QueueItem = { ...decision, key: "ask:a2", id: "a2", text: "Pi
 const decisionThree: QueueItem = { ...decision, key: "ask:a3", id: "a3", text: "Pick the log" };
 const blocker = note("n3", "blocker", "Dev Mac is offline", { since: NOW - 60 * 60_000 });
 
-/** Notes `n1`…`n<count>` as results, oldest first. */
 const results = (count: number) =>
   Array.from({ length: count }, (_, index) =>
     note(`n${index + 1}`, "result", `Result ${index + 1}`, {
@@ -94,16 +90,18 @@ function render(asks: QueueItem[], notes: NoteItem[]) {
   return { slot, of: inputsOf };
 }
 
-/** A tab's title, without its age. */
+type Slot = ReturnType<typeof render>["slot"];
 const tabTitle = (tab: HTMLElement) => tab.querySelector("[data-tab-title]")?.textContent;
-const tabTexts = (slot: ReturnType<typeof render>["slot"]) =>
-  slot.getAllByRole("tab").map(tabTitle);
-const selectedTab = (slot: ReturnType<typeof render>["slot"]) => {
+const tabTexts = (slot: Slot) => slot.getAllByRole("tab").map(tabTitle);
+const selectedTab = (slot: Slot) => {
   const tab = slot
     .getAllByRole("tab")
     .find((each) => each.getAttribute("aria-selected") === "true");
   return tab === undefined ? undefined : tabTitle(tab);
 };
+const clickDismiss = (slot: Slot) =>
+  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 test("an answer, a result and a decision show together, notes after the ask", async () => {
   const { slot } = render([decision], [result, answer]);
@@ -113,15 +111,17 @@ test("an answer, a result and a decision show together, notes after the ask", as
     "Tasks reads use one index",
     "The share button shipped",
   ]);
-  const card = slot.getByTestId("captain-needs-you");
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 1 item, 2 updates");
+  expect(slot.getByTestId("captain-needs-you").getAttribute("aria-label")).toBe(
+    "Needs you, 1 item, 2 updates",
+  );
   expect(slot.getByRole("button", { name: "Redis Recommended" })).toBeDefined();
 });
 
 test("a blocker counts as waiting alongside asks", async () => {
   const { slot } = render([decision], [answer, blocker]);
-  const card = await slot.findByTestId("captain-needs-you");
-  expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 1 update");
+  expect((await slot.findByTestId("captain-needs-you")).getAttribute("aria-label")).toBe(
+    "Needs you, 2 items, 1 update",
+  );
 });
 
 test("a note shows its line, its detail, Dismiss then Jump to message, and no answer buttons", async () => {
@@ -139,7 +139,6 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
   expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
   expect(card.getAttribute("aria-label")).toBe("Needs you, 1 update");
-  // A lone note has no header: nothing above its line.
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(card.textContent).not.toContain("waiting");
 });
@@ -165,20 +164,16 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
   const { slot, of } = render([decision], results(3));
   await slot.findAllByRole("tab");
   act(() => slot.getByRole("tab", { name: /Result 2/u }).click());
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot);
   await waitFor(() => expect(selectedTab(slot)).toBe("Result 3"));
   expect(scrolled.at(-1)).toContain("Result 3");
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot);
   await waitFor(() => expect(selectedTab(slot)).toBe("Result 1"));
-  // The last note gone, the queue falls back to its first item, the ask.
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot);
   await waitFor(() => expect(slot.queryByRole("tab")).toBeNull());
   expect(slot.getByTestId("captain-needs-you").textContent).toContain("Pick the cache backend");
-  // Each is sent once its own Undo window has passed.
   expect(of("dismiss")).toEqual([]);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10);
-  });
+  await act(() => vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10));
   expect(of("dismiss")).toEqual([
     { captainId: CAPTAIN, key: "note:n2" },
     { captainId: CAPTAIN, key: "note:n3" },
@@ -192,7 +187,7 @@ test("with the last note dismissed, the first ask shows and its tab scrolls into
   await slot.findAllByRole("tab");
   act(() => slot.getByRole("tab", { name: /Tasks reads/u }).click());
   scrolled.length = 0;
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot);
   await waitFor(() => expect(selectedTab(slot)).toBe("Pick the cache backend"));
   expect(scrolled).toHaveLength(1);
   expect(scrolled[0]).toContain("Pick the cache backend");
@@ -202,7 +197,7 @@ test("following a note's link sees it", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const { slot, of } = render([], [answer]);
   const jump = await slot.findByTestId("note-jump-to-message");
-  await new Promise((settle) => setTimeout(settle, 20));
+  await settle();
   expect(of("seeNote")).toEqual([]);
   jump.addEventListener("click", (event) => event.preventDefault());
   fireEvent.click(jump);
@@ -213,14 +208,14 @@ test("a note shown on an unfocused window is not seen; selecting its tab sees it
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const { slot, of } = render([decision], [answer]);
   await slot.findAllByRole("tab");
-  await new Promise((settle) => setTimeout(settle, 20));
+  await settle();
   expect(of("seeNote")).toEqual([]);
   const noteTab = slot.getByRole("tab", { name: /Tasks reads/u });
   act(() => noteTab.click());
   await waitFor(() => expect(of("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n1" }]));
   act(() => slot.getAllByRole("tab")[0]!.click());
   act(() => noteTab.click());
-  await new Promise((settle) => setTimeout(settle, 20));
+  await settle();
   expect(of("seeNote")).toHaveLength(1);
 });
 
@@ -228,10 +223,9 @@ test("an auto-selected note is not seen until the user acts: More, or focus on a
   const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const { slot, of } = render([], [answer]);
   const card = await slot.findByTestId("captain-needs-you");
-  await new Promise((settle) => setTimeout(settle, 20));
+  await settle();
   expect(of("seeNote")).toEqual([]);
 
-  // Opening the detail is reading it.
   const toggle = card.querySelector("[data-detail-box]")!.parentElement!.nextElementSibling!;
   expect(toggle.textContent).toBe("More");
   fireEvent.click(toggle);
@@ -239,11 +233,10 @@ test("an auto-selected note is not seen until the user acts: More, or focus on a
   expect(toggle.textContent).toBe("Less");
   cleanup();
 
-  // Focus on the banner while another window has focus is no sight.
   const second = render([], [note("n5", "result", "Focused")]);
   const frame = await second.slot.findByTestId("captain-needs-you");
   act(() => frame.focus());
-  await new Promise((settle) => setTimeout(settle, 20));
+  await settle();
   expect(second.of("seeNote")).toEqual([]);
   act(() => frame.blur());
   hasFocus.mockReturnValue(true);
@@ -257,7 +250,6 @@ test("past three notes the rest collapse into +N more beside the counts, and Sho
   expect(slot.getAllByRole("tab")).toHaveLength(4);
   const more = slot.getByTestId("captain-more-notes");
   expect(more.textContent).toBe("+2 more");
-  // Outside the scrolling strip, so it is always in view.
   expect(slot.getByRole("tablist").contains(more)).toBe(false);
   act(() => more.click());
   expect(slot.getAllByRole("tab")).toHaveLength(6);
@@ -272,7 +264,7 @@ test("Show less goes away, and the strip collapses again, once notes drop to the
   act(() => slot.getByTestId("captain-more-notes").click());
   expect(slot.getAllByRole("tab")).toHaveLength(5);
   act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot);
   await waitFor(() => expect(slot.getAllByRole("tab")).toHaveLength(4));
   expect(slot.queryByTestId("captain-more-notes")).toBeNull();
 });
@@ -283,7 +275,7 @@ test("after dropping to the limit, the next overflow starts collapsed", async ()
   await slot.findAllByRole("tab");
   act(() => slot.getByTestId("captain-more-notes").click());
   act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot);
   await waitFor(() => expect(slot.queryByTestId("captain-more-notes")).toBeNull());
 
   notes.push(note("n5", "result", "Result 5"));
@@ -299,7 +291,7 @@ test("L and S defer an ask but do nothing on a note: notes are dismissed, not de
     fireEvent.focus(card);
     card.focus();
     fireEvent.keyDown(card, { key });
-    await new Promise((settle) => setTimeout(settle, 20));
+    await settle();
     const deferred = rendered.of("defer");
     cleanup();
     return deferred;
@@ -333,7 +325,7 @@ test("the Overview's Needs you counts blockers with the asks, as the banner does
   expect(section.textContent).toContain("Pick the cache backend");
   expect(section.textContent).not.toContain("Tasks reads use one index");
   act(() => slot.getByRole("button", { name: /Dev Mac is offline/u }).click());
-  act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
+  clickDismiss(slot as never);
   await waitFor(() =>
     expect(
       slot.inspection.rpcCalls
@@ -357,12 +349,15 @@ test("the header holds only the tabs: no counts and no Dismiss all; the toolbar'
 test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {
   const { slot } = render([], [answer]);
   const dismiss = await slot.findByRole("button", { name: "Dismiss" });
-  expect(dismiss.className).toContain("banner-hover");
-  expect(dismiss.className).toContain("hover:text-foreground");
-  expect(dismiss.className).toContain("active:text-foreground");
-  expect(dismiss.className).toContain("active:opacity-75");
-  expect(dismiss.className).toContain("active:duration-0");
-  expect(dismiss.className).toContain("motion-reduce:transition-none");
-  const icon = dismiss.querySelector("[data-icon]");
-  expect(icon?.className ?? "").not.toContain("animate-");
+  for (const token of [
+    "banner-hover",
+    "hover:text-foreground",
+    "active:text-foreground",
+    "active:opacity-75",
+    "active:duration-0",
+    "motion-reduce:transition-none",
+  ]) {
+    expect(dismiss.className).toContain(token);
+  }
+  expect(dismiss.querySelector("[data-icon]")?.className ?? "").not.toContain("animate-");
 });

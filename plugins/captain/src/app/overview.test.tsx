@@ -46,7 +46,7 @@ const ship: QueueItem = {
   options: ["Ship it", "Hold"],
   task: "BBP-44",
 };
-const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
+const task = (overrides: Partial<CaptainTaskItem> = {}): CaptainTaskItem =>
   makeTaskItem({ updatedAt: NOW - 3 * 86_400_000, ...overrides });
 const file = (path: string, excerpt: string | null = `# ${path}\n\nBody`): DriveFileItem =>
   makeDriveFile(path, excerpt, { modifiedAt: NOW });
@@ -54,25 +54,21 @@ const file = (path: string, excerpt: string | null = `# ${path}\n\nBody`): Drive
 type State = {
   asks: QueueItem[];
   tasks: CaptainTaskItem[];
-  /** More open tasks than were read. */
   tasksTruncated?: boolean;
-  /** Every open task read, when more than the rows. */
   tasksTotal?: number;
   crewError?: string | null;
-  /** Repos whose tasks could not be read. */
   unavailable?: string[];
   files: DriveFileItem[];
-  /** Every file in the Drive, when more than the cards. */
   total?: number;
   truncated?: boolean;
-  /** Reads that fail while set. */
   failing?: Set<string>;
   routines?: RoutineView[];
-  /** The crew read's rows: paused crew and health. */
   crew?: QueueItem[];
-  /** Inputs the defer RPC was called with. */
   deferred?: unknown[];
+  resolveAsk?: (input: unknown) => unknown;
 };
+
+const EMPTY_STATE: State = { asks: [], tasks: [], files: [] };
 
 function render(
   state: State,
@@ -80,6 +76,8 @@ function render(
     threadId?: string;
     external?: boolean;
     connection?: "connected" | "reconnecting";
+    tabVisible?: boolean;
+    pluginId?: string | null;
   } = {},
 ) {
   const fails = (method: string) => {
@@ -91,14 +89,11 @@ function render(
     { threadId: options.threadId ?? CAPTAIN, environment: null } as never,
     {
       experimental_rpcContract: captainContract,
-      pluginId: "captain",
+      ...(options.pluginId === null ? {} : { pluginId: options.pluginId ?? "captain" }),
+      ...(options.tabVisible === undefined ? {} : { tabVisible: options.tabVisible }),
       rpc: {
         captains: () => ({ ids: [CAPTAIN] }),
-        asks: () => {
-          calls.push("asks");
-          fails("asks");
-          return { items: state.asks };
-        },
+        asks: () => (calls.push("asks"), fails("asks"), { items: state.asks }),
         tasks: () => {
           calls.push("tasks");
           fails("tasks");
@@ -110,11 +105,11 @@ function render(
             unavailable: state.unavailable ?? [],
           };
         },
-        routines: () => {
-          calls.push("routines");
-          fails("routines");
-          return { routines: state.routines ?? [], serverTimezone: "UTC" };
-        },
+        routines: () => (
+          calls.push("routines"),
+          fails("routines"),
+          { routines: state.routines ?? [], serverTimezone: "UTC" }
+        ),
         drive: () => {
           calls.push("drive");
           fails("drive");
@@ -125,7 +120,8 @@ function render(
             folder: { hostId: "host_server", path: "/storage/thr_captain" },
           };
         },
-        resolveAsk: () => ({ state: "answered", warnings: [] }),
+        resolveAsk: (input: unknown) =>
+          state.resolveAsk ? state.resolveAsk(input) : { state: "answered", warnings: [] },
         moveSteps: (input: { at: number; mark?: { index: number; outcome: unknown } }) => ({
           progress: {
             at: input.at,
@@ -155,6 +151,8 @@ function render(
   return { slot, calls };
 }
 
+type Slot = ReturnType<typeof render>["slot"];
+
 const seeded: State = {
   asks: [decision, ship],
   tasks: [
@@ -165,46 +163,68 @@ const seeded: State = {
       ready: true,
       crew: { threadId: "thr_busy", role: "Review", state: "working" },
     }),
-    task({}),
+    task(),
     task({ key: "BBP-43", title: "Cache the builds", status: "todo", crew: null }),
   ],
   files: [file("CAPTAIN.md"), file("CREW.md"), file("briefs/BBP-43.md")],
 };
 
-const section = async (slot: ReturnType<typeof render>["slot"], name: string) =>
-  slot.findByRole("region", { name });
+const section = (slot: Slot, name: string) => slot.findByRole("region", { name });
+const rpcInputs = (slot: Slot, method: string) =>
+  slot.inspection.rpcCalls.filter((call) => call.method === method).map((call) => call.input);
+
+async function openAsk(slot: Slot, name: RegExp) {
+  fireEvent.click(await slot.findByRole("button", { name }));
+  return slot.findByTestId("captain-overview-answer");
+}
+
+function answering(rpc: { asks: () => QueueItem[]; resolveAsk: (input: unknown) => unknown }) {
+  const state: State = {
+    ...EMPTY_STATE,
+    get asks() {
+      return rpc.asks();
+    },
+    resolveAsk: rpc.resolveAsk,
+  };
+  return render(state, { pluginId: null }).slot;
+}
+
+async function closeOpenAsk() {
+  cleanup();
+  const slot = answering({ asks: () => [decision], resolveAsk: () => undefined });
+  const row = await slot.findByRole("button", { name: /Pick the cache backend/u });
+  if (row.getAttribute("aria-expanded") === "true") fireEvent.click(row);
+}
 
 test("the tab shows only on a live Captain's thread", async () => {
   const Probe = ({ threadId }: { threadId: string }) => (
     <span data-testid="visible">{String(useVisible({ threadId, environment: null }))}</span>
   );
   const rpc = { captains: () => ({ ids: [CAPTAIN] }) } as never;
-  const captain = renderSlot({ component: Probe } as never, { threadId: CAPTAIN } as never, {
-    experimental_rpcContract: captainContract,
-    rpc,
-  });
-  await waitFor(() => expect(captain.getByTestId("visible").textContent).toBe("true"));
-  cleanup();
-  const other = renderSlot({ component: Probe } as never, { threadId: "thr_other" } as never, {
-    experimental_rpcContract: captainContract,
-    rpc,
-  });
-  await waitFor(() => expect(other.getByTestId("visible").textContent).toBe("false"));
+  for (const [threadId, expected] of [
+    [CAPTAIN, "true"],
+    ["thr_other", "false"],
+  ] as const) {
+    const slot = renderSlot({ component: Probe } as never, { threadId } as never, {
+      experimental_rpcContract: captainContract,
+      rpc,
+    });
+    await waitFor(() => expect(slot.getByTestId("visible").textContent).toBe(expected));
+    cleanup();
+  }
 });
 
 test("Needs you, Tasks and Drive list their items with counts and sublines", async () => {
   const { slot } = render(seeded);
   const needs = await section(slot, "Needs you");
   await within(needs).findByText("Pick the cache backend");
-  expect(needs.textContent).toContain("Needs you2");
-  expect(needs.textContent).toContain("BBP-43 · Decision");
-  expect(needs.textContent).toContain("BBP-44 · Ready to ship");
-  expect(needs.textContent).toContain("3d");
+  for (const text of ["Needs you2", "BBP-43 · Decision", "BBP-44 · Ready to ship", "3d"]) {
+    expect(needs.textContent).toContain(text);
+  }
 
   const tasks = await section(slot, "Tasks");
   await within(tasks).findByText("Fix the sidebar");
   expect(tasks.textContent).toContain("Tasks3");
-  // One line a task: the status and crew state are in the row's tooltip, not under it.
   const rowTitle = (key: string) =>
     within(tasks)
       .getByRole("link", { name: new RegExp(`^${key} `, "u") })
@@ -226,7 +246,6 @@ test("a task opens in Tasks, and its crew thread from the row's link", async () 
   const { slot } = render(seeded);
   const row = await slot.findByRole("link", { name: /BBP-44 Fix the sidebar/u });
   expect(row.getAttribute("href")).toBe("/plugins/scott-tasks/tasks/task/BBP-44");
-  // A task without crew has no thread link.
   expect(slot.queryByRole("button", { name: /BBP-43's/u })).toBeNull();
 });
 
@@ -270,15 +289,14 @@ test("a steps ask opens the same stepper as the banner, with no Other…", async
     ],
   };
   const { slot } = render({ ...seeded, asks: [stepsAsk] });
-  fireEvent.click(await slot.findByRole("button", { name: /Set up the Convex project/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Set up the Convex project/u);
   expect(answer.textContent).toContain("Step 1 of 2");
   expect(within(answer).queryByRole("button", { name: "Other…" })).toBeNull();
   fireEvent.click(within(answer).getByRole("button", { name: "Done" }));
   await waitFor(() =>
-    expect(
-      slot.inspection.rpcCalls.filter((call) => call.method === "moveSteps").map((c) => c.input),
-    ).toEqual([{ askId: "a9", at: 0, mark: { index: 0, outcome: { kind: "done" } } }]),
+    expect(rpcInputs(slot, "moveSteps")).toEqual([
+      { askId: "a9", at: 0, mark: { index: 0, outcome: { kind: "done" } } },
+    ]),
   );
 });
 
@@ -290,8 +308,7 @@ test("without an external file target, ↗ shows bb's Info tab instead", async (
 
 test("an ask opens the banner's answer controls, and answering sends it", async () => {
   const { slot } = render(seeded);
-  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Pick the cache backend/u);
   expect(answer.textContent).toContain("Builds re-download deps.");
   expect(within(answer).getByRole("button", { name: /Redis/u }).textContent).toContain(
     "Recommended",
@@ -299,9 +316,7 @@ test("an ask opens the banner's answer controls, and answering sends it", async 
   expect(within(answer).getByRole("button", { name: "Other…" })).not.toBeNull();
   fireEvent.click(within(answer).getByRole("button", { name: /SQLite/u }));
   await waitFor(() =>
-    expect(
-      slot.inspection.rpcCalls.filter((call) => call.method === "resolveAsk").map((c) => c.input),
-    ).toEqual([{ askId: "a1", answer: "SQLite" }]),
+    expect(rpcInputs(slot, "resolveAsk")).toEqual([{ askId: "a1", answer: "SQLite" }]),
   );
   fireEvent.click(slot.getByRole("button", { name: /Pick the cache backend/u }));
   await waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
@@ -309,14 +324,12 @@ test("an ask opens the banner's answer controls, and answering sends it", async 
 
 test("Remind me later defers an ask and closes its answer panel", async () => {
   const { slot } = render(seeded);
-  const row = await slot.findByRole("button", { name: /Pick the cache backend/u });
-  fireEvent.click(row);
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Pick the cache backend/u);
   fireEvent.click(within(answer).getByRole("button", { name: "Remind me later" }));
   await waitFor(() =>
-    expect(
-      slot.inspection.rpcCalls.filter((call) => call.method === "defer").map((c) => c.input),
-    ).toEqual([{ captainId: CAPTAIN, key: "ask:a1", action: "later" }]),
+    expect(rpcInputs(slot, "defer")).toEqual([
+      { captainId: CAPTAIN, key: "ask:a1", action: "later" },
+    ]),
   );
   await waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
 });
@@ -333,18 +346,19 @@ test("sections collapse and stay collapsed for that thread", async () => {
   cleanup();
 
   const again = render(seeded);
-  const tasks = await section(again.slot, "Tasks");
-  expect(within(tasks).getByRole("button", { name: /Tasks/u }).getAttribute("aria-expanded")).toBe(
-    "false",
-  );
+  expect(
+    within(await section(again.slot, "Tasks"))
+      .getByRole("button", { name: /Tasks/u })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
   await within(await section(again.slot, "Needs you")).findByText("Pick the cache backend");
   cleanup();
 
-  // Another Captain's Overview keeps its own state.
   const other = render(seeded, { threadId: "thr_other" });
-  const otherTasks = await section(other.slot, "Tasks");
   expect(
-    within(otherTasks).getByRole("button", { name: /Tasks/u }).getAttribute("aria-expanded"),
+    within(await section(other.slot, "Tasks"))
+      .getByRole("button", { name: /Tasks/u })
+      .getAttribute("aria-expanded"),
   ).toBe("true");
 });
 
@@ -354,14 +368,15 @@ test("a Threads section collapsed before Tasks replaced it stays collapsed", asy
     JSON.stringify({ needs: false, threads: true, drive: false }),
   );
   const { slot } = render(seeded);
-  const tasks = await section(slot, "Tasks");
-  expect(within(tasks).getByRole("button", { name: /Tasks/u }).getAttribute("aria-expanded")).toBe(
-    "false",
-  );
+  expect(
+    within(await section(slot, "Tasks"))
+      .getByRole("button", { name: /Tasks/u })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
 });
 
 test("an ask or a crew change refreshes its section", async () => {
-  const state: State = { ...seeded, asks: [decision], tasks: [task({})] };
+  const state: State = { ...seeded, asks: [decision], tasks: [task()] };
   const { slot } = render(state);
   const needs = await section(slot, "Needs you");
   await within(needs).findByText("Pick the cache backend");
@@ -388,7 +403,6 @@ test("a crew change refreshes the tasks: their order and their crew's state", as
       .map((row) => row.textContent?.slice(0, 6));
   expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
 
-  // The server orders ready to ship first, then in review.
   state.tasks = [
     { ...work, ready: true, crew: { threadId: "thr_crew1", role: "Implement", state: "working" } },
     review,
@@ -434,7 +448,6 @@ test("a task's status is the link's description and the crew button's tooltip, n
   const link = await slot.findByRole("link", { name: "BBP-50 Verify Unity builds" });
   expect(link.getAttribute("title")).toBe(tooltip);
   const button = slot.getByRole("button", { name: "Open BBP-50's Review thread, errored" });
-  // Button takes no title; hovering it shows the nearest ancestor's.
   expect(button.closest("[title]")?.getAttribute("title")).toBe(tooltip);
   const row = link.closest("li")!;
   expect(row.hasAttribute("title")).toBe(false);
@@ -444,7 +457,7 @@ test("a task's status is the link's description and the crew button's tooltip, n
 test("retrying unavailable crew keeps the tasks listed and restores crew links", async () => {
   const state: State = {
     ...seeded,
-    tasks: seeded.tasks.map((item) => ({ ...item, crew: null })),
+    tasks: seeded.tasks.map((item) => Object.assign({}, item, { crew: null })),
     crewError: "bb did not answer",
   };
   const { slot } = render(state);
@@ -458,19 +471,26 @@ test("retrying unavailable crew keeps the tasks listed and restores crew links",
   expect(within(tasks).queryByText(/Crew unavailable/u)).toBeNull();
 });
 
-test("Tasks counts with + when a repo had more open tasks than were read", async () => {
-  const { slot } = render({ ...seeded, tasksTruncated: true });
-  const tasks = await section(slot, "Tasks");
-  await within(tasks).findByText("Fix the sidebar");
-  expect(tasks.textContent).toContain("Tasks3+");
-  expect(within(tasks).getByText("More in Tasks")).not.toBeNull();
-});
+const TASK_COUNT_CASES: [string, Partial<State>, string, string][] = [
+  [
+    "Tasks counts with + when a repo had more open tasks than were read",
+    { tasksTruncated: true },
+    "Tasks3+",
+    "More in Tasks",
+  ],
+  [
+    "Tasks counts every open task, and says how many the rows leave out",
+    { tasksTotal: 140 },
+    "Tasks140",
+    "137 more in Tasks",
+  ],
+];
 
-test("Tasks counts every open task, and says how many the rows leave out", async () => {
-  const { slot } = render({ ...seeded, tasksTotal: 140 });
+test.each(TASK_COUNT_CASES)("%s", async (_name, patch, countText, moreText) => {
+  const { slot } = render({ ...seeded, ...patch });
   const tasks = await section(slot, "Tasks");
-  await within(tasks).findByText("137 more in Tasks");
-  expect(tasks.textContent).toContain("Tasks140");
+  await within(tasks).findByText(moreText);
+  expect(tasks.textContent).toContain(countText);
 });
 
 test("a repo that could not be read is named above the others' tasks", async () => {
@@ -515,17 +535,12 @@ test("the browser going offline labels loaded rows before bb's socket notices", 
   await within(needs).findByText("Pick the cache backend");
   Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
   try {
-    act(() => {
-      window.dispatchEvent(new Event("offline"));
-    });
+    act(() => window.dispatchEvent(new Event("offline")));
     await within(needs).findByText("Offline · showing the last loaded");
     expect(within(needs).getByText("Pick the cache backend")).not.toBeNull();
   } finally {
-    // The prototype keeps the real getter; dropping the own property restores it.
     delete (navigator as { onLine?: boolean }).onLine;
-    act(() => {
-      window.dispatchEvent(new Event("online"));
-    });
+    act(() => window.dispatchEvent(new Event("online")));
   }
   await waitFor(() => expect(within(needs).queryByText(/^Offline/u)).toBeNull());
 });
@@ -538,34 +553,6 @@ test("Needs you counts and lists the banner's queue: an ask under Later is left 
   expect(needs.textContent).toContain("Needs you1");
   expect(within(needs).queryByText("Ship the sidebar fix")).toBeNull();
 });
-
-/** A tab whose asks and answer replies a test controls. */
-function answering(rpc: { asks: () => QueueItem[]; resolveAsk: (input: unknown) => unknown }) {
-  return renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-    experimental_rpcContract: captainContract,
-    rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => ({ items: rpc.asks() }),
-      tasks: () => ({
-        tasks: [],
-        total: 0,
-        truncated: false,
-        crewError: null,
-        unavailable: [],
-      }),
-      drive: () => ({ total: 0, truncated: false, files: [], folder: null }),
-      resolveAsk: rpc.resolveAsk,
-    } as never,
-  });
-}
-
-/** Leave no ask open for the next test: the open ask outlives a remount on purpose. */
-async function closeOpenAsk() {
-  cleanup();
-  const slot = answering({ asks: () => [decision], resolveAsk: () => undefined });
-  const row = await slot.findByRole("button", { name: /Pick the cache backend/u });
-  if (row.getAttribute("aria-expanded") === "true") fireEvent.click(row);
-}
 
 test("answering: no number shortcuts, Other… sends once, and focus stays in the panel as the ask leaves", async () => {
   let release: () => void = () => undefined;
@@ -580,8 +567,7 @@ test("answering: no number shortcuts, Other… sends once, and focus stays in th
       });
     },
   });
-  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Pick the cache backend/u);
   expect(
     within(answer).getByRole("button", { name: /Redis/u }).hasAttribute("aria-keyshortcuts"),
   ).toBe(false);
@@ -591,17 +577,14 @@ test("answering: no number shortcuts, Other… sends once, and focus stays in th
   fireEvent.submit(box.closest("form")!);
   fireEvent.submit(box.closest("form") ?? document.createElement("form"));
   await waitFor(() => expect(sent).toEqual([{ askId: "a1", answer: "Valkey" }]));
-  // The form is gone and focus is on the panel, not the page.
   expect(within(answer).queryByRole("textbox")).toBeNull();
   expect(document.activeElement).toBe(answer);
 
-  // The server takes it and delivers it: the ask leaves the list, and focus
-  // moves to the section's toggle rather than falling to the page.
   asks = [];
   release();
   await slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
   await waitFor(() => expect(slot.queryByTestId("captain-overview-answer")).toBeNull());
-  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const needs = await section(slot, "Needs you");
   expect(document.activeElement).toBe(within(needs).getByRole("button", { name: /Needs you/u }));
   await closeOpenAsk();
 });
@@ -613,23 +596,21 @@ test("a refused Other… answer keeps its draft for the next try", async () => {
       throw new Error("the Captain is not running");
     },
   });
-  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Pick the cache backend/u);
   fireEvent.click(within(answer).getByRole("button", { name: "Other…" }));
   const box = within(answer).getByRole("textbox", { name: "Your answer" });
   fireEvent.change(box, { target: { value: "Valkey" } });
   fireEvent.submit(box.closest("form")!);
   await within(answer).findByText(/the Captain is not running/u);
   fireEvent.click(await within(answer).findByRole("button", { name: "Other…" }));
-  const again = within(answer).getByRole("textbox", { name: "Your answer" });
-  expect((again as HTMLInputElement).value).toBe("Valkey");
-  // Escape drops the draft, so no other test starts with it.
+  const again = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
+  expect(again.value).toBe("Valkey");
   fireEvent.keyDown(again, { key: "Escape" });
   await closeOpenAsk();
 });
 
 test("a walk that stopped before finding a file is not an empty Drive", async () => {
-  const { slot } = render({ asks: [], tasks: [], files: [], total: 0, truncated: true });
+  const { slot } = render({ ...EMPTY_STATE, total: 0, truncated: true });
   const drive = await section(slot, "Drive");
   await within(drive).findByRole("button", { name: /^More in the Drive/u });
   expect(within(drive).queryByText("The Drive is empty.")).toBeNull();
@@ -644,7 +625,7 @@ test("the Drive says how many files the cards leave out, with + past the walk's 
 });
 
 test("each section has an empty state", async () => {
-  const { slot } = render({ asks: [], tasks: [], files: [] });
+  const { slot } = render(EMPTY_STATE);
   await slot.findByText("Nothing needs you.");
   await slot.findByText(/No open tasks for this Captain\..*take over one made elsewhere/u);
   await slot.findByText("The Drive is empty.");
@@ -660,27 +641,12 @@ test("Routines sits between Tasks and Drive, and a failed routines read leaves t
     node.getAttribute("data-section"),
   );
   expect(order).toEqual(["needs", "tasks", "routines", "drive"]);
-  const routines = await section(slot, "Routines");
-  await within(routines).findByText(/Couldn't load · routines unavailable/u);
+  await within(await section(slot, "Routines")).findByText(/Couldn't load · routines unavailable/u);
   await within(await section(slot, "Tasks")).findByText("Fix the sidebar");
 });
 
 test("a hidden tab reads nothing", async () => {
-  const calls: string[] = [];
-  renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-    experimental_rpcContract: captainContract,
-    tabVisible: false,
-    rpc: {
-      captains: () => ({ ids: [CAPTAIN] }),
-      asks: () => (calls.push("asks"), { items: [] }),
-      tasks: () => (
-        calls.push("tasks"),
-        { tasks: [], total: 0, truncated: false, crewError: null, unavailable: [] }
-      ),
-      drive: () => (calls.push("drive"), { total: 0, truncated: false, files: [], folder: null }),
-      routines: () => (calls.push("routines"), { routines: [], serverTimezone: "UTC" }),
-    } as never,
-  });
+  const { calls } = render(EMPTY_STATE, { tabVisible: false });
   await new Promise((settle) => setTimeout(settle, 30));
   expect(calls).toEqual([]);
 });
@@ -694,14 +660,12 @@ test("the root carries the plugin-scope attribute beside its plugin label", asyn
 
 test("an open ask stays open when bb remounts the tab", async () => {
   const first = render(seeded);
-  fireEvent.click(await first.slot.findByRole("button", { name: /Ship the sidebar fix/u }));
-  await first.slot.findByTestId("captain-overview-answer");
+  await openAsk(first.slot, /Ship the sidebar fix/u);
   cleanup();
 
   const again = render(seeded);
   const answer = await again.slot.findByTestId("captain-overview-answer");
   expect(answer.closest("li")?.textContent).toContain("Ship the sidebar fix");
-  // Close it, so no other test starts with it open.
   fireEvent.click(again.slot.getByRole("button", { name: /Ship the sidebar fix/u }));
   await waitFor(() => expect(again.slot.queryByTestId("captain-overview-answer")).toBeNull());
 });
@@ -720,16 +684,19 @@ test("snoozed asks and crew fold under Snoozed, each with its wake time and Unsn
     snoozedUntil: NOW + 7_200_000,
     skipOrder: null,
   };
-  const later = { ...decision, snoozedUntil: NOW + 3_600_000 };
-  const { slot } = render({ asks: [later], tasks: [], files: [], crew: [blocked], deferred });
-  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const { slot } = render({
+    ...EMPTY_STATE,
+    asks: [{ ...decision, snoozedUntil: NOW + 3_600_000 }],
+    crew: [blocked],
+    deferred,
+  });
+  const needs = await section(slot, "Needs you");
   await within(needs).findByText("Nothing needs you.");
   const toggle = await within(needs).findByRole("button", { name: /Snoozed\s*2/u });
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(within(needs).queryByText("Pick the cache backend")).toBeNull();
   act(() => toggle.click());
   const rows = within(needs).getAllByRole("listitem");
-  // The soonest back first, each saying until when.
   expect(rows.map((row) => row.textContent)).toEqual([
     expect.stringMatching(/Pick the cache backend.*BBP-43 · until/u),
     expect.stringMatching(/Implement needs you: Approve the deploy.*BBP-9 · until/u),
@@ -746,11 +713,10 @@ test("snoozed asks and crew fold under Snoozed, each with its wake time and Unsn
 
 test("the Later chip's reveal expands a collapsed Needs you onto the snoozed list", async () => {
   const { slot } = render({
+    ...EMPTY_STATE,
     asks: [{ ...decision, snoozedUntil: NOW + 3_600_000 }],
-    tasks: [],
-    files: [],
   });
-  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const needs = await section(slot, "Needs you");
   const header = within(needs).getAllByRole("button", { name: /Needs you/u })[0]!;
   if (header.getAttribute("aria-expanded") === "true") fireEvent.click(header);
   expect(header.getAttribute("aria-expanded")).toBe("false");
@@ -768,25 +734,27 @@ test("a Later chip reveal before the Overview mounts still expands a collapsed N
   );
   act(() => revealSnoozed(CAPTAIN));
   const { slot } = render({
+    ...EMPTY_STATE,
     asks: [{ ...decision, snoozedUntil: NOW + 3_600_000 }],
-    tasks: [],
-    files: [],
   });
-  const needs = await slot.findByRole("region", { name: "Needs you" });
-  const header = within(needs).getAllByRole("button", { name: /Needs you/u })[0]!;
+  const header = within(await section(slot, "Needs you")).getAllByRole("button", {
+    name: /Needs you/u,
+  })[0]!;
   await waitFor(() => expect(header.getAttribute("aria-expanded")).toBe("true"));
 });
 
 test("Unsnooze all brings every snoozed item back", async () => {
   const deferred: unknown[] = [];
-  const asks = [
-    { ...decision, snoozedUntil: NOW + 3_600_000 },
-    { ...ship, snoozedUntil: NOW + 7_200_000 },
-  ];
-  const { slot } = render({ asks, tasks: [], files: [], deferred });
-  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const { slot } = render({
+    ...EMPTY_STATE,
+    asks: [
+      { ...decision, snoozedUntil: NOW + 3_600_000 },
+      { ...ship, snoozedUntil: NOW + 7_200_000 },
+    ],
+    deferred,
+  });
+  const needs = await section(slot, "Needs you");
   const toggle = await within(needs).findByRole("button", { name: /Snoozed\s*2/u });
-  // Snoozed's open state is kept per Captain across remounts, so an earlier test may have opened it.
   if (toggle.getAttribute("aria-expanded") === "false") act(() => toggle.click());
   act(() => within(needs).getByRole("button", { name: "Unsnooze all" }).click());
   await waitFor(() =>
@@ -805,9 +773,7 @@ test("the banner's Other… draft shows in the Overview's Other…, live", async
     target: { value: "Redis, but" },
   });
   const slot = answering({ asks: () => [decision], resolveAsk: () => undefined });
-  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
-  // A draft opens Other… in place, on the banner's words.
+  const answer = await openAsk(slot, /Pick the cache backend/u);
   const box = within(answer).getByRole("textbox", { name: "Your answer" }) as HTMLInputElement;
   expect(box.value).toBe("Redis, but");
   fireEvent.change(box, { target: { value: "Redis, but shared" } });
@@ -826,8 +792,8 @@ test("past five calm rows Needs you folds behind Show N more; ship rows never fo
     text: `Decide thing ${index}`,
     since: NOW - (10 - index) * 60_000,
   }));
-  const { slot } = render({ asks: [...many, ship], tasks: [], files: [] });
-  const needs = await slot.findByRole("region", { name: "Needs you" });
+  const { slot } = render({ ...EMPTY_STATE, asks: [...many, ship] });
+  const needs = await section(slot, "Needs you");
   const more = await within(needs).findByTestId("captain-needs-more");
   expect(more.textContent).toBe("Show 3 more");
   expect(within(needs).getByText("Ship the sidebar fix")).toBeTruthy();
@@ -838,13 +804,9 @@ test("past five calm rows Needs you folds behind Show N more; ship rows never fo
 });
 
 test("an option's detail shows under its label in the Overview", async () => {
-  const detailed: QueueItem = {
-    ...decision,
-    optionDetails: ["Shared by every builder", null],
-  };
+  const detailed: QueueItem = { ...decision, optionDetails: ["Shared by every builder", null] };
   const slot = answering({ asks: () => [detailed], resolveAsk: () => undefined });
-  fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Pick the cache backend/u);
   const redis = within(answer).getByRole("button", { name: /Redis/u });
   expect(redis.textContent).toContain("Shared by every builder");
   expect(redis.getAttribute("aria-description")).toContain("Shared by every builder");
@@ -868,8 +830,8 @@ test("a working crew row ticks its elapsed time; a crew that reported says it wa
       reportedAt: NOW - 600_000,
     },
   });
-  const { slot } = render({ asks: [], tasks: [working, reported], files: [] });
-  const tasksSection = await slot.findByRole("region", { name: "Tasks" });
+  const { slot } = render({ ...EMPTY_STATE, tasks: [working, reported] });
+  const tasksSection = await section(slot, "Tasks");
   const clock = await waitFor(() => {
     const found = tasksSection.querySelector("[data-captain-elapsed]");
     if (found === null) throw new Error("no elapsed time");
@@ -899,8 +861,8 @@ test("a ready task whose crew reported waits on ship, not on the Captain", async
       reportedAt: NOW - 600_000,
     },
   });
-  const { slot } = render({ asks: [], tasks: [ready], files: [] });
-  const tasksSection = await slot.findByRole("region", { name: "Tasks" });
+  const { slot } = render({ ...EMPTY_STATE, tasks: [ready] });
+  const tasksSection = await section(slot, "Tasks");
   const crewButton = await within(tasksSection).findByRole("button", {
     name: "Open BBP-62's Review thread, idle",
   });
@@ -927,8 +889,7 @@ test("a plan ask shows its plan with Approve, Request changes and Hold, and send
       return { state: "answered", warnings: [] };
     },
   });
-  fireEvent.click(await slot.findByRole("button", { name: /Approve the plan for plan asks/u }));
-  const answer = await slot.findByTestId("captain-overview-answer");
+  const answer = await openAsk(slot, /Approve the plan for plan asks/u);
   expect(answer.textContent).toContain("Render the banner.");
   expect(within(answer).queryByRole("button", { name: "Other…" })).toBeNull();
   expect(within(answer).queryByText("Recommended")).toBeNull();

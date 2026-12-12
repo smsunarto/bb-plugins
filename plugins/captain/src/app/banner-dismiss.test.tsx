@@ -12,7 +12,6 @@ import {
 } from "../../test/app-fixtures.ts";
 
 const { banner } = await loadCaptainSlots();
-
 Element.prototype.scrollIntoView ??= () => undefined;
 
 afterEach(() => {
@@ -32,8 +31,9 @@ const note = (id: string, noteKind: NoteKind, text: string) =>
 const blocked = (extra: Partial<QueueItem & { kind: "blocked" }> = {}): QueueItem =>
   makeBlocked({ since: NOW, ...extra });
 
-/** One item of each kind the banner shows, by name. */
-const KINDS: Record<string, { item: QueueItem; read: "asks" | "crew" | "notes" }> = {
+type Entry = { item: QueueItem; read: "asks" | "crew" | "notes" };
+
+const KINDS: Record<string, Entry> = {
   decision: { item: decision, read: "asks" },
   improve: { item: { ...decision, askKind: "improve" }, read: "asks" },
   access: {
@@ -116,59 +116,6 @@ const KINDS: Record<string, { item: QueueItem; read: "asks" | "crew" | "notes" }
   "blocker note": { item: note("n3", "blocker", "Dev Mac is offline"), read: "notes" },
 };
 
-/**
- * The banner over a fake server holding `items` in their reads; a Dismiss
- * takes its item off the server unless `refuse` names it, which throws that
- * reason instead. Pass the `server` of an earlier render to come back to it.
- */
-function render(
-  items: { item: QueueItem; read: "asks" | "crew" | "notes" }[],
-  refuse: Record<string, string> = {},
-  shared?: Record<"asks" | "crew" | "notes", QueueItem[]>,
-) {
-  const server = shared ?? {
-    asks: items.filter((each) => each.read === "asks").map((each) => each.item),
-    crew: items.filter((each) => each.read === "crew").map((each) => each.item),
-    notes: items.filter((each) => each.read === "notes").map((each) => each.item),
-  };
-  const take = (key: string) => {
-    const reason = refuse[key];
-    if (reason !== undefined) throw new Error(reason);
-    for (const read of ["asks", "crew", "notes"] as const) {
-      server[read] = server[read].filter((each) => each.key !== key);
-    }
-  };
-  const { slot } = renderCaptainBanner(banner, {
-    asks: () => [...server.asks],
-    crew: () => [...server.crew],
-    notes: () => [...server.notes],
-    rpc: {
-      shipReview: () => ({ summary: null, unavailableReason: "none" }),
-      seeNote: () => ({ seenAt: NOW }),
-      dismiss: ({ key }: { key: string }) => {
-        take(key);
-        return { dismissedAt: NOW };
-      },
-    },
-  });
-  const of = (method: string) =>
-    slot.inspection.rpcCalls.filter((call) => call.method === method).map((call) => call.input);
-  /** Answer it elsewhere: the server's reads no longer hold it. */
-  const answerElsewhere = (key: string) => {
-    server.asks = server.asks.filter((each) => each.key !== key);
-  };
-  return { slot, of, answerElsewhere, server };
-}
-
-/** Let the Undo window pass for every Dismiss made so far. */
-const passWindow = () =>
-  act(async () => {
-    await vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10);
-  });
-
-const fakeTimers = () =>
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
-
 const improve: QueueItem = {
   ...decision,
   key: "ask:a2",
@@ -177,13 +124,59 @@ const improve: QueueItem = {
   text: "Trim the logs",
   detail: "Logs grow without bound.",
 };
+const TWO_ASKS: Entry[] = [KINDS["decision"]!, { item: improve, read: "asks" }];
+
+function render(
+  items: Entry[],
+  refuse: Record<string, string> = {},
+  shared?: Record<"asks" | "crew" | "notes", QueueItem[]>,
+) {
+  const server = shared ?? {
+    asks: items.filter((each) => each.read === "asks").map((each) => each.item),
+    crew: items.filter((each) => each.read === "crew").map((each) => each.item),
+    notes: items.filter((each) => each.read === "notes").map((each) => each.item),
+  };
+  const { slot, inputsOf } = renderCaptainBanner(banner, {
+    asks: () => [...server.asks],
+    crew: () => [...server.crew],
+    notes: () => [...server.notes],
+    rpc: {
+      shipReview: () => ({ summary: null, unavailableReason: "none" }),
+      seeNote: () => ({ seenAt: NOW }),
+      dismiss: ({ key }: { key: string }) => {
+        if (refuse[key] !== undefined) throw new Error(refuse[key]);
+        for (const read of ["asks", "crew", "notes"] as const) {
+          server[read] = server[read].filter((each) => each.key !== key);
+        }
+        return { dismissedAt: NOW };
+      },
+    },
+  });
+  const answerElsewhere = (key: string) => {
+    server.asks = server.asks.filter((each) => each.key !== key);
+  };
+  return { slot, of: inputsOf, answerElsewhere, server };
+}
+
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const passWindow = () => advance(DISMISS_UNDO_MS + 10);
+const fakeTimers = () =>
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+
+async function renderTwoAndDismissFirst() {
+  fakeTimers();
+  const rendered = render(TWO_ASKS);
+  const card = await rendered.slot.findByTestId("captain-needs-you");
+  await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
+  fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+  return { ...rendered, card };
+}
 
 describe("every banner item has Dismiss", () => {
   test.each(Object.entries(KINDS))("%s", async (_name, entry) => {
     const { slot } = render([entry]);
     const card = await slot.findByTestId("captain-needs-you");
     const dismiss = await within(card).findByRole("button", { name: "Dismiss" });
-    // The note footer's look: one shared text action with the press states.
     expect(dismiss.hasAttribute("data-captain-dismiss")).toBe(true);
     expect(dismiss.className).toContain("active:opacity-75");
     expect(dismiss.className).toContain("text-muted-foreground");
@@ -193,18 +186,12 @@ describe("every banner item has Dismiss", () => {
 
 describe("Dismiss holds for the Undo window, then sends once", () => {
   test("hides the ask at once and sends nothing until the window passes", async () => {
-    fakeTimers();
-    const { slot, of } = render([KINDS["decision"]!, { item: improve, read: "asks" }]);
-    const card = await slot.findByTestId("captain-needs-you");
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    const { slot, of, card } = await renderTwoAndDismissFirst();
     const undo = await slot.findByRole("status");
     expect(undo.textContent).toContain("Dismissed · Pick the cache backend");
     await waitFor(() => expect(card.textContent).toContain("Logs grow without bound."));
     expect(card.textContent).not.toContain("Builds re-download deps.");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS - 100);
-    });
+    await advance(DISMISS_UNDO_MS - 100);
     expect(of("dismiss")).toEqual([]);
     expect(slot.queryByRole("status")).not.toBeNull();
     await passWindow();
@@ -214,11 +201,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   });
 
   test("Undo brings the ask back, shows it, and sends nothing", async () => {
-    fakeTimers();
-    const { slot, of } = render([KINDS["decision"]!, { item: improve, read: "asks" }]);
-    const card = await slot.findByTestId("captain-needs-you");
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    const { slot, of, card } = await renderTwoAndDismissFirst();
     fireEvent.click(within(await slot.findByRole("status")).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(card.textContent).toContain("Builds re-download deps."));
     expect(slot.queryByRole("status")).toBeNull();
@@ -228,14 +211,8 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   });
 
   test("a second Dismiss keeps the first's Undo: Undo brings both back (finding 9)", async () => {
-    fakeTimers();
-    const { slot, of } = render([KINDS["decision"]!, { item: improve, read: "asks" }]);
-    const card = await slot.findByTestId("captain-needs-you");
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000);
-    });
+    const { slot, of, card } = await renderTwoAndDismissFirst();
+    await advance(1_000);
     await waitFor(() => expect(card.textContent).toContain("Trim the logs"));
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
     const undo = await slot.findByRole("status");
@@ -249,19 +226,10 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   });
 
   test("each Dismiss keeps its own window", async () => {
-    fakeTimers();
-    const { slot, of } = render([KINDS["decision"]!, { item: improve, read: "asks" }]);
-    const card = await slot.findByTestId("captain-needs-you");
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
+    const { slot, of, card } = await renderTwoAndDismissFirst();
+    await advance(3_000);
     fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_100);
-    });
-    // The first window passed and sent; the second still offers Undo.
+    await advance(2_100);
     await waitFor(() => expect(of("dismiss")).toEqual([{ captainId: CAPTAIN, key: "ask:a1" }]));
     const undo = await slot.findByRole("status");
     expect(undo.textContent).toContain("Dismissed · Trim the logs");
@@ -275,7 +243,6 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
     fakeTimers();
     const { slot, of } = render([KINDS["blocked approval"]!]);
     fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
-    // The last item gone, Undo still shows on the empty banner.
     await slot.findByRole("status");
     await passWindow();
     await waitFor(() =>
@@ -297,13 +264,8 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   });
 
   test("navigating away inside the window still sends it, and the item is gone on return (round 2, finding 1)", async () => {
-    fakeTimers();
-    const first = render([KINDS["decision"]!, { item: improve, read: "asks" }]);
-    const card = await first.slot.findByTestId("captain-needs-you");
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    const first = await renderTwoAndDismissFirst();
     await first.slot.findByRole("status");
-    // Another thread: the banner unmounts, the window keeps running.
     first.slot.unmount();
     await passWindow();
     await waitFor(() =>
@@ -317,11 +279,7 @@ describe("Dismiss holds for the Undo window, then sends once", () => {
   });
 
   test("coming back inside the window still offers Undo", async () => {
-    fakeTimers();
-    const first = render([KINDS["decision"]!, { item: improve, read: "asks" }]);
-    const card = await first.slot.findByTestId("captain-needs-you");
-    await waitFor(() => expect(card.textContent).toContain("Pick the cache backend"));
-    fireEvent.click(within(card).getByRole("button", { name: "Dismiss" }));
+    const first = await renderTwoAndDismissFirst();
     first.slot.unmount();
     const back = render([], {}, first.server);
     const undo = await back.slot.findByRole("status");
@@ -340,13 +298,10 @@ describe("a refused Dismiss (finding 6)", () => {
     const { slot } = render([KINDS["decision"]!], { "ask:a1": "a1 is snoozed elsewhere" });
     fireEvent.click(await slot.findByRole("button", { name: "Dismiss" }));
     await passWindow();
-    const failed = await waitFor(() => {
-      const line = document.querySelector("[data-captain-dismiss-failed]");
-      if (line === null) throw new Error("no failure line");
-      return line;
-    });
-    expect(failed.textContent).toContain(
-      "Couldn't dismiss Pick the cache backend: a1 is snoozed elsewhere",
+    await waitFor(() =>
+      expect(document.querySelector("[data-captain-dismiss-failed]")?.textContent).toContain(
+        "Couldn't dismiss Pick the cache backend: a1 is snoozed elsewhere",
+      ),
     );
     expect(document.querySelector("[data-captain-undo]")).toBeNull();
     await slot.findByText("Builds re-download deps.");
@@ -386,13 +341,12 @@ describe("a refused Dismiss (finding 6)", () => {
       },
     );
     const card = await slot.findByTestId("captain-needs-you");
-    // Dismiss each one in turn, inside one window.
     for (let left = 4; left > 0; left -= 1) {
       fireEvent.click(await within(card).findByRole("button", { name: /^Dismiss$/u }));
       if (left > 1) {
         await waitFor(() =>
           expect(document.querySelector("[data-captain-undo]")?.textContent).toContain(
-            `${5 - left === 1 ? "Dismissed · " : `${5 - left} items`}`,
+            5 - left === 1 ? "Dismissed · " : `${5 - left} items`,
           ),
         );
       }
@@ -404,7 +358,6 @@ describe("a refused Dismiss (finding 6)", () => {
     const lines = [...document.querySelectorAll("[data-captain-dismiss-failed]")].map(
       (line) => line.textContent,
     );
-    expect(lines).toHaveLength(3);
     expect(lines.toSorted()).toEqual([
       "Couldn't dismiss Implement needs you: approval: command execution: blocked:int_1 is no longer pending",
       'Couldn\'t dismiss Pick the cache backend: a1 was already answered "Redis"',
