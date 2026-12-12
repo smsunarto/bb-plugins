@@ -149,12 +149,22 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
     const accounts = new AccountStore(bb.storage.kv, secretDir);
     await accounts.initialize();
     const now = options.now ?? Date.now;
-    const hubTokens = new HubTokenStore(secretDir, now);
+    // Concurrent plugin-token checks share one listing.
+    let pluginListing: Promise<ReadonlySet<string>> | null = null;
+    const installedPluginIds = (): Promise<ReadonlySet<string>> => {
+      pluginListing ??= bb.sdk.plugins
+        .list()
+        .then((result) => new Set(result.plugins.map((plugin) => plugin.id)))
+        .finally(() => {
+          pluginListing = null;
+        });
+      return pluginListing;
+    };
+    const hubTokens = new HubTokenStore(secretDir, now, installedPluginIds);
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
-    const installedPlugins = await bb.sdk.plugins.list();
-    await hubTokens.prunePlugins(installedPlugins.plugins.map((plugin) => plugin.id));
+    await hubTokens.reconcilePlugins();
     const routing = new RoutingStore(bb.storage.kv, now);
     const parentPool = readParentPool(options.env ?? process.env);
     const proxyingParent = (): ParentPool | null =>

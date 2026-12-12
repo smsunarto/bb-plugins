@@ -87,7 +87,10 @@ function sdkStubs() {
     },
     plugins: {
       list: async () => ({
-        plugins: [{ id: "account-pool", enabled: true }],
+        plugins: [
+          { id: "account-pool", enabled: true },
+          { id: "bb-harness", enabled: true },
+        ],
       }),
     },
   };
@@ -537,6 +540,50 @@ describe("Account Pool plugin routes", () => {
     expect(response.status).toBe(200);
     await response.text();
     expect(seen).toEqual([{ url: "/responses", account: "chatgpt-account" }]);
+  });
+
+  it("revokes a plugin's token once that plugin is uninstalled while the pool keeps running", async () => {
+    const upstream = await startUpstream((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+    cleanups.push(upstream.close);
+    const fixture = await createFixture({ upstreamUrl: upstream.url });
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    const send = () =>
+      fixture.host.harness.behavior.fetchHttp("POST", "/v1/messages", {
+        headers: { "x-bb-account-pool-token": route.token, "content-type": "application/json" },
+        body: "{}",
+      });
+    const before = await send();
+    expect(before.status).toBe(200);
+    await before.text();
+    fixture.host.harness.sdk.stub("plugins.list", async () => ({
+      plugins: [{ id: "account-pool", enabled: true }],
+    }));
+    const after = await send();
+    expect(after.status).toBe(401);
+    await after.text();
+    const status = statusReportSchema.parse(
+      JSON.parse((await fixture.host.harness.behavior.runCli(["status", "--json"])).stdout),
+    );
+    expect(status.hosts.map((host) => host.hostId)).not.toContain("plugin-bb-harness");
+  });
+
+  it("drops an uninstalled plugin's token from status without a request", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    await routeFor(fixture, "bb-harness");
+    fixture.host.harness.sdk.stub("plugins.list", async () => ({ plugins: [] }));
+    const status = statusReportSchema.parse(
+      JSON.parse((await fixture.host.harness.behavior.runCli(["status", "--json"])).stdout),
+    );
+    expect(status.hosts.map((host) => host.hostId)).not.toContain("plugin-bb-harness");
+  });
+
+  it("skips the installed-plugin lookup at startup while no plugin token is stored", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    expect(fixture.host.harness.sdk.callsTo("plugins.list")).toEqual([]);
   });
 
   it("refuses a caller that is not a plugin", async () => {

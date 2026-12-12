@@ -381,9 +381,14 @@ export class HubTokenStore {
   private readonly persistedLastUsedAt = new Map<string, number | null>();
   private initialization: Promise<void> | null = null;
 
+  /**
+   * @param installedPlugins lists the installed plugin ids; with it, a plugin's token stops
+   * authenticating and is removed once that plugin is no longer installed.
+   */
   constructor(
     private readonly secretsDir: string,
     private readonly now: () => number = Date.now,
+    private readonly installedPlugins: (() => Promise<ReadonlySet<string>>) | null = null,
   ) {}
 
   async initialize(): Promise<void> {
@@ -442,6 +447,7 @@ export class HubTokenStore {
       if (matchesStoredToken(token, presented, now)) matchedHostId = token.hostId;
     }
     if (matchedHostId === null) return null;
+    if (!(await this.pluginStillInstalled(matchedHostId))) return null;
     return this.serialized(matchedHostId, async () => {
       const matched = this.read(matchedHostId);
       if (matched === null || !matchesStoredToken(matched, presented, this.now())) return null;
@@ -462,7 +468,7 @@ export class HubTokenStore {
   }
 
   async list(): Promise<HubTokenSummary[]> {
-    await this.initialize();
+    await this.reconcilePlugins();
     return this.readAll()
       .map((token) => this.summary(token))
       .sort((left, right) => left.hostId.localeCompare(right.hostId));
@@ -474,7 +480,30 @@ export class HubTokenStore {
     await this.pruneWhere((principal) => !isPluginPrincipal(principal) && !enrolled.has(principal));
   }
 
-  /** Removes the tokens of plugins that are no longer installed. */
+  /**
+   * Removes the tokens of plugins that are no longer installed. Lists installed plugins only when
+   * a plugin token is stored; a failed listing leaves the tokens for the next call.
+   */
+  async reconcilePlugins(): Promise<void> {
+    await this.initialize();
+    if (this.installedPlugins === null) return;
+    if (![...this.tokens.keys()].some(isPluginPrincipal)) return;
+    const installed = await this.installedPlugins().catch(() => null);
+    if (installed !== null) await this.prunePlugins([...installed]);
+  }
+
+  /** Fails closed: a plugin token authenticates only while a listing shows its plugin installed. */
+  private async pluginStillInstalled(principal: string): Promise<boolean> {
+    const pluginId = pluginIdOf(principal);
+    if (pluginId === null || this.installedPlugins === null) return true;
+    const installed = await this.installedPlugins().catch(() => null);
+    if (installed === null) return false;
+    if (installed.has(pluginId)) return true;
+    await this.prunePlugins([...installed]);
+    return false;
+  }
+
+  /** Removes the tokens of plugins that are not in `pluginIds`. */
   async prunePlugins(pluginIds: readonly string[]): Promise<void> {
     const installed = new Set(pluginIds);
     await this.pruneWhere((principal) => {
