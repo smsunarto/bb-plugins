@@ -36,7 +36,7 @@ import { threadPrompt } from "./prompt.ts";
 import { projectRouter } from "./router.ts";
 import { type RouteRule, routeText } from "./routing.ts";
 import { hasThread, type NewSession, type PendingEvent, type SessionRow } from "./session-store.ts";
-import { bbBaseUrl, PLUGIN_ID, type Settings } from "./settings.ts";
+import { bbBaseUrl, PLUGIN_ID, publicUrl, type Settings } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, StepFailed } from "./steps.ts";
 import type { Store } from "./store.ts";
 
@@ -589,9 +589,11 @@ export function sessionWorker(deps: SessionDeps) {
 
   const linkThread = (session: SessionRow) =>
     Effect.gen(function* () {
-      if (session.threadUrl) {
+      // A row recorded before base URLs were checked may hold credentials.
+      const url = publicUrl(session.threadUrl);
+      if (url) {
         yield* addSessionUrls(session.organizationId, session.sessionId, [
-          { label: "bb thread", url: session.threadUrl },
+          { label: "bb thread", url },
         ]).pipe(Effect.mapError((error) => fromLinear(error, "linking the thread")));
       }
       store.patchSession(session.sessionId, { linksSet: true, startAttempts: 0 }, now());

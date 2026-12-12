@@ -20,7 +20,7 @@ export const HOOKDECK_API_URL = "https://api.hookdeck.com/2026-09-01";
 /** The Hookdeck connection, and its CLI destination, when `hookdeckConnection` is empty. */
 export const DEFAULT_CONNECTION = "bb-linear-agent";
 
-/** Empty, or an absolute http(s) URL with no query or fragment. */
+/** Empty, or an absolute http(s) URL with no credentials, query or fragment. */
 const baseUrl = (protocols: readonly string[]) =>
   Schema.String.check(
     Schema.makeFilter((value) => {
@@ -28,6 +28,9 @@ const baseUrl = (protocols: readonly string[]) =>
       try {
         const url = new URL(value);
         if (!protocols.includes(url.protocol)) return `must start with ${protocols.join(" or ")}//`;
+        if (url.username !== "" || url.password !== "") {
+          return "must not contain credentials (user:password@): Linear shows this link";
+        }
         if (url.search !== "" || url.hash !== "") return "must not have a query or fragment";
         return true;
       } catch {
@@ -311,8 +314,39 @@ export function mappedProject(
   );
 }
 
+/**
+ * `url` without its userinfo (`user:password@`), for a link Linear shows; null
+ * when it is not an absolute URL. The settings refuse credentials, but bb's own
+ * app URL, a value stored before that check, and thread URLs already recorded
+ * on session rows are cleaned here, where they are published.
+ */
+export function publicUrl(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.username === "" && parsed.password === "") return url;
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every http(s) URL in `text` without its userinfo: each whole URL is parsed
+ * again (`publicUrl`), so a password holding a literal `@` goes entirely. One
+ * that does not parse loses everything up to its last `@`.
+ */
+export function withoutUrlCredentials(text: string): string {
+  return text.replace(
+    /\bhttps?:\/\/\S+/gi,
+    (url) => publicUrl(url) ?? url.replace(/^(https?:\/\/)\S*@/i, "$1"),
+  );
+}
+
 /** bb's base URL as the user's browser reaches it, for links Linear shows. */
 export function bbBaseUrl(settings: Settings, appUrl: string | null): string | null {
-  const base = settings.oauthRedirectBaseUrl || appUrl;
+  const base = publicUrl(settings.oauthRedirectBaseUrl || appUrl);
   return base ? trimSlash(base) : null;
 }
