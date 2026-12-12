@@ -14,6 +14,7 @@ import { Linear } from "../src/server/linear.ts";
 import { HEARTBEAT_MS, threadMirror } from "../src/server/mirror.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
 import { openStore } from "../src/server/store.ts";
+import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,
   appendEvent,
@@ -196,6 +197,58 @@ describe("follow-ups (done-means 1)", () => {
       started.linear.of("session-1").filter((a) => a.content.body === "Fixed logout too."),
     ).toHaveLength(1);
     expect(started.world.sends).toHaveLength(1);
+  });
+
+  test("BBP-369 #1: a follow-up's body and author are redacted as the first prompt is, keeping its marker", async () => {
+    const started = await running();
+    const token = "ghp_0123456789abcdefghijABCDEFGHIJ";
+    const event = JSON.parse(
+      promptedEvent("act-secret", `Use ${SECRETS.clientSecret} and ${token} to log in.`),
+    ) as { agentActivity: { user: { name: string } } };
+    event.agentActivity.user.name = `Jane ${SECRETS.webhookSecret}`;
+    await started.deliver(JSON.stringify(event));
+    const [send] = await waitFor(
+      () => started.world.sends,
+      (s) => s.length === 1,
+    );
+    expect(send!.text).toContain(followUpMarker("act-secret"));
+    expect(send!.text).toContain("Follow-up from Jane [redacted] in Linear");
+    expect(send!.text).toContain("Use [redacted] and [redacted] to log in.");
+    // Stored redacted too: nothing of it is kept in bb's database.
+    const row = started.loaded.store.prompt("act-secret")!;
+    for (const secret of [SECRETS.clientSecret, SECRETS.webhookSecret, token]) {
+      expect(send!.text).not.toContain(secret);
+      expect(`${row.body} ${row.author}`).not.toContain(secret);
+    }
+  });
+
+  test("BBP-369 #1: a follow-up queued before redaction is redacted when it is sent", async () => {
+    const world = threadWorld({ spawnDelayMs: 400 });
+    const started = await start({ world });
+    await started.deliver(createdEvent(Date.now()));
+    await waitFor(
+      () => world.spawns.length,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("act-old", "placeholder"));
+    await waitFor(
+      () => started.loaded.store.prompt("act-old"),
+      (row) => row !== null,
+    );
+    // As a previous version stored it: verbatim.
+    started.loaded.bb.storage
+      .database()
+      .prepare(`UPDATE session_prompts SET body = ?, author = ? WHERE activity_id = 'act-old'`)
+      .run(`Deploy with ${SECRETS.hookdeckApiKey}.`, `Ops ${SECRETS.clientSecret}`);
+    const [send] = await waitFor(
+      () => world.sends,
+      (s) => s.length === 1,
+    );
+    expect(send!.text).toContain(followUpMarker("act-old"));
+    expect(send!.text).toContain("Follow-up from Ops [redacted] in Linear");
+    expect(send!.text).toContain("Deploy with [redacted].");
+    expect(send!.text).not.toContain(SECRETS.hookdeckApiKey);
+    expect(send!.text).not.toContain(SECRETS.clientSecret);
   });
 
   test("a duplicate or replayed prompted event never sends twice", async () => {

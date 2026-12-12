@@ -32,6 +32,7 @@ import { Effect } from "effect";
 import { postActivity } from "./agent-api.ts";
 import { ackBody, followUpMarker, followUpText, stopReply, undeliverable } from "./conversation.ts";
 import type { PromptRow } from "./conversation-store.ts";
+import { redactInbound } from "./inbound-redact.ts";
 import type { SessionRow } from "./session-store.ts";
 import { STALE_HORIZON_MS } from "./sessions.ts";
 import { backoffMs, errorText, fromLinear } from "./steps.ts";
@@ -51,6 +52,8 @@ export interface InboxDeps {
   sdk: Pick<BbPluginApi["sdk"], "threads">;
   store: Store;
   now: () => number;
+  /** Secret values redacted from what Linear's users wrote (inbound-redact.ts). */
+  secrets: () => readonly string[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -68,6 +71,19 @@ type EventTypes = NonNullable<
 
 export function sessionInbox(deps: InboxDeps) {
   const { store, now, sdk } = deps;
+  /**
+   * The follow-up's author and body redacted again at delivery, each on its
+   * own: a row an earlier version stored kept them as Linear sent them, and
+   * the marker `followUpText` adds must stay intact.
+   */
+  const redactedPrompt = (prompt: PromptRow) => {
+    const secrets = deps.secrets();
+    return {
+      activityId: prompt.activityId,
+      author: prompt.author === null ? null : redactInbound(prompt.author, secrets),
+      body: prompt.body === null ? null : redactInbound(prompt.body, secrets),
+    };
+  };
   /** Follow-ups whose `threads.send` is running now: a stop leaves them to finish. */
   const inFlight = new Set<string>();
 
@@ -315,7 +331,7 @@ export function sessionInbox(deps: InboxDeps) {
         sdk.threads.send({
           threadId,
           mode: "steer-if-active",
-          input: [{ type: "text", text: followUpText(prompt), mentions: [] }],
+          input: [{ type: "text", text: followUpText(redactedPrompt(prompt)), mentions: [] }],
         }),
       ).pipe(Effect.result, Effect.ensuring(Effect.sync(() => inFlight.delete(prompt.activityId))));
       if (sent._tag === "Failure") {
