@@ -11,6 +11,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
+import { copyText } from "./clipboard";
 import { WithTooltip } from "./components/iconButton";
 
 /** A file the spec reads with Load or Snippet, as the source panel lists it. */
@@ -54,25 +55,26 @@ export function exampleTitle(example: GalleryExample): string {
 function useCopy(text: () => string, what: { done: string; failed: string }): { copied: boolean; copy(): void } {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const attempt = useRef(0);
+  useEffect(() => () => {
+    attempt.current++;
+    window.clearTimeout(timer.current);
+  }, []);
   return {
     copied,
-    copy() {
-      const failed = (cause: unknown) => toast.error(`${what.failed}: ${cause instanceof Error ? cause.message : String(cause)}`);
-      // Written while the click is still running: Safari refuses clipboard writes after it.
-      let written: Promise<void>;
-      try {
-        written = navigator.clipboard.writeText(text());
-      } catch (cause) {
-        failed(cause);
+    async copy() {
+      const current = ++attempt.current;
+      window.clearTimeout(timer.current);
+      setCopied(false);
+      const written = await copyText(text);
+      if (current !== attempt.current) return;
+      if (!written) {
+        toast.error(what.failed);
         return;
       }
-      written.then(() => {
-        toast.success(what.done);
-        setCopied(true);
-        window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => setCopied(false), 1500);
-      }, failed);
+      toast.success(what.done);
+      setCopied(true);
+      timer.current = window.setTimeout(() => setCopied(false), 1500);
     },
   };
 }
@@ -255,7 +257,7 @@ function SourceBody({
   const viewerName = language === "html" ? name : `${name}.js`;
   const scrollBox = useKeptScroll(keptScroll);
   return (
-    <div id={id} role="region" aria-label={`Source of ${name}`} className="border-t border-border">
+    <section id={id} aria-label={`Source of ${name}`} className="border-t border-border">
       <div ref={scrollBox} className="max-h-80 overflow-auto text-xs">
         <HostSourceCode content={source} path={viewerName} overflow="scroll" />
       </div>
@@ -291,15 +293,15 @@ function SourceBody({
           )}
         </dl>
       )}
-    </div>
+    </section>
   );
 }
 
 export function DiagnosticList({ diagnostics }: { diagnostics: readonly Diagnostic[] }): ReactNode {
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0 font-mono text-xs text-muted-foreground">
-      {diagnostics.map((diagnostic, index) => (
-        <li key={index}>
+      {diagnostics.map((diagnostic) => (
+        <li key={`${diagnostic.line}:${diagnostic.column}:${diagnostic.severity}:${diagnostic.message}`}>
           <span className="tabular-nums">
             {diagnostic.line}:{diagnostic.column}
           </span>{" "}

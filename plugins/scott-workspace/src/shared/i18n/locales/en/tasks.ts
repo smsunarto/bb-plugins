@@ -153,6 +153,7 @@ export default {
   "tasks.toast.offCalendar": "Cleared the date on {id}",
   "tasks.toast.manualOrder": "Ordering switched to manual",
   "tasks.toast.copied": "Copied {text}",
+  "tasks.toast.copyFailed": "Could not copy to the clipboard",
   "tasks.toast.tagCreated": "Created tag {name}",
   "tasks.toast.tagRenamed": "Renamed {from} to {to}",
   "tasks.toast.tagDeleted": "Deleted {name}",

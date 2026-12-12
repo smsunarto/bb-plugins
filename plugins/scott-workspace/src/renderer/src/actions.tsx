@@ -1,6 +1,7 @@
 // Ported from yoji (https://github.com/firecrawl/yoji) at 62f6881, src/renderer/src/actions.tsx.
 // Copyright 2026 Firecrawl. Licensed under the Apache License 2.0; see LICENSE and NOTICE.
 // Changed for bb; PORTING.md says how.
+import { experimental_copyToClipboard } from "@get-bb/plugin-sdk/app";
 import { liveQuery } from "./splitBridge";
 import {
   findPeople,
@@ -638,10 +639,7 @@ function pickerFor(kind: PickKind): Picker | undefined {
             {
               label: tr("tasks.link.copy"),
               icon: I.link,
-              run: () => {
-                void navigator.clipboard.writeText(cur);
-                toast(tr("tasks.link.copied"));
-              },
+              run: () => void copyTaskText(cur, "link"),
             },
             { label: tr("tasks.link.remove"), icon: I.x, run: () => apply("") },
           );
@@ -1835,12 +1833,26 @@ export function copyId(withTitle = false): void {
   const text = ts
     .map((t) => (withTitle ? `${idOf(t)} ${t.title}` : idOf(t)))
     .join(withTitle ? "\n" : ", ");
-  void navigator.clipboard.writeText(text);
-  toast(
-    <Rich text={tr("tasks.toast.copied")} parts={{ text: <b>{trunc(text, 40)}</b> }} />,
-    false,
-    "success",
-  );
+  void copyTaskText(text, "selection");
+}
+
+export async function copyTaskText(text: string, kind: "selection" | "id" | "link"): Promise<void> {
+  let copied = false;
+  try {
+    copied = await experimental_copyToClipboard({ text });
+  } catch {
+    // The SDK wrapper can throw before returning a promise on hosts without this API.
+  }
+  if (!copied) {
+    toast(tr("tasks.toast.copyFailed"), false, "error");
+    return;
+  }
+  if (kind === "link") {
+    toast(tr("tasks.link.copied"));
+    return;
+  }
+  const preview = kind === "id" ? <span className="id">{text}</span> : <b>{trunc(text, 40)}</b>;
+  toast(<Rich text={tr("tasks.toast.copied")} parts={{ text: preview }} />, false, "success");
 }
 
 /** Board: ←/→ moves the selection to the next column, ⇧←/→ moves the task itself. */

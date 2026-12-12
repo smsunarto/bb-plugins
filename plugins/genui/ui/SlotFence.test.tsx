@@ -28,6 +28,7 @@ const settings = vi.hoisted(() => {
 /** Source Control's rows as `statusForThread` serves them to a keyed read, by thread id. */
 const sourceControl = vi.hoisted(() => ({ rows: {} as Record<string, unknown> }));
 const openUrl = vi.hoisted(() => vi.fn((_url: string) => true));
+const copyToClipboard = vi.hoisted(() => vi.fn<typeof PluginSdkApp.experimental_copyToClipboard>());
 
 // Only BB's runtime is replaced; compilation, Fence, AppBlock and diagnostics are real.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
@@ -35,6 +36,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   useComposers: () => [],
   useSdk: () => ({}),
   useBbNavigate: () => ({ openUrl }),
+  experimental_copyToClipboard: copyToClipboard,
   useRpc: () => ({ call: vi.fn() }),
   useSettings: () => useSyncExternalStore(settings.subscribe, settings.get),
   Markdown: ({ content }: { content: string }) => <p>{content}</p>,
@@ -260,7 +262,7 @@ describe("a button opening a pull request", () => {
   it("keeps a modified click on GitHub when an awaited action runs before the link", async () => {
     sourceControl(true);
     // The clipboard write settles on a later task, after any timer the click set.
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => new Promise<void>((done) => setTimeout(done, 5)) } });
+    copyToClipboard.mockImplementationOnce(() => new Promise((done) => setTimeout(() => done(true), 5)));
     render("ui", "closed", `Button("Copy and review", [Copy("x"), OpenUrl("${PR}")])`, "pr-awaited:assistant:1");
     click({ ctrlKey: true });
     await act(async () => new Promise((done) => setTimeout(done, 20)));
