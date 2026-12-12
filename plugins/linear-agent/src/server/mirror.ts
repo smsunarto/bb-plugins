@@ -338,9 +338,9 @@ export function threadMirror(deps: MirrorDeps) {
           try: () =>
             deps.sdk.threads.events.list({
               threadId,
-              ...(from.cursorSeq > 0 ? { afterSeq: String(from.cursorSeq) } : {}),
+              ...(from.cursorSeq > 0 ? { afterSeq: from.cursorSeq } : {}),
               order: "asc",
-              limit: String(PAGE),
+              limit: PAGE,
               types: [...EVENT_TYPES],
             }),
           catch: readFailed("reading thread events"),

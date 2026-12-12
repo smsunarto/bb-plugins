@@ -541,7 +541,7 @@ it("reads only a review thread's newest error events when it fails without detai
     expect(listCalls()[0]?.[0]).toMatchObject({
       threadId: "thr_failing",
       order: "desc",
-      limit: "10",
+      limit: 10,
       types: ["provider/error", "system/error"],
     });
   } finally {

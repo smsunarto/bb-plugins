@@ -124,6 +124,16 @@ function explicitInputSources(): ThreadRequest["executionInputSources"] {
   };
 }
 
+/**
+ * The request saves over RPC, which refuses `undefined`: a cleared field is
+ * left out instead, so the thread takes bb's default for it.
+ */
+function withoutUndefined(request: ThreadRequest): ThreadRequest {
+  return Object.fromEntries(
+    Object.entries(request).filter(([, field]) => field !== undefined),
+  ) as ThreadRequest;
+}
+
 function machineName(machines: Machines, hostId: string, fallback: string): string {
   return machines.find((machine) => machine.id === hostId)?.name ?? fallback;
 }
@@ -389,7 +399,7 @@ export function ExecutionSettings({
   onOpenChange: setEditing,
   error: validationError,
   errorId,
-  onChange,
+  onChange: emit,
 }: {
   /** Prefix for control ids; the project picker is `${fieldId}-project`. */
   fieldId: string;
@@ -402,6 +412,7 @@ export function ExecutionSettings({
   errorId: string;
   onChange: (value: ThreadRequest) => void;
 }) {
+  const onChange = (next: ThreadRequest) => emit(withoutUndefined(next));
   const { machines, projects, error, setError } = usePickerData(editing);
   const { loadingDefaults, changeProject, cancelDefaults } = useProjectDefaults(
     value,

@@ -93,7 +93,7 @@ export function sessionInbox(deps: InboxDeps) {
       const [last] = (await sdk.threads.events.list({
         threadId,
         order: "desc",
-        limit: "1",
+        limit: 1,
       })) as unknown as Event[];
       return Number(last?.seq ?? 0);
     });
@@ -106,9 +106,9 @@ export function sessionInbox(deps: InboxDeps) {
       for (let page = 0; page < SEARCH_PAGES; page += 1) {
         const events = (await sdk.threads.events.list({
           threadId,
-          afterSeq: String(after),
+          afterSeq: after,
           order: "asc",
-          limit: String(PAGE),
+          limit: PAGE,
           types,
         })) as unknown as Event[];
         found.push(...events);

@@ -1,15 +1,12 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { runGroupProcess } from "./group-process";
 
 let dir = "";
 beforeEach(async () => {
   dir = await mkdtemp(path.join(os.tmpdir(), "slopcop-group-"));
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
 });
 
 const alive = (pid: number) => {

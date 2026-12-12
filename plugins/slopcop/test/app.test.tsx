@@ -443,3 +443,22 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   fireEvent.click(slot.getByRole("button", { name: "Retry" }));
   await slot.findByText("Looks good");
 });
+
+it("saves a provider switch whose new model has no service tier", async () => {
+  const { slot, saveRule } = await mount();
+  const open = slot.queryByRole("button", { name: "Change agent settings" });
+  if (open) fireEvent.click(open);
+  fireEvent.change(await slot.findByLabelText("Provider ID"), {
+    target: { value: "claude-code" },
+  });
+  fireEvent.change(slot.getByLabelText("Service tier"), { target: { value: "" } });
+  fireEvent.click(slot.getByRole("button", { name: "Apply execution selection" }));
+  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
+  // bb's RPC refuses `undefined`, so a cleared field must be left out of the request.
+  await waitFor(() => expect(saveRule).toHaveBeenCalledOnce());
+  const [input] = saveRule.mock.calls[0] ?? [];
+  const { request } = (input as { rule: { request: Record<string, unknown> } }).rule;
+  expect(request).toMatchObject({ providerId: "claude-code", permissionMode: "auto" });
+  expect(request).not.toHaveProperty("serviceTier");
+  expect(request).not.toHaveProperty("sessionOptions");
+});
