@@ -57,14 +57,13 @@ function line(stdout: string, thread: string): string {
 }
 
 describe("a retired Plan role in stored data", () => {
-  test("status, check and the banner read a plan crew row as a thread with no role", async () => {
+  test("status, check, banner, backfill and ladders treat stored Plan records as no role", async () => {
     const ctx = await retiredHost();
-    const { host, captainId, as, rpc } = ctx;
+    const { host, captainId, as, rpc, db } = ctx;
     const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
     const rung = await planThread(ctx, "BBPLUGINS-3", "Captain Plan · 2");
     host.addThread({ id: "thr_failed", status: "error", parentThreadId: captainId });
-    host.bb.storage
-      .database()
+    db()
       .prepare(
         `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role, from_rung,
            from_label, to_rung, to_label, base_branch, skipped, created_at)
@@ -77,7 +76,7 @@ describe("a retired Plan role in stored data", () => {
     expect(host.server.store.fallback("thr_failed")).toBeNull();
 
     // Old presets alone: one thread has no crew row at all, only its `Captain Plan · 2` attachment.
-    host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(rung);
+    db().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(rung);
     host.updateThread(planned, { hasPendingInteraction: true });
     host.interactions.set(planned, [
       pendingInteraction(planned, "int_plan", "secrets request: TOKEN"),
@@ -85,15 +84,20 @@ describe("a retired Plan role in stored data", () => {
 
     const status = await as(["status", "--all"]);
     expect(status.exitCode).toBe(0);
-    expect(line(status.stdout, planned)).toContain("BBPLUGINS-2");
-    expect(line(status.stdout, rung)).toContain("BBPLUGINS-3");
-    expect(line(status.stdout, planned)).not.toContain("Plan");
-    expect(line(status.stdout, rung)).not.toContain("Plan");
+    for (const [id, key] of [
+      [planned, "BBPLUGINS-2"],
+      [rung, "BBPLUGINS-3"],
+    ] as const) {
+      expect(line(status.stdout, id)).toContain(key);
+      expect(line(status.stdout, id)).not.toContain("Plan");
+    }
 
     const before = host.sent.length;
     host.setNow(host.now() + 60 * 60_000);
-    const passes = [await host.server.check.pass(), await host.server.check.pass()];
-    expect(passes.map((pass) => pass.skipped)).toEqual([[], []]);
+    expect([
+      (await host.server.check.pass()).skipped,
+      (await host.server.check.pass()).skipped,
+    ]).toEqual([[], []]);
     // No stall wake, no instruction-change message, no fallback restart; and no row backfilled.
     expect(host.sent.slice(before)).toEqual([]);
     expect(host.server.store.crewRole(planned)).toBeNull();
@@ -108,6 +112,48 @@ describe("a retired Plan role in stored data", () => {
         role: null,
       }),
     );
+
+    // An active child with a stored Plan row is not read again for a backfill.
+    host.updateThread(planned, { status: "active" });
+    const snapshots = () =>
+      host.tasks.calls.filter(
+        (call) => call.method === "crewSnapshot" && JSON.stringify(call.input).includes(planned),
+      ).length;
+    const snapBefore = snapshots();
+    expect([
+      (await host.server.check.pass()).skipped,
+      (await host.server.check.pass()).skipped,
+    ]).toEqual([[], []]);
+    expect(snapshots()).toBe(snapBefore);
+    expect(host.server.store.hasCrewRow(planned)).toBe(true);
+
+    // A saved Plan ladder is ignored by the ladders read and leaves the others editable.
+    host.server.store.setLadderJson(
+      "plan",
+      JSON.stringify([{ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "xhigh" }]),
+      1,
+    );
+    const read = (await rpc("ladders", {})) as { roles: { role: string; label: string }[] };
+    expect(read.roles.map((role) => role.role)).toEqual(["implement", "review"]);
+    await expect(
+      rpc("setLadder", {
+        role: "implement",
+        rungs: [{ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" }],
+      }),
+    ).resolves.toMatchObject({ role: "implement", custom: true });
+    await expect(rpc("setLadder", { role: "plan", rungs: null })).rejects.toThrow();
+
+    // dispatch --role Plan is refused and points to Implement.
+    const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
+    const refused = await as(["dispatch", "BBPLUGINS-1", "--role", "Plan", "--json"]);
+    expect(refused.exitCode).toBe(1);
+    expect(JSON.parse(refused.stdout).blockers).toEqual([
+      {
+        reason: "the Plan role is gone; Implement plans before it builds",
+        fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
+      },
+    ]);
+    expect(host.harness.inspection.sdk.callsTo("threads.spawn").length).toBe(spawnsBefore);
   });
 
   test.each([
@@ -133,59 +179,5 @@ describe("a retired Plan role in stored data", () => {
     expect(dispatched.exitCode).toBe(0);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).not.toContain("# Role:");
-  });
-
-  test("an active child with a stored Plan row is not read again for a backfill", async () => {
-    const ctx = await retiredHost();
-    const { host } = ctx;
-    const planned = await planThread(ctx, "BBPLUGINS-2", "Plan");
-    host.updateThread(planned, { status: "active" });
-    const snapshots = () =>
-      host.tasks.calls.filter(
-        (call) => call.method === "crewSnapshot" && JSON.stringify(call.input).includes(planned),
-      ).length;
-    const before = snapshots();
-
-    const passes = [await host.server.check.pass(), await host.server.check.pass()];
-
-    expect(passes.map((pass) => pass.skipped)).toEqual([[], []]);
-    expect(snapshots()).toBe(before);
-    expect(host.server.store.hasCrewRow(planned)).toBe(true);
-    expect(host.server.store.crewRole(planned)).toBeNull();
-  });
-
-  test("a saved Plan ladder is ignored by the ladders read and leaves the others editable", async () => {
-    const { host, rpc } = await retiredHost();
-    host.server.store.setLadderJson(
-      "plan",
-      JSON.stringify([{ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "xhigh" }]),
-      1,
-    );
-
-    const read = (await rpc("ladders", {})) as { roles: { role: string; label: string }[] };
-    expect(read.roles.map((role) => role.role)).toEqual(["implement", "review"]);
-    await expect(
-      rpc("setLadder", {
-        role: "implement",
-        rungs: [{ providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high" }],
-      }),
-    ).resolves.toMatchObject({ role: "implement", custom: true });
-    await expect(rpc("setLadder", { role: "plan", rungs: null })).rejects.toThrow();
-  });
-
-  test("dispatch --role Plan is refused and points to Implement", async () => {
-    const { host, as } = await retiredHost();
-    const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
-
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Plan", "--json"]);
-
-    expect(result.exitCode).toBe(1);
-    expect(JSON.parse(result.stdout).blockers).toEqual([
-      {
-        reason: "the Plan role is gone; Implement plans before it builds",
-        fix: 'pass --role Implement; for research or design only, say "no code" in the brief',
-      },
-    ]);
-    expect(host.harness.inspection.sdk.callsTo("threads.spawn").length).toBe(spawnsBefore);
   });
 });

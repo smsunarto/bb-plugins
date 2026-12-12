@@ -2,8 +2,7 @@
  * Shared contract types and schemas for a ship ask's reviewable work: PR or
  * direct-ship path, commits and changed files pinned to the ask's recorded
  * head and merge-base, verification verdict/rounds, CI checks at that head,
- * slim queue previews, and on-demand file patches. Pure, so both app and
- * server import it.
+ * and slim queue previews. Pure, so both app and server import it.
  */
 import { z } from "zod";
 import { answerIs } from "./ask-answer.ts";
@@ -210,14 +209,14 @@ export function derivePrChangeKey(input: {
 }
 
 /**
- * GitHub compare URL pinned to `targetBranch...head` for direct-ship asks.
+ * GitHub compare URL pinned to `base...head` (a target branch or captured merge-base SHA).
  * Validates `repo` against `SAFE_REPO_RE` and percent-encodes every path segment.
  */
-export function githubCompareUrl(repo: string, targetBranch: string, head: string): string | null {
-  if (!isSafeRepo(repo) || targetBranch.trim() === "" || head.trim() === "") return null;
+export function githubCompareUrl(repo: string, base: string, head: string): string | null {
+  if (!isSafeRepo(repo) || base.trim() === "" || head.trim() === "") return null;
   const [owner, name] = repo.split("/");
   if (!owner || !name) return null;
-  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(targetBranch)}...${encodeURIComponent(head)}`;
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
 }
 
 /** Whether `href` is a GitHub compare, as `githubCompareUrl` builds for a direct ship. */
@@ -386,6 +385,7 @@ export const shipPreviewSchema = z
     ...shipCommonFields,
     commitCount: z.number().int().nonnegative(),
     fileCount: z.number().int().nonnegative(),
+    mergeBase: z.string().regex(FULL_SHA_RE).nullable().optional(),
     repo: safeRepoSchema.nullable().optional(),
     crewBranch: z.string().nullable().optional(),
   })
@@ -396,7 +396,7 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
   const {
     commits,
     files,
-    mergeBase: _,
+    mergeBase,
     note: __,
     repo,
     crewBranch,
@@ -408,6 +408,7 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
     ...rest,
     commitCount: commits.length,
     fileCount: files.length,
+    ...(mergeBase === null ? {} : { mergeBase }),
     ...(repo === null ? {} : { repo }),
     ...(crewBranch === null ? {} : { crewBranch }),
     ...(sourceControlKey == null ? {} : { sourceControlKey }),
@@ -433,29 +434,14 @@ export function isShipCaution(
   );
 }
 
-export const shipFilePatchSchema = shipFileSchema
-  .extend({
-    patch: z.string().nullable(),
-    truncated: z.boolean(),
-    unavailableReason: z.string().nullable(),
-  })
-  .strict();
-export type ShipFilePatch = z.infer<typeof shipFilePatchSchema>;
+export const shipLiveHeadStateSchema = z.enum(["matched", "moved", "unknown"]);
+export type ShipLiveHeadState = z.infer<typeof shipLiveHeadStateSchema>;
 
 export const shipReviewResultSchema = z
   .object({
     summary: shipSummarySchema.nullable(),
     unavailableReason: z.string().nullable(),
+    liveHead: shipLiveHeadStateSchema.optional(),
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;
-
-export const shipDiffResultSchema = z
-  .object({
-    head: z.string().nullable(),
-    files: z.array(shipFilePatchSchema),
-    truncated: z.boolean(),
-    unavailableReason: z.string().nullable(),
-  })
-  .strict();
-export type ShipDiffResult = z.infer<typeof shipDiffResultSchema>;

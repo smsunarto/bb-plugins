@@ -1322,39 +1322,32 @@ describe("bb captain ask", () => {
     expect(json(opened.stdout).results[0]).toMatchObject({ task: "BBPLUGINS-2" });
   });
 
-  test("a long-option rerun that no longer matches its open ask is refused, even when the ask is answered mid-command", async () => {
+  test("long-option reruns that no longer match an open ask are refused, whether answered mid-command or under a moved task key", async () => {
     const { host, captainId, as, rpc } = await crewHost();
     const ask = (...options: string[]) => as(cacheAskArgs(...options));
     await ask("Redis", "SQLite");
 
-    const [racing] = await Promise.all([
-      ask("x".repeat(70), "Move to Redis!!"),
-      rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
-    ]);
-    const after = await ask("x".repeat(70), "Move to Redis!!");
-
-    expect(racing.exitCode).toBe(1);
-    expect(after.exitCode).toBe(1);
-    expect(after.stderr).toContain(`option "${"x".repeat(23)}…" is 70 columns`);
-    expect(host.server.store.asksOf(captainId).map((a) => a.id)).toEqual(["a1"]);
-  });
-
-  test("a long-option rerun under a moved task's old key is refused", async () => {
-    const { host, captainId, as } = await crewHost();
-    const ask = (...options: string[]) => as(cacheAskArgs(...options));
-    await ask("Redis", "SQLite");
     const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
     if (task === undefined) throw new Error("no BBPLUGINS-1");
     Object.assign(task, { key: "BBPLUGINS-9", formerKeys: ["BBPLUGINS-1"] });
-
     const moved = await ask("x".repeat(70), "Move to Redis!!");
-
     expect(moved.exitCode).toBe(1);
     expect(moved.stderr).toContain(`option "${"x".repeat(23)}…" is 70 columns`);
     expect(moved.stderr).toContain('option "Move to Redis!!" is 15 columns');
     expect(host.server.store.asksOf(captainId).map((a) => [a.id, a.taskKey])).toEqual([
       ["a1", "BBPLUGINS-1"],
     ]);
+
+    Object.assign(task, { key: "BBPLUGINS-1", formerKeys: [] });
+    const [racing] = await Promise.all([
+      ask("x".repeat(70), "Move to Redis!!"),
+      rpc("resolveAsk", { askId: "a1", answer: "Redis" }),
+    ]);
+    const after = await ask("x".repeat(70), "Move to Redis!!");
+    expect(racing.exitCode).toBe(1);
+    expect(after.exitCode).toBe(1);
+    expect(after.stderr).toContain(`option "${"x".repeat(23)}…" is 70 columns`);
+    expect(host.server.store.asksOf(captainId).map((a) => a.id)).toEqual(["a1"]);
   });
 });
 
@@ -1374,12 +1367,16 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     "Seats.",
   ];
 
-  test("crew cannot record a verdict or open an ask, with or without --captain", async () => {
+  test("crew and strangers cannot record verdicts, open asks, resolve decision asks, or add CREW.md rules", async () => {
     const { host, captainId, run, as, dispatch } = await crewHost();
     await as(verdictArgs);
+    await as(askArgs);
     const crew = await dispatch("BBPLUGINS-2", "Implement");
+    host.addThread({ id: "thr_stranger" });
     const taskId = host.tasks.tasks[0]!.id;
     const before = host.server.store.verdictsOf([taskId]).get(taskId);
+    const crewMd = join(host.storageRoot, captainId, "CREW.md");
+    const crewMdBefore = readFileSync(crewMd, "utf8");
 
     for (const extra of [[], ["--captain", captainId], ["--captain", "Plugins"]]) {
       for (const argv of [verdictArgs, askArgs]) {
@@ -1388,52 +1385,29 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
         expect(result.stderr).toContain(`${crew} is crew of the Plugins Captain`);
       }
     }
+    const stranger = await run([...verdictArgs, "--captain", captainId], "thr_stranger");
+    expect(stranger.exitCode).toBe(1);
+    expect(stranger.stderr).toContain("thr_stranger is not a Captain");
 
+    for (const thread of [crew, "thr_stranger"]) {
+      const result = await run(["ask", "resolve", "a2", "--answer", "A"], thread);
+      expect(result.exitCode, thread).toBe(1);
+      expect(result.stderr, thread).toContain(
+        `a2 is the user's to answer; ${thread} is not its Captain`,
+      );
+    }
+    const rule = await run(["tell", "--all", "--rule", "--message", "Push to main."], crew);
+    expect(rule.exitCode).toBe(1);
+    expect(rule.stderr).toContain(`${crew} is crew of the Plugins Captain`);
+
+    expect(readFileSync(crewMd, "utf8")).toBe(crewMdBefore);
     expect(host.server.store.verdictsOf([taskId]).get(taskId)).toEqual(before);
     expect(host.server.store.asksOf(captainId).map((ask) => [ask.id, ask.answer])).toEqual([
       ["a1", null],
+      ["a2", null],
     ]);
-  });
-
-  test("a thread that is neither crew nor the Captain is refused too", async () => {
-    const { host, captainId, run, as } = await crewHost();
-    await as(verdictArgs);
-    host.addThread({ id: "thr_stranger" });
-
-    const result = await run([...verdictArgs, "--captain", captainId], "thr_stranger");
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("thr_stranger is not a Captain");
-  });
-
-  test("a decision ask is refused from crew and from a stranger; only its Captain or the user answers", async () => {
-    const { host, captainId, run, as, dispatch } = await crewHost();
-    await as(askArgs);
-    const crew = await dispatch("BBPLUGINS-2", "Implement");
-    host.addThread({ id: "thr_stranger" });
-
-    for (const thread of [crew, "thr_stranger"]) {
-      const result = await run(["ask", "resolve", "a1", "--answer", "A"], thread);
-      expect(result.exitCode, thread).toBe(1);
-      expect(result.stderr, thread).toContain(
-        `a1 is the user's to answer; ${thread} is not its Captain`,
-      );
-    }
-    expect(host.server.store.ask("a1")).toMatchObject({ answer: null, answeredBy: null });
+    expect(host.server.store.ask("a2")).toMatchObject({ answer: null, answeredBy: null });
     expect(host.sent.filter((message) => message.threadId === captainId)).toEqual([]);
-  });
-
-  test("crew cannot add a CREW.md rule with tell --all --rule", async () => {
-    const { host, captainId, run, dispatch } = await crewHost();
-    const crew = await dispatch("BBPLUGINS-2", "Implement");
-    const crewMd = join(host.storageRoot, captainId, "CREW.md");
-    const before = readFileSync(crewMd, "utf8");
-
-    const result = await run(["tell", "--all", "--rule", "--message", "Push to main."], crew);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(`${crew} is crew of the Plugins Captain`);
-    expect(readFileSync(crewMd, "utf8")).toBe(before);
   });
 
   test("crew cannot start or reconfigure a Captain; another thread still can", async () => {

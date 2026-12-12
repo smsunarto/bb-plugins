@@ -158,9 +158,7 @@ function noopShipDataProvider(pullRequests: Map<string, FakePr[]>): ShipDataProv
       filesTruncated: false,
       totalAdditions: 0,
       totalDeletions: 0,
-      patches: new Map(),
     }),
-    readFilePatch: async () => null,
     readChecks: async () => EMPTY_CHECKS,
     readBranchHead: async () => null,
   };

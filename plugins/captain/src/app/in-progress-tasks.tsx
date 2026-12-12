@@ -11,6 +11,7 @@ import { readStoredJson, useStoredThreadState } from "./collapsed-storage.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 import { TaskRow } from "./task-status.tsx";
 
@@ -63,14 +64,8 @@ export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): 
   return items;
 }
 
-/** Summarise any degraded notice (or initial failure) into a compact header/toggle cue. */
-export function degradedCueOf(
-  initialError: string | null,
-  notices: ActiveTasksNotices | undefined,
-): ActiveTasksDegradedCue | null {
-  if (initialError !== null) {
-    return { label: "Couldn’t load tasks", title: initialError, destructive: true };
-  }
+/** Summarise any degraded notice into a compact header/toggle cue. */
+function degradedCueOf(notices: ActiveTasksNotices | undefined): ActiveTasksDegradedCue | null {
   const items = activeTaskNoticeItems(notices);
   if (items.length === 0) return null;
   return {
@@ -190,13 +185,13 @@ export function InProgressLoadingRow({
           Loading active tasks
         </span>
         <span aria-hidden className="flex min-w-0 flex-1 items-center">
-          <span className="h-3 w-24 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+          <Skeleton className="h-3 w-24 rounded motion-reduce:animate-none" />
         </span>
         {showOverview ? (
           <OverviewButton className="-mr-1.5" />
         ) : (
           <span aria-hidden className="flex h-5 items-center pointer-coarse:min-h-11">
-            <span className="h-3.5 w-14 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+            <Skeleton className="h-3.5 w-14 shrink-0 rounded motion-reduce:animate-none" />
           </span>
         )}
       </div>
@@ -218,12 +213,12 @@ export function InProgressLoadingRow({
                 index > 0 && surface.divider,
               )}
             >
-              <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted motion-reduce:animate-none" />
+              <Skeleton className="size-3.5 shrink-0 rounded-full motion-reduce:animate-none" />
               <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                <span className="h-3.5 w-12 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
-                <span className="h-4 w-3/5 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+                <Skeleton className="h-3.5 w-12 shrink-0 rounded motion-reduce:animate-none" />
+                <Skeleton className="h-4 w-3/5 rounded motion-reduce:animate-none" />
               </span>
-              <span className="h-3.5 w-20 shrink-0 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+              <Skeleton className="h-3.5 w-20 shrink-0 rounded motion-reduce:animate-none" />
             </li>
           ))}
         </ul>
@@ -257,7 +252,7 @@ export function InProgressBanner({
   extra?: ReactNode;
 }) {
   const listId = `${id}-tasks`;
-  const cue = degradedCueOf(null, notices);
+  const cue = degradedCueOf(notices);
   const cueTone = cue?.destructive ? "text-destructive" : "text-warning-text";
   return (
     <div data-testid="captain-in-progress" className="flex min-w-0 flex-col">
@@ -319,23 +314,18 @@ export function InProgressBanner({
  * task (or, waiting on ship, its change) or crew thread, and a row waiting on
  * ship with a PR also links that PR on GitHub.
  */
-export function InProgressTaskList({
+function InProgressTaskList({
   id,
   tasks,
   notices,
-  initialError = null,
   rowRef,
 }: {
   id: string;
   tasks: readonly CaptainTaskItem[];
   notices?: ActiveTasksNotices;
-  initialError?: string | null;
   rowRef?: RefCallback<HTMLElement>;
 }) {
-  const items =
-    initialError !== null
-      ? [{ text: "Couldn’t load tasks", title: initialError, retryable: true, destructive: true }]
-      : activeTaskNoticeItems(notices);
+  const items = activeTaskNoticeItems(notices);
   const canRetry = items.some((entry) => entry.retryable);
   const hasDestructive = items.some((entry) => entry.destructive);
   return (

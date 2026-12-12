@@ -54,6 +54,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-plugins/ui/select";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { cn } from "@bb-plugins/ui/utils";
@@ -216,51 +217,42 @@ function openForm(captainId: string, draft: Draft): void {
 
 function makeDraft(source?: { routine: RoutineView } | { preset?: RoutinePreset }): Draft {
   const defaultCron = PRESET_CRONS[0] as string;
-  if (source !== undefined && "routine" in source) {
-    const { routine } = source;
-    const { schedule } = routine;
-    const base = {
-      key: ++draftKeys,
-      routineId: routine.id,
-      updatedAt: routine.updatedAt,
-      name: routine.name,
-      instruction: routine.instruction,
-      refusal: [] as readonly string[],
-      stale: false,
-    };
-    return "at" in schedule
-      ? {
-          ...base,
-          preset: ONCE,
-          cron: defaultCron,
-          timezone: browserTimezone(),
-          at: localDateTimeValue(schedule.at),
-          atMs: schedule.at,
-        }
-      : {
-          ...base,
-          preset: PRESET_CRONS.includes(schedule.cron) ? schedule.cron : CUSTOM,
-          cron: schedule.cron,
-          timezone: schedule.timezone,
-          at: "",
-          atMs: null,
-        };
-  }
-  const from = source?.preset;
-  const cron = from?.cron ?? defaultCron;
-  return {
+  const isEdit = source !== undefined && "routine" in source;
+  const routine = isEdit ? source.routine : null;
+  const preset = !isEdit ? source?.preset : undefined;
+  const base = {
     key: ++draftKeys,
-    routineId: null,
-    updatedAt: null,
-    name: from?.name ?? "",
-    instruction: from?.instruction ?? "",
+    routineId: routine?.id ?? null,
+    updatedAt: routine?.updatedAt ?? null,
+    name: routine?.name ?? preset?.name ?? "",
+    instruction: routine?.instruction ?? preset?.instruction ?? "",
+    refusal: [] as readonly string[],
+    stale: false,
+  };
+  if (routine !== null && "at" in routine.schedule) {
+    return {
+      ...base,
+      preset: ONCE,
+      cron: defaultCron,
+      timezone: browserTimezone(),
+      at: localDateTimeValue(routine.schedule.at),
+      atMs: routine.schedule.at,
+    };
+  }
+  const cron =
+    routine !== null && "cron" in routine.schedule
+      ? routine.schedule.cron
+      : (preset?.cron ?? defaultCron);
+  return {
+    ...base,
     preset: PRESET_CRONS.includes(cron) ? cron : CUSTOM,
     cron,
-    timezone: browserTimezone(),
+    timezone:
+      routine !== null && "timezone" in routine.schedule
+        ? routine.schedule.timezone
+        : browserTimezone(),
     at: "",
     atMs: null,
-    refusal: [],
-    stale: false,
   };
 }
 
@@ -268,7 +260,6 @@ const startNew = (captainId: string, preset?: RoutinePreset) =>
   openForm(captainId, makeDraft({ preset }));
 const startEdit = (captainId: string, routine: RoutineView) =>
   openForm(captainId, makeDraft({ routine }));
-const editDraft = (routine: RoutineView) => makeDraft({ routine });
 
 /** The schedule a draft names, as the server takes it. */
 function draftSchedule(draft: Draft): RoutineDraft["schedule"] {
@@ -900,24 +891,15 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-type RunsRead = {
-  data: { runs: RoutineRun[] } | undefined;
-  error: { message: string } | null;
-};
-
-function runText(run: RoutineRun): string {
-  const reason = run.reason === null ? "" : `: ${run.reason}`;
-  return `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${reason}`;
-}
-
 /** An opened routine's last five runs, newest first, each one line with its whole text in its tooltip. */
-function RoutineRuns({ runs }: { runs: RunsRead }) {
+function RoutineRuns({
+  runs,
+}: {
+  runs: { data: { runs: RoutineRun[] } | undefined; error: { message: string } | null };
+}) {
   if (runs.data === undefined) {
     return runs.error === null ? (
-      <span
-        aria-busy
-        className="h-4 w-1/2 animate-pulse rounded bg-muted motion-reduce:animate-none"
-      />
+      <Skeleton aria-busy className="h-4 w-1/2 motion-reduce:animate-none" />
     ) : (
       <Alert variant="destructive" role="none">
         <AlertDescription>Couldn't load runs · {runs.error.message}</AlertDescription>
@@ -929,7 +911,8 @@ function RoutineRuns({ runs }: { runs: RunsRead }) {
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Last runs">
       {runs.data.runs.map((run) => {
-        const text = runText(run);
+        const reason = run.reason === null ? "" : `: ${run.reason}`;
+        const text = `${formatWhen(run.at)} · ${run.trigger === "test" ? "Test" : "Scheduled"} · ${RUN_STATUS[run.status]}${reason}`;
         return (
           <li
             key={run.id}
@@ -1145,14 +1128,21 @@ function DraftForm({
           }),
       );
   };
-  /** Start the edit again from the routine as it is now. */
   const reload = () => {
     if (latest === null) return;
     setForm(captainId, {
-      draft: editDraft(latest),
+      draft: makeDraft({ routine: latest }),
       focus: { field: "name", start: null, end: null },
     });
   };
+  const bindText = (name: "name" | "instruction" | "cron" | "timezone") => ({
+    value: draft[name],
+    onChange: (event: { target: { value: string }; currentTarget: HTMLElement }) => {
+      set({ [name]: event.target.value });
+      remember(name, event.currentTarget);
+    },
+    ...track(name),
+  });
   const field = cn(TAP, "h-8 text-sm");
   const form = (
     <form
@@ -1165,37 +1155,26 @@ function DraftForm({
         if (ready && !draft.saving) submit();
       }}
     >
-      {/* Fields lock while a save is on its way: an edit typed meanwhile would not be the one saved. */}
       <fieldset disabled={draft.saving} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
         <KitField className="min-w-0 gap-1">
           <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
           <Input
             id={`${id}-name`}
-            value={draft.name}
             maxLength={ROUTINE_NAME_MAX}
             placeholder="Stalled crew sweep"
             className={field}
-            onChange={(event) => {
-              set({ name: event.target.value });
-              remember("name", event.currentTarget);
-            }}
-            {...track("name")}
+            {...bindText("name")}
           />
         </KitField>
         <KitField className="min-w-0 gap-1">
           <FieldLabel htmlFor={`${id}-instruction`}>Instruction</FieldLabel>
           <Textarea
             id={`${id}-instruction`}
-            value={draft.instruction}
             rows={4}
             maxLength={ROUTINE_INSTRUCTION_MAX}
             placeholder="What the Captain does on each run"
             className="min-h-24 resize-y text-sm"
-            onChange={(event) => {
-              set({ instruction: event.target.value });
-              remember("instruction", event.currentTarget);
-            }}
-            {...track("instruction")}
+            {...bindText("instruction")}
           />
           <FieldDescription className="self-end tabular-nums">
             {draft.instruction.length} / {ROUTINE_INSTRUCTION_MAX}
@@ -1206,7 +1185,6 @@ function DraftForm({
           <Select
             value={draft.preset}
             onValueChange={(preset) =>
-              // Custom starts from the preset it replaces, so the user edits a working cron.
               set(
                 preset === CUSTOM && PRESET_CRONS.includes(draft.preset)
                   ? { preset, cron: draft.preset }
@@ -1236,15 +1214,10 @@ function DraftForm({
           {draft.preset === CUSTOM ? (
             <Input
               aria-label="Cron"
-              value={draft.cron}
               placeholder="0 9 * * 1-5"
               spellCheck={false}
               className={cn(field, "font-mono")}
-              onChange={(event) => {
-                set({ cron: event.target.value });
-                remember("cron", event.currentTarget);
-              }}
-              {...track("cron")}
+              {...bindText("cron")}
             />
           ) : null}
           {draft.preset === ONCE ? (
@@ -1263,15 +1236,10 @@ function DraftForm({
             <FieldLabel htmlFor={`${id}-timezone`}>Time zone</FieldLabel>
             <Input
               id={`${id}-timezone`}
-              value={draft.timezone}
               list={`${id}-timezones`}
               spellCheck={false}
               className={field}
-              onChange={(event) => {
-                set({ timezone: event.target.value });
-                remember("timezone", event.currentTarget);
-              }}
-              {...track("timezone")}
+              {...bindText("timezone")}
             />
             <datalist id={`${id}-timezones`}>
               {allTimezones().map((zone) => (

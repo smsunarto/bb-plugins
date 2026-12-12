@@ -28,7 +28,6 @@ import {
   taskSessionSchema,
 } from "./queue.ts";
 import {
-  shipDiffResultSchema,
   shipPullRequestLinkSchema,
   shipReviewResultSchema,
   shipSourceControlLinkSchema,
@@ -665,17 +664,6 @@ export const captainContract = defineRpcContract({
   shipTaskTitle: {
     input: z.object({ captainId: threadId, askId }).strict(),
     output: z.object({ title: z.string().nullable() }).strict(),
-  },
-  /** Unified file patch(es) for one ship ask at its exact recorded head: one file when `path` is named, or all files when null. */
-  shipDiff: {
-    input: z
-      .object({
-        captainId: threadId,
-        askId,
-        path: z.string().min(1).max(1024).nullable(),
-      })
-      .strict(),
-    output: shipDiffResultSchema,
   },
 });
 

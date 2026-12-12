@@ -69,9 +69,7 @@ function makeProvider(overrides: Partial<ShipDataProvider> = {}): ShipDataProvid
       filesTruncated: false,
       totalAdditions: 120,
       totalDeletions: 0,
-      patches: new Map(),
     }),
-    readFilePatch: async () => null,
     readChecks: async () => ({
       status: "passed",
       passed: 2,

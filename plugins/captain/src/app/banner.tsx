@@ -577,17 +577,7 @@ function QueueBody({
 }) {
   if (model.kind === "ship" && item.kind === "ask") {
     return (
-      <ShipAskBody
-        key={item.key}
-        captainId={captainId}
-        item={item}
-        review={model.shipReview}
-        caution={model.shipCaution}
-        disabled={model.disabled}
-        onAnswer={(choice) => {
-          void model.answer(item.id, choice);
-        }}
-      />
+      <ShipAskBody key={item.key} captainId={captainId} item={item} review={model.shipReview} />
     );
   }
   const preview = <SessionView item={item} model={model} />;
@@ -793,7 +783,6 @@ function useAskCardModel({
   const { editing, error, note, planOpen, patchUi } = useItemUi(item?.key ?? null);
   const [draft, setDraft] = useOtherDraft(captainId, item?.key ?? null);
   const other = editing ? (draft ?? "") : null;
-  /** Open Other… on `value`, or cancel it with null, which drops its draft. */
   const setOther = (value: string | null) => {
     setDraft(value);
     patchUi({ editing: value !== null });
@@ -814,7 +803,13 @@ function useAskCardModel({
   }, []);
   const { review: shipReview, caution: shipCaution } = useShipAskReview(captainId, item);
   const disabled = sending || pending;
-  const direct = useDirectContext(captainId, item, root, patchUi);
+  const browser = itemBrowser(item);
+  const tell = (message: string) => patchUi({ note: message, error: null });
+  const failNote = (message: string) => patchUi({ error: message, note: null });
+  const session = useSessionState(browser);
+  const reopen = useReopen(captainId, browser, tell, failNote);
+  const layout = useSplitLayoutReader();
+  useFormPollOwner();
   const actions =
     item === undefined || disabled
       ? []
@@ -825,29 +820,44 @@ function useAskCardModel({
           fail,
           shipCaution,
           requestChanges: () => setOther(draft ?? ""),
-          ...direct,
+          captainId,
+          root,
+          layout,
+          session,
+          tell,
+          ...(reopen === undefined ? {} : { reopen }),
         });
   const kind = item === undefined ? undefined : bannerKind(item);
   const showTabStrip = tabs.length > 1;
-  // The header holds only controls: with one item and nothing snoozed or
-  // folded, it takes no height.
   const showHeader = showTabStrip || laterCount > 0 || hiddenNotes > 0;
-  const detail = itemDetail(item);
+  const detail = item?.kind === "blocked" ? (item.plan ?? null) : item?.detail;
   const plan = kind === "plan" && detail;
   const onKeyDown =
     kind === undefined
       ? undefined
-      : createAskKeyDown({
-          other,
-          disabled,
-          enterAnswers: answersOnEnter(item, kind),
-          actions,
-          later,
-          skip,
-          deferrable: item?.kind !== "note",
-          consumeShortcutEvent,
-          onClearSelected,
-        });
+      : (event: KeyboardEvent<HTMLElement>) => {
+          if (other !== null) return;
+          const verdict = consumeShortcutEvent(event);
+          if (verdict === "skip") return;
+          if (verdict === "swallow") {
+            event.preventDefault();
+            return;
+          }
+          const defer =
+            disabled || item?.kind === "note"
+              ? null
+              : {
+                  later: () => later(),
+                  skip: () => {
+                    onClearSelected();
+                    skip();
+                  },
+                };
+          const run = shortcut(event, actions, defer, kind !== "ship" && !isPlanAsk(item));
+          if (run === undefined) return;
+          event.preventDefault();
+          run();
+        };
   const onTogglePlan = () => {
     const content = document.getElementById(`${id}-plan`);
     if (planOpen && content) content.scrollTop = 0;
@@ -862,7 +872,6 @@ function useAskCardModel({
     setError: (value: string | null) => patchUi({ error: value }),
     planOpen,
     setOther,
-    /** The server took the typed answer: close Other… and drop its draft. */
     sent: () => {
       setDraft(null);
       patchUi({ editing: false });
@@ -889,35 +898,7 @@ function useAskCardModel({
     onKeyDown,
     onTogglePlan,
     captainId,
-    sessionState: direct.session.state as SessionState,
-  };
-}
-
-/**
- * What an item's direct actions need beyond navigation: the banner's place,
- * the split layout, its browser session's state, and the ask-crew-to-reopen
- * call for an ended one.
- */
-function useDirectContext(
-  captainId: string,
-  item: QueueItem | undefined,
-  root: HTMLElement | null,
-  patchUi: (patch: { error?: string | null; note?: string | null }) => void,
-) {
-  const tell = (message: string) => patchUi({ note: message, error: null });
-  const fail = (message: string) => patchUi({ error: message, note: null });
-  const browser = itemBrowser(item);
-  const session = useSessionState(browser);
-  const reopen = useReopen(captainId, browser, tell, fail);
-  const layout = useSplitLayoutReader();
-  useFormPollOwner();
-  return {
-    captainId,
-    root,
-    layout,
-    session,
-    tell,
-    ...(reopen === undefined ? {} : { reopen }),
+    sessionState: session.state as SessionState,
   };
 }
 
@@ -1186,38 +1167,27 @@ function Queue({
  * The tabs the banner walks: answers still sending go behind the rest, and
  * notes past `NOTE_TAB_LIMIT` collapse into `+N more` until expanded.
  */
-const selectedStorageKey = (captainId: string) => `captain.banner.selected.${captainId}`;
-
-function readSelected(captainId: string): string | null {
+const readSelected = (captainId: string): string | null => {
   try {
-    return window.sessionStorage.getItem(selectedStorageKey(captainId));
+    return window.sessionStorage.getItem(`captain.banner.selected.${captainId}`);
   } catch {
     return null;
   }
-}
+};
 
-function writeSelected(captainId: string, key: string | null): void {
-  try {
-    const storageKey = selectedStorageKey(captainId);
-    if (key === null) window.sessionStorage.removeItem(storageKey);
-    else window.sessionStorage.setItem(storageKey, key);
-  } catch {
-    // Storage off or full: the selection lasts as long as this pane.
-  }
-}
-
-/**
- * The banner's selected item, kept per Captain in session storage: opening a
- * split remounts the Captain's pane, and the next click must act on the item
- * the user picked, not the queue's first.
- */
 function useSelectedKey(captainId: string): [string | null, (key: string | null) => void] {
   const [state, setState] = useState(() => ({ captainId, key: readSelected(captainId) }));
   if (state.captainId !== captainId) setState({ captainId, key: readSelected(captainId) });
   const select = useCallback(
     (key: string | null) => {
       setState({ captainId, key });
-      writeSelected(captainId, key);
+      try {
+        const storageKey = `captain.banner.selected.${captainId}`;
+        if (key === null) window.sessionStorage.removeItem(storageKey);
+        else window.sessionStorage.setItem(storageKey, key);
+      } catch {
+        // Storage off or full: the selection lasts as long as this pane.
+      }
     },
     [captainId],
   );
@@ -1289,16 +1259,6 @@ function queueShortcuts(item: QueueItem, kind: BannerKind): string | undefined {
   if (item.kind === "note") return undefined;
   if (isPlanAsk(item)) return "1 2 3 L";
   return kind === "ship" ? "1 2 L" : "1 2 3 4 5 6 7 8 9 Enter L";
-}
-
-/** The Markdown an item shows: an ask's or note's detail, a crew plan-mode request's plan. */
-function itemDetail(item: QueueItem | undefined): string | null | undefined {
-  return item?.kind === "blocked" ? (item.plan ?? null) : item?.detail;
-}
-
-/** Whether Enter on the banner gives the first answer: never Ship, and never a plan's Approve. */
-function answersOnEnter(item: QueueItem | undefined, kind: BannerKind): boolean {
-  return kind !== "ship" && !isPlanAsk(item);
 }
 
 /** A first-class plan ask, with fixed answers; a decision named like a plan keeps its own. */
@@ -1410,18 +1370,7 @@ function QueueAskFooter({
       />
     </div>
   ) : (
-    <AnswerRow
-      item={item}
-      kind={model.kind}
-      actions={model.actions}
-      pending={model.pending}
-      later={model.later}
-      onDismiss={() => model.dismiss()}
-      openOther={(prefill) => model.setOther(prefill ?? model.draft ?? "")}
-      hasDraft={model.draft !== null}
-      focusOther={model.focusOther}
-      plan={planControl}
-    />
+    <AnswerRow item={item} model={model} plan={planControl} />
   );
   return (
     <>
@@ -1433,7 +1382,7 @@ function QueueAskFooter({
           onJump={() => model.see(item)}
           leading={model.actions.map((action, index) => (
             <ActionButton
-              key={actionKey(action)}
+              key={`${action.direct ? "direct" : "answer"}:${action.label}`}
               action={action}
               index={index}
               bannerKind={model.kind}
@@ -1477,54 +1426,6 @@ function QueueAskFooter({
   );
 }
 
-function createAskKeyDown({
-  other,
-  disabled,
-  enterAnswers,
-  actions,
-  later,
-  skip,
-  deferrable,
-  consumeShortcutEvent,
-  onClearSelected,
-}: {
-  other: string | null;
-  disabled: boolean;
-  /** Enter on the banner gives the first answer; never Ship, and never a plan's Approve. */
-  enterAnswers: boolean;
-  actions: Action[];
-  later: (until?: number) => void;
-  skip: () => void;
-  /** Notes take no Later or Skip; they are dismissed. */
-  deferrable: boolean;
-  consumeShortcutEvent: (event: KeyboardEvent<HTMLElement>) => "skip" | "swallow" | "run";
-  onClearSelected: () => void;
-}) {
-  return (event: KeyboardEvent<HTMLElement>) => {
-    if (other !== null) return;
-    const verdict = consumeShortcutEvent(event);
-    if (verdict === "skip") return;
-    if (verdict === "swallow") {
-      event.preventDefault();
-      return;
-    }
-    const defer =
-      disabled || !deferrable
-        ? null
-        : {
-            later: () => later(),
-            skip: () => {
-              onClearSelected();
-              skip();
-            },
-          };
-    const run = shortcut(event, actions, defer, enterAnswers);
-    if (run === undefined) return;
-    event.preventDefault();
-    run();
-  };
-}
-
 /** An acknowledgement can arrive before the refreshed asks list. */
 function useRecordedAnswers(items: readonly QueueItem[]) {
   const [recorded, setRecorded] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -1545,247 +1446,20 @@ function useRecordedAnswers(items: readonly QueueItem[]) {
 }
 
 const ANSWERS_BASE = "-m-0.5 flex items-center gap-1.5 p-0.5";
-/**
- * Answers wrap rather than scroll: in a thread column narrowed by a wide side
- * panel, a scroller beside Later and Other… shrank to nothing.
- */
-const ANSWERS_WRAP = "min-w-0 flex-wrap";
-
-/** A direct action's own row: on a phone, and in a pane too narrow for it beside the answers. */
 const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:justify-center";
-
-/** A button's React key: a direct action's label can equal an answer's. */
-function actionKey(action: Action): string {
-  return `${action.direct ? "direct" : "answer"}:${action.label}`;
-}
 const ANSWERS_MOBILE_GRID =
   "max-sm:m-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:items-stretch max-sm:gap-1 max-sm:overflow-visible max-sm:p-0";
 
-function AnswerChoices({
-  kind,
-  actions,
-  plan,
-  singleInlineRow,
-  compactShipRow,
-  onPrefill,
-  focusOther,
-}: {
-  kind: BannerKind;
-  actions: Action[];
-  plan: { id: string; open: boolean; toggle: () => void } | null;
-  singleInlineRow: boolean;
-  compactShipRow: boolean;
-  onPrefill: (text: string) => void;
-  /** Takes focus back from a closed answer box: Other…, or a plan's Request changes. */
-  focusOther: (node: HTMLButtonElement | null) => void;
-}) {
-  if (actions.length === 0 && !plan) return null;
-  const directCount = actions.filter((each) => each.direct).length;
-  // A direct action takes its own row on a phone, so the answers pair up below it.
-  const oddLastAction =
-    !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
-  const layoutClass = compactShipRow
-    ? `${ANSWERS_BASE} min-w-0`
-    : singleInlineRow
-      ? `${ANSWERS_BASE} ${ANSWERS_WRAP} max-sm:contents`
-      : `${ANSWERS_BASE} ${ANSWERS_WRAP} ${ANSWERS_MOBILE_GRID}`;
-  return (
-    <div
-      data-captain-answers=""
-      className={cn(
-        layoutClass,
-        // In a narrow pane the direct action takes its own row, the answers wrap below.
-        directCount > 0 && "sm:@max-2xl:basis-full",
-      )}
-    >
-      {actions.map((action, index) => (
-        <ActionButton
-          key={actionKey(action)}
-          action={action}
-          index={action.direct ? index : index - directCount}
-          bannerKind={kind}
-          onPrefill={onPrefill}
-          controlRef={action.restoresFocus ? focusOther : undefined}
-          className={
-            action.direct
-              ? DIRECT_OWN_ROW
-              : oddLastAction && index === actions.length - 1
-                ? "max-sm:col-span-full"
-                : undefined
-          }
-        />
-      ))}
-      {plan ? (
-        <CompactButton
-          type="button"
-          size="sm"
-          variant="outline"
-          className={cn(
-            TAP,
-            MOBILE_ANSWER,
-            surface.bannerHover,
-            "max-sm:w-full max-sm:justify-center",
-            actions.length % 2 === 0 && "max-sm:col-span-full",
-          )}
-          aria-expanded={plan.open}
-          aria-controls={plan.id}
-          onClick={plan.toggle}
-        >
-          <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
-          {plan.open ? "Close plan" : "Read plan"}
-        </CompactButton>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * Remind me later. A ship ask's Later is the quiet third action: its short
- * label keeps Ship and Don't ship the row's weight, and the full name stays
- * its accessible name.
- */
-const LATER_LOOK = {
-  quiet: {
-    variant: "ghost",
-    tone: "muted",
-    width: "max-sm:w-full max-sm:justify-center",
-    ariaLabel: "Remind me later",
-    label: "Later",
-  },
-  plain: {
-    variant: "outline",
-    tone: undefined,
-    width: "max-sm:w-full max-sm:justify-center",
-    ariaLabel: undefined,
-    label: "Remind me later",
-  },
-} as const;
-
-function LaterButton({ later, quiet }: { later: (until?: number) => void; quiet: boolean }) {
-  const look = LATER_LOOK[quiet ? "quiet" : "plain"];
-  return (
-    <SnoozeMenu
-      onSnooze={later}
-      trigger={
-        <CompactButton
-          type="button"
-          size="sm"
-          variant={look.variant}
-          tone={look.tone}
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            TEXT_ACTION_PRESS,
-            "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
-            look.width,
-          )}
-          aria-label={look.ariaLabel}
-          aria-keyshortcuts="L"
-          aria-description="Hide without answering until a time you pick; L hides it for an hour"
-          title="Remind me later — pick when it comes back (L: in 1 hour)"
-          data-captain-snooze=""
-        >
-          <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
-          <span>{look.label}</span>
-        </CompactButton>
-      }
-    />
-  );
-}
-
-function SecondaryActions({
-  showOther,
-  hasDraft,
-  compactShipRow,
-  later,
-  onDismiss,
-  openOther,
-  focusOther,
-}: {
-  showOther: boolean;
-  hasDraft: boolean;
-  compactShipRow: boolean;
-  later: (until?: number) => void;
-  onDismiss: () => void;
-  openOther: () => void;
-  focusOther: (node: HTMLButtonElement | null) => void;
-}) {
-  return (
-    <div
-      data-captain-secondary-actions=""
-      className={
-        compactShipRow
-          ? "ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
-          : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
-      }
-    >
-      <LaterButton later={later} quiet={compactShipRow} />
-      <DismissButton onDismiss={onDismiss} quiet={compactShipRow} className="max-sm:px-2" />
-      {!compactShipRow && showOther ? (
-        <CompactButton
-          ref={focusOther}
-          type="button"
-          size="sm"
-          variant="ghost"
-          tone="muted"
-          aria-label="Other…"
-          aria-description={hasDraft ? "Your draft answer is kept" : undefined}
-          data-captain-other-draft={hasDraft ? "" : undefined}
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            "px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
-          )}
-          onClick={openOther}
-        >
-          <svg
-            data-icon="inline-start"
-            aria-hidden="true"
-            className="size-3.5!"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
-          </svg>
-          <span>Other…</span>
-          {hasDraft ? (
-            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
-          ) : null}
-        </CompactButton>
-      ) : null}
-    </div>
-  );
-}
-
 function AnswerRow({
   item,
-  kind,
-  actions,
-  pending,
-  later,
-  onDismiss,
-  openOther,
-  hasDraft,
-  focusOther,
+  model,
   plan,
 }: {
   item: QueueItem;
-  kind: BannerKind;
-  actions: Action[];
-  pending: boolean;
-  later: (until?: number) => void;
-  onDismiss: () => void;
-  /** Open Other…, on `prefill` when an option was Alt- or Shift-clicked. */
-  openOther: (prefill?: string) => void;
-  hasDraft: boolean;
-  focusOther: (node: HTMLButtonElement | null) => void;
+  model: AskCardModel;
   plan: { id: string; open: boolean; toggle: () => void } | null;
 }) {
-  if (item.kind === "ask" && (item.answer !== null || pending)) {
+  if (item.kind === "ask" && (item.answer !== null || model.pending)) {
     const status = sendingText(item.answer);
     return (
       <output className="col-start-2 block min-w-0 truncate text-muted-foreground" title={status}>
@@ -1793,42 +1467,150 @@ function AnswerRow({
       </output>
     );
   }
+  const { kind, actions, later, focusOther } = model;
+  const openOther = (prefill?: string) => model.setOther(prefill ?? model.draft ?? "");
+  const hasDraft = model.draft !== null;
   const showOther = item.kind === "ask" && kind !== "ship" && !isPlanAsk(item);
   const compactShipRow = kind === "ship";
   const singleInlineRow = !compactShipRow && actions.length === 1 && !plan && !showOther;
-  // Ship's quiet actions wrap below the answers when the row is too narrow for all four.
-  // On a phone the answers stack; Later and Dismiss share the row below them.
-  const rowLayout = compactShipRow
-    ? "flex-wrap items-center gap-y-1"
-    : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1";
+  const directCount = actions.filter((each) => each.direct).length;
+  const oddLastAction =
+    !singleInlineRow && !compactShipRow && (actions.length - directCount) % 2 === 1 && !plan;
+  const layoutClass = compactShipRow
+    ? `${ANSWERS_BASE} min-w-0`
+    : singleInlineRow
+      ? `${ANSWERS_BASE} min-w-0 flex-wrap max-sm:contents`
+      : `${ANSWERS_BASE} min-w-0 flex-wrap ${ANSWERS_MOBILE_GRID}`;
   return (
     <div
       data-captain-answer-row=""
       className={cn(
         ANSWER_ROW,
-        rowLayout,
-        // In a narrow pane the direct action's row spans the card; Later and Other wrap below.
-        actions.some((action) => action.direct) && "sm:@max-2xl:flex-wrap",
+        compactShipRow
+          ? "flex-wrap items-center gap-y-1"
+          : "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1",
+        directCount > 0 && "sm:@max-2xl:flex-wrap",
       )}
     >
-      <AnswerChoices
-        kind={kind}
-        actions={actions}
-        plan={plan}
-        singleInlineRow={singleInlineRow}
-        compactShipRow={compactShipRow}
-        onPrefill={openOther}
-        focusOther={focusOther}
-      />
-      <SecondaryActions
-        showOther={showOther}
-        hasDraft={hasDraft}
-        compactShipRow={compactShipRow}
-        later={later}
-        onDismiss={onDismiss}
-        openOther={() => openOther()}
-        focusOther={focusOther}
-      />
+      {actions.length > 0 || plan ? (
+        <div
+          data-captain-answers=""
+          className={cn(layoutClass, directCount > 0 && "sm:@max-2xl:basis-full")}
+        >
+          {actions.map((action, index) => (
+            <ActionButton
+              key={`${action.direct ? "direct" : "answer"}:${action.label}`}
+              action={action}
+              index={action.direct ? index : index - directCount}
+              bannerKind={kind}
+              onPrefill={openOther}
+              controlRef={action.restoresFocus ? focusOther : undefined}
+              className={
+                action.direct
+                  ? DIRECT_OWN_ROW
+                  : oddLastAction && index === actions.length - 1
+                    ? "max-sm:col-span-full"
+                    : undefined
+              }
+            />
+          ))}
+          {plan ? (
+            <CompactButton
+              type="button"
+              size="sm"
+              variant="outline"
+              className={cn(
+                TAP,
+                MOBILE_ANSWER,
+                surface.bannerHover,
+                "max-sm:w-full max-sm:justify-center",
+                actions.length % 2 === 0 && "max-sm:col-span-full",
+              )}
+              aria-expanded={plan.open}
+              aria-controls={plan.id}
+              onClick={plan.toggle}
+            >
+              <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
+              {plan.open ? "Close plan" : "Read plan"}
+            </CompactButton>
+          ) : null}
+        </div>
+      ) : null}
+      <div
+        data-captain-secondary-actions=""
+        className={
+          compactShipRow
+            ? "ml-auto flex shrink-0 items-center gap-1 max-sm:ml-0 max-sm:grid max-sm:w-full max-sm:grid-cols-2"
+            : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
+        }
+      >
+        <SnoozeMenu
+          onSnooze={later}
+          trigger={
+            <CompactButton
+              type="button"
+              size="sm"
+              variant={compactShipRow ? "ghost" : "outline"}
+              tone={compactShipRow ? "muted" : undefined}
+              className={cn(
+                TAP,
+                surface.bannerHover,
+                TEXT_ACTION_PRESS,
+                "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center max-sm:px-2",
+              )}
+              aria-label={compactShipRow ? "Remind me later" : undefined}
+              aria-keyshortcuts="L"
+              aria-description="Hide without answering until a time you pick; L hides it for an hour"
+              title="Remind me later — pick when it comes back (L: in 1 hour)"
+              data-captain-snooze=""
+            >
+              <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
+              <span>{compactShipRow ? "Later" : "Remind me later"}</span>
+            </CompactButton>
+          }
+        />
+        <DismissButton
+          onDismiss={() => model.dismiss()}
+          quiet={compactShipRow}
+          className="max-sm:px-2"
+        />
+        {!compactShipRow && showOther ? (
+          <CompactButton
+            ref={focusOther}
+            type="button"
+            size="sm"
+            variant="ghost"
+            tone="muted"
+            aria-label="Other…"
+            aria-description={hasDraft ? "Your draft answer is kept" : undefined}
+            data-captain-other-draft={hasDraft ? "" : undefined}
+            className={cn(
+              TAP,
+              surface.bannerHover,
+              "px-2 max-sm:col-span-full max-sm:w-full max-sm:justify-center max-sm:border-input max-sm:bg-(--control-background,transparent)",
+            )}
+            onClick={() => openOther()}
+          >
+            <svg
+              data-icon="inline-start"
+              aria-hidden="true"
+              className="size-3.5!"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M13 21h8m.174-14.188a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+            </svg>
+            <span>Other…</span>
+            {hasDraft ? (
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-text" />
+            ) : null}
+          </CompactButton>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -2193,24 +1975,6 @@ function LaterChip({ captainId, count }: { captainId: string; count: number }) {
   );
 }
 
-/** What a tab's kind reads as in its preview. */
-function kindLabel(item: QueueItem): string {
-  switch (item.kind) {
-    case "ask":
-      return item.askKind === "ship" ? "ship" : `${item.askKind} ask`;
-    case "blocked":
-      return "paused crew";
-    case "health":
-      return "health";
-    case "note":
-      return item.noteKind;
-  }
-}
-
-/**
- * A tab's preview on hover or keyboard focus: its whole line, which the tab
- * truncates, and its task, kind and age, so a long queue triages at a glance.
- */
 function TabPreview({
   item,
   now,
@@ -2220,11 +1984,17 @@ function TabPreview({
   now: number;
   children: ReactNode;
 }) {
-  const meta = [
-    item.task,
-    kindLabel(item),
-    item.since === null ? null : `${age(now, item.since)} ago`,
-  ]
+  const kind =
+    item.kind === "ask"
+      ? item.askKind === "ship"
+        ? "ship"
+        : `${item.askKind} ask`
+      : item.kind === "blocked"
+        ? "paused crew"
+        : item.kind === "health"
+          ? "health"
+          : item.noteKind;
+  const meta = [item.task, kind, item.since === null ? null : `${age(now, item.since)} ago`]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -2360,47 +2130,6 @@ export function sendingText(answer: string | null): string {
     : `Answered ${JSON.stringify(answerLine(answer).text)} · Sending…`;
 }
 
-/** A direct action opens with O; an answer takes its number among the answers. */
-function actionShortcut(action: Action, index: number): string | undefined {
-  if (action.direct) return "O";
-  return index < 9 ? String(index + 1) : undefined;
-}
-
-/** A direct action's leading icon; nothing for an answer. */
-function DirectIcon({ name }: { name: string | undefined }) {
-  if (name === undefined) return null;
-  return (
-    <Icon
-      name={name}
-      className="size-3.5!"
-      aria-hidden
-      data-icon="inline-start"
-      fallback="ExternalLink"
-    />
-  );
-}
-
-/**
- * The host a link opens, on its button, so the destination is never hidden
- * behind a label. It clips from the left, so the end of the host, its TLD
- * included, always shows: the subdomains in front of the registrable domain
- * go first (`linear.app.evil.com` cannot pass for `linear.app`), then the
- * domain itself. The chip takes at most 60% of the button; the full host is
- * its title.
- */
-function LinkHost({ host }: { host: string | undefined }) {
-  if (host === undefined) return null;
-  return (
-    <span
-      data-captain-link-host=""
-      title={host}
-      className="max-w-[60%] min-w-0 shrink truncate font-normal whitespace-nowrap opacity-70 [direction:rtl]"
-    >
-      <bdi dir="ltr">{host}</bdi>
-    </span>
-  );
-}
-
 /** An answer button's classes: a banner's, or the Overview's plain ones. */
 function actionButtonClass(
   action: Action,
@@ -2416,22 +2145,12 @@ function actionButtonClass(
     surface.bannerHover,
     bannerKind !== "ship" && "max-sm:w-full max-sm:min-w-0 max-sm:justify-center",
     action.primary &&
-      // The theme insets every focus outline (`.dark :focus-visible`); on a white
-      // button that hides it, so this one sits outside.
       "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid",
-    // A link's button is capped beside the answers, so a long host never pushes
-    // them out; in a narrow pane it takes its own row instead.
     action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
     className,
   );
 }
 
-/**
- * One answer; the recommended one says so. A long answer stays on one line
- * and truncates, its whole label in the tooltip (a new ask's options are
- * capped at 12 columns, but older asks may be longer). The Overview keeps
- * "Recommended" whole.
- */
 export function ActionButton({
   action,
   index,
@@ -2443,14 +2162,10 @@ export function ActionButton({
 }: {
   action: Action;
   index: number;
-  /** False where no key handler answers by number, as outside the banner. */
   shortcuts?: boolean;
   bannerKind?: BannerKind;
-  /** The caller's spacing, such as the Overview's grid; the banner keeps its own. */
   className?: string;
-  /** Alt- or Shift-click on an action with a `prefill` opens Other… on it instead. */
   onPrefill?: (text: string) => void;
-  /** The button's node, for an action that `restoresFocus`. */
   controlRef?: (node: HTMLButtonElement | null) => void;
 }) {
   const Control = bannerKind ? CompactButton : Button;
@@ -2459,8 +2174,8 @@ export function ActionButton({
     action.tooltip === undefined || prefill === undefined
       ? action.tooltip
       : `${action.tooltip} · Alt- or Shift-click to add a note first`;
-  // The label's own tooltip, unless the button's tooltip already covers it.
   const labelTitle = bannerKind && tooltip !== undefined ? undefined : action.label;
+  const keyShortcut = action.direct ? "O" : index < 9 ? String(index + 1) : undefined;
   return (
     <Control
       ref={controlRef}
@@ -2468,7 +2183,7 @@ export function ActionButton({
       size="sm"
       variant={action.primary ? "default" : "outline"}
       className={actionButtonClass(action, bannerKind, className)}
-      aria-keyshortcuts={shortcuts ? actionShortcut(action, index) : undefined}
+      aria-keyshortcuts={shortcuts ? keyShortcut : undefined}
       {...(bannerKind && tooltip !== undefined ? { title: tooltip } : {})}
       aria-description={
         [
@@ -2488,7 +2203,15 @@ export function ActionButton({
         action.run();
       }}
     >
-      <DirectIcon name={action.icon} />
+      {action.icon === undefined ? null : (
+        <Icon
+          name={action.icon}
+          className="size-3.5!"
+          aria-hidden
+          data-icon="inline-start"
+          fallback="ExternalLink"
+        />
+      )}
       {action.recommended ? (
         <Icon
           name={bannerKind === "ship" ? "GitMerge" : "Star"}
@@ -2497,13 +2220,11 @@ export function ActionButton({
           data-icon="inline-start"
         />
       ) : null}
-      {/* Outside the banner there is room to say what each answer means. */}
       {!bannerKind && action.detail !== undefined ? (
         <span className="flex min-w-0 flex-col text-start [unicode-bidi:plaintext]">
           <span className="truncate" title={labelTitle}>
             {action.label}
           </span>
-          {/* The explanation is a sentence, so it wraps; only the name truncates. */}
           <span
             aria-hidden
             data-captain-prose=""
@@ -2523,7 +2244,15 @@ export function ActionButton({
           {action.label}
         </span>
       )}
-      <LinkHost host={action.host} />
+      {action.host === undefined ? null : (
+        <span
+          data-captain-link-host=""
+          title={action.host}
+          className="max-w-[60%] min-w-0 shrink truncate font-normal whitespace-nowrap opacity-70 [direction:rtl]"
+        >
+          <bdi dir="ltr">{action.host}</bdi>
+        </span>
+      )}
       {action.recommended ? (
         <span
           className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}
@@ -2718,6 +2447,15 @@ function openThreadAction(
   };
 }
 
+function shipOptionHint(item: AskItem): string {
+  if (item.ship?.path === "direct" || item.shipPath === "direct") {
+    return `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`;
+  }
+  return item.ship?.pr != null
+    ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
+    : "ship this reviewed head";
+}
+
 function askActions(
   item: AskItem,
   ctx: Parameters<typeof itemActions>[1],
@@ -2727,28 +2465,23 @@ function askActions(
   if (item.askKind === "plan") return planActions(item, ctx, leads);
   return item.options.map((option, index) => {
     const keyHint = index < 9 ? ` (${index + 1})` : "";
+    const first = index === 0;
     if (item.askKind === "ship" && isShipApproval(option)) {
       const caution = ctx.shipCaution ?? isShipCaution(item.ship);
-      const shipHint =
-        item.ship?.path === "direct" || item.shipPath === "direct"
-          ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
-          : item.ship?.pr != null
-            ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
-            : "ship this reviewed head";
       return {
         label: SHIP_ANSWER,
         run: () => ctx.answer(item.id, SHIP_ANSWER),
-        primary: index === 0 && !caution && !leads,
-        recommended: index === 0 && !caution,
-        tooltip: `Ship — ${shipHint}${keyHint}`,
+        primary: first && !caution && !leads,
+        recommended: first && !caution,
+        tooltip: `Ship — ${shipOptionHint(item)}${keyHint}`,
       };
     }
     if (item.askKind === "ship" && option === HOLD_ANSWER) {
       return {
         label: "Don’t ship",
         run: () => ctx.answer(item.id, option),
-        primary: index === 0 && !leads,
-        recommended: index === 0,
+        primary: first && !leads,
+        recommended: first,
         tooltip: `Don’t ship — keep open without shipping${keyHint}`,
         prefill: option,
       };
@@ -2757,9 +2490,9 @@ function askActions(
     return {
       label: option,
       run: () => ctx.answer(item.id, option),
-      primary: index === 0 && !leads,
+      primary: first && !leads,
       // A Captain lists its recommendation first.
-      recommended: index === 0,
+      recommended: first,
       tooltip: `${option}${detail === null ? "" : ` — ${detail}`}${keyHint}`,
       prefill: option,
       ...(detail === null ? {} : { detail }),
@@ -2829,9 +2562,16 @@ function healthActions(item: HealthItem, ctx: Parameters<typeof itemActions>[1])
   }
 }
 
-/** Past this many characters, Other… counts them up to `ASK_ANSWER_MAX`. */
 const COUNT_FROM = ASK_ANSWER_MAX / 2;
 const COUNT = new Intl.NumberFormat("en-US");
+
+const sendModifier = () =>
+  /mac|iphone|ipad|ios/iu.test(
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+      navigator.platform,
+  )
+    ? "⌘"
+    : "Ctrl";
 
 export function OtherAnswer({
   value,
@@ -2846,16 +2586,12 @@ export function OtherAnswer({
   onChange: (value: string) => void;
   onCancel: () => void;
   onSubmit: (text: string) => void;
-  /** An answer is sending: Send waits, so one answer goes once. */
   pending?: boolean;
   showCancel?: boolean;
-  /** The caller's spacing, such as the Overview's grid; the banner keeps its own. */
   className?: string;
 }) {
   const countId = useId();
   const touch = useMediaQuery("(pointer: coarse)");
-  // The server's rule and count (ask-answer.ts). Nothing is cut: an answer
-  // over the limit stays as typed and Send refuses it.
   const length = answerLength(normalizeAnswer(value));
   const problem = answerProblem(value);
   const over = problem?.kind === "too-long" ? problem.over : 0;
@@ -2864,11 +2600,15 @@ export function OtherAnswer({
     if (event.key === "Escape") {
       event.preventDefault();
       if (!showCancel || !pending) onCancel();
-      return;
-    }
-    if (sendsOnEnter(event, touch)) {
+    } else if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !touch &&
+      !event.nativeEvent.isComposing &&
+      event.target instanceof HTMLTextAreaElement
+    ) {
       event.preventDefault();
-      (event.target as HTMLTextAreaElement).form?.requestSubmit();
+      event.target.form?.requestSubmit();
     }
   };
   const SendButton = showCancel ? CompactButton : Button;
@@ -2879,9 +2619,15 @@ export function OtherAnswer({
       onSubmit={(event) => {
         event.preventDefault();
         if (blocked) return;
-        // Send is about to be disabled. The read-only box can keep focus.
-        if (showCancel) keepFocusInForm(event.currentTarget);
-        // Sent as typed: the server keeps leading spaces and a final newline.
+        if (showCancel) {
+          const active = document.activeElement;
+          if (
+            active === document.body ||
+            (active instanceof HTMLButtonElement && active.form === event.currentTarget)
+          ) {
+            event.currentTarget.querySelector("textarea")?.focus({ preventScroll: true });
+          }
+        }
         onSubmit(value);
       }}
     >
@@ -2926,57 +2672,21 @@ export function OtherAnswer({
           </CompactButton>
         ) : null}
       </div>
-      {length > COUNT_FROM ? <AnswerCount id={countId} length={length} over={over} /> : null}
+      {length > COUNT_FROM ? (
+        <p
+          id={countId}
+          aria-live="polite"
+          className={cn(
+            "text-xs tabular-nums",
+            over > 0 ? "text-destructive-text" : "text-muted-foreground",
+          )}
+        >
+          {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
+          {over > 0 ? ` · Too long to send: cut ${characters(over)}` : null}
+        </p>
+      ) : null}
     </form>
   );
-}
-
-/**
- * Whether a keydown in the answer box sends: Enter, as a one-line field did,
- * while Shift+Enter starts a new line. A touch keyboard has no Shift+Enter,
- * so there Return is a new line and Send sends.
- */
-function sendsOnEnter(event: KeyboardEvent<HTMLElement>, touch: boolean): boolean {
-  return (
-    event.key === "Enter" &&
-    !event.shiftKey &&
-    !touch &&
-    !event.nativeEvent.isComposing &&
-    event.target instanceof HTMLTextAreaElement
-  );
-}
-
-/** Before Send is disabled, move focus that would fall to the page back into the box. */
-function keepFocusInForm(form: HTMLFormElement): void {
-  const active = document.activeElement;
-  if (active === document.body || (active instanceof HTMLButtonElement && active.form === form)) {
-    form.querySelector("textarea")?.focus({ preventScroll: true });
-  }
-}
-
-/** The live count under Other…, and why Send refuses once it is `over` the limit. */
-function AnswerCount({ id, length, over }: { id: string; length: number; over: number }) {
-  return (
-    <p
-      id={id}
-      aria-live="polite"
-      className={cn(
-        "text-xs tabular-nums",
-        over > 0 ? "text-destructive-text" : "text-muted-foreground",
-      )}
-    >
-      {COUNT.format(length)} / {COUNT.format(ASK_ANSWER_MAX)}
-      {over > 0 ? ` · Too long to send: cut ${characters(over)}` : null}
-    </p>
-  );
-}
-
-/** ⌘ on Apple platforms, Ctrl elsewhere: the modifier that sends plan feedback. */
-function sendModifier(): string {
-  const platform =
-    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
-    navigator.platform;
-  return /mac|iphone|ipad|ios/iu.test(platform) ? "⌘" : "Ctrl";
 }
 
 function PlanFeedback({

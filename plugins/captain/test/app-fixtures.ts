@@ -291,12 +291,6 @@ export function buildBannerRpc(options: RenderBannerOptions) {
     seeNote: () => ({ seenAt: Date.now() }),
     reopenBrowser: () => ({ state: "sent" }),
     shipReview: () => ({ summary: null, unavailableReason: "no test fixture" }),
-    shipDiff: () => ({
-      head: null,
-      files: [],
-      truncated: false,
-      unavailableReason: "no diff fixture",
-    }),
     ...options.rpc,
   };
 }
