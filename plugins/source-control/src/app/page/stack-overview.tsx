@@ -7,7 +7,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent, CardHeader } from "@bb-plugins/ui/card";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 import {
   addCategoryCounts,
   emptyCategoryCounts,
@@ -24,10 +24,20 @@ import {
   type StackBranchSummary,
   type StackSummary,
 } from "../../core/stack-summary.ts";
+import { useEscapeLayer } from "../escape.ts";
 import { cx, plural } from "../format.ts";
 import { COARSE_ROW_CLASS, COARSE_TARGET_CLASS, SECTION_LABEL_CLASS } from "../ui.tsx";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
+import {
+  BulkBar,
+  openStackKeys,
+  RowCheck,
+  SelectLink,
+  useStackOverviewScope,
+  useSelectionKeys,
+  useStackSelection,
+} from "./bulk-bar.tsx";
 import { StackIcon } from "./icons.tsx";
 import { StateBadge } from "./rail.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
@@ -168,11 +178,20 @@ function BranchCategorySizes({
 const OverviewBranchRow = memo(function OverviewBranchRow({
   branch,
   stepNumber,
+  checked,
+  selecting,
   onOpen,
+  onCheck,
+  onKey,
 }: {
   branch: StackBranchSummary;
   stepNumber: number;
+  checked: boolean;
+  /** Select mode: the checkbox stands in for the step badge, and a click checks the row. */
+  selecting: boolean;
   onOpen: (key: ChangeKey) => void;
+  onCheck: (key: ChangeKey, shift: boolean) => void;
+  onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
 }) {
   const reviewed = isBranchReviewed(branch);
   const progress = branchProgressMeta(branch, reviewed);
@@ -192,27 +211,34 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
     : branch.branch;
 
   return (
-    <li className="min-w-0">
+    <li className="relative min-w-0">
       <button
         type="button"
         data-testid="sc-stack-overview-row"
         data-branch={branch.branch}
         aria-current={branch.current ? "page" : undefined}
         title={tooltip}
-        onClick={() => onOpen(branch.key)}
+        onClick={(event) => {
+          if (selecting || event.shiftKey || event.metaKey || event.ctrlKey)
+            onCheck(branch.key, event.shiftKey);
+          else onOpen(branch.key);
+        }}
+        onKeyDown={(event) => onKey(event, branch.key)}
         className={cx(
           "flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border border-solid px-3 py-2.5 text-start transition-colors hover:bg-surface-raised",
           COARSE_ROW_CLASS,
-          branch.current
-            ? "border-foreground/30 bg-surface-recessed"
-            : "border-border-hairline bg-background",
+          checked
+            ? "border-foreground/30 bg-state-active hover:bg-state-active"
+            : branch.current
+              ? "border-foreground/30 bg-surface-recessed"
+              : "border-border-hairline bg-background",
         )}
       >
         <div className="flex w-full min-w-0 items-center gap-2">
           <span
             className={cx(
               "flex size-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] tabular-nums",
-              badgeTone,
+              selecting ? "invisible" : badgeTone,
             )}
           >
             {reviewed ? "✓" : stepNumber}
@@ -252,21 +278,42 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
           ) : null}
         </div>
       </button>
+      {/* Over the step badge's place: 12px in, centred on its 20px line 10px down. */}
+      {selecting ? (
+        <RowCheck
+          rowKey={branch.key}
+          checked={checked}
+          selecting={selecting}
+          label={`Select ${branch.number !== null ? `#${branch.number} ` : ""}${branch.branch}`}
+          onCheck={onCheck}
+          onKey={onKey}
+          className="absolute top-3 left-3.5"
+        />
+      ) : null}
     </li>
   );
 });
+
+/** A read-only overview's rows take no selection keys. */
+const ignoreKey = () => {};
 
 export const StackOverview = memo(function StackOverview({
   detail,
   summary,
   targetTab,
   go,
+  selectable,
   lead,
   bar,
 }: {
   detail: Ready;
   summary: StackSummary | null;
   targetTab: Exclude<ReviewTab, "stack">;
+  /**
+   * Whether the overview offers Select and bulk actions: only the explicit Stack tab does. The
+   * overview Overview or Files shows while a wrapper has no revision is for reading.
+   */
+  selectable: boolean;
   go: Go;
   lead?: ReactNode;
   bar?: ReactNode;
@@ -298,6 +345,14 @@ export const StackOverview = memo(function StackOverview({
   const openBranch = (key: ChangeKey) => {
     go({ key, tab: targetTab }, { inPlace: true });
   };
+  const branchKeys = useMemo(() => branches.map((branch) => branch.key), [branches]);
+  const openKeys = useMemo(() => openStackKeys(branches), [branches]);
+  const scope = useStackOverviewScope(detail.row.key);
+  const selection = useStackSelection(branchKeys, scope);
+  const onKey = useSelectionKeys(selection);
+  const listRoot = useRef<HTMLElement>(null);
+  // A read-only overview neither shows a selection nor clears one.
+  useEscapeLayer(listRoot, selection.clear, { open: selectable && selection.selecting });
 
   return (
     <ReviewScroller
@@ -350,12 +405,25 @@ export const StackOverview = memo(function StackOverview({
           </CardContent>
         </Card>
 
-        <section aria-label="Branches in merge order" className="flex min-w-0 flex-col gap-2">
+        <section
+          ref={listRoot}
+          aria-label="Branches in merge order"
+          className="flex min-w-0 flex-col gap-2"
+        >
           <div className="flex min-w-0 items-baseline justify-between gap-2">
-            <h3 className={SECTION_LABEL_CLASS}>Merge order · bottom first</h3>
-            <span className="hidden shrink-0 text-xs whitespace-nowrap text-(--tertiary-foreground) @md:inline">
-              Use [ and ] to step
-            </span>
+            <h3 className={cx(SECTION_LABEL_CLASS, "truncate")}>Merge order · bottom first</h3>
+            <div className="flex shrink-0 items-baseline gap-3">
+              <span className="hidden shrink-0 text-xs whitespace-nowrap text-(--tertiary-foreground) @md:inline">
+                Use [ and ] to step
+              </span>
+              {selectable ? (
+                <SelectLink
+                  selection={selection}
+                  open={openKeys}
+                  testId="sc-stack-overview-select"
+                />
+              ) : null}
+            </div>
           </div>
           <ol className="m-0 flex min-w-0 list-none flex-col gap-1.5 p-0">
             {branches.map((branch, index) => (
@@ -363,10 +431,17 @@ export const StackOverview = memo(function StackOverview({
                 key={branch.key}
                 branch={branch}
                 stepNumber={index + 1}
+                checked={selectable && selection.selected.has(branch.key)}
+                selecting={selectable && selection.selecting}
                 onOpen={openBranch}
+                onCheck={selectable ? selection.check : openBranch}
+                onKey={selectable ? onKey : ignoreKey}
               />
             ))}
           </ol>
+          {selectable && selection.open ? (
+            <BulkBar selection={selection} variant="inline" scope={scope} className="items-start" />
+          ) : null}
         </section>
       </div>
     </ReviewScroller>

@@ -4,11 +4,21 @@
  * first. Rows have fixed heights per kind, so the list windows past 50 rows
  * without measuring anything.
  */
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { describeProblem, folderName, readAgo, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   lineTone,
+  type ChangeRow,
   parseReviewPath,
   type CheckoutProblem,
   type Filter,
@@ -33,7 +43,17 @@ import { Input } from "@bb-plugins/ui/input";
 import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
+import { useEscapeLayer } from "../escape.ts";
 import { INLINE_HIT_CLASS, RETRY_ROW_CLASS, RelativeAge, RetryButton, TEXT_LINK } from "../ui.tsx";
+import {
+  BulkBar,
+  RowCheck,
+  useBulkSelection,
+  CHANGES_LIST_SCOPE,
+  useLongPress,
+  useSelectionKeys,
+  type BulkSelection,
+} from "./bulk-bar.tsx";
 import { useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
@@ -154,23 +174,65 @@ function RowNumber({ number, className }: { number: number | null; className: st
   );
 }
 
+/** The state icon gives way to the checkbox on hover and focus, and while anything is selected. */
+const ICON_SLOT = {
+  true: "invisible",
+  false: "group-has-[:focus-visible]/row:invisible group-hover/row:invisible",
+} as const;
+const ROW_CHECK = {
+  true: "opacity-100",
+  false:
+    "opacity-0 group-has-[:focus-visible]/row:opacity-100 group-hover/row:opacity-100 focus-visible:opacity-100",
+} as const;
+
+/** Shift- and Cmd/Ctrl-click check a row, as in Linear's lists; Select mode makes a tap check it. */
+function rowClick(
+  event: MouseEvent,
+  key: ChangeKey,
+  tapChecks: boolean,
+  onCheck: (key: ChangeKey, shift: boolean) => void,
+  onSelect: (key: ChangeKey) => void,
+) {
+  if (event.shiftKey || event.metaKey || event.ctrlKey || tapChecks) {
+    event.preventDefault();
+    onCheck(key, event.shiftKey);
+  } else onSelect(key);
+}
+
 /** One Change. Memoized on its row object, which keeps its identity while it is unchanged. */
 const ChangeRowView = memo(function ChangeRowView({
   row,
   selected,
+  checked,
+  selecting,
+  tapChecks,
   variant,
   hostNames,
   dots,
   onSelect,
+  onCheck,
+  onKey,
+  onPress,
 }: {
   row: NavRow;
   selected: boolean;
+  /** In the bulk selection. */
+  checked: boolean;
+  /** Every row shows its checkbox, as once anything is selected. */
+  selecting: boolean;
+  /** A touch list's Select mode: a tap checks the row instead of opening it. */
+  tapChecks: boolean;
   variant: Variant;
   hostNames: ReadonlyMap<string, string>;
   dots: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
+  onCheck: (key: ChangeKey, shift: boolean) => void;
+  onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
+  /** A long press on a touch screen: Select turns on with this row checked. */
+  onPress: (key: ChangeKey) => void;
 }) {
   const phone = variant === "phone";
+  const longPress = useLongPress(row.key, onPress);
   const hosts = row.hosts.map((id) => hostNames.get(id) ?? id);
   const tone = lineTone(row);
   const author = row.author ? (
@@ -185,82 +247,118 @@ const ChangeRowView = memo(function ChangeRowView({
       <span className="shrink-0 text-xs leading-4 text-(--tertiary-foreground)">{row.author}</span>
     </>
   ) : null;
+  const onClick = (event: MouseEvent) => rowClick(event, row.key, tapChecks, onCheck, onSelect);
   return (
-    // The window sizes this row at 56px under any pointer: h-14 holds above the row's 44px coarse minimum.
-    <Item asChild size="row" className="h-14 min-w-0 cursor-pointer flex-col justify-center gap-1">
-      <button
-        type="button"
-        data-testid="sc-nav-row"
-        data-key={row.key}
-        aria-current={selected ? "page" : undefined}
-        onClick={() => onSelect(row.key)}
+    // The checkbox sits beside the row's button, over its state icon, which it stands in for on
+    // hover and while anything is selected.
+    <div className="group/row relative h-14 min-w-0">
+      {/* The window sizes this row at 56px under any pointer: h-14 holds above the row's 44px coarse minimum. */}
+      <Item
+        asChild
+        size="row"
+        className={cx(
+          "h-14 min-w-0 cursor-pointer flex-col justify-center gap-1 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
+          checked && "bg-state-active hover:bg-state-active",
+        )}
       >
-        <span className="flex w-full min-w-0 shrink-0 items-start gap-2">
-          <span className="flex h-5 w-4 shrink-0 items-center justify-center">
-            <StateIcon state={row.state} phone={phone} />
-          </span>
-          {/* A phone gives the title the whole width; its number moves to the line below. */}
-          {phone ? null : <RowNumber number={row.number} className="leading-5" />}
-          <span
-            title={row.title}
-            className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold text-foreground"
-          >
-            {row.title}
-          </span>
-          {row.updatedAt ? (
-            <span className="shrink-0 text-xs leading-5 text-(--tertiary-foreground)">
-              <RelativeAge render={(now) => shortAge(row.updatedAt!, now)} />
+        <button
+          type="button"
+          data-testid="sc-nav-row"
+          data-key={row.key}
+          data-checked={checked ? "" : undefined}
+          aria-current={selected ? "page" : undefined}
+          onClick={onClick}
+          onKeyDown={(event) => onKey(event, row.key)}
+          {...longPress}
+        >
+          <span className="flex w-full min-w-0 shrink-0 items-start gap-2">
+            <span
+              className={cx(
+                "flex h-5 w-4 shrink-0 items-center justify-center",
+                ICON_SLOT[`${selecting}`],
+              )}
+            >
+              <StateIcon state={row.state} phone={phone} />
             </span>
-          ) : null}
-        </span>
-        {/* Two 20px lines and the gap sit centred in the 56px row, 4px short of filling it: a squeezed line would clip its chips' borders. */}
-        <span className="flex h-5 w-full min-w-0 shrink-0 items-center gap-2 overflow-hidden ps-6">
-          {phone ? (
-            <>
-              <RowNumber number={row.number} className="leading-4" />
-              <span className={cx("min-w-0 shrink truncate text-xs leading-4", LINE_TONE[tone])}>
-                {row.line}
+            {/* A phone gives the title the whole width; its number moves to the line below. */}
+            {phone ? null : <RowNumber number={row.number} className="leading-5" />}
+            <span
+              title={row.title}
+              className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold text-foreground"
+            >
+              {row.title}
+            </span>
+            {row.updatedAt ? (
+              <span className="shrink-0 text-xs leading-5 text-(--tertiary-foreground)">
+                <RelativeAge render={(now) => shortAge(row.updatedAt!, now)} />
               </span>
-              {author}
-              {hosts.map((name) => (
-                <HostChip key={name} name={name} phone />
-              ))}
-            </>
-          ) : (
-            <>
-              {author}
-              <span className="flex h-5 min-w-0 shrink overflow-hidden">
-                <Chips chips={row.chips} />
-              </span>
-              {hosts.length > 0 ? (
-                // Status chips keep their room. The first host chip truncates down to its icon; another
-                // that no longer fits wraps out of sight whole.
-                <span
-                  className={cx(
-                    "flex h-5 shrink-[100] flex-wrap gap-2 overflow-hidden",
-                    HOST_CHIP_MIN,
-                  )}
-                >
-                  {hosts.map((name) => (
-                    <HostChip key={name} name={name} phone={false} />
-                  ))}
+            ) : null}
+          </span>
+          {/* Two 20px lines and the gap sit centred in the 56px row, 4px short of filling it: a squeezed line would clip its chips' borders. */}
+          <span className="flex h-5 w-full min-w-0 shrink-0 items-center gap-2 overflow-hidden ps-6">
+            {phone ? (
+              <>
+                <RowNumber number={row.number} className="leading-4" />
+                <span className={cx("min-w-0 shrink truncate text-xs leading-4", LINE_TONE[tone])}>
+                  {row.line}
                 </span>
-              ) : null}
-            </>
-          )}
-        </span>
-      </button>
-    </Item>
+                {author}
+                {hosts.map((name) => (
+                  <HostChip key={name} name={name} phone />
+                ))}
+              </>
+            ) : (
+              <>
+                {author}
+                <span className="flex h-5 min-w-0 shrink overflow-hidden">
+                  <Chips chips={row.chips} />
+                </span>
+                {hosts.length > 0 ? (
+                  // Status chips keep their room. The first host chip truncates down to its icon; another
+                  // that no longer fits wraps out of sight whole.
+                  <span
+                    className={cx(
+                      "flex h-5 shrink-[100] flex-wrap gap-2 overflow-hidden",
+                      HOST_CHIP_MIN,
+                    )}
+                  >
+                    {hosts.map((name) => (
+                      <HostChip key={name} name={name} phone={false} />
+                    ))}
+                  </span>
+                ) : null}
+              </>
+            )}
+          </span>
+        </button>
+      </Item>
+      {/* Centred on the first line's state icon: (56px − two 20px lines − 4px) / 2 + 2px. */}
+      <RowCheck
+        rowKey={row.key}
+        checked={checked}
+        selecting={selecting}
+        label={`Select ${row.number !== null ? `#${row.number} ` : ""}${row.title}`}
+        onCheck={onCheck}
+        onKey={onKey}
+        className={cx("absolute top-2 left-2", ROW_CHECK[`${selecting}`])}
+      />
+    </div>
   );
 });
 
 type ItemProps = {
   item: Item;
   selected: boolean;
+  checked: boolean;
+  selecting: boolean;
+  tapChecks: boolean;
   variant: Variant;
   hostNames: ReadonlyMap<string, string>;
   dots: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
+  onCheck: (key: ChangeKey, shift: boolean) => void;
+  onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
+  onPress: (key: ChangeKey) => void;
 };
 
 const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
@@ -795,6 +893,89 @@ function scrollAreaClass(phone: boolean, drawer: boolean, footer: boolean): stri
   );
 }
 
+/** The bar's own clearance of the home indicator where no footer ends the list. */
+const PHONE_BAR_INSET =
+  "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]";
+const DRAWER_BAR_INSET = "pb-[calc(0.5rem+var(--sidebar-list-bottom-inset,0px))]";
+
+/**
+ * The list's selection: ranges follow the rows shown. A filter or search only
+ * hides a selected Change; it drops out once no source lists it at all.
+ */
+function useNavSelection(
+  items: readonly Item[],
+  rowSets: readonly (readonly ChangeRow[])[],
+): BulkSelection {
+  const order = useMemo(
+    () => items.flatMap((item) => (item.kind === "row" ? [item.key] : [])),
+    [items],
+  );
+  const present = useMemo(() => {
+    const keys = new Set<ChangeKey>();
+    for (const set of rowSets) for (const row of set) keys.add(row.key);
+    return keys;
+  }, [rowSets]);
+  return useBulkSelection(order, present, CHANGES_LIST_SCOPE);
+}
+
+/**
+ * The bulk bar and the sources footer. The bar rides the bottom of bb's scrolling sidebar above
+ * the footer, or, where the nav scrolls its own list, takes the row between the list and the
+ * footer, clear of the home indicator when no footer is.
+ */
+function ListEnd({
+  selection,
+  sources,
+  phone,
+  drawer,
+}: {
+  selection: BulkSelection;
+  sources: ChangeSources;
+  phone: boolean;
+  drawer: boolean;
+}) {
+  const footer = <SourcesFooter sources={sources} phone={phone} drawer={drawer} />;
+  if (!selection.open) return footer;
+  let inset = "pb-3";
+  if (hasSourcesFooter(sources)) inset = "pb-2";
+  else if (phone) inset = PHONE_BAR_INSET;
+  else if (drawer) inset = DRAWER_BAR_INSET;
+  return (
+    <div className={cx("z-10 flex shrink-0 flex-col", !(phone || drawer) && "sticky bottom-0")}>
+      <BulkBar
+        selection={selection}
+        variant="float"
+        scope={CHANGES_LIST_SCOPE}
+        className={cx("pointer-events-none px-2 pt-2", inset)}
+      />
+      {footer}
+    </div>
+  );
+}
+
+/** Select on a touch list, where no pointer hovers a row to show its checkbox. */
+function SelectToggle({ selection, variant }: { selection: BulkSelection; variant: Variant }) {
+  const phone = variant === "phone";
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid="sc-select-toggle"
+      aria-pressed={selection.selecting}
+      onClick={() => (selection.selecting ? selection.clear() : selection.setMode(true))}
+      className={cx(
+        "shrink-0 font-normal text-muted-foreground aria-pressed:bg-transparent",
+        phone
+          ? "h-8 px-2 text-[14px] leading-5 max-md:pointer-coarse:h-11"
+          : "hidden h-6 px-2 text-xs leading-4 pointer-coarse:inline-flex max-md:pointer-coarse:h-11",
+      )}
+    >
+      {selection.selecting ? "Done" : "Select"}
+    </Button>
+  );
+}
+
 /**
  * `drawer`: the nav fills a phone drawer's sidebar column (useSidebarColumnFill) and scrolls its
  * own list, so the footer ends the column at the screen's edge instead of floating above the
@@ -834,15 +1015,25 @@ export function ChangesList({
   const sizeOf = useCallback((index: number) => itemSize(items[index]!), [items]);
   const keyOf = useCallback((index: number) => items[index]!.key, [items]);
   const win = useListWindow({ count: items.length, sizeOf, keyOf, list });
+  const selection = useNavSelection(items, sources.rowSets);
+  const nav = useRef<HTMLElement>(null);
+  useEscapeLayer(nav, selection.clear, { open: selection.selecting });
+  const onRowKey = useSelectionKeys(selection);
 
   const render = (item: Item) => (
     <ItemView
       item={item}
       selected={item.kind === "row" && item.key === selectedKey}
+      checked={item.kind === "row" && selection.selected.has(item.key)}
+      selecting={selection.selecting}
+      tapChecks={selection.mode}
       variant={variant}
       hostNames={hostNames}
       dots={dots}
       onSelect={onSelect}
+      onCheck={selection.check}
+      onKey={onRowKey}
+      onPress={selection.press}
     />
   );
 
@@ -857,6 +1048,7 @@ export function ChangesList({
 
   return (
     <nav
+      ref={nav}
       data-bb-plugin="source-control"
       data-testid="sc-changes-nav"
       aria-label="Changes"
@@ -874,10 +1066,16 @@ export function ChangesList({
             <h2 className="m-0 text-[28px] leading-8.5 font-bold tracking-[-0.02em] text-foreground">
               Changes
             </h2>
-            <AccountPicker sources={sources.sources} variant={variant} />
+            <div className="flex shrink-0 items-center gap-1">
+              <SelectToggle selection={selection} variant={variant} />
+              <AccountPicker sources={sources.sources} variant={variant} />
+            </div>
           </div>
         ) : (
-          <AccountPicker sources={sources.sources} variant={variant} />
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <AccountPicker sources={sources.sources} variant={variant} />
+            <SelectToggle selection={selection} variant={variant} />
+          </div>
         )}
         <Filters counts={merged.counts} variant={variant} />
         {phone && (merged.counts[filter] > 5 || needle !== "") ? (
@@ -894,12 +1092,15 @@ export function ChangesList({
       {/* bb's sidebar scrolls this list; on a phone page, and in a phone drawer that the nav
           fills, nothing above it does, so it scrolls itself. The window follows `list`'s nearest
           scrolling ancestor, so the ref sits inside. */}
-      <div data-testid="sc-nav-scroll" className={scrollAreaClass(phone, drawer, footer)}>
+      <div
+        data-testid="sc-nav-scroll"
+        className={scrollAreaClass(phone, drawer, footer || selection.open)}
+      >
         <div ref={setList} className="pb-2">
           {body}
         </div>
       </div>
-      <SourcesFooter sources={sources} phone={phone} drawer={drawer} />
+      <ListEnd selection={selection} sources={sources} phone={phone} drawer={drawer} />
     </nav>
   );
 }
