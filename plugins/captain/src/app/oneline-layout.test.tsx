@@ -886,6 +886,12 @@ describe("in-progress phone row layout", () => {
       updatedAt: NOW,
     }),
     makeTaskItem({ key: "GAMESTUDIO-142", title: TASK_TITLE, crew: null, updatedAt: NOW }),
+    makeTaskItem({
+      key: "GAMESTUDIO-143",
+      title: TASK_TITLE,
+      crew: { threadId: "thr_h", role: "Implement", state: "working", since: NOW - 89_000 },
+      updatedAt: NOW,
+    }),
   ];
   const LONG_KEY_TASKS: CaptainTaskItem[] = [
     makeTaskItem({
@@ -929,11 +935,11 @@ describe("in-progress phone row layout", () => {
       readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
   }, 120_000);
 
-  async function measureRows(width: number, list = listHtml) {
+  async function measureRows(width: number, list = listHtml, touch = true) {
     const context = await browser.newContext({
       viewport: { width: width + 32, height: 900 },
-      hasTouch: true,
-      isMobile: true,
+      hasTouch: touch,
+      isMobile: touch,
     });
     try {
       const page = await context.newPage();
@@ -943,7 +949,7 @@ describe("in-progress phone row layout", () => {
            <div style="width:${width}px" data-bb-plugin="captain">${list}</div>
          </body></html>`,
       );
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
       return await page.evaluate(() =>
         [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map((li) => {
           const box = li.getBoundingClientRect();
@@ -966,6 +972,16 @@ describe("in-progress phone row layout", () => {
             (button.getAttribute("aria-label") ?? "").endsWith(" thread"),
           );
           const crewRect = crewButton?.getBoundingClientRect();
+          const shown = (el: Element) => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          };
+          // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
+          const GLYPH = "svg, [data-icon]";
+          const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
+          const crewGlyphs = crewButton
+            ? [...crewButton.querySelectorAll(GLYPH)].filter((glyph) => shown(glyph))
+            : [];
           const smallTargets = [...li.querySelectorAll("a, button")]
             .filter((target) => {
               const rect = target.getBoundingClientRect();
@@ -991,7 +1007,11 @@ describe("in-progress phone row layout", () => {
                     height: crewRect.height,
                     name: crewButton.getAttribute("aria-label")!,
                     title: crewButton.getAttribute("title")!,
+                    glyphs: crewGlyphs.length,
+                    icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
+                    label: crewButton.innerText.replace(/\s+/gu, " ").trim(),
                   },
+            leadGlyph: leadGlyph !== null && shown(leadGlyph),
             overflow: li.scrollWidth - li.clientWidth,
             keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
             titleWidth: title!.getBoundingClientRect().width,
@@ -1008,6 +1028,7 @@ describe("in-progress phone row layout", () => {
   function expectReadableRows(
     rows: Awaited<ReturnType<typeof measureRows>>,
     tasks: CaptainTaskItem[],
+    touch = true,
   ): void {
     expect(rows.map((row) => row.key)).toEqual(tasks.map((each) => each.key));
     for (const [index, row] of rows.entries()) {
@@ -1019,11 +1040,20 @@ describe("in-progress phone row layout", () => {
         row.titleWidth,
         `${row.key} title shows its first ten characters (${row.titlePrefixWidth}px)`,
       ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
-      expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
+      // A mouse needs no 44px floor; only touch layouts grow their hit areas.
+      if (touch) expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
       if (tasks[index]!.crew === null) continue;
       expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
       expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
       expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
+      // BBP-365: the row shows its state once, never a crew glyph beside the leading one.
+      const glyphs = row.crew!.glyphs + (row.leadGlyph ? 1 : 0);
+      expect(glyphs, `${row.key} shows one status glyph`).toBe(1);
+      if (row.crew!.label === "") {
+        expect(row.crew!.glyphs, `${row.key} icon-only crew button keeps its glyph`).toBe(1);
+      } else {
+        expect(row.crew!.glyphs, `${row.key} labelled crew button has no glyph`).toBe(0);
+      }
     }
   }
 
@@ -1039,6 +1069,33 @@ describe("in-progress phone row layout", () => {
     },
     60_000,
   );
+
+  test("on a desktop banner each crew row shows its label with only the leading glyph", async () => {
+    const rows = await measureRows(720, listHtml, false);
+    expectReadableRows(rows, IP_TASKS, false);
+    for (const [index, row] of rows.entries()) {
+      if (IP_TASKS[index]!.crew === null) continue;
+      expect(row.leadGlyph, `${row.key} keeps its leading glyph`).toBe(true);
+      expect(row.crew!.label, `${row.key} crew label`).not.toBe("");
+    }
+    // A running crew shows its label and its elapsed time, both visible.
+    const label = (key: string) => rows.find((row) => row.key === key)!.crew!.label;
+    expect(label("GAMESTUDIO-143")).toMatch(/^Working · 1m \d{2}s$/u);
+    expect(label("GAMESTUDIO-140")).toMatch(/^Reviewing · \d+h \d+m$/u);
+  }, 60_000);
+
+  test("on a 320px phone each crew row shows only the crew glyph", async () => {
+    const rows = await measureRows(288);
+    for (const [index, row] of rows.entries()) {
+      if (IP_TASKS[index]!.crew === null) continue;
+      expect(row.leadGlyph, `${row.key} drops its leading glyph`).toBe(false);
+      expect(row.crew!.label, `${row.key} crew button is icon-only`).toBe("");
+    }
+    // Working and Reviewing keep different marks once their labels are gone.
+    const icon = (key: string) => rows.find((row) => row.key === key)!.crew!.icon;
+    expect(icon("GAMESTUDIO-143")).toBe("MessageSquare");
+    expect(icon("GAMESTUDIO-140")).toBe("Eye");
+  }, 60_000);
 
   test.each([
     ["iPhone SE", 343],

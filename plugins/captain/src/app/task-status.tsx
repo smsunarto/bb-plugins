@@ -116,16 +116,17 @@ function taskWaitingOn(task: CaptainTaskItem): "user" | "captain" | null {
   return on === "captain" && isWaitingOnShip(task) ? null : on;
 }
 
-function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem["crew"]>) {
-  const waitingOnShip = isWaitingOnShip(task);
-  const onCaptain = taskWaitingOn(task) === "captain";
-  return {
-    name: waitingOnShip ? "GitMerge" : onCaptain ? "Clock" : CREW_GLYPH[crew.state].icon,
-    // On phones the label says the state, so only a crew that errored or needs
-    // input spends width on its own glyph, until the row is too narrow for the
-    // label and the glyph stands in for it.
-    showOnMobile: crew.state === "errored" || crew.state === "needs-input",
-  };
+/**
+ * The glyph a banner crew button shows in place of its label on an icon-only
+ * row, the row's one status mark there. A running review gets its own eye, so
+ * "Reviewing" and "Working" still differ once both labels and the leading
+ * task glyph are gone.
+ */
+function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem["crew"]>): string {
+  if (isWaitingOnShip(task)) return "GitMerge";
+  if (taskWaitingOn(task) === "captain") return "Clock";
+  if (crew.state === "working" && crew.role === "Review") return "Eye";
+  return CREW_GLYPH[crew.state].icon;
 }
 
 /** Who the crew waits on, said in a row's tooltip; empty when it waits on no one. */
@@ -152,9 +153,11 @@ const ROW_PR_LINK =
  * 1. below 25rem the `+N` PR menu goes (the row still opens the change, which lists every PR);
  * 2. below 22rem the PR link reads `#1234`, not `PR #1234`;
  * 3. below 21rem the state shows only its glyph, its label in the tooltip and
- *    name. A row with both a crew and a PR link also drops its leading glyph,
- *    which the crew button's merge glyph repeats, and the gaps beside its
- *    44px controls, so the crew button stays.
+ *    name. A row with a crew drops its leading glyph there, so the crew
+ *    button's glyph is the row's one status mark; with a PR link too, it also
+ *    drops the gaps beside its 44px controls, so the crew button stays.
+ * Above 21rem the crew button shows no glyph: the row's leading glyph is the
+ * row's one mark, and the button says the crew state in its label and tone.
  * Every step keeps 44px touch targets and the whole key;
  * oneline-layout.test.tsx measures it in Chromium.
  */
@@ -164,9 +167,9 @@ const NARROW = {
   shortPr: "@max-[22rem]:hidden",
   iconOnly: "@max-[21rem]:hidden",
   iconOnlySrOnly: "@max-[21rem]:sr-only",
-  /** Keep a glyph hidden on phones until the row is icon-only. */
-  glyphOnPhone: "max-sm:@min-[21rem]:hidden",
-  /** A row with a crew and a PR: the crew button's glyph stands in for the row's own. */
+  /** The crew button's glyph, shown only once the row is icon-only. */
+  crewGlyph: "@min-[21rem]:hidden",
+  /** A row with a crew, icon-only: the crew button's glyph stands in for the row's own. */
   leadGlyphBesideCrew: "@max-[21rem]:hidden",
   tightEdge: "@max-[21rem]:pe-0",
   tightControl: "@max-[21rem]:me-0",
@@ -273,10 +276,12 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
 }
 
 /**
- * A banner row's crew control: the state's glyph and short label, opening the
- * crew thread. Its name and tooltip start with the visible label (or, when
- * the row is icon-only, the label the glyph stands for), so voice control
- * finds it; the tooltip, also its description, adds the full wording.
+ * A banner row's crew control: the state's short label and clock in the
+ * state's tone, opening the crew thread. On an icon-only row the state's glyph
+ * replaces them and the row's leading glyph goes, so the row shows its state
+ * once. Its name and tooltip start with the visible label (or, when the row
+ * is icon-only, the label the glyph stands for), so voice control finds it;
+ * the tooltip, also its description, adds the full wording.
  */
 function RowCrewButton({
   task,
@@ -291,7 +296,6 @@ function RowCrewButton({
 }) {
   const role = crew.role ?? "Crew";
   const state = formatActiveTaskState(task);
-  const icon = bannerCrewIcon(task, crew);
   const name = `${state.label}: open ${task.key}'s ${role} thread`;
   return (
     <CompactButton
@@ -310,9 +314,9 @@ function RowCrewButton({
       onClick={onOpen}
     >
       <Icon
-        name={icon.name}
+        name={bannerCrewIcon(task, crew)}
         aria-hidden
-        className={cn("size-3 shrink-0", !icon.showOnMobile && NARROW.glyphOnPhone)}
+        className={cn("size-3 shrink-0", NARROW.crewGlyph)}
       />
       <span className={cn("min-w-0 truncate", NARROW.iconOnly)}>{state.label}</span>
       {isWaitingOnShip(task) ? null : (
@@ -363,7 +367,7 @@ function BannerTaskRow({
           crowded && NARROW.tightEdge,
         )}
       >
-        <span className={cn("flex shrink-0", crowded && NARROW.leadGlyphBesideCrew)}>
+        <span className={cn("flex shrink-0", crew !== null && NARROW.leadGlyphBesideCrew)}>
           <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
         </span>
         {/*
@@ -416,8 +420,8 @@ function BannerTaskRow({
  * in Tasks (in the banner, a task waiting on ship opens its change instead,
  * and links its PR on GitHub beside it)
  * and its crew thread from the trailing control; Overview keeps an
- * icon-only thread button while the banner pairs the shared crew glyph with a
- * short state label on one line: key, title, state, PR. The title truncates
+ * icon-only thread button while the banner shows a short state label (the
+ * crew glyph only on an icon-only row) on one line: key, title, state, PR. The title truncates
  * first; the full state wording is in the tooltip and accessible name.
  */
 export function TaskRow({
