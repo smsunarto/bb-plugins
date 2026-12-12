@@ -15,7 +15,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { appBundleFiles } from "./shared-ui-css-check";
+import { appBundle } from "./app-bundle";
 
 // Mirrors findUnnamedPluginRoots in bb's packages/plugin-build/src/scope-plugin-utilities.ts
 // (desktop-v0.51.0), which apps/server/src/services/plugins/app-bundle.ts applies to app.js
@@ -54,7 +54,7 @@ export function unnamedRootsInBuiltApps(pluginsDir: string): string[] {
   for (const id of readdirSync(pluginsDir).sort()) {
     const dist = join(pluginsDir, id, "dist");
     if (!existsSync(join(dist, "app.js"))) continue;
-    for (const file of appBundleFiles(dist)) {
+    for (const file of appBundle(dist).all) {
       const path = join(dist, file);
       if (!existsSync(path)) continue; // shared-ui-css-check reports a missing chunk
       const js = readFileSync(path, "utf8");

@@ -1,25 +1,13 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { appBundle } from "./app-bundle";
 
 const TOKEN = /\bbbui-[a-f0-9]{12}-[a-z][a-z-]*/g;
-
-/**
- * The JS files of a plugin's app bundle, relative to its `dist`: `app.js` plus every
- * chunk `app.meta.json` lists. bb 0.51 (SDK 0.6.216) splits apps into `dist/chunks/`;
- * older builds write no `chunks` and keep the whole app in `app.js`. The manifest,
- * not a glob, decides, so `server.js` and stale chunks from earlier builds never count.
- */
-export function appBundleFiles(dist: string): string[] {
-  const metaPath = join(dist, "app.meta.json");
-  const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, "utf8")) : {};
-  const chunks: unknown = meta.chunks;
-  return ["app.js", ...(Array.isArray(chunks) ? chunks.map(String) : [])];
-}
 
 /** Collects the shared-control class tokens across a plugin's app bundle files. */
 function bundleTokens(id: string, dist: string, missing: string[]): Set<string> {
   const tokens = new Set<string>();
-  for (const file of appBundleFiles(dist)) {
+  for (const file of appBundle(dist).all) {
     const path = join(dist, file);
     if (!existsSync(path)) {
       missing.push(`${id}: app.meta.json lists dist/${file}, which the build did not write`);
