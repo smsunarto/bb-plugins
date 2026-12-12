@@ -546,6 +546,78 @@ describe("snapshot-only shipReview", () => {
     expect(review.summary.files.map((f) => f.path)).toEqual(["reviewed.ts"]);
   });
 
+  test("shipReview distinguishes liveHead matched, unknown (failed or missing headSha), and moved", async () => {
+    const head1 = "1".repeat(40);
+    const head2 = "2".repeat(40);
+    let prMode: "matched" | "throw" | "null" | "no-sha" | "moved" = "matched";
+    const prObj = (headSha: string | null): ShipPullRequest => ({
+      number: 285,
+      title: "Live head state test",
+      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      state: "open",
+      baseBranch: "main",
+      headSha,
+    });
+
+    const { host, captainId, task, shipVerdict } = await shipSession({
+      provider: {
+        readPullRequest: async () => {
+          if (prMode === "throw") throw new Error("gh api timeout");
+          if (prMode === "null") return null;
+          if (prMode === "no-sha") return prObj(null);
+          return prObj(prMode === "moved" ? head2 : head1);
+        },
+        readCompare: async () => makeCompare(head1, "plugins/captain/src/a.ts"),
+      },
+      taskKey: "BBPLUGINS-3",
+      title: "Live head state test",
+      description: "Target branch: main\nRemote: yes\n",
+    });
+    host.tasks.pullRequests.set(task!.id, [
+      {
+        url: "https://github.com/smsunarto/bb-plugins/pull/285",
+        number: 285,
+        title: "Live head state test",
+        state: "open",
+        threadIds: [],
+      },
+    ]);
+    expect((await shipVerdict("BBPLUGINS-3", head1)).exitCode).toBe(0);
+
+    type ReviewResp = {
+      summary: { headMoved: { currentHead: string; source: string } | null } | null;
+      liveHead?: string;
+    };
+    const read = async () => {
+      host.setNow(host.now() + 20_000);
+      return (await host.callRpc("shipReview", { captainId, askId: "a1" })) as ReviewResp;
+    };
+
+    const matched = await read();
+    expect(matched.liveHead).toBe("matched");
+    expect(matched.summary?.headMoved).toBeNull();
+
+    prMode = "throw";
+    const failed = await read();
+    expect(failed.liveHead).toBe("unknown");
+    expect(failed.summary?.headMoved).toBeNull();
+
+    prMode = "null";
+    const missing = await read();
+    expect(missing.liveHead).toBe("unknown");
+    expect(missing.summary?.headMoved).toBeNull();
+
+    prMode = "no-sha";
+    const noSha = await read();
+    expect(noSha.liveHead).toBe("unknown");
+    expect(noSha.summary?.headMoved).toBeNull();
+
+    prMode = "moved";
+    const moved = await read();
+    expect(moved.liveHead).toBe("moved");
+    expect(moved.summary?.headMoved).toEqual({ currentHead: head2, source: "pr" });
+  });
+
   test("review result cache eviction stays independent of retained check history after TTL expiry", async () => {
     const passing: ShipChecks = {
       status: "passed",

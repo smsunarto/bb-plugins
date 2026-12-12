@@ -34,7 +34,7 @@ import {
 const sdkHooks = vi.hoisted(() => {
   let panelTabsOverride: import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null = null;
   const panelTabsListeners = new Set<() => void>();
-  let rpcQueryHook: ((method: string) => void) | null = null;
+  let rpcQueryHook: ((method: string, result: unknown) => void) | null = null;
   return {
     getPanelTabs: () => panelTabsOverride,
     setPanelTabs(next: import("@get-bb/plugin-sdk/app").ExperimentalPanelTabs | null) {
@@ -47,11 +47,11 @@ const sdkHooks = vi.hoisted(() => {
         panelTabsListeners.delete(listener);
       };
     },
-    onRpcQuery(fn: ((method: string) => void) | null) {
+    onRpcQuery(fn: ((method: string, result: unknown) => void) | null) {
       rpcQueryHook = fn;
     },
-    recordRpcQuery(method: string) {
-      rpcQueryHook?.(method);
+    recordRpcQuery(method: string, result: unknown) {
+      rpcQueryHook?.(method, result);
     },
   };
 });
@@ -68,8 +68,9 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
     return override ?? fallback;
   };
   const useRpcQuery: typeof sdk.experimental_useRpcQuery = ((options: { method: string }) => {
-    sdkHooks.recordRpcQuery(options.method);
-    return sdk.experimental_useRpcQuery(options as never);
+    const result = sdk.experimental_useRpcQuery(options as never);
+    sdkHooks.recordRpcQuery(options.method, result);
+    return result;
   }) as typeof sdk.experimental_useRpcQuery;
   return {
     ...sdk,
@@ -493,8 +494,14 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     text: "Ship BBP-155: Direct-ship script follow-ups",
     detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
   });
+  let latestLiveHead: string | undefined;
+  sdkHooks.onRpcQuery((method, result) => {
+    if (method === "shipReview") {
+      latestLiveHead = (result as { data?: ShipReviewResult }).data?.liveHead;
+    }
+  });
   const { slot } = render(CAPTAIN, [shipItem], {
-    shipReview: () => ({ summary, unavailableReason: null }),
+    shipReview: () => ({ summary, unavailableReason: null, liveHead: "matched" }),
   });
   const card = await slot.findByTestId("captain-needs-you");
   expect(slot.queryByRole("button", { name: "Other…" })).toBeNull();
@@ -514,12 +521,14 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   // A clean CI pass is the expected case, so the ask does not say it.
   expect(card.textContent).not.toContain("checks passed");
   expect(slot.queryByTestId("ship-checks-badge")).toBeNull();
-  // The counts row has no commit count: View diff opens the PR in Source Control.
+  // The counts row has no commit count: View diff opens the PR in Source Control once live head matches.
   expect(slot.getByTestId("ship-work-summary").textContent).not.toMatch(/commit/u);
   expect(card.textContent).toContain("+135");
   expect(card.textContent).toContain("−42");
 
-  // View diff asks Source Control to open the PR's Review tab beside the Captain thread.
+  await waitFor(() => expect(latestLiveHead).toBe("matched"));
+
+  // View diff asks Source Control to open the PR's Review tab beside the Captain thread once live head matches.
   const taken: PullRequestReviewRequest[] = [];
   const controller = new AbortController();
   takePullRequestReviews((request) => {
@@ -540,25 +549,27 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     controller.abort();
   }
 
-  // When Source Control is unavailable, View diff falls back to opening the PR on GitHub.
+  // When Source Control is unavailable and live head matched, View diff falls back to opening the PR on GitHub.
   fireEvent.click(slot.getByRole("button", { name: "View diff" }));
   expect(slot.inspection.navigateCalls).toEqual([
     { method: "openUrl", url: "https://github.com/smsunarto/bb-plugins/pull/285" },
   ]);
 });
 
-test("View diff on a moved PR opens the pinned reviewed revision, never the live PR in Source Control or GitHub", async () => {
+test("View diff on a PR opens Source Control only when live head matches; pending, failed, and moved open pinned compare", async () => {
   const reviewedHead = "a".repeat(40);
   const movedHead = "b".repeat(40);
   const mergeBase = "0".repeat(40);
+  const pinnedCompareUrl = `https://github.com/smsunarto/bb-plugins/compare/${mergeBase}...${reviewedHead}`;
+  const prUrl = "https://github.com/smsunarto/bb-plugins/pull/285";
   const baseSummary = makeShipSummary({
     head: reviewedHead,
     mergeBase,
     crewBranch: "scott/bbp-155",
     pr: {
       number: 285,
-      title: "Moved PR ask",
-      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      title: "Live-head gated PR ask",
+      url: prUrl,
       state: "open",
       baseBranch: "main",
       headSha: reviewedHead,
@@ -571,38 +582,102 @@ test("View diff on a moved PR opens the pinned reviewed revision, never the live
     totalAdditions: 12,
     totalDeletions: 4,
   });
+
+  const withSourceControl = async (run: (taken: PullRequestReviewRequest[]) => Promise<void>) => {
+    const taken: PullRequestReviewRequest[] = [];
+    const controller = new AbortController();
+    takePullRequestReviews((request) => {
+      taken.push(request);
+      return true;
+    }, controller.signal);
+    try {
+      await run(taken);
+    } finally {
+      controller.abort();
+      cleanup();
+    }
+  };
+
+  // 1. Lookup pending -> opens pinned compare, then switches to Source Control once live head matches.
+  await withSourceControl(async (taken) => {
+    let latestLiveHead: string | undefined;
+    sdkHooks.onRpcQuery((method, result) => {
+      if (method === "shipReview") {
+        latestLiveHead = (result as { data?: ShipReviewResult }).data?.liveHead;
+      }
+    });
+    let resolveReview!: (value: ShipReviewResult) => void;
+    const pendingReview = new Promise<ShipReviewResult>((resolve) => {
+      resolveReview = resolve;
+    });
+    const { slot, of } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
+      shipReview: () => pendingReview,
+    });
+    await slot.findByTestId("ship-work-summary");
+    await waitFor(() => expect(of("shipReview").length).toBe(1));
+
+    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+    expect(taken).toEqual([]);
+    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+
+    // 4. Head matched -> opens Source Control for the live PR.
+    resolveReview({ summary: baseSummary, unavailableReason: null, liveHead: "matched" });
+    await waitFor(() => expect(latestLiveHead).toBe("matched"));
+    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+    expect(taken).toEqual([{ url: prUrl, threadId: CAPTAIN, navigating: false }]);
+    expect(slot.inspection.navigateCalls).toHaveLength(1);
+    sdkHooks.onRpcQuery(null);
+  });
+
+  // 2a. Lookup failed on server (liveHead: "unknown") -> opens pinned compare, never Source Control.
+  await withSourceControl(async (taken) => {
+    let latestLiveHead: string | undefined;
+    sdkHooks.onRpcQuery((method, result) => {
+      if (method === "shipReview") {
+        latestLiveHead = (result as { data?: ShipReviewResult }).data?.liveHead;
+      }
+    });
+    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
+      shipReview: () => ({ summary: baseSummary, unavailableReason: null, liveHead: "unknown" }),
+    });
+    await slot.findByTestId("ship-work-summary");
+    await waitFor(() => expect(latestLiveHead).toBe("unknown"));
+
+    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+    expect(taken).toEqual([]);
+    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+    sdkHooks.onRpcQuery(null);
+  });
+
+  // 2b. Lookup failed with RPC error -> opens pinned compare, never Source Control.
+  await withSourceControl(async (taken) => {
+    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
+      shipReview: () => Promise.reject(new Error("gh pr view failed")),
+    });
+    await slot.findByTestId("ship-error-reason");
+
+    fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+    expect(taken).toEqual([]);
+    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+  });
+
+  // 3. Head moved -> opens pinned compare, never Source Control or live PR.
   const movedSummary = {
     ...baseSummary,
     headMoved: { currentHead: movedHead, source: "pr" as const },
   };
-  // Slim preview preserves mergeBase so View diff stays pinned even before shipReview resolves.
   expect(toShipPreview(movedSummary).mergeBase).toBe(mergeBase);
-  const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
-    shipReview: () => ({ summary: movedSummary, unavailableReason: null }),
-  });
+  await withSourceControl(async (taken) => {
+    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
+      shipReview: () => ({ summary: movedSummary, unavailableReason: null, liveHead: "moved" }),
+    });
+    const movedNote = await slot.findByTestId("ship-head-moved");
+    expect(movedNote.textContent).toContain("showing reviewed aaaaaaa only");
 
-  const movedNote = await slot.findByTestId("ship-head-moved");
-  expect(movedNote.textContent).toContain("showing reviewed aaaaaaa only");
-
-  const taken: PullRequestReviewRequest[] = [];
-  const controller = new AbortController();
-  takePullRequestReviews((request) => {
-    taken.push(request);
-    return true;
-  }, controller.signal);
-  try {
     fireEvent.click(slot.getByRole("button", { name: "View diff" }));
     expect(taken).toEqual([]);
-    expect(slot.inspection.navigateCalls).toEqual([
-      {
-        method: "openUrl",
-        url: `https://github.com/smsunarto/bb-plugins/compare/${mergeBase}...${reviewedHead}`,
-      },
-    ]);
-  } finally {
-    controller.abort();
-  }
-  cleanup();
+    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+  });
 
   // Single-commit moved PR without mergeBase opens that reviewed commit on the PR, never the live PR.
   const singleCommitMoved = makeShipSummary({
@@ -611,7 +686,7 @@ test("View diff on a moved PR opens the pinned reviewed revision, never the live
     pr: {
       number: 285,
       title: "Single commit moved PR",
-      url: "https://github.com/smsunarto/bb-plugins/pull/285",
+      url: prUrl,
       state: "open",
       baseBranch: "main",
       headSha: movedHead,
@@ -623,7 +698,7 @@ test("View diff on a moved PR opens the pinned reviewed revision, never the live
     totalDeletions: 1,
   });
   const singleSlot = render(CAPTAIN, [makeShipAsk(singleCommitMoved, { since: decision.since })], {
-    shipReview: () => ({ summary: singleCommitMoved, unavailableReason: null }),
+    shipReview: () => ({ summary: singleCommitMoved, unavailableReason: null, liveHead: "moved" }),
   }).slot;
   await singleSlot.findByTestId("ship-head-moved");
   fireEvent.click(singleSlot.getByRole("button", { name: "View diff" }));
@@ -638,7 +713,7 @@ test("View diff on a moved PR opens the pinned reviewed revision, never the live
   // Multi-commit moved PR without mergeBase hides View diff rather than opening the live PR.
   const noBaseMoved = { ...movedSummary, mergeBase: null };
   const noBaseSlot = render(CAPTAIN, [makeShipAsk(noBaseMoved, { since: decision.since })], {
-    shipReview: () => ({ summary: noBaseMoved, unavailableReason: null }),
+    shipReview: () => ({ summary: noBaseMoved, unavailableReason: null, liveHead: "moved" }),
   }).slot;
   await noBaseSlot.findByTestId("ship-head-moved");
   expect(noBaseSlot.queryByRole("button", { name: "View diff" })).toBeNull();

@@ -185,6 +185,7 @@ function reviewedPrDiffUrl(preview: ShipSummary | ShipPreview, prUrl: string): s
 function buildDiffOpener(
   captainId: string,
   preview: ShipSummary | ShipPreview | null,
+  liveHeadMatched: boolean,
   openUrl: (url: string) => boolean,
 ): (() => void) | null {
   if (preview === null) return null;
@@ -192,11 +193,12 @@ function buildDiffOpener(
     if (!openUrl(url)) window.open(url, "_blank", "noopener,noreferrer");
   };
   if (preview.path !== "direct" && preview.pr !== null) {
-    const prMoved =
-      preview.headMoved !== null ||
-      (preview.pr.headSha !== null &&
-        preview.pr.headSha.toLowerCase() !== preview.head.toLowerCase());
-    if (!prMoved) {
+    const prMatchesReviewed =
+      liveHeadMatched &&
+      preview.headMoved === null &&
+      (preview.pr.headSha === null ||
+        preview.pr.headSha.toLowerCase() === preview.head.toLowerCase());
+    if (prMatchesReviewed) {
       const prUrl = preview.pr.url;
       return () => {
         if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false })) {
@@ -216,6 +218,7 @@ function ShipPreviewBody({
   detail,
   summary,
   preview,
+  liveHeadMatched,
   errorMessage,
   openUrl,
   onRetry,
@@ -224,13 +227,14 @@ function ShipPreviewBody({
   detail: string;
   summary: ShipSummary | null;
   preview: ShipSummary | ShipPreview;
+  liveHeadMatched: boolean;
   errorMessage: string | null;
   openUrl: (url: string) => boolean;
   onRetry: () => void;
 }) {
   const counts = previewCounts(summary, preview);
   const hasChanges = counts.commitCount > 0 || counts.fileCount > 0;
-  const onOpenDiff = buildDiffOpener(captainId, preview, openUrl);
+  const onOpenDiff = buildDiffOpener(captainId, preview, liveHeadMatched, openUrl);
   return (
     <>
       <div className={GROUP} data-ship-group="where">
@@ -266,6 +270,15 @@ function ShipPreviewBody({
   );
 }
 
+function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
+  return (
+    review.error === null &&
+    summary !== null &&
+    review.data?.liveHead === "matched" &&
+    summary.headMoved === null
+  );
+}
+
 export function ShipAskBody({
   captainId,
   item,
@@ -278,6 +291,7 @@ export function ShipAskBody({
   const navigate = useBbNavigate();
   const summary = review.data?.summary ?? null;
   const preview = summary ?? item.ship ?? null;
+  const liveHeadMatched = isLiveHeadMatched(review, summary);
   const loading = preview === null && review.data === undefined && review.error === null;
   const errorMessage =
     review.error?.message ?? review.data?.unavailableReason ?? preview?.unavailableReason ?? null;
@@ -299,6 +313,7 @@ export function ShipAskBody({
           detail={item.detail}
           summary={summary}
           preview={preview}
+          liveHeadMatched={liveHeadMatched}
           errorMessage={errorMessage}
           openUrl={navigate.openUrl}
           onRetry={onRetry}

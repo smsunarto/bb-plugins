@@ -434,10 +434,14 @@ export function isShipCaution(
   );
 }
 
+export const shipLiveHeadStateSchema = z.enum(["matched", "moved", "unknown"]);
+export type ShipLiveHeadState = z.infer<typeof shipLiveHeadStateSchema>;
+
 export const shipReviewResultSchema = z
   .object({
     summary: shipSummarySchema.nullable(),
     unavailableReason: z.string().nullable(),
+    liveHead: shipLiveHeadStateSchema.optional(),
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;

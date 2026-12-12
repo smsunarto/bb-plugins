@@ -22,6 +22,7 @@ import {
   type ShipFile,
   type ShipFileStatus,
   type ShipHeadMoved,
+  type ShipLiveHeadState,
   type ShipPullRequest,
   type ShipReviewResult,
   type ShipSummary,
@@ -1168,27 +1169,40 @@ export function createShipService(provider: ShipDataProvider) {
     snapshot: ShipSummary,
     now: number,
     signal: AbortSignal,
-  ): Promise<ShipSummary> {
-    if (snapshot.repo === null) return snapshot;
-    const [headMoved, checksUpdate] = await Promise.all([
-      readLiveHeadMoved(provider, snapshot, signal),
+  ): Promise<{ summary: ShipSummary; liveHead: ShipLiveHeadState }> {
+    if (snapshot.repo === null) {
+      return {
+        summary: snapshot,
+        liveHead: snapshot.headMoved === null ? "unknown" : "moved",
+      };
+    }
+    const [liveRead, checksUpdate] = await Promise.all([
+      readLiveHead(provider, snapshot, signal),
       provider.readChecks(snapshot.repo, snapshot.head, signal).then(
         (checks) => ({ ok: true as const, checks }),
         () => ({ ok: false as const }),
       ),
     ]);
+    const headMoved = liveRead.status === "moved" ? liveRead.moved : snapshot.headMoved;
+    const liveHead: ShipLiveHeadState = headMoved !== null ? "moved" : liveRead.status;
     if (checksUpdate.ok) {
       lastLiveChecks.delete(cacheKey);
       lastLiveChecks.set(cacheKey, { checks: checksUpdate.checks, capturedAt: now });
       return {
-        ...snapshot,
-        headMoved: headMoved ?? snapshot.headMoved,
-        checks: checksUpdate.checks,
-        checksCapturedAt: now,
-        checksStale: false,
+        summary: {
+          ...snapshot,
+          headMoved,
+          checks: checksUpdate.checks,
+          checksCapturedAt: now,
+          checksStale: false,
+        },
+        liveHead,
       };
     }
-    return withStaleChecks(snapshot, lastLiveChecks.get(cacheKey), headMoved ?? snapshot.headMoved);
+    return {
+      summary: withStaleChecks(snapshot, lastLiveChecks.get(cacheKey), headMoved),
+      liveHead,
+    };
   }
 
   return {
@@ -1264,8 +1278,17 @@ export function createShipService(provider: ShipDataProvider) {
           cacheResult(unavailable);
           return unavailable;
         }
-        const summary = await refreshFromSnapshot(cacheKey, stored, deps.now(), signal);
-        const result: ShipReviewResult = { summary, unavailableReason: summary.unavailableReason };
+        const { summary, liveHead } = await refreshFromSnapshot(
+          cacheKey,
+          stored,
+          deps.now(),
+          signal,
+        );
+        const result: ShipReviewResult = {
+          summary,
+          unavailableReason: summary.unavailableReason,
+          liveHead,
+        };
         cacheResult(result);
         return result;
       })()
@@ -1275,6 +1298,7 @@ export function createShipService(provider: ShipDataProvider) {
             summary:
               fallback === null ? null : withStaleChecks(fallback, lastLiveChecks.get(cacheKey)),
             unavailableReason: errorMessage(error),
+            liveHead: fallback?.headMoved != null ? "moved" : "unknown",
           };
         })
         .finally(() => {
@@ -1286,28 +1310,42 @@ export function createShipService(provider: ShipDataProvider) {
   };
 }
 
-async function readLiveHeadMoved(
+type LiveHeadRead =
+  | { status: "matched" }
+  | { status: "moved"; moved: ShipHeadMoved }
+  | { status: "unknown" };
+
+async function readLiveHead(
   provider: ShipDataProvider,
   snapshot: ShipSummary,
   signal: AbortSignal,
-): Promise<ShipHeadMoved | null> {
-  if (snapshot.repo === null) return null;
+): Promise<LiveHeadRead> {
+  if (snapshot.repo === null) return { status: "unknown" };
   if (snapshot.path !== "direct" && snapshot.pr !== null) {
-    const livePr = await provider
-      .readPullRequest(snapshot.repo, snapshot.pr.number, signal)
-      .catch(() => null);
-    if (livePr?.headSha != null && livePr.headSha.toLowerCase() !== snapshot.head) {
-      return { currentHead: livePr.headSha.toLowerCase(), source: "pr" };
+    let livePr: ShipPullRequest | null;
+    try {
+      livePr = await provider.readPullRequest(snapshot.repo, snapshot.pr.number, signal);
+    } catch {
+      return { status: "unknown" };
     }
-    return null;
+    const currentHead = livePr?.headSha?.trim().toLowerCase() ?? "";
+    if (currentHead === "") return { status: "unknown" };
+    return currentHead === snapshot.head
+      ? { status: "matched" }
+      : { status: "moved", moved: { currentHead, source: "pr" } };
   }
   if (snapshot.crewBranch !== null && snapshot.crewBranch !== snapshot.targetBranch) {
-    const branchHead = await provider
-      .readBranchHead(snapshot.repo, snapshot.crewBranch, signal)
-      .catch(() => null);
-    if (branchHead !== null && branchHead.toLowerCase() !== snapshot.head) {
-      return { currentHead: branchHead.toLowerCase(), source: "branch" };
+    let branchHead: string | null;
+    try {
+      branchHead = await provider.readBranchHead(snapshot.repo, snapshot.crewBranch, signal);
+    } catch {
+      return { status: "unknown" };
     }
+    const currentHead = branchHead?.trim().toLowerCase() ?? "";
+    if (currentHead === "") return { status: "unknown" };
+    return currentHead === snapshot.head
+      ? { status: "matched" }
+      : { status: "moved", moved: { currentHead, source: "branch" } };
   }
-  return null;
+  return { status: "unknown" };
 }
