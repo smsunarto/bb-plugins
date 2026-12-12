@@ -819,6 +819,9 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
               <section aria-label="Confirm tool call" data-presentation="inline">Inline form</section>
               <span id="plugin-asset-icon" class="bb-motion-shine" data-plugin-icon-asset="custom.svg"
                 style="display:inline-block;width:14px;height:14px;background-color:currentColor;-webkit-mask-image:url('data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22/>');mask-image:url('data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22/>');"></span>
+              <!-- bb 0.52 ActivityMotion controls: a running phase-strip pulse and a spinner. -->
+              <span id="motion-pulse" class="bb-motion-pulse inline-block h-[3px] w-6 rounded-full bg-foreground"></span>
+              <span id="motion-spin" data-icon-root="" class="bb-motion-spin inline-flex size-3.5"><svg class="size-full" viewBox="0 0 24 24"><path d="M12 3v3"/></svg></span>
               <button id="collapse-row-btn" type="button" aria-expanded="true" aria-controls="child-threads-body" class="hover:bg-state-hover flex min-h-6 w-full justify-center">Collapse</button>
             </section>
           </section>
@@ -892,6 +895,9 @@ function buildBannerFixtureHtml(
         @layer components {
           /* bb 0.52 .bb-motion-shine (packages/shared-ui/src/styles/activity-motion.css:42-52),
              with a gradient standing in for its animated shine-sweep.png mask. */
+          /* bb 0.52 .bb-motion-spin and .bb-motion-pulse (activity-motion.css:30-36, 93-103). */
+          .bb-motion-spin { animation: bb-motion-spin 1s linear infinite; }
+          .bb-motion-pulse { animation: bb-motion-pulse 2s steps(6, jump-none) infinite; }
           .bb-motion-shine {
             -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,.45), #000, rgba(0,0,0,.45));
             mask-image: linear-gradient(90deg, rgba(0,0,0,.45), #000, rgba(0,0,0,.45));
@@ -903,6 +909,8 @@ function buildBannerFixtureHtml(
         body { margin: 0; padding: 24px; background: var(--background); color: var(--foreground); font-family: system-ui, sans-serif; }
         /* Settle CSS hover transitions synchronously in headless Chromium without affecting CSS animations. */
         button, a, span { transition-duration: 0s !important; }
+        @keyframes bb-motion-spin { to { transform: rotate(360deg); } }
+        @keyframes bb-motion-pulse { 50% { opacity: 0.5; } }
         ${theme.themeCss}
         ${pluginStylesheetsCss}
         ${CAPTAIN_EMPTY_HIDE_CSS}
@@ -1352,6 +1360,14 @@ function assertCardMetric(
   }
 }
 
+/** Computed animation names of the fixture's bb 0.52 pulse and spin controls. */
+function readMotionControls(page: Page): Promise<{ pulse: string; spin: string }> {
+  return page.evaluate(() => ({
+    pulse: getComputedStyle(document.querySelector("#motion-pulse")!).animationName,
+    spin: getComputedStyle(document.querySelector("#motion-spin")!).animationName,
+  }));
+}
+
 /** Behaviour real plugin banners must have before t3-composer mounts. */
 async function assertRealBannersWithoutT3(page: Page, theme: ThemeSpec): Promise<void> {
   // Pre-t3-composer behavioral checks on REAL plugin banners:
@@ -1415,6 +1431,11 @@ async function assertThemeBannerContract(
   );
 
   await assertRealBannersWithoutT3(page, theme);
+  // Control: without t3-composer, bb's pulse and spin both run.
+  expect(await readMotionControls(page), `${theme.name} motion controls before t3`).toEqual({
+    pulse: "bb-motion-pulse",
+    spin: "bb-motion-spin",
+  });
 
   // Mount the REAL t3-composer prompt-stack tagger + stylesheet.
   await page.addScriptTag({ content: taggerScript });
@@ -1425,6 +1446,12 @@ async function assertThemeBannerContract(
       }
     ).__mountPromptStackBannerStyle;
     mount(document, new AbortController().signal);
+  });
+
+  // t3-composer stops the banner pulse and leaves the spinner turning.
+  expect(await readMotionControls(page), `${theme.name} motion controls with t3`).toEqual({
+    pulse: "none",
+    spin: "bb-motion-spin",
   });
 
   const report = await page.evaluate((cardAttr) => {
@@ -1519,13 +1546,16 @@ async function assertThemeBannerContract(
       const cs = getComputedStyle(card);
       const after = getComputedStyle(card, "::after");
       const rect = card.getBoundingClientRect();
+      // Presence and geometry come from the glyph itself; shine and mask from its motion
+      // wrapper (bb 0.52 ActivityMotion puts .bb-motion-shine on span[data-icon-root]).
       const icon =
         kind === "core-queue" || kind === "captain-ask"
           ? null
-          : card.querySelector("[data-icon-root], svg, [data-icon]");
+          : card.querySelector("svg, img, [data-icon]");
+      const iconMotion = icon?.closest("[data-icon-root]") ?? icon;
       const label = findLabel(card, kind);
       const values = findValues(card, kind);
-      const iconStyle = icon ? textStyle(icon) : null;
+      const iconStyle = iconMotion ? textStyle(iconMotion) : null;
       const labelStyle = label ? textStyle(label) : null;
       const walkStart =
         kind === "captain-ask"
