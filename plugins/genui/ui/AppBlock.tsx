@@ -7,7 +7,7 @@
 // appDocument.ts; what a frame may post back is checked in appBridge.ts.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
-import { experimental_saveFile, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_saveFile, experimental_WideBlock as WideBlock, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -139,26 +139,30 @@ export function AppBlock({
   // The preview stays over the finished app until its document loads, so the
   // reader never sees an empty frame between the two.
   const previewing = !ready || (previewed && !loaded);
+  // An app has no natural width: in an assistant message it takes the room
+  // bb gives wide tables, as inline-vis frames do; elsewhere it fills its column.
   return (
-    <Frame source={html} language="html" diagnostics={[]}>
-      <div className="relative">
-        {ready ? (
-          // Keyed so a changed document starts with a fresh height and no stale error.
-          <AppFrame
-            key={html}
-            html={html}
-            stateKey={stateKey}
-            target={answers}
-            superseded={superseded}
-            covered={previewing}
-            onLoaded={onAppLoaded}
-          />
-        ) : null}
-        {previewing ? (
-          <PreviewFrame key="preview" html={html} stateKey={stateKey} cover={ready} onContent={onPreviewContent} />
-        ) : null}
-      </div>
-    </Frame>
+    <WideBlock fit="fill">
+      <Frame source={html} language="html" diagnostics={[]}>
+        <div className="relative">
+          {ready ? (
+            // Keyed so a changed document starts with a fresh height and no stale error.
+            <AppFrame
+              key={html}
+              html={html}
+              stateKey={stateKey}
+              target={answers}
+              superseded={superseded}
+              covered={previewing}
+              onLoaded={onAppLoaded}
+            />
+          ) : null}
+          {previewing ? (
+            <PreviewFrame key="preview" html={html} stateKey={stateKey} cover={ready} onContent={onPreviewContent} />
+          ) : null}
+        </div>
+      </Frame>
+    </WideBlock>
   );
 }
 

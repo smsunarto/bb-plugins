@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppBlock } from "./AppBlock";
 import { Code, Snippet } from "./components/code";
@@ -12,10 +12,19 @@ import { SlotFence } from "./SlotFence";
 
 declare const jsdom: { window: Window & typeof globalThis };
 
+type MockThread = {
+  id: string;
+  projectId: string;
+  displayTitle: string;
+  href: string;
+  visibility?: "visible" | "hidden";
+  archivedAt?: number | null;
+};
+
 const mockPageContext = vi.hoisted(() => ({
   threadId: "thr_parent" as string | null,
   projectId: "proj_1" as string | null,
-  sidebarSubscribers: 0,
+  threadSubscribers: 0,
   threads: [
     {
       id: "thr_parent",
@@ -29,7 +38,7 @@ const mockPageContext = vi.hoisted(() => ({
       displayTitle: "Personal note",
       href: "/threads/thr_personal",
     },
-  ] as Array<{ id: string; projectId: string; displayTitle: string; href: string }>,
+  ] as MockThread[],
 }));
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -39,22 +48,35 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
     threadId: mockPageContext.threadId,
     projectId: mockPageContext.projectId,
   }),
+  experimental_WideBlock: ({ fit, children }: { fit: string; children: ReactNode }) => (
+    <div data-wide-block={fit}>{children}</div>
+  ),
   experimental_useSidebarThreads: () => {
-    useEffect(() => {
-      mockPageContext.sidebarSubscribers += 1;
-      return () => {
-        mockPageContext.sidebarSubscribers -= 1;
-      };
-    }, []);
-    return {
-      status: "ready",
-      threads: mockPageContext.threads,
-      projects: [],
-    };
+    throw new Error("Share must read its one thread, not the whole sidebar");
   },
+  // bb asks nothing for an empty id, so only real thread reads count as subscriptions.
+  experimental_useThread: (threadId: string) => {
+    useEffect(() => {
+      if (threadId === "") return;
+      mockPageContext.threadSubscribers += 1;
+      return () => {
+        mockPageContext.threadSubscribers -= 1;
+      };
+    }, [threadId]);
+    const thread = mockPageContext.threads.find((candidate) => candidate.id === threadId);
+    return thread === undefined
+      ? { status: "notFound", thread: null }
+      : { status: "ready", thread: { visibility: "visible", archivedAt: null, ...thread } };
+  },
+  experimental_useEnvironment: () => ({ status: "notFound", environment: null }),
   useComposers: () => [],
   useSdk: () => ({ threads: { send: vi.fn() } }),
-  useBbNavigate: () => ({ openUrl: vi.fn(() => true) }),
+  useBbNavigate: () => ({
+    openUrl: vi.fn(() => true),
+    experimental_threadHref: (threadId: string) =>
+      mockPageContext.threads.find((candidate) => candidate.id === threadId)?.href ??
+      `/threads/${threadId}`,
+  }),
   useRpc: () => ({ call: vi.fn() }),
   useSettings: () => ({ values: { animations: false }, isLoading: false }),
   Markdown: ({ content }: { content: string }) => <p>{content}</p>,
@@ -123,7 +145,7 @@ beforeEach(() => {
   localStorage.clear();
   mockPageContext.threadId = "thr_parent";
   mockPageContext.projectId = "proj_1";
-  mockPageContext.sidebarSubscribers = 0;
+  mockPageContext.threadSubscribers = 0;
   mockPageContext.threads = [
     {
       id: "thr_parent",
@@ -168,7 +190,7 @@ describe("genui sharing", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.sidebarSubscribers).toBe(0);
+    expect(mockPageContext.threadSubscribers).toBe(0);
 
     rerender(
       <SlotFence
@@ -186,7 +208,7 @@ describe("genui sharing", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.sidebarSubscribers).toBe(0);
+    expect(mockPageContext.threadSubscribers).toBe(0);
 
     rerender(
       <UiRuntimeContext value={runtime}>
@@ -195,7 +217,7 @@ describe("genui sharing", () => {
     );
     expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.sidebarSubscribers).toBe(0);
+    expect(mockPageContext.threadSubscribers).toBe(0);
 
     rerender(
       <GalleryFooter
@@ -207,7 +229,7 @@ describe("genui sharing", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
-    expect(mockPageContext.sidebarSubscribers).toBe(0);
+    expect(mockPageContext.threadSubscribers).toBe(0);
   });
 
   it("shares an app block using PluginSidebarThread.href for its runtime thread", () => {
@@ -241,6 +263,40 @@ describe("genui sharing", () => {
         },
       },
     ]);
+  });
+
+  it.each([
+    ["a hidden side-chat thread", { visibility: "hidden" as const }],
+    ["an archived thread", { archivedAt: 1_700_000_000_000 }],
+  ])("hides Share on an app block in %s bb knows about", (_label, state) => {
+    installFakeBridge();
+    mockPageContext.threads = [
+      ...mockPageContext.threads,
+      {
+        id: "thr_known",
+        projectId: "proj_1",
+        displayTitle: "Known",
+        href: "/projects/proj_1/threads/thr_known",
+        ...state,
+      },
+    ];
+    render(
+      <AppBlock
+        html="<head><title>Known app</title></head><body>ok</body>"
+        ready
+        stateKey="app:known"
+        answers={{
+          kind: "thread",
+          threadId: "thr_known",
+          messageId: "m_known",
+          fence: 0,
+          reply: 0,
+          send: vi.fn(),
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Share/, hidden: true })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
   });
 
   it("hides Share on Card and app blocks in an unlisted side-chat thread on a thr_parent page", () => {
@@ -296,7 +352,7 @@ describe("genui sharing", () => {
     expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
   });
 
-  it("shares a titled top-level Card as the thread URL with one sidebar subscription across 3 inner blocks", () => {
+  it("shares a titled top-level Card as the thread URL with one thread subscription across 3 inner blocks", () => {
     const { requests } = installFakeBridge();
     render(
       <SlotFence
@@ -314,8 +370,8 @@ describe("genui sharing", () => {
       />,
     );
 
-    // One sidebar subscription for the Card regardless of inner Share-capable blocks.
-    expect(mockPageContext.sidebarSubscribers).toBe(1);
+    // One thread subscription for the Card regardless of inner Share-capable blocks.
+    expect(mockPageContext.threadSubscribers).toBe(1);
     // Only one Share button for the whole titled card surface (none on inner Code, Logs, Json, or nested Card).
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
@@ -409,8 +465,8 @@ describe("genui sharing", () => {
     );
 
     expect(container.querySelector("h3")).toBeNull();
-    // One sidebar subscription per top-level Card regardless of title or inner blocks.
-    expect(mockPageContext.sidebarSubscribers).toBe(1);
+    // One thread subscription per top-level Card regardless of title or inner blocks.
+    expect(mockPageContext.threadSubscribers).toBe(1);
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.getAttribute("aria-label")).toBe("Share code");

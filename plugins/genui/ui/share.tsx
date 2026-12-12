@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { experimental_useSidebarThreads as useSidebarThreads } from "@get-bb/plugin-sdk/app";
+import { experimental_useThread as useThread, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
 import { canShare, resolveHttpShareUrl, type SharePayload } from "@bb-plugins/ui/lib/native-shell";
 import { appTitle } from "./appDocument";
@@ -18,16 +18,19 @@ function useCanShare(): boolean {
 }
 
 /**
- * Share `title` with the canonical http(s) URL from `PluginSidebarThread.href`
- * of the block's own runtime `threadId`, or `null` without a title or URL.
- * Never falls back to another thread, so hidden side-chat threads, archived
- * threads, and gallery previews hide Share.
+ * Share `title` with the canonical http(s) URL of the block's own runtime
+ * `threadId`, or `null` without a title or URL. Reads that one thread, not the
+ * whole sidebar, and shares only a thread the sidebar would list (visible, not
+ * archived). Never falls back to another thread, so hidden side-chat threads,
+ * archived threads, and gallery previews hide Share.
  */
 function useThreadSharePayload(title: string | null, threadId: string): SharePayload | null {
-  const { threads } = useSidebarThreads();
+  const { thread } = useThread(threadId);
+  const navigate = useBbNavigate();
+  const listed = thread !== null && thread.visibility === "visible" && thread.archivedAt === null;
   const href = useMemo(
-    () => threads.find((candidate) => candidate.id === threadId)?.href,
-    [threads, threadId],
+    () => (listed ? navigate.experimental_threadHref(threadId) : undefined),
+    [listed, navigate, threadId],
   );
   return useMemo(() => {
     const url = resolveHttpShareUrl(href);
@@ -127,8 +130,8 @@ function AppShareButtonInner({
 
 /**
  * Share control for an ```app block. Shares the thread's canonical URL only
- * (never clipped HTML), and subscribes to sidebar threads only when sharing
- * is available inside a thread.
+ * (never clipped HTML), and reads its thread only when sharing is available
+ * inside a thread.
  */
 export function AppShareButton({
   html,

@@ -300,6 +300,9 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.registerTool({
     name: "check_ui",
     description: instructionText.read("tools/check_ui"),
+    // Agents call it before every ui or app block, so Antigravity lists it
+    // directly instead of behind bb's tool search.
+    experimental_alwaysListed: true,
     instructions: UI_REFERENCE,
     parameters: z.object({
       // A ```ui spec has its own, smaller cap, which compile reports.

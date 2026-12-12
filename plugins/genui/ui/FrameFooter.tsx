@@ -3,6 +3,7 @@
 // spec with numbered lines in BB's code viewer, the files it reads, and its
 // diagnostics. Chat replies show no chrome under a UI.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { experimental_SourceCode as HostSourceCode } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
@@ -10,7 +11,6 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
-import { SourceView, viewerPath } from "./components/code";
 import { WithTooltip } from "./components/iconButton";
 
 /** A file the spec reads with Load or Snippet, as the source panel lists it. */
@@ -211,7 +211,7 @@ function SourceBody({
   return (
     <div id={id} role="region" aria-label={`Source of ${name}`} className="border-t border-border">
       <div className="max-h-80 overflow-auto text-xs">
-        <SourceView content={source} path={viewerPath(viewerName, source)} />
+        <HostSourceCode content={source} path={viewerName} overflow="scroll" />
       </div>
       {files.length === 0 && diagnostics.length === 0 ? null : (
         <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 border-t border-border px-3 py-3 text-[11px] leading-4">

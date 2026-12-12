@@ -11,7 +11,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useSdk } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useEnvironment as useEnvironment,
+  experimental_useThread as useThread,
+} from "@get-bb/plugin-sdk/app";
 import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
@@ -484,30 +487,20 @@ export function FailureLine({ failure }: { failure: ProjectFailure }) {
 // ---------------------------------------------------------------------------
 // Workspace paths, file excerpts, and disclosure controls
 
-/** The thread's checkout path, read once per thread and only when a path needs it; null until known or where there is none. */
+/**
+ * The thread's checkout path, or null until known or where there is none. A
+ * bb harness thread runs in no environment of its own, so the first of the
+ * environments it works in stands in once it is ready (bb lists ready ones
+ * first). Read from bb's own thread and environment cache, so it follows a
+ * worktree the thread makes later, and asks nothing when no path needs it.
+ */
 export function useWorkspaceRoot(needed: boolean): string | null {
   const { threadId } = useUiRuntime();
-  const sdk = useSdk();
-  const { data } = useQuery<string | null>(
-    {
-      queryKey: ["genui-workspace-root", threadId],
-      enabled: needed && threadId !== null,
-      staleTime: Number.POSITIVE_INFINITY,
-      gcTime: Number.POSITIVE_INFINITY,
-      queryFn: async () => {
-        if (threadId === null) return null;
-        try {
-          const thread = await sdk.threads.get({ threadId, include: "environment" });
-          const environment = "environment" in thread ? thread.environment : null;
-          return typeof environment?.path === "string" ? environment.path : null;
-        } catch {
-          return null;
-        }
-      },
-    },
-    projectQueryClient,
-  );
-  return data ?? null;
+  const { thread } = useThread(needed && threadId !== null ? threadId : "");
+  const own = thread?.environmentId ?? null;
+  const { environment } = useEnvironment(own ?? thread?.workEnvironmentIds[0] ?? "");
+  if (environment === null || typeof environment.path !== "string") return null;
+  return own !== null || environment.status === "ready" ? environment.path : null;
 }
 
 /** How a report's paths read and open: the checkout root and the reported paths' common directory. */

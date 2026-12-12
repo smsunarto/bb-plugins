@@ -76,6 +76,27 @@ describe("loadThreadFile", () => {
     expect(reads).toEqual([]);
   });
 
+  it("reads a harness thread's paths from its first ready work environment", async () => {
+    const reads: string[] = [];
+    const bb = fakeBb({ "/work/tree/bench/results.json": "[1]" }, reads);
+    const environments: string[] = [];
+    Object.assign(bb.sdk, {
+      threads: {
+        ...bb.sdk.threads,
+        get: async () => ({ id: "thr_1", environmentId: null, environment: null, workEnvironmentIds: ["env_tree"] }),
+      },
+      environments: {
+        get: async ({ environmentId }: { environmentId: string }) => {
+          environments.push(environmentId);
+          return { id: environmentId, status: "ready", path: "/work/tree", hostId: "host_2" };
+        },
+      },
+    });
+    expect(await loadThreadFile(bb, "thr_1", "bench/results.json")).toEqual({ ok: true, value: [1] });
+    expect(environments).toEqual(["env_tree"]);
+    expect(reads).toEqual(["/work/tree|/work/tree/bench/results.json"]);
+  });
+
   it("reports a missing file as a value, not a throw", async () => {
     expect(await loadThreadFile(fakeBb({}), "thr_1", "nope.json")).toEqual({ ok: false, error: "file not found" });
   });

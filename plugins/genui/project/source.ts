@@ -32,6 +32,7 @@ import {
   type ThreadsResult,
 } from "../core/project";
 import { lastMessage, pendingAsk, workersByParent, type LastMessage } from "../core/thread-activity";
+import { workEnvironment } from "../core/work-environment";
 import type { EnvironmentsSource } from "./environments";
 import type { PluginsSource } from "./plugins";
 import {
@@ -147,7 +148,7 @@ export function changedFile(file: CheckoutFile, inline: boolean): ChangedFile {
   };
 }
 
-/** The thread and its environment, or why there is none. */
+/** The thread's environment (a harness thread's first ready work environment), or why there is none. */
 async function threadEnvironment(
   sdk: Sdk,
   threadId: string,
@@ -160,8 +161,11 @@ async function threadEnvironment(
     return failure("not-found", "BB has no such thread");
   }
   if (thread.deletedAt !== null) return failure("not-found", "This thread was deleted");
-  if (thread.environmentId === null) return failure("no-environment", "This thread has no environment");
-  return { ok: true, environmentId: thread.environmentId };
+  if (thread.environmentId !== null) return { ok: true, environmentId: thread.environmentId };
+  // A bb harness thread has none of its own: it works in the ones it made or had attached.
+  const working = await workEnvironment(sdk, thread);
+  if (working === null) return failure("no-environment", "This thread has no environment");
+  return { ok: true, environmentId: working.id };
 }
 
 /** The checkout's status measured against its merge-base branch (the environment's own, else the default branch). */

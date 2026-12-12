@@ -2,8 +2,7 @@
 // failure open with its message and the frame that matters, and the tests
 // that passed or were skipped folded by file or suite. Built for real runs:
 // collapsed groups mount nothing, and long lists page in with "N more".
-import { createContext, useContext, useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { useSdk } from "@get-bb/plugin-sdk/app";
+import { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -29,6 +28,7 @@ import {
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { formatNumber, optionalText, type Props } from "../values";
 import { ErrorLine } from "./display";
+import { useWorkspaceRoot } from "./kit";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
 import { Button } from "@bb-plugins/ui/button";
@@ -55,40 +55,6 @@ const ANSI_CLASS: Record<AnsiColor, string> = {
   cyan: "text-[var(--color-timeline-accent,var(--primary))]",
   dim: "text-muted-foreground",
 };
-
-// ---------------------------------------------------------------------------
-// The workspace root, to open the absolute paths vitest and jest report
-
-const workspaceRoots = new Map<string, Promise<string | null>>();
-
-/** The thread's checkout path, read once per thread and only when a path needs it; null until known or where there is none. */
-function useWorkspaceRoot(needed: boolean): string | null {
-  const { threadId } = useUiRuntime();
-  const sdk = useSdk();
-  const [root, setRoot] = useState<string | null>(null);
-  useEffect(() => {
-    if (!needed || threadId === null) return;
-    let pending = workspaceRoots.get(threadId);
-    if (pending === undefined) {
-      pending = sdk.threads
-        .get({ threadId, include: "environment" })
-        .then((thread) => {
-          const environment = "environment" in thread ? thread.environment : null;
-          return typeof environment?.path === "string" ? environment.path : null;
-        })
-        .catch(() => null);
-      workspaceRoots.set(threadId, pending);
-    }
-    let live = true;
-    void pending.then((path) => {
-      if (live) setRoot(path);
-    });
-    return () => {
-      live = false;
-    };
-  }, [needed, threadId, sdk]);
-  return root;
-}
 
 /** How paths read and open in this run. */
 interface Paths {

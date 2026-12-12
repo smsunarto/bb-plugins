@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { parseDataFile, type LoadedData } from "./core";
 import { THREAD_STORAGE_PREFIX } from "./core/file-target";
+import { workEnvironment } from "./core/work-environment";
 
 export const MAX_DATA_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -73,7 +74,8 @@ export async function threadRoots(bb: BbPluginApi, threadId: string): Promise<{ 
     bb.sdk.threads.get({ threadId, include: "environment" }),
     bb.sdk.threads.storageLocation({ threadId }).catch(() => null),
   ]);
-  const environment = "environment" in thread ? thread.environment : null;
+  // A bb harness thread has no environment of its own: read its first ready work environment.
+  const environment = ("environment" in thread ? thread.environment : null) ?? (await workEnvironment(bb.sdk, thread));
   return {
     workspace:
       typeof environment?.path === "string" && typeof environment.hostId === "string"

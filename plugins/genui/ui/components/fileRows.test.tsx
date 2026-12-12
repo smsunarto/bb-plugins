@@ -22,7 +22,8 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
       {children}
     </a>
   ),
-  useSdk: () => ({ threads: { get: async () => ({}) } }),
+  experimental_useThread: () => ({ status: "loading", thread: null }),
+  experimental_useEnvironment: () => ({ status: "loading", environment: null }),
   useSettings: () => ({ values: undefined, isLoading: true }),
 }));
 
