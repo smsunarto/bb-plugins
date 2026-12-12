@@ -24,28 +24,39 @@ const thread = {
     workspaceDisplayKind: null,
   },
   host: { id: "host_mac", name: "Scott's MacBook Pro", experimental_icon: "MachineLaptopApple" },
-  experimental_workEnvironmentIds: [],
+  experimental_workEnvironmentIds: [] as string[],
 };
 
-/** A bb harness thread: it runs on the bb server in no environment and works in a linked one. */
+/** A bb harness thread: it runs on the bb server in no environment and works in linked ones. */
 const harnessThread = {
+  ...thread,
   id: "thr_harness",
-  projectId: "proj_1",
   environment: null,
   host: null,
-  experimental_workEnvironmentIds: ["env_work"],
+  experimental_workEnvironmentIds: ["env_new", "env_old"],
 };
 
-const workEnvironment = {
-  status: "ready",
-  environment: {
-    id: "env_work",
-    path: "/home/scott/git/bb-plugins",
-    isWorktree: true,
-    unavailableLabel: null,
-    host: { id: "host_pc", name: "Dev PC", icon: "MachineDesktopLinux" },
-  },
-};
+const HOSTS = [
+  { id: "host_mac", name: "Scott's MacBook Pro" },
+  { id: "host_pc", name: "Dev PC" },
+  { id: "host_cloud", name: "Cloud box" },
+];
+
+/** What `experimental_useEnvironment` reports for a linked checkout. */
+function linked(
+  id: string,
+  path: string,
+  host: { id: string; name: string; icon: string; connected: boolean } | null,
+  unavailableLabel: string | null = null,
+) {
+  return {
+    status: "ready",
+    environment: { id, path, isWorktree: true, hostLifecycle: "active", unavailableLabel, host },
+  };
+}
+
+const devPc = { id: "host_pc", name: "Dev PC", icon: "MachineDesktopLinux", connected: true };
+const cloud = { id: "host_cloud", name: "Cloud box", icon: "MachineCloud", connected: false };
 
 type Scripts = Array<{ id: string; name: string; command: string }>;
 
@@ -58,8 +69,8 @@ async function renderWorkspace(
   saved: (input: unknown) => Scripts = () => [],
   {
     shown = thread as object & { id: string; projectId: string },
-    extra = [] as object[],
-    work = workEnvironment as object,
+    environments = {} as Record<string, unknown>,
+    hosts = HOSTS as readonly object[],
   } = {},
 ) {
   queryClient.clear();
@@ -72,7 +83,6 @@ async function renderWorkspace(
     throw new Error("Workspace rows must not query Git");
   });
   const save = mock(async (input: unknown) => ({ scripts: saved(input) }));
-  const projectGet = mock(async (_args: unknown) => ({ id: "proj_1", name: "bb-plugins" }));
   const props = {
     threadId: shown.id,
     projectId: shown.projectId,
@@ -91,18 +101,14 @@ async function renderWorkspace(
     {},
     {
       pluginId: "kitchen-sink",
-      // A project-scoped read: bb returns the project's threads and no projects.
       sidebarThreads: {
         status: "ready",
-        threads: [thread, harnessThread, ...extra] as never,
-        projects: [],
+        threads: [thread, shown] as never,
+        projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
+        experimental_hosts: hosts as never,
       },
-      environments: { env_work: work } as never,
-      sdk: {
-        plugins: { callRpc: gitRead },
-        terminals: { create: create as never },
-        projects: { get: projectGet as never },
-      },
+      environments: environments as never,
+      sdk: { plugins: { callRpc: gitRead }, terminals: { create: create as never } },
       rpc: {
         projectScripts: () => {
           if (scripts instanceof Error) throw scripts;
@@ -113,7 +119,7 @@ async function renderWorkspace(
     },
   );
   const showRows = (rows: boolean) => slot.rerender(createElement(Host, { rows }));
-  return { slot, create, gitRead, save, showRows, projectGet };
+  return { slot, create, gitRead, save, showRows };
 }
 
 /**
@@ -138,60 +144,89 @@ test("workspace rows retain machine and scripts without Git reads or actions", a
   slot.unmount();
 });
 
+/** The machine row's label, tooltip and icon. */
+function machineRow(slot: { container: HTMLElement }) {
+  const row = slot.container.querySelector("[data-testid=bb-thread-context-card-row]");
+  return {
+    text: row?.textContent,
+    title: row?.getAttribute("title"),
+    icon: row?.getAttribute("data-icon"),
+    busy: row?.querySelector("[aria-busy=true]") != null,
+  };
+}
+
 test("the machine row draws bb's icon for the thread's machine", async () => {
   const { slot } = await renderWorkspace();
-  const row = slot.getByText("Scott's MacBook Pro").closest("[data-icon]");
-  expect(row?.getAttribute("data-icon")).toBe("MachineLaptopApple");
+  expect(machineRow(slot).icon).toBe("MachineLaptopApple");
   slot.unmount();
 });
 
-test("a harness thread shows the machine of the environment it works in", async () => {
-  const { slot, create } = await renderWorkspace([], undefined, { shown: harnessThread });
-  expect(slot.queryByText("No machine")).toBeNull();
-  const row = slot.getByText("Dev PC").closest("[data-icon]");
-  expect(row?.getAttribute("data-icon")).toBe("MachineDesktopLinux");
-  expect(row?.getAttribute("title")).toBe("/home/scott/git/bb-plugins");
+test("a harness thread skips an offline newer checkout for the usable older one", async () => {
+  const { slot, create } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: {
+      env_new: linked("env_new", "/cloud/bb-plugins", cloud, "Offline"),
+      env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).text).toBe("Dev PC"));
+  expect(machineRow(slot)).toMatchObject({
+    title: "/home/scott/git/bb-plugins",
+    icon: "MachineDesktopLinux",
+  });
+  await waitFor(() => expect(slot.getByText("Add project script")).toBeTruthy());
   openMenu(slot.getByRole("button", { name: "Checkout actions" }));
   fireEvent.click(await slot.findByText("Open terminal"));
   await waitFor(() => expect(create).toHaveBeenCalled());
   // bb refuses a thread terminal that links several environments until one is named.
   expect(create.mock.calls[0]?.[0]).toMatchObject({
-    scope: { kind: "thread", threadId: "thr_harness", environmentId: "env_work" },
+    scope: { kind: "thread", threadId: "thr_harness", environmentId: "env_old" },
   });
   slot.unmount();
 });
 
-test("a harness thread holds a loading row, not No machine, while its checkout loads", async () => {
+test("a harness thread with no usable checkout names a machine and offers no actions", async () => {
   const { slot } = await renderWorkspace([], undefined, {
     shown: harnessThread,
-    work: { status: "loading", environment: null },
-  });
-  // bb's loading label shows its text only after a delay; the row is busy at once.
-  expect(slot.container.querySelector("[aria-busy=true]")).toBeTruthy();
-  expect(slot.queryByText("No machine")).toBeNull();
-  slot.unmount();
-});
-
-test("a harness thread's unavailable checkout names its machine without actions", async () => {
-  const { slot } = await renderWorkspace([], undefined, {
-    shown: harnessThread,
-    work: {
-      ...workEnvironment,
-      environment: { ...workEnvironment.environment, unavailableLabel: "Offline" },
+    environments: {
+      env_new: linked("env_new", "/cloud/bb-plugins", cloud, "Offline"),
+      env_old: linked("env_old", "/home/scott/git/bb-plugins", null, "Failed"),
     },
   });
-  expect(slot.getByText("Dev PC")).toBeTruthy();
+  await waitFor(() => expect(machineRow(slot).text).toBe("Cloud box"));
   expect(slot.queryByRole("button", { name: "Checkout actions" })).toBeNull();
   expect(slot.queryByText("Add project script")).toBeNull();
   slot.unmount();
 });
 
+test("a harness thread never shows No machine while its checkout or bb's machines load", async () => {
+  const loading = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: { env_new: { status: "loading", environment: null } },
+  });
+  expect(machineRow(loading.slot).busy).toBe(true);
+  expect(loading.slot.queryByText("No machine")).toBeNull();
+  loading.slot.unmount();
+
+  // Before bb's machine list arrives, a ready checkout reads Offline with no machine.
+  const hostless = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    hosts: [],
+    environments: { env_new: linked("env_new", "/home/scott/git/bb-plugins", null, "Offline") },
+  });
+  expect(machineRow(hostless.slot).busy).toBe(true);
+  expect(hostless.slot.queryByText("No machine")).toBeNull();
+  hostless.slot.unmount();
+});
+
 test("a thread with no environment yet keeps the machine bb plans to run it on", async () => {
   const scheduled = { ...harnessThread, id: "thr_scheduled", host: thread.host };
   scheduled.experimental_workEnvironmentIds = [];
-  const { slot } = await renderWorkspace([], undefined, { shown: scheduled, extra: [scheduled] });
-  const row = slot.getByText("Scott's MacBook Pro").closest("[data-icon]");
-  expect(row?.getAttribute("data-icon")).toBe("MachineLaptopApple");
+  const { slot } = await renderWorkspace([], undefined, { shown: scheduled });
+  expect(machineRow(slot)).toMatchObject({
+    text: "Scott's MacBook Pro",
+    icon: "MachineLaptopApple",
+  });
   expect(slot.queryByRole("button", { name: "Checkout actions" })).toBeNull();
   slot.unmount();
 });
@@ -220,12 +255,9 @@ test("failed script reads offer retry without an empty-list edit action", async 
 });
 
 test("the script editor and its draft outlive the rows that opened it", async () => {
-  const { slot, showRows, save, projectGet } = await renderWorkspace();
+  const { slot, showRows, save } = await renderWorkspace();
   fireEvent.click(await slot.findByText("Add project script"));
   const name = await slot.findByRole("textbox", { name: "Name" });
-  // The scoped thread list carries no projects, so the editor asks bb for the name.
-  expect(await slot.findByText(/Saved for every thread in bb-plugins/)).toBeTruthy();
-  expect(projectGet).toHaveBeenCalledWith({ projectId: "proj_1" });
   fireEvent.change(name, { target: { value: "Dev server" } });
   fireEvent.change(slot.getByRole("textbox", { name: "Command" }), {
     target: { value: "bun run dev" },

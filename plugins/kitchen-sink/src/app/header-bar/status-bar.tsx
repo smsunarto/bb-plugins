@@ -78,9 +78,8 @@ export function HeaderStatusBar(props: ExperimentalThreadHeaderRowProps) {
   return <HeaderStatusBarContent {...props} />;
 }
 
-function HeaderStatusBarContent({ threadId, projectId }: ExperimentalThreadHeaderRowProps) {
-  // A thread's parent and fork source live in its own project.
-  const { threads } = useSidebarThreads({ experimental_projectFilter: { projectId } });
+function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) {
+  const { threads } = useSidebarThreads();
   const navigate = useBbNavigate();
 
   const onOpenThread = useCallback(
