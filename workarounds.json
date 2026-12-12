@@ -40,18 +40,6 @@
       "verify": "Collapse and reopen a Code or Snippet block in a GenUI card: the source lines are drawn when it reopens."
     },
     {
-      "id": "vimium/palette-search-shortcuts",
-      "defect": "bb's command palette (Quick palette and Search threads) handles keydown in its dialog with getShortcutCommand and runs any palette or plugin command whose shortcut matches, skipping the editable-focus context and the command's isAvailable. A bare-key binding such as vimium's `h` (Home) fires while typing into the palette's search field and closes it.",
-      "verifiedOn": "0.51.0",
-      "upstream": "https://github.com/get-bb/bb/issues/7622",
-      "probe": {
-        "needed": "getShortcutCommand\\(\\w+\\.nativeEvent,\\[`palette\\.open`",
-        "fixed": null
-      },
-      "afterRemoval": ["cd plugins/vimium && bun run typecheck && bun run test"],
-      "verify": "With vimium's bare-key bindings (h, n, s, f), open Search threads and the Quick palette (Mod+K) and type `hens`: the dialog stays open with `hens` in the field."
-    },
-    {
       "id": "agent-instructions/sidebar-fill",
       "defect": "bb mounts a navPanel's experimental_sidebar in an auto-height block inside the scrolling [data-sidebar=\"content\"] column and offers no fill layout, so a sidebar whose content sizes itself with flex-1 min-h-0 (the Agent Instructions project file tree) renders 0px tall.",
       "verifiedOn": "0.51.0",
