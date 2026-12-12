@@ -175,6 +175,24 @@ describe("thread events to activities", () => {
     }
   });
 
+  test("BBP-369 #18: an exact configured value of 4 to 7 characters is redacted from ordinary text", () => {
+    for (const secret of ["h7Qz", "hunter7"]) {
+      expect(redact(`the value is ${secret} in the log`, [secret])).toBe(
+        "the value is [redacted] in the log",
+      );
+    }
+    // Shorter values are left alone, and every secret setting says so.
+    expect(redact("abc and ab", ["abc", "ab", ""])).toBe("abc and ab");
+    for (const key of ["clientSecret", "webhookSecret", "hookdeckApiKey"] as const) {
+      expect((settingsDescriptors[key] as { description?: string }).description).toMatch(
+        /shorter than 4 characters/,
+      );
+    }
+    // A short value inside a longer one never leaves the longer one's rest.
+    const nested = redact("value xx-abcd-yy, short abcd", ["abcd", "xx-abcd-yy"]);
+    expect(nested).toBe("value [redacted], short [redacted]");
+  });
+
   test("long text is clipped to Linear-friendly sizes", () => {
     const read = readPage(
       [

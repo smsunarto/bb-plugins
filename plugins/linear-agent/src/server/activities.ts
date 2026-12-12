@@ -54,14 +54,24 @@ const SECRET_PATTERNS: RegExp[] = [
 ];
 
 /**
+ * Configured values shorter than this are not redacted from outbound text:
+ * replacing every two- or three-character match would mangle the text. The
+ * secret settings' descriptions say so.
+ */
+export const MIN_KNOWN_SECRET = 4;
+
+/**
  * Replaces secret-shaped substrings, and every value in `known` (the plugin's
- * own secrets and tokens), with [redacted].
+ * own secrets and tokens) of at least MIN_KNOWN_SECRET characters, with
+ * [redacted]. Longer values go first, so one that contains a shorter one is
+ * replaced whole.
  */
 export function redact(text: string, known: readonly string[] = []): string {
   let out = text;
-  for (const secret of known) {
-    if (secret.length >= 8) out = out.split(secret).join("[redacted]");
-  }
+  const exact = known
+    .filter((secret) => secret.length >= MIN_KNOWN_SECRET)
+    .toSorted((a, b) => b.length - a.length);
+  for (const secret of exact) out = out.split(secret).join("[redacted]");
   out = out.replace(
     SECRET_PATTERNS[0]!,
     (_m, key?: string, scheme?: string, basic?: string, bare?: string) =>
