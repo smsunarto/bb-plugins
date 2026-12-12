@@ -20,11 +20,13 @@ import {
   mapKeys,
 } from "../../test/builders.ts";
 import { installJsdomShims } from "../../test/jsdom.ts";
+import { renderSourceControl } from "../../test/review-harness.ts";
 import type { Branch, ForgeResult, ThreadChange, WorkspaceValue } from "../core/change.ts";
 import { changeKeySchema, type ChangeKey } from "../core/ids.ts";
 import { reviewPath } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { offlineReason } from "./host-gate.ts";
+import { HistoryCard } from "./history.tsx";
 import { writeSnapshot } from "./snapshot.ts";
 import { MERGE_DEADLINE_MS, MERGED_KEPT, resetMergeRuns, startMerge } from "./merge.tsx";
 
@@ -1966,6 +1968,37 @@ test("GitButler's operation history reads only once opened, and lists each opera
   expect(of("oplog")[0]!.input).toEqual({ threadId: "thread-a" });
   expect(card.textContent).toContain("22c2d57");
   expect(slot.getByRole("button", { name: "Copy snapshot id 22c2d57" })).toBeTruthy();
+});
+
+test("copying a snapshot reports a failed retry even if an earlier write succeeds late", async () => {
+  const pending = deferred<boolean>();
+  const slot = renderSourceControl(
+    HistoryCard,
+    { threadId: "thread-a", path: "/w/repo", className: "" },
+    { oplog: ROW_ANSWERS.oplog },
+    {
+      experimental_copyToClipboard: vi
+        .fn<() => Promise<boolean>>()
+        .mockResolvedValueOnce(true)
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(false),
+    },
+  );
+  fireEvent.click(slot.getByRole("button", { name: "Operation history" }));
+  const button = await slot.findByRole("button", { name: "Copy snapshot id 22c2d57" });
+  fireEvent.click(button);
+  await slot.findByRole("button", { name: "Copied snapshot id 22c2d57" });
+  fireEvent.click(button);
+  expect(slot.queryByText("Copied")).toBeNull();
+  fireEvent.click(button);
+  await slot.findByText("Copy failed");
+  await act(async () => pending.resolve(true));
+  expect(slot.getByText("Copy failed")).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Copy snapshot id 22c2d57" })).toBeTruthy();
+  const text = "22c2d57fb4e93d0fbb45aad16aea1b513b6596d5";
+  expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text }, { text }, { text }]);
+  expect(slot.inspection.experimental_errorToasts).toEqual([]);
+  expect(toasts).toEqual([]);
 });
 
 test("a plain git checkout has no operation history", async () => {

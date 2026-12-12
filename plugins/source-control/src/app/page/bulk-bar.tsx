@@ -46,6 +46,7 @@ import {
   type ReviewTarget,
 } from "../bulk.ts";
 import { Confirm } from "../branch-actions.tsx";
+import { copyText } from "../clipboard.ts";
 import { cx, plural } from "../format.ts";
 import { COARSE_TARGET_CLASS, Pending, TEXT_LINK } from "../ui.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";

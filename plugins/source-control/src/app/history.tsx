@@ -6,7 +6,6 @@
  * card is opened.
  */
 import {
-  experimental_copyToClipboard as copyToClipboard,
   experimental_Icon as Icon,
   experimental_useRpcQuery as useRpcQuery,
   useComposer,
@@ -15,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { describeProblem } from "../core/change.ts";
 import type { OplogEntry } from "../core/oplog.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { copyText } from "./clipboard.ts";
 import { absoluteTime, cx, shortAge, shortId } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
@@ -71,24 +71,25 @@ function OperationRow({ entry, path }: { entry: OplogEntry; path: string }) {
   const ask = useAskAgent();
   const title = operationTitle(entry.title);
   const short = shortId(entry.id);
-  const [copied, setCopied] = useState(false);
+  const [feedback, setFeedback] = useState<"Copied" | "Copy failed" | null>(null);
+  const copied = feedback === "Copied";
+  const attempt = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
+      attempt.current++;
       if (timer.current !== null) clearTimeout(timer.current);
     },
     [],
   );
-  const onCopy = () => {
-    void Promise.resolve(copyToClipboard({ text: entry.id })).then(
-      () => {
-        setCopied(true);
-        if (timer.current !== null) clearTimeout(timer.current);
-        timer.current = setTimeout(() => setCopied(false), 2_000);
-        return undefined;
-      },
-      () => undefined,
-    );
+  const onCopy = async () => {
+    const id = ++attempt.current;
+    if (timer.current !== null) clearTimeout(timer.current);
+    setFeedback(null);
+    const success = await copyText(entry.id);
+    if (id !== attempt.current) return;
+    setFeedback(success ? "Copied" : "Copy failed");
+    timer.current = setTimeout(() => setFeedback(null), 2_000);
   };
   return (
     <li
@@ -117,7 +118,16 @@ function OperationRow({ entry, path }: { entry: OplogEntry; path: string }) {
                 <RelativeAge every={30_000} render={(now) => shortAge(entry.createdAt!, now)} />
               </time>
             ) : null}
-            {copied ? <output className="text-success-foreground">Copied</output> : null}
+            {feedback ? (
+              <output
+                className={cx(
+                  "whitespace-nowrap",
+                  copied ? "text-success-foreground" : "text-destructive-text",
+                )}
+              >
+                {feedback}
+              </output>
+            ) : null}
           </span>
         </span>
         <Hint label={copied ? "Copied" : `Copy snapshot id ${short}`}>
@@ -127,7 +137,7 @@ function OperationRow({ entry, path }: { entry: OplogEntry; path: string }) {
             tone="muted"
             className={COARSE_ICON_TARGET_CLASS}
             aria-label={copied ? `Copied snapshot id ${short}` : `Copy snapshot id ${short}`}
-            onClick={onCopy}
+            onClick={() => void onCopy()}
           >
             <Icon name={copied ? "Check" : "Copy"} className="size-3" aria-hidden />
           </CompactButton>
