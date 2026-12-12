@@ -3,7 +3,11 @@
 // `setSelection`, the path BB's picker takes; what the SDK cannot set (reusing an environment,
 // setting up a machine, a machine an environment creates) stays in BB's picker, one tap away.
 import { memo, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { experimental_ProviderIcon as ProviderIcon, useSdk } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_machineIconName as machineIconName,
+  experimental_ProviderIcon as ProviderIcon,
+  useSdk,
+} from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -363,7 +367,7 @@ function MachineRow(props: {
   return (
     <li>
       <SheetRow
-        icon={<Icon name="Laptop" aria-hidden className="size-5" />}
+        icon={<Icon name={machineIconName(host)} aria-hidden className="size-5" />}
         title={host.name}
         detail={
           <span className="flex min-w-0 items-center gap-1">

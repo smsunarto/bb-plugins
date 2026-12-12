@@ -732,26 +732,26 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
             </section>
           </div>
 
-          <!-- Core: Plan (CollapsibleActiveStackCard with active div[role="group"] wash + .animate-shine label + dismiss X) -->
+          <!-- Core: Plan (CollapsibleActiveStackCard with active div[role="group"] wash + .bb-motion-shine label + dismiss X) -->
           <section data-card-kind="core-plan" aria-label="Plan" class="rounded-lg border border-border bg-surface-raised-solid">
             <div id="plan-header-group" role="group" aria-label="Plan controls" class="bg-background/70 shadow-xs ring-1 flex w-full items-stretch">
               <button id="plan-toggle" type="button" aria-expanded="false" aria-controls="plan-body"
                 class="hover:bg-background/80 outline-none focus-visible:ring-3 flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground">
-                <svg class="animate-shine-icon size-3.5 shrink-0 text-foreground" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>
-                <span id="plan-label" class="animate-shine min-w-0 flex-1 font-medium text-foreground">Plan</span>
+                <span data-icon-root="" class="inline-flex items-center justify-center bb-motion-shine text-foreground size-3.5 shrink-0"><svg class="size-full" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></span>
+                <span id="plan-label" class="bb-motion-shine min-w-0 flex-1 font-medium text-foreground">Plan</span>
               </button>
               <button id="plan-dismiss-btn" type="button" aria-label="Dismiss plan" class="flex min-h-8 w-8 shrink-0 items-center justify-center">×</button>
             </div>
             <section id="plan-body" role="region" aria-hidden="true" class="border-t border-transparent"></section>
           </section>
 
-          <!-- Core: ThreadTodoCard (with .animate-shine label) -->
+          <!-- Core: ThreadTodoCard (with .bb-motion-shine label) -->
           <section data-card-kind="core-todo" aria-label="To-do list" class="rounded-lg border border-border bg-surface-raised-solid">
             <div class="flex items-center">
               <button id="core-todo-toggle" type="button" aria-expanded="false" aria-controls="core-todo-body"
                 class="bg-background/70 hover:bg-background/80 outline-none focus-visible:ring-3 flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground">
-                <svg class="animate-shine-icon size-3.5 shrink-0 text-foreground" viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="6"/></svg>
-                <span id="core-todo-label" class="animate-shine min-w-0 flex-1 font-medium text-foreground">1/3 complete</span>
+                <span data-icon-root="" class="inline-flex items-center justify-center bb-motion-shine text-foreground size-3.5 shrink-0"><svg class="size-full" viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="6"/></svg></span>
+                <span id="core-todo-label" class="bb-motion-shine min-w-0 flex-1 font-medium text-foreground">1/3 complete</span>
               </button>
             </div>
             <section id="core-todo-body" role="region" aria-hidden="true" class="border-t border-transparent"></section>
@@ -761,10 +761,10 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
           <section data-card-kind="core-bg-1" aria-label="Background agents" class="rounded-lg border border-border bg-surface-raised-solid">
             <div class="bg-background/70 shadow-xs ring-1 flex items-center">
               <div data-check-flat class="bg-background/70 flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground" aria-label="Background agent: Ship BBP-139 PR · Model sonnet">
-                <svg class="animate-shine-icon size-3.5 shrink-0 text-foreground" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>
+                <span data-icon-root="" class="inline-flex items-center justify-center bb-motion-shine text-foreground size-3.5 shrink-0"><svg class="size-full" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></span>
                 <span class="flex min-w-0 flex-1 items-center gap-1">
                   <span class="shrink-0 text-muted-foreground">Running background agent:</span>
-                  <span class="animate-shine min-w-0 font-medium text-foreground">Ship BBP-139 PR</span>
+                  <span class="bb-motion-shine min-w-0 font-medium text-foreground">Ship BBP-139 PR</span>
                   <span id="bg-model-badge" class="shrink-0 font-mono text-2xs text-muted-foreground">sonnet</span>
                 </span>
                 <span class="shrink-0 text-muted-foreground">25s</span>
@@ -777,11 +777,11 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
             <div class="bg-background/70 shadow-xs ring-1 flex items-center">
               <button id="bg-multi-toggle" type="button" aria-expanded="false" aria-controls="bg-multi-body"
                 class="bg-background/70 hover:bg-background/80 outline-none focus-visible:ring-3 flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground">
-                <svg class="animate-shine-icon size-3.5 shrink-0 text-foreground" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>
+                <span data-icon-root="" class="inline-flex items-center justify-center bb-motion-shine text-foreground size-3.5 shrink-0"><svg class="size-full" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></span>
                 <span class="flex min-w-0 flex-1 items-center gap-1">
                   <span class="shrink-0 font-medium text-foreground">Running 2 background agents</span>
                   <span class="text-muted-foreground">·</span>
-                  <span class="animate-shine min-w-0 font-medium text-foreground">Ship BBP-139 PR</span>
+                  <span class="bb-motion-shine min-w-0 font-medium text-foreground">Ship BBP-139 PR</span>
                 </span>
               </button>
             </div>
@@ -807,18 +807,21 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
             </div>
           </section>
 
-          <!-- Interactive Core: Active child threads (real BB core font-normal + .animate-shine + PluginAssetIcon + inline PendingInteractionShell + CollapseRow) -->
+          <!-- Interactive Core: Active child threads (real BB core font-normal + .bb-motion-shine + PluginAssetIcon + inline PendingInteractionShell + CollapseRow) -->
           <section data-card-kind="core-child-threads" aria-label="Child threads" class="rounded-lg border border-border bg-surface-raised-solid">
             <button id="child-threads-toggle" type="button" aria-expanded="true" aria-controls="child-threads-body"
               class="bg-background/70 hover:bg-background/80 outline-none focus-visible:ring-3 flex min-h-8 w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-xs text-foreground">
-              <svg class="animate-shine-icon size-3.5 shrink-0 text-foreground" viewBox="0 0 24 24"><path d="M4 4v7h12"/></svg>
-              <span id="child-threads-label" class="animate-shine min-w-0 flex-1 font-normal text-foreground">Active child threads</span>
+              <span data-icon-root="" class="inline-flex items-center justify-center bb-motion-shine text-foreground size-3.5 shrink-0"><svg class="size-full" viewBox="0 0 24 24"><path d="M4 4v7h12"/></svg></span>
+              <span id="child-threads-label" class="bb-motion-shine min-w-0 flex-1 font-normal text-foreground">Active child threads</span>
               <span><span>1</span></span>
             </button>
             <section id="child-threads-body" role="region" aria-hidden="false" class="border-t border-border bg-popover">
               <section aria-label="Confirm tool call" data-presentation="inline">Inline form</section>
-              <span id="plugin-asset-icon" class="animate-shine-icon" data-plugin-icon-asset="custom.svg"
+              <span id="plugin-asset-icon" class="bb-motion-shine" data-plugin-icon-asset="custom.svg"
                 style="display:inline-block;width:14px;height:14px;background-color:currentColor;-webkit-mask-image:url('data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22/>');mask-image:url('data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22/>');"></span>
+              <!-- bb 0.52 ActivityMotion controls: a running phase-strip pulse and a spinner. -->
+              <span id="motion-pulse" class="bb-motion-pulse inline-block h-[3px] w-6 rounded-full bg-foreground"></span>
+              <span id="motion-spin" data-icon-root="" class="bb-motion-spin inline-flex size-3.5"><svg class="size-full" viewBox="0 0 24 24"><path d="M12 3v3"/></svg></span>
               <button id="collapse-row-btn" type="button" aria-expanded="true" aria-controls="child-threads-body" class="hover:bg-state-hover flex min-h-6 w-full justify-center">Collapse</button>
             </section>
           </section>
@@ -890,16 +893,24 @@ function buildBannerFixtureHtml(
         ${tailwindCss}
         ${controlsCss}
         @layer components {
-          .animate-shine, .animate-shine-icon {
+          /* bb 0.52 .bb-motion-shine (packages/shared-ui/src/styles/activity-motion.css:42-52),
+             with a gradient standing in for its animated shine-sweep.png mask. */
+          /* bb 0.52 .bb-motion-spin and .bb-motion-pulse (activity-motion.css:30-36, 93-103). */
+          .bb-motion-spin { animation: bb-motion-spin 1s linear infinite; }
+          .bb-motion-pulse { animation: bb-motion-pulse 2s steps(6, jump-none) infinite; }
+          .bb-motion-shine {
             -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,.45), #000, rgba(0,0,0,.45));
             mask-image: linear-gradient(90deg, rgba(0,0,0,.45), #000, rgba(0,0,0,.45));
             will-change: transform;
+            display: inline-block;
+            -webkit-text-fill-color: var(--foreground);
           }
-          .animate-shine { display: inline-block; -webkit-text-fill-color: var(--foreground); }
         }
         body { margin: 0; padding: 24px; background: var(--background); color: var(--foreground); font-family: system-ui, sans-serif; }
         /* Settle CSS hover transitions synchronously in headless Chromium without affecting CSS animations. */
         button, a, span { transition-duration: 0s !important; }
+        @keyframes bb-motion-spin { to { transform: rotate(360deg); } }
+        @keyframes bb-motion-pulse { 50% { opacity: 0.5; } }
         ${theme.themeCss}
         ${pluginStylesheetsCss}
         ${CAPTAIN_EMPTY_HIDE_CSS}
@@ -1282,23 +1293,83 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   }
 }
 
-async function assertThemeBannerContract(
-  page: Page,
-  theme: ThemeSpec,
-  tailwindCss: string,
-  controlsCss: string,
-  pluginStylesheetsCss: string,
-  bodyMarkup: string,
-  taggerScript: string,
-): Promise<void> {
-  // Exercise the OPPOSITE OS color scheme (bb Dark on light OS, bb Light on dark OS)
-  // so any plugin class relying on Tailwind's `dark:` (@media prefers-color-scheme)
-  // instead of bb's `.dark` class fails immediately.
-  await page.emulateMedia({ colorScheme: theme.htmlClass === "dark" ? "light" : "dark" });
-  await page.setContent(
-    buildBannerFixtureHtml(theme, tailwindCss, controlsCss, pluginStylesheetsCss, bodyMarkup),
-  );
+interface TextStyleMetric {
+  size: string;
+  weight: string;
+  color: string;
+  mask: string;
+  anim: string;
+}
 
+interface CardMetric {
+  kind: string;
+  borderTopWidth: string;
+  overflow: string;
+  radius: string;
+  minHeight: string;
+  restAncestorViolations: string[];
+  iconLeft: number | null;
+  iconWidth: number | null;
+  iconAnim: string | null;
+  iconMask: string | null;
+  textLeft: number | null;
+  labelText: string | null;
+  labelStyle: TextStyleMetric | null;
+  values: (TextStyleMetric & { text: string })[];
+}
+
+/** Checks one rendered banner card's frame, icon, label, and values. */
+function assertCardMetric(
+  themeName: string,
+  m: CardMetric,
+  expected: { label: string; value: string; needsValues: boolean },
+): void {
+  const at = `${themeName}:${m.kind}`;
+  expect(m.borderTopWidth, at).toBe("0px");
+  expect(m.overflow, at).toBe("hidden");
+  expect(m.radius, at).toBe("8px");
+  expect(m.minHeight, at).toBe("32px");
+  expect(m.restAncestorViolations, `${at} flat rest ancestors`).toEqual([]);
+  if (m.kind !== "core-queue" && m.kind !== "captain-ask") {
+    expect(m.iconLeft, `${at} has icon`).not.toBeNull();
+  }
+  if (m.iconLeft !== null) {
+    expect(m.iconAnim, `${at} icon anim`).toBe("none");
+    expect(m.iconMask, `${at} icon mask`).toBe("none");
+    expect(m.iconLeft, `${at} icon left`).toBe(12);
+    expect(m.iconWidth, `${at} icon width`).toBe(14);
+    expect(m.textLeft, `${at} label inset`).toBe(32);
+  }
+  expect(m.labelText, `${at} has label`).not.toBeNull();
+  expect(m.labelStyle?.size, `${at} label size`).toBe("12px");
+  expect(m.labelStyle?.weight, `${at} label weight`).toBe("500");
+  expect(m.labelStyle?.color, `${at} label color`).toBe(expected.label);
+  // No banner label ever sweeps with .bb-motion-shine mask or pulses.
+  expect(m.labelStyle?.mask, `${at} label mask`).toBe("none");
+  expect(m.labelStyle?.anim, `${at} label anim`).toBe("none");
+
+  if (expected.needsValues) {
+    expect(m.values.length, `${at} has values`).toBeGreaterThan(0);
+  }
+  for (const v of m.values) {
+    expect(v.size, `${at}:val(${v.text})`).toBe("12px");
+    expect(v.weight, `${at}:val(${v.text})`).toBe("400");
+    expect(v.color, `${at}:val(${v.text})`).toBe(expected.value);
+    expect(v.mask, `${at}:val(${v.text}) mask`).toBe("none");
+    expect(v.anim, `${at}:val(${v.text}) anim`).toBe("none");
+  }
+}
+
+/** Computed animation names of the fixture's bb 0.52 pulse and spin controls. */
+function readMotionControls(page: Page): Promise<{ pulse: string; spin: string }> {
+  return page.evaluate(() => ({
+    pulse: getComputedStyle(document.querySelector("#motion-pulse")!).animationName,
+    spin: getComputedStyle(document.querySelector("#motion-spin")!).animationName,
+  }));
+}
+
+/** Behaviour real plugin banners must have before t3-composer mounts. */
+async function assertRealBannersWithoutT3(page: Page, theme: ThemeSpec): Promise<void> {
   // Pre-t3-composer behavioral checks on REAL plugin banners:
   // 1. Real Devin CloudBanner renders zero animated/pulsing elements even without t3-composer.
   const devinPreAnims = await page.evaluate(() => {
@@ -1340,6 +1411,31 @@ async function assertThemeBannerContract(
     ).toContain("inset");
   }
   await page.mouse.move(0, 0);
+}
+
+async function assertThemeBannerContract(
+  page: Page,
+  theme: ThemeSpec,
+  tailwindCss: string,
+  controlsCss: string,
+  pluginStylesheetsCss: string,
+  bodyMarkup: string,
+  taggerScript: string,
+): Promise<void> {
+  // Exercise the OPPOSITE OS color scheme (bb Dark on light OS, bb Light on dark OS)
+  // so any plugin class relying on Tailwind's `dark:` (@media prefers-color-scheme)
+  // instead of bb's `.dark` class fails immediately.
+  await page.emulateMedia({ colorScheme: theme.htmlClass === "dark" ? "light" : "dark" });
+  await page.setContent(
+    buildBannerFixtureHtml(theme, tailwindCss, controlsCss, pluginStylesheetsCss, bodyMarkup),
+  );
+
+  await assertRealBannersWithoutT3(page, theme);
+  // Control: without t3-composer, bb's pulse and spin both run.
+  expect(await readMotionControls(page), `${theme.name} motion controls before t3`).toEqual({
+    pulse: "bb-motion-pulse",
+    spin: "bb-motion-spin",
+  });
 
   // Mount the REAL t3-composer prompt-stack tagger + stylesheet.
   await page.addScriptTag({ content: taggerScript });
@@ -1350,6 +1446,12 @@ async function assertThemeBannerContract(
       }
     ).__mountPromptStackBannerStyle;
     mount(document, new AbortController().signal);
+  });
+
+  // t3-composer stops the banner pulse and leaves the spinner turning.
+  expect(await readMotionControls(page), `${theme.name} motion controls with t3`).toEqual({
+    pulse: "none",
+    spin: "bb-motion-spin",
   });
 
   const report = await page.evaluate((cardAttr) => {
@@ -1411,45 +1513,54 @@ async function assertThemeBannerContract(
 
     const cards = [...document.querySelectorAll(`[${cardAttr}]:not([data-check-loading-empty])`)];
 
+    const round1 = (n: number): number => Math.round(n * 10) / 10;
+    const textStyle = (el: Element) => {
+      const tcs = getComputedStyle(el);
+      return {
+        size: tcs.fontSize,
+        weight: tcs.fontWeight,
+        color: tcs.color,
+        mask: tcs.maskImage,
+        anim: tcs.animationName,
+      };
+    };
+    // Walk from each banner's label (or Captain ask's tablist row) up to the card
+    // and ensure every intermediate wrapper is transparent, borderless, and shadowless at rest.
+    const restAncestorViolationsOf = (start: Element | null, card: Element): string[] => {
+      const violations: string[] = [];
+      for (let cur: Element | null = start; cur && cur !== card; cur = cur.parentElement) {
+        const acs = getComputedStyle(cur);
+        const tag = cur.tagName.toLowerCase();
+        const border = `${acs.borderTopWidth}/${acs.borderRightWidth}/${acs.borderBottomWidth}/${acs.borderLeftWidth}`;
+        if (acs.backgroundColor !== "rgba(0, 0, 0, 0)") {
+          violations.push(`${tag} bg=${acs.backgroundColor}`);
+        }
+        if (border !== "0px/0px/0px/0px") violations.push(`${tag} border=${border}`);
+        if (acs.boxShadow !== "none") violations.push(`${tag} shadow=${acs.boxShadow}`);
+      }
+      return violations;
+    };
+
     const cardMetrics = cards.map((card) => {
       const kind = card.getAttribute("data-card-kind") ?? card.getAttribute("aria-label") ?? "";
       const cs = getComputedStyle(card);
       const after = getComputedStyle(card, "::after");
       const rect = card.getBoundingClientRect();
+      // Presence and geometry come from the glyph itself; shine and mask from its motion
+      // wrapper (bb 0.52 ActivityMotion puts .bb-motion-shine on span[data-icon-root]).
       const icon =
         kind === "core-queue" || kind === "captain-ask"
           ? null
-          : card.querySelector("svg, [data-icon]");
+          : card.querySelector("svg, img, [data-icon]");
+      const iconMotion = icon?.closest("[data-icon-root]") ?? icon;
       const label = findLabel(card, kind);
       const values = findValues(card, kind);
-      const ics = icon ? getComputedStyle(icon) : null;
-      const lcs = label ? getComputedStyle(label) : null;
-      // Walk from each banner's label (or Captain ask's tablist row) up to the card
-      // and ensure every intermediate wrapper is transparent, borderless, and shadowless at rest.
-      const restAncestorViolations: string[] = [];
+      const iconStyle = iconMotion ? textStyle(iconMotion) : null;
+      const labelStyle = label ? textStyle(label) : null;
       const walkStart =
         kind === "captain-ask"
           ? (card.querySelector('[role="tablist"]')?.parentElement ?? null)
           : label;
-      for (let cur: Element | null = walkStart; cur && cur !== card; cur = cur.parentElement) {
-        const acs = getComputedStyle(cur);
-        if (acs.backgroundColor !== "rgba(0, 0, 0, 0)") {
-          restAncestorViolations.push(`${cur.tagName.toLowerCase()} bg=${acs.backgroundColor}`);
-        }
-        if (
-          acs.borderTopWidth !== "0px" ||
-          acs.borderRightWidth !== "0px" ||
-          acs.borderBottomWidth !== "0px" ||
-          acs.borderLeftWidth !== "0px"
-        ) {
-          restAncestorViolations.push(
-            `${cur.tagName.toLowerCase()} border=${acs.borderTopWidth}/${acs.borderRightWidth}/${acs.borderBottomWidth}/${acs.borderLeftWidth}`,
-          );
-        }
-        if (acs.boxShadow !== "none") {
-          restAncestorViolations.push(`${cur.tagName.toLowerCase()} shadow=${acs.boxShadow}`);
-        }
-      }
       return {
         kind,
         label: card.getAttribute("aria-label"),
@@ -1458,35 +1569,19 @@ async function assertThemeBannerContract(
         overflow: cs.overflow,
         radius: cs.borderTopLeftRadius,
         minHeight: cs.minHeight,
-        height: Math.round(rect.height * 10) / 10,
+        height: round1(rect.height),
         afterShadow: after.boxShadow,
-        restAncestorViolations,
-        iconLeft: icon
-          ? Math.round((icon.getBoundingClientRect().left - rect.left) * 10) / 10
-          : null,
-        iconWidth: icon ? Math.round(icon.getBoundingClientRect().width * 10) / 10 : null,
-        iconAnim: ics?.animationName ?? null,
-        iconMask: ics?.maskImage ?? null,
-        textLeft: label
-          ? Math.round((label.getBoundingClientRect().left - rect.left) * 10) / 10
-          : null,
+        restAncestorViolations: restAncestorViolationsOf(walkStart, card),
+        iconLeft: icon ? round1(icon.getBoundingClientRect().left - rect.left) : null,
+        iconWidth: icon ? round1(icon.getBoundingClientRect().width) : null,
+        iconAnim: iconStyle?.anim ?? null,
+        iconMask: iconStyle?.mask ?? null,
+        textLeft: label ? round1(label.getBoundingClientRect().left - rect.left) : null,
         labelText: label?.textContent?.trim() ?? null,
-        labelSize: lcs?.fontSize ?? null,
-        labelWeight: lcs?.fontWeight ?? null,
-        labelColor: lcs?.color ?? null,
-        labelMask: lcs?.maskImage ?? null,
-        labelAnim: lcs?.animationName ?? null,
-        values: values.map((v) => {
-          const vcs = getComputedStyle(v);
-          return {
-            text: v.textContent?.trim() ?? "",
-            size: vcs.fontSize,
-            weight: vcs.fontWeight,
-            color: vcs.color,
-            mask: vcs.maskImage,
-            anim: vcs.animationName,
-          };
-        }),
+        labelStyle,
+        values: values.map((v) =>
+          Object.assign(textStyle(v), { text: v.textContent?.trim() ?? "" }),
+        ),
       };
     });
 
@@ -1542,7 +1637,8 @@ async function assertThemeBannerContract(
   expect(cardBgs.size, `${theme.name} card surface fill`).toBe(1);
 
   // Reference colors taken from core Plan (label) and core bg-1 (value).
-  const expectedLabelColor = report.cardMetrics.find((m) => m.kind === "core-plan")?.labelColor;
+  const expectedLabelColor = report.cardMetrics.find((m) => m.kind === "core-plan")?.labelStyle
+    ?.color;
   const expectedValueColor = report.cardMetrics.find((m) => m.kind === "core-bg-1")?.values[0]
     ?.color;
   if (!expectedLabelColor || !expectedValueColor) {
@@ -1559,39 +1655,11 @@ async function assertThemeBannerContract(
     "plugin-devin",
   ]);
   for (const m of report.cardMetrics) {
-    expect(m.borderTopWidth, `${theme.name}:${m.kind}`).toBe("0px");
-    expect(m.overflow, `${theme.name}:${m.kind}`).toBe("hidden");
-    expect(m.radius, `${theme.name}:${m.kind}`).toBe("8px");
-    expect(m.minHeight, `${theme.name}:${m.kind}`).toBe("32px");
-    expect(m.restAncestorViolations, `${theme.name}:${m.kind} flat rest ancestors`).toEqual([]);
-    if (m.kind !== "core-queue" && m.kind !== "captain-ask") {
-      expect(m.iconLeft, `${theme.name}:${m.kind} has icon`).not.toBeNull();
-    }
-    if (m.iconLeft !== null) {
-      expect(m.iconAnim, `${theme.name}:${m.kind} icon anim`).toBe("none");
-      expect(m.iconMask, `${theme.name}:${m.kind} icon mask`).toBe("none");
-      expect(m.iconLeft, `${theme.name}:${m.kind} icon left`).toBe(12);
-      expect(m.iconWidth, `${theme.name}:${m.kind} icon width`).toBe(14);
-      expect(m.textLeft, `${theme.name}:${m.kind} label inset`).toBe(32);
-    }
-    expect(m.labelText, `${theme.name}:${m.kind} has label`).not.toBeNull();
-    expect(m.labelSize, `${theme.name}:${m.kind} label size`).toBe("12px");
-    expect(m.labelWeight, `${theme.name}:${m.kind} label weight`).toBe("500");
-    expect(m.labelColor, `${theme.name}:${m.kind} label color`).toBe(expectedLabelColor);
-    // No banner label ever sweeps with .animate-shine mask or pulses.
-    expect(m.labelMask, `${theme.name}:${m.kind} label mask`).toBe("none");
-    expect(m.labelAnim, `${theme.name}:${m.kind} label anim`).toBe("none");
-
-    if (kindsWithValues.has(m.kind)) {
-      expect(m.values.length, `${theme.name}:${m.kind} has values`).toBeGreaterThan(0);
-    }
-    for (const v of m.values) {
-      expect(v.size, `${theme.name}:${m.kind}:val(${v.text})`).toBe("12px");
-      expect(v.weight, `${theme.name}:${m.kind}:val(${v.text})`).toBe("400");
-      expect(v.color, `${theme.name}:${m.kind}:val(${v.text})`).toBe(expectedValueColor);
-      expect(v.mask, `${theme.name}:${m.kind}:val(${v.text}) mask`).toBe("none");
-      expect(v.anim, `${theme.name}:${m.kind}:val(${v.text}) anim`).toBe("none");
-    }
+    assertCardMetric(theme.name, m, {
+      label: expectedLabelColor,
+      value: expectedValueColor,
+      needsValues: kindsWithValues.has(m.kind),
+    });
   }
 
   // Every loading / empty plugin banner renders zero height.
