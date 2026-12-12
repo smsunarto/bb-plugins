@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { rebuildPackedFrontend } from "./plugin-frontend-check";
+import { join, resolve } from "node:path";
+import { rebuildPackedFrontend, selectFrontendDirectories } from "./plugin-frontend-check";
 
 const fixtures: string[] = [];
 afterEach(() => {
@@ -68,3 +68,31 @@ test("rejects workspace aliases even when the config ships inside node_modules",
   writeFileSync(join(dir, "app.ts"), "export { label as default } from '@/lib/helper';\n");
   expect(() => rebuildPackedFrontend(dir)).toThrow('Could not resolve "@/lib/helper"');
 }, 60_000);
+
+test("--all discovers publishable frontends and excludes private and server-only plugins", () => {
+  const root = mkdtempSync(join(tmpdir(), "bb-frontend-selection-"));
+  fixtures.push(root);
+  for (const [name, extra] of Object.entries({
+    frontend: { bb: { app: "./app.ts" } },
+    private: { private: true, bb: { app: "./app.ts" } },
+    server: { bb: { server: "./server.ts" } },
+  })) {
+    const dir = join(root, "plugins", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: `bb-plugin-${name}`, ...extra }),
+    );
+  }
+  expect(selectFrontendDirectories(["--all"], root)).toEqual([join(root, "plugins/frontend")]);
+});
+
+test("retains multiple explicit directories and rejects ambiguous options", () => {
+  expect(selectFrontendDirectories(["plugins/a", "plugins/b"])).toEqual([
+    resolve("plugins/a"),
+    resolve("plugins/b"),
+  ]);
+  for (const args of [[], ["--all", "plugins/a"], ["--unknown"]]) {
+    expect(() => selectFrontendDirectories(args)).toThrow("Usage:");
+  }
+});

@@ -5,12 +5,12 @@ import {
   AgentationSettingsSection,
   AnnotationPanel,
   AnnotationPanelHeader,
-} from "@/components/annotation-panel.tsx";
-import { AgentationStagedAnnotationsAction } from "@/components/staged-annotations-action.tsx";
-import { AnnotationToolbarOverlay } from "@/components/annotation-toolbar.tsx";
-import { PLUGIN_ICON } from "@/lib/icons.ts";
-import { FEEDBACK_MODE_COMMAND_TITLE, feedbackModeLauncherLabel } from "@/lib/feedback-mode.ts";
-import { toggleFeedbackMode } from "@/lib/feedback-toggle.ts";
+} from "./components/annotation-panel.tsx";
+import { AgentationStagedAnnotationsAction } from "./components/staged-annotations-action.tsx";
+import { AnnotationToolbarOverlay } from "./components/annotation-toolbar.tsx";
+import { PLUGIN_ICON } from "./lib/icons.ts";
+import { FEEDBACK_MODE_COMMAND_TITLE, feedbackModeLauncherLabel } from "./lib/feedback-mode.ts";
+import { toggleFeedbackMode } from "./lib/feedback-toggle.ts";
 
 export default definePluginApp((app) => {
   app.commands.register({
