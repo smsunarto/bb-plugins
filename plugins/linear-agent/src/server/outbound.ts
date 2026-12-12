@@ -109,9 +109,9 @@ export function outboundSessions(deps: OutboundDeps) {
   };
 
   /** Why `input` cannot start now, checked from bb's own records; else its workspace and issue. */
-  const precheck = (
+  const precheck = async (
     input: StartInput,
-  ): { error: string } | { ref: string; organizationId: string } => {
+  ): Promise<{ error: string } | { ref: string; organizationId: string }> => {
     const { threadId } = input;
     const existing = store.sessionByThread(threadId);
     if (existing !== null) {
@@ -130,6 +130,23 @@ export function outboundSessions(deps: OutboundDeps) {
     if (ref === null) {
       return {
         error: `"${input.issue}" is not a Linear issue identifier (such as ENG-123) or issue id.`,
+      };
+    }
+    // A thread spawned for a Linear session that bb has not linked yet belongs to that session.
+    const metadata = await deps.sdk.threads
+      .getPluginMetadata({ threadId })
+      .then((found): Record<string, unknown> | null => found)
+      .catch(() => null);
+    if (metadata === null) {
+      return {
+        error:
+          "bb could not read whether this thread belongs to a Linear session; try again shortly.",
+      };
+    }
+    if (typeof metadata.linearAgentSessionId === "string" && metadata.linearAgentSessionId) {
+      return {
+        error:
+          "This bb thread was started for a Linear session that bb is still linking to it; a thread links to one session. Check `bb linear status`.",
       };
     }
     const target = targetFor(store, threadId, input.workspace);
@@ -218,7 +235,7 @@ export function outboundSessions(deps: OutboundDeps) {
 
   const startLocked = async (input: StartInput, run: Run): Promise<StartResult> => {
     const { threadId } = input;
-    const checked = precheck(input);
+    const checked = await precheck(input);
     if ("error" in checked) return { ok: false, error: checked.error };
     const { ref, organizationId } = checked;
 

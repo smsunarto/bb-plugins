@@ -652,6 +652,10 @@ export interface ThreadWorld {
   stopStatus: string;
   /** Called as each send is recorded, before it returns. */
   onSend?: (args: { threadId: string; text: string }) => void;
+  /** This plugin's metadata on threads, as `getPluginMetadata` answers; spawns record theirs here. */
+  metadata: Map<string, Record<string, unknown>>;
+  /** `getPluginMetadata` calls to fail before they work. */
+  failMetadataReads: number;
   /** bb's projects for `projects.list`; without it the listing fails, as no fake had one. */
   projects?: Array<{
     id: string;
@@ -685,6 +689,8 @@ export function threadWorld(partial: Partial<ThreadWorld> = {}): ThreadWorld {
     failCalls: new Map(),
     loseReplies: new Map(),
     stopStatus: "idle",
+    metadata: new Map(),
+    failMetadataReads: 0,
     ...partial,
   };
 }
@@ -716,6 +722,7 @@ export function threadSdk(world: ThreadWorld) {
       spawn: async (args: Record<string, unknown>) => {
         world.spawns.push(args);
         const id = `thr_${world.spawns.length}`;
+        world.metadata.set(id, { ...(args.pluginMetadata as Record<string, unknown>) });
         world.onSpawn?.();
         if (world.spawnDelayMs > 0) await new Promise((r) => setTimeout(r, world.spawnDelayMs));
         return makeThreadResponse({
@@ -847,6 +854,17 @@ export function threadSdk(world: ThreadWorld) {
             status: "active",
           }),
         ),
+      getPluginMetadata: async (args: { threadId: string }) => {
+        if (world.failMetadataReads > 0) {
+          world.failMetadataReads -= 1;
+          throw new Error("HTTP 503: bb is busy");
+        }
+        const existing = world.existing.find((thread) => thread.id === args.threadId);
+        return (
+          world.metadata.get(args.threadId) ??
+          (existing ? { linearAgentSessionId: existing.sessionId } : {})
+        );
+      },
       experimental_listPluginMetadata: async (args: { threadIds: readonly string[] }) => ({
         threads: world.existing
           .filter((thread) => args.threadIds.includes(thread.id))

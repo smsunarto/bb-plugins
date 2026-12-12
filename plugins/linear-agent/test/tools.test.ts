@@ -7,7 +7,13 @@
 import type { PluginAgentToolResult } from "@get-bb/plugin-sdk";
 import { afterEach, describe, expect, test } from "vitest";
 import { SECRETS } from "./fixtures.ts";
-import { agentLinear, seedWorkspace, type Started, startPlugin } from "./session-fixtures.ts";
+import {
+  agentLinear,
+  seedWorkspace,
+  type Started,
+  startPlugin,
+  threadWorld,
+} from "./session-fixtures.ts";
 
 const T = Date.UTC(2026, 11, 8, 12, 0, 0);
 const cleanups: Array<() => Promise<void>> = [];
@@ -257,6 +263,70 @@ describe("workspace scope", () => {
       expect(text(result)).toMatch(/workspace that is no longer installed/);
     }
     expect(linear.ops.filter((o) => o.token === "access-org-2")).toHaveLength(0);
+  });
+
+  test("BBP-369 #4: a spawned thread bb has not linked yet acts only in its session's workspace", async () => {
+    const linear = agentLinear();
+    const world = threadWorld();
+    // Spawned for org-1's session, but the spawn's answer was lost: no row links it yet.
+    world.metadata.set("thr_spawned", {
+      linearAgentSessionId: "session-9",
+      linearOrganizationId: "org-1",
+      linearIssueId: "issue-1",
+    });
+    const started = await start({
+      linear,
+      world,
+      before: (loaded) => seedWorkspace(loaded.store, "org-2", T),
+    });
+    const other = await call(
+      started,
+      "linear_comment",
+      { issue: "ENG-42", body: "hi", workspace: "org-2" },
+      "thr_spawned",
+    );
+    expect(isError(other)).toBe(true);
+    expect(text(other)).toMatch(/linked to a Linear session in the workspace org-1/);
+    // With no workspace named, it acts in org-1, not "several workspaces".
+    const own = await call(started, "linear_get_issue", { issue: "ENG-42" }, "thr_spawned");
+    expect(isError(own)).toBe(false);
+    expect(linear.ops.filter((o) => o.token === "access-org-2")).toHaveLength(0);
+
+    // Its workspace uninstalled: org-2, now the only install, never stands in.
+    started.loaded.bb.storage
+      .database()
+      .prepare(`DELETE FROM installations WHERE organization_id = 'org-1'`)
+      .run();
+    const orphan = await call(started, "linear_get_issue", { issue: "ENG-42" }, "thr_spawned");
+    expect(text(orphan)).toMatch(/workspace that is no longer installed/);
+    expect(linear.ops.filter((o) => o.token === "access-org-2")).toHaveLength(0);
+  });
+
+  test("BBP-369 #4: when bb cannot read a thread's metadata, the call is refused, not widened", async () => {
+    const linear = agentLinear();
+    const world = threadWorld({ failMetadataReads: 1 });
+    const started = await start({
+      linear,
+      world,
+      before: (loaded) => seedWorkspace(loaded.store, "org-2", T),
+    });
+    const refused = await call(
+      started,
+      "linear_get_issue",
+      { issue: "ENG-42", workspace: "org-2" },
+      "thr_spawned",
+    );
+    expect(isError(refused)).toBe(true);
+    expect(text(refused)).toMatch(/could not read whether this thread belongs/);
+    expect(linear.ops).toHaveLength(0);
+    // Read again on the next call: a plain thread then names its workspace as before.
+    const named = await call(
+      started,
+      "linear_get_issue",
+      { issue: "ENG-42", workspace: "org-2" },
+      "thr_spawned",
+    );
+    expect(isError(named)).toBe(false);
   });
 
   test("a granted team past the first page of 250 is found", async () => {
