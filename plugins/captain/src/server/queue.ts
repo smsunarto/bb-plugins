@@ -40,35 +40,17 @@ import type { CrewRow } from "./issues.ts";
 import { TasksError } from "./tasks-client.ts";
 import { Refusal } from "./output.ts";
 
-/**
- * The Needs you banner's reads and writes. What counts as needing the user is
- * decided where `status` decides it: `crewState` for crew, the delivery
- * attempts for answers. Order is the app's, in `contract/queue.ts`.
- */
+/** Needs-you banner reads and writes (`crewState` for crew, delivery attempts for answers). */
 
 export type QueueDeps = Pick<CommandDeps, "bb" | "store" | "notes" | "registry" | "issues" | "now">;
-
-/** bb's own reads for the banner; a hung read must not hold the card. */
 export const READ_DEADLINE_MS = 8_000;
 
-/**
- * A Captain's unarchived crew, and their Tasks rows once the crew is listed.
- * Two promises, so a caller that needs only the threads, such as the banner's
- * interaction read, starts as soon as they are listed rather than waiting for
- * Tasks.
- */
 export type CrewSnapshot = {
   threads: Promise<ListedThread[]>;
   rows: Promise<CrewRow[]>;
-  /** Why the rows are empty when Tasks failed them, else null; it settles with `rows`. */
   rowsError: Promise<string | null>;
 };
 
-/**
- * List the Captain's crew under bb's read deadline, then join their Tasks
- * rows. Tasks only names the rows' tasks, so a Tasks failure keeps every
- * thread with no rows.
- */
 export function readCrewSnapshot(
   deps: Pick<QueueDeps, "bb" | "issues">,
   captainId: string,
@@ -88,20 +70,11 @@ export function readCrewSnapshot(
   );
   const rows = read.then((result) => result.rows);
   const rowsError = read.then((result) => result.error);
-  // A caller that stops at a failed listing never awaits the rows; the failure is its.
   rows.catch(() => undefined);
   rowsError.catch(() => undefined);
   return { threads, rows, rowsError };
 }
 
-/**
- * One crew read for every RPC that needs it: the banner's `crew` and the
- * Overview's `tasks` carry the same tag, so one change refreshes both
- * at once. A read in flight is shared by the calls that arrive while it runs;
- * once both its parts settle, the next call reads afresh. `changed` drops a
- * read in flight, so a call after a change never gets the read from before it.
- * The Tasks poll can keep its own recovery probe shareable through an invalidation.
- */
 export function createCrewReads(deps: Pick<QueueDeps, "bb" | "issues">) {
   const inFlight = new Map<string, CrewSnapshot>();
   return {
@@ -113,7 +86,6 @@ export function createCrewReads(deps: Pick<QueueDeps, "bb" | "issues">) {
       const settle = () => {
         if (inFlight.get(captainId) === read) inFlight.delete(captainId);
       };
-      // The rows settle after the threads, and fail when the listing does.
       read.rows.then(settle, settle);
       return read;
     },
@@ -124,10 +96,16 @@ export function createCrewReads(deps: Pick<QueueDeps, "bb" | "issues">) {
 }
 
 export type CrewReads = ReturnType<typeof createCrewReads>;
-
 const ms = (iso: string | undefined | null): number => (iso ? Date.parse(iso) : 0);
 
-/** Open asks, and answered ones until the Captain has them: from `data.db` alone. */
+function healthItem(
+  deps: Pick<QueueDeps, "store">,
+  key: string,
+  fields: Omit<HealthItem, "kind" | "key" | "snoozedUntil" | "skipOrder">,
+): HealthItem {
+  return { kind: "health", key, ...fields, ...deps.store.noticeDefer(key) };
+}
+
 export function askItems(
   deps: Pick<QueueDeps, "store">,
   captainId: string,
@@ -135,10 +113,15 @@ export function askItems(
   const captainProjectId = deps.store.captain(captainId)?.homeProjectId ?? null;
   return deps.store.pendingAsksOf(captainId).flatMap((ask): (AskItem | HealthItem)[] => {
     if (ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS) {
-      const health = answerHealth(deps, ask, ask.answer);
+      const health = healthItem(deps, NOTICE.answerHealth(ask.id), {
+        title: "Answer not delivered",
+        detail: `${ask.text} · ${answerLine(ask.answer).text} · ${ask.deliveryAttempts} sends failed`,
+        task: ask.taskKey,
+        since: ask.answeredAt,
+        action: { kind: "retry-answer", askId: ask.id },
+      });
       return deps.store.noticeDismissed(health.key) ? [] : [health];
     }
-    // A dismissed ask leaves the banner at once; only its wake is still owed.
     return ask.dismissedAt === null ? [askItem(ask, captainProjectId)] : [];
   });
 }
@@ -176,27 +159,6 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
   };
 }
 
-/** An answer past its send cap: a health row, retried by answering again. */
-function answerHealth(deps: Pick<QueueDeps, "store">, ask: Ask, answer: string): HealthItem {
-  const key = NOTICE.answerHealth(ask.id);
-  return {
-    kind: "health",
-    key,
-    title: "Answer not delivered",
-    detail: `${ask.text} · ${answerLine(answer).text} · ${ask.deliveryAttempts} sends failed`,
-    task: ask.taskKey,
-    since: ask.answeredAt,
-    action: { kind: "retry-answer", askId: ask.id },
-    ...deps.store.noticeDefer(key),
-  };
-}
-
-/**
- * Crew paused on an interaction, one row per interaction, and the health rows:
- * the Captain thread errored, or a crew report Tasks gave up delivering. Steps
- * 1 to 3 of the status read. Tasks only names the rows' tasks, so a Tasks
- * failure keeps the blocked rows and drops only what Tasks alone knows.
- */
 export async function crewItems(
   deps: QueueDeps,
   captainId: string,
@@ -205,13 +167,53 @@ export async function crewItems(
   return (await crewRead(deps, captainId, readCrew, { sessions: false })).items;
 }
 
-/**
- * `crewItems`, with the open browser sessions the banner offers on its own:
- * on a blocked crew row, and on an access ask or blocker note whose task's
- * crew thread holds one the Captain did not attach, or one in place of an
- * attached session that has ended. `sessions: false` skips those reads, for
- * callers that only count rows.
- */
+function collectMemberItems(
+  deps: QueueDeps,
+  member: CrewThread,
+  now: number,
+  interactions: ReadonlyMap<string, Pending[]>,
+  sessions: ReadonlyMap<string, ThreadSessions>,
+  needing: ReadonlyMap<string, SessionNeed>,
+  items: (BlockedItem | HealthItem)[],
+  taskSessions: TaskSession[],
+): void {
+  const state = crewState(member, now);
+  const task = member.rows[0]?.task.key ?? null;
+  const held = sessions.get(member.thread.id);
+  if (state === "blocked") {
+    const role = member.role === null ? null : ROLE_SPECS[member.role].label;
+    const pending = interactions.get(member.thread.id) ?? [];
+    items.push(
+      ...blockedItems(deps, member.thread.id, { task, role, browser: held?.best ?? null }, pending),
+    );
+  }
+  const need = task === null ? undefined : needing.get(task);
+  if (task !== null && held !== undefined && need !== undefined) {
+    const replaces = need.stored
+      .filter((ref) => ref.threadId === member.thread.id && !held.open.has(ref.sessionId))
+      .map((ref) => ref.sessionId);
+    if (need.bare || replaces.length > 0) {
+      taskSessions.push({
+        task,
+        browser: held.best,
+        ...(replaces.length === 0 ? {} : { replaces }),
+      });
+    }
+  }
+  const comment = member.rows[0]?.lastNotifyingComment;
+  if (state === "undeliverable" && comment) {
+    items.push(
+      healthItem(deps, NOTICE.reportHealth(comment.id), {
+        title: `Report not delivered${task === null ? "" : `: ${task}`}`,
+        detail: comment.delivery.reason ?? null,
+        task,
+        since: ms(comment.createdAt),
+        action: { kind: "open-thread", threadId: member.thread.id },
+      }),
+    );
+  }
+}
+
 export async function crewRead(
   deps: QueueDeps,
   captainId: string,
@@ -228,11 +230,6 @@ export async function crewRead(
     crew.threads,
     deps.bb.sdk.threads.get({ threadId: captainId, signal }).catch(() => null),
   ]);
-  // Interactions need only the threads: they are read while Tasks answers.
-  // The Captain's own pending forms are read with the crew's, so a secret
-  // request there shows on its banner too. bb's thread read has no pending
-  // flag, but a form only waits inside a running turn, so an idle Captain
-  // costs no read.
   const [rows, interactions] = await Promise.all([
     crew.rows,
     readInteractions(deps, waitingThreads(deps, captainId, own, threads), signal),
@@ -244,52 +241,32 @@ export async function crewRead(
     : { needing: new Map<string, SessionNeed>(), sessions: new Map<string, ThreadSessions>() };
   const items: (BlockedItem | HealthItem)[] = [];
   const taskSessions: TaskSession[] = [];
-  if (own?.status === "error") items.push(captainErrored(deps, captainId, own.updatedAt));
-  // The Captain's own secret and sudo forms; its other prompts are in front of the user already.
+  if (own?.status === "error") {
+    items.push(
+      healthItem(deps, NOTICE.captainHealth(captainId, own.updatedAt), {
+        title: "Captain thread errored",
+        detail: null,
+        task: null,
+        since: own.updatedAt,
+        action: { kind: "retry-thread", threadId: captainId },
+      }),
+    );
+  }
   const ownPending = interactions.get(captainId) ?? [];
-  const ownForms = ownPending.filter(
-    (entry) => entry.secret !== undefined || entry.sudo !== undefined,
-  );
+  const ownForms = ownPending.filter((e) => e.secret !== undefined || e.sudo !== undefined);
   items.push(
     ...blockedItems(deps, captainId, { task: null, role: "Captain" }, ownForms, ownPending),
   );
   for (const member of members) {
-    const state = crewState(member, now);
-    const task = member.rows[0]?.task.key ?? null;
-    const held = sessions.get(member.thread.id);
-    const browser = held?.best ?? null;
-    if (state === "blocked") {
-      const role = member.role === null ? null : ROLE_SPECS[member.role].label;
-      const pending = interactions.get(member.thread.id) ?? [];
-      items.push(...blockedItems(deps, member.thread.id, { task, role, browser }, pending));
-    }
-    const need = task === null ? undefined : needing.get(task);
-    if (task !== null && held !== undefined && need !== undefined) {
-      const replaces = need.stored
-        .filter((ref) => ref.threadId === member.thread.id && !held.open.has(ref.sessionId))
-        .map((ref) => ref.sessionId);
-      if (need.bare || replaces.length > 0) {
-        taskSessions.push({
-          task,
-          browser: held.best,
-          ...(replaces.length === 0 ? {} : { replaces }),
-        });
-      }
-    }
-    const comment = member.rows[0]?.lastNotifyingComment;
-    if (state === "undeliverable" && comment) {
-      items.push(reportHealth(deps, member.thread.id, task, comment));
-    }
+    collectMemberItems(deps, member, now, interactions, sessions, needing, items, taskSessions);
   }
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
-  // Hidden after the secret steps read, so a step still finds its bound request.
   const shown = items.filter((item) => !deps.store.noticeDismissed(item.key));
   return { items: shown, sessions: taskSessions, secretSteps };
 }
 
 type SessionNeed = { bare: boolean; stored: BrowserSessionRef[] };
 
-/** Tasks with an open access ask or blocker note, and the open browser sessions their crew holds. */
 async function collectTaskSessions(
   deps: QueueDeps,
   captainId: string,
@@ -322,33 +299,6 @@ async function collectTaskSessions(
   return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
 }
 
-/** A crew report Tasks gave up delivering: a health row that opens the thread. */
-function reportHealth(
-  deps: Pick<QueueDeps, "store">,
-  threadId: string,
-  task: string | null,
-  comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
-): HealthItem {
-  const key = NOTICE.reportHealth(comment.id);
-  return {
-    kind: "health",
-    key,
-    title: `Report not delivered${task === null ? "" : `: ${task}`}`,
-    detail: comment.delivery.reason ?? null,
-    task,
-    since: ms(comment.createdAt),
-    action: { kind: "open-thread", threadId },
-    ...deps.store.noticeDefer(key),
-  };
-}
-
-/**
- * The threads whose interactions to read: crew flagged as waiting, and the
- * Captain mid-turn, or idle while an open steps ask has a secret step, which
- * a background `bb secret request` fills (bb's thread read has no pending
- * flag). The store is asked only for an idle Captain, and only whether one
- * such ask exists.
- */
 function waitingThreads(
   deps: Pick<QueueDeps, "store">,
   captainId: string,
@@ -360,11 +310,6 @@ function waitingThreads(
   return waits ? [...ids, captainId] : ids;
 }
 
-/**
- * One row per pending interaction of a thread: a crew thread's, or the
- * Captain's own forms with `role` "Captain". The flag can outlive the
- * interaction for a moment.
- */
 function blockedItems(
   deps: Pick<QueueDeps, "store">,
   threadId: string,
@@ -394,25 +339,6 @@ function blockedItems(
   });
 }
 
-/** The health row for an errored Captain thread, retried from the banner. */
-function captainErrored(
-  deps: Pick<QueueDeps, "store">,
-  captainId: string,
-  updatedAt: number,
-): HealthItem {
-  const key = NOTICE.captainHealth(captainId, updatedAt);
-  return {
-    kind: "health",
-    key,
-    title: "Captain thread errored",
-    detail: null,
-    task: null,
-    since: updatedAt,
-    action: { kind: "retry-thread", threadId: captainId },
-    ...deps.store.noticeDefer(key),
-  };
-}
-
 const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
   "needs-input": 0,
   errored: 1,
@@ -420,12 +346,6 @@ const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
   idle: 3,
 };
 
-/**
- * The Captain's identity and live unarchived crew for the thread header row,
- * ordered by attention priority (needs-input, errored, working, idle) then most
- * recently updated. Reuses the shared crew read; when Tasks is unavailable,
- * members still render with their thread title, role and live state.
- */
 export async function crewRoster(
   deps: Pick<QueueDeps, "bb" | "store" | "registry" | "issues">,
   captainId: string,
@@ -465,12 +385,6 @@ export async function crewRoster(
   };
 }
 
-/**
- * How many items need a Captain's user: its banner's `N waiting`, from the
- * same reads and order, open blocker notes included; answer and result notes
- * only inform and are not counted. 0 for a thread that is not a live Captain.
- * When the crew read fails, the asks and blockers alone.
- */
 export async function needsYouCount(deps: QueueDeps, captainId: string): Promise<number> {
   if (deps.registry.get(captainId) === null) return 0;
   const asks = askItems(deps, captainId);
@@ -478,17 +392,13 @@ export async function needsYouCount(deps: QueueDeps, captainId: string): Promise
     deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${(error as Error).message}`);
     return [];
   });
-  // A secret request a steps ask fills shows once, inside the ask.
   const now = deps.now();
-  const items = foldClaimedSecrets([...asks, ...crew], now);
-  return orderQueue(items, now).length + deps.notes.openBlockerCount(captainId);
+  return (
+    orderQueue(foldClaimedSecrets([...asks, ...crew], now), now).length +
+    deps.notes.openBlockerCount(captainId)
+  );
 }
 
-/**
- * Later hides a row until `until` (an hour when omitted) and a null `until`
- * shows it again; Skip moves it behind every other row. A `until` outside the
- * next year is refused, as is one sent with Skip.
- */
 export function deferItem(
   deps: Pick<QueueDeps, "bb" | "store" | "now">,
   captainId: string,
@@ -520,14 +430,6 @@ export function deferItem(
   return deps.store.noticeDefer(key);
 }
 
-/**
- * Dismiss on a banner row with no ask: a crew thread's pending interaction or
- * a health row. It only hides the row: nothing is answered, denied or
- * cancelled, and the thread's own form still works. A crew row stays hidden
- * while its interaction id is pending; a new request is a new id and shows.
- * An ask is dismissed through `dismissAsk`, a note through `dismissNote`.
- * Refused, writing nothing, unless the row is this Captain's and showing now.
- */
 export async function dismissRow(
   deps: QueueDeps,
   captainId: string,
@@ -540,12 +442,6 @@ export async function dismissRow(
   deps.bb.rpc.experimental_invalidate([rowTag(captainId, key)]);
 }
 
-/**
- * Why this Captain cannot dismiss the row, or null. Each kind is checked
- * where it lives, reading at most the one thread the row names: a crew row's
- * interaction must be pending on the Captain's own thread or a crew thread of
- * its; an answer's health row shows only while that answer failed every send.
- */
 async function rowProblem(
   deps: QueueDeps,
   captainId: string,
@@ -578,7 +474,6 @@ async function rowProblem(
     : `${key} is no longer pending`;
 }
 
-/** Whether `threadId` is the Captain's own thread or one of its crew. */
 async function isCrewOf(deps: QueueDeps, captainId: string, threadId: string): Promise<boolean> {
   if (threadId === captainId) return true;
   const thread = await deps.bb.sdk.threads
@@ -587,7 +482,5 @@ async function isCrewOf(deps: QueueDeps, captainId: string, threadId: string): P
   return thread?.parentThreadId === captainId;
 }
 
-/** An answer's health row reads from the asks; every other row from the crew read. */
-function rowTag(captainId: string, key: string): string {
-  return key.startsWith("health:answer:") ? asksTag(captainId) : crewTag(captainId);
-}
+const rowTag = (captainId: string, key: string) =>
+  key.startsWith("health:answer:") ? asksTag(captainId) : crewTag(captainId);

@@ -25,23 +25,15 @@ import {
   type TasksTask,
 } from "./tasks-client.ts";
 
-/**
- * The Overview tab's reads: the Captain's tasks as rows, and its Drive as
- * cards. Asks come from the banner's own `asks` read.
- */
+/** Overview tab reads: the Captain's tasks as ranked rows and its Drive files as cards. */
 
-/** Tasks' page size for open tasks, its own cap. */
 const TASKS_PAGE = 500;
-/** Each repo's open tasks are read up to this many, a page at a time; past it `total` is a floor. */
 export const TASKS_READ_MAX = 2_000;
-/** Rows the section shows, from the top of the ranked set; the count covers the rest. */
 export const TASKS_SHOWN = 100;
 
-/** Rank in the Tasks section: what waits on the user first, then work under way. */
 const RANK: Record<string, number> = { in_review: 1, in_progress: 2, todo: 3, backlog: 4 };
 const rankOf = (task: CaptainTaskItem) => (task.ready ? 0 : (RANK[task.status] ?? 5));
 
-/** Rank in the banner's active tasks list: errored and needs-input first, then ready and working. */
 function activeRankOf(task: CaptainTaskItem): number {
   if (task.crew?.state === "errored") return 0;
   if (task.crew?.state === "needs-input") return 1;
@@ -51,7 +43,6 @@ function activeRankOf(task: CaptainTaskItem): number {
 }
 
 type TaskScope = "open" | "active";
-/** The statuses each scope reads from Tasks. */
 const SCOPE_STATUSES: Record<TaskScope, readonly string[]> = {
   open: OPEN_STATUSES,
   active: ACTIVE_STATUSES,
@@ -65,30 +56,19 @@ export type CaptainTasks = {
   unavailable: string[];
 };
 
-/**
- * The open tasks the Captain owns in its repos (done and canceled left out),
- * with the crew thread on each. Ready to ship, then in review, in progress,
- * todo and backlog; the most recently updated first within each.
- */
-export function captainTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
-  readCrew: (captainId: string) => CrewSnapshot,
-  captainId: string,
-): Promise<CaptainTasks> {
-  return readCaptainTasks(deps, readCrew, captainId, "open");
-}
+type TaskReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">;
 
-/**
- * The banner's narrow tasks read: only `in_progress` and `in_review` tasks
- * owned by this Captain, ranked with errored and needs-input rows first.
- */
-export function captainActiveTasks(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
+export const captainTasks = (
+  deps: TaskReadDeps,
   readCrew: (captainId: string) => CrewSnapshot,
   captainId: string,
-): Promise<CaptainTasks> {
-  return readCaptainTasks(deps, readCrew, captainId, "active");
-}
+): Promise<CaptainTasks> => readCaptainTasks(deps, readCrew, captainId, "open");
+
+export const captainActiveTasks = (
+  deps: TaskReadDeps,
+  readCrew: (captainId: string) => CrewSnapshot,
+  captainId: string,
+): Promise<CaptainTasks> => readCaptainTasks(deps, readCrew, captainId, "active");
 
 async function readCaptainTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">,
@@ -135,13 +115,6 @@ async function readCaptainTasks(
   };
 }
 
-/**
- * The rows waiting on ship with the link to their change, built as the ship
- * ask's links card builds it, and the GitHub PR that snapshot pins, from each
- * task's newest ship ask at its passed review's full head; one store read for
- * the whole list. A row without a full review head, or with no ship ask at
- * that head, keeps opening its task and shows no PR.
- */
 function withSourceControl(
   deps: Pick<CommandDeps, "store">,
   captainId: string,
@@ -164,23 +137,15 @@ function withSourceControl(
     const sourceControl = buildSourceControlLink(source);
     const pr = source !== null && source.path !== "direct" ? source.pr : null;
     if (sourceControl === null && pr === null) return task;
-    return {
-      ...task,
+    return Object.assign({}, task, {
       ...(sourceControl === null ? {} : { sourceControl }),
       ...(pr === null ? {} : { pullRequests: [{ number: pr.number, url: pr.url }] }),
-    };
+    });
   });
 }
 
-export type OwnedTasks = {
-  tasks: TasksTask[];
-};
+export type OwnedTasks = { tasks: TasksTask[] };
 
-/**
- * Every task the Captain owns in `statuses`, read from Tasks by its recorded
- * ids, so no project size can hide one. Kept to the Captain's repos, as the
- * Overview is. Rejects when any read fails, so a partial list never looks complete.
- */
 export async function ownedTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
   captainId: string,
@@ -208,33 +173,24 @@ export async function ownedTasks(
   return { tasks };
 }
 
-/** The tasks of a read the Captain owns, in the read's order. */
-function ownedOf(
+const ownedOf = (
   deps: Pick<CommandDeps, "store">,
   captainId: string,
   tasks: readonly TasksTask[],
-): TasksTask[] {
+) => {
   const owned = deps.store.ownedTaskIds(captainId);
   return tasks.filter((task) => owned.has(task.id));
-}
+};
 
 type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: string[] };
 
-/**
- * Every task in `statuses` in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
- * a repo with no Tasks project reads none. Repos are read side by side, and
- * one that fails is named in `unavailable`. When every repo with a project
- * fails, or Tasks cannot list its projects, the read rejects.
- */
 async function readScopedTasks(
   deps: Pick<CommandDeps, "registry" | "tasks">,
   captainId: string,
   statuses: readonly string[],
 ): Promise<OpenTasksRead> {
   const captain = deps.registry.get(captainId);
-  const byPrefix = new Map(
-    (await deps.tasks.listProjects()).map((project) => [project.prefix, project]),
-  );
+  const byPrefix = new Map((await deps.tasks.listProjects()).map((p) => [p.prefix, p]));
   const projects = (captain?.repos ?? []).flatMap((repo) => {
     const project = byPrefix.get(repo.tasksProjectKey);
     return project === undefined ? [] : [project];
@@ -257,7 +213,6 @@ async function readScopedTasks(
   return read;
 }
 
-/** One project's tasks in `statuses`, following the tracker cursor up to `TASKS_READ_MAX`. */
 export async function readProjectTasks(
   deps: Pick<CommandDeps, "tasks">,
   projectId: string,
@@ -267,7 +222,6 @@ export async function readProjectTasks(
     return await readProjectPages(deps, projectId, statuses);
   } catch (error) {
     if (!isStaleTasksCursor(error)) throw error;
-    // The earlier pages belong to an old Tasks revision. Start a fresh read once.
     return readProjectPages(deps, projectId, statuses);
   }
 }
@@ -280,10 +234,9 @@ async function readProjectPages(
   const tasks: TasksTask[] = [];
   let cursor: string | undefined;
   while (tasks.length < TASKS_READ_MAX) {
-    const limit = Math.min(TASKS_PAGE, TASKS_READ_MAX - tasks.length);
     const page = await deps.tasks.listOpenTasks({
       projectId,
-      limit,
+      limit: Math.min(TASKS_PAGE, TASKS_READ_MAX - tasks.length),
       ...(cursor === undefined ? {} : { cursor }),
       statuses,
     });
@@ -294,27 +247,13 @@ async function readProjectPages(
   return { tasks, truncated: true };
 }
 
-/**
- * What the Tasks rows show from Tasks alone, as one string: a change made
- * outside the crew, such as in Tasks itself, changes it. A review verdict
- * moves the task's `updatedAt`, so it counts too, and so does a repo
- * becoming unreadable or readable again. Only the Captain's own tasks count,
- * so a newly owned task changes it and another Captain's edits do not.
- */
-export function openTasksSignature(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
-  captainId: string,
-): Promise<string> {
-  return scopedTasksSignature(deps, captainId, "open");
-}
+type SignatureDeps = Pick<CommandDeps, "registry" | "store" | "tasks">;
 
-/** Signature of only `in_progress` and `in_review` tasks owned by this Captain, for the banner watch. */
-export function activeTasksSignature(
-  deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
-  captainId: string,
-): Promise<string> {
-  return scopedTasksSignature(deps, captainId, "active");
-}
+export const openTasksSignature = (deps: SignatureDeps, captainId: string) =>
+  scopedTasksSignature(deps, captainId, "open");
+
+export const activeTasksSignature = (deps: SignatureDeps, captainId: string) =>
+  scopedTasksSignature(deps, captainId, "active");
 
 async function scopedTasksSignature(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
@@ -381,24 +320,17 @@ function lastReportAt(member: CrewThread): number | null {
   return times.length === 0 ? null : Math.max(...times);
 }
 
-/** At most this many cards; the header counts every file. */
 export const DRIVE_CARDS_MAX = 12;
-/**
- * The walk reads at most this many entries, files and folders alike, then
- * stops and reports itself truncated, so a Drive full of files stays cheap.
- */
 export const DRIVE_WALK_MAX = 2_000;
 const TEXT_FILE = /\.(md|markdown|mdx|txt)$/iu;
 
 export type DriveListing = {
   total: number;
-  /** The walk stopped at its bound: `total` and recency cover only what it read. */
   truncated: boolean;
   files: DriveFileItem[];
   folder: { hostId: string; path: string } | null;
 };
 
-/** The Drive's files, top-level rules and notes first, then the most recently changed. */
 export async function driveFiles(
   deps: CommandDeps,
   primaryHost: () => Promise<string | null>,
@@ -432,10 +364,6 @@ export async function driveFiles(
   };
 }
 
-/**
- * The Captain's Drive folder and its real path, when it is a real folder inside
- * the storage root (not a symlink). Anything else reads as no Drive.
- */
 async function validDriveDir(
   deps: CommandDeps,
   captainId: string,
@@ -453,53 +381,30 @@ async function validDriveDir(
   }
 }
 
-/** The bb server's machine, where every Drive lives: read once, again after a failure. */
 export function createPrimaryHost(deps: Pick<CommandDeps, "bb">): () => Promise<string | null> {
   let hostId: Promise<string | null> | null = null;
-  return () => {
-    hostId ??= deps.bb.sdk.system.config().then(
+  return () =>
+    (hostId ??= deps.bb.sdk.system.config().then(
       (config) => config.primaryHostId,
       () => {
         hostId = null;
         return null;
       },
-    );
-    return hostId;
-  };
+    ));
 }
 
 type Listed = Omit<DriveFileItem, "excerpt">;
-
-/** The signature of a Drive that is missing or not a real folder in thread storage. */
 const NO_DRIVE = "";
 
-/**
- * The Drive's regular files, breadth first so top-level files are read before
- * deep folders. Dot entries are skipped (temp writes among them), and so is
- * every symlink, file or folder: a link can point out of the Drive or loop. An
- * unreadable folder is skipped, not the whole Drive. Entries are read one at a
- * time, so the bound holds even inside one huge folder.
- *
- * `signature` digests each file's path, mtime, size and inode, and whether the
- * walk stopped at its bound: a scan compares it to tell whether anything a
- * card or count shows has changed, without reading any file.
- *
- * Folders are opened by path, each checked to resolve inside the Drive first.
- * A folder swapped for a link between that check and the open can still be
- * listed; the listing exposes only names and times, under the validated root,
- * so that race is accepted. File contents are read through `readInside`,
- * which binds its checks to the descriptor it reads.
- */
+/** Breadth-first walk of regular Drive files (skipping dot entries & symlinks) with a change digest. */
 export function listDrive(dir: string): { files: Listed[]; truncated: boolean; signature: string } {
-  let root: string;
   try {
     if (lstatSync(dir).isSymbolicLink())
       return { files: [], truncated: false, signature: NO_DRIVE };
-    root = realpathSync(dir);
+    return walkDrive(realpathSync(dir));
   } catch {
     return { files: [], truncated: false, signature: NO_DRIVE };
   }
-  return walkDrive(root);
 }
 
 function walkDrive(root: string): { files: Listed[]; truncated: boolean; signature: string } {

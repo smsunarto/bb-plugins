@@ -13,16 +13,10 @@ import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError, type TasksTask } from "./tasks-client.ts";
 
-/**
- * A Captain's crew is bb's children of the Captain thread, nothing more. This
- * module reads them once and joins their task rows (`issues.ts`), Captain's
- * plugin metadata, and Captain's role record, so every command derives from
- * the same shape.
- */
+/** Crew thread reads: joins bb child threads with Tasks rows, plugin metadata, and role records. */
 
 export type ListedThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
 
-/** Authoritative crew binding stored on the thread itself under Captain's `pluginMetadata.crew`. */
 export type CrewMetadata = {
   captainId: string;
   taskId: string;
@@ -30,13 +24,18 @@ export type CrewMetadata = {
   role: Role;
   rung: number | null;
   baseBranch: string | null;
-  /** Set on rate-limit fallback restarts so reconcile/fallback matches the restart thread. */
   restarts?: string;
 };
 
 export const CREW_TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/u;
 
 const nonEmptyTrimmed = z.string().trim().min(1);
+const optTrimmed = <T>(empty: T) =>
+  z
+    .unknown()
+    .optional()
+    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : empty));
+
 const crewMetadataSchema = z.object({
   captainId: nonEmptyTrimmed.startsWith("thr_"),
   taskId: nonEmptyTrimmed,
@@ -46,17 +45,10 @@ const crewMetadataSchema = z.object({
     .unknown()
     .optional()
     .transform((v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null)),
-  baseBranch: z
-    .unknown()
-    .optional()
-    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null)),
-  restarts: z
-    .unknown()
-    .optional()
-    .transform((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined)),
+  baseBranch: optTrimmed(null),
+  restarts: optTrimmed(undefined),
 });
 
-/** Parse Captain's `pluginMetadata.crew` object, or null when absent or invalid. */
 export function parseCrewMetadata(meta: Record<string, unknown> | undefined): CrewMetadata | null {
   const parsed = crewMetadataSchema.safeParse(meta?.["crew"]);
   if (!parsed.success || parsed.data.role === null) return null;
@@ -64,7 +56,6 @@ export function parseCrewMetadata(meta: Record<string, unknown> | undefined): Cr
   return { ...rest, role, ...(restarts === undefined ? {} : { restarts }) };
 }
 
-/** Build the `pluginMetadata` payload written on crew spawn or adoption. */
 export function crewMetadataPayload(meta: CrewMetadata): { crew: CrewMetadata } {
   const { restarts, ...rest } = meta;
   return { crew: { ...rest, ...(restarts === undefined ? {} : { restarts }) } };
@@ -72,24 +63,11 @@ export function crewMetadataPayload(meta: CrewMetadata): { crew: CrewMetadata } 
 
 export type CrewThread = {
   thread: ListedThread;
-  /** Captain's `crew_roles` row, the authoritative role and report-due record. */
   crewRole: CrewRole | null;
-  /** The thread's own `pluginMetadata.crew` binding, when stamped by spawn or adoption. */
   meta: CrewMetadata | null;
-  /** The row's role, else metadata's role, else the role the attached preset names. */
   role: Role | null;
-  /** The thread's task attachments, latest first. */
   rows: CrewRow[];
-  /**
-   * When a background-check pass first saw the thread idle with background
-   * commands running under its current report-due mark; the 30-minute
-   * command allowance counts from here.
-   */
   commandSeenAt: number | null;
-  /**
-   * A rate-limit fallback holds the thread: it ended idle on an agy quota turn
-   * and has not run since. It reads as failed, like an errored thread.
-   */
   held: boolean;
 };
 
@@ -316,13 +294,6 @@ export async function resolveTask(
   return { task };
 }
 
-/**
- * Send one message into a thread, steering a running turn or starting one.
- * `senderThreadId` is the thread the message speaks for: bb then marks it
- * `[bb message from thread:<id>]` and the timeline attributes it to that
- * thread, as `bb thread tell` does. `null` sends it as the user's own, for
- * wakes into the Captain thread itself.
- */
 export async function steer(
   bb: Pick<BbPluginApi, "sdk">,
   threadId: string,
@@ -333,24 +304,14 @@ export async function steer(
     threadId,
     input: [{ type: "text", text, mentions: [] }],
     mode: "steer-if-active",
-    // bb's schema takes a string or no key; it rejects null.
     ...(senderThreadId === null ? {} : { senderThreadId }),
   });
 }
 
-/** A rule as one CREW.md list item; later lines indent under the dash. */
 export function ruleLine(text: string): string {
   return `- ${text.replace(/\n/gu, "\n  ")}`;
 }
 
-/**
- * Send a crew thread one message topped with every CREW.md rule it has not
- * received: a running session keeps the instructions it started with, so a
- * rule added since reaches it only this way. The rules are marked received
- * only after the send succeeds. `told` is a rule the body itself carries, so
- * the top block leaves it out. The message goes out from the Captain thread.
- * Resolves to how many rules the block carried.
- */
 export async function steerCrew(
   deps: Pick<CommandDeps, "bb" | "store" | "files">,
   captain: Pick<Captain, "threadId" | "name">,
@@ -369,19 +330,16 @@ export async function steerCrew(
           rules: unseen.map((rule) => ruleLine(rule.text)).join("\n"),
         })}\n\n---\n\n${body}`;
   await steer(deps.bb, threadId, text, captain.threadId);
-  // The highest id this send carried, not the newest now: a rule added meanwhile stays unseen.
   deps.store.markRulesSeen(threadId, Math.max(told?.id ?? 0, ...unseen.map((rule) => rule.id)));
   return unseen.length;
 }
 
-/** bb statuses of a thread with a turn running or about to run. */
 export function isActive(status: string): boolean {
   return (
     status === "active" || status === "starting" || status === "pending" || status === "stopping"
   );
 }
 
-/** A crew thread's live UI state: errored, waiting on input, working, or idle. */
 export function crewThreadState(thread: {
   status: string;
   hasPendingInteraction: boolean;
@@ -395,39 +353,26 @@ type Interaction = Awaited<
   ReturnType<BbPluginApi["sdk"]["threads"]["interactions"]["list"]>
 >[number];
 
-/** One pending interaction of a blocked thread, as status and the banner show it. */
 export type Pending = {
   id: string;
   kind: string;
   note: string;
   createdAt: number;
-  /** Set for a `bb secret request` form: its variable names and purpose, never a value. */
   secret?: SecretRequestRef;
-  /** Set for a `bb secret sudo` approval: its command, machine and purpose, never the password. */
   sudo?: SudoRequestRef;
-  /** Set for a plan-mode request: the plan's Markdown, cut to `PLAN_MAX_BYTES`. */
   plan?: string;
 };
 
-/** Plugins whose forms are `bb secret request` and `bb secret sudo`: scott-secrets and bb's builtin. */
 const SECRET_PLUGINS: ReadonlySet<string> = new Set(["scott-secrets", "secrets"]);
 const SECRET_RENDERER = "secret-request";
 const SUDO_RENDERER = "sudo-request";
 const SUDO_COMMAND_MAX = 400;
 const SUDO_HOST_MAX = 200;
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-/** A request names at most this many variables on the banner; the form shows all. */
 const SECRET_NAMES_MAX = 20;
 const SECRET_PURPOSE_MAX = 300;
 const SECRET_PATH_MAX = 4_000;
 
-/**
- * What a pending secret request asks for, read from its form data: only each
- * field's `name`, the request's `purpose`, and the dotenv `path` it writes,
- * which a secret step matches on. Nothing else in the payload is
- * read, and a pending form holds no value; the values arrive only in the
- * resolution, which this never touches. Null for any other interaction.
- */
 export function secretRequestOf(interaction: unknown): SecretRequestRef | null {
   const data = secretsFormData(interaction, SECRET_RENDERER) as {
     fields?: unknown;
@@ -436,26 +381,20 @@ export function secretRequestOf(interaction: unknown): SecretRequestRef | null {
   } | null;
   if (data === null) return null;
   const fields = Array.isArray(data.fields) ? (data.fields as unknown[]) : [];
-  const valid = fields
+  const names = fields
     .map((field) => (field as { name?: unknown } | null)?.name)
-    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name));
-  const names = valid.slice(0, SECRET_NAMES_MAX);
+    .filter((name): name is string => typeof name === "string" && VARIABLE_NAME.test(name))
+    .slice(0, SECRET_NAMES_MAX);
   if (names.length === 0) return null;
   const path = data.destination?.path;
   return {
     names,
-    // Every field, valid name or not: a secret step binds only a one-field request.
     count: fields.length,
     purpose: oneLine(data.purpose, SECRET_PURPOSE_MAX),
     ...(typeof path === "string" && path !== "" && path.length <= SECRET_PATH_MAX ? { path } : {}),
   };
 }
 
-/**
- * What a pending sudo approval runs, read from its form data: only `argv`,
- * `host` and `purpose`. The password arrives only in the resolution, which
- * this never touches. Null for any other interaction.
- */
 export function sudoRequestOf(interaction: unknown): SudoRequestRef | null {
   const data = secretsFormData(interaction, SUDO_RENDERER) as {
     argv?: unknown;
@@ -463,8 +402,10 @@ export function sudoRequestOf(interaction: unknown): SudoRequestRef | null {
     purpose?: unknown;
   } | null;
   if (data === null || !Array.isArray(data.argv)) return null;
-  const argv = (data.argv as unknown[]).filter((arg): arg is string => typeof arg === "string");
-  const command = oneLine(argv.join(" "), SUDO_COMMAND_MAX);
+  const command = oneLine(
+    (data.argv as unknown[]).filter((arg): arg is string => typeof arg === "string").join(" "),
+    SUDO_COMMAND_MAX,
+  );
   if (command === null) return null;
   return {
     command,
@@ -473,18 +414,11 @@ export function sudoRequestOf(interaction: unknown): SudoRequestRef | null {
   };
 }
 
-/**
- * The plan a pending plan-mode request asks the user to approve: bb's
- * approval with a `plan` subject, whose `plan` is the Markdown, kept as given. Cut to
- * `PLAN_MAX_BYTES` at a line, with a note that the form holds the rest, so
- * every queue read stays small. Null for any other interaction.
- */
 export function planReviewOf(interaction: unknown): string | null {
   const { payload } = interaction as {
     payload?: { kind?: unknown; subject?: { kind?: unknown; plan?: unknown } };
   };
   if (payload?.kind !== "approval" || payload.subject?.kind !== "plan") return null;
-  // The Markdown as bb gives it: leading spaces can be an indented code block.
   const plan = typeof payload.subject.plan === "string" ? payload.subject.plan : "";
   if (plan.trim() === "") return null;
   if (Buffer.byteLength(plan) <= PLAN_MAX_BYTES) return plan;
@@ -493,7 +427,6 @@ export function planReviewOf(interaction: unknown): string | null {
   return `${(atLine > 0 ? cut.slice(0, atLine) : cut).replace(/\uFFFD$/u, "")}\n\n*The rest of the plan is in the thread's form.*`;
 }
 
-/** A pending form's data when the secrets plugin's `rendererId` renderer asks it; null otherwise. */
 function secretsFormData(interaction: unknown, rendererId: string): unknown {
   const { origin, payload } = interaction as {
     origin?: { kind?: unknown; pluginId?: unknown; rendererId?: unknown };
@@ -510,21 +443,29 @@ function secretsFormData(interaction: unknown, rendererId: string): unknown {
   return payload?.data ?? {};
 }
 
-/** A string as one trimmed line of at most `max` characters, unsafe characters blanked; null when empty. */
 function oneLine(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const line = stripUnsafeText(value, " ").replace(/\s+/gu, " ").trim();
   return line === "" ? null : line.slice(0, max);
 }
 
-/** How long one thread's pending-interaction list may take before the read moves on without it. */
 export const INTERACTIONS_READ_MS = 4_000;
 
-/**
- * Pending interactions of the blocked threads, one call each, in parallel.
- * Each call ends within `INTERACTIONS_READ_MS` or when `signal` aborts, so a
- * thread whose list hangs reads as unreadable and holds no other thread back.
- */
+function toPending(interaction: Interaction): Pending {
+  const secret = secretRequestOf(interaction);
+  const sudo = sudoRequestOf(interaction);
+  const plan = planReviewOf(interaction);
+  return {
+    id: interaction.id,
+    kind: (interaction.payload as { kind: string }).kind,
+    note: describeInteraction(interaction),
+    createdAt: interaction.createdAt,
+    ...(secret === null ? {} : { secret }),
+    ...(sudo === null ? {} : { sudo }),
+    ...(plan === null ? {} : { plan }),
+  };
+}
+
 export async function readInteractions(
   deps: Pick<CommandDeps, "bb" | "now">,
   threadIds: readonly string[],
@@ -538,26 +479,7 @@ export async function readInteractions(
           INTERACTIONS_READ_MS,
           signal,
         );
-        return [
-          threadId,
-          list
-            .filter((interaction) => interaction.status === "pending")
-            .map((interaction) => {
-              const pending: Pending = {
-                id: interaction.id,
-                kind: (interaction.payload as { kind: string }).kind,
-                note: describeInteraction(interaction),
-                createdAt: interaction.createdAt,
-              };
-              const secret = secretRequestOf(interaction);
-              if (secret !== null) pending.secret = secret;
-              const sudo = sudoRequestOf(interaction);
-              if (sudo !== null) pending.sudo = sudo;
-              const plan = planReviewOf(interaction);
-              if (plan !== null) pending.plan = plan;
-              return pending;
-            }),
-        ];
+        return [threadId, list.filter((i) => i.status === "pending").map(toPending)];
       } catch (error) {
         return [
           threadId,
