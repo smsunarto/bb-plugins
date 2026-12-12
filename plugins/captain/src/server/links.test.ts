@@ -21,6 +21,21 @@ const json = (result: Run) => parseCliJson(result.stdout);
 
 const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 
+const browserSession = (
+  threadId: string,
+  state: "ready" | "stopped" | "closed" = "ready",
+  id = SESSION,
+  backend: "desktop" | "local" = "desktop",
+) => ({
+  id,
+  threadId,
+  hostId: "host_devmac",
+  backend,
+  state,
+  createdAt: 1,
+  expiresAt: Date.now() + 60 * 60_000,
+});
+
 async function setup() {
   const session = await captainSession({
     tasks: [{ key: "BBPLUGINS-1", title: "Render PR images" }],
@@ -239,8 +254,7 @@ describe("bb captain post --kind blocker --url", () => {
 
   test("a blocker carries its link; a rerun with a new one updates it", async () => {
     const { as, notes } = await setup();
-    const first = await as(blocker("--url", "https://expo.dev/login"));
-    expect(first.exitCode).toBe(0);
+    expect((await as(blocker("--url", "https://expo.dev/login"))).exitCode).toBe(0);
     expect(await notes()).toEqual([
       expect.objectContaining({
         noteKind: "blocker",
@@ -273,8 +287,7 @@ describe("bb captain post --kind blocker --url", () => {
     expect(json(result).blockers?.[0]?.reason).toBe(
       "only a blocker note takes --url or --browser-session; this is result",
     );
-    const bad = await as(blocker("--url", "ftp://x.example/"));
-    expect(bad.exitCode).toBe(1);
+    expect((await as(blocker("--url", "ftp://x.example/"))).exitCode).toBe(1);
     expect(await notes()).toEqual([]);
   });
 
@@ -302,8 +315,7 @@ describe("bb captain post --kind blocker --url", () => {
   test("a blocker without a URL has no link key", async () => {
     const { as, notes } = await setup();
     await as(blocker());
-    const [item] = await notes();
-    expect(item).not.toHaveProperty("link");
+    expect((await notes())[0]).not.toHaveProperty("link");
   });
 });
 
@@ -312,17 +324,7 @@ describe("--browser-session", () => {
     const ctx = await setup();
     const crew = "thr_crewbrowser";
     ctx.host.addThread({ id: crew, parentThreadId: ctx.captainId, status: "idle" });
-    ctx.host.browserSessions.set(crew, [
-      {
-        id: SESSION,
-        threadId: crew,
-        hostId: "host_devmac",
-        backend: "desktop",
-        state,
-        createdAt: 1,
-        expiresAt: Date.now() + 60 * 60_000,
-      },
-    ]);
+    ctx.host.browserSessions.set(crew, [browserSession(crew, state)]);
     return { ...ctx, crew };
   }
 
@@ -426,9 +428,8 @@ describe("secret requests on the banner", () => {
   });
 
   test("a crew thread's pending form shows its names and purpose, and jumps to the thread", async () => {
-    const { host, captainId, as, crew } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, captainId, dispatch, crew } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
     host.interactions.set(crewId, [secretForm(crewId, "pint_crew")]);
     const items = await crew();
@@ -452,9 +453,8 @@ describe("secret requests on the banner", () => {
   });
 
   test("a crew thread that reported Blocked: and went idle still shows its background request", async () => {
-    const { host, as, crew } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, dispatch, crew } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "idle", hasPendingInteraction: true });
     host.interactions.set(crewId, [secretForm(crewId, "pint_idle_crew")]);
     expect(await crew()).toEqual([
@@ -597,9 +597,8 @@ describe("sudo approvals on the banner", () => {
   });
 
   test("a crew's and the Captain's own sudo approvals show the command, never the password", async () => {
-    const { host, captainId, as, crew } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, captainId, dispatch, crew } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
     host.interactions.set(crewId, [sudoForm(crewId, "pint_sudo_crew")]);
     host.updateThread(captainId, { status: "active" });
@@ -621,20 +620,9 @@ describe("sudo approvals on the banner", () => {
 });
 
 describe("browser sessions found on their own", () => {
-  const session = (threadId: string, backend: "desktop" | "local" = "desktop") => ({
-    id: SESSION,
-    threadId,
-    hostId: "host_devmac",
-    backend,
-    state: "ready",
-    createdAt: 1,
-    expiresAt: Date.now() + 60 * 60_000,
-  });
-
   test("a blocked crew row offers the session its thread holds", async () => {
-    const { host, as, crew } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, dispatch, crew } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
     host.interactions.set(crewId, [
       {
@@ -645,7 +633,7 @@ describe("browser sessions found on their own", () => {
         payload: { kind: "user_question" },
       },
     ]);
-    host.browserSessions.set(crewId, [session(crewId)]);
+    host.browserSessions.set(crewId, [browserSession(crewId)]);
     expect(await crew()).toEqual([
       expect.objectContaining({
         key: "blocked:int_q",
@@ -660,11 +648,10 @@ describe("browser sessions found on their own", () => {
   });
 
   test("an access ask about a task gets its crew's open session; an ended one is left out", async () => {
-    const { host, captainId, as } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, captainId, as, dispatch } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "idle" });
-    host.browserSessions.set(crewId, [session(crewId)]);
+    host.browserSessions.set(crewId, [browserSession(crewId)]);
     await as(access("--task", "BBPLUGINS-1"));
     const read = async () =>
       (await host.callRpc("crew", { captainId })) as { sessions?: unknown[] };
@@ -679,16 +666,15 @@ describe("browser sessions found on their own", () => {
         },
       },
     ]);
-    host.browserSessions.set(crewId, [{ ...session(crewId), state: "closed" }]);
+    host.browserSessions.set(crewId, [browserSession(crewId, "closed")]);
     expect((await read()).sessions).toBeUndefined();
   });
 
   test("a steps ask on the task asks its crew for no session: it shows steps, not a browser", async () => {
-    const { host, captainId, as } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, captainId, as, dispatch } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "idle" });
-    host.browserSessions.set(crewId, [session(crewId)]);
+    host.browserSessions.set(crewId, [browserSession(crewId)]);
     const file = join(host.storageRoot, "confirm-steps.json");
     writeFileSync(
       file,
@@ -708,8 +694,9 @@ describe("browser sessions found on their own", () => {
       "--json",
     ]);
     expect(opened.exitCode, opened.stdout + opened.stderr).toBe(0);
-    const read = (await host.callRpc("crew", { captainId })) as { sessions?: unknown[] };
-    expect(read.sessions).toBeUndefined();
+    expect(
+      ((await host.callRpc("crew", { captainId })) as { sessions?: unknown[] }).sessions,
+    ).toBeUndefined();
   });
 });
 
@@ -769,21 +756,11 @@ describe("tables from before BBP-210", () => {
 });
 
 describe("Ask crew to reopen", () => {
-  const listedSession = (threadId: string, state: "ready" | "closed", id = SESSION) => ({
-    id,
-    threadId,
-    hostId: "host_devmac",
-    backend: "desktop",
-    state,
-    createdAt: 1,
-    expiresAt: Date.now() + 60 * 60_000,
-  });
-
   async function withEnded() {
     const ctx = await setup();
     const crewId = "thr_crewreopen";
     ctx.host.addThread({ id: crewId, parentThreadId: ctx.captainId, status: "idle" });
-    ctx.host.browserSessions.set(crewId, [listedSession(crewId, "closed")]);
+    ctx.host.browserSessions.set(crewId, [browserSession(crewId, "closed")]);
     const reopen = (input: Record<string, string> = {}, caller?: unknown) =>
       ctx.host.harness.behavior.callRpc(
         "reopenBrowser",
@@ -822,7 +799,7 @@ describe("Ask crew to reopen", () => {
     host.addThread({ id: "thr_otherchild", parentThreadId: other, status: "idle" });
     host.addThread({ id: "thr_stranger", status: "idle" });
     for (const threadId of ["thr_otherchild", "thr_stranger"]) {
-      host.browserSessions.set(threadId, [listedSession(threadId, "closed")]);
+      host.browserSessions.set(threadId, [browserSession(threadId, "closed")]);
       await expect(reopen({ threadId })).rejects.toThrow("is not a crew thread of this Captain");
       expect(host.sent.filter((each) => each.threadId === threadId)).toEqual([]);
     }
@@ -833,9 +810,9 @@ describe("Ask crew to reopen", () => {
 
   test("a session still open, held by another thread, or unknown is refused", async () => {
     const { host, crewId, reopen, steers } = await withEnded();
-    host.browserSessions.set(crewId, [listedSession(crewId, "ready")]);
+    host.browserSessions.set(crewId, [browserSession(crewId, "ready")]);
     await expect(reopen()).rejects.toThrow("is still open");
-    host.browserSessions.set(crewId, [listedSession("thr_elsewhere", "closed")]);
+    host.browserSessions.set(crewId, [browserSession("thr_elsewhere", "closed")]);
     await expect(reopen()).rejects.toThrow(`holds no browser session ${SESSION}`);
     host.browserSessions.set(crewId, []);
     await expect(reopen()).rejects.toThrow(`holds no browser session ${SESSION}`);
@@ -844,20 +821,9 @@ describe("Ask crew to reopen", () => {
 });
 
 describe("browser session reads", () => {
-  const listed = (threadId: string, id = SESSION, state = "ready") => ({
-    id,
-    threadId,
-    hostId: "host_devmac",
-    backend: "desktop",
-    state,
-    createdAt: 1,
-    expiresAt: Date.now() + 60 * 60_000,
-  });
-
   async function blockedCrew() {
     const ctx = await setup();
-    const thread = await ctx.as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const crewId = await ctx.dispatch("BBPLUGINS-1");
     ctx.host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
     ctx.host.interactions.set(crewId, [
       { id: "int_q", threadId: crewId, status: "pending", createdAt: 1, payload: {} },
@@ -867,14 +833,14 @@ describe("browser session reads", () => {
 
   test("a session listed under another thread is never offered as this thread's", async () => {
     const { host, crewId, crew } = await blockedCrew();
-    host.browserSessions.set(crewId, [listed("thr_elsewhere")]);
+    host.browserSessions.set(crewId, [browserSession("thr_elsewhere")]);
     expect(await crew()).toEqual([expect.not.objectContaining({ browser: expect.anything() })]);
   });
 
   test("--browser-session finds a session only under the thread that owns it", async () => {
     const { host, captainId, as } = await setup();
     host.addThread({ id: "thr_crewx", parentThreadId: captainId, status: "idle" });
-    host.browserSessions.set("thr_crewx", [listed("thr_elsewhere")]);
+    host.browserSessions.set("thr_crewx", [browserSession("thr_elsewhere")]);
     const result = json(await as(access("--browser-session", SESSION)));
     expect(result.ok).toBe(false);
     expect(result.blockers?.[0]?.reason).toContain(`no open browser session ${SESSION}`);
@@ -882,7 +848,7 @@ describe("browser session reads", () => {
 
   test("the needs-you count reads no browser sessions; the banner's crew read does", async () => {
     const { host, captainId, crewId } = await blockedCrew();
-    host.browserSessions.set(crewId, [listed(crewId)]);
+    host.browserSessions.set(crewId, [browserSession(crewId)]);
     let reads = 0;
     const get = host.browserSessions.get.bind(host.browserSessions);
     host.browserSessions.get = (key: string) => {
@@ -896,18 +862,20 @@ describe("browser session reads", () => {
   });
 
   test("an access ask whose attached session ended gets the one its crew opened since", async () => {
-    const { host, captainId, as } = await setup();
-    const thread = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    const crewId = String(json(thread).results[0]?.["thread"]);
+    const { host, captainId, as, dispatch } = await setup();
+    const crewId = await dispatch("BBPLUGINS-1");
     host.updateThread(crewId, { status: "idle" });
-    host.browserSessions.set(crewId, [listed(crewId)]);
+    host.browserSessions.set(crewId, [browserSession(crewId)]);
     await as(access("--task", "BBPLUGINS-1", "--browser-session", SESSION));
     const read = async () =>
       (await host.callRpc("crew", { captainId })) as { sessions?: unknown[] };
     // Still open: nothing to replace.
     expect((await read()).sessions).toBeUndefined();
     const NEW = "1f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
-    host.browserSessions.set(crewId, [listed(crewId, SESSION, "closed"), listed(crewId, NEW)]);
+    host.browserSessions.set(crewId, [
+      browserSession(crewId, "closed"),
+      browserSession(crewId, "ready", NEW),
+    ]);
     expect((await read()).sessions).toEqual([
       {
         task: "BBPLUGINS-1",

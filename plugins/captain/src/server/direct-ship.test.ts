@@ -166,6 +166,47 @@ function makeGitShimEnv(
   return { ...env, PATH: isolated ? shimDir : `${shimDir}${delimiter}${env["PATH"] ?? ""}` };
 }
 
+/** Create a `git` shim that intercepts a single git subcommand argument and runs `action`. */
+function makeArgShimEnv(
+  root: string,
+  name: string,
+  env: NodeJS.ProcessEnv,
+  arg: string,
+  action: string,
+  isolated = false,
+): NodeJS.ProcessEnv {
+  return makeGitShimEnv(
+    root,
+    name,
+    env,
+    `for arg in "$@"; do if [ "$arg" = ${JSON.stringify(arg)} ]; then ${action}; fi; done\nexec "$REAL_GIT" "$@"`,
+    isolated,
+  );
+}
+
+function expectFailure(
+  res: RunResult,
+  opts: {
+    status?: number;
+    stderr?: string | RegExp;
+    stdout?: string | string[];
+    notStdout?: string;
+    emptyStderr?: boolean;
+    emptyStdout?: boolean;
+  } = {},
+): void {
+  if (opts.status !== undefined) expect(res.status).toBe(opts.status);
+  else expect(res.status).not.toBe(0);
+  if (opts.stderr instanceof RegExp) expect(res.stderr).toMatch(opts.stderr);
+  else if (opts.stderr !== undefined) expect(res.stderr).toContain(opts.stderr);
+  if (opts.emptyStderr) expect(res.stderr).toBe("");
+  if (opts.emptyStdout) expect(res.stdout).toBe("");
+  for (const s of typeof opts.stdout === "string" ? [opts.stdout] : (opts.stdout ?? [])) {
+    expect(res.stdout).toContain(s);
+  }
+  if (opts.notStdout !== undefined) expect(res.stdout).not.toContain(opts.notStdout);
+}
+
 function parseField(stdout: string, key: string): string {
   const line = stdout.split("\n").find((l) => l.startsWith(`${key}: `));
   if (!line) throw new Error(`missing ${key}: in output:\n${stdout}`);
@@ -366,6 +407,10 @@ function makeDirectShipFixture() {
     return hookPath;
   };
 
+  const isAncestor = (bareDir: string, sha: string, extra: string[] = []) =>
+    git([...extra, "--git-dir", bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"], {
+      allowFailure: true,
+    }).status;
   const workdir = (name: string) => {
     const dir = join(root, name);
     const common = ["--repo", REPO_SLUG, "--dir", dir];
@@ -438,6 +483,7 @@ function makeDirectShipFixture() {
     setMain,
     writeGlobalConfig,
     writeOriginHook,
+    isAncestor,
     workdir,
   };
 }
@@ -502,9 +548,7 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       );
 
     // Leading `-` is rejected before git check-ref-format; all other git-invalid names hit check-ref-format.
-    const leadingDash = verifyRef("-leading");
-    expect(leadingDash.status).not.toBe(0);
-    expect(leadingDash.stderr).toContain("invalid --target");
+    expectFailure(verifyRef("-leading"), { stderr: "invalid --target" });
 
     for (const badRef of [
       "a//b",
@@ -566,16 +610,16 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     // Pre-existing empty dir is refused by clone and untouched by cleanup.
     const existingEmpty = join(fx.root, "preexisting-empty");
     mkdirSync(existingEmpty);
-    const cloneExisting = fx.script(["clone", "--repo", REPO_SLUG, "--dir", existingEmpty], {
-      allowFailure: true,
-    });
-    expect(cloneExisting.status).not.toBe(0);
-    expect(cloneExisting.stderr).toContain("already exists");
+    expectFailure(
+      fx.script(["clone", "--repo", REPO_SLUG, "--dir", existingEmpty], { allowFailure: true }),
+      {
+        stderr: "already exists",
+      },
+    );
     expect(existsSync(existingEmpty)).toBe(true);
-
-    const cleanupEmpty = fx.script(["cleanup", "--dir", existingEmpty], { allowFailure: true });
-    expect(cleanupEmpty.status).not.toBe(0);
-    expect(cleanupEmpty.stderr).toContain("was not created by direct-ship.mjs");
+    expectFailure(fx.script(["cleanup", "--dir", existingEmpty], { allowFailure: true }), {
+      stderr: "was not created by direct-ship.mjs",
+    });
     expect(existsSync(existingEmpty)).toBe(true);
 
     // Foreign directory with bare.git and checks/ (no marker): refused by clone, verify, push, and cleanup.
@@ -587,17 +631,17 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       join(foreignDir, "verified.json"),
       JSON.stringify({ repo: REPO_SLUG, ssh: false, sha, target: "main", target_sha: sha }),
     );
-    expect(
-      fx.script(["clone", "--repo", REPO_SLUG, "--dir", foreignDir], { allowFailure: true }).status,
-    ).not.toBe(0);
-    expect(
+    expectFailure(
+      fx.script(["clone", "--repo", REPO_SLUG, "--dir", foreignDir], { allowFailure: true }),
+    );
+    expectFailure(
       fx.script(
         ["push", "--repo", REPO_SLUG, "--dir", foreignDir, "--target", "main", "--sha", sha],
         { allowFailure: true },
-      ).status,
-    ).not.toBe(0);
+      ),
+    );
     rmSync(join(foreignDir, "checks"), { recursive: true });
-    expect(
+    expectFailure(
       fx.script(
         [
           "verify",
@@ -612,11 +656,13 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
           "--sha",
           sha,
         ],
-        { allowFailure: true },
-      ).status,
-    ).not.toBe(0);
+        {
+          allowFailure: true,
+        },
+      ),
+    );
     expect(existsSync(join(foreignDir, "bare.git"))).toBe(true);
-    expect(fx.script(["cleanup", "--dir", foreignDir], { allowFailure: true }).status).not.toBe(0);
+    expectFailure(fx.script(["cleanup", "--dir", foreignDir], { allowFailure: true }));
     expect(existsSync(join(foreignDir, "bare.git"))).toBe(true);
 
     // A symlink pointing at a real script workdir is also refused by cleanup.
@@ -1057,9 +1103,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     // 1. push before verify is refused without deleting bare.git.
     const wdUnverified = fx.workdir("ship-unverified");
     wdUnverified.clone();
-    const unverified = wdUnverified.push(c2, { allowFailure: true });
-    expect(unverified.status).toBe(1);
-    expect(unverified.stderr).toContain("verified.json");
+    expectFailure(wdUnverified.push(c2, { allowFailure: true }), {
+      status: 1,
+      stderr: "verified.json",
+    });
     expect(existsSync(wdUnverified.bareDir)).toBe(true);
     wdUnverified.cleanup();
 
@@ -1082,9 +1129,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       ["push", ...wdMismatch.common, "--target", "main", "--sha", c1],
       ["push", ...wdMismatch.common, "--target", "other", "--sha", c2],
     ]) {
-      const res = fx.script(args, { allowFailure: true });
-      expect(res.status).toBe(1);
-      expect(res.stderr).toContain("does not match verified");
+      expectFailure(fx.script(args, { allowFailure: true }), {
+        status: 1,
+        stderr: "does not match verified",
+      });
       expect(existsSync(wdMismatch.bareDir)).toBe(true);
       expect(existsSync(join(wdMismatch.dir, "checks"))).toBe(true);
     }
@@ -1095,12 +1143,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdMoved = fx.workdir("ship-moved-ancestor");
     wdMoved.cloneAndVerify(c2);
     fx.setMain(c1);
-    const movedAncestor = wdMoved.push(c2, { allowFailure: true });
-    expect(movedAncestor.status).toBe(5);
-    expect(movedAncestor.stdout).toContain("status: target-moved");
-    expect(movedAncestor.stdout).toContain(`target_sha: ${c1}`);
-    expect(movedAncestor.stdout).toContain(`verified_target_sha: ${fx.base}`);
-    expect(movedAncestor.stderr).toBe("");
+    expectFailure(wdMoved.push(c2, { allowFailure: true }), {
+      status: 5,
+      stdout: ["status: target-moved", `target_sha: ${c1}`, `verified_target_sha: ${fx.base}`],
+      emptyStderr: true,
+    });
     expect(existsSync(wdMoved.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
     expect(fx.originHead()).toBe(c1);
@@ -1114,10 +1161,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdDiverge = fx.workdir("ship-moved-diverge");
     wdDiverge.cloneAndVerify(c2);
     fx.git(["push", "origin", `${divergeSha}:refs/heads/main`]);
-    const movedDiverge = wdDiverge.push(c2, { allowFailure: true });
-    expect(movedDiverge.status).toBe(3);
-    expect(movedDiverge.stdout).toContain("status: not-fast-forward");
-    expect(movedDiverge.stderr).toBe("");
+    expectFailure(wdDiverge.push(c2, { allowFailure: true }), {
+      status: 3,
+      stdout: "status: not-fast-forward",
+      emptyStderr: true,
+    });
     expect(existsSync(wdDiverge.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
 
@@ -1126,16 +1174,18 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdPreFail = fx.workdir("ship-pre-push-fail");
     wdPreFail.cloneAndVerify(c2);
     fx.setMain(c1);
-    const failLsRemoteEnv = makeGitShimEnv(
+    const failLsRemoteEnv = makeArgShimEnv(
       fx.root,
       "fail-ls-remote-pre-push",
       fx.env,
-      'for arg in "$@"; do if [ "$arg" = "ls-remote" ]; then echo "simulated ls-remote failure" >&2; exit 128; fi; done\nexec "$REAL_GIT" "$@"',
+      "ls-remote",
+      'echo "simulated ls-remote failure" >&2; exit 128',
     );
-    const prePushFailed = wdPreFail.push(c2, { env: failLsRemoteEnv, allowFailure: true });
-    expect(prePushFailed.status).toBe(1);
-    expect(prePushFailed.stdout).not.toContain("landing-uncertain");
-    expect(prePushFailed.stderr).toContain("simulated ls-remote failure");
+    expectFailure(wdPreFail.push(c2, { env: failLsRemoteEnv, allowFailure: true }), {
+      status: 1,
+      notStdout: "landing-uncertain",
+      stderr: "simulated ls-remote failure",
+    });
     expect(existsSync(wdPreFail.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
 
@@ -1147,10 +1197,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     );
     const wdRefused = fx.workdir("ship-refused");
     wdRefused.cloneAndVerify(c2);
-    const refused = wdRefused.push(c2, { allowFailure: true });
-    expect(refused.status).toBe(1);
-    expect(refused.stdout).toContain("status: refused");
-    expect(refused.stderr).toBe("");
+    expectFailure(wdRefused.push(c2, { allowFailure: true }), {
+      status: 1,
+      stdout: "status: refused",
+      emptyStderr: true,
+    });
     expect(existsSync(wdRefused.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
     rmSync(preReceive);
@@ -1178,7 +1229,7 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     // 1a. Argument mistakes preserve the workdir; unpushed crew branch exits 2 (`crew-branch-missing`).
     const wd = fx.workdir("ship-lifecycle");
     wd.clone();
-    for (const [args, expectedErr] of [
+    for (const [args, stderr] of [
       [
         ["verify", ...wd.common, "--target", "mian", "--branch", "crew", "--sha", sha],
         "refs/heads/mian",
@@ -1204,26 +1255,25 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
         "does not match cloned workdir",
       ],
     ] as const) {
-      const res = fx.script([...args], { allowFailure: true });
-      expect(res.status).toBe(1);
-      expect(res.stderr).toContain(expectedErr);
+      expectFailure(fx.script([...args], { allowFailure: true }), { status: 1, stderr });
       expect(existsSync(wd.bareDir)).toBe(true);
     }
-    const missing = wd.verify(sha, { allowFailure: true });
-    expect(missing.status).toBe(2);
-    expect(missing.stdout).toContain("status: crew-branch-missing");
-    expect(missing.stderr).toBe("");
+    expectFailure(wd.verify(sha, { allowFailure: true }), {
+      status: 2,
+      stdout: "status: crew-branch-missing",
+      emptyStderr: true,
+    });
     expect(existsSync(wd.dir)).toBe(false);
 
     // 1b. Crew branch pushed AFTER clone: exit 6 (`stale-clone`).
     const wdAfter = fx.workdir("ship-pushed-after-clone");
     wdAfter.clone();
     fx.git(["push", "-u", "origin", "crew"]);
-    const staleClone = wdAfter.verify(sha, { allowFailure: true });
-    expect(staleClone.status).toBe(6);
-    expect(staleClone.stdout).toContain("status: stale-clone");
-    expect(staleClone.stdout).toContain(`remote_sha: ${sha}`);
-    expect(staleClone.stderr).toBe("");
+    expectFailure(wdAfter.verify(sha, { allowFailure: true }), {
+      status: 6,
+      stdout: ["status: stale-clone", `remote_sha: ${sha}`],
+      emptyStderr: true,
+    });
     expect(existsSync(wdAfter.dir)).toBe(false);
 
     // 1c. Local and remote halves of crew-at-<sha> check + mistyped --sha preserving workdir.
@@ -1233,16 +1283,18 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdLocalStale = fx.workdir("ship-local-crew-stale");
     wdLocalStale.clone();
     fx.git(["push", "origin", `${sha2}:refs/heads/crew`]);
-    const localStale = wdLocalStale.verify(sha2, { allowFailure: true });
-    expect(localStale.status).toBe(1);
-    expect(localStale.stderr).toContain(`is not at ${sha2}`);
+    expectFailure(wdLocalStale.verify(sha2, { allowFailure: true }), {
+      status: 1,
+      stderr: `is not at ${sha2}`,
+    });
     expect(existsSync(wdLocalStale.dir)).toBe(false);
 
     const wdWrongSha = fx.workdir("ship-wrong-crew-sha");
     wdWrongSha.clone();
-    const wrongCrew = wdWrongSha.verify(sha, { allowFailure: true });
-    expect(wrongCrew.status).toBe(1);
-    expect(wrongCrew.stderr).toContain(`is not at ${sha}`);
+    expectFailure(wdWrongSha.verify(sha, { allowFailure: true }), {
+      status: 1,
+      stderr: `is not at ${sha}`,
+    });
     expect(existsSync(wdWrongSha.bareDir)).toBe(true);
     wdWrongSha.cleanup();
 
@@ -1250,9 +1302,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdRemoteMoved = fx.workdir("ship-remote-crew-moved");
     wdRemoteMoved.clone();
     fx.git(["push", "origin", `${sha2}:refs/heads/crew`]);
-    const remoteMoved = wdRemoteMoved.verify(sha, { allowFailure: true });
-    expect(remoteMoved.status).toBe(1);
-    expect(remoteMoved.stderr).toContain(`is not at ${sha}`);
+    expectFailure(wdRemoteMoved.verify(sha, { allowFailure: true }), {
+      status: 1,
+      stderr: `is not at ${sha}`,
+    });
     expect(existsSync(wdRemoteMoved.dir)).toBe(false);
 
     fx.git(["push", "--force", "origin", `${sha}:refs/heads/crew`]);
@@ -1262,9 +1315,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdTargetMismatch = fx.workdir("ship-target-mismatch");
     wdTargetMismatch.clone();
     fx.setMain(sha2);
-    const targetMismatch = wdTargetMismatch.verify(sha, { allowFailure: true });
-    expect(targetMismatch.status).toBe(1);
-    expect(targetMismatch.stderr).toContain("mismatch");
+    expectFailure(wdTargetMismatch.verify(sha, { allowFailure: true }), {
+      status: 1,
+      stderr: "mismatch",
+    });
     expect(existsSync(wdTargetMismatch.dir)).toBe(false);
     fx.setMain(fx.base);
 
@@ -1272,29 +1326,18 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdRace = fx.workdir("ship-target-race");
     wdRace.clone();
     const raceStamp = join(fx.root, "verify-target-race.stamp");
-    const targetRaceEnv = makeGitShimEnv(
+    const targetRaceEnv = makeArgShimEnv(
       fx.root,
       "verify-target-race",
       fx.env,
-      [
-        'for arg in "$@"; do',
-        `  if [ "$arg" = "ls-remote" ] && [ ! -e ${JSON.stringify(raceStamp)} ]; then`,
-        `    touch ${JSON.stringify(raceStamp)}`,
-        '    "$REAL_GIT" "$@"',
-        "    rc=$?",
-        `    "$REAL_GIT" --git-dir ${JSON.stringify(fx.originDir)} update-ref refs/heads/main ${JSON.stringify(sha2)}`,
-        "    exit $rc",
-        "  fi",
-        "done",
-        'exec "$REAL_GIT" "$@"',
-      ].join("\n"),
+      "ls-remote",
+      `if [ ! -e ${JSON.stringify(raceStamp)} ]; then touch ${JSON.stringify(raceStamp)}; "$REAL_GIT" "$@"; rc=$?; "$REAL_GIT" --git-dir ${JSON.stringify(fx.originDir)} update-ref refs/heads/main ${JSON.stringify(sha2)}; exit $rc; fi`,
     );
-    const racedVerify = wdRace.verify(sha, { env: targetRaceEnv, allowFailure: true });
-    expect(racedVerify.status).toBe(6);
-    expect(racedVerify.stdout).toContain("status: stale-clone");
-    expect(racedVerify.stdout).toContain("ref: refs/heads/main");
-    expect(racedVerify.stdout).toContain(`remote_sha: ${sha2}`);
-    expect(racedVerify.stderr).toBe("");
+    expectFailure(wdRace.verify(sha, { env: targetRaceEnv, allowFailure: true }), {
+      status: 6,
+      stdout: ["status: stale-clone", "ref: refs/heads/main", `remote_sha: ${sha2}`],
+      emptyStderr: true,
+    });
     expect(existsSync(wdRace.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
     fx.setMain(fx.base);
@@ -1311,8 +1354,7 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       const res = verifiedFirst
         ? w.push(sha, { allowFailure: true })
         : w.verify(sha, { allowFailure: true });
-      expect(res.status).toBe(1);
-      expect(res.stderr).toContain("cleanup, then clone");
+      expectFailure(res, { status: 1, stderr: "cleanup, then clone" });
       expect(res.stderr).not.toContain("run clone first");
       expect(w.cleanup().stdout).toContain("status: cleaned");
       expect(w.clone().stdout).toContain("status: cloned");
@@ -1322,28 +1364,28 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     // 1e. Verify failing AFTER `checks/` was created removes `checks/`, `bare.git`, and `<workdir>`.
     const wdAfterChecks = fx.workdir("ship-fail-after-checks");
     wdAfterChecks.clone();
-    const failCheckoutEnv = makeGitShimEnv(
+    const failCheckoutEnv = makeArgShimEnv(
       fx.root,
       "fail-checkout",
       fx.env,
-      'for arg in "$@"; do if [ "$arg" = "checkout" ]; then echo "simulated checkout failure" >&2; exit 1; fi; done\nexec "$REAL_GIT" "$@"',
+      "checkout",
+      'echo "simulated checkout failure" >&2; exit 1',
     );
-    const failedAfterChecks = wdAfterChecks.verify(sha, {
-      env: failCheckoutEnv,
-      allowFailure: true,
+    expectFailure(wdAfterChecks.verify(sha, { env: failCheckoutEnv, allowFailure: true }), {
+      status: 1,
+      stderr: "simulated checkout failure",
     });
-    expect(failedAfterChecks.status).toBe(1);
-    expect(failedAfterChecks.stderr).toContain("simulated checkout failure");
     expect(existsSync(join(wdAfterChecks.dir, "checks"))).toBe(false);
     expect(existsSync(wdAfterChecks.bareDir)).toBe(false);
     expect(existsSync(wdAfterChecks.dir)).toBe(false);
 
     // 2. Confirm before push fails ancestor check, cleans ephemeral clone, leaves workdir intact.
     wd.clone();
-    const notLandedConfirm = wd.confirm(sha, { allowFailure: true });
-    expect(notLandedConfirm.status).toBe(1);
-    expect(notLandedConfirm.stderr).toContain("is not an ancestor");
-    expect(notLandedConfirm.stdout).not.toContain("status: confirmed");
+    expectFailure(wd.confirm(sha, { allowFailure: true }), {
+      status: 1,
+      stderr: "is not an ancestor",
+      notStdout: "status: confirmed",
+    });
     expect(existsSync(wd.bareDir)).toBe(true);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
 
@@ -1357,10 +1399,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     wd.clone();
     expect(wd.verify(sha).stdout).toContain("status: already-landed");
     expect(existsSync(join(wd.dir, "checks"))).toBe(false);
-    const secondAfterLanded = wd.verify(sha, { allowFailure: true });
-    expect(secondAfterLanded.status).toBe(1);
-    expect(secondAfterLanded.stdout).toBe("");
-    expect(secondAfterLanded.stderr).toContain("verify already ran");
+    expectFailure(wd.verify(sha, { allowFailure: true }), {
+      status: 1,
+      emptyStdout: true,
+      stderr: "verify already ran",
+    });
     expect(existsSync(wd.bareDir)).toBe(true);
     wd.cleanup();
 
@@ -1370,10 +1413,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     fx.git(["push", "-u", "origin", "stale-crew"]);
 
     wd.clone();
-    const notFf = wd.verify(staleSha, { branch: "stale-crew", allowFailure: true });
-    expect(notFf.status).toBe(3);
-    expect(notFf.stdout).toContain("status: not-fast-forward");
-    expect(notFf.stderr).toBe("");
+    expectFailure(wd.verify(staleSha, { branch: "stale-crew", allowFailure: true }), {
+      status: 3,
+      stdout: "status: not-fast-forward",
+      emptyStderr: true,
+    });
     expect(existsSync(wd.dir)).toBe(false);
   });
 
@@ -1385,24 +1429,21 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdLoose = fx.workdir("ship-loose-forge");
     wdLoose.cloneAndVerify(sha);
     forgeLooseCommitParent(wdLoose.bareDir, fx.base, sha, fx.env);
-    expect(
-      fx.git(
-        ["--git-dir", wdLoose.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"],
-        { allowFailure: true },
-      ).status,
-    ).toBe(0);
+    expect(fx.isAncestor(wdLoose.bareDir, sha)).toBe(0);
     fx.git(["--git-dir", wdLoose.bareDir, "config", "push.gpgSign", "true"]);
     writeFileSync(
       join(wdLoose.dir, "verified.json"),
       `${JSON.stringify({ repo: REPO_SLUG, ssh: false, sha, target: "main", target_sha: "0".repeat(40) }, null, 2)}\n`,
     );
-    const pushLoose = wdLoose.push(sha, { allowFailure: true });
-    expect(pushLoose.status).toBe(5);
-    expect(pushLoose.stdout).toContain("status: target-moved");
-    expect(pushLoose.stdout).not.toContain("status: already-landed");
-    const confirmLoose = wdLoose.confirm(sha, { allowFailure: true });
-    expect(confirmLoose.status).toBe(1);
-    expect(confirmLoose.stdout).not.toContain("status: confirmed");
+    expectFailure(wdLoose.push(sha, { allowFailure: true }), {
+      status: 5,
+      stdout: "status: target-moved",
+      notStdout: "status: already-landed",
+    });
+    expectFailure(wdLoose.confirm(sha, { allowFailure: true }), {
+      status: 1,
+      notStdout: "status: confirmed",
+    });
     expect(fx.originHead()).toBe(fx.base);
 
     // Vector (b): commit-graph forge + pre-receive rejection on origin.
@@ -1413,34 +1454,17 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdGraph = fx.workdir("ship-graph-forge");
     wdGraph.cloneAndVerify(sha);
     forgeCommitGraphParent(wdGraph.bareDir, fx.base, sha, fx.env);
-    expect(
-      fx.git(
-        ["--git-dir", wdGraph.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"],
-        { allowFailure: true },
-      ).status,
-    ).toBe(0);
-    expect(
-      fx.git(
-        [
-          "-c",
-          "core.commitGraph=false",
-          "--git-dir",
-          wdGraph.bareDir,
-          "merge-base",
-          "--is-ancestor",
-          sha,
-          "refs/heads/main",
-        ],
-        { allowFailure: true },
-      ).status,
-    ).toBe(1);
-    const pushGraph = wdGraph.push(sha, { allowFailure: true });
-    expect(pushGraph.status).toBe(1);
-    expect(pushGraph.stdout).toContain("status: refused");
-    expect(pushGraph.stdout).not.toContain("status: already-landed");
-    const confirmGraph = wdGraph.confirm(sha, { allowFailure: true });
-    expect(confirmGraph.status).toBe(1);
-    expect(confirmGraph.stdout).not.toContain("status: confirmed");
+    expect(fx.isAncestor(wdGraph.bareDir, sha)).toBe(0);
+    expect(fx.isAncestor(wdGraph.bareDir, sha, ["-c", "core.commitGraph=false"])).toBe(1);
+    expectFailure(wdGraph.push(sha, { allowFailure: true }), {
+      status: 1,
+      stdout: "status: refused",
+      notStdout: "status: already-landed",
+    });
+    expectFailure(wdGraph.confirm(sha, { allowFailure: true }), {
+      status: 1,
+      notStdout: "status: confirmed",
+    });
 
     // Vector (c): core.sshCommand planted in bare.git config is never executed.
     const fakeSshLog = join(fx.root, "fake-ssh.log");
@@ -1452,13 +1476,15 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     wdSsh.cloneAndVerify(sha);
     fx.git(["--git-dir", wdSsh.bareDir, "config", "core.sshCommand", fakeSsh]);
     fx.git(["--git-dir", wdSsh.bareDir, "remote", "set-url", "origin", "ssh://example/repo.git"]);
-    const pushSsh = wdSsh.push(sha, { allowFailure: true });
-    expect(pushSsh.status).toBe(1);
-    expect(pushSsh.stdout).toContain("status: refused");
-    expect(pushSsh.stdout).not.toContain("status: already-landed");
-    const confirmSsh = wdSsh.confirm(sha, { allowFailure: true });
-    expect(confirmSsh.status).toBe(1);
-    expect(confirmSsh.stdout).not.toContain("status: confirmed");
+    expectFailure(wdSsh.push(sha, { allowFailure: true }), {
+      status: 1,
+      stdout: "status: refused",
+      notStdout: "status: already-landed",
+    });
+    expectFailure(wdSsh.confirm(sha, { allowFailure: true }), {
+      status: 1,
+      notStdout: "status: confirmed",
+    });
     expect(existsSync(fakeSshLog)).toBe(false);
     rmSync(preReceive);
 
@@ -1466,26 +1492,23 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdRerun = fx.workdir("ship-rerun-verify-forge");
     wdRerun.cloneAndVerify(sha);
     forgeLooseCommitParent(wdRerun.bareDir, fx.base, sha, fx.env);
-    expect(
-      fx.git(
-        ["--git-dir", wdRerun.bareDir, "merge-base", "--is-ancestor", sha, "refs/heads/main"],
-        { allowFailure: true },
-      ).status,
-    ).toBe(0);
+    expect(fx.isAncestor(wdRerun.bareDir, sha)).toBe(0);
 
-    const expectVerifyRefused = () => {
-      const res = wdRerun.verify(sha, { allowFailure: true });
-      expect(res.status).toBe(1);
-      expect(res.stdout).toBe("");
-      expect(res.stderr).toContain("verify already ran");
-    };
+    const expectVerifyRefused = () =>
+      expectFailure(wdRerun.verify(sha, { allowFailure: true }), {
+        status: 1,
+        emptyStdout: true,
+        stderr: "verify already ran",
+      });
     expectVerifyRefused();
     rmSync(join(wdRerun.dir, "checks"), { recursive: true });
     expectVerifyRefused();
     rmSync(join(wdRerun.dir, "verified.json"));
     const pushAfterDelete = wdRerun.push(sha, { allowFailure: true });
-    expect(pushAfterDelete.status).toBe(1);
-    expect(pushAfterDelete.stderr).toContain("run cleanup, then clone and verify again");
+    expectFailure(pushAfterDelete, {
+      status: 1,
+      stderr: "run cleanup, then clone and verify again",
+    });
     expect(pushAfterDelete.stderr).not.toContain("run verify before push");
     expectVerifyRefused();
     expect(existsSync(wdRerun.bareDir)).toBe(true);
@@ -1505,9 +1528,10 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     const wdInvalid = fx.workdir("ship-invalid-verified");
     wdInvalid.clone();
     writeFileSync(join(wdInvalid.dir, "verified.json"), "{}\n");
-    const pushInvalid = wdInvalid.push(sha, { allowFailure: true });
-    expect(pushInvalid.status).toBe(1);
-    expect(pushInvalid.stderr).toContain("run cleanup, then clone and verify again");
+    expectFailure(wdInvalid.push(sha, { allowFailure: true }), {
+      status: 1,
+      stderr: "run cleanup, then clone and verify again",
+    });
     wdInvalid.cleanup();
 
     // Defense in depth: verify refuses grafts, shallow, and alternates planted in bare.git.
@@ -1517,9 +1541,7 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       const targetPath = join(w.bareDir, rel);
       mkdirSync(dirname(targetPath), { recursive: true });
       writeFileSync(targetPath, `${fx.base} ${sha}\n`);
-      const res = w.verify(sha, { allowFailure: true });
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain(rel);
+      expectFailure(w.verify(sha, { allowFailure: true }), { stderr: rel });
       expect(existsSync(w.dir)).toBe(false);
     }
 
@@ -1546,9 +1568,11 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
       ].join("\n"),
     );
     const uncertainPush = wdLost.push(sha, { env: lostPushEnv, allowFailure: true });
-    expect(uncertainPush.status).toBe(4);
-    expect(uncertainPush.stdout).toContain("status: landing-uncertain");
-    expect(uncertainPush.stderr).toBe("");
+    expectFailure(uncertainPush, {
+      status: 4,
+      stdout: "status: landing-uncertain",
+      emptyStderr: true,
+    });
     const pushEphemeral = parseField(uncertainPush.stdout, "ephemeral_dir");
     expect(existsSync(pushEphemeral)).toBe(true);
     expect(existsSync(wdLost.bareDir)).toBe(true);
@@ -1558,37 +1582,37 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     expect(existsSync(pushEphemeral)).toBe(false);
 
     // 2. Confirm when fresh clone fails: exit 4 (`landing-uncertain`), preserves workdir.
-    const failCloneEnv = makeGitShimEnv(
+    const failCloneEnv = makeArgShimEnv(
       fx.root,
       "confirm-clone-fail",
       fx.env,
-      'for arg in "$@"; do if [ "$arg" = "clone" ]; then echo "transient network error" >&2; exit 128; fi; done\nexec "$REAL_GIT" "$@"',
+      "clone",
+      'echo "transient network error" >&2; exit 128',
     );
     const uncertainConfirm = wdLost.confirm(sha, { env: failCloneEnv, allowFailure: true });
-    expect(uncertainConfirm.status).toBe(4);
-    expect(uncertainConfirm.stdout).toContain("status: landing-uncertain");
-    expect(uncertainConfirm.stderr).toBe("");
+    expectFailure(uncertainConfirm, {
+      status: 4,
+      stdout: "status: landing-uncertain",
+      emptyStderr: true,
+    });
     const confirmFailEphemeral = parseField(uncertainConfirm.stdout, "ephemeral_dir");
     expect(existsSync(confirmFailEphemeral)).toBe(true);
     expect(existsSync(wdLost.bareDir)).toBe(true);
     fx.script(["cleanup", "--dir", confirmFailEphemeral]);
 
     // 3. Confirm when origin target moves between `clone` and `ls-remote`.
-    const raceEnv = makeGitShimEnv(
+    const raceEnv = makeArgShimEnv(
       fx.root,
       "confirm-clone-race",
       fx.env,
-      [
-        'for arg in "$@"; do',
-        `  if [ "$arg" = "clone" ]; then "$REAL_GIT" "$@"; rc=$?; "$REAL_GIT" --git-dir ${JSON.stringify(fx.originDir)} update-ref refs/heads/main ${JSON.stringify(fx.base)}; exit $rc; fi`,
-        "done",
-        'exec "$REAL_GIT" "$@"',
-      ].join("\n"),
+      "clone",
+      `"$REAL_GIT" "$@"; rc=$?; "$REAL_GIT" --git-dir ${JSON.stringify(fx.originDir)} update-ref refs/heads/main ${JSON.stringify(fx.base)}; exit $rc`,
     );
     const racedConfirm = wdLost.confirm(sha, { env: raceEnv, allowFailure: true });
-    expect(racedConfirm.status).toBe(4);
-    expect(racedConfirm.stdout).toContain("status: landing-uncertain");
-    expect(racedConfirm.stdout).toContain("mismatch after fetch");
+    expectFailure(racedConfirm, {
+      status: 4,
+      stdout: ["status: landing-uncertain", "mismatch after fetch"],
+    });
     fx.script(["cleanup", "--dir", parseField(racedConfirm.stdout, "ephemeral_dir")]);
 
     fx.setMain(sha);
@@ -1601,34 +1625,38 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
     fx.setMain(fx.base);
     const wdPre = fx.workdir("ship-spawn-pre-push");
     wdPre.cloneAndVerify(sha);
-    const prePushSpawnErrEnv = makeGitShimEnv(
+    const prePushSpawnErrEnv = makeArgShimEnv(
       fx.root,
       "spawn-err-pre-push",
       fx.env,
-      'for arg in "$@"; do if [ "$arg" = "check-ref-format" ]; then "$REAL_GIT" "$@"; rc=$?; rm -f "$0"; exit $rc; fi; done\nexec "$REAL_GIT" "$@"',
+      "check-ref-format",
+      '"$REAL_GIT" "$@"; rc=$?; rm -f "$0"; exit $rc',
       true,
     );
-    const spawnPrePush = wdPre.push(sha, { env: prePushSpawnErrEnv, allowFailure: true });
-    expect(spawnPrePush.status).toBe(1);
-    expect(spawnPrePush.stdout).toBe("");
-    expect(spawnPrePush.stderr).toContain("failed to execute git");
+    expectFailure(wdPre.push(sha, { env: prePushSpawnErrEnv, allowFailure: true }), {
+      status: 1,
+      emptyStdout: true,
+      stderr: "failed to execute git",
+    });
     expect(existsSync(wdPre.dir)).toBe(false);
     expect(listEphemeralDirs(fx.storageDir)).toEqual([]);
 
     const wdAt = fx.workdir("ship-spawn-at-push");
     wdAt.cloneAndVerify(sha);
-    const atPushSpawnErrEnv = makeGitShimEnv(
+    const atPushSpawnErrEnv = makeArgShimEnv(
       fx.root,
       "spawn-err-at-push",
       fx.env,
-      'for arg in "$@"; do if [ "$arg" = "merge-base" ]; then "$REAL_GIT" "$@"; rc=$?; rm -f "$0"; exit $rc; fi; done\nexec "$REAL_GIT" "$@"',
+      "merge-base",
+      '"$REAL_GIT" "$@"; rc=$?; rm -f "$0"; exit $rc',
       true,
     );
     const spawnAtPush = wdAt.push(sha, { env: atPushSpawnErrEnv, allowFailure: true });
-    expect(spawnAtPush.status).toBe(4);
-    expect(spawnAtPush.stdout).toContain("status: landing-uncertain");
-    expect(spawnAtPush.stdout).toContain("failed to execute git");
-    expect(spawnAtPush.stderr).toBe("");
+    expectFailure(spawnAtPush, {
+      status: 4,
+      stdout: ["status: landing-uncertain", "failed to execute git"],
+      emptyStderr: true,
+    });
     const atPushEphemeral = parseField(spawnAtPush.stdout, "ephemeral_dir");
     expect(existsSync(atPushEphemeral)).toBe(true);
     expect(existsSync(wdAt.bareDir)).toBe(true);
@@ -1637,18 +1665,20 @@ describe("captain-ship direct-ship script", { timeout: 120_000 }, () => {
 
     const wdPost = fx.workdir("ship-spawn-post-push");
     wdPost.cloneAndVerify(sha);
-    const postPushSpawnErrEnv = makeGitShimEnv(
+    const postPushSpawnErrEnv = makeArgShimEnv(
       fx.root,
       "spawn-err-post-push",
       fx.env,
-      'for arg in "$@"; do if [ "$arg" = "push" ]; then "$REAL_GIT" "$@"; rm -f "$0"; echo "connection reset" >&2; exit 128; fi; done\nexec "$REAL_GIT" "$@"',
+      "push",
+      '"$REAL_GIT" "$@"; rm -f "$0"; echo "connection reset" >&2; exit 128',
       true,
     );
     const spawnPostPush = wdPost.push(sha, { env: postPushSpawnErrEnv, allowFailure: true });
-    expect(spawnPostPush.status).toBe(4);
-    expect(spawnPostPush.stdout).toContain("status: landing-uncertain");
-    expect(spawnPostPush.stdout).toContain("failed to execute git");
-    expect(spawnPostPush.stderr).toBe("");
+    expectFailure(spawnPostPush, {
+      status: 4,
+      stdout: ["status: landing-uncertain", "failed to execute git"],
+      emptyStderr: true,
+    });
     const postPushEphemeral = parseField(spawnPostPush.stdout, "ephemeral_dir");
     expect(existsSync(postPushEphemeral)).toBe(true);
     expect(existsSync(wdPost.bareDir)).toBe(true);

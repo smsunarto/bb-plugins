@@ -24,7 +24,6 @@ export const MAC_HOST = "host_mac";
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
 const ULID = (n: number) => `01J${String(n).padStart(23, "0")}`;
 const NEVER = new Promise<void>(() => {});
-
 const httpError = (message: string, status?: number, code?: string) =>
   Object.assign(
     new Error(message),
@@ -33,12 +32,13 @@ const httpError = (message: string, status?: number, code?: string) =>
   );
 
 /** The manifest skill names, read from each SKILL.md's frontmatter as bb reads them. */
-export function manifestSkillIds(): string[] {
+function manifestSkillIds(): string[] {
   return readdirSync(SKILLS_DIR)
     .filter((entry) => statSync(join(SKILLS_DIR, entry)).isDirectory())
     .map((entry) => {
-      const text = readFileSync(join(SKILLS_DIR, entry, "SKILL.md"), "utf8");
-      const name = /^name:\s*(.+)$/mu.exec(text)?.[1]?.trim();
+      const name = /^name:\s*(.+)$/mu
+        .exec(readFileSync(join(SKILLS_DIR, entry, "SKILL.md"), "utf8"))?.[1]
+        ?.trim();
       if (name === undefined) throw new Error(`skills/${entry}/SKILL.md has no name`);
       return name;
     });
@@ -239,7 +239,7 @@ export type FakeAutomation = {
 };
 
 /** bb Automations as Captain calls it: create, update, get, pause, resume, run, delete, list. */
-export function fakeAutomations(now: () => number = Date.now) {
+function fakeAutomations(now: () => number = Date.now) {
   const rows = new Map<string, FakeAutomation>();
   let next = 0;
   let runs = 0;
@@ -268,6 +268,56 @@ export function fakeAutomations(now: () => number = Date.now) {
     }
     return row;
   };
+  const setEnabled = (input: Record<string, unknown>, enabled: boolean) => {
+    const row = find(input);
+    row.enabled = enabled;
+    return status(row);
+  };
+  const handlers: Record<string, (input: Record<string, unknown>) => unknown> = {
+    automations_create: (input) => {
+      if (state.refuseCreate !== null) throw new Error(state.refuseCreate);
+      const row: FakeAutomation = {
+        id: `auto_${++next}`,
+        projectId: String(input["projectId"]),
+        name: String(input["name"]),
+        enabled: input["enabled"] !== false,
+        trigger: input["trigger"] as FakeAutomation["trigger"],
+        execution: input["execution"] as FakeAutomation["execution"],
+        runs: [],
+      };
+      rows.set(row.id, row);
+      return status(row);
+    },
+    automations_update: (input) => {
+      const row = find(input);
+      if (input["name"] !== undefined) row.name = String(input["name"]);
+      if (input["trigger"] !== undefined)
+        row.trigger = input["trigger"] as FakeAutomation["trigger"];
+      return status(row);
+    },
+    automations_get: (input) => {
+      const row = find(input);
+      return { ...status(row), execution: row.execution };
+    },
+    automations_pause: (input) => setEnabled(input, false),
+    automations_resume: (input) => setEnabled(input, true),
+    automations_delete: (input) => {
+      find(input);
+      rows.delete(String(input["automationId"]));
+      return { ok: true };
+    },
+    automations_run: (input) => {
+      const row = find(input);
+      const run = { id: `arun_${++runs}`, trigger: "manual" as const };
+      row.runs.push(run);
+      setTimeout(() => void state.onRun?.(row, run.id), 0);
+      return { run: { ...run, status: "running", startedAt: 1 } };
+    },
+    automations_list: (input) =>
+      [...rows.values()]
+        .filter((row) => row.projectId === input["projectId"])
+        .map((row) => Object.assign(status(row), { execution: row.execution })),
+  };
   async function call(method: string, input: Record<string, unknown>): Promise<unknown> {
     state.calls.push({ method, input });
     if (state.gate !== null && (state.gate.methods?.has(method) ?? true)) {
@@ -284,61 +334,9 @@ export function fakeAutomations(now: () => number = Date.now) {
     if (runAt !== undefined && runAt <= now()) {
       throw new Error("One-shot run time must be in the future");
     }
-    switch (method) {
-      case "automations_create": {
-        if (state.refuseCreate !== null) throw new Error(state.refuseCreate);
-        const row: FakeAutomation = {
-          id: `auto_${++next}`,
-          projectId: String(input["projectId"]),
-          name: String(input["name"]),
-          enabled: input["enabled"] !== false,
-          trigger: input["trigger"] as FakeAutomation["trigger"],
-          execution: input["execution"] as FakeAutomation["execution"],
-          runs: [],
-        };
-        rows.set(row.id, row);
-        return status(row);
-      }
-      case "automations_update": {
-        const row = find(input);
-        if (input["name"] !== undefined) row.name = String(input["name"]);
-        if (input["trigger"] !== undefined) {
-          row.trigger = input["trigger"] as FakeAutomation["trigger"];
-        }
-        return status(row);
-      }
-      case "automations_get": {
-        const row = find(input);
-        return { ...status(row), execution: row.execution };
-      }
-      case "automations_pause": {
-        const row = find(input);
-        row.enabled = false;
-        return status(row);
-      }
-      case "automations_resume": {
-        const row = find(input);
-        row.enabled = true;
-        return status(row);
-      }
-      case "automations_delete":
-        find(input);
-        rows.delete(String(input["automationId"]));
-        return { ok: true };
-      case "automations_run": {
-        const row = find(input);
-        const run = { id: `arun_${++runs}`, trigger: "manual" as const };
-        row.runs.push(run);
-        setTimeout(() => void state.onRun?.(row, run.id), 0);
-        return { run: { ...run, status: "running", startedAt: 1 } };
-      }
-      case "automations_list":
-        return [...rows.values()]
-          .filter((row) => row.projectId === input["projectId"])
-          .map((row) => Object.assign(status(row), { execution: row.execution }));
-      default:
-        throw new Error(`unexpected Automations method ${method}`);
-    }
+    const handler = handlers[method];
+    if (handler === undefined) throw new Error(`unexpected Automations method ${method}`);
+    return handler(input);
   }
   return Object.assign(state, { call });
 }
@@ -815,19 +813,30 @@ const disabledProviderIds = (state: FakeHostState) =>
       .map((entry) => entry.id),
   );
 
+const pickByHost = <T>(
+  bucket: { value: T[] | null; byHost: Record<string, T[] | null> },
+  hostId: string | undefined,
+  unavailable: string,
+): T[] => {
+  const list =
+    hostId !== undefined && Object.hasOwn(bucket.byHost, hostId)
+      ? (bucket.byHost[hostId] ?? null)
+      : bucket.value;
+  if (list === null) throw new Error(unavailable);
+  return list;
+};
+
 function createFakeSystemAndProvidersSdk(state: FakeHostState) {
   return {
     system: {
       config: async () => ({ primaryHostId: SERVER_HOST }) as never,
-      providerStates: async (args?: { hostId?: string; providerId?: string }) => {
-        const { hostId, providerId } = args ?? {};
+      providerStates: async ({
+        hostId,
+        providerId,
+      }: { hostId?: string; providerId?: string } = {}) => {
         state.providerStates.reads.push({ hostId, providerId });
         await state.providerStates.hold;
-        const list =
-          hostId !== undefined && Object.hasOwn(state.providerStates.byHost, hostId)
-            ? (state.providerStates.byHost[hostId] ?? null)
-            : state.providerStates.value;
-        if (list === null) throw new Error("provider states unavailable");
+        const list = pickByHost(state.providerStates, hostId, "provider states unavailable");
         const disabled = disabledProviderIds(state);
         return {
           providers: list
@@ -868,14 +877,9 @@ function createFakeSystemAndProvidersSdk(state: FakeHostState) {
           info: null,
         })) as never;
       },
-      list: async (args?: { hostId?: string }) => {
-        const hostId = args?.hostId;
+      list: async ({ hostId }: { hostId?: string } = {}) => {
         state.providerList.reads.push(hostId);
-        const list =
-          hostId !== undefined && Object.hasOwn(state.providerList.byHost, hostId)
-            ? (state.providerList.byHost[hostId] ?? null)
-            : state.providerList.value;
-        if (list === null) throw new Error("provider list unavailable");
+        const list = pickByHost(state.providerList, hostId, "provider list unavailable");
         const disabled = disabledProviderIds(state);
         return list
           .filter((provider) => !disabled.has(provider.id))
@@ -1658,17 +1662,21 @@ export async function captainSession(
       ...(cwd !== undefined ? { cwd } : {}),
     });
   const as = (argv: string[]) => run(argv, captainId);
+  const asJson = async <T = CliJson>(argv: string[], threadId = captainId) => {
+    const result = await run(argv.includes("--json") ? argv : [...argv, "--json"], threadId);
+    return { result, json: parseCliJson<T>(result.stdout) };
+  };
   const rpc = <T = unknown>(method: string, input: unknown = {}) =>
     host.callRpc(method, input) as Promise<T>;
   const dispatch = async (key: string, role = "Implement", extra: string[] = []) => {
-    const result = await as(["dispatch", key, "--role", role, ...extra, "--json"]);
+    const { result, json } = await asJson(["dispatch", key, "--role", role, ...extra]);
     if (result.exitCode !== 0) throw new Error(`dispatch failed: ${result.stdout}${result.stderr}`);
-    const thread = String(parseCliJson(result.stdout).results[0]?.["thread"] ?? "");
+    const thread = String(json.results[0]?.["thread"] ?? "");
     if (!thread) throw new Error(`dispatch returned no thread: ${result.stdout}`);
     return thread;
   };
   const invalidations = () => host.rpcInvalidations().flat();
-  return { host, captainId, run, as, rpc, dispatch, invalidations };
+  return { host, captainId, run, as, asJson, rpc, dispatch, invalidations };
 }
 
 export const lastCrew = (host: CaptainHost) =>

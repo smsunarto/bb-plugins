@@ -9,7 +9,6 @@ import {
   crewSpawns,
   lastCrew,
   MAC_HOST,
-  newCaptain,
   parseCliJson,
   SERVER_HOST,
   type CaptainHost,
@@ -141,59 +140,54 @@ describe("crew seed prompt and title", () => {
 
 describe("presetSpawnEnvironment host and worktree selection", () => {
   const MAC_ONLY = [{ hostId: MAC_HOST, isDefault: true }];
+  const worktreeDefaults = (baseBranch: string | null = null) => ({
+    machineId: null,
+    environmentKind: "new-worktree" as const,
+    baseBranch,
+  });
+  const projectDefaults = {
+    machineId: null,
+    environmentKind: "project-default" as const,
+    baseBranch: null,
+  };
+  const wtEnv = (
+    hostId: string,
+    baseBranch: { kind: "default" } | { kind: "named"; name: string } = { kind: "default" },
+  ) => ({
+    type: "host",
+    hostId,
+    workspace: { type: "managed-worktree", baseBranch },
+  });
 
   test.each([
     {
       name: "a worktree role for a project that only lives on a Mac",
       sources: MAC_ONLY,
       kind: "standard" as const,
-      defaults: { machineId: null, environmentKind: "new-worktree" as const, baseBranch: null },
-      environment: {
-        type: "host",
-        hostId: MAC_HOST,
-        workspace: { type: "managed-worktree", baseBranch: { kind: "default" } },
-      },
+      defaults: worktreeDefaults(),
+      environment: wtEnv(MAC_HOST),
     },
     {
       name: "a worktree role with a base branch",
       sources: MAC_ONLY,
       kind: "standard" as const,
-      defaults: {
-        machineId: null,
-        environmentKind: "new-worktree" as const,
-        baseBranch: "release/next",
-      },
-      environment: {
-        type: "host",
-        hostId: MAC_HOST,
-        workspace: {
-          type: "managed-worktree",
-          baseBranch: { kind: "named", name: "release/next" },
-        },
-      },
+      defaults: worktreeDefaults("release/next"),
+      environment: wtEnv(MAC_HOST, { kind: "named", name: "release/next" }),
     },
     {
       name: "a project-default role for a project that only lives on a Mac",
       sources: MAC_ONLY,
       kind: "standard" as const,
-      defaults: { machineId: null, environmentKind: "project-default" as const, baseBranch: null },
-      environment: {
-        type: "host",
-        hostId: MAC_HOST,
-        workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "main" } },
-      },
+      defaults: projectDefaults,
+      environment: wtEnv(MAC_HOST, { kind: "named", name: "main" }),
     },
     {
       name: "a project-default role for a Mac-only folder that is not a git checkout",
       sources: MAC_ONLY,
       kind: "standard" as const,
       defaultBranch: null,
-      defaults: { machineId: null, environmentKind: "project-default" as const, baseBranch: null },
-      environment: {
-        type: "host",
-        hostId: MAC_HOST,
-        workspace: { type: "unmanaged", path: null },
-      },
+      defaults: projectDefaults,
+      environment: { type: "host", hostId: MAC_HOST, workspace: { type: "unmanaged", path: null } },
     },
     {
       name: "a worktree role whose project defaults to the Mac but also lives on the server",
@@ -202,12 +196,8 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
         { hostId: MAC_HOST, isDefault: true },
       ],
       kind: "standard" as const,
-      defaults: { machineId: null, environmentKind: "new-worktree" as const, baseBranch: null },
-      environment: {
-        type: "host",
-        hostId: MAC_HOST,
-        workspace: { type: "managed-worktree", baseBranch: { kind: "default" } },
-      },
+      defaults: worktreeDefaults(),
+      environment: wtEnv(MAC_HOST),
     },
     {
       name: "a worktree role whose default machine is offline but which also lives on the server",
@@ -217,12 +207,8 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
       ],
       kind: "standard" as const,
       macConnected: false,
-      defaults: { machineId: null, environmentKind: "new-worktree" as const, baseBranch: null },
-      environment: {
-        type: "host",
-        hostId: SERVER_HOST,
-        workspace: { type: "managed-worktree", baseBranch: { kind: "default" } },
-      },
+      defaults: worktreeDefaults(),
+      environment: wtEnv(SERVER_HOST),
     },
     {
       name: "a project-default role whose project defaults to the server's machine",
@@ -231,14 +217,14 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
         { hostId: SERVER_HOST, isDefault: true },
       ],
       kind: "standard" as const,
-      defaults: { machineId: null, environmentKind: "project-default" as const, baseBranch: null },
+      defaults: projectDefaults,
       environment: { type: "project-default" },
     },
     {
       name: "a project-default role for the personal project",
       sources: [],
       kind: "personal" as const,
-      defaults: { machineId: null, environmentKind: "project-default" as const, baseBranch: null },
+      defaults: projectDefaults,
       environment: { type: "project-default" },
     },
   ])(
@@ -250,8 +236,9 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
       host.projectKinds.set("proj_plugins", kind);
       if (defaultBranch !== undefined) host.projectBranches.set("proj_plugins", defaultBranch);
 
-      const resolved = await presetSpawnEnvironment(host.bb, defaults, "proj_plugins", undefined);
-      expect(resolved).toEqual(environment);
+      expect(await presetSpawnEnvironment(host.bb, defaults, "proj_plugins", undefined)).toEqual(
+        environment,
+      );
     },
   );
 
@@ -259,65 +246,43 @@ describe("presetSpawnEnvironment host and worktree selection", () => {
     const host = await captainHost();
     const callsBefore = host.harness.inspection.sdk.callsTo("system.config").length;
 
-    const resolved = await presetSpawnEnvironment(
-      host.bb,
-      { machineId: null, environmentKind: "project-default", baseBranch: null },
-      "proj_plugins",
-      "scott/captain",
-    );
-
-    expect(resolved).toEqual({
-      type: "host",
-      hostId: SERVER_HOST,
-      workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "scott/captain" } },
-    });
+    expect(
+      await presetSpawnEnvironment(host.bb, projectDefaults, "proj_plugins", "scott/captain"),
+    ).toEqual(wtEnv(SERVER_HOST, { kind: "named", name: "scott/captain" }));
     expect(host.harness.inspection.sdk.callsTo("system.config")).toHaveLength(callsBefore);
   });
 
   test("names the project when it has no source folder or no connected machine", async () => {
     const host = await captainHost();
-    host.projectSources.set("proj_plugins", []);
-    await expect(
-      presetSpawnEnvironment(
-        host.bb,
-        { machineId: null, environmentKind: "new-worktree", baseBranch: null },
-        "proj_plugins",
-        undefined,
-      ),
-    ).rejects.toMatchObject({
-      code: "spawn_target_invalid",
-      message: 'bb project "proj_plugins" has no source folder on any machine',
-    });
-
-    host.projectSources.set("proj_plugins", [{ hostId: MAC_HOST, isDefault: true }]);
-    await expect(
-      presetSpawnEnvironment(
-        host.bb,
-        { machineId: null, environmentKind: "new-worktree", baseBranch: null },
-        "proj_plugins",
-        undefined,
-      ),
-    ).rejects.toMatchObject({
-      code: "spawn_target_invalid",
-      message:
+    for (const [sources, message] of [
+      [[], 'bb project "proj_plugins" has no source folder on any machine'],
+      [
+        MAC_ONLY,
         'bb project "proj_plugins" has no source folder on a connected machine; it lives on Local Mac',
-    });
+      ],
+    ] as const) {
+      host.projectSources.set("proj_plugins", [...sources]);
+      await expect(
+        presetSpawnEnvironment(host.bb, worktreeDefaults(), "proj_plugins", undefined),
+      ).rejects.toMatchObject({ code: "spawn_target_invalid", message });
+    }
   });
 });
 
 describe("dispatch direct spawn parity and user preset settings", () => {
   test("honors user-edited Implement preset machine, permission mode, base branch, instructions, subtasks, attachments, comments, and serviceTier with zero delegate calls", async () => {
-    const host = await captainHost();
+    const { host, captainId, asJson, rpc } = await captainSession();
     host.connectedHosts.add(MAC_HOST);
-    const captainId = await newCaptain(host);
     const implement = host.tasks.presets.find((preset) => preset.name === "Implement");
     if (implement !== undefined) {
-      implement["machineId"] = MAC_HOST;
-      implement["permissionMode"] = "accept-edits";
-      implement["baseBranch"] = "release/next";
-      implement["instructions"] = "Prefer focused changes.";
+      Object.assign(implement, {
+        machineId: MAC_HOST,
+        permissionMode: "accept-edits",
+        baseBranch: "release/next",
+        instructions: "Prefer focused changes.",
+      });
     }
-    await host.harness.behavior.callRpc("setLadder", {
+    await rpc("setLadder", {
       role: "implement",
       rungs: [
         {
@@ -338,11 +303,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       status: "in_progress",
       parentTaskId: task.id,
     });
-    // Unrelated root task: must be excluded by parentTaskId filtering.
-    host.addTask("BBPLUGINS-99", {
-      title: "Unrelated root task",
-      status: "todo",
-    });
+    host.addTask("BBPLUGINS-99", { title: "Unrelated root task", status: "todo" });
     host.tasks.attachments.set(task.id, [
       { id: "01JATT00000000000000000001", fileName: "spec.md" },
     ]);
@@ -368,14 +329,9 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     }
     host.tasks.calls.length = 0;
 
-    const result = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
-
+    const { result, json } = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
     expect(result.exitCode).toBe(0);
-    const body = JSON.parse(result.stdout) as { results: Record<string, unknown>[] };
-    const threadId = String(body.results[0]?.["thread"]);
+    const threadId = String(json.results[0]?.["thread"]);
     expect(
       host.tasks.calls.filter((call) =>
         ["delegate", "createPreset", "updatePreset"].includes(call.method),
@@ -406,22 +362,25 @@ describe("dispatch direct spawn parity and user preset settings", () => {
       originPluginId: "captain",
     });
     const prompt = String(crewSpawn?.["prompt"] ?? "");
-    expect(prompt).toContain("# BBPLUGINS-1 · Port crew spawning");
-    expect(prompt).toContain("Move spawning into Captain.");
-    expect(prompt).toContain("- Name: bb-plugins\n- Linked bb project: proj_plugins");
-    expect(prompt).toContain("- BBPLUGINS-2 · Port seed prompt (in_progress)");
+    for (const piece of [
+      "# BBPLUGINS-1 · Port crew spawning",
+      "Move spawning into Captain.",
+      "- Name: bb-plugins\n- Linked bb project: proj_plugins",
+      "- BBPLUGINS-2 · Port seed prompt (in_progress)",
+      "spec.md · 01JATT00000000000000000001",
+      "diagram.png · 01JATT00000000000000000002",
+      "### Worker · agent · 2026-07-15T17:02:00.000Z\n\nComment 2",
+      "### Worker · agent · 2026-07-15T17:06:00.000Z\n\nComment 6",
+      "## Report-back contract",
+      "bb captain report <key> --body-file",
+      "## Preset instructions\n\nPrefer focused changes.",
+      "## Additional instructions\n\n# Role: Implement",
+    ]) {
+      expect(prompt).toContain(piece);
+    }
     expect(prompt).not.toContain("BBPLUGINS-99");
-    expect(prompt).toContain("spec.md · 01JATT00000000000000000001");
-    expect(prompt).toContain("diagram.png · 01JATT00000000000000000002");
-    expect(prompt.match(/01JATT00000000000000000001/gu)).toHaveLength(2);
     expect(prompt).not.toContain("Comment 1");
-    expect(prompt).toContain("### Worker · agent · 2026-07-15T17:02:00.000Z\n\nComment 2");
-    expect(prompt).toContain("### Worker · agent · 2026-07-15T17:06:00.000Z\n\nComment 6");
-    expect(prompt).toContain("## Report-back contract");
-    expect(prompt).toContain("bb captain report <key> --body-file");
-    expect(prompt).toContain("## Preset instructions\n\nPrefer focused changes.");
-    expect(prompt).toContain("## Additional instructions\n\n# Role: Implement");
-
+    expect(prompt.match(/01JATT00000000000000000001/gu)).toHaveLength(2);
     expect(host.tasks.taskThreads).toContainEqual(
       expect.objectContaining({
         taskId: task.id,
@@ -434,15 +393,19 @@ describe("dispatch direct spawn parity and user preset settings", () => {
   });
 
   test("preserves in_review status when dispatching Review on an in_review task", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
+    const { host, as } = await captainSession();
     const task = host.addTask("BBPLUGINS-1", { title: "Review ready task", status: "in_review" });
     host.tasks.calls.length = 0;
 
-    const result = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Review", "--base-branch", "feat/one", "--json"],
-      { threadId: captainId },
-    );
+    const result = await as([
+      "dispatch",
+      "BBPLUGINS-1",
+      "--role",
+      "Review",
+      "--base-branch",
+      "feat/one",
+      "--json",
+    ]);
 
     expect(result.exitCode).toBe(0);
     expect(task.status).toBe("in_review");
@@ -450,64 +413,47 @@ describe("dispatch direct spawn parity and user preset settings", () => {
   });
 
   test("maps spawn target errors with host display name (MAC_HOST -> Local Mac) while passing 400 invalid_request through", async () => {
-    const host = await captainHost();
+    const { host, asJson } = await captainSession({
+      tasks: [{ key: "BBPLUGINS-1", title: "Check spawn errors" }],
+    });
     host.connectedHosts.add(MAC_HOST);
-    const captainId = await newCaptain(host);
     const implement = host.tasks.presets.find((preset) => preset.name === "Implement");
     if (implement !== undefined) implement["machineId"] = MAC_HOST;
-    host.addTask("BBPLUGINS-1", { title: "Check spawn errors" });
-
     host.spawn.mode = "refuse";
-    host.spawn.error = Object.assign(new Error("HTTP 409: Host is not connected"), {
-      code: "host_unavailable",
-      status: 409,
-    });
-    const targetFail = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
-    expect(targetFail.exitCode).toBe(1);
-    expect(JSON.parse(targetFail.stdout).results[0]).toMatchObject({
-      state: "failed",
-      blockers: [
-        expect.objectContaining({
-          reason:
-            "Could not create a worktree on Local Mac from the default branch: Host is not connected",
-        }),
-      ],
-    });
 
     const badModel =
       'HTTP 400: Model "claude-opus-5-5" is not available in this thread\'s claude-code model catalog.';
-    host.spawn.error = Object.assign(new Error(badModel), {
-      code: "invalid_request",
-      status: 400,
-    });
-    const modelFail = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
-    expect(modelFail.exitCode).toBe(1);
-    expect(JSON.parse(modelFail.stdout).results[0]).toMatchObject({
-      state: "failed",
-      blockers: [expect.objectContaining({ reason: badModel })],
-    });
+    for (const [error, reason] of [
+      [
+        Object.assign(new Error("HTTP 409: Host is not connected"), {
+          code: "host_unavailable",
+          status: 409,
+        }),
+        "Could not create a worktree on Local Mac from the default branch: Host is not connected",
+      ],
+      [Object.assign(new Error(badModel), { code: "invalid_request", status: 400 }), badModel],
+    ] as const) {
+      host.spawn.error = error;
+      const { result, json } = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
+      expect(result.exitCode).toBe(1);
+      expect(json.results[0]).toMatchObject({
+        state: "failed",
+        blockers: [expect.objectContaining({ reason })],
+      });
+    }
   });
 
   test("fails cleanly before spawning when the Tasks project is not linked to a bb project", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
+    const { host, asJson } = await captainSession({
+      tasks: [{ key: "BBPLUGINS-1", title: "Unlinked project" }],
+    });
     const project = host.tasks.projects.find((entry) => entry.prefix === "BBPLUGINS");
     if (project !== undefined) project.linkedBbProjectId = null;
-    host.addTask("BBPLUGINS-1", { title: "Unlinked project" });
 
-    const result = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
+    const { result, json } = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
 
     expect(result.exitCode).toBe(1);
-    expect(JSON.parse(result.stdout).results[0]).toMatchObject({
+    expect(json.results[0]).toMatchObject({
       state: "failed",
       blockers: [
         expect.objectContaining({
@@ -519,15 +465,12 @@ describe("dispatch direct spawn parity and user preset settings", () => {
   });
 
   test("spawns from Captain ROLE_SPECS even when Tasks has no Implement preset", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host);
+    const { host, as } = await captainSession({
+      tasks: [{ key: "BBPLUGINS-1", title: "No Tasks preset" }],
+    });
     host.tasks.presets = host.tasks.presets.filter((preset) => preset.name !== "Implement");
-    host.addTask("BBPLUGINS-1", { title: "No Tasks preset" });
 
-    const result = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
+    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
 
     expect(result.exitCode).toBe(0);
     expect(crewSpawns(host)).toEqual([
@@ -709,41 +652,40 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
   });
 
   test("H2: presetSpawnEnvironment / SDK failures return per-unit failed results and do not re-read cached CheckReader nulls", async () => {
-    const { host, as } = await captainSession({
+    const { host, asJson } = await captainSession({
       tasks: [{ key: "BBPLUGINS-1", title: "Projects get fails" }],
     });
     host.sdkFailing.add("projects.get");
 
-    const result = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
+    const { result, json } = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
     expect(result.exitCode).toBe(1);
-    expect(parseCliJson(result.stdout).results[0]).toMatchObject({ state: "failed" });
+    expect(json.results[0]).toMatchObject({ state: "failed" });
     expect(host.sdkReads.projectsGet).toBe(1);
   });
 
   test("H2: multi-task dispatch keeps a started sibling when another unit fails in presetSpawnEnvironment", async () => {
-    const host = await captainHost();
+    const { host, asJson } = await captainSession({
+      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins", "--repo", "rampage"],
+      tasks: [
+        { key: "BBPLUGINS-1", title: "Succeeds on server" },
+        { key: "RAMPAGE-1", title: "Fails branches on Mac" },
+      ],
+    });
     host.connectedHosts.add(MAC_HOST);
-    const captainId = await newCaptain(host, [
-      "--name",
-      "Plugins",
-      "--repo",
-      "bb-plugins",
-      "--repo",
-      "rampage",
-    ]);
     const implement = host.tasks.presets.find((preset) => preset.name === "Implement");
     if (implement !== undefined) implement["environmentKind"] = "project-default";
     host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
     host.sdkFailing.add("projects.branches");
-    host.addTask("BBPLUGINS-1", { title: "Succeeds on server" });
-    host.addTask("RAMPAGE-1", { title: "Fails branches on Mac" });
 
-    const result = await host.harness.behavior.runCli(
-      ["dispatch", "BBPLUGINS-1", "RAMPAGE-1", "--role", "Implement", "--json"],
-      { threadId: captainId },
-    );
+    const { result, json } = await asJson([
+      "dispatch",
+      "BBPLUGINS-1",
+      "RAMPAGE-1",
+      "--role",
+      "Implement",
+    ]);
     expect(result.exitCode).toBe(3);
-    expect(parseCliJson(result.stdout).results).toEqual([
+    expect(json.results).toEqual([
       expect.objectContaining({ id: "BBPLUGINS-1", state: "started" }),
       expect.objectContaining({
         id: "RAMPAGE-1",
@@ -836,7 +778,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
   });
 
   test("M4: fallback and dispatch refuse tasks whose Tasks project or linkedBbProjectId is outside captain.repos", async () => {
-    const { host, captainId, as, rpc } = await captainSession();
+    const { host, captainId, asJson, rpc } = await captainSession();
     host.tasks.projects.push({
       id: "tproj_other",
       name: "Other Repo",
@@ -876,9 +818,9 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     const pluginsProject = host.tasks.projects.find((entry) => entry.prefix === "BBPLUGINS");
     if (pluginsProject !== undefined) pluginsProject.linkedBbProjectId = "proj_other";
     host.addTask("BBPLUGINS-1", { title: "Relinked to foreign bb project" });
-    const dispatchResult = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    expect(dispatchResult.exitCode).toBe(1);
-    expect(parseCliJson(dispatchResult.stdout).results[0]).toMatchObject({ state: "failed" });
+    const { result, json } = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
+    expect(result.exitCode).toBe(1);
+    expect(json.results[0]).toMatchObject({ state: "failed" });
     expect(crewSpawns(host)).toHaveLength(0);
   });
 
@@ -1110,12 +1052,12 @@ describe("BBP-168 review round 3 regressions", () => {
   }
 
   test("R3-A (M1): a crew thread detached in Tasks stays detached and dispatch starts a new one", async () => {
-    const { host, as, task, crew1 } = await dispatched();
+    const { host, asJson, task, crew1 } = await dispatched();
     host.tasks.taskThreads = host.tasks.taskThreads.filter((row) => row.threadId !== crew1);
     await host.server.check.pass();
     expect(isAttached(host, task.id, crew1)).toBe(false);
-    const again = await as(["dispatch", "BBPLUGINS-1", "--role", "Implement", "--json"]);
-    expect(parseCliJson(again.stdout).results[0]?.["state"]).toBe("started");
+    const { json } = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
+    expect(json.results[0]?.["state"]).toBe("started");
     expect(crewSpawns(host)).toHaveLength(2);
   });
 
@@ -1159,7 +1101,7 @@ describe("BBP-168 review round 3 regressions", () => {
   });
 
   test("R3-E: a check pass inside threads.spawn (before dispatch attaches) converges to one thread and one row", async () => {
-    const { host, as } = await captainSession();
+    const { host, asJson } = await captainSession();
     const task = host.addTask("BBPLUGINS-1", { title: "Race", status: "todo" });
     let raced = false;
     host.spawn.onSpawn = async () => {
@@ -1167,17 +1109,16 @@ describe("BBP-168 review round 3 regressions", () => {
       raced = true;
       await host.server.check.pass();
     };
-    const res = await as([
+    const { result, json } = await asJson([
       "dispatch",
       "BBPLUGINS-1",
       "--role",
       "Implement",
       "--base-branch",
       "feat/x",
-      "--json",
     ]);
-    const out = parseCliJson(res.stdout).results[0]!;
-    expect(res.exitCode).toBe(0);
+    const out = json.results[0]!;
+    expect(result.exitCode).toBe(0);
     expect(out["state"]).toBe("started");
     expect(crewSpawns(host)).toHaveLength(1);
     expect(host.tasks.taskThreads.filter((row) => row.taskId === task.id)).toHaveLength(1);
@@ -1307,17 +1248,16 @@ describe("BBP-168 review round 3 regressions", () => {
     const crew1 = await s1.dispatch("BBPLUGINS-1");
     const prevMeta = structuredClone(s1.host.metadata.get(`${crew1} captain`));
 
-    const failedMeta = await s1.as([
+    const { result: failedMeta, json } = await s1.asJson([
       "dispatch",
       "BBPLUGINS-2",
       "--role",
       "Review",
       "--thread",
       crew1,
-      "--json",
     ]);
     expect(failedMeta.exitCode).toBe(1);
-    expect(parseCliJson(failedMeta.stdout).results[0]).toMatchObject({
+    expect(json.results[0]).toMatchObject({
       state: "failed",
       blockers: [
         expect.objectContaining({
