@@ -12,6 +12,7 @@ import { makeChangeDetail, makeChangeRow, makeKey, mapKeys } from "../../test/bu
 import type { ChangeDetail, ChangeRow } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { requestPlace, resetPlaces, setPlace, useOpenReview } from "./open-review.ts";
+import { resetBulkRuns } from "./page/bulk-bar.tsx";
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 type ActionTab = {
@@ -76,7 +77,10 @@ const selectedTab = (slot: ReturnType<typeof render>) =>
   slot.getAllByRole("tab").find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
 
 beforeEach(() => resetPlaces());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetBulkRuns();
+});
 
 function Opener({ targets }: { targets: { label: string; key: ChangeKey; path?: string }[] }) {
   const openReview = useOpenReview("thread-a");
@@ -269,4 +273,140 @@ test("opened from the launcher with no Change, the tab points to Source Control"
       options: { tab: { id: "changes", context: { kind: "thread" }, availability: "fixed" } },
     },
   ]);
+});
+
+// BBP-364 round 6: a run belongs to the rail's scope, not to the bar that started it. A rail that
+// unmounts mid-run and mounts again shows the run, then its outcome, until Dismiss.
+test("a Close started on the rail shows its outcome after the tab closes and opens again", async () => {
+  const siblingDetail: ChangeDetail = {
+    ...detail,
+    row: {
+      ...row,
+      key: sibling,
+      title: "Top of stack review",
+      branch: "scott/panel-top",
+      number: 13,
+    },
+    head: "beef00",
+  };
+  const releases: (() => void)[] = [];
+  const writes: string[] = [];
+  const rpc: Partial<Handlers> = {
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, k === sibling ? siblingDetail : detail])),
+    stackSummary: () => null,
+    changeForgeAction: (input) => {
+      writes.push(input.key);
+      return new Promise((resolve) => {
+        releases.push(() => resolve({ status: "done" as const }));
+      });
+    },
+  };
+  const slot = render({ key }, "thread-a", rpc);
+  const rail = await slot.findByTestId("sc-rail-stack");
+  fireEvent.click(within(rail).getByTestId("sc-rail-stack-select"));
+  const trigger = within(rail).getByTestId("sc-bulk-actions");
+  act(() => {
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+  });
+  const close = await slot.findByTestId("sc-bulk-close", {}, { timeout: 4000 });
+  await waitFor(() => expect(close.getAttribute("data-disabled")).toBeNull());
+  act(() => {
+    close.focus();
+    fireEvent.keyDown(close, { key: "Enter" });
+  });
+  fireEvent.click(await slot.findByRole("button", { name: "Close 2" }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+
+  cleanup();
+  const again = render({ key }, "thread-a", rpc);
+  const back = await again.findByTestId("sc-rail-stack");
+  await waitFor(() => expect(within(back).getByTestId("sc-bulk-bar")).toBeTruthy());
+  act(() => {
+    for (const release of releases) release();
+  });
+  await waitFor(() =>
+    expect(within(back).getByTestId("sc-bulk-outcome").textContent).toMatch(/^Closed /),
+  );
+  fireEvent.click(again.getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(again.queryByTestId("sc-bulk-bar")).toBeNull());
+});
+
+// BBP-364 round 7: the rail's runs belong to the thread whose panel shows the review. Thread B,
+// reviewing the same change, never sees thread A's run or outcome, and its own Dismiss leaves
+// A's outcome alone. The write lock stays window-wide.
+test("thread B neither sees nor dismisses thread A's rail run on the same change", async () => {
+  const siblingDetail: ChangeDetail = {
+    ...detail,
+    row: {
+      ...row,
+      key: sibling,
+      title: "Top of stack review",
+      branch: "scott/panel-top",
+      number: 13,
+    },
+    head: "beef00",
+  };
+  const releases: (() => void)[] = [];
+  const writes: string[] = [];
+  const rpc: Partial<Handlers> = {
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(keys.map((k) => [k, k === sibling ? siblingDetail : detail])),
+    stackSummary: () => null,
+    changeForgeAction: (input) => {
+      writes.push(input.key);
+      return new Promise((resolve) => {
+        releases.push(() => resolve({ status: "done" as const }));
+      });
+    },
+  };
+  const a = render({ key }, "thread-a", rpc);
+  const b = render({ key }, "thread-b", rpc);
+  const railOf = async (slot: ReturnType<typeof render>) =>
+    within(await within(slot.container).findByTestId("sc-rail-stack"));
+  const closeFrom = async (rail: Awaited<ReturnType<typeof railOf>>) => {
+    fireEvent.click(rail.getByTestId("sc-rail-stack-select"));
+    const trigger = rail.getByTestId("sc-bulk-actions");
+    act(() => {
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+    });
+    const close = await within(document.body).findByTestId("sc-bulk-close", {}, { timeout: 4000 });
+    await waitFor(() => expect(close.getAttribute("data-disabled")).toBeNull());
+    act(() => {
+      close.focus();
+      fireEvent.keyDown(close, { key: "Enter" });
+    });
+    fireEvent.click(await rail.findByRole("button", { name: "Close 2" }));
+  };
+  const inA = await railOf(a);
+  const inB = await railOf(b);
+
+  await closeFrom(inA);
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(inA.getByTestId("sc-bulk-bar")).toBeTruthy();
+  expect(inB.queryByTestId("sc-bulk-bar")).toBeNull();
+  // B may select, but the one write lock is the window's: its Actions wait for A's run.
+  fireEvent.click(inB.getByTestId("sc-rail-stack-select"));
+  expect(inB.getByTestId("sc-bulk-actions")).toHaveProperty("disabled", true);
+  act(() => {
+    for (const release of releases.splice(0)) release();
+  });
+  await waitFor(() => expect(inA.getByTestId("sc-bulk-outcome").textContent).toMatch(/^Closed /));
+  expect(inB.queryByTestId("sc-bulk-outcome")).toBeNull();
+  expect(inB.queryByRole("button", { name: "Dismiss" })).toBeNull();
+
+  // B's own run and Dismiss leave A's outcome where it is.
+  fireEvent.click(inB.getByTestId("sc-bulk-clear"));
+  await waitFor(() => expect(inB.queryByTestId("sc-bulk-bar")).toBeNull());
+  await closeFrom(inB);
+  await waitFor(() => expect(writes).toHaveLength(4));
+  act(() => {
+    for (const release of releases.splice(0)) release();
+  });
+  await waitFor(() => expect(inB.getByTestId("sc-bulk-outcome").textContent).toMatch(/^Closed /));
+  fireEvent.click(inB.getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(inB.queryByTestId("sc-bulk-outcome")).toBeNull());
+  expect(inA.getByTestId("sc-bulk-outcome").textContent).toMatch(/^Closed /);
 });

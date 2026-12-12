@@ -85,6 +85,7 @@ import { RailSections } from "./rail.tsx";
 import { FocusContext, ReviewFocus } from "./review-focus.ts";
 import { ReviewSection } from "./review-section.tsx";
 import { StackOverview } from "./stack-overview.tsx";
+import { useScopePinned, useStackOverviewScope } from "./bulk-bar.tsx";
 import { StackStepper, StackStepperPlaceholder } from "./stack-stepper.tsx";
 import {
   Empty,
@@ -477,12 +478,17 @@ function ReviewTabs({
   /** The review controls at the row's end (board A). */
   children?: ReactNode;
 }) {
+  // A bulk run or outcome on the Stack tab keeps the tab reachable after its stack folds.
+  const stackPinned = useScopePinned(useStackOverviewScope(location.key));
+  const hasStack = stackCount >= 2;
   const tabs: { id: ReviewTab; label: string; count: number | null }[] = [
     { id: "overview", label: "Overview", count: null },
     { id: "files", label: "Files", count: files },
     { id: "commits", label: "Commits", count: null },
     { id: "conversation", label: "Conversation", count: null },
-    ...(stackCount >= 2 ? [{ id: "stack" as const, label: "Stack", count: stackCount }] : []),
+    ...(hasStack || stackPinned
+      ? [{ id: "stack" as const, label: "Stack", count: hasStack ? stackCount : null }]
+      : []),
   ];
   return (
     <Tabs
@@ -718,6 +724,8 @@ function TabBody({
 }) {
   const { key, tab } = location;
   const { revision } = detail;
+  // A bulk action's question, run or outcome keeps the Stack tab up after its stack folds.
+  const overviewPinned = useScopePinned(useStackOverviewScope(key));
   const hasStack = Boolean(detail.stack && detail.stack.length >= 2);
   const floatingBar =
     bar && tab !== "overview" ? (
@@ -729,13 +737,14 @@ function TabBody({
     tab === "overview" && detail.row.number !== null ? (
       <PullRequestDescription changeKey={key} />
     ) : null;
-  if (tab === "stack" && hasStack)
+  if (tab === "stack" && (hasStack || overviewPinned))
     return (
       <StackOverview
         detail={detail}
         summary={stackSummary}
         targetTab={lastContentTab}
         go={go}
+        selectable
         bar={floatingBar}
       />
     );
@@ -756,6 +765,7 @@ function TabBody({
           summary={stackSummary}
           targetTab={lastContentTab}
           go={go}
+          selectable={false}
           bar={floatingBar}
         />
       );

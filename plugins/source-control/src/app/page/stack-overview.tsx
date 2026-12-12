@@ -7,7 +7,7 @@ import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent, CardHeader } from "@bb-plugins/ui/card";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { memo, useMemo, useRef, type ReactNode } from "react";
+import { memo, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 import {
   addCategoryCounts,
   emptyCategoryCounts,
@@ -29,7 +29,15 @@ import { cx, plural } from "../format.ts";
 import { COARSE_ROW_CLASS, COARSE_TARGET_CLASS, SECTION_LABEL_CLASS } from "../ui.tsx";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
-import { BulkBar, RowCheck, SelectLink, useStackSelection } from "./bulk-bar.tsx";
+import {
+  BulkBar,
+  openStackKeys,
+  RowCheck,
+  SelectLink,
+  useStackOverviewScope,
+  useSelectionKeys,
+  useStackSelection,
+} from "./bulk-bar.tsx";
 import { StackIcon } from "./icons.tsx";
 import { StateBadge } from "./rail.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
@@ -174,6 +182,7 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
   selecting,
   onOpen,
   onCheck,
+  onKey,
 }: {
   branch: StackBranchSummary;
   stepNumber: number;
@@ -182,6 +191,7 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
   selecting: boolean;
   onOpen: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
+  onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
 }) {
   const reviewed = isBranchReviewed(branch);
   const progress = branchProgressMeta(branch, reviewed);
@@ -213,6 +223,7 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
             onCheck(branch.key, event.shiftKey);
           else onOpen(branch.key);
         }}
+        onKeyDown={(event) => onKey(event, branch.key)}
         className={cx(
           "flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border border-solid px-3 py-2.5 text-start transition-colors hover:bg-surface-raised",
           COARSE_ROW_CLASS,
@@ -272,8 +283,10 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
         <RowCheck
           rowKey={branch.key}
           checked={checked}
+          selecting={selecting}
           label={`Select ${branch.number !== null ? `#${branch.number} ` : ""}${branch.branch}`}
           onCheck={onCheck}
+          onKey={onKey}
           className="absolute top-3 left-3.5"
         />
       ) : null}
@@ -281,17 +294,26 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
   );
 });
 
+/** A read-only overview's rows take no selection keys. */
+const ignoreKey = () => {};
+
 export const StackOverview = memo(function StackOverview({
   detail,
   summary,
   targetTab,
   go,
+  selectable,
   lead,
   bar,
 }: {
   detail: Ready;
   summary: StackSummary | null;
   targetTab: Exclude<ReviewTab, "stack">;
+  /**
+   * Whether the overview offers Select and bulk actions: only the explicit Stack tab does. The
+   * overview Overview or Files shows while a wrapper has no revision is for reading.
+   */
+  selectable: boolean;
   go: Go;
   lead?: ReactNode;
   bar?: ReactNode;
@@ -324,9 +346,13 @@ export const StackOverview = memo(function StackOverview({
     go({ key, tab: targetTab }, { inPlace: true });
   };
   const branchKeys = useMemo(() => branches.map((branch) => branch.key), [branches]);
-  const selection = useStackSelection(branchKeys);
+  const openKeys = useMemo(() => openStackKeys(branches), [branches]);
+  const scope = useStackOverviewScope(detail.row.key);
+  const selection = useStackSelection(branchKeys, scope);
+  const onKey = useSelectionKeys(selection);
   const listRoot = useRef<HTMLElement>(null);
-  useEscapeLayer(listRoot, selection.clear, { open: selection.selecting });
+  // A read-only overview neither shows a selection nor clears one.
+  useEscapeLayer(listRoot, selection.clear, { open: selectable && selection.selecting });
 
   return (
     <ReviewScroller
@@ -390,7 +416,13 @@ export const StackOverview = memo(function StackOverview({
               <span className="hidden shrink-0 text-xs whitespace-nowrap text-(--tertiary-foreground) @md:inline">
                 Use [ and ] to step
               </span>
-              <SelectLink selection={selection} testId="sc-stack-overview-select" />
+              {selectable ? (
+                <SelectLink
+                  selection={selection}
+                  open={openKeys}
+                  testId="sc-stack-overview-select"
+                />
+              ) : null}
             </div>
           </div>
           <ol className="m-0 flex min-w-0 list-none flex-col gap-1.5 p-0">
@@ -399,15 +431,16 @@ export const StackOverview = memo(function StackOverview({
                 key={branch.key}
                 branch={branch}
                 stepNumber={index + 1}
-                checked={selection.selected.has(branch.key)}
-                selecting={selection.selecting}
+                checked={selectable && selection.selected.has(branch.key)}
+                selecting={selectable && selection.selecting}
                 onOpen={openBranch}
-                onCheck={selection.check}
+                onCheck={selectable ? selection.check : openBranch}
+                onKey={selectable ? onKey : ignoreKey}
               />
             ))}
           </ol>
-          {selection.selecting ? (
-            <BulkBar selection={selection} variant="inline" className="items-start" />
+          {selectable && selection.open ? (
+            <BulkBar selection={selection} variant="inline" scope={scope} className="items-start" />
           ) : null}
         </section>
       </div>

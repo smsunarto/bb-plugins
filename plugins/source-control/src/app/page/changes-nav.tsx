@@ -18,6 +18,7 @@ import { describeProblem, folderName, readAgo, type Problem } from "../../core/c
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   lineTone,
+  type ChangeRow,
   parseReviewPath,
   type CheckoutProblem,
   type Filter,
@@ -44,7 +45,15 @@ import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { useEscapeLayer } from "../escape.ts";
 import { INLINE_HIT_CLASS, RETRY_ROW_CLASS, RelativeAge, RetryButton, TEXT_LINK } from "../ui.tsx";
-import { BulkBar, RowCheck, useBulkSelection, type BulkSelection } from "./bulk-bar.tsx";
+import {
+  BulkBar,
+  RowCheck,
+  useBulkSelection,
+  CHANGES_LIST_SCOPE,
+  useLongPress,
+  useSelectionKeys,
+  type BulkSelection,
+} from "./bulk-bar.tsx";
 import { useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
@@ -203,6 +212,7 @@ const ChangeRowView = memo(function ChangeRowView({
   onSelect,
   onCheck,
   onKey,
+  onPress,
 }: {
   row: NavRow;
   selected: boolean;
@@ -218,8 +228,11 @@ const ChangeRowView = memo(function ChangeRowView({
   onSelect: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
   onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
+  /** A long press on a touch screen: Select turns on with this row checked. */
+  onPress: (key: ChangeKey) => void;
 }) {
   const phone = variant === "phone";
+  const longPress = useLongPress(row.key, onPress);
   const hosts = row.hosts.map((id) => hostNames.get(id) ?? id);
   const tone = lineTone(row);
   const author = row.author ? (
@@ -244,7 +257,7 @@ const ChangeRowView = memo(function ChangeRowView({
         asChild
         size="row"
         className={cx(
-          "h-14 min-w-0 cursor-pointer flex-col justify-center gap-1",
+          "h-14 min-w-0 cursor-pointer flex-col justify-center gap-1 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
           checked && "bg-state-active hover:bg-state-active",
         )}
       >
@@ -256,6 +269,7 @@ const ChangeRowView = memo(function ChangeRowView({
           aria-current={selected ? "page" : undefined}
           onClick={onClick}
           onKeyDown={(event) => onKey(event, row.key)}
+          {...longPress}
         >
           <span className="flex w-full min-w-0 shrink-0 items-start gap-2">
             <span
@@ -322,8 +336,10 @@ const ChangeRowView = memo(function ChangeRowView({
       <RowCheck
         rowKey={row.key}
         checked={checked}
+        selecting={selecting}
         label={`Select ${row.number !== null ? `#${row.number} ` : ""}${row.title}`}
         onCheck={onCheck}
+        onKey={onKey}
         className={cx("absolute top-2 left-2", ROW_CHECK[`${selecting}`])}
       />
     </div>
@@ -342,6 +358,7 @@ type ItemProps = {
   onSelect: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
   onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
+  onPress: (key: ChangeKey) => void;
 };
 
 const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
@@ -882,42 +899,23 @@ const PHONE_BAR_INSET =
 const DRAWER_BAR_INSET = "pb-[calc(0.5rem+var(--sidebar-list-bottom-inset,0px))]";
 
 /**
- * Keys on a focused row, as in Linear: X checks it, Cmd/Ctrl+A checks every row shown. Escape
- * clears through the nav's escape layer.
+ * The list's selection: ranges follow the rows shown. A filter or search only
+ * hides a selected Change; it drops out once no source lists it at all.
  */
-function selectionKeys(
-  event: KeyboardEvent<HTMLElement>,
-  key: ChangeKey,
-  check: BulkSelection["check"],
-  selectAll: () => void,
-) {
-  const letter = event.key.toLowerCase();
-  const command = event.metaKey || event.ctrlKey;
-  if (letter === "x" && !command && !event.altKey) {
-    event.preventDefault();
-    check(key, event.shiftKey);
-  } else if (letter === "a" && command) {
-    event.preventDefault();
-    selectAll();
-  }
-}
-
-/** The list's selection: ranges follow the rows shown, and a Change no longer listed drops out. */
-function useNavSelection(items: readonly Item[], shelves: readonly RepoShelf[]): BulkSelection {
+function useNavSelection(
+  items: readonly Item[],
+  rowSets: readonly (readonly ChangeRow[])[],
+): BulkSelection {
   const order = useMemo(
     () => items.flatMap((item) => (item.kind === "row" ? [item.key] : [])),
     [items],
   );
   const present = useMemo(() => {
     const keys = new Set<ChangeKey>();
-    for (const shelf of shelves)
-      for (const group of shelf.groups) {
-        if ("rows" in group) for (const row of group.rows) keys.add(row.key);
-        else keys.add(group.key);
-      }
+    for (const set of rowSets) for (const row of set) keys.add(row.key);
     return keys;
-  }, [shelves]);
-  return useBulkSelection(order, present);
+  }, [rowSets]);
+  return useBulkSelection(order, present, CHANGES_LIST_SCOPE);
 }
 
 /**
@@ -937,7 +935,7 @@ function ListEnd({
   drawer: boolean;
 }) {
   const footer = <SourcesFooter sources={sources} phone={phone} drawer={drawer} />;
-  if (!selection.selecting) return footer;
+  if (!selection.open) return footer;
   let inset = "pb-3";
   if (hasSourcesFooter(sources)) inset = "pb-2";
   else if (phone) inset = PHONE_BAR_INSET;
@@ -947,6 +945,7 @@ function ListEnd({
       <BulkBar
         selection={selection}
         variant="float"
+        scope={CHANGES_LIST_SCOPE}
         className={cx("pointer-events-none px-2 pt-2", inset)}
       />
       {footer}
@@ -1016,15 +1015,10 @@ export function ChangesList({
   const sizeOf = useCallback((index: number) => itemSize(items[index]!), [items]);
   const keyOf = useCallback((index: number) => items[index]!.key, [items]);
   const win = useListWindow({ count: items.length, sizeOf, keyOf, list });
-  const selection = useNavSelection(items, merged.shelves);
+  const selection = useNavSelection(items, sources.rowSets);
   const nav = useRef<HTMLElement>(null);
   useEscapeLayer(nav, selection.clear, { open: selection.selecting });
-  const { check, selectAll } = selection;
-  const onRowKey = useCallback(
-    (event: KeyboardEvent<HTMLElement>, key: ChangeKey) =>
-      selectionKeys(event, key, check, selectAll),
-    [check, selectAll],
-  );
+  const onRowKey = useSelectionKeys(selection);
 
   const render = (item: Item) => (
     <ItemView
@@ -1037,8 +1031,9 @@ export function ChangesList({
       hostNames={hostNames}
       dots={dots}
       onSelect={onSelect}
-      onCheck={check}
+      onCheck={selection.check}
       onKey={onRowKey}
+      onPress={selection.press}
     />
   );
 
@@ -1099,7 +1094,7 @@ export function ChangesList({
           scrolling ancestor, so the ref sits inside. */}
       <div
         data-testid="sc-nav-scroll"
-        className={scrollAreaClass(phone, drawer, footer || selection.selecting)}
+        className={scrollAreaClass(phone, drawer, footer || selection.open)}
       >
         <div ref={setList} className="pb-2">
           {body}

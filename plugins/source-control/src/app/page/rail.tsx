@@ -7,7 +7,7 @@ import {
   experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   describeProblem,
   type CheckRow,
@@ -39,7 +39,15 @@ import {
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { cn } from "@bb-plugins/ui/utils";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
-import { BulkBar, RowCheck, SelectLink, useStackSelection } from "./bulk-bar.tsx";
+import {
+  BulkBar,
+  openStackKeys,
+  RowCheck,
+  SelectLink,
+  useSelectionKeys,
+  useStackSelection,
+  useRailScope,
+} from "./bulk-bar.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
@@ -113,6 +121,7 @@ const StackRow = memo(function StackRow({
   selecting,
   onOpen,
   onCheck,
+  onKey,
 }: {
   entry: StackEntry;
   summary: StackBranchSummary | undefined;
@@ -121,6 +130,7 @@ const StackRow = memo(function StackRow({
   selecting: boolean;
   onOpen: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
+  onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
 }) {
   const meta = stackRowMeta(entry, summary);
   return (
@@ -129,8 +139,10 @@ const StackRow = memo(function StackRow({
         <RowCheck
           rowKey={entry.key}
           checked={checked}
+          selecting={selecting}
           label={`Select ${entry.number !== null ? `#${entry.number} ` : ""}${entry.branch}`}
           onCheck={onCheck}
+          onKey={onKey}
           className="mt-2.5 ms-1"
         />
       ) : null}
@@ -152,6 +164,7 @@ const StackRow = memo(function StackRow({
               onCheck(entry.key, event.shiftKey);
             else onOpen(entry.key);
           }}
+          onKeyDown={(event) => onKey(event, entry.key)}
         >
           <span className="flex w-full min-w-0 items-center gap-2">
             <span
@@ -222,10 +235,15 @@ function StackSection({
     return { done, total: walkable.length };
   }, [summary]);
   const stackKeys = useMemo(() => (detail.stack ?? []).map((entry) => entry.key), [detail.stack]);
-  const selection = useStackSelection(stackKeys);
+  const openKeys = useMemo(() => openStackKeys(detail.stack ?? []), [detail.stack]);
+  const scope = useRailScope(detail.row.key);
+  const selection = useStackSelection(stackKeys, scope);
+  const onKey = useSelectionKeys(selection);
   const root = useRef<HTMLElement>(null);
   useEscapeLayer(root, selection.clear, { open: selection.selecting });
-  if (!detail.stack || detail.stack.length < 2) return null;
+  const stack = detail.stack ?? [];
+  // A run's bar outlives the stack it acted on, so its outcome shows after the stack folds.
+  if (stack.length < 2 && !selection.open) return null;
   return (
     <section
       ref={root}
@@ -241,7 +259,7 @@ function StackSection({
           </h2>
         </div>
         <div className="flex shrink-0 items-center gap-3">
-          <SelectLink selection={selection} testId="sc-rail-stack-select" />
+          <SelectLink selection={selection} open={openKeys} testId="sc-rail-stack-select" />
           {onOverview ? (
             <Button
               type="button"
@@ -257,7 +275,7 @@ function StackSection({
         </div>
       </div>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
-        {detail.stack.map((entry) => (
+        {stack.map((entry) => (
           <StackRow
             key={entry.key}
             entry={entry}
@@ -266,11 +284,17 @@ function StackSection({
             selecting={selection.selecting}
             onOpen={onOpen}
             onCheck={selection.check}
+            onKey={onKey}
           />
         ))}
       </ol>
-      {selection.selecting ? (
-        <BulkBar selection={selection} variant="inline" className="items-start pt-2" />
+      {selection.open ? (
+        <BulkBar
+          selection={selection}
+          variant="inline"
+          scope={scope}
+          className="items-start pt-2"
+        />
       ) : null}
     </section>
   );
