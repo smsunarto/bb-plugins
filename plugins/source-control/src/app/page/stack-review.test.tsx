@@ -344,6 +344,9 @@ test("StackStepper steps in merge order with buttons and [ / ] shortcuts, and St
   );
 
   const stepper = await slot.findByTestId("sc-stack-stepper");
+  // The bar leads the page: above the header, which follows it.
+  const header = slot.getByTestId("sc-review-header");
+  expect(stepper.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(stepper).getByTestId("sc-stack-position").textContent).toContain("1 of 2");
   expect(within(stepper).getByTestId("sc-stack-prev").hasAttribute("disabled")).toBe(true);
   // Branch 01 is marked reviewed in makeStackSummary, so right button highlights "Next unreviewed".

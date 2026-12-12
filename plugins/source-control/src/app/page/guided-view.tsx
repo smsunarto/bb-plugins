@@ -34,6 +34,7 @@ import {
 import {
   CHANGED_GROUP,
   ENDED_SILENT,
+  GUIDE_RUNS_AT_ONCE,
   UNGUIDED_GROUP,
   resolveGuide,
   viewedAtHead,
@@ -192,9 +193,26 @@ type Status = {
   busy?: string;
   /** The text is the settled callout's, kept for its height: drawn dimmed and hidden from readers. */
   dim?: boolean;
+  /** A note that stays on one line, ending in an ellipsis with the whole text as its title. */
+  oneLine?: boolean;
 };
 
 const UNTIL = " Files are in path order until then.";
+/** Why a run has no thread yet: the server's limit, which starts runs in the order they were asked for. */
+const TURN = `bb writes ${GUIDE_RUNS_AT_ONCE} guides at a time, oldest first.`;
+
+/**
+ * A waiting run: behind others for a slot, or holding one while its thread
+ * starts. A server that does not say which is taken to be queueing it.
+ */
+function waitingText(view: GuideView): string {
+  const until = " Files stay in path order until it's written.";
+  if (view.queued === false)
+    return view.guide ? "Preparing to rewrite the guide…" : `Preparing the guide…${until}`;
+  return view.guide
+    ? `Waiting its turn to rewrite the guide: ${TURN}`
+    : `Waiting its turn: ${TURN}${until}`;
+}
 
 /** One plain sentence on the guide's state, and the action that moves it on; null when all is well. */
 function statusOf(
@@ -215,16 +233,21 @@ function statusOf(
   switch (view.phase) {
     case "waiting":
       return {
-        text: view.guide ? "Waiting to rewrite the guide." : `Waiting to write the guide.${UNTIL}`,
+        text: waitingText(view),
         action: null,
         label: "",
         warning: false,
+        oneLine: true,
       };
     case "writing":
       // A rewrite keeps the guide it replaces on show until the new one lands.
-      return view.guide
-        ? { text: "bb is rewriting the guide.", action: null, label: "", warning: false }
-        : { text: `bb is writing the guide.${UNTIL}`, action: null, label: "", warning: false };
+      return {
+        text: view.guide ? "bb is rewriting the guide." : `bb is writing the guide.${UNTIL}`,
+        action: null,
+        label: "",
+        warning: false,
+        oneLine: true,
+      };
     case "failed":
       return {
         title: "bb couldn't write the guide",
@@ -448,9 +471,12 @@ function GuideNote({ status, phase, rewrite, pending, onAct }: StatusProps) {
       data-phase={phase}
     >
       <p
+        title={status.oneLine ? status.text : undefined}
         className={cx(
-          // A reason can carry a long checkout path with no break opportunity.
-          "m-0 min-w-0 text-xs leading-4 [overflow-wrap:anywhere]",
+          "m-0 min-w-0 text-xs leading-4",
+          // A run's progress is a status line; a reason can carry a long checkout path with no
+          // break opportunity, so it wraps anywhere.
+          status.oneLine ? "truncate" : "[overflow-wrap:anywhere]",
           status.warning ? "text-warning" : "text-muted-foreground",
         )}
       >

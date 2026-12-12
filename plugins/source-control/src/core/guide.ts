@@ -56,6 +56,9 @@ export type Guide = z.infer<typeof guideSchema>;
 export const guideStateSchema = z.enum(["none", "running", "done", "failed"]);
 export type GuideState = z.infer<typeof guideStateSchema>;
 
+/** Guide runs one server writes at once; the rest wait their turn, oldest first. */
+export const GUIDE_RUNS_AT_ONCE = 2;
+
 /** What the page draws for the run: `waiting` is a run held back by the per-server limit. */
 export const guidePhaseSchema = z.enum(["none", "waiting", "writing", "done", "failed"]);
 export type GuidePhase = z.infer<typeof guidePhaseSchema>;
@@ -77,6 +80,11 @@ export const guideViewSchema = z
     problem: problemSchema.nullable(),
     /** Files marked viewed, each at the blob it had then. */
     viewed: z.array(viewedSchema).max(10_000),
+    /**
+     * A waiting run's place: true while it waits behind others for a slot,
+     * false once it holds one and is preparing its thread. Absent in other phases.
+     */
+    queued: z.boolean().optional(),
   })
   .strict();
 export type GuideView = z.infer<typeof guideViewSchema>;

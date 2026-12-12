@@ -54,6 +54,7 @@ import type { Problem } from "../core/change.ts";
 import {
   EMPTY_GUIDE_VIEW,
   ENDED_SILENT,
+  GUIDE_RUNS_AT_ONCE,
   type Guide,
   type GuidePhase,
   type GuideView,
@@ -78,7 +79,7 @@ const files = instructionFiles(import.meta.url);
 
 export const WRITE_GUIDE = "source_control_write_guide";
 /** Guide runs one server starts at once; the rest wait in the order they were asked for. */
-export const MAX_RUNS = 2;
+export const MAX_RUNS = GUIDE_RUNS_AT_ONCE;
 /** Checkouts of one host that runs an earlier version left read at once to hand them over. */
 export const GUIDE_RECOVERY_READS = 2;
 /** Files listed in the prompt; a bigger change lists these and says how many more. */
@@ -351,6 +352,8 @@ function slotScheduler(deps: {
   fork: (work: Effect.Effect<void>) => void;
   /** Runs whose start holds their slot and so owns their row; see the header's ownership. */
   starting: Set<ChangeKey>;
+  /** A waiting run got its slot: it is no longer queued. */
+  reserved: (key: ChangeKey) => void;
 }) {
   const { starting } = deps;
   /** Runs owning a slot: with a thread at the last scan, starting, or spawned since. */
@@ -371,6 +374,7 @@ function slotScheduler(deps: {
       if (!waiting(deps.store, key, row)) continue;
       owners.add(key);
       starting.add(key);
+      deps.reserved(key);
       // Marks stand only until the scan that follows their claim ends: see the header.
       deps.fork(
         deps
@@ -736,6 +740,7 @@ export function createGuides(deps: {
     start,
     fork: deps.fork,
     starting,
+    reserved: (key) => changed(key),
   });
   const startPump = slots.scan;
   /** Claims made together, as from one read, all share the scan that follows them. */
@@ -822,14 +827,17 @@ export function createGuides(deps: {
       row.problem?.kind === "moved" && row.problem.detail === LEGACY_ENDED
         ? failedAt(ENDED_SILENT)
         : row.problem;
+    const phase = phaseOf(row);
     return {
       state: row.state,
-      phase: phaseOf(row),
+      phase,
       threadId: row.threadId,
       revision: row.revision,
       guide: row.guide,
       problem,
       viewed,
+      // A start holds its slot from its reservation until its thread is stored.
+      ...(phase === "waiting" ? { queued: !starting.has(key) } : {}),
     };
   };
 

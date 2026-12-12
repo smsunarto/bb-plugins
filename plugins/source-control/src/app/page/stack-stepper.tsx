@@ -1,7 +1,8 @@
 /**
- * Bottom-first walkthrough bar for stacked changes: steps to the previous or
- * next branch in merge order (with `[` and `]` shortcuts), opens the Stack
- * Overview, and quietly prefetches the next branch's metadata and file list.
+ * Bottom-first walkthrough bar for stacked changes, at the top of the review
+ * page: steps to the previous or next branch in merge order (with `[` and `]`
+ * shortcuts), opens the Stack Overview, and quietly prefetches the next
+ * branch's metadata and file list.
  */
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
@@ -160,6 +161,23 @@ function StepButton({
   );
 }
 
+/**
+ * The bar at the top of the review page. Its side buttons are ghost buttons with
+ * 8px of padding, so the bar's own padding is the page's less 8px: their arrows
+ * line up with the header's text and buttons below.
+ */
+const BAR =
+  "grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b border-solid border-border-hairline bg-surface-recessed px-2 py-1 @3xl:px-6";
+
+/** The bar's row, empty, while a step's Change is read: the page below does not jump. */
+export function StackStepperPlaceholder() {
+  return (
+    <div aria-hidden className={BAR} data-testid="sc-stack-stepper-placeholder">
+      <span className={cx("col-start-2 h-7", COARSE_TARGET_CLASS)} />
+    </div>
+  );
+}
+
 export const StackStepper = memo(function StackStepper({
   detail,
   summary,
@@ -228,11 +246,7 @@ export const StackStepper = memo(function StackStepper({
     index >= 0 ? `${index + 1} of ${ordered.length}` : `Stack · ${ordered.length}`;
 
   return (
-    <nav
-      aria-label="Stack navigation"
-      data-testid="sc-stack-stepper"
-      className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-y border-solid border-border-hairline bg-surface-recessed px-4 py-1 @3xl:px-8"
-    >
+    <nav aria-label="Stack navigation" data-testid="sc-stack-stepper" className={BAR}>
       <NextBranchPrefetch nextKey={rightTarget?.key ?? null} />
       <StepButton direction="prev" target={prev} onStep={stepTo} />
       <Hint label="Open stack overview">
