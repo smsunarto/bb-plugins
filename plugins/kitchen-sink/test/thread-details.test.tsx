@@ -368,25 +368,18 @@ test("a launch in flight keeps Run off when another checkout becomes the chosen 
   slot.unmount();
 });
 
-test("a later checkout is not read while an earlier one is usable", async () => {
-  let reads = 0;
-  const later = linked("env_old", "/home/scott/git/bb-plugins", devPc);
-  const counted = {
-    get status() {
-      reads += 1;
-      return later.status;
-    },
-    environment: later.environment,
-  };
+test("a thread with many linked checkouts, all but the last still loading, offers the last", async () => {
+  const ids = Array.from({ length: 64 }, (_, index) => `env_${index}`);
+  const environments: Record<string, unknown> = Object.fromEntries(
+    ids.map((id) => [id, { status: "loading", environment: null }]),
+  );
+  environments.env_63 = linked("env_63", "/home/scott/git/bb-plugins", devPc);
   const { slot } = await renderWorkspace([], undefined, {
-    shown: harnessThread,
-    environments: {
-      env_new: linked("env_new", "/cloud/bb-plugins", devPc),
-      env_old: counted,
-    },
+    shown: { ...harnessThread, experimental_workEnvironmentIds: ids } as object as typeof thread,
+    environments,
   });
-  await waitFor(() => expect(machineRow(slot).title).toBe("/cloud/bb-plugins"));
-  expect(reads).toBe(0);
+  await waitFor(() => expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins"));
+  expect(slot.getByRole("button", { name: "Checkout actions" })).toBeTruthy();
   slot.unmount();
 });
 

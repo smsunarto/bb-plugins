@@ -155,26 +155,10 @@ function useLinkedEnvironments(thread: PluginSidebarThread | null) {
       } as EnvironmentState);
     });
   }, []);
-  const probes = probedIds(ids, states).map((id) => (
-    <EnvironmentProbe key={id} id={id} report={report} />
-  ));
+  // Every linked environment at once: a chain of reads, each waiting on the one
+  // before, exceeds React's update depth with many links.
+  const probes = ids.map((id) => <EnvironmentProbe key={id} id={id} report={report} />);
   return { ids, states, probes };
-}
-
-/**
- * The environments to read: each next one only once every earlier one has
- * reported and is not usable. One still loading lets the next be read, so a
- * slow read holds up no usable checkout; a usable one stops the reads, so a
- * cached preferred checkout costs no read of the others.
- */
-function probedIds(ids: readonly string[], states: EnvironmentStates): readonly string[] {
-  const probed: string[] = [];
-  for (const id of ids) {
-    probed.push(id);
-    const state = states.get(id);
-    if (!state || state.environment?.unavailableLabel === null) break;
-  }
-  return probed;
 }
 
 function linkedCheckout(environment: LinkedEnvironment): Checkout {
