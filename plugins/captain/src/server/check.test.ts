@@ -8,9 +8,9 @@ import { NOTICE } from "./store.ts";
 import { captainSession, deferred, type CaptainHost } from "../../test/test-host.ts";
 
 const MINUTE = 60_000;
-
-const run = (host: CaptainHost, argv: string[], threadId?: string) =>
-  host.harness.behavior.runCli(argv, threadId === undefined ? {} : { threadId });
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const httpError = (message: string, status: number) =>
+  Object.assign(new Error(message), { status });
 
 /** A Captain over bb-plugins with two tasks; its clock starts at 1s. */
 async function checkHost() {
@@ -20,15 +20,13 @@ async function checkHost() {
       { key: "BBPLUGINS-2", title: "Fix the sidebar" },
     ],
   });
-  const { host, captainId, as, dispatch } = session;
+  const { host, captainId, as, asJson, dispatch } = session;
   host.pushes.length = 0;
-  /** Dispatch one role, then let its first turn end: the thread is idle and owes a report. */
   async function idleCrew(key: string, role = "Implement"): Promise<string> {
     const thread = await dispatch(key, role);
     host.updateThread(thread, { status: "idle" });
     return thread;
   }
-  /** Run one pass at `at` ms after the start, and return the messages the Captain got from it. */
   async function passAt(at: number) {
     host.setNow(1_000 + at);
     const before = host.sent.length;
@@ -37,11 +35,39 @@ async function checkHost() {
   }
   const rows = async () =>
     (
-      JSON.parse((await as(["status", "--all", "--json"])).stdout) as {
-        rows: { id: string; state: string; thread: string | null; note: string }[];
-      }
-    ).rows;
-  return { ...session, idleCrew, passAt, rows };
+      await asJson<{ rows: { id: string; state: string; thread: string | null; note: string }[] }>([
+        "status",
+        "--all",
+      ])
+    ).json.rows;
+  const openPickOne = () =>
+    as([
+      "ask",
+      "Pick one",
+      "--task",
+      "BBPLUGINS-1",
+      "--option",
+      "A",
+      "--option",
+      "B",
+      "--detail",
+      "Why.",
+    ]);
+  const configure = (ctx: Parameters<typeof makePluginAgentConfigurationContext>[0]) =>
+    host.harness.behavior.resolveAgentConfiguration(makePluginAgentConfigurationContext(ctx));
+  const pushes = () => host.pushes.filter((p) => p.method === "notifications.send");
+  return { ...session, idleCrew, passAt, rows, openPickOne, configure, pushes };
+}
+
+function mutateServed(host: CaptainHost, threadId: string) {
+  const [row] = host.server.store.servedOf([threadId]);
+  if (row === undefined) throw new Error(`no served row for ${threadId}`);
+  const text = `${row.text}\n(older)`;
+  host.server.store.swapServed(threadId, row.fingerprint, {
+    text,
+    fingerprint: fingerprint(text),
+    servedAt: row.servedAt,
+  });
 }
 
 describe("the stall wake", () => {
@@ -56,8 +82,7 @@ describe("the stall wake", () => {
     await host.reload();
     const reloaded = await passAt(30 * MINUTE);
 
-    expect(first.woke).toEqual([]);
-    expect(early.woke).toEqual([]);
+    expect([first.woke, early.woke, later.woke, reloaded.woke]).toEqual([[], [], [], []]);
     expect(due.woke).toEqual([
       {
         threadId: expect.any(String),
@@ -65,8 +90,6 @@ describe("the stall wake", () => {
         mode: "steer-if-active",
       },
     ]);
-    expect(later.woke).toEqual([]);
-    expect(reloaded.woke).toEqual([]);
   });
 
   test("a tell moves the report-due mark, so the next stall gets one wake of its own", async () => {
@@ -82,10 +105,9 @@ describe("the stall wake", () => {
     const after = await passAt(60 * MINUTE);
 
     expect(firstWake.woke).toHaveLength(1);
-    expect(seen.woke).toEqual([]);
+    expect([seen.woke, after.woke]).toEqual([[], []]);
     expect(secondWake.woke).toHaveLength(1);
     expect(secondWake.woke[0]?.text).toContain(`BBPLUGINS-1 ${thread} Implement 15m`);
-    expect(after.woke).toEqual([]);
   });
 
   test("a report wakes nobody from the check, and a thread seen working again restarts the clock", async () => {
@@ -102,8 +124,7 @@ describe("the stall wake", () => {
     const pastFirstClock = await passAt(MINUTE + STALL_WAKE_AFTER_MS + MINUTE);
     const due = await passAt(12 * MINUTE + STALL_WAKE_AFTER_MS);
 
-    expect(seenAgain.woke).toEqual([]);
-    expect(pastFirstClock.woke).toEqual([]);
+    expect([seenAgain.woke, pastFirstClock.woke]).toEqual([[], []]);
     expect(due.woke).toHaveLength(1);
     expect(due.woke[0]?.text).toContain(resumed);
     expect(due.woke[0]?.text).not.toContain(reporter);
@@ -113,13 +134,13 @@ describe("the stall wake", () => {
     const { host, idleCrew, passAt, rows } = await checkHost();
     const agents = await idleCrew("BBPLUGINS-1");
     const commands = await idleCrew("BBPLUGINS-2");
-    const activity = { activePlanModeCount: 0, activeWorkflowCount: 0 };
-    host.updateThread(agents, {
-      activity: { ...activity, activeBackgroundAgentCount: 1, activeBackgroundCommandCount: 1 },
-    });
-    host.updateThread(commands, {
-      activity: { ...activity, activeBackgroundAgentCount: 0, activeBackgroundCommandCount: 1 },
-    });
+    const base = {
+      activePlanModeCount: 0,
+      activeWorkflowCount: 0,
+      activeBackgroundCommandCount: 1,
+    };
+    host.updateThread(agents, { activity: { ...base, activeBackgroundAgentCount: 1 } });
+    host.updateThread(commands, { activity: { ...base, activeBackgroundAgentCount: 0 } });
     const state = async (thread: string) =>
       (await rows()).find((row) => row.thread === thread)?.state;
 
@@ -153,22 +174,11 @@ describe("the stall wake", () => {
   });
 
   test("with Tasks down a pass writes no stall and wakes no one, and answers are still retried", async () => {
-    const { host, captainId, as, idleCrew, passAt } = await checkHost();
+    const { host, captainId, run, idleCrew, passAt, openPickOne } = await checkHost();
     const thread = await idleCrew("BBPLUGINS-1");
-    await as([
-      "ask",
-      "Pick one",
-      "--task",
-      "BBPLUGINS-1",
-      "--option",
-      "A",
-      "--option",
-      "B",
-      "--detail",
-      "Why.",
-    ]);
+    await openPickOne();
     host.sendFails.add(captainId);
-    await run(host, ["ask", "resolve", "a1", "--answer", "A"]);
+    await run(["ask", "resolve", "a1", "--answer", "A"]);
     host.sendFails.delete(captainId);
     host.tasks.down = true;
 
@@ -176,7 +186,7 @@ describe("the stall wake", () => {
     const stillDown = await passAt(MINUTE + 2 * STALL_WAKE_AFTER_MS);
 
     expect(down.skipped).toEqual([captainId]);
-    expect(down.woke.map((message) => message.text)).toEqual([
+    expect(down.woke.map((m) => m.text)).toEqual([
       '[captain] a1 answered "A" · BBPLUGINS-1 Pick one',
     ]);
     expect(stillDown.woke).toEqual([]);
@@ -185,34 +195,28 @@ describe("the stall wake", () => {
   });
 });
 
-test("bb captain tell reaches errored crew by task and role", async () => {
-  const { host, captainId, as, idleCrew } = await checkHost();
-  const threadId = await idleCrew("BBPLUGINS-1");
-  host.updateThread(threadId, { status: "error" });
-  host.tasks.taskThreads[0]!.liveStatus = "failed";
+const TELL_ERRORED_CASES = [
+  ["reaches errored crew by task and role", "failed", ["--role", "Implement"], 0],
+  ["by task leaves completed attachments alone", "completed", [], 1],
+] as const;
 
-  const result = await as(["tell", "BBPLUGINS-1", "--role", "Implement", "--message", "Resume."]);
+test.each(TELL_ERRORED_CASES)(
+  "bb captain tell %s",
+  async (_label, liveStatus, roleArgs, exitCode) => {
+    const { host, captainId, as, idleCrew } = await checkHost();
+    const threadId = await idleCrew("BBPLUGINS-1");
+    host.updateThread(threadId, { status: "error" });
+    host.tasks.taskThreads[0]!.liveStatus = liveStatus;
 
-  expect(result.exitCode, result.stdout).toBe(0);
-  expect(host.sent).toContainEqual({
-    threadId,
-    text: "Resume.",
-    mode: "steer-if-active",
-    senderThreadId: captainId,
-  });
-});
-
-test("bb captain tell by task leaves completed attachments alone", async () => {
-  const { host, as, idleCrew } = await checkHost();
-  const threadId = await idleCrew("BBPLUGINS-1");
-  host.updateThread(threadId, { status: "error" });
-  host.tasks.taskThreads[0]!.liveStatus = "completed";
-
-  const result = await as(["tell", "BBPLUGINS-1", "--message", "Resume."]);
-
-  expect(result.exitCode).toBe(1);
-  expect(host.sent).toEqual([]);
-});
+    const result = await as(["tell", "BBPLUGINS-1", ...roleArgs, "--message", "Resume."]);
+    expect(result.exitCode, result.stdout).toBe(exitCode);
+    expect(host.sent).toEqual(
+      exitCode === 0
+        ? [{ threadId, text: "Resume.", mode: "steer-if-active", senderThreadId: captainId }]
+        : [],
+    );
+  },
+);
 
 describe("bb captain tell --stalled", () => {
   test("steers only the stalled crew from the Captain and moves their report-due marks", async () => {
@@ -233,7 +237,7 @@ describe("bb captain tell --stalled", () => {
     const mixed = await as(["tell", "BBPLUGINS-1", "--stalled", "--message", "Hi"]);
 
     expect(told.stdout).toBe(`${stalled}  told  BBPLUGINS-1  Implement\n`);
-    expect(host.sent.map((message) => message.threadId)).toEqual([stalled]);
+    expect(host.sent.map((m) => m.threadId)).toEqual([stalled]);
     expect(host.sent[0]?.senderThreadId).toBe(captainId);
     expect(host.server.store.crewRole(stalled)?.reportDueSince).toBe(9_000);
     expect(host.server.store.crewRole(working)?.reportDueSince).toBe(1_000);
@@ -244,24 +248,12 @@ describe("bb captain tell --stalled", () => {
 
 describe("the answer retry", () => {
   test("retries a failed send with backoff, then a health row and one push; resolve retries past the cap", async () => {
-    const { host, captainId, as, passAt, rows } = await checkHost();
-    await as([
-      "ask",
-      "Pick one",
-      "--task",
-      "BBPLUGINS-1",
-      "--option",
-      "A",
-      "--option",
-      "B",
-      "--detail",
-      "Why.",
-    ]);
+    const { host, captainId, run, passAt, rows, openPickOne, pushes } = await checkHost();
+    await openPickOne();
     host.pushes.length = 0;
     host.sendFails.add(captainId);
-    await run(host, ["ask", "resolve", "a1", "--answer", "A"]);
+    await run(["ask", "resolve", "a1", "--answer", "A"]);
     const attempts = () => host.server.store.ask("a1")?.deliveryAttempts;
-    const pushes = () => host.pushes.filter((push) => push.method === "notifications.send");
 
     const log: [number, number | undefined, boolean][] = [];
     for (const minute of [0.5, 1, 2, 3, 7, 8, 22, 23, 37, 38, 90]) {
@@ -271,7 +263,7 @@ describe("the answer retry", () => {
     const health = (await rows()).find((row) => row.id === "a1");
     host.sendFails.delete(captainId);
     const quiet = await passAt(120 * MINUTE);
-    const resolved = await run(host, ["ask", "resolve", "a1", "--answer", "A"]);
+    const resolved = await run(["ask", "resolve", "a1", "--answer", "A"]);
 
     // Sends after 1, 2, 5 and 15 minutes, then 15 again, until the sixth.
     expect(log).toEqual([
@@ -301,16 +293,17 @@ describe("the answer retry", () => {
 
 describe("once-only pushes", () => {
   test("a report Tasks gave up delivering pushes once and shows as undeliverable", async () => {
-    const { host, idleCrew, passAt, rows } = await checkHost();
+    const { host, idleCrew, passAt, rows, pushes } = await checkHost();
     const thread = await idleCrew("BBPLUGINS-1");
-    const comment = host.report("BBPLUGINS-1", thread, "Final: done");
-    comment.delivery = { state: "undeliverable", reason: "gave up after 6 attempts" };
+    host.report("BBPLUGINS-1", thread, "Final: done").delivery = {
+      state: "undeliverable",
+      reason: "gave up after 6 attempts",
+    };
 
     await passAt(MINUTE);
     await passAt(2 * MINUTE);
 
-    const pushes = host.pushes.filter((push) => push.method === "notifications.send");
-    expect(pushes.map((push) => push.input)).toEqual([
+    expect(pushes().map((p) => p.input)).toEqual([
       {
         title: "Report not delivered: BBPLUGINS-1",
         body: `Plugins Captain · ${thread} · gave up after 6 attempts`,
@@ -324,13 +317,9 @@ describe("once-only pushes", () => {
 describe("the pass cadence", () => {
   test("idle with no crew and no answer to retry; busy while a Captain has live crew", async () => {
     const { idleCrew, passAt } = await checkHost();
-
-    const empty = await passAt(MINUTE);
+    expect((await passAt(MINUTE)).busy).toBe(false);
     await idleCrew("BBPLUGINS-1");
-    const withCrew = await passAt(2 * MINUTE);
-
-    expect(empty.busy).toBe(false);
-    expect(withCrew.busy).toBe(true);
+    expect((await passAt(2 * MINUTE)).busy).toBe(true);
   });
 });
 
@@ -340,9 +329,7 @@ describe("status health and ready rows", () => {
     await idleCrew("BBPLUGINS-1");
     host.updateThread(captainId, { status: "error" });
 
-    const result = await as(["status"]);
-
-    const [counts, first] = result.stdout.trim().split("\n");
+    const [counts, first] = (await as(["status"])).stdout.trim().split("\n");
     expect(counts).toMatch(/^1 health · 1 stalled · cursor /u);
     expect(first).toMatch(new RegExp(`^${captainId}  health  Captain thread errored  `, "u"));
   });
@@ -359,8 +346,7 @@ describe("status health and ready rows", () => {
       stdout.split("\n").filter((line) => line.startsWith("BBPLUGINS-1  ready"));
 
     const archived = await as(["status"]);
-    const task = host.tasks.tasks.find((entry) => entry.key === "BBPLUGINS-1");
-    if (task !== undefined) task.status = "done";
+    host.tasks.tasks.find((e) => e.key === "BBPLUGINS-1")!.status = "done";
     const done = await as(["status"]);
 
     expect(ready(archived.stdout)).toEqual([
@@ -370,17 +356,6 @@ describe("status health and ready rows", () => {
   });
 });
 
-function mutateServed(host: CaptainHost, threadId: string) {
-  const [row] = host.server.store.servedOf([threadId]);
-  if (row === undefined) throw new Error(`no served row for ${threadId}`);
-  const text = `${row.text}\n(older)`;
-  host.server.store.swapServed(threadId, row.fingerprint, {
-    text,
-    fingerprint: fingerprint(text),
-    servedAt: row.servedAt,
-  });
-}
-
 describe("check service abort, 404/409 suppression and poke debounce", () => {
   test("check.start(signal) aborts promptly mid-flight when a read hangs", async () => {
     const { host } = await checkHost();
@@ -388,8 +363,7 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     host.threadHolds.list = hold.promise;
 
     const service = host.harness.behavior.runService("check");
-    // Wait a microtask so `threads.list` is in flight.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await delay(20);
     const startedAbort = Date.now();
     service.controller.abort();
     await service.done;
@@ -399,78 +373,65 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
   });
 
   test("404 for a missing captain or crew thread cleans up served_instructions and stops retrying", async () => {
-    const { host, captainId, idleCrew, passAt } = await checkHost();
+    const { host, captainId, idleCrew, passAt, configure } = await checkHost();
     const crewId = await idleCrew("BBPLUGINS-1");
-    await host.harness.behavior.resolveAgentConfiguration(
-      makePluginAgentConfigurationContext({
-        thread: { id: captainId },
-        pluginMetadata: { captain: { name: "Plugins" } },
-      }),
-    );
-    await host.harness.behavior.resolveAgentConfiguration(
-      makePluginAgentConfigurationContext({
-        thread: { id: crewId, parentThreadId: captainId },
-        project: { id: "proj_plugins" },
-      }),
-    );
+    await configure({
+      thread: { id: captainId },
+      pluginMetadata: { captain: { name: "Plugins" } },
+    });
+    await configure({
+      thread: { id: crewId, parentThreadId: captainId },
+      project: { id: "proj_plugins" },
+    });
     mutateServed(host, captainId);
     mutateServed(host, crewId);
 
     // Captain thread vanished -> threads.get returns 404; crew send returns 404.
     host.threads.delete(captainId);
-    host.threadFaults.send = Object.assign(new Error("Thread not found"), { status: 404 });
+    host.threadFaults.send = httpError("Thread not found", 404);
 
     await passAt(MINUTE);
     expect(host.server.store.servedOf([captainId, crewId])).toEqual([]);
 
-    // Next pass sends nothing and logs no further errors for them.
     const logsBefore = host.logs().length;
     host.threadFaults.send = null;
-    const second = await passAt(2 * MINUTE);
-    expect(second.woke).toEqual([]);
+    expect((await passAt(2 * MINUTE)).woke).toEqual([]);
     expect(host.logs().slice(logsBefore)).toEqual([]);
   });
 
   test("409 refusal backs off exponentially, caps retries, and re-arms on thread.active or configure", async () => {
-    const { host, captainId, idleCrew, passAt } = await checkHost();
+    const { host, captainId, idleCrew, passAt, configure } = await checkHost();
     const crewId = await idleCrew("BBPLUGINS-1");
-    await host.harness.behavior.resolveAgentConfiguration(
-      makePluginAgentConfigurationContext({
-        thread: { id: crewId, parentThreadId: captainId },
-        project: { id: "proj_plugins" },
-      }),
-    );
+    const crewCtx = {
+      thread: { id: crewId, parentThreadId: captainId },
+      project: { id: "proj_plugins" },
+    };
+    const sentToCrew = (before: number) =>
+      host.sent
+        .slice(before)
+        .filter((m) => m.threadId === crewId)
+        .map((m) => m.threadId);
+    await configure(crewCtx);
     mutateServed(host, crewId);
 
-    host.threadFaults.send = Object.assign(new Error("Provider codex is disabled"), {
-      status: 409,
-    });
+    host.threadFaults.send = httpError("Provider codex is disabled", 409);
     const refusalLogs = () =>
-      host
-        .logs()
-        .filter((entry) => entry.message.includes(`instruction change for ${crewId} refused`));
+      host.logs().filter((e) => e.message.includes(`instruction change for ${crewId} refused`));
 
-    // Attempt 1 at t=0 -> nextAt = 1m
-    await passAt(0);
-    expect(refusalLogs()).toHaveLength(1);
-    // Before 1m: suppressed.
-    await passAt(30_000);
-    expect(refusalLogs()).toHaveLength(1);
-    // Attempt 2 at t=1m -> nextAt = 1m + 2m = 3m
-    await passAt(1 * MINUTE);
-    expect(refusalLogs()).toHaveLength(2);
-    // At t=2m: still suppressed.
-    await passAt(2 * MINUTE);
-    expect(refusalLogs()).toHaveLength(2);
-    // Drive through remaining attempts up to cap (3m, 7m, 15m, 31m -> attempts 3,4,5,6).
-    for (const minute of [3, 7, 15, 31]) {
-      await passAt(minute * MINUTE);
+    for (const [atMs, count] of [
+      [0, 1],
+      [30_000, 1],
+      [1 * MINUTE, 2],
+      [2 * MINUTE, 2],
+      [3 * MINUTE, 3],
+      [7 * MINUTE, 4],
+      [15 * MINUTE, 5],
+      [31 * MINUTE, REFUSED_MAX_ATTEMPTS],
+      [200 * MINUTE, REFUSED_MAX_ATTEMPTS],
+    ] as const) {
+      await passAt(atMs);
+      expect(refusalLogs(), `at ${atMs}ms`).toHaveLength(count);
     }
-    expect(refusalLogs()).toHaveLength(REFUSED_MAX_ATTEMPTS);
-
-    // Well after backoff, still capped.
-    await passAt(200 * MINUTE);
-    expect(refusalLogs()).toHaveLength(REFUSED_MAX_ATTEMPTS);
 
     // Clear 409 and re-arm via thread.active -> sends on next pass.
     host.threadFaults.send = null;
@@ -479,64 +440,43 @@ describe("check service abort, 404/409 suppression and poke debounce", () => {
     });
     const beforeSend = host.sent.length;
     await passAt(201 * MINUTE);
-    expect(
-      host.sent
-        .slice(beforeSend)
-        .filter((m) => m.threadId === crewId)
-        .map((m) => m.threadId),
-    ).toEqual([crewId]);
+    expect(sentToCrew(beforeSend)).toEqual([crewId]);
 
     // Also verify configure re-arms a refused thread.
     mutateServed(host, crewId);
-    host.threadFaults.send = Object.assign(new Error("Thread environment is unavailable"), {
-      status: 409,
-    });
+    host.threadFaults.send = httpError("Thread environment is unavailable", 409);
     await passAt(202 * MINUTE);
     const countAfterOne = refusalLogs().length;
     host.threadFaults.send = null;
-    await host.harness.behavior.resolveAgentConfiguration(
-      makePluginAgentConfigurationContext({
-        thread: { id: crewId, parentThreadId: captainId },
-        project: { id: "proj_plugins" },
-      }),
-    );
+    await configure(crewCtx);
     const beforeRearm = host.sent.length;
     await passAt(202 * MINUTE + 1_000);
     expect(refusalLogs()).toHaveLength(countAfterOne);
-    expect(
-      host.sent
-        .slice(beforeRearm)
-        .filter((m) => m.threadId === crewId)
-        .map((m) => m.threadId),
-    ).toEqual([crewId]);
+    expect(sentToCrew(beforeRearm)).toEqual([crewId]);
   });
 
   test("poke() debounces a burst of crew thread events into one follow-up pass", async () => {
     const { host, captainId } = await captainSession({ pokeDebounceMs: 40 });
     const service = host.harness.behavior.runService("check");
     try {
-      // Wait for initial pass to settle into idle sleep.
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await delay(40);
       const readsAfterStart = host.threadLists.length;
 
-      // Unrelated thread event does not poke.
       const unrelated = host.addThread({ id: "thr_other", parentThreadId: null });
       await host.harness.behavior.emitThreadEvent("thread.created", { thread: unrelated as never });
-      await new Promise((resolve) => setTimeout(resolve, 70));
+      await delay(70);
       expect(host.threadLists.length).toBe(readsAfterStart);
 
-      // Burst of 3 events for this Captain's crew coalesces into a single pass.
       const child = host.addThread({ id: "thr_child", parentThreadId: captainId });
-      await host.harness.behavior.emitThreadEvent("thread.created", { thread: child as never });
-      await host.harness.behavior.emitThreadEvent("thread.failed", {
-        thread: child as never,
-        error: "boom",
-      } as never);
-      await host.harness.behavior.emitThreadEvent("experimental_thread.parentChanged", {
-        thread: child as never,
-      } as never);
+      for (const [event, payload] of [
+        ["thread.created", { thread: child }],
+        ["thread.failed", { thread: child, error: "boom" }],
+        ["experimental_thread.parentChanged", { thread: child }],
+      ] as const) {
+        await host.harness.behavior.emitThreadEvent(event, payload as never);
+      }
 
-      await new Promise((resolve) => setTimeout(resolve, 90));
+      await delay(90);
       expect(host.threadLists.length - readsAfterStart).toBe(1);
     } finally {
       service.controller.abort();
