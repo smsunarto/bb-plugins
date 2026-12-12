@@ -39,6 +39,7 @@ import {
 } from "./issue-api.ts";
 import type { Linear } from "./linear.ts";
 import type { SessionRow } from "./session-store.ts";
+import { errorText } from "./steps.ts";
 import type { Installation, Store } from "./store.ts";
 
 const files = instructionFiles(import.meta.url);
@@ -144,15 +145,22 @@ const names = (install: Installation, requested: string) =>
  * The workspace a call acts in, and the thread's session when it is one. A
  * thread linked to a session acts only in that session's workspace: another
  * `workspace` is refused, and so is every call once that workspace is no
- * longer installed, never another installation's token.
+ * longer installed, never another installation's token. `owner` is the
+ * workspace a thread's own Linear metadata names (`ownerOf`), for a thread
+ * spawned for a session that bb has not linked yet: it is held to that
+ * workspace the same way.
  */
-export function targetFor(store: Store, threadId: string, requested: string | undefined): Target {
+export function targetFor(
+  store: Store,
+  threadId: string,
+  requested: string | undefined,
+  owner: string | null = null,
+): Target {
   const installs = store.installations();
   const session = store.sessionByThread(threadId);
-  if (session !== null) {
-    const install = installs.find(
-      (candidate) => candidate.organizationId === session.organizationId,
-    );
+  const organizationId = session?.organizationId ?? owner;
+  if (organizationId !== null) {
+    const install = installs.find((candidate) => candidate.organizationId === organizationId);
     if (install === undefined) {
       return {
         ok: false,
@@ -191,6 +199,48 @@ export function targetFor(store: Store, threadId: string, requested: string | un
     };
   }
   return { ok: true, install: installs[0]!, session: null };
+}
+
+type Metadata = (args: { threadId: string }) => Promise<Record<string, unknown>>;
+
+/**
+ * The workspace a thread's own Linear metadata names, for a thread no session
+ * row links: one spawned for a session whose spawn answer was lost, or that a
+ * restart interrupted, before the start lane adopted it. bb sets the metadata
+ * at spawn, so it is the thread's owner before bb's own record is. Null for a
+ * thread with none; `unreadable` when bb could not say, so the call is
+ * refused rather than let it act in another workspace.
+ */
+export async function ownerOf(
+  store: Store,
+  metadata: Metadata,
+  threadId: string,
+): Promise<{ owner: string | null } | { unreadable: string }> {
+  if (store.sessionByThread(threadId) !== null) return { owner: null };
+  try {
+    const found = await metadata({ threadId });
+    const org = found.linearOrganizationId;
+    return { owner: typeof org === "string" && org !== "" ? org : null };
+  } catch (error) {
+    return { unreadable: errorText(error) };
+  }
+}
+
+/** `targetFor`, with the owner a thread's metadata names when bb has not linked it yet. */
+export async function resolveTarget(
+  store: Store,
+  metadata: Metadata,
+  threadId: string,
+  requested: string | undefined,
+): Promise<Target> {
+  const found = await ownerOf(store, metadata, threadId);
+  if ("unreadable" in found) {
+    return {
+      ok: false,
+      error: `bb could not read whether this thread belongs to a Linear session (${clip(found.unreadable, 200)}), so it does not act in Linear for now. Try again shortly.`,
+    };
+  }
+  return targetFor(store, threadId, requested, found.owner);
 }
 
 /** The issue a call names, else the thread's session's issue. */
@@ -303,6 +353,9 @@ function sessionChannel(session: SessionRow | null, issue: string): string | nul
 
 export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
   const { runtime, store, issues } = deps;
+  const metadata: Metadata = (args) => bb.sdk.threads.getPluginMetadata(args);
+  const targetOf = (threadId: string, requested: string | undefined) =>
+    resolveTarget(store, metadata, threadId, requested);
   const outbound = (text: string, max: number) => clip(redact(text, deps.secrets()), max);
   /** What goes back to the thread: Linear text in it (names, messages) is redacted too. */
   const failure = (text: string) => failed(redactInbound(text, deps.secrets()));
@@ -327,7 +380,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
     },
     parameters: getIssueInput,
     async execute(input: z.infer<typeof getIssueInput>, ctx: PluginAgentToolContext) {
-      const target = targetFor(store, ctx.threadId, input.workspace);
+      const target = await targetOf(ctx.threadId, input.workspace);
       if (!target.ok) return failure(target.error);
       const issue = issueFor(input.issue, target.session);
       if (!issue.ok) return failure(issue.error);
@@ -345,7 +398,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
     presentation: { label: { pending: "Posting to Linear", completed: "Posted to Linear" } },
     parameters: commentInput,
     async execute(input: z.infer<typeof commentInput>, ctx: PluginAgentToolContext) {
-      const target = targetFor(store, ctx.threadId, input.workspace);
+      const target = await targetOf(ctx.threadId, input.workspace);
       if (!target.ok) return failure(target.error);
       const issue = issueFor(input.issue, target.session);
       if (!issue.ok) return failure(issue.error);
@@ -415,7 +468,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
           "Nothing to change: pass state, addLabels, removeLabels, assignee or priority.",
         );
       }
-      const target = targetFor(store, ctx.threadId, input.workspace);
+      const target = await targetOf(ctx.threadId, input.workspace);
       if (!target.ok) return failure(target.error);
       const issue = issueFor(input.issue, target.session);
       if (!issue.ok) return failure(issue.error);
@@ -437,7 +490,7 @@ export function registerTools(bb: BbPluginApi, deps: ToolDeps) {
     },
     parameters: createInput,
     async execute(input: z.infer<typeof createInput>, ctx: PluginAgentToolContext) {
-      const target = targetFor(store, ctx.threadId, input.workspace);
+      const target = await targetOf(ctx.threadId, input.workspace);
       if (!target.ok) return failure(target.error);
       let parent: string | null = null;
       if (input.parent !== undefined) {

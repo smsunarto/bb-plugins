@@ -172,6 +172,21 @@ describe("bb linear session start", () => {
     expect(JSON.stringify(linear.activities)).not.toContain("An old reply");
   });
 
+  test("BBP-369 #4: a thread spawned for a session bb has not linked yet cannot start another", async () => {
+    const world = worldWithHistory();
+    world.metadata.set("thr_bb", {
+      linearAgentSessionId: "session-9",
+      linearOrganizationId: "org-1",
+      linearIssueId: "issue-1",
+    });
+    const linear = agentLinear();
+    const started = await start({ world, linear });
+    const out = await cli(started, ["ENG-42", "--thread", "thr_bb", "--json"]);
+    expect(out.exitCode).not.toBe(0);
+    expect(out.stdout + out.stderr).toMatch(/still linking/);
+    expect(linear.opsNamed("AgentSessionCreateOnIssue")).toHaveLength(0);
+  });
+
   test("the webhook for the session being created waits for the answer, then is a duplicate", async () => {
     const world = worldWithHistory();
     let deliverLater: ((body: string) => Promise<Response>) | null = null;
