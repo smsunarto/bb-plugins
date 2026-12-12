@@ -31,7 +31,7 @@ describe("mountPromptStackBannerStyle", () => {
         <div>
           <section aria-label="Child threads">
             <button aria-expanded="false">
-              <svg class="animate-shine-icon"></svg>
+              <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
               <span class="font-normal">Active child threads</span>
               <span><span>1</span></span>
             </button>
@@ -103,8 +103,8 @@ describe("mountPromptStackBannerStyle", () => {
         <section aria-label="Plan">
           <div role="group" aria-label="Plan controls" class="bg-background/70">
             <button id="plan-toggle" type="button" aria-expanded="false" aria-controls="plan-body">
-              <svg class="animate-shine-icon"></svg>
-              <span class="animate-shine">Plan</span>
+              <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
+              <span class="bb-motion-shine">Plan</span>
             </button>
             <button id="plan-dismiss" type="button" aria-label="Dismiss plan">X</button>
           </div>
@@ -116,8 +116,8 @@ describe("mountPromptStackBannerStyle", () => {
         <section aria-label="To-do list">
           <div class="flex items-center">
             <button id="todo-toggle" type="button" aria-expanded="false" aria-controls="todo-body">
-              <svg class="animate-shine-icon"></svg>
-              <span class="animate-shine">1/3 complete</span>
+              <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
+              <span class="bb-motion-shine">1/3 complete</span>
             </button>
           </div>
           <section id="todo-body" role="region" aria-hidden="true"></section>
@@ -143,7 +143,7 @@ describe("mountPromptStackBannerStyle", () => {
         <section aria-label="Child threads">
           <button id="child-back-btn" type="button" aria-label="Back to active child threads">
             <svg></svg>
-            <svg class="animate-shine-icon"></svg>
+            <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
             <span class="font-normal">Active child threads</span>
           </button>
           <section id="child-body" role="region" aria-hidden="false">
@@ -154,7 +154,7 @@ describe("mountPromptStackBannerStyle", () => {
 
         <section aria-label="Workflow">
           <button id="workflow-toggle" type="button" aria-expanded="true" aria-controls="workflow-body">
-            <svg class="animate-shine-icon"></svg>
+            <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
             <span><span>Deploy</span><span>1/2 agents</span></span>
           </button>
           <section id="workflow-body" role="region" aria-hidden="false">
@@ -253,7 +253,7 @@ describe("mountPromptStackBannerStyle", () => {
     }
 
     // Plan's div[role="group"] is flattened; Plan, To-do, Active child threads & Queue labels
-    // are marked (clearing .animate-shine sweeps); bb--git's +5/-2 diff spans are NOT touched.
+    // are marked (clearing .bb-motion-shine sweeps); bb--git's +5/-2 diff spans are NOT touched.
     expect(document.querySelector('div[role="group"]')?.hasAttribute(FLAT_ROW_ATTR)).toBe(true);
     expect([...document.querySelectorAll(`[${LABEL_ATTR}]`)].map((el) => el.textContent)).toEqual([
       "Plan",
@@ -334,10 +334,10 @@ describe("mountPromptStackBannerStyle", () => {
           <section aria-label="Background agents">
             <div class="bg-background/70">
               <div aria-label="Background agent: Ship BBP-139 PR · Model sonnet">
-                <svg class="animate-shine-icon"></svg>
+                <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
                 <span>
                   <span class="text-muted-foreground">Running background agent:</span>
-                  <span class="animate-shine font-medium text-foreground">Ship BBP-139 PR</span>
+                  <span class="bb-motion-shine font-medium text-foreground">Ship BBP-139 PR</span>
                   <span class="font-mono text-2xs">sonnet</span>
                 </span>
                 <span>25s</span>
@@ -364,11 +364,11 @@ describe("mountPromptStackBannerStyle", () => {
     card.innerHTML = `
       <div class="bg-background/70">
         <button type="button" aria-expanded="false" aria-controls="bg-body">
-          <svg class="animate-shine-icon"></svg>
+          <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
           <span>
             <span class="font-medium">Running 2 background agents</span>
             <span>·</span>
-            <span class="animate-shine font-medium">Ship BBP-139 PR</span>
+            <span class="bb-motion-shine font-medium">Ship BBP-139 PR</span>
           </span>
         </button>
       </div>
@@ -392,8 +392,8 @@ describe("mountPromptStackBannerStyle", () => {
     expect(document.querySelectorAll(`[${VALUE_ATTR}]`)).toHaveLength(0);
   });
 
-  it("leaves the bb 0.51 background-command Stop control and its duration unstyled", () => {
-    // ThreadBackgroundCommandsCard 1-item header at desktop-v0.51.0: summary, then a trailing
+  it("leaves the bb 0.52 background-command Stop control and its duration unstyled", () => {
+    // ThreadBackgroundCommandsCard 1-item header at desktop-v0.52.0 (:418-423): icon root, summary, then a trailing
     // duration · Stop span (BackgroundActivityTrailing).
     document.body.innerHTML = `
       <div data-promptbox-shell="">
@@ -401,10 +401,10 @@ describe("mountPromptStackBannerStyle", () => {
           <section aria-label="Background command" class="overflow-hidden">
             <div class="bg-background/70 flex items-center rounded-none p-0">
               <div aria-label="Running command: bun test · 12s">
-                <svg class="animate-shine-icon"></svg>
+                <span data-icon-root="" class="bb-motion-shine"><svg></svg></span>
                 <span>
                   <span class="text-muted-foreground">Running command</span>
-                  <span class="animate-shine text-foreground">bun test</span>
+                  <span class="bb-motion-shine text-foreground">bun test</span>
                 </span>
                 <span id="trailing" class="text-subtle-foreground">
                   <span class="tabular-nums">12s</span>

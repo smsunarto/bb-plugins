@@ -89,10 +89,13 @@ ${PEEK_LAYER} {
 }
 
 /* Prompt-stack banner icons and labels never glimmer, shimmer, shine, or pulse
-   in any state. Guard mask clearing against [data-plugin-icon-asset] so
-   PluginAssetIcon inline mask-image glyphs stay intact. */
-${CARD} .animate-shine:not([data-plugin-icon-asset]),
-${CARD} .animate-shine-icon:not([data-plugin-icon-asset]),
+   in any state. bb 0.52 draws the shine as an animated mask on
+   .bb-motion-shine (the ActivityRowIcon span[data-icon-root] and
+   ActivityRowText); .bb-motion-spin spinners keep turning. Guard mask clearing
+   against [data-plugin-icon-asset] so PluginAssetIcon inline mask-image glyphs
+   stay intact. Plugin banners still use Tailwind's animate-* utilities, so the
+   svg and .animate-pulse rules stay. */
+${CARD} .bb-motion-shine:not([data-plugin-icon-asset]),
 ${CARD} svg:not(.animate-spin) {
   -webkit-mask-image: none;
   mask-image: none;
@@ -100,6 +103,7 @@ ${CARD} svg:not(.animate-spin) {
   will-change: auto;
 }
 
+${CARD} .bb-motion-pulse,
 ${CARD} .animate-pulse {
   animation: none;
   will-change: auto;
@@ -258,7 +262,8 @@ function collectMultiPartSummaryMarks(
 ): void {
   let summary: Element | null = null;
   for (let child = header.firstElementChild; child !== null; child = child.nextElementSibling) {
-    if (child.tagName === "SPAN") {
+    // bb 0.52's ActivityRowIcon is a span[data-icon-root] ahead of the summary.
+    if (child.tagName === "SPAN" && !child.hasAttribute("data-icon-root")) {
       summary = child;
       break;
     }
