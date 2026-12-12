@@ -27,7 +27,7 @@ export async function overview(
       threadId,
       types: ["thread/identity"],
       order: "desc",
-      limit: "1",
+      limit: 1,
     }),
   ]);
   // A removed machine keeps its threads as history, but its session files
