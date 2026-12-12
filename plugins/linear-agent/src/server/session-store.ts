@@ -137,6 +137,12 @@ export interface SessionRow {
   error: string | null;
   /** Who started the session: Linear (`created` event) or bb (`bb linear session start`). */
   origin: SessionOrigin;
+  /**
+   * When the session first answered (a final posted, or a stop owed its
+   * response): no opening thought goes after it, even when a follow-up
+   * restarts the work.
+   */
+  openingEndedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -206,6 +212,7 @@ const COLUMNS: Record<keyof SessionRow, string> = {
   activityCount: "activity_count",
   error: "error",
   origin: "origin",
+  openingEndedAt: "opening_ended_at",
   createdAt: "created_at",
   updatedAt: "updated_at",
 };
@@ -288,7 +295,9 @@ export const hasThread = (s: SessionRow) => s.state === "running" || s.state ===
 
 export function pendingWrites(s: SessionRow): string[] {
   const pending: string[] = [];
-  if ((s.state === "new" || s.origin === "bb") && s.ackAt === null) {
+  // Owed until the ack lane posts or retires it (a session bb started whose
+  // thread answered first; one a follow-up restarted after a stop).
+  if (s.ackAt === null && s.ackDueAt !== null && (s.state === "new" || s.origin === "bb")) {
     pending.push("acknowledgement");
   }
   if (hasThread(s) && !s.linksSet) pending.push("thread link");
@@ -306,7 +315,8 @@ const OWES_REPLY_SQL = `EXISTS (SELECT 1 FROM session_replies r
 const WORKING_SQL = `(state IN ('new', 'starting') OR (state = 'running' AND (turn_state = 'open'
   OR final_key IS NOT NULL OR COALESCE(last_activity_type, '') NOT IN ('response', 'error'))))`;
 /** `pendingWrites(s).length > 0`, for ordering: a session that owes Linear a write is listed first. */
-const PENDING_SQL = `(final_key IS NOT NULL OR ((state = 'new' OR origin = 'bb') AND ack_at IS NULL)
+const PENDING_SQL = `(final_key IS NOT NULL
+  OR ((state = 'new' OR origin = 'bb') AND ack_at IS NULL AND ack_due_at IS NOT NULL)
   OR (state IN ('running', 'ended') AND (links_set = 0 OR issue_checked = 0))
   OR (pr_url IS NOT NULL AND pr_linked = 0))`;
 

@@ -119,6 +119,36 @@ describe("migrations upgrade in place (round 2, B8)", () => {
     expect(store.claim("thr_1")).toBeNull();
   });
 
+  test("review r3: the upgrade marks sessions already past their opening, and only those", async () => {
+    const before = MIGRATIONS.filter((s) => !s.includes("opening_ended_at"));
+    const { db, storage } = await databaseAt(before);
+    const insert = db.prepare(
+      `INSERT INTO agent_sessions (session_id, organization_id, event_seq, webhook_timestamp, state,
+        last_activity_at, last_activity_type, created_at, updated_at) VALUES (?, 'org-1', 1, 1, ?, ?, ?, 1, 7)`,
+    );
+    insert.run("stopped", "stopped", null, null);
+    insert.run("answered", "running", 5, "response");
+    insert.run("errored", "running", 6, "error");
+    insert.run("replied", "new", null, null);
+    insert.run("fresh", "new", null, null);
+    insert.run("working", "running", 4, "thought");
+    db.prepare(
+      `INSERT INTO session_replies (key, session_id, body, state, owed_at) VALUES
+        ('stop:r', 'replied', '{}', 'posted', 3), ('stop:w', 'working', '{}', 'owed', 3)`,
+    ).run();
+    openStore(storage);
+    expect(
+      Object.fromEntries(
+        (
+          db.prepare(`SELECT session_id, opening_ended_at FROM agent_sessions`).all() as Array<{
+            session_id: string;
+            opening_ended_at: number | null;
+          }>
+        ).map((r) => [r.session_id, r.opening_ended_at]),
+      ),
+    ).toEqual({ stopped: 7, answered: 5, errored: 6, replied: 7, fresh: null, working: null });
+  });
+
   test("a database 862c43e made upgrades, and the replies it owed move with it", async () => {
     const { db, storage } = await databaseAt([...MIGRATIONS.slice(0, MAIN_COUNT), ...FIRST_P3]);
     db.prepare(

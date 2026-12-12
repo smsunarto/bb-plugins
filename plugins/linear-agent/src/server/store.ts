@@ -260,6 +260,17 @@ export const MIGRATIONS = [
     cursor_seq INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  // BBP-369: the session answered (a final posted, or a stop owes its
+  // response), so no opening thought (acknowledgement, routing note) may go,
+  // even when a follow-up restarts the work.
+  `ALTER TABLE agent_sessions ADD COLUMN opening_ended_at INTEGER`,
+  // Sessions past their opening before the column existed, by the same facts
+  // that set it now: a stop before the start (`stopped`), or a final posted
+  // (a posted reply, or a response or error as the last activity).
+  `UPDATE agent_sessions SET opening_ended_at = COALESCE(last_activity_at, updated_at)
+    WHERE opening_ended_at IS NULL AND (state = 'stopped'
+      OR last_activity_type IN ('response', 'error')
+      OR session_id IN (SELECT session_id FROM session_replies WHERE state = 'posted'))`,
 ];
 
 /** How long an authorize URL stays usable. */

@@ -13,7 +13,7 @@ import { decodePrompted, followUpMarker, questionNotice } from "../src/server/co
 import { Linear } from "../src/server/linear.ts";
 import { HEARTBEAT_MS, threadMirror } from "../src/server/mirror.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
-import { openStore } from "../src/server/store.ts";
+import { MIGRATIONS, openStore } from "../src/server/store.ts";
 import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,
@@ -574,6 +574,34 @@ describe("stop (done-means 2)", () => {
     await sleep(500);
     expect(world.spawns).toHaveLength(0);
     expect(started.linear.opsNamed("IssueMove")).toHaveLength(0);
+  });
+
+  test("BBP-369 #2: a stop while the acknowledgement is in flight answers after it, never before", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const linear = agentLinear({ failSession: { "session-1": [{ hold: held }] } });
+    const world = threadWorld();
+    const started = await start({ world, linear });
+    await started.deliver(createdEvent(Date.now()));
+    await waitFor(
+      () => linear.opsNamed("AgentActivityCreate").length,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("act-stop-held", null, { stop: true }));
+    await waitFor(
+      () => sessionRow(started)?.state,
+      (state) => state === "stopped",
+    );
+    await sleep(300);
+    expect(linear.opsNamed("AgentActivityCreate")).toHaveLength(1);
+    release();
+    await waitFor(
+      () => linear.of("session-1").map((a) => a.content.type),
+      (types) => types.includes("response"),
+    );
+    await sleep(300);
+    expect(linear.of("session-1").map((a) => a.content.type)).toEqual(["thought", "response"]);
+    expect(world.spawns).toHaveLength(0);
   });
 
   test("a stop that arrives before its session's created event still cancels the spawn", async () => {
@@ -1446,5 +1474,197 @@ describe("rules", () => {
       expect(text).toMatch(/^bb's thread is waiting for an answer to /);
       expect(text).not.toMatch(/Paste|npm|rm -rf|Which branch/);
     }
+  });
+});
+
+describe("BBP-369 review: opening thoughts never follow a stop's answer", () => {
+  test("review 1: a stop while the routing thought is on the wire answers after it", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const agent = agentLinear();
+    let routeOnWire = false;
+    const fetch: typeof agent.fetch = async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes("Working in the bb project")) {
+        routeOnWire = true;
+        await held;
+      }
+      return agent.fetch(input, init);
+    };
+    const linear = { ...agent, fetch };
+    const world = threadWorld();
+    const started = await start({ world, linear });
+    await started.deliver(createdEvent(Date.now()));
+    await waitFor(
+      () => routeOnWire,
+      (on) => on,
+    );
+    await started.deliver(promptedEvent("act-stop-route", null, { stop: true }));
+    await waitFor(
+      () => sessionRow(started)?.state,
+      (state) => state === "stopped",
+    );
+    await sleep(300);
+    expect(agent.of("session-1").map((a) => a.content.type)).toEqual(["thought"]);
+    release();
+    await waitFor(
+      () => agent.of("session-1").map((a) => a.content.type),
+      (types) => types.includes("response"),
+    );
+    await sleep(300);
+    expect(agent.of("session-1").map((a) => a.content.type)).toEqual([
+      "thought",
+      "thought",
+      "response",
+    ]);
+    expect(world.spawns).toHaveLength(0);
+  });
+
+  test("review 1: a routing thought not yet sent when a stop answers is dropped", async () => {
+    let release!: () => void;
+    const world = threadWorld({ holdProjectGet: new Promise<void>((r) => (release = r)) });
+    const started = await start({ world });
+    await started.deliver(createdEvent(Date.now()));
+    await waitFor(
+      () => started.linear.of("session-1").length,
+      (n) => n === 1,
+    );
+    await sleep(200);
+    await started.deliver(promptedEvent("act-stop-slow", null, { stop: true }));
+    await waitFor(
+      () => started.linear.of("session-1").map((a) => a.content.type),
+      (types) => types.includes("response"),
+    );
+    release();
+    await sleep(500);
+    expect(started.linear.of("session-1").map((a) => a.content.type)).toEqual([
+      "thought",
+      "response",
+    ]);
+    expect(world.spawns).toHaveLength(0);
+  });
+
+  test("review 2: a follow-up after a stop answered before the first acknowledgement starts the work without one", async () => {
+    const world = threadWorld();
+    const started = await start({ world, services: false });
+    started.run(["webhook-listener"]);
+    await started.deliver(createdEvent(Date.now()));
+    await started.deliver(promptedEvent("act-stop-early", null, { stop: true }));
+    await waitFor(
+      () => started.loaded.store.pendingEvents(10).length,
+      (n) => n === 2,
+    );
+    started.run(sessionServices(started.loaded.harness).filter((n) => n !== "webhook-listener"));
+    await waitFor(
+      () => started.linear.of("session-1").map((a) => a.content.type),
+      (types) => types.includes("response"),
+    );
+    await started.deliver(promptedEvent("act-go", "Start after all.", { at: Date.now() + 1 }));
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 1,
+    );
+    await sleep(300);
+    const bodies = started.linear.of("session-1").map((a) => String(a.content.body ?? ""));
+    // Neither opening thought follows the stop's answer, though the work starts.
+    expect(
+      bodies.filter(
+        (body) =>
+          body.startsWith("Starting a bb thread") || body.startsWith("Working in the bb project"),
+      ),
+    ).toEqual([]);
+    expect(world.spawns).toHaveLength(1);
+  });
+
+  test("review r3: after an upgrade, a follow-up to a stop answered before the first acknowledgement starts the work without one", async () => {
+    // Before the upgrade: the stop is answered and the session ends stopped.
+    const world = threadWorld();
+    const linear = agentLinear();
+    const before = await startPlugin({ world, linear, services: false });
+    before.run(["webhook-listener"]);
+    await before.deliver(createdEvent(Date.now()));
+    await before.deliver(promptedEvent("act-stop-early", null, { stop: true }));
+    await waitFor(
+      () => before.loaded.store.pendingEvents(10).length,
+      (n) => n === 2,
+    );
+    before.run(sessionServices(before.loaded.harness).filter((n) => n !== "webhook-listener"));
+    await waitFor(
+      () => linear.of("session-1").map((a) => a.content.type),
+      (types) => types.includes("response"),
+    );
+    await waitFor(
+      () => before.loaded.store.session("session-1"),
+      (row) => row?.state === "stopped" && row.lastActivityType === "response" && !row.finalKey,
+    );
+    const old = before.loaded.bb.storage.database();
+    const tables = ["webhook_events", "agent_sessions", "session_prompts", "session_replies"];
+    const rows = new Map(tables.map((t) => [t, old.prepare(`SELECT * FROM ${t}`).all()]));
+    await before.stop();
+    // The upgrade: the same rows in a database at main's schema, then this build's migrations.
+    const mainStatements = MIGRATIONS.filter((s) => !s.includes("opening_ended_at"));
+    expect(mainStatements).toHaveLength(MIGRATIONS.length - 2);
+    const started = await start({
+      world,
+      linear,
+      beforeLoad: (bb) => {
+        const db = bb.storage.database();
+        bb.storage.migrate(db, mainStatements);
+        for (const [table, list] of rows) {
+          const have = new Set(
+            (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(
+              (c) => c.name,
+            ),
+          );
+          for (const row of list as Array<Record<string, unknown>>) {
+            const names = Object.keys(row).filter((name) => have.has(name));
+            db.prepare(
+              `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
+            ).run(...names.map((name) => row[name]));
+          }
+        }
+      },
+    });
+    expect(started.loaded.store.session("session-1")?.openingEndedAt).not.toBeNull();
+    const answered = linear.of("session-1").length;
+    await started.deliver(promptedEvent("act-go", "Start after all.", { at: Date.now() + 1 }));
+    await waitFor(
+      () => world.sends.length,
+      (n) => n === 1,
+    );
+    await sleep(300);
+    const after = linear
+      .of("session-1")
+      .slice(answered)
+      .map((a) => String(a.content.body ?? ""));
+    expect(
+      after.filter(
+        (body) =>
+          body.startsWith("Starting a bb thread") || body.startsWith("Working in the bb project"),
+      ),
+    ).toEqual([]);
+    expect(world.spawns).toHaveLength(1);
+  });
+
+  test("review r2 4: a stop during the acknowledgement's 503 back-off still gets its response", async () => {
+    const world = threadWorld();
+    const started = await start({
+      world,
+      linear: agentLinear({ failSession: { "session-1": [{ status: 503 }] } }),
+    });
+    await started.deliver(createdEvent(Date.now()));
+    await waitFor(
+      () => sessionRow(started)?.ackAttempts,
+      (n) => n === 1,
+    );
+    await started.deliver(promptedEvent("stop-backoff", null, { stop: true }));
+    await waitFor(
+      () => sessionRow(started)?.state,
+      (state) => state === "stopped",
+    );
+    await sleep(2_200);
+    expect(sessionRow(started)?.ackDueAt).toBeNull();
+    const types = started.linear.of("session-1").map((a) => a.content.type);
+    expect(types).toContain("response");
+    expect(types.at(-1)).toBe("response");
   });
 });

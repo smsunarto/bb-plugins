@@ -17,6 +17,7 @@ import type { TunnelStatus } from "./hookdeck.ts";
 import { type ReplayTarget, replayMissed } from "./hookdeck-replay.ts";
 import { sessionInbox } from "./inbox.ts";
 import type { IssueApi } from "./issue-api.ts";
+import { openingGate } from "./opening.ts";
 import { outboundSessions, type StartInput } from "./outbound.ts";
 import type { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
@@ -106,7 +107,8 @@ export function registerSessions(
     prNextAt = Math.min(prNextAt, now() + ms);
   };
 
-  const mirror = threadMirror({ sdk: bb.sdk, store, now, secrets });
+  const openings = openingGate();
+  const mirror = threadMirror({ sdk: bb.sdk, store, now, secrets, openings });
   /** A session now has a running thread: mirror it, and show its card. */
   const track = (session: SessionRow) => {
     if (session.threadId !== null) {
@@ -129,6 +131,7 @@ export function registerSessions(
     secrets,
     track,
     issueChanged: deps.issueChanged,
+    openings,
   });
   // A create a previous run of the plugin had in flight has an unknown
   // outcome: hold nothing for it. Here, before any start is admitted, and not
