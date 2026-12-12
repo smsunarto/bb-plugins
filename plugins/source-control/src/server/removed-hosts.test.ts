@@ -40,6 +40,7 @@ function world(known: () => Promise<string[]>) {
     invalidate: (tags) => invalidated.push(...tags),
     now: () => 10,
     knownHosts: Effect.tryPromise(known),
+    machineIcons: Effect.succeed(new Map()),
   });
   const rowsOn = (hostId: string) =>
     (
@@ -86,8 +87,6 @@ test("a machine enrolled again under the same id is listed again once a thread i
   store.setPlacement("thr_gone", placement("host_gone", "/repo"), 20);
   expect(await Effect.runPromise(sources.pruneRemovedHosts)).toBe(0);
   expect(store.checkouts().map((each) => each.hostId)).toEqual(["host_away", "host_gone"]);
-  expect(sources.checkoutHosts().hosts.map((host) => host.hostId)).toEqual([
-    "host_away",
-    "host_gone",
-  ]);
+  const { hosts } = await Effect.runPromise(sources.checkoutHosts());
+  expect(hosts.map((host) => host.hostId)).toEqual(["host_away", "host_gone"]);
 });

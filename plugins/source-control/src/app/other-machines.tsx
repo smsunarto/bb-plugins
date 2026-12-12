@@ -13,6 +13,7 @@
  */
 import {
   experimental_Icon as Icon,
+  experimental_machineIconName as machineIconName,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
@@ -45,7 +46,10 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "@bb-plugins/ui/item";
 
 type Checkout = { path: string; repo: string | null };
-type Host = { hostId: string; name: string; checkouts: Checkout[] };
+type Host = { hostId: string; name: string; icon?: string; checkouts: Checkout[] };
+
+/** bb's icon for a machine whose kind and OS it has not said, or an older server's row with no icon. */
+const UNKNOWN_MACHINE = { kind: null, os: null } as const;
 
 /** The repository's rows on one host, this thread's Change first. */
 export function repositoryRows(
@@ -353,7 +357,11 @@ function HostSection({
           hasRetry && RETRY_ROW_CLASS,
         )}
       >
-        <Icon name="Laptop" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <Icon
+          name={host.icon ?? machineIconName(UNKNOWN_MACHINE)}
+          className="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
         <span className="min-w-0 truncate text-xs leading-4 font-medium text-foreground">
           {host.name}
         </span>

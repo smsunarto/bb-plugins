@@ -133,6 +133,9 @@ export function accountTag(login: string): string {
 /** The review page's sources: hosts with placements and forge accounts. */
 export const PAGE_SOURCES_TAG = "page:sources";
 
+/** bb's icons for the machines the review page lists, read apart from its rows. */
+export const MACHINE_ICONS_TAG = "page:machine-icons";
+
 /** The tag of one Change's review items, drafts and selection. */
 export function reviewTag(key: ChangeKey): string {
   return `change:${key}:review`;

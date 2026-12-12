@@ -233,6 +233,10 @@ type World = {
   readAs?: string[];
   /** Each `gh pr ready` or `gh pr close` on the server, with the account it ran as. */
   writes?: { login: string; args: readonly string[] }[];
+  /** The kind and operating system bb lists for each machine; bb lists no machines when unset. */
+  machines?: Record<string, { kind: string | null; os: unknown }>;
+  /** bb's machine list never answers. */
+  stallMachines?: boolean;
   /** Inbox searches, by the account they ran as, and what GitHub answers. */
   inboxReads?: string[];
   inbox?: { mine: unknown[]; asked: unknown[] };
@@ -727,6 +731,21 @@ function fakeSdk(world: World) {
           status: host.online ? "connected" : "disconnected",
         } as never);
       }) as never,
+      ...(world.machines
+        ? {
+            list: (async () => {
+              if (world.stallMachines) await new Promise(() => {});
+              return Object.entries(world.machines ?? {}).map(([id, machine]) =>
+                makeHostResponse({
+                  id,
+                  name: world.hosts[id]?.name ?? id,
+                  kind: machine.kind,
+                  os: machine.os,
+                } as never),
+              );
+            }) as never,
+          }
+        : {}),
     },
   };
 }
@@ -3651,26 +3670,64 @@ describe("review items and drafts", () => {
 });
 
 describe("other machines", () => {
-  test("checkoutHosts lists the placement table's hosts without asking any of them", async () => {
+  test("checkoutHosts lists the placement table's hosts without asking any of them, then each with bb's machine icon", async () => {
     const world = twoHosts();
+    world.machines = {
+      "host-a": { kind: "laptop", os: { family: "macos", id: null, idLike: [] } },
+      "host-b": {
+        kind: "server",
+        os: { family: "linux", id: "ubuntu", idLike: ["debian"], name: "Ubuntu", version: null },
+      },
+    };
     const { harness } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-b" });
     world.hosts["host-b"]!.online = false;
-    expect(await harness.behavior.callRpc("checkoutHosts", {})).toEqual({
-      hosts: [
-        {
-          hostId: "host-a",
-          name: "studio-mac",
-          checkouts: [{ path: "/Users/scott/bb-plugins", repo: "smsunarto/bb-plugins" }],
-        },
-        {
-          hostId: "host-b",
-          name: "build-linux",
-          checkouts: [{ path: "/home/scott/bb-plugins", repo: "smsunarto/bb-plugins" }],
-        },
-      ],
-    });
+    const listed = () => harness.behavior.callRpc("checkoutHosts", {});
+    await vi.waitFor(async () =>
+      expect(await listed()).toEqual({
+        hosts: [
+          {
+            hostId: "host-a",
+            name: "studio-mac",
+            icon: "machine:laptop:apple",
+            checkouts: [{ path: "/Users/scott/bb-plugins", repo: "smsunarto/bb-plugins" }],
+          },
+          {
+            hostId: "host-b",
+            name: "build-linux",
+            icon: "machine:server:ubuntu",
+            checkouts: [{ path: "/home/scott/bb-plugins", repo: "smsunarto/bb-plugins" }],
+          },
+        ],
+      }),
+    );
+  });
+
+  test("checkoutHosts answers at once while bb's machine list stalls, and the rows carry no icon", async () => {
+    const world = twoHosts();
+    world.machines = {};
+    world.stallMachines = true;
+    const { harness } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const started = performance.now();
+    const hosts = (await harness.behavior.callRpc("checkoutHosts", {})) as {
+      hosts: { hostId: string; icon?: string }[];
+    };
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(hosts.hosts).toEqual([expect.objectContaining({ hostId: "host-a" })]);
+    expect(hosts.hosts[0]).not.toHaveProperty("icon");
+  });
+
+  test("checkoutHosts still lists the machines, with no icon, when bb's machine list fails", async () => {
+    const world = twoHosts();
+    const { harness } = await start(world);
+    await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
+    const hosts = (await harness.behavior.callRpc("checkoutHosts", {})) as {
+      hosts: { hostId: string; icon?: string }[];
+    };
+    expect(hosts.hosts.map(({ hostId }) => hostId)).toEqual(["host-a"]);
+    expect(hosts.hosts[0]).not.toHaveProperty("icon");
   });
 });
 

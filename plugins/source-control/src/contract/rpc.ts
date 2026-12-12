@@ -68,6 +68,7 @@ import {
   changeTag,
   checksTag,
   hostTag,
+  MACHINE_ICONS_TAG,
   PAGE_SOURCES_TAG,
   guideTag,
   reviewTag,
@@ -224,7 +225,10 @@ export const sourceControlContract = defineRpcContract({
   /**
    * The hosts the placement table has checkouts on, from the table alone: no
    * host is asked. Each checkout's GitHub repository (`owner/name`) is from
-   * its last read; null before one, or off GitHub.
+   * its last read; null before one, or off GitHub. `icon` is bb's icon for
+   * the machine (its kind and operating system) for `experimental_Icon`,
+   * absent until bb has said; it is read apart from the rows, so the rows
+   * never wait for it, and an older server sends none.
    */
   checkoutHosts: {
     input: z.object({}).strict(),
@@ -235,6 +239,7 @@ export const sourceControlContract = defineRpcContract({
             .object({
               hostId: z.string(),
               name: z.string(),
+              icon: z.string().optional(),
               checkouts: z.array(
                 z.object({ path: z.string(), repo: z.string().nullable() }).strict(),
               ),
@@ -243,7 +248,7 @@ export const sourceControlContract = defineRpcContract({
         ),
       })
       .strict(),
-    tags: () => [PAGE_SOURCES_TAG],
+    tags: () => [PAGE_SOURCES_TAG, MACHINE_ICONS_TAG],
   },
   retryHost: {
     experimental_description:

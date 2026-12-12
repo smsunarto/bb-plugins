@@ -201,6 +201,7 @@ test("reverse ChangeKey index avoids scanning unrelated checkouts and eliminates
     invalidate: () => {},
     now: () => 200,
     knownHosts: Effect.succeed(["host-a"]),
+    machineIcons: Effect.succeed(new Map()),
   });
   const rows = (await Effect.runPromise(sources.hostChanges(["host-a"])))["host-a"];
   expect(rows?.read?.rows).toHaveLength(20);
