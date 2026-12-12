@@ -2595,9 +2595,9 @@ describe("providers the model picker offers", () => {
       control,
       /** BB's realtime notice after Settings → Providers changed. */
       configChanged: () => act(() => emit("system:changed", { changes: ["config-changed"] })),
-      /** BB's notice that a checkout host connected again, as after it was away. */
-      hostConnected: () =>
-        act(() => emit("host:changed", { id: undefined, changes: ["host-connected"] })),
+      /** BB's notice that a checkout host, `id` or one unnamed, connected again, as after it was away. */
+      hostConnected: (id?: string) =>
+        act(() => emit("host:changed", { id, changes: ["host-connected"] })),
       /** BB's realtime connection dropping and coming back, with no notice of what changed meanwhile. */
       reconnect: () =>
         act(() => {
@@ -2613,6 +2613,106 @@ describe("providers the model picker offers", () => {
       .map((tab) => tab.dataset.t3RailTab)
       .filter((tab) => tab !== "favorites");
   }
+
+  it("offers eligible providers when a composer returns during a superseded read's limit lookup", async () => {
+    // Host A's first read answers with fallback models and a load error after host A connected
+    // again, while no composer watches it; its composer returns during the machine-limit lookup.
+    const listed = () => [{ id: "claude-code" }];
+    const onHost = (hostId: string) => ({
+      type: "host" as const,
+      hostId,
+      workspace: { type: "unmanaged" as const, path: null },
+    });
+    const hostB = machine(
+      { providerId: "codex", model: "gpt-6-luna", environment: onHost("host-b") },
+      listed,
+    );
+    let releaseHost: (() => void) | undefined;
+    const hostA = machine({ ...OPUS_HIGH, environment: onHost("host-a") }, listed, {
+      hosts: {
+        get: async () => {
+          await new Promise<void>((resolve) => (releaseHost = resolve));
+          return { maxPermissionMode: "full" };
+        },
+      },
+    });
+    const providers = (hostA.options.sdk as { providers: { models: Models } }).providers;
+    const models = providers.models;
+    let reads = 0;
+    providers.models = async (args) => {
+      const firstRead = ++reads === 1;
+      const result = await models(args);
+      return firstRead
+        ? {
+            ...result,
+            modelLoadError: { providerId: "claude-code", code: "failed", detail: null },
+          }
+        : result;
+    };
+    const b = await mountComposer({}, undefined, hostB.options);
+    hostA.control.hold = () => true;
+    const first = await mountComposer({}, undefined, hostA.options);
+    await waitFor(() => expect(hostA.control.held.length).toBeGreaterThan(0));
+    first.slot.lifecycle.unmount();
+    hostB.hostConnected("host-a");
+    hostA.control.hold = () => false;
+    await act(async () => hostA.control.release());
+    await waitFor(() => expect(releaseHost).toBeDefined());
+    const back = await mountComposer({}, undefined, hostA.options);
+    try {
+      await act(async () => releaseHost?.());
+      await openModelPicker(back.slot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+    } finally {
+      back.slot.lifecycle.unmount();
+      b.slot.lifecycle.unmount();
+    }
+  });
+
+  it.each([
+    ["before", true],
+    ["after", false],
+  ])(
+    "offers eligible providers on returning to a reconnected host %s its superseded read answers",
+    async (_when, remountFirst) => {
+      // Host A's first read is under way when its composer unmounts and host A connects again.
+      const listed = () => [{ id: "claude-code" }];
+      const onHost = (hostId: string) => ({
+        type: "host" as const,
+        hostId,
+        workspace: { type: "unmanaged" as const, path: null },
+      });
+      const hostB = machine(
+        {
+          providerId: "codex",
+          model: "gpt-6-luna",
+          environment: onHost("host-b"),
+        },
+        listed,
+      );
+      const hostA = machine({ ...OPUS_HIGH, environment: onHost("host-a") }, listed);
+      const b = await mountComposer({}, undefined, hostB.options);
+      let reads = 0;
+      hostA.control.hold = () => (reads += 1) === 1;
+      const first = await mountComposer({}, undefined, hostA.options);
+      await waitFor(() => expect(hostA.control.held.length).toBeGreaterThan(0));
+      first.slot.lifecycle.unmount();
+      hostB.hostConnected("host-a");
+      const answer = () => act(async () => hostA.control.release());
+      if (!remountFirst) await answer();
+      const back = await mountComposer({}, undefined, hostA.options);
+      try {
+        if (remountFirst) await answer();
+        // The returning composer reads the machine again by itself, before any picker opens.
+        await waitFor(() => expect(reads).toBe(2));
+        await openModelPicker(back.slot);
+        await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      } finally {
+        back.slot.lifecycle.unmount();
+        b.slot.lifecycle.unmount();
+      }
+    },
+  );
 
   it("leaves out a provider disabled in bb Settings, and its models", async () => {
     const { options } = machine(OPUS_HIGH, () => [{ id: "claude-code" }, { id: "devin" }]);
@@ -2887,6 +2987,90 @@ describe("providers the model picker offers", () => {
     } finally {
       a.slot.lifecycle.unmount();
       b.slot.lifecycle.unmount();
+    }
+  });
+
+  /**
+   * A composer on Claude and one on Codex, sharing one machine whose reads each wait until
+   * `answer` releases them, one at a time per provider in the order asked.
+   */
+  async function heldPair(listed: (providerId?: string) => Listed, sdk?: Record<string, unknown>) {
+    const onClaude = machine(OPUS_HIGH, listed, sdk);
+    const onCodex = machine({ providerId: "codex", model: "gpt-6-luna" }, listed, sdk);
+    const pending: Record<string, (() => void)[]> = { "claude-code": [], codex: [] };
+    for (const { options } of [onClaude, onCodex]) {
+      const providers = (options.sdk as { providers: { models: Models } }).providers;
+      const models = providers.models;
+      providers.models = async (args) => {
+        const result = await models(args);
+        await new Promise<void>((resolve) => pending[args.providerId ?? ""]?.push(resolve));
+        return result;
+      };
+    }
+    const a = await mountComposer({}, undefined, onClaude.options);
+    const b = await mountComposer({}, undefined, onCodex.options);
+    // Both first reads are under way.
+    await waitFor(() =>
+      expect([pending["claude-code"]?.length, pending.codex?.length]).toEqual([1, 1]),
+    );
+    return {
+      onClaude,
+      onClaudeSlot: a.slot,
+      answer: async (providerId: string) => {
+        await waitFor(() => expect(pending[providerId]?.length).toBeGreaterThan(0));
+        await act(async () => pending[providerId]?.shift()?.());
+      },
+      unmount: () => {
+        a.slot.lifecycle.unmount();
+        b.slot.lifecycle.unmount();
+      },
+    };
+  }
+
+  it("drops a confirmation read before the host connected again, though no read had answered", async () => {
+    // Codex becomes request-only while the host is away, before either composer's first read answers.
+    let requestOnly = false;
+    const listed = (providerId?: string): Listed =>
+      !requestOnly || providerId === "codex"
+        ? [{ id: "claude-code" }, { id: "codex" }]
+        : [{ id: "claude-code" }];
+    const { onClaude, onClaudeSlot, answer, unmount } = await heldPair(listed);
+    try {
+      requestOnly = true;
+      onClaude.hostConnected();
+      // The first reads, which list Codex to both, answer after the host connected again.
+      await answer("claude-code");
+      await openModelPicker(onClaudeSlot);
+      expect(railTabs()).not.toContain("codex");
+      await answer("codex");
+      await answer("claude-code");
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
+      // Codex's own re-read lists Codex as requested; the old Claude read must not vouch for it.
+      await answer("codex");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(railTabs()).toEqual(["claude-code"]);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("keeps a confirmation read before another machine's host connected again", async () => {
+    // Every read lists Codex; only a machine other than this composer's connects again.
+    const { onClaude, onClaudeSlot, answer, unmount } = await heldPair(
+      () => [{ id: "claude-code" }, { id: "codex" }],
+      {
+        system: { config: async () => ({ keybindings: KEYBINDINGS, primaryHostId: "this-host" }) },
+      },
+    );
+    try {
+      onClaude.hostConnected("other-host");
+      await answer("claude-code");
+      // The latest read is Codex's own, so only Claude's read can vouch for Codex to Claude.
+      await answer("codex");
+      await openModelPicker(onClaudeSlot);
+      await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));
+    } finally {
+      unmount();
     }
   });
 
