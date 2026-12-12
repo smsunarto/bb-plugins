@@ -31,6 +31,37 @@
 - Reopen the toolbar's event stream when it closes for good (a plugin reload, a server restart, the tunnel's offline page) or goes silent past two heartbeats, instead of polling every 4 seconds until the page reloads. The healthy safety-net poll drops from 30 seconds to 5 minutes, toolbars skip pulls for other pages' changes, and an unchanged pull no longer carries the annotation list.
 - The review panel, its header, and every staged-annotation banner share one request per change and skip changes that cannot affect them. Panel actions show their result at once instead of waiting for a refetch.
 
+## [0.4.0](https://github.com/smsunarto/bb-plugins/compare/agentation/v0.3.0...agentation/v0.4.0) (2026-12-12)
+
+
+### Features
+
+* **agentation:** human labels for annotation targets and places ([3dc8119](https://github.com/smsunarto/bb-plugins/commit/3dc8119f06714d791c2be8159edca2205780b84d))
+* **plugins:** adopt bb 0.50 slot and refetch APIs ([#230](https://github.com/smsunarto/bb-plugins/issues/230)) ([51611a8](https://github.com/smsunarto/bb-plugins/commit/51611a81dda2c6dedd93e620df512832c44a35eb))
+* **plugins:** run phone plugin pages under the home indicator ([#255](https://github.com/smsunarto/bb-plugins/issues/255)) ([a4418d6](https://github.com/smsunarto/bb-plugins/commit/a4418d6d3f05ea2bad8cf49eb47b5c41bdf7f077))
+* **ui:** publish the kit as the [@bb-plugins](https://github.com/bb-plugins) shadcn registry and migrate plugins to it ([#256](https://github.com/smsunarto/bb-plugins/issues/256)) ([6d3e671](https://github.com/smsunarto/bb-plugins/commit/6d3e671193b5aaea5406c22bdd1a8afb02249c2f))
+
+
+### Bug Fixes
+
+* **agentation,traces:** clear the baselined oxlint errors ([#237](https://github.com/smsunarto/bb-plugins/issues/237)) ([3002644](https://github.com/smsunarto/bb-plugins/commit/3002644ee783ee975e39efa7556923a58414288c))
+* **agentation:** 44px phone targets in the staging list; toolbar clears the home indicator ([7832b34](https://github.com/smsunarto/bb-plugins/commit/7832b34e144a3cf0c2331ed58f6d6a1b0bff5c7b))
+* **agentation:** acknowledged annotations stop reappearing after a turn ([#208](https://github.com/smsunarto/bb-plugins/issues/208)) ([b3a843f](https://github.com/smsunarto/bb-plugins/commit/b3a843fcd84eee627bfbeb561b845cc282cf4aed))
+* **agentation:** declared glyphs instead of names bb draws as Zap ([633bdcd](https://github.com/smsunarto/bb-plugins/commit/633bdcd051c519cfa2b7b914a371c27330460483))
+* **agentation:** review panel leads with the comment, retries errors, names its entry ([01120b1](https://github.com/smsunarto/bb-plugins/commit/01120b1f171e35aaf529861b26da249627e07d9c))
+* bb 0.51 small plugin fixes (vimium undo, genui paging, agentation rail, source-control, kitchen-sink) ([#388](https://github.com/smsunarto/bb-plugins/issues/388)) ([3e6226d](https://github.com/smsunarto/bb-plugins/commit/3e6226d7752a9c7a4abc146e207bcfd49f4a7056))
+* **plugins:** Apple-style motion and digits in kitchen-sink, usage-bar, agentation and traces ([#364](https://github.com/smsunarto/bb-plugins/issues/364)) ([cba3237](https://github.com/smsunarto/bb-plugins/commit/cba32373bbe188ce7d4f1bd081a87070be1522c0))
+* **plugins:** stamp bb's plugin-scope attribute on self-labeled plugin UI ([#190](https://github.com/smsunarto/bb-plugins/issues/190)) ([60268f6](https://github.com/smsunarto/bb-plugins/commit/60268f6423114bcae8c8f488209fe6575c428ece))
+* **review:** tighten source-control patch parser, add agentation server/ to files, narrow monokai diff-header observer, and update stale docs ([404bed7](https://github.com/smsunarto/bb-plugins/commit/404bed713b8ad07210e143808f07a2844be4b79f))
+* **ui:** keep useMediaQuery subscription stable per query ([#284](https://github.com/smsunarto/bb-plugins/issues/284)) ([0a8e140](https://github.com/smsunarto/bb-plugins/commit/0a8e140fb895697122ff76a320e04b739200365e))
+
+
+### Performance Improvements
+
+* **agentation:** read each slot role file once per annotation batch (BBP-98) ([#312](https://github.com/smsunarto/bb-plugins/issues/312)) ([41ae0e3](https://github.com/smsunarto/bb-plugins/commit/41ae0e3805a8adf32c205fdedefd9a09dd7e187d))
+* **plugins:** defer editors, recover task updates and strengthen build checks ([#450](https://github.com/smsunarto/bb-plugins/issues/450)) ([fffcb3f](https://github.com/smsunarto/bb-plugins/commit/fffcb3f0972875cb6fdbd5d825828623b404ab37))
+* **plugins:** fix live server hotspots, startup bundle/CSS bloat, and host reliability ([#281](https://github.com/smsunarto/bb-plugins/issues/281)) ([1b555ec](https://github.com/smsunarto/bb-plugins/commit/1b555ec3aba3dc8b271f3360d7ac14b45e8852c2))
+
 ## [0.3.0](https://github.com/smsunarto/bb-plugins/compare/agentation/v0.2.3...agentation/v0.3.0) (2026-09-15)
 
 ### Features
