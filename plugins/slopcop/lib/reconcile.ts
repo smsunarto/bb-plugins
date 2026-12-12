@@ -55,7 +55,7 @@ const describeThreadFailure = Effect.fnUntraced(function* (
     ctx.bb.sdk.threads.events.list({
       threadId,
       order: "desc",
-      limit: String(FAILURE_EVENT_LIMIT),
+      limit: FAILURE_EVENT_LIMIT,
       types: FAILURE_EVENT_TYPES,
       signal,
     }),

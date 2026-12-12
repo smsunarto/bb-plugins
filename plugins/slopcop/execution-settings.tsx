@@ -46,9 +46,19 @@ const reasoningSchema = z.enum([
 ]);
 const permissionSchema = z.enum(["auto", "full", "accept-edits"]);
 
-function describeTarget(environment: unknown) {
+/**
+ * The rule's folder label and where its pickers read the live catalog. A
+ * project-default target, or none yet, routes by project: a review with no
+ * folder runs where the project's new threads run.
+ */
+function describeTarget(environment: unknown, projectId: string) {
   const target = targetSchema.safeParse(environment);
-  let routing: ExperimentalProviderModelPickerRouting | undefined;
+  const projectRouting: ExperimentalProviderModelPickerRouting | undefined = projectId
+    ? { kind: "project", projectId }
+    : undefined;
+  let routing: ExperimentalProviderModelPickerRouting | undefined = environment
+    ? undefined
+    : projectRouting;
   let label = environment ? "Saved folder configuration" : "No folder chosen";
   if (target.success) {
     switch (target.data.type) {
@@ -66,6 +76,7 @@ function describeTarget(environment: unknown) {
           target.data.workspace.type === "managed-worktree" ? "Fresh worktree" : "Saved folder";
         break;
       case "project-default":
+        routing = projectRouting;
         label = "Project default";
         break;
     }
@@ -113,15 +124,29 @@ type Machines = Awaited<ReturnType<ReturnType<typeof useSdk>["hosts"]["list"]>>;
 type Projects = Awaited<ReturnType<ReturnType<typeof useSdk>["projects"]["list"]>>;
 type Routing = ExperimentalProviderModelPickerRouting | undefined;
 
+const EXECUTION_FIELDS = [
+  "providerId",
+  "model",
+  "reasoningLevel",
+  "serviceTier",
+  "permissionMode",
+] as const;
+
 /** Every agent setting counts as chosen once the user or project defaults set it. */
-function explicitInputSources(): ThreadRequest["executionInputSources"] {
-  return {
-    providerId: "explicit",
-    model: "explicit",
-    reasoningLevel: "explicit",
-    serviceTier: "explicit",
-    permissionMode: "explicit",
-  };
+function explicitInputSources(
+  fields: readonly (typeof EXECUTION_FIELDS)[number][] = EXECUTION_FIELDS,
+): ThreadRequest["executionInputSources"] {
+  return Object.fromEntries(fields.map((field) => [field, "explicit"]));
+}
+
+/**
+ * The request saves over RPC, which refuses `undefined`: a cleared field is
+ * left out instead, so the thread takes bb's default for it.
+ */
+function withoutUndefined(request: ThreadRequest): ThreadRequest {
+  return Object.fromEntries(
+    Object.entries(request).filter(([, field]) => field !== undefined),
+  ) as ThreadRequest;
 }
 
 function machineName(machines: Machines, hostId: string, fallback: string): string {
@@ -169,7 +194,8 @@ function usePickerData(editing: boolean) {
 
 /**
  * Choosing a project clears its folder and model, then fills in the project's
- * agent defaults. A later project or folder choice discards a slower answer.
+ * saved agent defaults, or else the provider and model bb would start a new
+ * thread there with. A later project or folder choice discards a slower answer.
  */
 function useProjectDefaults(
   value: ThreadRequest,
@@ -199,14 +225,28 @@ function useProjectDefaults(
         signal: AbortSignal.timeout(10_000),
       });
       if (generation.current !== current) return;
-      if (defaults)
-        onChange({
-          ...next,
-          ...defaults,
-          sessionOptions: undefined,
-          executionInputSources: explicitInputSources(),
-        });
-      else setError("This project has no saved agent defaults. Choose a model below.");
+      const seeded =
+        defaults ??
+        (await sdk.projects.newThreadExecution({
+          projectId,
+          signal: AbortSignal.timeout(10_000),
+        }));
+      if (generation.current !== current) return;
+      // bb's answer names only a provider and model. On a new provider, the
+      // previous one's reasoning and tier are dropped so the thread takes the
+      // new provider's defaults instead of replaying them as chosen.
+      const switched = !defaults && seeded.providerId !== value.providerId;
+      onChange({
+        ...next,
+        ...seeded,
+        ...(switched
+          ? { permissionMode: "auto", reasoningLevel: undefined, serviceTier: undefined }
+          : {}),
+        sessionOptions: undefined,
+        executionInputSources: switched
+          ? explicitInputSources(["providerId", "model", "permissionMode"])
+          : explicitInputSources(),
+      });
     } catch {
       if (generation.current === current)
         setError(
@@ -389,7 +429,7 @@ export function ExecutionSettings({
   onOpenChange: setEditing,
   error: validationError,
   errorId,
-  onChange,
+  onChange: emit,
 }: {
   /** Prefix for control ids; the project picker is `${fieldId}-project`. */
   fieldId: string;
@@ -402,13 +442,14 @@ export function ExecutionSettings({
   errorId: string;
   onChange: (value: ThreadRequest) => void;
 }) {
+  const onChange = (next: ThreadRequest) => emit(withoutUndefined(next));
   const { machines, projects, error, setError } = usePickerData(editing);
   const { loadingDefaults, changeProject, cancelDefaults } = useProjectDefaults(
     value,
     onChange,
     setError,
   );
-  const { routing, label } = describeTarget(value.environment);
+  const { routing, label } = describeTarget(value.environment, value.projectId);
   const targetLabel = labelTarget(routing, label, machines);
   const project = projects.find((item) => item.id === value.projectId);
   const hosts = [...new Set(project?.sources.map((source) => source.hostId) ?? [])];

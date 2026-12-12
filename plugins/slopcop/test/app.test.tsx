@@ -49,6 +49,7 @@ const rule: Rule & { dangerous: boolean } = {
 async function mount(
   saveRule = vi.fn(async (_input: unknown) => ({ rule })),
   displayedRule = rule,
+  projects: Record<string, unknown> = {},
 ) {
   const app = await loadPluginApp(() => import("../app"));
   const slot = renderSlot(
@@ -63,7 +64,7 @@ async function mount(
       },
       sdk: {
         hosts: { list: async () => [] },
-        projects: { list: async () => [] },
+        projects: { list: async () => [], ...projects },
       },
     },
   );
@@ -442,4 +443,89 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   await slot.findByText("Comments unavailable");
   fireEvent.click(slot.getByRole("button", { name: "Retry" }));
   await slot.findByText("Looks good");
+});
+
+it("routes the pickers by project and seeds bb's new-thread model when a project has no defaults", async () => {
+  const prototype = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+  prototype["hasPointerCapture"] ??= () => false;
+  prototype["scrollIntoView"] ??= () => {};
+  const defaultExecutionOptions = vi.fn(async () => null);
+  const newThreadExecution = vi.fn(async () => ({ providerId: "claude-code", model: "seeded" }));
+  const projectDefault = {
+    ...rule,
+    request: { ...rule.request, environment: { type: "project-default" } },
+  };
+  const { slot, saveRule } = await mount(undefined, projectDefault, {
+    list: async () => [
+      { id: "project-test", name: "Test project", kind: "project", sources: [] },
+      { id: "project-new", name: "New project", kind: "project", sources: [{ hostId: "host-a" }] },
+    ],
+    defaultExecutionOptions,
+    newThreadExecution,
+  });
+  fireEvent.click(slot.getByRole("button", { name: "Change agent settings" }));
+  const picker = slot.getByTestId("bb-provider-model-picker");
+  expect(picker.dataset).toMatchObject({
+    routingKind: "project",
+    routingId: "project-test",
+    disabled: "false",
+  });
+
+  const trigger = await slot.findByRole("combobox", { name: "Project" });
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(await slot.findByRole("option", { name: "New project" }));
+  await waitFor(() =>
+    expect(newThreadExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "project-new" }),
+    ),
+  );
+  expect(defaultExecutionOptions).toHaveBeenCalledWith(
+    expect.objectContaining({ projectId: "project-new" }),
+  );
+  await slot.findByText(/claude-code · seeded/);
+  expect(slot.queryByRole("alert")).toBeNull();
+  expect(slot.getByTestId("bb-provider-model-picker").dataset).toMatchObject({
+    routingKind: "project",
+    routingId: "project-new",
+    disabled: "false",
+  });
+
+  // The new provider's reasoning and tier come from its defaults, not codex's.
+  fireEvent.keyDown(slot.getByRole("combobox", { name: "Folder" }), { key: "Enter" });
+  fireEvent.click(await slot.findByRole("option", { name: /Fresh worktree/ }));
+  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
+  await waitFor(() => expect(saveRule).toHaveBeenCalledOnce());
+  const [input] = saveRule.mock.calls[0] ?? [];
+  const { request } = (input as { rule: { request: Record<string, unknown> } }).rule;
+  expect(request).toMatchObject({
+    projectId: "project-new",
+    providerId: "claude-code",
+    model: "seeded",
+    permissionMode: "auto",
+    executionInputSources: {
+      providerId: "explicit",
+      model: "explicit",
+      permissionMode: "explicit",
+    },
+  });
+  expect(request).not.toHaveProperty("serviceTier");
+  expect(request).not.toHaveProperty("reasoningLevel");
+  expect(request.executionInputSources).not.toHaveProperty("serviceTier");
+  expect(request.executionInputSources).not.toHaveProperty("reasoningLevel");
+});
+
+it("saves a provider switch whose new model has no service tier", async () => {
+  const { slot, saveRule } = await mount();
+  const open = slot.queryByRole("button", { name: "Change agent settings" });
+  if (open) fireEvent.click(open);
+  fireEvent.change(slot.getByLabelText("Provider ID"), { target: { value: "claude-code" } });
+  fireEvent.change(slot.getByLabelText("Service tier"), { target: { value: "" } });
+  fireEvent.click(slot.getByRole("button", { name: "Apply execution selection" }));
+  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
+  await waitFor(() => expect(saveRule).toHaveBeenCalledOnce());
+  const [input] = saveRule.mock.calls[0] ?? [];
+  const { request } = (input as { rule: { request: Record<string, unknown> } }).rule;
+  expect(request).toMatchObject({ providerId: "claude-code", permissionMode: "auto" });
+  expect(request).not.toHaveProperty("serviceTier");
+  expect(request).not.toHaveProperty("sessionOptions");
 });
