@@ -186,6 +186,39 @@ type Surface = {
 const BANNER = PHONE_WIDTH - 32;
 const PANEL = PHONE_WIDTH;
 
+const overviewSurface = (
+  name: string,
+  queue: Queue,
+  clips: string[],
+  ready: (slot: Slot) => Promise<unknown>,
+  overrides?: Overrides,
+  before?: () => void,
+): Surface => ({
+  name,
+  width: PANEL,
+  clips,
+  html: () => {
+    before?.();
+    return capture(renderOverview(queue, overrides), ready);
+  },
+});
+
+const settingsSurface = (
+  name: string,
+  slotComp: unknown,
+  rpc: Record<string, unknown>,
+  text: string,
+  clips: string[] = [],
+): Surface => ({
+  name,
+  width: BANNER,
+  clips,
+  html: () =>
+    capture(renderSlot(slotComp as never, {} as never, { ...sdk, rpc: rpc as never }), () =>
+      shows(text),
+    ),
+});
+
 const bannerSurface = (
   name: string,
   queue: Queue,
@@ -303,215 +336,152 @@ const SURFACES: Surface[] = [
       fireEvent.click(await slot.findByRole("button", { name: "Other…" }));
     },
   ),
-  {
-    name: "Overview tab: Needs you, Tasks, Routines and Drive",
-    width: PANEL,
-    clips: [ASK, TASK_TITLE],
-    html: () =>
-      capture(
-        renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-          ...sdk,
-          rpc: rpcFor({ asks: [decision, ship, steps], crew: [health, secret] }) as never,
-        }),
-        async (slot) => {
-          await slot.findAllByText(ASK);
-          await slot.findAllByText(TASK_TITLE);
-          await slot.findAllByText(ROUTINES[0]!.name);
-          await slot.findAllByText("CAPTAIN.md");
-        },
-      ),
-  },
+  overviewSurface(
+    "Overview tab: Needs you, Tasks, Routines and Drive",
+    { asks: [decision, ship, steps], crew: [health, secret] },
+    [ASK, TASK_TITLE],
+    async (slot) => {
+      await slot.findAllByText(ASK);
+      await slot.findAllByText(TASK_TITLE);
+      await slot.findAllByText(ROUTINES[0]!.name);
+      await slot.findAllByText("CAPTAIN.md");
+    },
+  ),
   bannerSurface("banner: all clear, in progress open", {}, "In progress", [], async (slot) => {
     await slot.findByTestId("captain-in-progress-list");
   }),
-  {
-    name: "Overview tab: an ask open with option details, and Later",
-    width: PANEL,
-    // Each option's name truncates, with or without an explanation; an explanation is a sentence and wraps.
-    clips: [ASK, LEGACY_OPTION, LEGACY_PLAIN],
-    html: () => {
-      revealSnoozed(CAPTAIN);
-      return capture(
-        renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-          ...sdk,
-          rpc: rpcFor({
-            asks: [
-              {
-                ...decision,
-                options: [LEGACY_OPTION, "SQLite local", LEGACY_PLAIN],
-                optionDetails: [
-                  "One cache every runner shares, so a dependency downloads once",
-                  "Each runner keeps its own cache on disk",
-                  null,
-                ],
-              },
-              { ...improve, key: "ask:a9", id: "a9", snoozedUntil: NOW + DAY },
-            ],
-          }) as never,
-        }),
-        async (slot) => {
-          fireEvent.click((await slot.findAllByText(ASK))[0]!);
-          await slot.findByTestId("captain-overview-answer");
-          await slot.findByTestId("captain-snoozed");
+  overviewSurface(
+    "Overview tab: an ask open with option details, and Later",
+    {
+      asks: [
+        {
+          ...decision,
+          options: [LEGACY_OPTION, "SQLite local", LEGACY_PLAIN],
+          optionDetails: [
+            "One cache every runner shares, so a dependency downloads once",
+            "Each runner keeps its own cache on disk",
+            null,
+          ],
         },
-      );
+        { ...improve, key: "ask:a9", id: "a9", snoozedUntil: NOW + DAY },
+      ],
     },
-  },
-  {
-    name: "Overview tab: no routines, presets",
-    width: PANEL,
-    clips: [PRESETS[0]!.name],
-    html: () =>
-      capture(
-        renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-          ...sdk,
-          rpc: rpcFor({ routines: [] }) as never,
-        }),
-        () => shows(PRESETS[0]!.name),
-      ),
-  },
-  {
-    name: "Overview tab: a routine open",
-    width: PANEL,
-    clips: [ROUTINES[0]!.name, "Every weekday at 9:00 AM · America", "Scheduled · Failed"],
-    html: () =>
-      capture(
-        renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-          ...sdk,
-          rpc: rpcFor({}) as never,
-        }),
-        async (slot) => {
-          fireEvent.click(await slot.findByText(ROUTINES[0]!.name));
-          await slot.findByRole("button", { name: "Edit" });
-        },
-      ),
-  },
-  {
-    name: "Overview tab: a routine's Test run failed",
-    width: PANEL,
-    clips: ["Test failed: the Captain thread was busy"],
-    html: () =>
-      capture(
-        renderOverview(
-          {},
+    [ASK, LEGACY_OPTION, LEGACY_PLAIN],
+    async (slot) => {
+      fireEvent.click((await slot.findAllByText(ASK))[0]!);
+      await slot.findByTestId("captain-overview-answer");
+      await slot.findByTestId("captain-snoozed");
+    },
+    undefined,
+    () => revealSnoozed(CAPTAIN),
+  ),
+  overviewSurface("Overview tab: no routines, presets", { routines: [] }, [PRESETS[0]!.name], () =>
+    shows(PRESETS[0]!.name),
+  ),
+  overviewSurface(
+    "Overview tab: a routine open",
+    {},
+    [ROUTINES[0]!.name, "Every weekday at 9:00 AM · America", "Scheduled · Failed"],
+    async (slot) => {
+      fireEvent.click(await slot.findByText(ROUTINES[0]!.name));
+      await slot.findByRole("button", { name: "Edit" });
+    },
+  ),
+  overviewSurface(
+    "Overview tab: a routine's Test run failed",
+    {},
+    ["Test failed: the Captain thread was busy"],
+    async (slot) => {
+      await slot.findByText(ROUTINES[0]!.name);
+      if (slot.queryByRole("button", { name: "Test run · starts agent" }) === null) {
+        fireEvent.click(slot.getByText(ROUTINES[0]!.name));
+      }
+      fireEvent.click(await slot.findByRole("button", { name: "Test run · starts agent" }));
+      await shows(/Test failed: the Captain thread/u);
+    },
+    {
+      routineAction: () => ({ runId: "arun_1", requestedAt: NOW }),
+      routineRuns: () => ({
+        runs: [
           {
-            routineAction: () => ({ runId: "arun_1", requestedAt: NOW }),
-            routineRuns: () => ({
-              runs: [
-                {
-                  id: 3,
-                  routineId: ROUTINES[0]!.id,
-                  trigger: "test",
-                  automationRunId: "arun_1",
-                  status: "failed",
-                  reason:
-                    "the Captain thread was busy with a turn for over ten minutes and timed out",
-                  at: NOW - HOUR / 60,
-                },
-              ],
-            }),
+            id: 3,
+            routineId: ROUTINES[0]!.id,
+            trigger: "test",
+            automationRunId: "arun_1",
+            status: "failed",
+            reason: "the Captain thread was busy with a turn for over ten minutes and timed out",
+            at: NOW - HOUR / 60,
           },
-        ),
-        async (slot) => {
-          // The row stays open from the surface before: Routines keeps its state per Captain.
-          await slot.findByText(ROUTINES[0]!.name);
-          if (slot.queryByRole("button", { name: "Test run · starts agent" }) === null) {
-            fireEvent.click(slot.getByText(ROUTINES[0]!.name));
-          }
-          fireEvent.click(await slot.findByRole("button", { name: "Test run · starts agent" }));
-          await shows(/Test failed: the Captain thread/u);
-        },
-      ),
-  },
-  {
-    name: "Overview tab: an answer sending, open",
-    width: PANEL,
-    clips: [`Answered "${TASK_TITLE.slice(0, 20)}`],
-    html: () =>
-      capture(renderOverview({ asks: [{ ...decision, answer: TASK_TITLE }] }), async (slot) => {
-        await slot.findAllByText(ASK);
-        // The row may stay open from the surface before: the Overview keeps it per ask.
-        if (slot.queryByTestId("captain-overview-answer") === null) {
-          fireEvent.click(slot.getAllByText(ASK)[0]!);
-        }
-        await slot.findByTestId("captain-overview-answer");
-        await shows(/Sending/u);
+        ],
       }),
-  },
-  {
-    name: "Overview tab: a routine open and editing",
-    width: PANEL,
-    clips: ["When to run · Every weekday"],
-    html: () =>
-      capture(
-        renderSlot(tab as never, { threadId: CAPTAIN, environment: null } as never, {
-          ...sdk,
-          rpc: rpcFor({}) as never,
-        }),
-        async (slot) => {
-          // The row stays open from the surface before: Routines keeps its state per Captain.
-          await slot.findByText(ROUTINES[0]!.name);
-          if (slot.queryByRole("button", { name: "Edit" }) === null) {
-            fireEvent.click(slot.getByText(ROUTINES[0]!.name));
-          }
-          fireEvent.click(await slot.findByRole("button", { name: "Edit" }));
-          await slot.findByTestId("captain-routine-form");
-        },
-      ),
-  },
-  {
-    name: "Settings: Crew models",
-    width: BANNER,
-    clips: [],
-    html: () =>
-      capture(
-        renderSlot(crewModels as never, {} as never, {
-          ...sdk,
-          rpc: {
-            ladders: () => {
-              const rungs = [
-                { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "xhigh" },
-                {
-                  providerId: "acp-antigravity-enterprise-preview",
-                  model: "gemini-4-neon-pro-max-preview-2026-11",
-                  reasoningLevel: "high",
-                },
-              ];
-              return {
-                roles: [
-                  { role: "implement", label: "Implement", rungs, custom: true, defaults: rungs },
-                  { role: "review", label: "Review", rungs, custom: false, defaults: rungs },
-                ],
-              };
-            },
-          } as never,
-        }),
-        () => shows("Implement"),
-      ),
-  },
-  {
-    name: "Settings: Captain icons",
-    width: BANNER,
-    clips: ["Game studio production Captain"],
-    html: () =>
-      capture(
-        renderSlot(captainIcons as never, {} as never, {
-          ...sdk,
-          rpc: {
-            captainIcons: () => ({
-              captains: [
-                {
-                  threadId: CAPTAIN,
-                  name: "Game studio production Captain for every studio repo and the shared runners",
-                  icon: { kind: "icon", name: "Star" },
-                },
-              ],
-            }),
-          } as never,
-        }),
-        () => shows("Game studio production"),
-      ),
-  },
+    },
+  ),
+  overviewSurface(
+    "Overview tab: an answer sending, open",
+    { asks: [{ ...decision, answer: TASK_TITLE }] },
+    [`Answered "${TASK_TITLE.slice(0, 20)}`],
+    async (slot) => {
+      await slot.findAllByText(ASK);
+      if (slot.queryByTestId("captain-overview-answer") === null) {
+        fireEvent.click(slot.getAllByText(ASK)[0]!);
+      }
+      await slot.findByTestId("captain-overview-answer");
+      await shows(/Sending/u);
+    },
+  ),
+  overviewSurface(
+    "Overview tab: a routine open and editing",
+    {},
+    ["When to run · Every weekday"],
+    async (slot) => {
+      await slot.findByText(ROUTINES[0]!.name);
+      if (slot.queryByRole("button", { name: "Edit" }) === null) {
+        fireEvent.click(slot.getByText(ROUTINES[0]!.name));
+      }
+      fireEvent.click(await slot.findByRole("button", { name: "Edit" }));
+      await slot.findByTestId("captain-routine-form");
+    },
+  ),
+  settingsSurface(
+    "Settings: Crew models",
+    crewModels,
+    {
+      ladders: () => {
+        const rungs = [
+          { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "xhigh" },
+          {
+            providerId: "acp-antigravity-enterprise-preview",
+            model: "gemini-4-neon-pro-max-preview-2026-11",
+            reasoningLevel: "high",
+          },
+        ];
+        return {
+          roles: [
+            { role: "implement", label: "Implement", rungs, custom: true, defaults: rungs },
+            { role: "review", label: "Review", rungs, custom: false, defaults: rungs },
+          ],
+        };
+      },
+    },
+    "Implement",
+  ),
+  settingsSurface(
+    "Settings: Captain icons",
+    captainIcons,
+    {
+      captainIcons: () => ({
+        captains: [
+          {
+            threadId: CAPTAIN,
+            name: "Game studio production Captain for every studio repo and the shared runners",
+            icon: { kind: "icon", name: "Star" },
+          },
+        ],
+      }),
+    },
+    "Game studio production",
+    ["Game studio production Captain"],
+  ),
   {
     name: "Adopt dialog",
     width: PHONE_WIDTH,
@@ -584,8 +554,37 @@ async function compileCss(html: string): Promise<string> {
   return compiled.build([...tokens]);
 }
 
-/** bb's touch type scale (14px body text, 11px small labels), as a phone computes it. */
+const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
 const TOUCH_TYPE = `@media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-2xs: 0.6875rem; } }`;
+
+async function withRenderedPage<T>(
+  options: {
+    viewport: { width: number; height: number };
+    touch: boolean;
+    deviceScaleFactor?: number;
+    html: string;
+  },
+  use: (page: Page) => Promise<T>,
+): Promise<T> {
+  const context = await browser.newContext({
+    viewport: options.viewport,
+    ...(options.touch
+      ? {
+          hasTouch: true,
+          isMobile: true,
+          ...(options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}),
+        }
+      : {}),
+  });
+  try {
+    const page = await context.newPage();
+    await page.setContent(options.html);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(options.touch);
+    return await use(page);
+  } finally {
+    await context.close();
+  }
+}
 
 let browser: Browser;
 const markup = new Map<string, string>();
@@ -627,9 +626,7 @@ beforeAll(async () => {
     for (const [name, html] of markup)
       writeFileSync(`${process.env.ONELINE_HTML}/${name.replace(/\W+/gu, "-")}.html`, html);
   }
-  css =
-    (await compileCss([...markup.values()].join("\n"))) +
-    readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
+  css = (await compileCss([...markup.values()].join("\n"))) + CONTROLS_CSS;
   browser = await chromium.launch();
 }, 120_000);
 
@@ -637,31 +634,18 @@ afterAll(async () => {
   await browser?.close();
 });
 
-/** A touch page at phone width holding `body`, with the compiled CSS, handed to `use`. */
-async function onPhone<T>(
-  body: string,
-  width: number,
-  use: (page: Page) => Promise<T>,
-): Promise<T> {
-  const context = await browser.newContext({
-    viewport: { width: PHONE_WIDTH, height: 1600 },
-    hasTouch: true,
-    isMobile: true,
-  });
-  try {
-    const page = await context.newPage();
-    await page.setContent(
-      `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}${TOUCH_TYPE}</style></head>
+const onPhone = <T,>(body: string, width: number, use: (page: Page) => Promise<T>): Promise<T> =>
+  withRenderedPage(
+    {
+      viewport: { width: PHONE_WIDTH, height: 1600 },
+      touch: true,
+      html: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}${TOUCH_TYPE}</style></head>
        <body style="margin:0;font-family:sans-serif">
          <div style="width:${width}px;margin:0 auto" data-bb-plugin="captain">${body}</div>
        </body></html>`,
-    );
-    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    return await use(page);
-  } finally {
-    await context.close();
-  }
-}
+    },
+    use,
+  );
 
 function probe(surface: Surface): Promise<OnelineReport> {
   return onPhone(markup.get(surface.name)!, surface.width, (page) =>
@@ -827,28 +811,22 @@ describe("in-progress phone row layout", () => {
     number,
     url: `https://github.com/smsunarto/bb-plugins/pull/${number}`,
   });
+  const ipTask = (key: string, overrides: Partial<CaptainTaskItem> = {}) =>
+    makeTaskItem({ key, title: TASK_TITLE, updatedAt: NOW, ...overrides });
   const IP_TASKS: CaptainTaskItem[] = [
-    makeTaskItem({
-      key: "GAMESTUDIO-137",
-      title: TASK_TITLE,
+    ipTask("GAMESTUDIO-137", {
       status: "in_review",
       ready: true,
       crew: { threadId: "thr_a", role: "Implement", state: "idle", since: NOW, reportedAt: NOW },
       pullRequests: [pr(1234), pr(1235)],
-      updatedAt: NOW,
     }),
-    makeTaskItem({
-      key: "GAMESTUDIO-138",
-      title: TASK_TITLE,
+    ipTask("GAMESTUDIO-138", {
       status: "in_review",
       ready: true,
       crew: null,
       pullRequests: [pr(1236)],
-      updatedAt: NOW,
     }),
-    makeTaskItem({
-      key: "GAMESTUDIO-139",
-      title: TASK_TITLE,
+    ipTask("GAMESTUDIO-139", {
       crew: {
         threadId: "thr_c",
         role: "Implement",
@@ -856,33 +834,21 @@ describe("in-progress phone row layout", () => {
         since: NOW - 6 * DAY,
         reportedAt: NOW - 6 * DAY,
       },
-      updatedAt: NOW,
     }),
-    makeTaskItem({
-      key: "GAMESTUDIO-140",
-      title: TASK_TITLE,
+    ipTask("GAMESTUDIO-140", {
       status: "in_review",
       crew: { threadId: "thr_d", role: "Review", state: "working", since: NOW - 3_725_000 },
-      updatedAt: NOW,
     }),
-    makeTaskItem({
-      key: "GAMESTUDIO-141",
-      title: TASK_TITLE,
+    ipTask("GAMESTUDIO-141", {
       crew: { threadId: "thr_e", role: "Implement", state: "needs-input" },
-      updatedAt: NOW,
     }),
-    makeTaskItem({ key: "GAMESTUDIO-142", title: TASK_TITLE, crew: null, updatedAt: NOW }),
-    makeTaskItem({
-      key: "GAMESTUDIO-143",
-      title: TASK_TITLE,
+    ipTask("GAMESTUDIO-142", { crew: null }),
+    ipTask("GAMESTUDIO-143", {
       crew: { threadId: "thr_h", role: "Implement", state: "working", since: NOW - 89_000 },
-      updatedAt: NOW,
     }),
   ];
   const LONG_KEY_TASKS: CaptainTaskItem[] = [
-    makeTaskItem({
-      key: "WORKSPACEMOBILEAPP-1234",
-      title: TASK_TITLE,
+    ipTask("WORKSPACEMOBILEAPP-1234", {
       crew: {
         threadId: "thr_f",
         role: "Implement",
@@ -890,14 +856,10 @@ describe("in-progress phone row layout", () => {
         since: NOW - 6 * DAY,
         reportedAt: NOW - 6 * DAY,
       },
-      updatedAt: NOW,
     }),
-    makeTaskItem({
-      key: "WORKSPACEMOBILEAPP-1235",
-      title: TASK_TITLE,
+    ipTask("WORKSPACEMOBILEAPP-1235", {
       status: "in_review",
       crew: { threadId: "thr_g", role: "Review", state: "working", since: NOW - 43_500_000 },
-      updatedAt: NOW,
     }),
   ];
 
@@ -916,100 +878,91 @@ describe("in-progress phone row layout", () => {
   beforeAll(async () => {
     listHtml = await renderList(IP_TASKS);
     longKeyHtml = await renderList(LONG_KEY_TASKS);
-    listCss =
-      (await compileCss(listHtml + longKeyHtml)) +
-      readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
+    listCss = (await compileCss(listHtml + longKeyHtml)) + CONTROLS_CSS;
   }, 120_000);
 
-  async function measureRows(width: number, list = listHtml, touch = true) {
-    const context = await browser.newContext({
-      viewport: { width: width + 32, height: 900 },
-      hasTouch: touch,
-      isMobile: touch,
-    });
-    try {
-      const page = await context.newPage();
-      await page.setContent(
-        `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${listCss}${TOUCH_TYPE}</style></head>
+  const measureRows = (width: number, list = listHtml, touch = true) =>
+    withRenderedPage(
+      {
+        viewport: { width: width + 32, height: 900 },
+        touch,
+        html: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${listCss}${TOUCH_TYPE}</style></head>
          <body style="margin:0;padding:16px;font-family:sans-serif">
            <div style="width:${width}px" data-bb-plugin="captain">${list}</div>
          </body></html>`,
-      );
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
-      return await page.evaluate(() =>
-        [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map((li) => {
-          const box = li.getBoundingClientRect();
-          const line = li.querySelector("[data-testid=captain-task-row-line]")!;
-          const [key, title] = [...line.children] as HTMLElement[];
-          const probe = document.createElement("span");
-          probe.style.font = getComputedStyle(title!).font;
-          probe.style.whiteSpace = "pre";
-          probe.style.position = "absolute";
-          probe.textContent = title!.textContent!.slice(0, 10);
-          document.body.append(probe);
-          const titlePrefixWidth = probe.getBoundingClientRect().width;
-          probe.remove();
-          const parts = [...li.children].filter((child) => {
-            const rect = child.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          });
-          const boxes = [...parts, key!, title!].map((child) => child.getBoundingClientRect());
-          const crewButton = [...li.querySelectorAll("button")].find((button) =>
-            (button.getAttribute("aria-label") ?? "").endsWith(" thread"),
-          );
-          const crewRect = crewButton?.getBoundingClientRect();
-          const shown = (el: Element) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          };
-          // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
-          const GLYPH = "svg, [data-icon]";
-          const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
-          const crewGlyphs = crewButton
-            ? [...crewButton.querySelectorAll(GLYPH)].filter((glyph) => shown(glyph))
-            : [];
-          const smallTargets = [...li.querySelectorAll("a, button")]
-            .filter((target) => {
-              const rect = target.getBoundingClientRect();
-              return (
-                (rect.width > 0 || rect.height > 0) && (rect.width < 43.5 || rect.height < 43.5)
-              );
-            })
-            .map((target) => {
-              const rect = target.getBoundingClientRect();
-              return `${target.textContent} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+      },
+      (page) =>
+        page.evaluate(() =>
+          [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map((li) => {
+            const box = li.getBoundingClientRect();
+            const line = li.querySelector("[data-testid=captain-task-row-line]")!;
+            const [key, title] = [...line.children] as HTMLElement[];
+            const probe = document.createElement("span");
+            probe.style.font = getComputedStyle(title!).font;
+            probe.style.whiteSpace = "pre";
+            probe.style.position = "absolute";
+            probe.textContent = title!.textContent!.slice(0, 10);
+            document.body.append(probe);
+            const titlePrefixWidth = probe.getBoundingClientRect().width;
+            probe.remove();
+            const parts = [...li.children].filter((child) => {
+              const rect = child.getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0;
             });
-          return {
-            key: key!.textContent!,
-            height: box.height,
-            sharedBand:
-              Math.min(...boxes.map((rect) => rect.bottom)) -
-              Math.max(...boxes.map((rect) => rect.top)),
-            crew:
-              crewButton === undefined || crewRect === undefined || crewRect.width === 0
-                ? null
-                : {
-                    width: crewRect.width,
-                    height: crewRect.height,
-                    name: crewButton.getAttribute("aria-label")!,
-                    title: crewButton.getAttribute("title")!,
-                    glyphs: crewGlyphs.length,
-                    icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
-                    label: crewButton.innerText.replace(/\s+/gu, " ").trim(),
-                  },
-            leadGlyph: leadGlyph !== null && shown(leadGlyph),
-            overflow: li.scrollWidth - li.clientWidth,
-            keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
-            titleWidth: title!.getBoundingClientRect().width,
-            titlePrefixWidth,
-            smallTargets,
-          };
-        }),
-      );
-    } finally {
-      await context.close();
-    }
-  }
+            const boxes = [...parts, key!, title!].map((child) => child.getBoundingClientRect());
+            const crewButton = [...li.querySelectorAll("button")].find((button) =>
+              (button.getAttribute("aria-label") ?? "").endsWith(" thread"),
+            );
+            const crewRect = crewButton?.getBoundingClientRect();
+            const shown = (el: Element) => {
+              const rect = el.getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0;
+            };
+            // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
+            const GLYPH = "svg, [data-icon]";
+            const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
+            const crewGlyphs = crewButton
+              ? [...crewButton.querySelectorAll(GLYPH)].filter((glyph) => shown(glyph))
+              : [];
+            const smallTargets = [...li.querySelectorAll("a, button")]
+              .filter((target) => {
+                const rect = target.getBoundingClientRect();
+                return (
+                  (rect.width > 0 || rect.height > 0) && (rect.width < 43.5 || rect.height < 43.5)
+                );
+              })
+              .map((target) => {
+                const rect = target.getBoundingClientRect();
+                return `${target.textContent} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+              });
+            return {
+              key: key!.textContent!,
+              height: box.height,
+              sharedBand:
+                Math.min(...boxes.map((rect) => rect.bottom)) -
+                Math.max(...boxes.map((rect) => rect.top)),
+              crew:
+                crewButton === undefined || crewRect === undefined || crewRect.width === 0
+                  ? null
+                  : {
+                      width: crewRect.width,
+                      height: crewRect.height,
+                      name: crewButton.getAttribute("aria-label")!,
+                      title: crewButton.getAttribute("title")!,
+                      glyphs: crewGlyphs.length,
+                      icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
+                      label: crewButton.innerText.replace(/\s+/gu, " ").trim(),
+                    },
+              leadGlyph: leadGlyph !== null && shown(leadGlyph),
+              overflow: li.scrollWidth - li.clientWidth,
+              keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
+              titleWidth: title!.getBoundingClientRect().width,
+              titlePrefixWidth,
+              smallTargets,
+            };
+          }),
+        ),
+    );
 
   function expectReadableRows(
     rows: Awaited<ReturnType<typeof measureRows>>,
@@ -1163,33 +1116,22 @@ describe("ship ask placeholders reserve the loaded height", () => {
     touch: false,
     askWidth: 720,
   };
-  const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
 
-  async function layOut(device: Device, html: string): Promise<number> {
-    const context = await browser.newContext(
-      device.touch
-        ? {
-            viewport: { width: device.width, height: device.height },
-            hasTouch: true,
-            isMobile: true,
-            deviceScaleFactor: 3,
-          }
-        : { viewport: { width: device.width, height: device.height } },
+  const layOut = async (device: Device, html: string): Promise<number> =>
+    withRenderedPage(
+      {
+        viewport: { width: device.width, height: device.height },
+        touch: device.touch,
+        deviceScaleFactor: device.touch ? 3 : undefined,
+        html: `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await compileCss(html)}</style><style>${CONTROLS_CSS}</style><div style="width:${device.askWidth}px;font-family:sans-serif">${html}</div>`,
+      },
+      (page) =>
+        page.evaluate(
+          () =>
+            document.querySelector("[data-testid=captain-ship-ask]")!.getBoundingClientRect()
+              .height,
+        ),
     );
-    try {
-      const page = await context.newPage();
-      await page.setContent(
-        `<meta name="viewport" content="width=device-width, initial-scale=1"><style>${await compileCss(html)}</style><style>${CONTROLS_CSS}</style><div style="width:${device.askWidth}px;font-family:sans-serif">${html}</div>`,
-      );
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(device.touch);
-      return await page.evaluate(
-        () =>
-          document.querySelector("[data-testid=captain-ship-ask]")!.getBoundingClientRect().height,
-      );
-    } finally {
-      await context.close();
-    }
-  }
 
   test.each([
     ["a PR", heightSummary()],

@@ -808,6 +808,66 @@ async function addSecondRateLimited(
   return second;
 }
 
+const INELIGIBLE_RUNG_CASES = [
+  {
+    label: "permission mode unsupported",
+    ladder: [OPUS, ANTIGRAVITY, CODEX],
+    setup: (host: CaptainHost) => setPermission(host, "Implement", "auto"),
+    skipped:
+      "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity does not take permission mode auto.",
+  },
+  {
+    label: "provider missing",
+    ladder: [OPUS, ANTIGRAVITY, CODEX],
+    setup: (host: CaptainHost) => dropProvider(host, "acp-antigravity"),
+    skipped: null,
+  },
+  {
+    label: "provider disabled",
+    ladder: [OPUS, ANTIGRAVITY, CODEX],
+    setup: (host: CaptainHost) => disableProvider(host, "acp-antigravity"),
+    skipped: "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is disabled.",
+  },
+  {
+    label: "provider signed out",
+    ladder: [OPUS, CODEX, ANTIGRAVITY],
+    setup: (host: CaptainHost) =>
+      setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" }),
+    skipped: `Skipped rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}.`,
+  },
+];
+
+const UNREAD_FALLBACK_CASES = [
+  {
+    label: "providers",
+    breakIt: (h: CaptainHost) => {
+      h.providerList.value = null;
+    },
+    restore: (h: CaptainHost) => {
+      h.providerList.value = [
+        { id: "claude-code", available: true, permissionModes: ["accept-edits", "auto", "full"] },
+        { id: "codex", available: true, permissionModes: ["accept-edits", "auto", "full"] },
+        { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
+      ];
+    },
+  },
+  {
+    label: "presets",
+    breakIt: (h: CaptainHost) => h.tasks.failing.add("listPresets"),
+    restore: (h: CaptainHost) => h.tasks.failing.delete("listPresets"),
+  },
+  {
+    label: "hosts.list",
+    breakIt: (h: CaptainHost) => h.sdkFailing.add("hosts.list"),
+    restore: (h: CaptainHost) => h.sdkFailing.delete("hosts.list"),
+  },
+  {
+    label: "projects.get",
+    breakIt: (h: CaptainHost) => h.sdkFailing.add("projects.get"),
+    restore: (h: CaptainHost) => h.sdkFailing.delete("projects.get"),
+  },
+];
+
 describe("rate-limit fallback", () => {
   test("restarts the task and role on the next eligible rung, archives the failed thread, and wakes the Captain once", async () => {
     const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED);
@@ -919,42 +979,18 @@ describe("rate-limit fallback", () => {
     ]);
   });
 
-  test.each([
-    {
-      label: "permission mode unsupported",
-      ladder: [OPUS, ANTIGRAVITY, CODEX],
-      setup: (host: CaptainHost) => setPermission(host, "Implement", "auto"),
-      skipped:
-        "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity does not take permission mode auto.",
+  test.each(INELIGIBLE_RUNG_CASES)(
+    "passes over an ineligible rung ($label) to rung 3",
+    async ({ ladder, setup, skipped }) => {
+      const { host, captainId } = await rateLimited(CLAUDE_CAPPED, { ladder });
+      setup(host);
+      await passN(host);
+      expect(restartedRung(host)).toBe(3);
+      if (skipped !== null) {
+        expect(captainTexts(host, captainId)).toEqual([expect.stringContaining(skipped)]);
+      }
     },
-    {
-      label: "provider missing",
-      ladder: [OPUS, ANTIGRAVITY, CODEX],
-      setup: (host: CaptainHost) => dropProvider(host, "acp-antigravity"),
-      skipped: null,
-    },
-    {
-      label: "provider disabled",
-      ladder: [OPUS, ANTIGRAVITY, CODEX],
-      setup: (host: CaptainHost) => disableProvider(host, "acp-antigravity"),
-      skipped: "Skipped rung 2 acp-antigravity gemini-4-neon high: acp-antigravity is disabled.",
-    },
-    {
-      label: "provider signed out",
-      ladder: [OPUS, CODEX, ANTIGRAVITY],
-      setup: (host: CaptainHost) =>
-        setProviderState(host, "codex", { status: "unauthenticated", loginCommand: "codex login" }),
-      skipped: `Skipped rung 2 codex gpt-6-astra high: codex is not signed in on ${SERVER_HOST}.`,
-    },
-  ])("passes over an ineligible rung ($label) to rung 3", async ({ ladder, setup, skipped }) => {
-    const { host, captainId } = await rateLimited(CLAUDE_CAPPED, { ladder });
-    setup(host);
-    await passN(host);
-    expect(restartedRung(host)).toBe(3);
-    if (skipped !== null) {
-      expect(captainTexts(host, captainId)).toEqual([expect.stringContaining(skipped)]);
-    }
-  });
+  );
 
   test("fails open when providerStates throws, returns missing rows, or on an unknown spawn place, so fallback still restarts", async () => {
     for (const mutate of [
@@ -1040,52 +1076,26 @@ describe("rate-limit fallback", () => {
     expect(wakes.join("\n")).toContain(`BBPLUGINS-2 Implement ${second}`);
   });
 
-  test.each([
-    {
-      label: "providers",
-      breakIt: (h: CaptainHost) => {
-        h.providerList.value = null;
-      },
-      restore: (h: CaptainHost) => {
-        h.providerList.value = [
-          { id: "claude-code", available: true, permissionModes: ["accept-edits", "auto", "full"] },
-          { id: "codex", available: true, permissionModes: ["accept-edits", "auto", "full"] },
-          { id: "acp-antigravity", available: true, permissionModes: ["accept-edits", "full"] },
-        ];
-      },
-    },
-    {
-      label: "presets",
-      breakIt: (h: CaptainHost) => h.tasks.failing.add("listPresets"),
-      restore: (h: CaptainHost) => h.tasks.failing.delete("listPresets"),
-    },
-    {
-      label: "hosts.list",
-      breakIt: (h: CaptainHost) => h.sdkFailing.add("hosts.list"),
-      restore: (h: CaptainHost) => h.sdkFailing.delete("hosts.list"),
-    },
-    {
-      label: "projects.get",
-      breakIt: (h: CaptainHost) => h.sdkFailing.add("projects.get"),
-      restore: (h: CaptainHost) => h.sdkFailing.delete("projects.get"),
-    },
-  ])("waits while $label is unread, then restarts on rung 3", async ({ breakIt, restore }) => {
-    const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED, {
-      ladder: [OPUS, ANTIGRAVITY, CODEX],
-    });
-    setPermission(host, "Implement", "auto");
-    breakIt(host);
+  test.each(UNREAD_FALLBACK_CASES)(
+    "waits while $label is unread, then restarts on rung 3",
+    async ({ breakIt, restore }) => {
+      const { host, captainId, failed } = await rateLimited(CLAUDE_CAPPED, {
+        ladder: [OPUS, ANTIGRAVITY, CODEX],
+      });
+      setPermission(host, "Implement", "auto");
+      breakIt(host);
 
-    await passN(host);
-    expect(host.server.store.fallback(failed)).toBeNull();
-    expect(crewSpawns(host)).toHaveLength(1);
-    expect(toCaptain(host, captainId)).toEqual([]);
+      await passN(host);
+      expect(host.server.store.fallback(failed)).toBeNull();
+      expect(crewSpawns(host)).toHaveLength(1);
+      expect(toCaptain(host, captainId)).toEqual([]);
 
-    restore(host);
-    await passN(host);
-    expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 3 });
-    expect(restartedRung(host)).toBe(3);
-  });
+      restore(host);
+      await passN(host);
+      expect(host.server.store.fallback(failed)).toMatchObject({ toRung: 3 });
+      expect(restartedRung(host)).toBe(3);
+    },
+  );
 
   test("a rung pinned to a machine that is not connected is passed over", async () => {
     const { host, failed } = await rateLimited(CLAUDE_CAPPED, {
