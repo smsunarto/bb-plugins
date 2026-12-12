@@ -12,7 +12,7 @@ import { FieldError } from "@bb-plugins/ui/field";
 import { Toggle } from "@bb-plugins/ui/toggle";
 import { Hint } from "../../components/hint.js";
 import { cn } from "@/lib/utils";
-import { TasksEditor } from "../../editor/tasks-editor.js";
+import { TasksEditor } from "../../editor/deferred-tasks-editor.js";
 import { experimental_saveFile, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useQuery } from "@tanstack/react-query";
 import { useMentionItems, useTasksRpc } from "../../shell/data.js";

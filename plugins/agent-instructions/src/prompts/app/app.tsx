@@ -1,4 +1,4 @@
-import { MarkdownEditor } from "@bb-plugins/markdown-editor";
+import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";

@@ -1,4 +1,4 @@
-import { MarkdownEditor } from "@bb-plugins/markdown-editor";
+import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import {
   experimental_Icon as Icon,
   useBbNavigate,

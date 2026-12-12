@@ -119,7 +119,7 @@ test("a saved rule shows its scope by name", async () => {
     "Build Mac · gpt-*",
   );
   expect(
-    sourceTextbox(slot.getByRole("textbox", { name: "Browser review instructions" })),
+    sourceTextbox(await slot.findByRole("textbox", { name: "Browser review instructions" })),
   ).toHaveProperty("value", "Open the page in bb's browser.");
   slot.unmount();
 });
@@ -132,7 +132,7 @@ test("the rules page shows the rules and says when publishing is blocked", async
   slot.getByText("Interrupted migration backups sit beside source/.");
   // A migration block still accepts edits, so the editor stays live.
   expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", false);
-  expect(slot.getByRole("textbox", { name: "Browser review instructions" })).toBeTruthy();
+  expect(await slot.findByRole("textbox", { name: "Browser review instructions" })).toBeTruthy();
   slot.unmount();
 });
 
@@ -157,7 +157,7 @@ test("a read-only store disables every rule control and says so", async () => {
   expect(slot.getByRole("button", { name: "Claude Code" })).toHaveProperty("disabled", true);
   expect(slot.getByRole("textbox", { name: "Model" })).toHaveProperty("disabled", true);
   expect(
-    sourceTextbox(slot.getByRole("textbox", { name: "Browser review instructions" })),
+    sourceTextbox(await slot.findByRole("textbox", { name: "Browser review instructions" })),
   ).toHaveProperty("readOnly", true);
   expect(slot.getByText("Read-only")).toBeTruthy();
   slot.unmount();

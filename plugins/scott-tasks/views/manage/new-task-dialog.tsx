@@ -40,7 +40,7 @@ import {
 import { UploadFailureRecovery } from "./upload-failure-recovery.js";
 import { useLabels, useProjects, useTasksRpc } from "../../shell/data.js";
 import { useTasksNavigation } from "../../shell/routes.js";
-import { TasksEditor } from "../../editor/tasks-editor.js";
+import { TasksEditor } from "../../editor/deferred-tasks-editor.js";
 import {
   Dialog,
   DialogContent,
