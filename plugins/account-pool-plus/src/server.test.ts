@@ -663,9 +663,78 @@ describe("Account Pool plugin routes", () => {
     expect(await send()).toBe(200);
   });
 
-  it("skips the installed-plugin lookup at startup while no plugin token is stored", async () => {
+  it("starts without reading the plugin catalog while a plugin token is stored", async () => {
     const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
-    expect(fixture.host.harness.sdk.callsTo("plugins.list")).toEqual([]);
+    const route = await routeFor(fixture, "bb-harness");
+    if (route.kind !== "routed") throw new Error("The plugin was not routed.");
+    const restarted = createFakePluginHost({
+      pluginId: "account-pool",
+      dataDir: fixture.dataDir,
+      sdk: sdkStubs(),
+    });
+    restarted.harness.sdk.stub("plugins.list", async () => {
+      throw new Error("plugin catalog unavailable");
+    });
+    // The fake host keeps storage per instance: carry the stored plugin token across the restart.
+    const tokenFile = "hub-token-plugin-bb-harness.json";
+    const restartedAccounts = resolveAccountsSecretDir(restarted.bb);
+    await fs.mkdir(restartedAccounts, { recursive: true });
+    await fs.copyFile(
+      path.join(resolveAccountsSecretDir(fixture.host.bb), tokenFile),
+      path.join(restartedAccounts, tokenFile),
+    );
+    await createAccountPoolPlugin({ usageUrl: "data:application/json,{}" })(restarted.bb);
+    cleanups.push(() => restarted.harness.lifecycle.dispose());
+    expect(restarted.harness.sdk.callsTo("plugins.list")).toEqual([]);
+    await expect(
+      restarted.harness.behavior.callRpc(
+        pluginRouteMethod,
+        { api: "anthropic-messages" },
+        { experimental_caller: { kind: "plugin", pluginId: "bb-harness" } },
+      ),
+    ).resolves.toMatchObject({ kind: expect.any(String) });
+    const models = await restarted.harness.behavior.fetchHttp("GET", "/claude/v1/models", {
+      headers: { "x-bb-account-pool-token": route.token },
+    });
+    expect(models.status).not.toBe(401);
+    await models.text();
+  });
+
+  it("keeps a token issued while a status read is still open", async () => {
+    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
+    const first = await routeFor(fixture, "bb-harness");
+    if (first.kind !== "routed") throw new Error("The plugin was not routed.");
+    // The plugin is gone while status starts: every catalog read it might make sees it absent.
+    let releaseStatus!: () => void;
+    const statusHeld = new Promise<void>((resolve) => {
+      releaseStatus = resolve;
+    });
+    const absentCatalog = async () => {
+      await statusHeld;
+      return { plugins: [{ id: "account-pool", enabled: true }] };
+    };
+    fixture.host.harness.sdk.stub("plugins.list", absentCatalog);
+    fixture.host.harness.sdk.stub("hosts.list", async () => {
+      await statusHeld;
+      return [{ id: "host-one", name: "One" }];
+    });
+    const status = fixture.host.harness.behavior.callRpc("status.get", null);
+    // Reinstalled with a new installation, and routed again before status finishes.
+    fixture.host.harness.sdk.stub("plugins.getSource", async ({ pluginId }: { pluginId: string }) =>
+      pluginSource(pluginId, 2_000),
+    );
+    const second = await routeFor(fixture, "bb-harness");
+    if (second.kind !== "routed") throw new Error("The plugin was not routed.");
+    expect(second.token).not.toBe(first.token);
+    releaseStatus();
+    const report = statusSchema.parse(await status);
+    expect(report.hosts.map((host) => host.hostId)).toContain("plugin-bb-harness");
+    expect(await routeFor(fixture, "bb-harness")).toEqual(second);
+    const models = await fixture.host.harness.behavior.fetchHttp("GET", "/claude/v1/models", {
+      headers: { "x-bb-account-pool-token": second.token },
+    });
+    expect(models.status).not.toBe(401);
+    await models.text();
   });
 
   it("refuses a caller that is not a plugin", async () => {

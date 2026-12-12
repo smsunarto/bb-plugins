@@ -408,25 +408,13 @@ describe("HubTokenStore pruning", () => {
     return new HubTokenStore(dir);
   }
 
-  it("keeps plugin tokens when it prunes machines and machine tokens when it prunes plugins", async () => {
+  it("keeps plugin tokens when it prunes machines", async () => {
     const tokens = await tokenStore();
     const machine = await tokens.forHost("host_one");
     const plugin = await tokens.forHost("plugin-bb-harness");
     await tokens.prune([]);
     expect(await tokens.authenticate(machine)).toBeNull();
     expect(await tokens.authenticate(plugin)).toBe("plugin-bb-harness");
-    const kept = await tokens.forHost("host_two");
-    await tokens.prunePlugins(["bb-harness"]);
-    expect(await tokens.authenticate(plugin)).toBe("plugin-bb-harness");
-    expect(await tokens.authenticate(kept)).toBe("host_two");
-  });
-
-  it("drops the token of a plugin that is no longer installed", async () => {
-    const tokens = await tokenStore();
-    const plugin = await tokens.forHost("plugin-gone");
-    await tokens.prunePlugins(["bb-harness"]);
-    expect(await tokens.authenticate(plugin)).toBeNull();
-    expect(await tokens.forHost("plugin-gone")).not.toBe(plugin);
   });
 });
 

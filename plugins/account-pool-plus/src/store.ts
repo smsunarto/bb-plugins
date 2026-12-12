@@ -513,12 +513,6 @@ export class HubTokenStore {
     });
   }
 
-  /** Whether any plugin token is stored. */
-  async hasPluginTokens(): Promise<boolean> {
-    await this.initialize();
-    return [...this.tokens.keys()].some(isPluginPrincipal);
-  }
-
   /**
    * Fails closed: a plugin token authenticates only while bb reports its plugin installed with the
    * installation the token was issued to. A token for a removed or reinstalled plugin is deleted,
@@ -543,15 +537,6 @@ export class HubTokenStore {
       this.persistedLastUsedAt.delete(principal);
     });
     return false;
-  }
-
-  /** Removes the tokens of plugins that are not in `pluginIds`. */
-  async prunePlugins(pluginIds: readonly string[]): Promise<void> {
-    const installed = new Set(pluginIds);
-    await this.pruneWhere((principal) => {
-      const pluginId = pluginIdOf(principal);
-      return pluginId !== null && !installed.has(pluginId);
-    });
   }
 
   private async pruneWhere(stale: (principal: string) => boolean): Promise<void> {
