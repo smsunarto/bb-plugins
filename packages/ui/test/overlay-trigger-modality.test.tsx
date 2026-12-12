@@ -3,7 +3,7 @@
  * Symbol.for("bb.overlay-trigger.input-modality"); without it, the kit falls back to its own
  * document listener pair, held only while a trigger that reads it is mounted.
  */
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 
 installDom();
@@ -54,6 +54,12 @@ function kitListeners(): ReadonlySet<unknown> {
   removed.mockClear();
   return listeners;
 }
+
+// The DOM is shared by every file in the run; a later file's spy on these would reuse this mock.
+afterAll(() => {
+  added.mockRestore();
+  removed.mockRestore();
+});
 
 afterEach(() => {
   cleanup();
