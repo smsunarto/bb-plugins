@@ -1460,6 +1460,56 @@ describe("mountLinkHints", () => {
     void dispose();
     controller.abort();
   });
+
+  test("an s after an expired request's deadline starts a new request", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(100);
+    // The renderer stalls past the deadline; another s arrives before the old timer fires.
+    jest.setSystemTime(Date.now() + 11_000);
+    expect(pressKey("s")).toBe(false);
+    expect(palette.paletteRequests()).toBe(2);
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(100);
+    expect(palette.searchOpens()).toBe(1);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a Shift shortcut, such as Shift+E for undo archive, cancels a waiting s", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(100);
+    pressKey("E", document.body, { shiftKey: true });
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(500);
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("unmounting cancels the Search threads request it started", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    installLazyPalette(controller.signal);
+    const timersBefore = jest.getTimerCount();
+
+    expect(pressKey("s")).toBe(false);
+    expect(jest.getTimerCount()).toBe(timersBefore + 1);
+    void dispose();
+    controller.abort();
+    expect(jest.getTimerCount()).toBe(timersBefore);
+  });
 });
 
 // Thread stepping, settling, scrolling, and disposal.

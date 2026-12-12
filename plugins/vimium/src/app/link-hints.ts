@@ -751,6 +751,10 @@ const SEQUENCE_ACTIONS = new Map<string, "agentation" | ProviderShortcut>([
   [";", "speed"],
 ]);
 
+function isPlainSearchKey(event: KeyboardEvent): boolean {
+  return event.key === "s" && !event.shiftKey && !hasCommandModifier(event);
+}
+
 function hasCommandModifier(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey">): boolean {
   return event.ctrlKey || event.metaKey || event.altKey;
 }
@@ -885,11 +889,14 @@ const PALETTE_LOAD_DEADLINE_MS = 10_000;
 
 /**
  * The one Search threads request waiting on the Quick palette. A repeated `s`
- * joins it; a newer palette request, a dismissal, or another palette replaces
- * it, so a late drill-in never lands in a palette the user asked for.
+ * joins it until its deadline; any other key, a dismissal, or another palette
+ * cancels it, so a late drill-in never lands in a palette the user asked for.
  */
-let pendingThreadSearch: { readonly signal: AbortSignal; readonly cancel: () => void } | null =
-  null;
+let pendingThreadSearch: {
+  readonly signal: AbortSignal;
+  readonly startedAt: number;
+  readonly cancel: () => void;
+} | null = null;
 
 function cancelThreadSearch(): void {
   const pending = pendingThreadSearch;
@@ -904,8 +911,14 @@ function openThreadSearch(state: LinkHintsState): boolean {
     activate(control);
     return true;
   }
-  if (pendingThreadSearch !== null && !pendingThreadSearch.signal.aborted) return true;
-  pendingThreadSearch = null;
+  if (
+    pendingThreadSearch !== null &&
+    !pendingThreadSearch.signal.aborted &&
+    Date.now() - pendingThreadSearch.startedAt < PALETTE_LOAD_DEADLINE_MS
+  ) {
+    return true;
+  }
+  cancelThreadSearch();
 
   // A custom sidebar can omit BB's search button. The SDK exposes no app
   // command dispatcher, so use the user's Quick palette shortcut and select
@@ -937,6 +950,7 @@ function openThreadSearch(state: LinkHintsState): boolean {
   };
   const request = {
     signal: state.signal,
+    startedAt,
     cancel: pollUntil({
       signal: state.signal,
       intervalMs: PALETTE_POLL_INTERVAL_MS,
@@ -1286,11 +1300,10 @@ function pickHint(state: LinkHintsState, mode: ActiveMode, label: string): void 
 function onKeydown(state: LinkHintsState, event: KeyboardEvent): void {
   const originalTarget = event.composedPath()[0] ?? event.target;
   const target = originalTarget instanceof Element ? originalTarget : document.activeElement;
-  // A chord, such as the Quick palette's own shortcut, or Escape is a newer
-  // request than a Search threads drill-in still waiting on the palette.
-  if (pendingThreadSearch !== null && (hasCommandModifier(event) || event.key === "Escape")) {
-    cancelThreadSearch();
-  }
+  // Any key but another plain `s`, which joins it, is newer than a Search
+  // threads drill-in still waiting on the palette. Vimium's own Ctrl+K goes out
+  // before its request is stored.
+  if (pendingThreadSearch !== null && !isPlainSearchKey(event)) cancelThreadSearch();
   // A key after a thread step is the user's own next move; their composer focus stands.
   // A lone modifier is not a move yet.
   if (!SEQUENCE_MODIFIER_KEYS.has(event.key)) state.cancelComposerGuard?.();
@@ -1423,6 +1436,7 @@ export function mountLinkHints(context: PluginContentScriptContext): PluginConte
   const { signal } = context;
   const cleanup = (): void => {
     if (commandRunner === runner) commandRunner = null;
+    if (pendingThreadSearch?.signal === signal) cancelThreadSearch();
     state.archiveUndo.dispose();
     exit(state);
   };
