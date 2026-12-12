@@ -110,15 +110,13 @@ describe("source copy", () => {
     expect(changedPaths(itemized)).toEqual([
       "plugins/monokai/app/new.ts",
       "plugins/gtd-sidebar/app.tsx",
+      "*",
       "plugins/usage-bar/old.ts",
     ]);
   });
 
-  test("a change under packages touches every plugin", () => {
-    expect([...touchedPluginDirs(["plugins/monokai/a.ts", "README.md"])]).toEqual([
-      "plugins/monokai",
-    ]);
-    expect(touchedPluginDirs(["packages/ui/src/button.tsx"]).has("*")).toBe(true);
+  test("a change outside known workspaces touches every plugin", () => {
+    expect([...touchedPluginDirs(["README.md"], [])]).toEqual(["*"]);
   });
 });
 
@@ -725,7 +723,7 @@ describe("pending work", () => {
     // What `up` writes before the copy starts; a crash leaves it in place.
     writePending(pending, ["plugins/a/x.ts", EVERYTHING]);
     const carried = readPending(pending);
-    expect(touchedPluginDirs(carried).has("*")).toBe(true);
+    expect(touchedPluginDirs(carried, []).has("*")).toBe(true);
     expect(needsInstall(true, carried)).toBe(true);
   });
 

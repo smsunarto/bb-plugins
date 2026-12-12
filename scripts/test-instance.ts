@@ -80,6 +80,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const ROOT = process.env.BB_TEST_INSTANCE_ROOT ?? join(homedir(), ".bb-test", "instances");
@@ -247,24 +248,25 @@ export function changedPaths(itemized: string): string[] {
     const match = /^(\S+)\s+(.+)$/.exec(line.trim());
     if (!match) continue;
     const [, flags, path] = match;
-    if (flags === "*deleting") paths.push(path!);
+    if (flags === "*deleting") paths.push(EVERYTHING, path!);
     else if (flags![0] !== "." && flags![1] !== "d") paths.push(path!);
   }
   return paths;
 }
 
-/** Plugin directories (relative to the checkout) a set of changed paths touches; `*` for shared code. */
 /** A pending entry for a transfer that did not finish: treat every path as changed. */
 export const EVERYTHING = "*";
 
-export function touchedPluginDirs(paths: string[]): Set<string> {
-  const touched = new Set<string>();
-  for (const path of paths) {
-    const parts = path.split("/");
-    if (parts[0] === "plugins" && parts[1]) touched.add(`plugins/${parts[1]}`);
-    else if (parts[0] === "packages" || path === EVERYTHING) touched.add("*");
-  }
-  return touched;
+/** Runtime consumers only. Unknown changes invalidate every installed local plugin. */
+export function touchedPluginDirs(paths: string[], workspaces: readonly Workspace[]): Set<string> {
+  const scope = affected(paths, workspaces, "runtime");
+  return scope === "all"
+    ? new Set([EVERYTHING])
+    : new Set(
+        workspaces
+          .filter((workspace) => workspace.dir.startsWith("plugins/") && scope.has(workspace.name))
+          .map((workspace) => workspace.dir),
+      );
 }
 
 /**
@@ -1078,9 +1080,15 @@ function reloadChanged(
   changed: string[],
   installed: Set<string>,
 ): void {
+  if (changed.length === 0) return;
   const { state, report } = mirror;
-  const touched = touchedPluginDirs(changed);
   const { src } = dirs(state.name);
+  let touched: Set<string>;
+  try {
+    touched = touchedPluginDirs(changed, readWorkspaces(src));
+  } catch {
+    touched = new Set([EVERYTHING]);
+  }
   const stale = (plugin: Plugin) =>
     plugin.enabled &&
     plugin.source.startsWith("path:") &&

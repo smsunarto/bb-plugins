@@ -10,70 +10,26 @@
  * It runs the steps of `bun run typecheck && bun run test` from package.json,
  * filtered to those packages. CI still runs those scripts unchanged.
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
-export interface Workspace {
-  name: string;
-  /** Repository-relative directory, such as `plugins/genui`. */
-  dir: string;
-  /** Workspace packages it depends on. */
-  deps: string[];
-  scripts: Record<string, string>;
-}
-
-const GROUPS = ["plugins", "packages"] as const;
 const NO_COMMIT = /^0+$/;
-
-export function readWorkspaces(root: string): Workspace[] {
-  const workspaces: Workspace[] = [];
-  for (const group of GROUPS) {
-    for (const entry of readdirSync(join(root, group), { withFileTypes: true })) {
-      const manifestPath = join(root, group, entry.name, "package.json");
-      if (!entry.isDirectory() || !existsSync(manifestPath)) continue;
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-      const specs = {
-        ...manifest.dependencies,
-        ...manifest.devDependencies,
-        ...manifest.peerDependencies,
-      };
-      workspaces.push({
-        name: manifest.name,
-        dir: `${group}/${entry.name}`,
-        deps: Object.keys(specs).filter((name) => String(specs[name]).startsWith("workspace:")),
-        scripts: manifest.scripts ?? {},
-      });
-    }
-  }
-  return workspaces;
-}
-
-/** Every package that `files` can break, or "all" when a file outside a package changed. */
-export function affected(
-  files: readonly string[],
-  workspaces: readonly Workspace[],
-): Set<string> | "all" {
-  const byDir = new Map(workspaces.map((workspace) => [workspace.dir, workspace.name]));
-  const hit = new Set<string>();
-  for (const file of files) {
-    const owner = byDir.get(file.split("/").slice(0, 2).join("/"));
-    if (owner === undefined) return "all";
-    hit.add(owner);
-  }
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const workspace of workspaces) {
-      if (hit.has(workspace.name) || !workspace.deps.some((dep) => hit.has(dep))) continue;
-      hit.add(workspace.name);
-      grew = true;
-    }
-  }
-  return hit;
-}
 
 function git(args: string[]): string | undefined {
   const result = Bun.spawnSync(["git", ...args], { stderr: "ignore" });
   return result.exitCode === 0 ? result.stdout.toString() : undefined;
+}
+
+/** --no-renames gives one status and one path per record. A deletion may
+ * have removed an edge, so the current graph cannot narrow that push. */
+export function changedFiles(diff: string): string[] | "all" {
+  const fields = diff.split("\0");
+  const files: string[] = [];
+  for (let index = 0; index < fields.length - 1; index += 2) {
+    const file = fields[index + 1];
+    if (fields[index] === "D" || !file) return "all";
+    files.push(file);
+  }
+  return files;
 }
 
 /** The files the pushed commits change, or "all" when the range is unknown. */
@@ -88,9 +44,12 @@ export function pushedFiles(stdin: string): string[] | "all" {
     const known =
       !NO_COMMIT.test(remote) && git(["cat-file", "-e", `${remote}^{commit}`]) !== undefined;
     const base = known ? remote : git(["merge-base", local, "origin/main"])?.trim();
-    const diff = base ? git(["diff", "--name-only", "--no-renames", base, local]) : undefined;
+    if (!base) return "all";
+    const diff = git(["diff", "--name-status", "-z", "--no-renames", base, local]);
     if (diff === undefined) return "all";
-    for (const file of diff.split("\n")) if (file) files.add(file);
+    const changed = changedFiles(diff);
+    if (changed === "all") return "all";
+    for (const file of changed) files.add(file);
   }
   return [...files];
 }
