@@ -663,16 +663,6 @@ describe("Account Pool plugin routes", () => {
     expect(await send()).toBe(200);
   });
 
-  it("drops an uninstalled plugin's token from status without a request", async () => {
-    const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
-    await routeFor(fixture, "bb-harness");
-    fixture.host.harness.sdk.stub("plugins.list", async () => ({ plugins: [] }));
-    const status = statusReportSchema.parse(
-      JSON.parse((await fixture.host.harness.behavior.runCli(["status", "--json"])).stdout),
-    );
-    expect(status.hosts.map((host) => host.hostId)).not.toContain("plugin-bb-harness");
-  });
-
   it("skips the installed-plugin lookup at startup while no plugin token is stored", async () => {
     const fixture = await createFixture({ upstreamUrl: "http://127.0.0.1:9" });
     expect(fixture.host.harness.sdk.callsTo("plugins.list")).toEqual([]);

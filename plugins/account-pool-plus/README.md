@@ -63,7 +63,7 @@ Known upstream issues, present the same way on `get-bb/bb` `main` at `b007ffd18`
 
 Fixed on top of upstream's `desktop-v0.52.0` route port (`003f06633c`):
 
-- A plugin's route token is bound to the plugin's installation (its `installedAt`, read with `getSource` on each use). It stops authenticating and is removed once that plugin is uninstalled or reinstalled, while the pool keeps running, and a route issued after a reinstall replaces it. Upstream removes it only at the next pool start, and keeps it across a reinstall.
+- A plugin's route token is bound to the plugin's installation (its `installedAt`, read with `getSource` each time the token authenticates). Once that plugin is uninstalled or reinstalled, the token gets 401 and is deleted, while the pool keeps running, and a route issued after a reinstall replaces it. Status lists plugin tokens as stored, so it can show a token of an uninstalled plugin until that token is next used or the pool restarts. Upstream removes it only at the next pool start, and keeps it across a reinstall.
 - Startup lists installed plugins only when a plugin route token is stored.
 - Settings offers Rotate only for machine tokens. Upstream also shows it on `plugin-<id>` rows, where `token.rotate` refuses them. A plugin token has no rotation; uninstalling the plugin revokes it.
 

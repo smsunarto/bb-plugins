@@ -168,15 +168,16 @@ export function createAccountPoolPlugin(options: AccountPoolPluginOptions = {}) 
       installationLookups.set(pluginId, lookup);
       return lookup;
     };
-    const hubTokens = new HubTokenStore(secretDir, now, {
-      installed: async () =>
-        new Set((await bb.sdk.plugins.list()).plugins.map((plugin) => plugin.id)),
-      installation: pluginInstallation,
-    });
+    const hubTokens = new HubTokenStore(secretDir, now, pluginInstallation);
     await hubTokens.initialize();
     const enrolledHosts = await bb.sdk.hosts.list();
     await hubTokens.prune(enrolledHosts.map((host) => host.id));
-    await hubTokens.reconcilePlugins();
+    // Before any route or request is served: drop the tokens of plugins uninstalled while the pool
+    // was stopped. Skipped while no plugin token is stored.
+    if (await hubTokens.hasPluginTokens()) {
+      const installed = await bb.sdk.plugins.list();
+      await hubTokens.prunePlugins(installed.plugins.map((plugin) => plugin.id));
+    }
     const routing = new RoutingStore(bb.storage.kv, now);
     const parentPool = readParentPool(options.env ?? process.env);
     const proxyingParent = (): ParentPool | null =>
