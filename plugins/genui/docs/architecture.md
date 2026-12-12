@@ -76,7 +76,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    - `ui_examples` is optional: it returns the gallery examples of the
      components named (`examples.ts`), with their data files; "app"
      returns the app guide.
-3. Rendering depends on the BB version:
+3. Rendering:
    - With BB's merged `experimental_codeFenceRenderer` slot (#5387), BB
      hands each fence to `ui/SlotFence.tsx` with `code`, `language`,
      `status: "streaming" | "closed" | "unclosed"`, a per-language index
@@ -90,10 +90,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
      requires BB 0.49, which always has the slot.
    - BB's timeline unmounts rows that scroll out of view and remounts them
      on the way back, so a block must open at its final height or the
-     conversation moves under the reader. The overlay renders a block it
-     finds in the same task as BB's DOM change, before the browser paints
-     (`flushSync` in its MutationObserver; streaming text is batched every
-     60 ms). A remounted block reuses what it had: files and its images
+     conversation moves under the reader. A remounted block reuses what it
+     had: files and its images
      already read in this page (`useLoadedData`), its settled state, an
      app's last height, a diagram's last drawn height at that width (kept in
      `localStorage`), and no replayed entrance. A diagram holds that height
@@ -120,11 +118,9 @@ The internals behind [the README](../README.md): how agents learn the language, 
      outline is read again (`ui/useSuperseded.ts`); until the outline says,
      the block remembers no height. Height glides (`useSmoothHeight`) only
      follow the user's own input; anything else snaps. `scripts/scroll-jitter.mjs`
-     measures it. Both paths mark mounts with `data-genui-fence` and
-     `data-genui-renderer="slot" | "overlay"`; the script reports mount
-     counts and hidden code blocks as well as drift. Only the overlay adds
-     `data-genui-hidden`. Persistent keys remain
-     `bb.genui.state:${message.id}#${language}#${index}` on either path.
+     measures it. Mounts carry `data-genui-fence` and
+     `data-genui-renderer="slot"`, and persistent keys are
+     `bb.genui.state:${message.id}#${language}#${index}`.
 4. ```ui specs render while the reply streams: `compileStreaming` renders
    the longest prefix that compiles, cutting after each finished string
    too, so `Metric("Total", "$"` shows while `+ price` is still coming. A
@@ -145,9 +141,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
    transition and animation; the system setting reaches CSS only through
    `motion-reduce:` variants. The page reads the setting with `useSettings`,
    live, and keeps it in `localStorage`, since BB answers after a fresh
-   page's first blocks have mounted. On the slot path,
-   ```app blocks run only after the closing delimiter; the overlay uses the
-   settlement heuristic above. Until then a preview frame
+   page's first blocks have mounted. ```app blocks run only after the
+   closing delimiter. Until then a preview frame
    (`sandbox="allow-scripts"`) draws the markup written so far:
    `core/partialHtml.ts` drops an unfinished tag or entity and every
    `<script>` and keeps complete `<style>` blocks, the host posts the result
@@ -215,8 +210,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    A control whose action leaves the block says so
    (`ui/components/action-logic.ts`): a glyph at its end (`Sent` for an
    answer, `ExternalLink` for a link, `Copy` for a copy) and, on hover or
-   keyboard focus, BB's tooltip (`components/ui/tooltip.tsx`, from the `@bb`
-   registry) saying what pressing does now (`SendEffect`): an answer reads
+   keyboard focus, BB's tooltip (`@bb-plugins/ui/tooltip`) saying what pressing does now (`SendEffect`): an answer reads
    "Add to your message", "Take it out of your message" once picked, and
    "Send as your reply" where a pick is sent at once; a link shows what it
    opens and a copy what it copies. A text the control already shows isn't

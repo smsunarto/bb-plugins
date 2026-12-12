@@ -54,7 +54,7 @@ export const GALLERY_LAYOUT: GalleryLayout = {
       ],
     },
     "Benchmark-hyperfine.ui": {
-      hash: "c900a75a47",
+      hash: "a07ced1574",
       sizes: [
         431, 349, 411, 329, 411, 329, 411, 329, 411, 329, 411, 329, 411, 329, 301, 231, 301, 231,
         301, 231,
@@ -321,7 +321,7 @@ export const GALLERY_LAYOUT: GalleryLayout = {
       ],
     },
     "Coverage-lcov.ui": {
-      hash: "b4bd673b1a",
+      hash: "9fd649980b",
       sizes: [
         426, 344, 386, 304, 386, 304, 386, 304, 386, 304, 386, 304, 304, 222, 292, 222, 292, 222,
         292, 222,
