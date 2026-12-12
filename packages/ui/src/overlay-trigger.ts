@@ -82,7 +82,8 @@ function releaseFallback(): void {
   fallbackDocument.removeEventListener("keydown", markKeyboard, { capture: true });
   fallbackDocument.removeEventListener("pointerdown", markPointer, { capture: true });
   fallbackDocument = null;
-  fallbackModality.lastInputWasKeyboard = false;
+  // Keep the last reading: a trigger replaced in the same commit (Enter swaps it for a successor
+  // that takes focus) must still see the keydown that replaced it.
 }
 
 /** Tracks input modality until the returned release runs; idempotent release. */
