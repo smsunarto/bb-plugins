@@ -76,25 +76,42 @@ describe("loadThreadFile", () => {
     expect(reads).toEqual([]);
   });
 
-  it("reads a harness thread's paths from its first ready work environment", async () => {
+  /** A bb harness thread with an attached checkout and no thread storage (bb answers 409 never_attached), recording every read. */
+  function harnessBb(environment: () => Promise<object>) {
     const reads: string[] = [];
-    const bb = fakeBb({ "/work/tree/bench/results.json": "[1]" }, reads);
-    const environments: string[] = [];
+    const bb = fakeBb({ "/work/tree/bench/results.json": "[1]", "/tmp/report.json": "2", "/etc/passwd": "root" }, reads);
     Object.assign(bb.sdk, {
       threads: {
-        ...bb.sdk.threads,
         get: async () => ({ id: "thr_1", environmentId: null, environment: null, workEnvironmentIds: ["env_tree"] }),
-      },
-      environments: {
-        get: async ({ environmentId }: { environmentId: string }) => {
-          environments.push(environmentId);
-          return { id: environmentId, status: "ready", path: "/work/tree", hostId: "host_2" };
+        storageLocation: async () => {
+          throw Object.assign(new Error("never_attached"), { status: 409 });
         },
       },
+      environments: { get: environment },
     });
+    return { bb, reads };
+  }
+
+  it("lets a harness thread's attached checkout add only that checkout to the roots it reads", async () => {
+    const { bb, reads } = harnessBb(async () => ({ id: "env_tree", status: "ready", path: "/work/tree", hostId: "host_2" }));
     expect(await loadThreadFile(bb, "thr_1", "bench/results.json")).toEqual({ ok: true, value: [1] });
-    expect(environments).toEqual(["env_tree"]);
-    expect(reads).toEqual(["/work/tree|/work/tree/bench/results.json"]);
+    expect(await loadThreadFile(bb, "thr_1", "/work/tree/bench/results.json")).toEqual({ ok: true, value: [1] });
+    // The checkout's host gets no /tmp authority, and nothing else becomes readable.
+    expect(await loadThreadFile(bb, "thr_1", "/tmp/report.json")).toMatchObject({ ok: false });
+    expect(await loadThreadFile(bb, "thr_1", "/etc/passwd")).toMatchObject({ ok: false });
+    expect(await loadThreadFile(bb, "thr_1", "$BB_THREAD_STORAGE/report.json")).toMatchObject({ ok: false });
+    expect(new Set(reads.map((read) => read.split("|")[0]))).toEqual(new Set(["/work/tree"]));
+  });
+
+  it("says bb couldn't read a harness thread's work environment, rather than calling the path out of bounds", async () => {
+    const { bb, reads } = harnessBb(async () => {
+      throw new Error("503 Service Unavailable");
+    });
+    expect(await loadThreadFile(bb, "thr_1", "bench/results.json")).toEqual({
+      ok: false,
+      error: "BB couldn't read the environment this thread works in: 503 Service Unavailable",
+    });
+    expect(reads).toEqual([]);
   });
 
   it("reports a missing file as a value, not a throw", async () => {

@@ -2,7 +2,7 @@
 // a footer naming the example, with Source, Copy and Open. Source opens the
 // spec with numbered lines in BB's code viewer, the files it reads, and its
 // diagnostics. Chat replies show no chrome under a UI.
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { experimental_SourceCode as HostSourceCode } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { CompactButton } from "@bb-plugins/ui/button";
@@ -104,6 +104,8 @@ export function GalleryFooter({
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  // The panel unmounts when closed; its scroll offset lives here, so reopening it lands where the reader left it.
+  const keptScroll = useRef(0);
   const { copied, copy } = useCopy(() => source, SOURCE_COPY);
   const sharePayload = useMemo(
     () => ({ title: exampleTitle(example), text: source }),
@@ -177,6 +179,7 @@ export function GalleryFooter({
       <CollapsibleContent>
         <SourceBody
           id={panelId}
+          keptScroll={keptScroll}
           name={example.file}
           source={source}
           language={language}
@@ -189,9 +192,49 @@ export function GalleryFooter({
   );
 }
 
+/**
+ * A ref callback for a scroll box that keeps its offset in `kept` across
+ * unmounts. bb's viewer draws its lines a moment after it mounts, so the
+ * offset goes back once the content has grown tall enough for it; the
+ * reader's own wheel, touch, pointer or key input first cancels that.
+ */
+function useKeptScroll(kept: RefObject<number>) {
+  return useCallback(
+    (box: HTMLDivElement | null) => {
+      if (box === null) return;
+      const want = kept.current;
+      let restoring = want > 0;
+      const observer = new ResizeObserver(() => {
+        if (!restoring) return;
+        box.scrollTop = want;
+        if (box.scrollTop >= want - 1) stop();
+      });
+      const stop = () => {
+        restoring = false;
+        observer.disconnect();
+      };
+      const onScroll = () => {
+        if (!restoring) kept.current = box.scrollTop;
+      };
+      const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+      box.addEventListener("scroll", onScroll, { passive: true });
+      for (const input of inputs) box.addEventListener(input, stop, { passive: true });
+      const content = box.firstElementChild;
+      if (restoring && content !== null) observer.observe(content);
+      return () => {
+        observer.disconnect();
+        box.removeEventListener("scroll", onScroll);
+        for (const input of inputs) box.removeEventListener(input, stop);
+      };
+    },
+    [kept],
+  );
+}
+
 /** The panel itself: numbered source, then the files it reads and its diagnostics, where there are any. */
 function SourceBody({
   id,
+  keptScroll,
   name,
   source,
   language,
@@ -199,6 +242,8 @@ function SourceBody({
   diagnostics,
 }: {
   id: string;
+  /** The scroll offset kept while the panel is closed. */
+  keptScroll: RefObject<number>;
   name: string;
   source: string;
   language: SourceLanguage;
@@ -208,9 +253,10 @@ function SourceBody({
   // BB's viewer picks its highlighting by extension and has none for .ui; the
   // spec language is JavaScript-shaped, so its calls, strings and lambdas read right that way.
   const viewerName = language === "html" ? name : `${name}.js`;
+  const scrollBox = useKeptScroll(keptScroll);
   return (
     <div id={id} role="region" aria-label={`Source of ${name}`} className="border-t border-border">
-      <div className="max-h-80 overflow-auto text-xs">
+      <div ref={scrollBox} className="max-h-80 overflow-auto text-xs">
         <HostSourceCode content={source} path={viewerName} overflow="scroll" />
       </div>
       {files.length === 0 && diagnostics.length === 0 ? null : (

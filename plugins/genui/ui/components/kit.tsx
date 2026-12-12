@@ -11,10 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  experimental_useEnvironment as useEnvironment,
-  experimental_useThread as useThread,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_useThread as useThread, useSdk } from "@get-bb/plugin-sdk/app";
 import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
@@ -25,6 +22,7 @@ import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { relativeTime, type ProjectFailure } from "../../core/project";
 import { displayPath, workspacePath } from "../../core/test-results";
+import { checkoutEnvironmentId, workEnvironment } from "../../core/work-environment";
 import { CardDepthContext, useUiRuntime, type TextFile } from "../runtime";
 import { formatNumber } from "../values";
 import { IconButton } from "./iconButton";
@@ -488,19 +486,42 @@ export function FailureLine({ failure }: { failure: ProjectFailure }) {
 // Workspace paths, file excerpts, and disclosure controls
 
 /**
- * The thread's checkout path, or null until known or where there is none. A
- * bb harness thread runs in no environment of its own, so the first of the
- * environments it works in stands in once it is ready (bb lists ready ones
- * first). Read from bb's own thread and environment cache, so it follows a
- * worktree the thread makes later, and asks nothing when no path needs it.
+ * The thread's checkout path, or null until known or where there is none: its
+ * own environment's, else for a bb harness thread its first ready work
+ * environment's, by the rule data-source.ts reads files and Fence.tsx opens
+ * them with (core/work-environment.ts). The thread's environment ids come
+ * from bb's thread cache, so a thread that makes or is given a worktree asks
+ * again; a path not found yet is asked again on the next mount. With
+ * `needed` false it reads nothing.
  */
 export function useWorkspaceRoot(needed: boolean): string | null {
   const { threadId } = useUiRuntime();
+  const sdk = useSdk();
   const { thread } = useThread(needed && threadId !== null ? threadId : "");
-  const own = thread?.environmentId ?? null;
-  const { environment } = useEnvironment(own ?? thread?.workEnvironmentIds[0] ?? "");
-  if (environment === null || typeof environment.path !== "string") return null;
-  return own !== null || environment.status === "ready" ? environment.path : null;
+  const checkoutId = thread === null ? null : checkoutEnvironmentId(thread);
+  const { data } = useQuery<string | null>(
+    {
+      queryKey: ["genui-workspace-root", threadId, checkoutId],
+      enabled: needed && thread !== null,
+      staleTime: (query) => (query.state.data === null ? 0 : Number.POSITIVE_INFINITY),
+      gcTime: Number.POSITIVE_INFINITY,
+      queryFn: async () => {
+        if (thread === null) return null;
+        if (thread.environmentId !== null) {
+          const environment = await sdk.environments
+            .get({ environmentId: thread.environmentId })
+            .catch(() => null);
+          return typeof environment?.path === "string" ? environment.path : null;
+        }
+        const working = await workEnvironment(sdk, thread);
+        return working.status === "found" && typeof working.environment.path === "string"
+          ? working.environment.path
+          : null;
+      },
+    },
+    projectQueryClient,
+  );
+  return data ?? null;
 }
 
 /** How a report's paths read and open: the checkout root and the reported paths' common directory. */

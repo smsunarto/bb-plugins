@@ -68,7 +68,6 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
       ? { status: "notFound", thread: null }
       : { status: "ready", thread: { visibility: "visible", archivedAt: null, ...thread } };
   },
-  experimental_useEnvironment: () => ({ status: "notFound", environment: null }),
   useComposers: () => [],
   useSdk: () => ({ threads: { send: vi.fn() } }),
   useBbNavigate: () => ({

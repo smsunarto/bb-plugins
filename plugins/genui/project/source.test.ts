@@ -226,7 +226,8 @@ describe("Changes", () => {
     const { source, calls } = fakeBb();
     const view = await source.changes("thr_harn00", { kind: "uncommitted" }, null, null);
     expect(view.ok).toBe(true);
-    expect(calls.filter((call) => call.method === "environments.get").map((call) => call.args)).toEqual(["env_work", "env_work"]);
+    // Read once: the ready check's record also carries the git metadata.
+    expect(calls.filter((call) => call.method === "environments.get").map((call) => call.args)).toEqual(["env_work"]);
     expect(calls.find((call) => call.method === "checkoutStatus")?.args).toMatchObject({ environmentId: "env_work" });
   });
 
@@ -236,6 +237,21 @@ describe("Changes", () => {
       expect(await source.changes(threadId, { kind: "uncommitted" }, null, null)).toMatchObject({ ok: false, reason: "no-environment" });
       expect(calls.some((call) => call.method === "checkoutStatus")).toBe(false);
     }
+  });
+
+  it("says bb couldn't read a harness thread's work environment, rather than that it has none", async () => {
+    const { source } = fakeBb({
+      environments: {
+        get: async () => {
+          throw new Error("503 Service Unavailable");
+        },
+      },
+    });
+    expect(await source.changes("thr_harn00", { kind: "uncommitted" }, null, null)).toEqual({
+      ok: false,
+      reason: "unavailable",
+      message: "BB couldn't read the environment this thread works in: 503 Service Unavailable",
+    });
   });
 
   it("says why there is nothing to show", async () => {

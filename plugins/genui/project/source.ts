@@ -148,11 +148,16 @@ export function changedFile(file: CheckoutFile, inline: boolean): ChangedFile {
   };
 }
 
-/** The thread's environment (a harness thread's first ready work environment), or why there is none. */
+type EnvironmentRecord = Awaited<ReturnType<Sdk["environments"]["get"]>>;
+
+/**
+ * The thread's environment (a harness thread's first ready work environment),
+ * or why there is none. A work environment comes back already read.
+ */
 async function threadEnvironment(
   sdk: Sdk,
   threadId: string,
-): Promise<{ readonly ok: true; readonly environmentId: string } | ProjectFailure> {
+): Promise<{ readonly ok: true; readonly environmentId: string; readonly environment: EnvironmentRecord | null } | ProjectFailure> {
   if (!THREAD_ID.test(threadId)) return failure("invalid", `"${threadId}" is not a thread id`);
   let thread;
   try {
@@ -161,16 +166,21 @@ async function threadEnvironment(
     return failure("not-found", "BB has no such thread");
   }
   if (thread.deletedAt !== null) return failure("not-found", "This thread was deleted");
-  if (thread.environmentId !== null) return { ok: true, environmentId: thread.environmentId };
+  if (thread.environmentId !== null) return { ok: true, environmentId: thread.environmentId, environment: null };
   // A bb harness thread has none of its own: it works in the ones it made or had attached.
   const working = await workEnvironment(sdk, thread);
-  if (working === null) return failure("no-environment", "This thread has no environment");
-  return { ok: true, environmentId: working.id };
+  if (working.status === "failed") return failure("unavailable", `BB couldn't read the environment this thread works in: ${working.message}`);
+  if (working.status === "none") return failure("no-environment", "This thread has no environment");
+  return { ok: true, environmentId: working.environment.id, environment: working.environment };
 }
 
-/** The checkout's status measured against its merge-base branch (the environment's own, else the default branch). */
-async function workspaceStatus(sdk: Sdk, environmentId: string) {
-  const environment = await sdk.environments.get({ environmentId });
+/**
+ * The checkout's status measured against its merge-base branch (the
+ * environment's own, else the default branch). `known` is the environment
+ * when the caller already read it.
+ */
+async function workspaceStatus(sdk: Sdk, environmentId: string, known: EnvironmentRecord | null) {
+  const environment = known ?? (await sdk.environments.get({ environmentId }));
   if (!environment.isGitRepo) return failure("not-git", "This thread's environment isn't a git checkout");
   const answer = await checkoutStatus(sdk, environmentId, environment.mergeBaseBranch ?? environment.defaultBranch);
   if (!answer.ok) return problemFailure(answer.problem);
@@ -218,7 +228,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
   async function resolveDiff(threadId: string, target: ChangesTarget) {
     const environment = await threadEnvironment(sdk, threadId);
     if (!environment.ok) return environment;
-    const status = await workspaceStatus(sdk, environment.environmentId);
+    const status = await workspaceStatus(sdk, environment.environmentId, environment.environment);
     if (!status.ok) return status;
     const { workspace, base } = status;
     const resolved = diffQuery(target, workspace.head, base, workspace.mergeBase?.commits ?? []);
@@ -280,7 +290,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
   async function liveCommits(threadId: string): Promise<CommitsResult> {
     const environment = await threadEnvironment(sdk, threadId);
     if (!environment.ok) return environment;
-    const status = await workspaceStatus(sdk, environment.environmentId);
+    const status = await workspaceStatus(sdk, environment.environmentId, environment.environment);
     if (!status.ok) return status;
     const { workspace, base } = status;
     const head = workspace.head;

@@ -12,7 +12,10 @@ const openFilePreview = vi.fn((_options: unknown) => true);
 const sdk = {
   threads: {
     get: vi.fn(async () => ({ environmentId: "env_1", environment: { path: WORKSPACE, hostId: "host_1" } })),
-    storageLocation: vi.fn(async () => ({ storageRootPath: STORAGE, hostId: "host_1" })),
+    storageLocation: vi.fn(async (): Promise<{ storageRootPath: string; hostId: string } | null> => ({ storageRootPath: STORAGE, hostId: "host_1" })),
+  },
+  environments: {
+    get: vi.fn(async ({ environmentId }: { environmentId: string }) => ({ id: environmentId, status: "ready", path: "/work/tree", hostId: "host_2" })),
   },
 };
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
@@ -86,5 +89,34 @@ describe("opening a file a spec names", () => {
     expect(await opened("/etc/hosts")).toEqual({ opened: false, target: null });
     expect(await opened(`${STORAGE}/../thr_2/secret.png`)).toEqual({ opened: false, target: null });
     expect(openFilePreview).not.toHaveBeenCalled();
+  });
+
+  describe("in a bb harness thread, which works in an attached checkout", () => {
+    beforeEach(() => {
+      sdk.threads.get.mockResolvedValue({ environmentId: null, environment: null, workEnvironmentIds: ["env_tree"] } as never);
+      sdk.threads.storageLocation.mockRejectedValue(new Error("never_attached"));
+    });
+    afterEach(() => {
+      sdk.threads.get.mockReset();
+      sdk.threads.get.mockImplementation(async () => ({ environmentId: "env_1", environment: { path: WORKSPACE, hostId: "host_1" } }));
+      sdk.threads.storageLocation.mockReset();
+      sdk.threads.storageLocation.mockImplementation(async () => ({ storageRootPath: STORAGE, hostId: "host_1" }));
+    });
+
+    it("opens a checkout file in that work environment, relative or absolute", async () => {
+      expect(await opened("src/app.ts")).toEqual({
+        opened: true,
+        target: { kind: "workspace", environmentId: "env_tree", path: "src/app.ts" },
+      });
+      expect(await opened("/work/tree/src/app.ts")).toEqual({
+        opened: true,
+        target: { kind: "workspace", environmentId: "env_tree", path: "src/app.ts" },
+      });
+    });
+
+    it("never opens /tmp on the work environment's host", async () => {
+      expect(await opened("/tmp/shot.png")).toEqual({ opened: false, target: null });
+      expect(openFilePreview).not.toHaveBeenCalled();
+    });
   });
 });

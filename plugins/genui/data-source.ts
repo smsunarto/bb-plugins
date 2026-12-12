@@ -69,25 +69,48 @@ function contains(root: string, target: string): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-export async function threadRoots(bb: BbPluginApi, threadId: string): Promise<{ workspace: Root | null; storage: Root | null }> {
-  const [thread, storage] = await Promise.all([
+/**
+ * Where a thread's files may be read from. `workspace` is its checkout: its
+ * own environment, or for a bb harness thread its first ready work
+ * environment. `tempHost` is the only host whose /tmp may be read: the own
+ * environment's, else the thread storage's, never a work environment's.
+ * `workspaceError` says why no checkout could be found when bb's read failed.
+ */
+export interface ThreadRoots {
+  readonly workspace: Root | null;
+  readonly storage: Root | null;
+  readonly tempHost: string | null;
+  readonly workspaceError: string | null;
+}
+
+function rootOf(environment: { path?: unknown; hostId?: unknown } | null | undefined): Root | null {
+  return typeof environment?.path === "string" && typeof environment.hostId === "string"
+    ? { path: environment.path, hostId: environment.hostId }
+    : null;
+}
+
+export async function threadRoots(bb: BbPluginApi, threadId: string): Promise<ThreadRoots> {
+  const [thread, storageLocation] = await Promise.all([
     bb.sdk.threads.get({ threadId, include: "environment" }),
     bb.sdk.threads.storageLocation({ threadId }).catch(() => null),
   ]);
-  // A bb harness thread has no environment of its own: read its first ready work environment.
-  const environment = ("environment" in thread ? thread.environment : null) ?? (await workEnvironment(bb.sdk, thread));
+  const own = rootOf("environment" in thread ? thread.environment : null);
+  const storage = storageLocation === null ? null : { path: storageLocation.storageRootPath, hostId: storageLocation.hostId };
+  const tempHost = own?.hostId ?? storage?.hostId ?? null;
+  if (own !== null) return { workspace: own, storage, tempHost, workspaceError: null };
+  // A bb harness thread has no environment of its own: its checkout is its first ready work environment.
+  const working = await workEnvironment(bb.sdk, thread);
   return {
-    workspace:
-      typeof environment?.path === "string" && typeof environment.hostId === "string"
-        ? { path: environment.path, hostId: environment.hostId }
-        : null,
-    storage: storage === null ? null : { path: storage.storageRootPath, hostId: storage.hostId },
+    workspace: working.status === "found" ? rootOf(working.environment) : null,
+    storage,
+    tempHost,
+    workspaceError: working.status === "failed" ? `BB couldn't read the environment this thread works in: ${working.message}` : null,
   };
 }
 
 /** Reads one file of the thread's workspace, thread storage or /tmp; failures are values, never throws. */
 async function readThreadFile(bb: BbPluginApi, threadId: string, requested: string, maxBytes: number): Promise<FileContent> {
-  let roots: { workspace: Root | null; storage: Root | null };
+  let roots: ThreadRoots;
   try {
     roots = await threadRoots(bb, threadId);
   } catch (cause) {
@@ -104,12 +127,14 @@ async function readThreadFile(bb: BbPluginApi, threadId: string, requested: stri
     attempts = root === null ? [] : inside(root, path.resolve(root.path, requested.slice(THREAD_STORAGE_PREFIX.length)));
   } else if (path.isAbsolute(requested)) {
     const target = path.resolve(requested);
-    const hostId = roots.workspace?.hostId ?? roots.storage?.hostId;
     attempts = [...inside(roots.storage, target), ...inside(roots.workspace, target)].slice(0, 1);
-    if (attempts.length === 0 && hostId !== undefined) attempts = tempAttempts(target, hostId);
+    if (attempts.length === 0 && roots.tempHost !== null) attempts = tempAttempts(target, roots.tempHost);
   } else {
     const root = roots.workspace;
     attempts = root === null ? [] : inside(root, path.resolve(root.path, requested));
+  }
+  if (attempts.length === 0 && roots.workspaceError !== null && !requested.startsWith(THREAD_STORAGE_PREFIX)) {
+    return { ok: false, error: roots.workspaceError };
   }
   if (attempts.length === 0) {
     return { ok: false, error: "only files in this thread's workspace, its thread storage or /tmp can be loaded. Copy the artifact into $BB_THREAD_STORAGE on the thread's host and reference $BB_THREAD_STORAGE/<filename>; files on other machines must be transferred first" };
