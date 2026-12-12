@@ -1297,38 +1297,66 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  // bb lazy-loads the palette (#9247): its dialog chunk, then a body chunk whose
-  // placeholder already shows the search field but no actions.
-  function installLazyPalette(signal: AbortSignal): {
-    loadBody: () => void;
-    searchOpens: () => number;
-  } {
-    let searchOpens = 0;
+  // bb lazy-loads the palette (#9247). Its dialog chunk opens the newest
+  // pending request once it loads, and its body chunk's placeholder already
+  // shows the search field but no actions. Picking Search threads switches the
+  // same dialog to threads mode.
+  function installLazyPalette(signal: AbortSignal) {
+    let dialogLoaded = false;
+    let bodyLoaded = false;
+    let requested = false;
     let dialog: HTMLElement | null = null;
+    let paletteRequests = 0;
+    let searchOpens = 0;
+    const addOption = (into: HTMLElement): void => {
+      const option = document.createElement("div");
+      option.setAttribute("role", "option");
+      option.setAttribute("data-palette-action-kind", "drill-in");
+      option.textContent = "Search threads…";
+      option.addEventListener("click", () => {
+        searchOpens += 1;
+        into.querySelector("input")?.setAttribute("aria-label", "Search threads");
+        option.remove();
+      });
+      into.appendChild(option);
+      giveRect(option, 10, 10);
+    };
+    const mount = (): void => {
+      dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.innerHTML = '<input aria-label="Search commands" />';
+      document.body.appendChild(dialog);
+      if (bodyLoaded) addOption(dialog);
+    };
     window.addEventListener(
       "keydown",
       (event) => {
         if (event.key !== "k" || (!event.metaKey && !event.ctrlKey)) return;
         event.preventDefault();
-        dialog = document.createElement("div");
-        dialog.setAttribute("role", "dialog");
-        dialog.innerHTML = '<input aria-label="Search commands" />';
-        document.body.appendChild(dialog);
+        paletteRequests += 1;
+        if (!dialogLoaded) requested = true;
+        else if (dialog === null) mount();
       },
       { signal },
     );
     return {
-      loadBody: () => {
-        const option = document.createElement("div");
-        option.setAttribute("role", "option");
-        option.setAttribute("data-palette-action-kind", "drill-in");
-        option.textContent = "Search threads…";
-        option.addEventListener("click", () => {
-          searchOpens += 1;
-        });
-        dialog?.appendChild(option);
-        giveRect(option, 10, 10);
+      loadDialog: (): void => {
+        dialogLoaded = true;
+        if (requested && dialog === null) mount();
       },
+      loadBody: (): void => {
+        bodyLoaded = true;
+        if (dialog !== null) addOption(dialog);
+      },
+      /** The user closes the palette, or reopens it from a palette button. */
+      close: (): void => {
+        dialog?.remove();
+        dialog = null;
+      },
+      open: (): void => {
+        if (dialog === null) mount();
+      },
+      paletteRequests: () => paletteRequests,
       searchOpens: () => searchOpens,
     };
   }
@@ -1339,7 +1367,9 @@ describe("mountLinkHints", () => {
     const palette = installLazyPalette(controller.signal);
 
     expect(pressKey("s")).toBe(false);
-    await wait(3000);
+    await wait(1000);
+    palette.loadDialog();
+    await wait(2000);
     expect(document.querySelector('[role="dialog"] input')).not.toBeNull();
     expect(palette.searchOpens()).toBe(0);
 
@@ -1351,20 +1381,80 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  test("s stops waiting once the user closes the loading palette", async () => {
+  test("s leaves a palette alone once the user closes the one it opened, even reopened at once", async () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
     const palette = installLazyPalette(controller.signal);
 
     expect(pressKey("s")).toBe(false);
+    palette.loadDialog();
     await wait(500);
-    document.querySelector('[role="dialog"]')?.remove();
-    await wait(500);
-
-    // The user's own Quick palette, opened before the old deadline would pass.
-    pressKey("k", document.body, { ctrlKey: true });
+    // Closed and reopened between two polls: a different dialog.
+    palette.close();
+    palette.open();
     palette.loadBody();
     await wait(500);
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a repeated s joins the waiting request, so a later palette stays the user's", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(20);
+    expect(pressKey("s")).toBe(false);
+    expect(palette.paletteRequests()).toBe(1);
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(100);
+    expect(palette.searchOpens()).toBe(1);
+
+    palette.close();
+    palette.open();
+    await wait(500);
+    expect(palette.searchOpens()).toBe(1);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a Quick palette shortcut before the palette loads replaces a waiting s", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(900);
+    pressKey("k", document.body, { ctrlKey: true });
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(500);
+    expect(
+      document.querySelector('[role="dialog"] input[aria-label="Search commands"]'),
+    ).not.toBeNull();
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a poll that runs late, past the deadline, does not drill in", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    palette.loadDialog();
+    await wait(100);
+    // The main thread stalls: the clock moves, the pending timer has not fired.
+    jest.setSystemTime(Date.now() + 10_250);
+    palette.loadBody();
+    await wait(100);
     expect(palette.searchOpens()).toBe(0);
 
     void dispose();

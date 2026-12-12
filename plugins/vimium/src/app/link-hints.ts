@@ -883,12 +883,29 @@ function watchPopup(state: LinkHintsState, root: HTMLElement): void {
 const PALETTE_POLL_INTERVAL_MS = 60;
 const PALETTE_LOAD_DEADLINE_MS = 10_000;
 
+/**
+ * The one Search threads request waiting on the Quick palette. A repeated `s`
+ * joins it; a newer palette request, a dismissal, or another palette replaces
+ * it, so a late drill-in never lands in a palette the user asked for.
+ */
+let pendingThreadSearch: { readonly signal: AbortSignal; readonly cancel: () => void } | null =
+  null;
+
+function cancelThreadSearch(): void {
+  const pending = pendingThreadSearch;
+  pendingThreadSearch = null;
+  pending?.cancel();
+}
+
 function openThreadSearch(state: LinkHintsState): boolean {
   const control = findControl(reservedControl("search").selector);
   if (control) {
+    cancelThreadSearch();
     activate(control);
     return true;
   }
+  if (pendingThreadSearch !== null && !pendingThreadSearch.signal.aborted) return true;
+  pendingThreadSearch = null;
 
   // A custom sidebar can omit BB's search button. The SDK exposes no app
   // command dispatcher, so use the user's Quick palette shortcut and select
@@ -909,49 +926,61 @@ function openThreadSearch(state: LinkHintsState): boolean {
 
   // bb loads the palette's dialog and then its body as separate chunks on
   // first use (#9247). A cold load can take seconds, while the body chunk's
-  // placeholder already shows the search field, so wait for the option itself.
-  // Once the palette has shown, its closing ends the wait: a palette the user
-  // reopens later is theirs.
-  let seen = false;
-  pollUntil({
+  // placeholder already shows the search field, so wait for the option itself,
+  // in the dialog this request opened. The deadline is wall-clock time, so a
+  // timer that fires late after a stall still expires.
+  const startedAt = Date.now();
+  let dialog: Element | null = null;
+  const settle = (): true => {
+    if (pendingThreadSearch === request) pendingThreadSearch = null;
+    return true;
+  };
+  const request = {
     signal: state.signal,
-    intervalMs: PALETTE_POLL_INTERVAL_MS,
-    initialDelayMs: 0,
-    maxAttempts: Math.ceil(PALETTE_LOAD_DEADLINE_MS / PALETTE_POLL_INTERVAL_MS),
-    step: () => {
-      const result = findPaletteSearchThreadsOption();
-      if (result === "closed") return seen;
-      seen = true;
-      if (result === "typing") return true;
-      if (result === "loading") return false;
-      activate(result);
-      return true;
-    },
-  });
+    cancel: pollUntil({
+      signal: state.signal,
+      intervalMs: PALETTE_POLL_INTERVAL_MS,
+      initialDelayMs: 0,
+      maxAttempts: Math.ceil(PALETTE_LOAD_DEADLINE_MS / PALETTE_POLL_INTERVAL_MS) + 1,
+      step: () => {
+        if (Date.now() - startedAt >= PALETTE_LOAD_DEADLINE_MS) return settle();
+        const palette = findPaletteSearchThreadsOption();
+        if (palette.kind === "closed") return dialog === null ? false : settle();
+        dialog ??= palette.dialog;
+        if (palette.dialog !== dialog) return settle();
+        if (palette.kind === "loading") return false;
+        if (palette.kind === "ready") activate(palette.option);
+        return settle();
+      },
+      onExhausted: settle,
+    }),
+  };
+  pendingThreadSearch = request;
   return true;
 }
 
+type PaletteSearchThreads =
+  | { readonly kind: "closed" }
+  | { readonly kind: "typing" | "loading"; readonly dialog: Element }
+  | { readonly kind: "ready"; readonly dialog: Element; readonly option: HTMLElement };
+
 /**
- * The palette's Search threads drill-in: "closed" while no palette is open,
- * "typing" when the user already typed a query, which leaves the palette
- * alone, and "loading" while the palette shows no drill-in yet.
+ * The Quick palette's state for a Search threads drill-in: "closed" while no
+ * palette in commands mode is open, "typing" when the user already typed a
+ * query, which leaves the palette alone, "loading" while it shows no drill-in
+ * yet, and "ready" with the drill-in option.
  */
-function findPaletteSearchThreadsOption(): "closed" | "typing" | "loading" | HTMLElement {
+function findPaletteSearchThreadsOption(): PaletteSearchThreads {
   const input = document.querySelector<HTMLInputElement>(
     '[role="dialog"] input[aria-label="Search commands"]',
   );
-  if (!input) return "closed";
-  if (input.value !== "") return "typing";
-  const options = [
-    ...(input
-      .closest('[role="dialog"]')
-      ?.querySelectorAll<HTMLElement>('[role="option"][data-palette-action-kind="drill-in"]') ??
-      []),
-  ];
-  return (
-    options.find((candidate) => candidate.textContent?.trim().startsWith("Search threads")) ??
-    "loading"
-  );
+  if (!input) return { kind: "closed" };
+  const dialog = input.closest('[role="dialog"]') ?? input;
+  if (input.value !== "") return { kind: "typing", dialog };
+  const option = [
+    ...dialog.querySelectorAll<HTMLElement>('[role="option"][data-palette-action-kind="drill-in"]'),
+  ].find((candidate) => candidate.textContent?.trim().startsWith("Search threads"));
+  return option ? { kind: "ready", dialog, option } : { kind: "loading", dialog };
 }
 
 function focusComposer(): boolean {
@@ -1257,6 +1286,11 @@ function pickHint(state: LinkHintsState, mode: ActiveMode, label: string): void 
 function onKeydown(state: LinkHintsState, event: KeyboardEvent): void {
   const originalTarget = event.composedPath()[0] ?? event.target;
   const target = originalTarget instanceof Element ? originalTarget : document.activeElement;
+  // A chord, such as the Quick palette's own shortcut, or Escape is a newer
+  // request than a Search threads drill-in still waiting on the palette.
+  if (pendingThreadSearch !== null && (hasCommandModifier(event) || event.key === "Escape")) {
+    cancelThreadSearch();
+  }
   // A key after a thread step is the user's own next move; their composer focus stands.
   // A lone modifier is not a move yet.
   if (!SEQUENCE_MODIFIER_KEYS.has(event.key)) state.cancelComposerGuard?.();
