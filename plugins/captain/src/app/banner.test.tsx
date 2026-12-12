@@ -679,6 +679,47 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
   });
 
+  // 5. Warm Retry after a matched head -> pinned compare while refetch is in flight, never stale Source Control match.
+  await withSourceControl(async (taken) => {
+    let reads = 0;
+    let resolveRefresh!: (value: ShipReviewResult) => void;
+    const slowRefresh = new Promise<ShipReviewResult>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const staleChecksMatched = { ...baseSummary, checksStale: true };
+    const { slot } = render(CAPTAIN, [makeShipAsk(baseSummary, { since: decision.since })], {
+      shipReview: () =>
+        ++reads === 1
+          ? { summary: staleChecksMatched, liveHead: "matched", unavailableReason: null }
+          : slowRefresh,
+    });
+    const retry = await slot.findByRole("button", { name: "Retry" });
+    const clickDiff = () => fireEvent.click(slot.getByRole("button", { name: "View diff" }));
+
+    clickDiff();
+    expect(taken).toEqual([{ url: prUrl, threadId: CAPTAIN, navigating: false }]);
+    expect(slot.inspection.navigateCalls).toEqual([]);
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(reads).toBe(2));
+    clickDiff();
+    expect(taken).toHaveLength(1);
+    expect(slot.inspection.navigateCalls).toEqual([{ method: "openUrl", url: pinnedCompareUrl }]);
+
+    resolveRefresh({
+      summary: { ...staleChecksMatched, headMoved: { currentHead: movedHead, source: "pr" } },
+      liveHead: "moved",
+      unavailableReason: null,
+    });
+    await slot.findByTestId("ship-head-moved");
+    clickDiff();
+    expect(taken).toHaveLength(1);
+    expect(slot.inspection.navigateCalls).toEqual([
+      { method: "openUrl", url: pinnedCompareUrl },
+      { method: "openUrl", url: pinnedCompareUrl },
+    ]);
+  });
+
   // Single-commit moved PR without mergeBase opens that reviewed commit on the PR, never the live PR.
   const singleCommitMoved = makeShipSummary({
     head: reviewedHead,

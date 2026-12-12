@@ -158,6 +158,7 @@ export function ShipTitle({
 export type ShipReviewQueryState = {
   data: ShipReviewResult | undefined;
   error: { message: string } | null;
+  isFetching: boolean;
   refetch: () => unknown;
 };
 
@@ -272,6 +273,7 @@ function ShipPreviewBody({
 
 function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
   return (
+    !review.isFetching &&
     review.error === null &&
     summary !== null &&
     review.data?.liveHead === "matched" &&
