@@ -101,6 +101,13 @@ const port = Schema.Number.check(
   ),
 );
 
+/**
+ * Said on every secret setting: activities.ts `redact` skips configured values
+ * shorter than MIN_KNOWN_SECRET in what bb sends to Linear.
+ */
+const SHORT_SECRET_NOTE =
+  "bb removes it from text it sends to Linear, but not a value shorter than 4 characters.";
+
 export const settingsDescriptors = {
   clientId: {
     type: "string",
@@ -110,12 +117,13 @@ export const settingsDescriptors = {
   clientSecret: {
     type: "string",
     label: "Linear OAuth client secret",
+    description: `From the Linear OAuth app. ${SHORT_SECRET_NOTE}`,
     secret: true,
   },
   webhookSecret: {
     type: "string",
     label: "Linear webhook signing secret",
-    description: "Verifies that webhook deliveries come from Linear.",
+    description: `Verifies that webhook deliveries come from Linear. ${SHORT_SECRET_NOTE}`,
     secret: true,
   },
   webhookPort: {
@@ -137,8 +145,7 @@ export const settingsDescriptors = {
   hookdeckApiKey: {
     type: "string",
     label: "Hookdeck project API key",
-    description:
-      "The plugin runs `hookdeck listen` with it to receive Linear's webhooks. Create one at dashboard.hookdeck.com/settings/project/secrets.",
+    description: `The plugin runs \`hookdeck listen\` with it to receive Linear's webhooks. Create one at dashboard.hookdeck.com/settings/project/secrets. ${SHORT_SECRET_NOTE}`,
     secret: true,
   },
   hookdeckSource: {
