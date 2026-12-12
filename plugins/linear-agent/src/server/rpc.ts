@@ -118,9 +118,26 @@ export function registerRpc(bb: BbPluginApi, deps: RpcDeps) {
     return read;
   };
 
+  /**
+   * What the card gets, with Linear's text (the state's name, a failure's
+   * message) redacted against the current secrets: fresh, cached and shared
+   * reads alike, since the cache holds Linear's answer as it came.
+   */
+  const sanitized = (read: IssueStateRead): IssueStateRead => {
+    const secrets = deps.secrets();
+    return {
+      ...read,
+      state:
+        read.state === null
+          ? null
+          : { ...read.state, name: redactInbound(read.state.name, secrets) },
+      error: read.error === null ? null : redactInbound(read.error, secrets),
+    };
+  };
+
   bb.rpc.register(contract, {
     linkedIssue: async ({ threadId }) => linkedIssue(threadId),
-    issueState: async ({ threadId }) => issueState(threadId),
+    issueState: async ({ threadId }) => sanitized(await issueState(threadId)),
     startSession: async (input) => {
       const result = await deps.startSession(input);
       return result;

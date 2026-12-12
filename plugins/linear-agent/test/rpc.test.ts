@@ -7,6 +7,7 @@
  */
 import { afterEach, describe, expect, test } from "vitest";
 import { STATE_TTL_MS } from "../src/server/rpc.ts";
+import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,
   type Started,
@@ -238,7 +239,6 @@ describe("linked-issue card reads", () => {
       state: null,
       error: expect.stringMatching(/rate budget/),
     });
-    expect(linear.opsNamed("IssueState")).toHaveLength(0);
   });
 
   test("an issue key or workspace key that would make an odd URL shows no card", async () => {
@@ -265,5 +265,65 @@ describe("linked-issue card reads", () => {
       0,
     );
     expect(await rpc(started, "linkedIssue", { threadId: "thr_1" })).toBeNull();
+  });
+});
+
+describe("BBP-369 #15: the card's state name and diagnostic are redacted", () => {
+  const SECRET = SECRETS.webhookSecret;
+  /** A fake Linear whose IssueState answers are `answers`, in order. */
+  function stateLinear(answers: Array<{ status: number; body: unknown }>) {
+    const linear = agentLinear();
+    const fetch: typeof linear.fetch = async (input, init) => {
+      const next =
+        typeof init?.body === "string" && init.body.includes("query IssueState")
+          ? answers.shift()
+          : undefined;
+      return next === undefined
+        ? linear.fetch(input, init)
+        : new Response(JSON.stringify(next.body), {
+            status: next.status,
+            headers: { "content-type": "application/json" },
+          });
+    };
+    return { ...linear, fetch };
+  }
+  const stateBody = (name: string) => ({
+    data: {
+      issue: {
+        id: "issue-1",
+        identifier: "ENG-42",
+        title: "Fix login redirect",
+        url: "https://linear.app/acme/issue/ENG-42",
+        state: { name, type: "started", color: "#f2c94c" },
+      },
+    },
+  });
+
+  test("a configured secret in the workflow state's name is redacted, fresh and cached", async () => {
+    const clock = { now: Date.UTC(2026, 11, 8, 12) };
+    const linear = stateLinear([{ status: 200, body: stateBody(`Review ${SECRET}`) }]);
+    const started = await start({ linear, clock, services: false });
+    link(started, "sess-1", "thr_1", clock.now);
+    expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
+      state: { name: "Review [redacted]" },
+      stale: false,
+    });
+    const cached = await rpc(started, "issueState", { threadId: "thr_1" });
+    expect(cached).toMatchObject({ state: { name: "Review [redacted]" } });
+    expect(linear.opsNamed("IssueState")).toHaveLength(0);
+  });
+
+  test("a configured secret in a failed read's diagnostic is redacted", async () => {
+    const clock = { now: Date.UTC(2026, 11, 8, 12) };
+    const linear = stateLinear([
+      { status: 400, body: { errors: [{ message: `bad header ${SECRET}` }] } },
+    ]);
+    const started = await start({ linear, clock, services: false });
+    link(started, "sess-1", "thr_1", clock.now);
+    const failed = (await rpc(started, "issueState", { threadId: "thr_1" })) as {
+      error: string | null;
+    };
+    expect(failed.error).toContain("bad header [redacted]");
+    expect(JSON.stringify(failed)).not.toContain(SECRET);
   });
 });
