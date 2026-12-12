@@ -37,7 +37,7 @@ export async function cloudSession(
     threadId,
     types: ["thread/identity"],
     order: "desc",
-    limit: "1",
+    limit: 1,
   });
   return identity?.type === "thread/identity"
     ? cloudSessionView(identity.data.providerThreadId)
