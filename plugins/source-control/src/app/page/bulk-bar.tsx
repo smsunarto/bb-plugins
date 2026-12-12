@@ -39,6 +39,7 @@ import {
   type MergeChain,
 } from "../bulk.ts";
 import { Confirm } from "../branch-actions.tsx";
+import { copyText } from "../clipboard.ts";
 import { cx, plural } from "../format.ts";
 import { runTrackedMerge, useChangeMerge } from "../merge.tsx";
 import { COARSE_TARGET_CLASS, Pending, TEXT_LINK } from "../ui.tsx";
@@ -271,12 +272,29 @@ function useBulkActions(keys: readonly ChangeKey[], hold: (on: boolean) => void)
   const [run, setRun] = useState<Run | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
+  // Clipboard writes leave the menu usable. A late result must not replace a newer action.
+  const actionId = useRef(0);
+  const beginAction = useCallback(() => {
+    setAsk(null);
+    setOutcome(null);
+    return ++actionId.current;
+  }, []);
+
+  const copyLinks = async () => {
+    const id = beginAction();
+    const text = plan.links.map((link) => link.url).join("\n");
+    const copied = await copyText(text);
+    if (id === actionId.current) {
+      setOutcome(
+        copied ? `Copied ${plural(plan.links.length, "link")}.` : "Couldn't copy the links.",
+      );
+    }
+  };
 
   const each = useCallback(
     async (kind: BulkKind, targets: readonly BulkTarget[]) => {
       hold(true);
-      setAsk(null);
-      setOutcome(null);
+      beginAction();
       setRun({ label: RUNNING[kind], done: 0, total: targets.length });
       const result = await runEach(
         targets,
@@ -292,14 +310,13 @@ function useBulkActions(keys: readonly ChangeKey[], hold: (on: boolean) => void)
       setRun(null);
       setOutcome(eachText(kind, result));
     },
-    [hold],
+    [hold, beginAction],
   );
 
   const merge = useCallback(
     async (chains: readonly MergeChain[]) => {
       hold(true);
-      setAsk(null);
-      setOutcome(null);
+      beginAction();
       const total = mergeCount(chains);
       let done = 0;
       setRun({ label: "Merging", done, total });
@@ -324,10 +341,10 @@ function useBulkActions(keys: readonly ChangeKey[], hold: (on: boolean) => void)
       setRun(null);
       setOutcome(chainsText(outcomes));
     },
-    [submit, hold],
+    [submit, hold, beginAction],
   );
 
-  return { plan, details, run, outcome, setOutcome, ask, setAsk, each, merge };
+  return { plan, details, run, outcome, setOutcome, ask, setAsk, copyLinks, each, merge };
 }
 
 /** One menu entry: its label, and how many selected pull requests it applies to. */
@@ -441,13 +458,6 @@ function bulkPanel(bulk: BulkActions): ReactNode {
 /** Actions: each action with how many selected pull requests it applies to. */
 function BulkMenu({ bulk, disabled }: { bulk: BulkActions; disabled: boolean }) {
   const { plan } = bulk;
-  const copyLinks = () => {
-    const urls = plan.links.map((link) => link.url).join("\n");
-    void navigator.clipboard?.writeText(urls).then(
-      () => bulk.setOutcome(`Copied ${plural(plan.links.length, "link")}.`),
-      () => bulk.setOutcome("Couldn't copy the links."),
-    );
-  };
   const merges = mergeCount(plan.merge);
   const mergeHint = plan.mergeBlocked[0]?.reason ?? "None of these are ready to merge.";
   return (
@@ -502,7 +512,7 @@ function BulkMenu({ bulk, disabled }: { bulk: BulkActions; disabled: boolean }) 
           count={plan.links.length}
           reading={plan.reading}
           hint="None of these have a pull request yet."
-          onSelect={copyLinks}
+          onSelect={() => void bulk.copyLinks()}
         />
         <DropdownMenuSeparator />
         <ActionItem

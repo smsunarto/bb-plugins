@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  deferred,
   makeChangeDetail,
   makeChangeRow,
   makeHostRows,
@@ -57,7 +58,7 @@ function Route() {
   return <ChangesSidebar subPath={current} />;
 }
 
-function render(rpc: Partial<Handlers>) {
+function render(rpc: Partial<Handlers>, options: Parameters<typeof renderSourceControl>[3] = {}) {
   subPath = "";
   return renderSourceControl(
     Route,
@@ -68,6 +69,7 @@ function render(rpc: Partial<Handlers>) {
       changeDetail: ({ keys }) => mapKeys(keys, { state: "missing" as const, problem: null }),
       ...rpc,
     },
+    options,
   );
 }
 
@@ -152,6 +154,70 @@ test("checking rows and shift-clicking a range opens the bar; Mark ready writes 
       expected: { number: 2, head: "scott/two-head" },
     },
   ]);
+});
+
+async function selectForCopy(copy: () => Promise<boolean>) {
+  const rows = [row("scott/one", 1), row("scott/two", 2)];
+  const slot = render(
+    {
+      inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+      changeDetail: ({ keys }) =>
+        Object.fromEntries(keys.map((k) => [k, detailOf(rows.find((each) => each.key === k)!)])),
+    },
+    { experimental_copyToClipboard: copy },
+  );
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(2));
+  for (const r of rows.toReversed()) fireEvent.click(checkbox(slot, r.key));
+  return slot;
+}
+
+test.each([
+  ["returns false", () => Promise.resolve(false)],
+  [
+    "throws",
+    () => {
+      throw new Error("Clipboard unavailable");
+    },
+  ],
+  ["rejects", () => Promise.reject(new Error("Denied"))],
+] as const)("Copy links preserves PR order and selection when a retry %s", async (_, fail) => {
+  const slot = await selectForCopy(vi.fn(fail).mockResolvedValueOnce(true));
+  await choose(slot, "sc-bulk-copy");
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-bulk-outcome").textContent).toBe("Copied 2 links."),
+  );
+  await choose(slot, "sc-bulk-copy");
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-bulk-outcome").textContent).toBe("Couldn't copy the links."),
+  );
+  const text =
+    "https://github.com/smsunarto/bb-plugins/pull/1\nhttps://github.com/smsunarto/bb-plugins/pull/2";
+  expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text }, { text }]);
+  expect(slot.inspection.experimental_errorToasts).toEqual([]);
+  expect(slot.getByTestId("sc-bulk-count").textContent).toBe("2 selected");
+});
+
+test("Copy links clears prior success while pending and ignores a late success after failure", async () => {
+  const pending = deferred<boolean>();
+  const slot = await selectForCopy(
+    vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(false),
+  );
+  await choose(slot, "sc-bulk-copy");
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-bulk-outcome").textContent).toBe("Copied 2 links."),
+  );
+  await choose(slot, "sc-bulk-copy");
+  expect(slot.queryByTestId("sc-bulk-outcome")).toBeNull();
+  await choose(slot, "sc-bulk-copy");
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-bulk-outcome").textContent).toBe("Couldn't copy the links."),
+  );
+  await act(async () => pending.resolve(true));
+  expect(slot.getByTestId("sc-bulk-outcome").textContent).toBe("Couldn't copy the links.");
 });
 
 test("Close asks first and names each pull request; Escape clears the selection", async () => {
