@@ -1,13 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   experimental_PermissionModePicker as PermissionModePicker,
   experimental_ProviderModelPicker as ProviderModelPicker,
+  experimental_useProviders as useProviders,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import type { ExperimentalProviderModelPickerRouting } from "@get-bb/plugin-sdk/app";
+import type {
+  ExperimentalProviderModelPickerRouting,
+  ExperimentalProviderModelPickerValue,
+} from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { ThreadRequest } from "./lib/types";
 import { missingAgentSettings } from "./lib/rule-draft";
+import {
+  type PermissionMode,
+  markSources,
+  settlePermission,
+  withoutUndefined,
+} from "./lib/execution-request";
 import { Button } from "@bb-plugins/ui/button";
 import { Label } from "@bb-plugins/ui/label";
 import {
@@ -34,17 +44,15 @@ const targetSchema = z.discriminatedUnion("type", [
     inputs: z.object({ path: z.string().optional() }).nullable().optional(),
   }),
 ]);
-const reasoningSchema = z.enum([
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
-const permissionSchema = z.enum(["auto", "full", "accept-edits"]);
+const PERMISSION_LABELS: Record<PermissionMode, string> = {
+  auto: "Approve for me",
+  "accept-edits": "Accept Edits",
+  full: "Full Access",
+};
+const PERMISSION_MODES = Object.keys(PERMISSION_LABELS) as PermissionMode[];
+const MODEL_FIELDS = ["providerId", "model", "reasoningLevel", "serviceTier"] as const;
+/** A picker change this soon after the user touched the picker is the user's choice. */
+const USER_INTENT_MS = 1_000;
 
 /**
  * The rule's folder label and where its pickers read the live catalog. A
@@ -124,29 +132,38 @@ type Machines = Awaited<ReturnType<ReturnType<typeof useSdk>["hosts"]["list"]>>;
 type Projects = Awaited<ReturnType<ReturnType<typeof useSdk>["projects"]["list"]>>;
 type Routing = ExperimentalProviderModelPickerRouting | undefined;
 
-const EXECUTION_FIELDS = [
-  "providerId",
-  "model",
-  "reasoningLevel",
-  "serviceTier",
-  "permissionMode",
-] as const;
+type ModesOf = (providerId: string) => readonly string[] | undefined;
 
-/** Every agent setting counts as chosen once the user or project defaults set it. */
-function explicitInputSources(
-  fields: readonly (typeof EXECUTION_FIELDS)[number][] = EXECUTION_FIELDS,
-): ThreadRequest["executionInputSources"] {
-  return Object.fromEntries(fields.map((field) => [field, "explicit"]));
+/** The permission modes bb reports for a provider; undefined until known. */
+function usePermissionModes(): ModesOf {
+  const { status, providers } = useProviders();
+  return useCallback(
+    (providerId: string) =>
+      status === "ready"
+        ? providers.find((provider) => provider.id === providerId)?.capabilities.permissionModes
+        : undefined,
+    [status, providers],
+  );
 }
 
 /**
- * The request saves over RPC, which refuses `undefined`: a cleared field is
- * left out instead, so the thread takes bb's default for it.
+ * bb's pickers report the user's choices and their own catalog corrections
+ * through the same callback. A pointer, key or click inside the picker just
+ * before a change marks it as the user's.
  */
-function withoutUndefined(request: ThreadRequest): ThreadRequest {
-  return Object.fromEntries(
-    Object.entries(request).filter(([, field]) => field !== undefined),
-  ) as ThreadRequest;
+function useUserIntent() {
+  const last = useRef(Number.NEGATIVE_INFINITY);
+  const mark = useCallback(() => {
+    last.current = Date.now();
+  }, []);
+  const isUser = useCallback(() => Date.now() - last.current < USER_INTENT_MS, []);
+  const handlers = {
+    onPointerDownCapture: mark,
+    onPointerUpCapture: mark,
+    onKeyDownCapture: mark,
+    onClickCapture: mark,
+  };
+  return { handlers, isUser };
 }
 
 function machineName(machines: Machines, hostId: string, fallback: string): string {
@@ -194,65 +211,68 @@ function usePickerData(editing: boolean) {
 
 /**
  * Choosing a project clears its folder and model, then fills in the project's
- * saved agent defaults, or else the provider and model bb would start a new
- * thread there with. A later project or folder choice discards a slower answer.
+ * saved agent defaults. Neither keeps a permission the user did not pick here:
+ * it resets to the provider's least permissive mode. A later project or
+ * folder choice, or closing the editor, aborts a slower read.
  */
 function useProjectDefaults(
   value: ThreadRequest,
   onChange: (value: ThreadRequest) => void,
   setError: (error: string | null) => void,
+  modesOf: ModesOf,
 ) {
   const sdk = useSdk();
   const [loadingDefaults, setLoadingDefaults] = useState(false);
   const generation = useRef(0);
+  const reads = useRef<AbortController | null>(null);
 
   useEffect(
     () => () => {
       generation.current++;
+      reads.current?.abort();
     },
     [],
   );
 
   async function changeProject(projectId: string) {
+    reads.current?.abort();
+    const controller = new AbortController();
+    reads.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 10_000);
     const current = ++generation.current;
-    const next = { ...value, projectId, environment: undefined, model: "" };
+    const next = settlePermission(
+      {
+        ...value,
+        projectId,
+        environment: undefined,
+        model: "",
+        sessionOptions: undefined,
+        executionInputSources: markSources(value, ["model"], false),
+      },
+      modesOf(value.providerId),
+    );
     onChange(next);
     setLoadingDefaults(true);
     setError(null);
     try {
       const defaults = await sdk.projects.defaultExecutionOptions({
         projectId,
-        signal: AbortSignal.timeout(10_000),
+        signal: controller.signal,
       });
       if (generation.current !== current) return;
-      const seeded =
-        defaults ??
-        (await sdk.projects.newThreadExecution({
-          projectId,
-          signal: AbortSignal.timeout(10_000),
-        }));
-      if (generation.current !== current) return;
-      // bb's answer names only a provider and model. On a new provider, the
-      // previous one's reasoning and tier are dropped so the thread takes the
-      // new provider's defaults instead of replaying them as chosen.
-      const switched = !defaults && seeded.providerId !== value.providerId;
-      onChange({
-        ...next,
-        ...seeded,
-        ...(switched
-          ? { permissionMode: "auto", reasoningLevel: undefined, serviceTier: undefined }
-          : {}),
-        sessionOptions: undefined,
-        executionInputSources: switched
-          ? explicitInputSources(["providerId", "model", "permissionMode"])
-          : explicitInputSources(),
-      });
+      if (defaults) {
+        const { permissionMode: _saved, ...chosen } = defaults;
+        const filled = { ...next, ...chosen };
+        filled.executionInputSources = markSources(filled, MODEL_FIELDS, false);
+        onChange(settlePermission(filled, modesOf(chosen.providerId)));
+      } else setError("This project has no saved agent defaults. Choose a model below.");
     } catch {
       if (generation.current === current)
         setError(
           "Could not load agent defaults. Choose a model below or select the project again.",
         );
     } finally {
+      clearTimeout(timeout);
       if (generation.current === current) setLoadingDefaults(false);
     }
   }
@@ -260,6 +280,7 @@ function useProjectDefaults(
   /** A folder choice supersedes any defaults still loading. */
   function cancelDefaults() {
     generation.current++;
+    reads.current?.abort();
     setLoadingDefaults(false);
   }
 
@@ -360,20 +381,81 @@ function FolderField({
   );
 }
 
+/** The user picks the permission when SlopCop cannot choose a safe one. */
+function PendingPermission({
+  modes,
+  disabled,
+  onPick,
+}: {
+  modes: readonly string[] | undefined;
+  disabled: boolean;
+  onPick: (mode: PermissionMode) => void;
+}) {
+  const options = PERMISSION_MODES.filter((mode) => modes?.includes(mode) ?? true);
+  return (
+    <Select disabled={disabled} onValueChange={(mode) => onPick(mode as PermissionMode)}>
+      <SelectTrigger aria-label="Permission mode" className="min-w-0">
+        <SelectValue placeholder="Choose permissions" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          {options.map((mode) => (
+            <SelectItem key={mode} value={mode}>
+              {PERMISSION_LABELS[mode]}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+}
+
 function AgentPickers({
   value,
   routing,
   disabled,
+  modesOf,
   onChange,
 }: {
   value: ThreadRequest;
   routing: Routing;
   disabled: boolean;
+  modesOf: ModesOf;
   onChange: (value: ThreadRequest) => void;
 }) {
+  const model = useUserIntent();
+  const permission = useUserIntent();
+  const permissionMode = PERMISSION_MODES.find((mode) => mode === value.permissionMode);
+
+  function changeModel(next: ExperimentalProviderModelPickerValue) {
+    const changed = MODEL_FIELDS.filter((field) => next[field] !== value[field]);
+    let request: ThreadRequest = {
+      ...value,
+      ...next,
+      serviceTier: next.serviceTier,
+      executionInputSources: markSources(value, changed, model.isUser()),
+    };
+    if (next.providerId !== value.providerId)
+      request = settlePermission(
+        { ...request, sessionOptions: undefined },
+        modesOf(next.providerId),
+      );
+    onChange(request);
+  }
+
+  function changePermission(mode: PermissionMode, user: boolean) {
+    // bb answers a mode its provider lacks with Full Access; only the user grants it.
+    const granted = user || mode !== "full";
+    onChange({
+      ...value,
+      permissionMode: granted ? mode : undefined,
+      executionInputSources: markSources(value, ["permissionMode"], user),
+    });
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1" {...model.handlers}>
         <p className="text-xs font-medium">Model &amp; reasoning</p>
         <ProviderModelPicker
           disabled={disabled}
@@ -381,37 +463,30 @@ function AgentPickers({
           value={{
             providerId: value.providerId,
             model: value.model,
-            reasoningLevel: reasoningSchema.catch("high").parse(value.reasoningLevel),
+            // No level yet: bb fills the model's default, which is then saved as shown.
+            reasoningLevel: typeof value.reasoningLevel === "string" ? value.reasoningLevel : "",
             ...(typeof value.serviceTier === "string" ? { serviceTier: value.serviceTier } : {}),
           }}
-          onChange={(next) =>
-            onChange({
-              ...value,
-              ...next,
-              serviceTier: next.serviceTier,
-              ...(next.providerId !== value.providerId
-                ? { sessionOptions: undefined, permissionMode: "auto" }
-                : {}),
-              executionInputSources: explicitInputSources(),
-            })
-          }
+          onChange={changeModel}
         />
       </div>
-      <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1" {...permission.handlers}>
         <p className="text-xs font-medium">Permissions</p>
-        <PermissionModePicker
-          routing={routing}
-          disabled={disabled}
-          providerId={value.providerId}
-          value={permissionSchema.catch("auto").parse(value.permissionMode)}
-          onChange={(permissionMode) =>
-            onChange({
-              ...value,
-              permissionMode,
-              executionInputSources: explicitInputSources(),
-            })
-          }
-        />
+        {permissionMode ? (
+          <PermissionModePicker
+            routing={routing}
+            disabled={disabled}
+            providerId={value.providerId}
+            value={permissionMode}
+            onChange={(mode) => changePermission(mode, permission.isUser())}
+          />
+        ) : (
+          <PendingPermission
+            modes={modesOf(value.providerId)}
+            disabled={disabled}
+            onPick={(mode) => changePermission(mode, true)}
+          />
+        )}
       </div>
     </div>
   );
@@ -443,11 +518,13 @@ export function ExecutionSettings({
   onChange: (value: ThreadRequest) => void;
 }) {
   const onChange = (next: ThreadRequest) => emit(withoutUndefined(next));
+  const modesOf = usePermissionModes();
   const { machines, projects, error, setError } = usePickerData(editing);
   const { loadingDefaults, changeProject, cancelDefaults } = useProjectDefaults(
     value,
     onChange,
     setError,
+    modesOf,
   );
   const { routing, label } = describeTarget(value.environment, value.projectId);
   const targetLabel = labelTarget(routing, label, machines);
@@ -515,6 +592,7 @@ export function ExecutionSettings({
             value={value}
             routing={routing}
             disabled={loadingDefaults || !value.projectId || !routing}
+            modesOf={modesOf}
             onChange={onChange}
           />
           {error ? (

@@ -173,6 +173,8 @@ export function missingAgentSettings(
     existingRequest !== null && request.projectId === existingRequest.projectId;
   if (!request.environment && !keepsSavedFolder) missing.push("folder");
   if (!request.model) missing.push("model");
+  // SlopCop never picks Full Access itself, so a provider without a safer mode waits for the user.
+  if (!request.permissionMode) missing.push("permission mode");
   return missing;
 }
 

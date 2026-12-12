@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, type Mock } from "vitest";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rule, Run } from "../lib/types";
@@ -46,6 +46,14 @@ const rule: Rule & { dangerous: boolean } = {
   dangerous: false,
 };
 
+/** Providers and the permission modes bb reports for each. */
+const PROVIDERS = [
+  ["codex", ["accept-edits", "auto", "full"]],
+  ["claude-code", ["accept-edits", "auto", "full"]],
+  ["acp-antigravity", ["accept-edits", "full"]],
+  ["full-only", ["full"]],
+].map(([id, permissionModes]) => ({ id, capabilities: { permissionModes } })) as never;
+
 async function mount(
   saveRule = vi.fn(async (_input: unknown) => ({ rule })),
   displayedRule = rule,
@@ -66,6 +74,7 @@ async function mount(
         hosts: { list: async () => [] },
         projects: { list: async () => [], ...projects },
       },
+      providers: { status: "ready", providers: PROVIDERS },
     },
   );
   fireEvent.click(await slot.findByText(displayedRule.name));
@@ -445,87 +454,195 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   await slot.findByText("Looks good");
 });
 
-it("routes the pickers by project and seeds bb's new-thread model when a project has no defaults", async () => {
+type SavedRequest = Record<string, unknown> & { executionInputSources?: Record<string, unknown> };
+
+async function savedRequest(slot: Awaited<ReturnType<typeof mount>>["slot"], saveRule: Mock) {
+  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
+  await waitFor(() => expect(saveRule).toHaveBeenCalledOnce());
+  const [input] = saveRule.mock.calls[0] ?? [];
+  return (input as { rule: { request: SavedRequest } }).rule.request;
+}
+
+async function openAgentSettings(slot: Awaited<ReturnType<typeof mount>>["slot"]) {
+  const open = slot.queryByRole("button", { name: "Change agent settings" });
+  if (open) fireEvent.click(open);
+  await slot.findByTestId("bb-provider-model-picker");
+}
+
+async function chooseOption(
+  slot: Awaited<ReturnType<typeof mount>>["slot"],
+  combobox: string,
+  option: string | RegExp,
+) {
+  fireEvent.keyDown(slot.getByRole("combobox", { name: combobox }), { key: "Enter" });
+  fireEvent.click(await slot.findByRole("option", { name: option }));
+}
+
+function polyfillRadix() {
   const prototype = window.HTMLElement.prototype as unknown as Record<string, unknown>;
   prototype["hasPointerCapture"] ??= () => false;
   prototype["scrollIntoView"] ??= () => {};
-  const defaultExecutionOptions = vi.fn(async () => null);
-  const newThreadExecution = vi.fn(async () => ({ providerId: "claude-code", model: "seeded" }));
-  const projectDefault = {
+}
+
+const TWO_PROJECTS = [
+  { id: "project-test", name: "Test project", kind: "project", sources: [] },
+  { id: "project-new", name: "New project", kind: "project", sources: [{ hostId: "host-a" }] },
+];
+
+/** A Claude Code rule on Full Access whose project the user then changes. */
+function fullAccessRule() {
+  return {
     ...rule,
-    request: { ...rule.request, environment: { type: "project-default" } },
+    request: {
+      ...rule.request,
+      providerId: "claude-code",
+      model: "claude-opus-5",
+      permissionMode: "full",
+      environment: { type: "project-default" },
+      executionInputSources: {
+        providerId: "explicit",
+        model: "explicit",
+        permissionMode: "explicit",
+      },
+    },
   };
-  const { slot, saveRule } = await mount(undefined, projectDefault, {
-    list: async () => [
-      { id: "project-test", name: "Test project", kind: "project", sources: [] },
-      { id: "project-new", name: "New project", kind: "project", sources: [{ hostId: "host-a" }] },
-    ],
+}
+
+it("routes the pickers by project and asks for a model when the project has no defaults", async () => {
+  polyfillRadix();
+  const defaultExecutionOptions = vi.fn(async () => null);
+  const { slot } = await mount(undefined, fullAccessRule(), {
+    list: async () => TWO_PROJECTS,
     defaultExecutionOptions,
-    newThreadExecution,
   });
-  fireEvent.click(slot.getByRole("button", { name: "Change agent settings" }));
-  const picker = slot.getByTestId("bb-provider-model-picker");
-  expect(picker.dataset).toMatchObject({
+  await openAgentSettings(slot);
+  expect(slot.getByTestId("bb-provider-model-picker").dataset).toMatchObject({
     routingKind: "project",
     routingId: "project-test",
     disabled: "false",
   });
-
-  const trigger = await slot.findByRole("combobox", { name: "Project" });
-  fireEvent.keyDown(trigger, { key: "Enter" });
-  fireEvent.click(await slot.findByRole("option", { name: "New project" }));
-  await waitFor(() =>
-    expect(newThreadExecution).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: "project-new" }),
-    ),
-  );
-  expect(defaultExecutionOptions).toHaveBeenCalledWith(
-    expect.objectContaining({ projectId: "project-new" }),
-  );
-  await slot.findByText(/claude-code · seeded/);
-  expect(slot.queryByRole("alert")).toBeNull();
+  await chooseOption(slot, "Project", "New project");
+  expect(await slot.findByText(/no saved agent defaults\. Choose a model below/)).toBeTruthy();
   expect(slot.getByTestId("bb-provider-model-picker").dataset).toMatchObject({
     routingKind: "project",
     routingId: "project-new",
     disabled: "false",
   });
-
-  // The new provider's reasoning and tier come from its defaults, not codex's.
-  fireEvent.keyDown(slot.getByRole("combobox", { name: "Folder" }), { key: "Enter" });
-  fireEvent.click(await slot.findByRole("option", { name: /Fresh worktree/ }));
-  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
-  await waitFor(() => expect(saveRule).toHaveBeenCalledOnce());
-  const [input] = saveRule.mock.calls[0] ?? [];
-  const { request } = (input as { rule: { request: Record<string, unknown> } }).rule;
-  expect(request).toMatchObject({
-    projectId: "project-new",
-    providerId: "claude-code",
-    model: "seeded",
-    permissionMode: "auto",
-    executionInputSources: {
-      providerId: "explicit",
-      model: "explicit",
-      permissionMode: "explicit",
-    },
-  });
-  expect(request).not.toHaveProperty("serviceTier");
-  expect(request).not.toHaveProperty("reasoningLevel");
-  expect(request.executionInputSources).not.toHaveProperty("serviceTier");
-  expect(request.executionInputSources).not.toHaveProperty("reasoningLevel");
+  // Changing project does not keep the old rule's Full Access.
+  expect(slot.getByLabelText("Permission mode")).toHaveProperty("value", "auto");
 });
 
-it("saves a provider switch whose new model has no service tier", async () => {
+it("resets project defaults' Full Access to the provider's least permissive mode", async () => {
+  polyfillRadix();
+  const defaultExecutionOptions = vi.fn(async () => ({
+    providerId: "acp-antigravity",
+    model: "gemini-4-neon",
+    reasoningLevel: "high",
+    serviceTier: "default",
+    permissionMode: "full" as const,
+  }));
+  const { slot, saveRule } = await mount(undefined, fullAccessRule(), {
+    list: async () => TWO_PROJECTS,
+    defaultExecutionOptions,
+  });
+  await openAgentSettings(slot);
+  await chooseOption(slot, "Project", "New project");
+  await slot.findByText(/acp-antigravity · gemini-4-neon/);
+  await chooseOption(slot, "Folder", /Fresh worktree/);
+  const request = await savedRequest(slot, saveRule);
+  expect(request).toMatchObject({
+    providerId: "acp-antigravity",
+    model: "gemini-4-neon",
+    permissionMode: "accept-edits",
+  });
+  // Filled in from defaults, not picked here: nothing is marked as the user's choice.
+  expect(request.executionInputSources).toEqual({});
+});
+
+it("asks the user for permissions when a provider offers only Full Access", async () => {
+  polyfillRadix();
+  const { slot, saveRule } = await mount(undefined, fullAccessRule(), {
+    list: async () => TWO_PROJECTS,
+    defaultExecutionOptions: async () => ({
+      providerId: "full-only",
+      model: "m",
+      reasoningLevel: "high",
+      serviceTier: "default",
+      permissionMode: "full" as const,
+    }),
+  });
+  await openAgentSettings(slot);
+  await chooseOption(slot, "Project", "New project");
+  await slot.findByText(/full-only · m/);
+  await chooseOption(slot, "Folder", /Fresh worktree/);
+  expect(slot.getByText("Not set: choose a permission mode.")).toBeTruthy();
+  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
+  expect(await slot.findByText("Choose a permission mode in Agent settings.")).toBeTruthy();
+  expect(saveRule).not.toHaveBeenCalled();
+
+  await chooseOption(slot, "Permission mode", "Full Access");
+  const request = await savedRequest(slot, saveRule);
+  expect(request).toMatchObject({ permissionMode: "full" });
+  expect(request.executionInputSources).toMatchObject({ permissionMode: "explicit" });
+});
+
+it("refuses Full Access from bb's picker correction but keeps the user's own choice", async () => {
+  polyfillRadix();
   const { slot, saveRule } = await mount();
-  const open = slot.queryByRole("button", { name: "Change agent settings" });
-  if (open) fireEvent.click(open);
-  fireEvent.change(slot.getByLabelText("Provider ID"), { target: { value: "claude-code" } });
+  await openAgentSettings(slot);
+  const picker = slot.getByTestId("bb-permission-mode-picker");
+  // A change with no user input first is bb correcting an unsupported mode.
+  fireEvent.change(picker, { target: { value: "full" } });
+  expect(await slot.findByText("Not set: choose a permission mode.")).toBeTruthy();
+
+  await chooseOption(slot, "Permission mode", "Approve for me");
+  const user = slot.getByTestId("bb-permission-mode-picker");
+  fireEvent.pointerDown(user);
+  fireEvent.change(user, { target: { value: "full" } });
+  const request = await savedRequest(slot, saveRule);
+  expect(request).toMatchObject({ permissionMode: "full" });
+  expect(request.executionInputSources).toMatchObject({ permissionMode: "explicit" });
+});
+
+it("saves a provider switch as the user's choice, with the new provider's safe permission", async () => {
+  const { slot, saveRule } = await mount();
+  await openAgentSettings(slot);
+  fireEvent.change(slot.getByLabelText("Provider ID"), { target: { value: "acp-antigravity" } });
   fireEvent.change(slot.getByLabelText("Service tier"), { target: { value: "" } });
   fireEvent.click(slot.getByRole("button", { name: "Apply execution selection" }));
-  fireEvent.click(slot.getByRole("button", { name: "Save rule" }));
-  await waitFor(() => expect(saveRule).toHaveBeenCalledOnce());
-  const [input] = saveRule.mock.calls[0] ?? [];
-  const { request } = (input as { rule: { request: Record<string, unknown> } }).rule;
-  expect(request).toMatchObject({ providerId: "claude-code", permissionMode: "auto" });
+  const request = await savedRequest(slot, saveRule);
+  expect(request).toMatchObject({ providerId: "acp-antigravity", permissionMode: "accept-edits" });
   expect(request).not.toHaveProperty("serviceTier");
   expect(request).not.toHaveProperty("sessionOptions");
+  expect(request.executionInputSources).toMatchObject({
+    providerId: "explicit",
+    serviceTier: "explicit",
+  });
+  expect(request.executionInputSources).not.toHaveProperty("permissionMode");
+  expect(request.executionInputSources).not.toHaveProperty("model");
+});
+
+it("aborts a superseded project-defaults read, and the pending one on close", async () => {
+  polyfillRadix();
+  const signals: AbortSignal[] = [];
+  const defaultExecutionOptions = vi.fn(
+    ({ signal }: { signal: AbortSignal }) =>
+      new Promise((_, reject) => {
+        signals.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  const { slot } = await mount(undefined, fullAccessRule(), {
+    list: async () => TWO_PROJECTS,
+    defaultExecutionOptions,
+  });
+  await openAgentSettings(slot);
+  await chooseOption(slot, "Project", "New project");
+  await chooseOption(slot, "Project", "Test project");
+  await waitFor(() => expect(signals).toHaveLength(2));
+  expect(signals[0]?.aborted).toBe(true);
+  expect(signals[1]?.aborted).toBe(false);
+  fireEvent.click(slot.getByRole("button", { name: "Close agent settings" }));
+  cleanup();
+  expect(signals[1]?.aborted).toBe(true);
 });
