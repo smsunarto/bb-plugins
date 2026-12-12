@@ -225,7 +225,7 @@ async function presetSpawnEnvironment(
   const { defaultWorktreeBaseBranch } = await bb.sdk.projects.branches({
     projectId: bbProjectId,
     hostId: source.hostId,
-    limit: "1",
+    limit: 1,
   });
   return defaultWorktreeBaseBranch === null
     ? { type: "host", hostId: source.hostId, workspace: { type: "unmanaged", path: null } }

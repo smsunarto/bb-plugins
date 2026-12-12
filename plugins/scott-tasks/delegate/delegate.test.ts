@@ -858,7 +858,7 @@ describe("delegation to a preset without a pinned machine", () => {
       message: "Could not create a worktree on Local Mac from main: Host is not connected",
     });
     expect(harness.sdk.callsTo("projects.branches")).toEqual([
-      [{ projectId: "proj_bb", hostId: "host_mac", limit: "1" }],
+      [{ projectId: "proj_bb", hostId: "host_mac", limit: 1 }],
     ]);
 
     await harness.dispose();
