@@ -148,5 +148,8 @@ export function createClaudeAdapter(options: {
         status === 401 ? "authentication_error" : status === 429 ? "rate_limit_error" : "api_error";
       return Response.json({ type: "error", error: { type, message } }, { status, headers });
     },
+    quotaExhaustedResponse(message, _resetAt, headers) {
+      return this.errorResponse(429, message, headers);
+    },
   };
 }

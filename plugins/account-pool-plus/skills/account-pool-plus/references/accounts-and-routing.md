@@ -196,6 +196,11 @@ percent utilization. The pool answers with its own HTTP 429 only when no
 account can serve. Its `Retry-After`, the time in its message, and
 `provider-retry.v1.availability` count only refused windows, and `account list`
 and `status` report `exhausted` only for an account the provider refused.
+When every usable Codex account is out of quota, that 429 carries Codex's
+`usage_limit_reached` error type, with `resets_at` when the earliest reset is
+known, so Codex ends the turn instead of reconnecting and Provider Retry can
+schedule it. Accounts that are only briefly held, and Claude pools, keep the
+`rate_limit_error` shape.
 
 Claude accounts with an exhausted subscription window remain eligible as a
 fallback when Anthropic reports extra usage enabled with remaining allowance,
