@@ -17,13 +17,14 @@ import {
   suggestionCandidates,
 } from "../src/server/routing.ts";
 import { sessionWorker } from "../src/server/sessions.ts";
-import { mappedProject } from "../src/server/settings.ts";
+import { mappedProject, parseProjectMap } from "../src/server/settings.ts";
 import {
   agentLinear,
   appendEvent,
   createdEvent,
   type EventRow,
   type LinearScript,
+  seedWorkspace,
   startPlugin,
   status,
   threadSdk,
@@ -80,9 +81,12 @@ async function routeLanes(
     team?: string;
     settings?: Partial<typeof SETTINGS>;
     projects?: typeof PROJECTS;
+    /** The session's workspace; org-1 is always installed, and so is this one. */
+    organizationId?: string;
   } = {},
 ) {
   const team = options.team ?? "WEB";
+  const organizationId = options.organizationId ?? "org-1";
   const world = threadWorld({ projects: options.projects ?? PROJECTS });
   const linear = agentLinear({
     ...options.script,
@@ -93,6 +97,7 @@ async function routeLanes(
   const t = Date.now();
   const now = () => t;
   const { store } = started.loaded;
+  if (organizationId !== "org-1") seedWorkspace(store, organizationId, t);
   const settings = { ...SETTINGS, ...options.settings };
   const worker = sessionWorker({
     sdk: threadSdk(world) as never,
@@ -103,13 +108,13 @@ async function routeLanes(
     secrets: () => [],
     track: () => {},
   });
-  const payload = createdEvent(t, { teamKey: team });
+  const payload = createdEvent(t, { teamKey: team, organizationId });
   store.appendEvent({
     deliveryId: "created",
     bodySha256: "created",
     type: "AgentSessionEvent",
     action: "created",
-    organizationId: "org-1",
+    organizationId,
     agentSessionId: "session-1",
     webhookTimestamp: t,
     receivedAt: t,
@@ -211,6 +216,105 @@ describe("routing rules, pure", () => {
     expect(pick("ENG/bug=proj_a, ENG/Bug=proj_b, ENG=proj_c", ["bug"])).toBe("proj_b");
     expect(pick("ENG/bug=proj_a, ENG=proj_c", ["feature"])).toBe("proj_c");
     expect(pick("OPS=proj_ops")).toBeNull();
+  });
+});
+
+describe("BBP-369 #5: routing by workspace", () => {
+  test("entries may name a workspace; old entries parse as before, for every workspace", () => {
+    const old = parseProjectMap("ENG=proj_eng\nOPS=proj_ops, ENG/Backend=proj_def");
+    expect(old).toEqual({
+      ok: true,
+      entries: [
+        { workspace: null, team: "ENG", label: null, projectId: "proj_eng" },
+        { workspace: null, team: "OPS", label: null, projectId: "proj_ops" },
+        { workspace: null, team: "ENG", label: "Backend", projectId: "proj_def" },
+      ],
+    });
+    const scoped = parseProjectMap(
+      "acme:ENG=proj_a\nacme:ENG/bug=proj_b\nbeta:*=proj_c\nENG/type:bug=proj_d",
+    );
+    expect(scoped).toEqual({
+      ok: true,
+      entries: [
+        { workspace: "acme", team: "ENG", label: null, projectId: "proj_a" },
+        { workspace: "acme", team: "ENG", label: "bug", projectId: "proj_b" },
+        { workspace: "beta", team: "*", label: null, projectId: "proj_c" },
+        { workspace: null, team: "ENG", label: "type:bug", projectId: "proj_d" },
+      ],
+    });
+    for (const bad of ["*=proj_a", "acme:*/bug=proj_a", "a b:ENG=proj_a", ":ENG=proj_a"]) {
+      expect(parseProjectMap(bad).ok).toBe(false);
+    }
+  });
+
+  test("an entry with no workspace does not route another workspace's team of the same key", async () => {
+    // Meant for org-1's ENG; org-2 has an ENG team too.
+    const x = await routeLanes({
+      team: "ENG",
+      organizationId: "org-2",
+      settings: { projectMap: "ENG=proj_eng" },
+    });
+    await x.start();
+    expect(x.world.spawns.map((s) => s.projectId)).not.toContain("proj_eng");
+    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
+    expect(x.linear.opsNamed("GrantedTeams")).toHaveLength(0);
+  });
+
+  test("with several workspaces installed, an entry with no workspace never routes, and no teams are read", async () => {
+    // org-1 has no ENG team at all: still ignored, since bb does not look.
+    const x = await routeLanes({
+      team: "ENG",
+      organizationId: "org-2",
+      script: { granted: ["OPS"] },
+      settings: { projectMap: "ENG=proj_eng\nENG/bug=proj_api" },
+    });
+    await x.start();
+    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
+    expect(x.linear.opsNamed("GrantedTeams")).toHaveLength(0);
+  });
+
+  test("entries naming the workspace route the same team key apart", async () => {
+    const projectMap = "org-1:ENG=proj_eng\norg-2:ENG=proj_api";
+    const b = await routeLanes({ team: "ENG", organizationId: "org-2", settings: { projectMap } });
+    await b.start();
+    expect(b.row()).toMatchObject({ routeRule: "mapping", projectId: "proj_api" });
+    expect(b.row().routeDetail).toBe("org-2:ENG");
+    const a = await routeLanes({ team: "ENG", settings: { projectMap } });
+    await a.start();
+    expect(a.row()).toMatchObject({ routeRule: "mapping", projectId: "proj_eng" });
+    expect(a.row().routeDetail).toBe("org-1:ENG");
+    // Named entries need no read of the other workspace's teams.
+    expect(a.linear.opsNamed("GrantedTeams")).toHaveLength(0);
+  });
+
+  test("review 6: an old entry with no workspace does not make another workspace's project eligible", async () => {
+    const x = await routeLanes({
+      team: "WEB",
+      organizationId: "org-2",
+      script: { suggestions: [{ repositoryFullName: "acme/web", confidence: 0.95 }] },
+      settings: { projectMap: "org-1:WEB=proj_web\nWEB=proj_web" },
+    });
+    await x.start();
+    const sent = x.linear.opsNamed("IssueRepositorySuggestions")[0]?.variables.candidates as Array<{
+      repositoryFullName: string;
+    }>;
+    expect(sent.map((c) => c.repositoryFullName)).not.toContain("acme/web");
+    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_default" });
+  });
+
+  test("another workspace's projects are never suggested, and a workspace can have its own default", async () => {
+    const x = await routeLanes({
+      team: "WEB",
+      organizationId: "org-2",
+      script: { suggestions: [{ repositoryFullName: "acme/web", confidence: 0.95 }] },
+      settings: { projectMap: "org-1:WEB=proj_web\norg-2:*=proj_api" },
+    });
+    await x.start();
+    const sent = x.linear.opsNamed("IssueRepositorySuggestions")[0]?.variables.candidates as Array<{
+      repositoryFullName: string;
+    }>;
+    expect(sent.map((c) => c.repositoryFullName)).not.toContain("acme/web");
+    expect(x.row()).toMatchObject({ routeRule: "default", projectId: "proj_api" });
   });
 });
 

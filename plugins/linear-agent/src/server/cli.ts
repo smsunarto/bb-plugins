@@ -170,6 +170,7 @@ function routingStatus(settings: Settings) {
   return {
     projectMap: parsed.ok
       ? parsed.entries.map((entry) => ({
+          workspace: entry.workspace,
           team: entry.team,
           label: entry.label,
           projectId: entry.projectId,
@@ -190,14 +191,14 @@ function routingLines(status: Status): string[] {
           "  1. Team map:",
           ...routing.projectMap.map(
             (entry) =>
-              `       ${entry.team}${entry.label === null ? "" : `/${entry.label}`} → ${entry.projectId}`,
+              `       ${entry.workspace === null ? "" : `${entry.workspace}:`}${entry.team}${entry.label === null ? "" : `/${entry.label}`} → ${entry.projectId}`,
           ),
         ];
   return [
     "Routing (first rule that picks a project wins):",
     ...(routing.projectMapError ? [`  Team map INVALID: ${routing.projectMapError}`] : map),
     `  2. Linear repository suggestion at confidence ≥ ${routing.suggestionConfidence}`,
-    `  3. Default project: ${routing.defaultProject ?? "none"}`,
+    `  3. Default project: a workspace's own (workspace:*), else ${routing.defaultProject ?? "none"}`,
   ];
 }
 

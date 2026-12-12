@@ -80,7 +80,7 @@ const loopbackOrigin = Schema.String.check(
   Schema.makeFilter((value) => (value === "" ? true : (loopbackOriginProblem(value) ?? true))),
 );
 
-/** `TEAM=projectId` and `TEAM/label=projectId` entries, one per line or comma-separated. */
+/** `[workspace:]TEAM[/label]=projectId` and `workspace:*=projectId` entries, one per line or comma-separated. */
 const projectMapSchema = Schema.String.check(
   Schema.makeFilter((value) => {
     const parsed = parseProjectMap(value);
@@ -183,14 +183,14 @@ export const settingsDescriptors = {
     type: "project",
     label: "Default bb project",
     description:
-      "The bb project a Linear session starts its thread in when neither the team map nor a confident repository suggestion picks one.",
+      "The shared fallback: the bb project a Linear session from any installed workspace starts its thread in when neither the team map (including a `workspace:*` default) nor a confident repository suggestion picks one.",
     default: "",
   },
   projectMap: {
     type: "string",
     label: "Linear team (and label) → bb project",
     description:
-      "One `TEAM=projectId` or `TEAM/label=projectId` per line (or comma-separated), e.g. `ENG=proj_abc123` or `ENG/Backend=proj_def456`. TEAM is the Linear team key; a label entry wins over its team's plain entry, and a later entry over an earlier one. A team with no entry is routed by Linear's repository suggestions, else to the default project.",
+      "One entry per line (or comma-separated): `TEAM=projectId`, `TEAM/label=projectId`, or either prefixed with a workspace, `workspace:TEAM=projectId`, plus `workspace:*=projectId` for a workspace's own default. TEAM is the Linear team key; workspace is the workspace's URL key (linear.app/<key>) or organization id. An entry without a workspace applies only while exactly one Linear workspace is installed; with several, it is ignored (bb logs a warning once), so prefix each with its workspace. A label entry wins over its team's plain entry, an entry naming the workspace over one without, and a later entry over an earlier one. A team with no entry is routed by Linear's repository suggestions (never to a project the map gives only to other workspaces), else to the workspace's default, else to the default project.",
     experimental_multiline: true,
     experimental_schema: standard(projectMapSchema),
     default: "",
@@ -251,14 +251,49 @@ const TEAM_KEY = /^[A-Za-z0-9_]{1,20}$/;
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** A label name: anything but the separators, at most 80 characters. */
 const LABEL = /^[^=,\n]{1,80}$/;
+/** A workspace: its URL key (`acme` in linear.app/acme) or its organization id. */
+const WORKSPACE = /^[A-Za-z0-9_-]{1,80}$/;
 
-/** One `projectMap` entry: a team, optionally narrowed to issues with `label`. */
+/** One `projectMap` entry: a team, optionally narrowed to issues with `label`, in one workspace or any. */
 export interface ProjectMapEntry {
-  /** Upper-cased. */
+  /**
+   * The workspace it is for, as written (URL key or organization id). Null: a
+   * team key of every workspace, which applies only while exactly one
+   * installed workspace has that team (router.ts).
+   */
+  workspace: string | null;
+  /** Upper-cased. `*` (with a workspace, no label): that workspace's default project. */
   team: string;
   /** Compared without case; null for the team's plain entry. */
   label: string | null;
   projectId: string;
+}
+
+/**
+ * An entry's key, `[workspace:]TEAM[/label]`: a workspace prefix ends at the
+ * first `:` before any `/`, so a label may hold one.
+ */
+function splitKey(key: string) {
+  const slash = key.indexOf("/");
+  const head = slash < 0 ? key : key.slice(0, slash);
+  const colon = head.indexOf(":");
+  return {
+    workspace: colon < 0 ? null : head.slice(0, colon).trim(),
+    team: head.slice(colon + 1).trim(),
+    label: slash < 0 ? null : key.slice(slash + 1).trim(),
+  };
+}
+
+/** One entry, or null when it is not one. */
+function parseEntry(entry: string): ProjectMapEntry | null {
+  const [key = "", projectId, ...rest] = entry.split("=").map((part) => part.trim());
+  if (rest.length > 0 || !projectId || !PROJECT_ID.test(projectId)) return null;
+  const { workspace, team, label } = splitKey(key);
+  const isDefault = team === "*" && workspace !== null && label === null;
+  if (!isDefault && !TEAM_KEY.test(team)) return null;
+  if (workspace !== null && !WORKSPACE.test(workspace)) return null;
+  if (label !== null && !LABEL.test(label)) return null;
+  return { workspace, team: team.toUpperCase(), label, projectId };
 }
 
 /** Parses `projectMap` into its entries, in the order written. */
@@ -269,49 +304,96 @@ export function parseProjectMap(
   for (const raw of value.split(/[\n,]/)) {
     const entry = raw.trim();
     if (entry === "") continue;
-    const [key, project, ...rest] = entry.split("=").map((part) => part.trim());
-    const slash = key?.indexOf("/") ?? -1;
-    const team = slash < 0 ? key : key!.slice(0, slash).trim();
-    const label = slash < 0 ? null : key!.slice(slash + 1).trim();
-    if (
-      rest.length > 0 ||
-      !team ||
-      !project ||
-      !TEAM_KEY.test(team) ||
-      !PROJECT_ID.test(project) ||
-      (label !== null && !LABEL.test(label))
-    ) {
+    const parsed = parseEntry(entry);
+    if (parsed === null) {
       return {
         ok: false,
-        error: `"${entry.slice(0, 60)}" is not TEAM=projectId or TEAM/label=projectId`,
+        error: `"${entry.slice(0, 60)}" is not [workspace:]TEAM=projectId, [workspace:]TEAM/label=projectId or workspace:*=projectId`,
       };
     }
-    entries.push({ team: team.toUpperCase(), label, projectId: project });
+    entries.push(parsed);
   }
   return { ok: true, entries };
 }
 
+/** The workspace a session belongs to, as `projectMap` entries name it. */
+export interface RouteScope {
+  organizationId: string;
+  urlKey: string;
+}
+
+/** Whether `entry` names `scope`'s workspace (by URL key, without case, or organization id). */
+export const namesWorkspace = (entry: ProjectMapEntry, scope: RouteScope) =>
+  entry.workspace !== null &&
+  (entry.workspace.toLowerCase() === scope.urlKey.toLowerCase() ||
+    entry.workspace === scope.organizationId);
+
 /**
- * The `projectMap` entry for an issue: the last entry for its team whose
- * label the issue carries, else the team's last plain entry (a later entry
- * overrides an earlier one, as before labels existed); null when the team has
- * none. Labels compare without case.
+ * The `projectMap` entry for an issue: one for its team whose label the issue
+ * carries, else the team's plain one; in each kind an entry naming the
+ * session's workspace wins over one with none, and a later entry over an
+ * earlier one. Entries with no workspace count only when `unscoped` (router.ts:
+ * exactly one Linear workspace is installed). Without `scope`
+ * (no workspace known), only entries with no workspace count. Labels compare
+ * without case.
  */
 export function mappedProject(
-  settings: Settings,
+  settings: Pick<Settings, "projectMap">,
   teamKey: string | null,
   labels: readonly string[],
+  scope: { workspace: RouteScope; unscoped: boolean } | null = null,
 ): ProjectMapEntry | null {
   const parsed = parseProjectMap(settings.projectMap);
   if (!parsed.ok || teamKey === null) return null;
   const team = teamKey.toUpperCase();
   const names = new Set(labels.map((name) => name.trim().toLowerCase()));
   const ofTeam = parsed.entries.filter((entry) => entry.team === team);
+  const own =
+    scope === null ? [] : ofTeam.filter((entry) => namesWorkspace(entry, scope.workspace));
+  const shared = scope === null || scope.unscoped ? ofTeam.filter((e) => e.workspace === null) : [];
+  const labelled = (entries: ProjectMapEntry[]) =>
+    entries.findLast((entry) => entry.label !== null && names.has(entry.label.toLowerCase()));
+  const plain = (entries: ProjectMapEntry[]) => entries.findLast((entry) => entry.label === null);
+  return labelled(own) ?? labelled(shared) ?? plain(own) ?? plain(shared) ?? null;
+}
+
+/** The workspace's own default project (`workspace:*=projectId`, the last one), or null. */
+export function workspaceDefault(
+  settings: Pick<Settings, "projectMap">,
+  scope: RouteScope,
+): string | null {
+  const parsed = parseProjectMap(settings.projectMap);
+  if (!parsed.ok) return null;
   return (
-    ofTeam.findLast((entry) => entry.label !== null && names.has(entry.label.toLowerCase())) ??
-    ofTeam.findLast((entry) => entry.label === null) ??
-    null
+    parsed.entries.findLast((entry) => entry.team === "*" && namesWorkspace(entry, scope))
+      ?.projectId ?? null
   );
+}
+
+/**
+ * Projects `projectMap` gives only to other workspaces: entries name them for
+ * another workspace, and none for `scope`'s (an entry with no workspace counts
+ * for it only when `unscoped`, as in `mappedProject`). A repository
+ * suggestion never picks one for `scope`'s session, so a checkout routed to
+ * one workspace is not offered to another.
+ */
+export function otherWorkspacesProjects(
+  settings: Pick<Settings, "projectMap">,
+  scope: RouteScope,
+  unscoped: boolean,
+): Set<string> {
+  const parsed = parseProjectMap(settings.projectMap);
+  if (!parsed.ok) return new Set();
+  const allowed = new Set<string>();
+  const elsewhere = new Set<string>();
+  for (const entry of parsed.entries) {
+    if (namesWorkspace(entry, scope) || (entry.workspace === null && unscoped)) {
+      allowed.add(entry.projectId);
+    } else if (entry.workspace !== null) {
+      elsewhere.add(entry.projectId);
+    }
+  }
+  return new Set([...elsewhere].filter((projectId) => !allowed.has(projectId)));
 }
 
 /**

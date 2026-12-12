@@ -284,9 +284,9 @@ describe("prompt, routing and issue state", () => {
   test("the team map parses TEAM=project and TEAM/label=project, and refuses anything else", () => {
     const parsed = parseProjectMap("ENG=proj_a, ops = proj_b\n\nENG / Area/Backend = proj_c");
     expect(parsed.ok && parsed.entries).toEqual([
-      { team: "ENG", label: null, projectId: "proj_a" },
-      { team: "OPS", label: null, projectId: "proj_b" },
-      { team: "ENG", label: "Area/Backend", projectId: "proj_c" },
+      { workspace: null, team: "ENG", label: null, projectId: "proj_a" },
+      { workspace: null, team: "OPS", label: null, projectId: "proj_b" },
+      { workspace: null, team: "ENG", label: "Area/Backend", projectId: "proj_c" },
     ]);
     expect(parseProjectMap("ENG").ok).toBe(false);
     expect(parseProjectMap("ENG=a=b").ok).toBe(false);
