@@ -23,8 +23,50 @@ const thread = {
     providerId: "local",
     workspaceDisplayKind: null,
   },
-  host: { id: "host_mac", name: "Scott's MacBook Pro" },
+  host: { id: "host_mac", name: "Scott's MacBook Pro", experimental_icon: "MachineLaptopApple" },
+  experimental_workEnvironmentIds: [] as string[],
 };
+
+/** A bb harness thread: it runs on the bb server in no environment and works in linked ones. */
+const harnessThread = {
+  ...thread,
+  id: "thr_harness",
+  href: "/projects/proj_1/threads/thr_harness",
+  displayTitle: "Harness thread",
+  environment: null,
+  host: null,
+  experimental_workEnvironmentIds: ["env_new", "env_old"],
+};
+
+const HOSTS = [
+  { id: "host_mac", name: "Scott's MacBook Pro" },
+  { id: "host_pc", name: "Dev PC" },
+  { id: "host_cloud", name: "Cloud box" },
+];
+
+/** What `experimental_useEnvironment` reports for a linked checkout. */
+function linked(
+  id: string,
+  path: string,
+  host: { id: string; name: string; icon: string; connected: boolean } | null,
+  unavailableLabel: string | null = null,
+) {
+  return {
+    status: "ready",
+    environment: {
+      id,
+      path,
+      isWorktree: true,
+      hostLifecycle: "active",
+      unavailableLabel,
+      hostId: host?.id ?? "host_pc",
+      host,
+    },
+  };
+}
+
+const devPc = { id: "host_pc", name: "Dev PC", icon: "MachineDesktopLinux", connected: true };
+const cloud = { id: "host_cloud", name: "Cloud box", icon: "MachineCloud", connected: false };
 
 type Scripts = Array<{ id: string; name: string; command: string }>;
 
@@ -35,22 +77,30 @@ type Scripts = Array<{ id: string; name: string; command: string }>;
 async function renderWorkspace(
   scripts: Scripts | Error = [],
   saved: (input: unknown) => Scripts = () => [],
+  {
+    shown = thread as object & { id: string; projectId: string },
+    environments = {} as Record<string, unknown>,
+    hosts = HOSTS as readonly object[],
+    createTerminal = async (_args: unknown) => ({ id: "term_1" }),
+  } = {},
 ) {
   queryClient.clear();
   const app = await loadPluginApp(() => import("../src/app/app.tsx"));
   const registration = app.threadContextCardRows.find((row) => row.id === "workspace");
   const overlay = app.appOverlays.find((entry) => entry.id === "script-editor");
   if (!registration || !overlay) throw new Error("Missing workspace rows or script editor");
-  const create = mock(async (_args: unknown) => ({ id: "term_1" }));
+  const create = mock(createTerminal);
   const gitRead = mock(async () => {
     throw new Error("Workspace rows must not query Git");
   });
   const save = mock(async (input: unknown) => ({ scripts: saved(input) }));
+  // bb's harness copies the sidebar state but keeps this array, so edits reach the rows.
+  const threads: object[] = [thread, shown];
   const props = {
-    threadId: thread.id,
-    projectId: thread.projectId,
+    threadId: shown.id,
+    projectId: shown.projectId,
     // bb hands rows only the environment id.
-    environment: { id: thread.environment.id },
+    environment: shown === thread ? { id: thread.environment.id } : null,
   };
   const Host = ({ rows = true }: { rows?: boolean }) =>
     createElement(
@@ -66,9 +116,11 @@ async function renderWorkspace(
       pluginId: "kitchen-sink",
       sidebarThreads: {
         status: "ready",
-        threads: [thread] as never,
+        threads: threads as never,
         projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
+        experimental_hosts: hosts as never,
       },
+      environments: environments as never,
       sdk: { plugins: { callRpc: gitRead }, terminals: { create: create as never } },
       rpc: {
         projectScripts: () => {
@@ -80,7 +132,12 @@ async function renderWorkspace(
     },
   );
   const showRows = (rows: boolean) => slot.rerender(createElement(Host, { rows }));
-  return { slot, create, gitRead, save, showRows };
+  /** Replace bb's thread list, as a realtime update does, and re-render. */
+  const setThreads = (next: readonly object[]) => {
+    threads.splice(0, threads.length, ...next);
+    showRows(true);
+  };
+  return { slot, create, gitRead, save, showRows, setThreads };
 }
 
 /**
@@ -105,6 +162,239 @@ test("workspace rows retain machine and scripts without Git reads or actions", a
   slot.unmount();
 });
 
+/** The machine row's label, tooltip and icon. */
+function machineRow(slot: { container: HTMLElement }) {
+  const row = slot.container.querySelector("[data-testid=bb-thread-context-card-row]");
+  return {
+    text: row?.textContent,
+    title: row?.getAttribute("title"),
+    icon: row?.getAttribute("data-icon"),
+    busy: row?.querySelector("[aria-busy=true]") != null,
+  };
+}
+
+test("the machine row draws bb's icon for the thread's machine", async () => {
+  const { slot } = await renderWorkspace();
+  expect(machineRow(slot).icon).toBe("MachineLaptopApple");
+  slot.unmount();
+});
+
+test("a harness thread skips an offline newer checkout for the usable older one", async () => {
+  const { slot, create } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: {
+      env_new: linked("env_new", "/cloud/bb-plugins", cloud, "Offline"),
+      env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).text).toBe("Dev PC"));
+  expect(machineRow(slot)).toMatchObject({
+    title: "/home/scott/git/bb-plugins",
+    icon: "MachineDesktopLinux",
+  });
+  await waitFor(() => expect(slot.getByText("Add project script")).toBeTruthy());
+  openMenu(slot.getByRole("button", { name: "Checkout actions" }));
+  fireEvent.click(await slot.findByText("Open terminal"));
+  await waitFor(() => expect(create).toHaveBeenCalled());
+  // bb refuses a thread terminal that links several environments until one is named.
+  expect(create.mock.calls[0]?.[0]).toMatchObject({
+    scope: { kind: "thread", threadId: "thr_harness", environmentId: "env_old" },
+  });
+  slot.unmount();
+});
+
+test("a harness thread with no usable checkout names a machine and offers no actions", async () => {
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: {
+      env_new: linked("env_new", "/cloud/bb-plugins", cloud, "Offline"),
+      env_old: linked("env_old", "/home/scott/git/bb-plugins", null, "Failed"),
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).text).toBe("Cloud box"));
+  expect(slot.queryByRole("button", { name: "Checkout actions" })).toBeNull();
+  expect(slot.queryByText("Add project script")).toBeNull();
+  slot.unmount();
+});
+
+test("a harness thread names the checkout's machine by id when bb's machine list fails", async () => {
+  // Without bb's machine list, a ready checkout reads Offline with no machine;
+  // the list may never arrive, so the row must not wait for it.
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    hosts: [],
+    environments: {
+      env_new: linked("env_new", "/home/scott/git/bb-plugins", null, "Offline"),
+      env_old: { status: "error", environment: null },
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).text).toBe("host_pc"));
+  expect(machineRow(slot).busy).toBe(false);
+  expect(slot.queryByText("No machine")).toBeNull();
+  slot.unmount();
+});
+
+test("a harness thread offers a usable checkout while an earlier one still loads", async () => {
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: {
+      env_new: { status: "loading", environment: null },
+      env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).text).toBe("Dev PC"));
+  expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins");
+  expect(slot.getByRole("button", { name: "Checkout actions" })).toBeTruthy();
+  slot.unmount();
+});
+
+test("Share thread link shows while a harness thread's checkout loads", async () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "share");
+  Object.defineProperty(navigator, "share", { configurable: true, value: async () => {} });
+  try {
+    const { slot } = await renderWorkspace([], undefined, {
+      shown: harnessThread,
+      environments: { env_new: { status: "loading", environment: null } },
+    });
+    expect(slot.getByText("Share thread link")).toBeTruthy();
+    slot.unmount();
+  } finally {
+    if (original) Object.defineProperty(navigator, "share", original);
+    else Reflect.deleteProperty(navigator, "share");
+  }
+});
+
+/** A terminal request held open, as on a slow host, until the test releases it. */
+function heldTerminal() {
+  let release = () => {};
+  const create = () =>
+    new Promise<{ id: string }>((resolve) => {
+      release = () => resolve({ id: "term_held" });
+    });
+  return { create, release: () => act(async () => release()) };
+}
+
+test("detaching a pending link keeps a launch in flight from running twice", async () => {
+  const held = heldTerminal();
+  const { slot, create, setThreads } = await renderWorkspace(
+    [{ id: "s1", name: "Check", command: "true" }],
+    undefined,
+    {
+      shown: harnessThread,
+      environments: {
+        env_new: { status: "loading", environment: null },
+        env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+      },
+      createTerminal: held.create,
+    },
+  );
+  fireEvent.click(await slot.findByText("Run Check"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  const run = () => slot.getByText("Run Check").closest("button");
+  await waitFor(() => expect(run()?.disabled).toBe(true));
+  // The still-pending newer link is detached; the chosen checkout is unchanged.
+  act(() =>
+    setThreads([thread, { ...harnessThread, experimental_workEnvironmentIds: ["env_old"] }]),
+  );
+  expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins");
+  expect(run()?.disabled).toBe(true);
+  fireEvent.click(slot.getByText("Run Check"));
+  expect(create).toHaveBeenCalledTimes(1);
+  await held.release();
+  slot.unmount();
+});
+
+test("reattaching a once-usable checkout keeps a launch in flight from running twice", async () => {
+  const held = heldTerminal();
+  const preferred = linked("env_new", "/cloud/bb-plugins", devPc);
+  const { slot, create, setThreads } = await renderWorkspace(
+    [{ id: "s1", name: "Check", command: "true" }],
+    undefined,
+    {
+      shown: harnessThread,
+      environments: {
+        env_new: preferred,
+        env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+      },
+      createTerminal: held.create,
+    },
+  );
+  await waitFor(() => expect(machineRow(slot).title).toBe("/cloud/bb-plugins"));
+  // Detach the preferred checkout, then launch in the other one and hold it.
+  act(() =>
+    setThreads([thread, { ...harnessThread, experimental_workEnvironmentIds: ["env_old"] }]),
+  );
+  await waitFor(() => expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins"));
+  fireEvent.click(await slot.findByText("Run Check"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  // Its machine goes offline, and it is attached again.
+  preferred.environment = { ...preferred.environment, unavailableLabel: "Offline" };
+  act(() => setThreads([thread, harnessThread]));
+  expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins");
+  const run = slot.getByText("Run Check").closest("button");
+  expect(run?.disabled).toBe(true);
+  fireEvent.click(slot.getByText("Run Check"));
+  expect(create).toHaveBeenCalledTimes(1);
+  await held.release();
+  slot.unmount();
+});
+
+test("a launch in flight keeps Run off when another checkout becomes the chosen one", async () => {
+  const held = heldTerminal();
+  const { slot, create, setThreads } = await renderWorkspace(
+    [{ id: "s1", name: "Check", command: "true" }],
+    undefined,
+    {
+      shown: {
+        ...harnessThread,
+        experimental_workEnvironmentIds: ["env_old"],
+      } as object as typeof thread,
+      environments: {
+        env_new: linked("env_new", "/cloud/bb-plugins", devPc),
+        env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+      },
+      createTerminal: held.create,
+    },
+  );
+  fireEvent.click(await slot.findByText("Run Check"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  // The preferred checkout is attached again, usable, and takes over the rows.
+  act(() => setThreads([thread, harnessThread]));
+  await waitFor(() => expect(machineRow(slot).title).toBe("/cloud/bb-plugins"));
+  expect(slot.getByText("Run Check").closest("button")?.disabled).toBe(true);
+  fireEvent.click(slot.getByText("Run Check"));
+  expect(create).toHaveBeenCalledTimes(1);
+  await held.release();
+  slot.unmount();
+});
+
+test("a thread with many linked checkouts, all but the last still loading, offers the last", async () => {
+  const ids = Array.from({ length: 64 }, (_, index) => `env_${index}`);
+  const environments: Record<string, unknown> = Object.fromEntries(
+    ids.map((id) => [id, { status: "loading", environment: null }]),
+  );
+  environments.env_63 = linked("env_63", "/home/scott/git/bb-plugins", devPc);
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: { ...harnessThread, experimental_workEnvironmentIds: ids } as object as typeof thread,
+    environments,
+  });
+  await waitFor(() => expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins"));
+  expect(slot.getByRole("button", { name: "Checkout actions" })).toBeTruthy();
+  slot.unmount();
+});
+
+test("a thread with no environment yet keeps the machine bb plans to run it on", async () => {
+  const scheduled = { ...harnessThread, id: "thr_scheduled", host: thread.host };
+  scheduled.experimental_workEnvironmentIds = [];
+  const { slot } = await renderWorkspace([], undefined, { shown: scheduled });
+  expect(machineRow(slot)).toMatchObject({
+    text: "Scott's MacBook Pro",
+    icon: "MachineLaptopApple",
+  });
+  expect(slot.queryByRole("button", { name: "Checkout actions" })).toBeNull();
+  slot.unmount();
+});
+
 test("a saved script still runs in the owning thread's terminal", async () => {
   const { slot, create } = await renderWorkspace([
     { id: "s1", name: "Dev server", command: "bun run dev" },
@@ -115,6 +405,8 @@ test("a saved script still runs in the owning thread's terminal", async () => {
     scope: { kind: "thread", threadId: "thr_1" },
     start: { mode: "command", command: "bun run dev" },
   });
+  // A thread with its own environment lets bb pick it.
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty("scope.environmentId");
   slot.unmount();
 });
 
