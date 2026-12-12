@@ -7,7 +7,7 @@ import {
   experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import {
   describeProblem,
   type CheckRow,
@@ -24,6 +24,7 @@ import {
   type StackSummary,
 } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
+import { useEscapeLayer } from "../escape.ts";
 import { FixDialog, type FixTarget } from "../fix-dialog.tsx";
 import { cx } from "../format.ts";
 import { Checkbox } from "../review-ui.tsx";
@@ -38,6 +39,7 @@ import {
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { cn } from "@bb-plugins/ui/utils";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { BulkBar, RowCheck, SelectLink, useStackSelection } from "./bulk-bar.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
@@ -107,20 +109,49 @@ function stackRowMeta(entry: StackEntry, summary: StackBranchSummary | undefined
 const StackRow = memo(function StackRow({
   entry,
   summary,
+  checked,
+  selecting,
   onOpen,
+  onCheck,
 }: {
   entry: StackEntry;
   summary: StackBranchSummary | undefined;
+  checked: boolean;
+  /** Select mode: each row shows its checkbox, and a click checks the row. */
+  selecting: boolean;
   onOpen: (key: ChangeKey) => void;
+  onCheck: (key: ChangeKey, shift: boolean) => void;
 }) {
   const meta = stackRowMeta(entry, summary);
   return (
-    <li className="min-w-0">
-      <Item asChild size="xs" className="min-w-0 cursor-pointer flex-col items-stretch gap-1">
+    <li className="flex min-w-0 items-start gap-2">
+      {selecting ? (
+        <RowCheck
+          rowKey={entry.key}
+          checked={checked}
+          label={`Select ${entry.number !== null ? `#${entry.number} ` : ""}${entry.branch}`}
+          onCheck={onCheck}
+          className="mt-2.5 ms-1"
+        />
+      ) : null}
+      <Item
+        asChild
+        size="xs"
+        className={cx(
+          "min-w-0 flex-1 cursor-pointer flex-col items-stretch gap-1",
+          checked && "bg-state-active hover:bg-state-active",
+        )}
+      >
         <button
           type="button"
+          data-testid="sc-rail-stack-row"
+          data-key={entry.key}
           aria-current={entry.current ? "page" : undefined}
-          onClick={() => onOpen(entry.key)}
+          onClick={(event) => {
+            if (selecting || event.shiftKey || event.metaKey || event.ctrlKey)
+              onCheck(entry.key, event.shiftKey);
+            else onOpen(entry.key);
+          }}
         >
           <span className="flex w-full min-w-0 items-center gap-2">
             <span
@@ -190,9 +221,18 @@ function StackSection({
     for (const branch of walkable) if (isBranchReviewed(branch)) done += 1;
     return { done, total: walkable.length };
   }, [summary]);
+  const stackKeys = useMemo(() => (detail.stack ?? []).map((entry) => entry.key), [detail.stack]);
+  const selection = useStackSelection(stackKeys);
+  const root = useRef<HTMLElement>(null);
+  useEscapeLayer(root, selection.clear, { open: selection.selecting });
   if (!detail.stack || detail.stack.length < 2) return null;
   return (
-    <section className="flex flex-col gap-1" aria-label="Stack" data-testid="sc-rail-stack">
+    <section
+      ref={root}
+      className="flex flex-col gap-1"
+      aria-label="Stack"
+      data-testid="sc-rail-stack"
+    >
       <div className="flex min-w-0 items-center justify-between gap-2 pb-2">
         <div className="flex min-w-0 items-center gap-2">
           <StackIcon />
@@ -200,18 +240,21 @@ function StackSection({
             {reviewedStats ? `Stack · ${reviewedStats.done}/${reviewedStats.total}` : "Stack"}
           </h2>
         </div>
-        {onOverview ? (
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            data-testid="sc-rail-stack-overview"
-            onClick={onOverview}
-            className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
-          >
-            Overview
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-3">
+          <SelectLink selection={selection} testId="sc-rail-stack-select" />
+          {onOverview ? (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              data-testid="sc-rail-stack-overview"
+              onClick={onOverview}
+              className={cx(TEXT_LINK, "whitespace-nowrap", COARSE_TARGET_CLASS)}
+            >
+              Overview
+            </Button>
+          ) : null}
+        </div>
       </div>
       <ol className="m-0 flex list-none flex-col gap-1 p-0">
         {detail.stack.map((entry) => (
@@ -219,10 +262,16 @@ function StackSection({
             key={entry.key}
             entry={entry}
             summary={summaryByKey.get(entry.key)}
+            checked={selection.selected.has(entry.key)}
+            selecting={selection.selecting}
             onOpen={onOpen}
+            onCheck={selection.check}
           />
         ))}
       </ol>
+      {selection.selecting ? (
+        <BulkBar selection={selection} variant="inline" className="items-start pt-2" />
+      ) : null}
     </section>
   );
 }
