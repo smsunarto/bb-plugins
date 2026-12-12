@@ -172,6 +172,8 @@ export async function loadPlugin(options: {
   clock?: { now: number };
   /** What `bb.server.experimental_appUrl` serves (null by default). */
   appUrl?: string | null;
+  /** Runs on the fake host before the plugin loads (and migrates): seed an older database. */
+  beforeLoad?: (bb: ReturnType<typeof createFakePluginHost>["bb"]) => void;
   oauthRecheckMs?: number;
   sdk?: Parameters<typeof createFakePluginHost>[0] extends infer O
     ? O extends { sdk?: infer S }
@@ -213,6 +215,7 @@ export async function loadPlugin(options: {
       },
     });
   }) as typeof define;
+  options.beforeLoad?.(bb);
   await linearAgentPlugin({
     fetch: options.fetch ?? fakeLinear({}).fetch,
     now: () => clock.now,

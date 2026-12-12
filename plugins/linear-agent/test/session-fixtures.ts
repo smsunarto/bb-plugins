@@ -654,6 +654,8 @@ export interface ThreadWorld {
   onSend?: (args: { threadId: string; text: string }) => void;
   /** This plugin's metadata on threads, as `getPluginMetadata` answers; spawns record theirs here. */
   metadata: Map<string, Record<string, unknown>>;
+  /** `projects.get` waits for this (a slow bb). */
+  holdProjectGet?: Promise<void>;
   /** `getPluginMetadata` calls to fail before they work. */
   failMetadataReads: number;
   /** bb's projects for `projects.list`; without it the listing fails, as no fake had one. */
@@ -880,6 +882,7 @@ export function threadSdk(world: ThreadWorld) {
         return world.projects;
       },
       get: async (args: { projectId: string }) => ({
+        ...(world.holdProjectGet ? await world.holdProjectGet.then(() => ({})) : {}),
         id: args.projectId,
         sources: [
           { id: "src_other", hostId: "host_other", isDefault: false },
@@ -1075,6 +1078,7 @@ export async function startPlugin(
     settings?: Record<string, string | number>;
     clock?: { now: number };
     appUrl?: string | null;
+    beforeLoad?: Parameters<typeof loadPlugin>[0]["beforeLoad"];
     services?: boolean;
     before?: (loaded: Loaded) => void;
   } = {},
@@ -1087,6 +1091,7 @@ export async function startPlugin(
     settings: { ...SETTINGS, ...options.settings },
     sdk: threadSdk(world) as never,
     ...(options.appUrl === undefined ? {} : { appUrl: options.appUrl }),
+    ...(options.beforeLoad ? { beforeLoad: options.beforeLoad } : {}),
   });
   const now = options.clock?.now ?? Date.now();
   seedWorkspace(loaded.store, "org-1", now);

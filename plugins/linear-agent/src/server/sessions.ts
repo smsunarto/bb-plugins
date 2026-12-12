@@ -32,6 +32,8 @@ import {
   moveIssue,
   startStateFor,
 } from "./agent-api.ts";
+import { type OpeningGate, openingGate } from "./opening.ts";
+import type { LinearCallError } from "./linear.ts";
 import { threadPrompt } from "./prompt.ts";
 import { projectRouter } from "./router.ts";
 import { type RouteRule, routeText } from "./routing.ts";
@@ -54,6 +56,8 @@ export const STALE_HORIZON_MS = 30 * 60_000;
  * which then expires the session.
  */
 const ACK_RETRY = { base: 1_000, max: 60_000 };
+/** An acknowledgement that found a final on the wire looks again after this. */
+const FINAL_WAIT_MS = 1_000;
 /**
  * Start-step retries: 2 s, 6 s, 18 s … at most 10 minutes. A spawn gives up
  * after `attempts` or on a refusal; the thread's link and issue move retry
@@ -125,6 +129,8 @@ export interface SessionDeps {
   track: (session: SessionRow) => void;
   /** bb moved an issue: its linked-issue cards are stale (rpc.ts). */
   issueChanged?: (organizationId: string, issueId: string) => void;
+  /** Shared with the mirror: the acknowledgement and a final never on the wire together. */
+  openings?: OpeningGate;
 }
 
 /** The bb thread's page, as the user's browser reaches bb. */
@@ -175,11 +181,86 @@ function heldForCreate(store: Store, created: Created): boolean {
   );
 }
 
+/** The gate the session runtime shares with the mirror, or one of the worker's own (tests build lanes alone). */
+const openingsOf = (deps: SessionDeps) => deps.openings ?? openingGate();
+
+/**
+ * The opening thought is off the wire: a final the mirror held back for it
+ * (mirror.ts `postFinal`) is due now. One synchronous step with the gate's
+ * release, so a final held just before is never left waiting.
+ */
+const openingDone = (store: Store, openings: OpeningGate, now: () => number, sessionId: string) =>
+  Effect.sync(() => {
+    openings.endOpening(sessionId);
+    const after = store.session(sessionId);
+    if (after !== null && after.finalKey !== null && after.finalDueAt === null) {
+      store.patchSession(sessionId, { finalDueAt: now(), mirrorDueAt: now() }, now());
+    }
+  });
+
+/** A failure after which the request may still have reached Linear, or may yet. */
+const outcomeUnknown = (error: LinearCallError) =>
+  error._tag === "LinearNetworkError" ||
+  (error._tag === "LinearGraphqlError" && error.status >= 500);
+
+/**
+ * Whether the session's opening thought is owed: a new session from Linear,
+ * or one bb started (outbound.ts), whose thread runs already and which never
+ * expires. Its thread may answer first: Linear shows a session's state by
+ * its latest activity, so a thought after the answer would reopen it, and
+ * none goes. Once the session answered (a final posted, or a stop), its
+ * opening phase has ended for good (`openingEndedAt`).
+ */
+const ackOwed = (s: SessionRow) => {
+  if (s.ackAt !== null || s.openingEndedAt !== null) return false;
+  if (s.origin !== "bb") return s.state === "new";
+  const answered = s.finalKey !== null || ["response", "error"].includes(s.lastActivityType ?? "");
+  return s.state === "running" && !answered;
+};
+
+/** The thread's link or issue move is owed and not scheduled. */
+const setupOwed = (s: SessionRow) =>
+  hasThread(s) && (!s.linksSet || !s.issueChecked) && s.startDueAt === null;
+
+/**
+ * Posts the opening thought under its fixed id and releases the gate, unless
+ * its outcome is unknown (opening.ts): then finals keep waiting until the ack
+ * lane posts it again.
+ */
+const postAck = (store: Store, openings: OpeningGate, now: () => number, session: SessionRow) =>
+  Effect.gen(function* () {
+    const what = session.issueIdentifier ? ` on ${session.issueIdentifier}` : "";
+    const posted = yield* postActivity(session.organizationId, {
+      sessionId: session.sessionId,
+      key: "ack",
+      content: {
+        type: "thought",
+        body:
+          session.origin === "bb"
+            ? `Following a bb thread working${what}: its progress, plan and replies show here.`
+            : `Starting a bb thread to work${what}.`,
+      },
+    }).pipe(
+      Effect.result,
+      // Interrupted on the wire: it may still land.
+      Effect.onInterrupt(() => Effect.sync(() => openings.keepUnsettled(session.sessionId))),
+    );
+    if (posted._tag === "Success" || !outcomeUnknown(posted.failure)) {
+      yield* openingDone(store, openings, now, session.sessionId);
+    } else {
+      openings.keepUnsettled(session.sessionId);
+    }
+    if (posted._tag === "Failure") {
+      return yield* Effect.fail(fromLinear(posted.failure, "acknowledging"));
+    }
+  });
+
 const stoppedBeforeStart = (stopActivityId: string, dropped: number) =>
   stopReply(stopActivityId, "before-start", dropped);
 
 export function sessionWorker(deps: SessionDeps) {
   const { store, now } = deps;
+  const openings = openingsOf(deps);
   const route = projectRouter(deps);
 
   /**
@@ -333,28 +414,40 @@ export function sessionWorker(deps: SessionDeps) {
     Effect.gen(function* () {
       // Read fresh: a stop may have ended the session since this row was read.
       const current = store.session(session.sessionId) ?? session;
-      // A session bb started (outbound.ts) runs on its thread already; it gets
-      // the same first thought, and never expires, since its thread works on.
-      const outbound = current.origin === "bb";
-      if (current.state !== (outbound ? "running" : "new") || current.ackAt !== null) {
-        store.patchSession(session.sessionId, { ackDueAt: null }, now());
+      // An acknowledgement of unknown outcome is settled first, whatever
+      // happened since: finals wait for it (opening.ts).
+      const unsettled = openings.unsettled(session.sessionId);
+      if (!unsettled && !ackOwed(current)) {
+        // The thread's link and issue move are still owed, also when its
+        // thread was archived before the acknowledgement went.
+        store.patchSession(
+          session.sessionId,
+          { ackDueAt: null, ...(setupOwed(current) ? { startDueAt: now() } : {}) },
+          now(),
+        );
         return;
       }
       const age = now() - session.webhookTimestamp;
-      if (!outbound && age > STALE_HORIZON_MS) {
+      if (!unsettled && current.origin !== "bb" && age > STALE_HORIZON_MS) {
         return yield* end(session, "expired", staleBody(age, session));
       }
-      const what = session.issueIdentifier ? ` on ${session.issueIdentifier}` : "";
-      yield* postActivity(session.organizationId, {
-        sessionId: session.sessionId,
-        key: "ack",
-        content: {
-          type: "thought",
-          body: outbound
-            ? `Following a bb thread working${what}: its progress, plan and replies show here.`
-            : `Starting a bb thread to work${what}.`,
-        },
-      }).pipe(Effect.mapError((error) => fromLinear(error, "acknowledging")));
+      if (!unsettled && !openings.beginOpening(session.sessionId)) {
+        // A final is on the wire: decide again once Linear has it.
+        store.patchSession(session.sessionId, { ackDueAt: now() + FINAL_WAIT_MS }, now());
+        return;
+      }
+      yield* postAck(store, openings, now, current);
+      const after = store.session(session.sessionId) ?? current;
+      if (!ackOwed(after)) {
+        // Settled one of unknown outcome that is no longer owed: nothing to
+        // record, but the thread's link and issue move may be (archived meanwhile).
+        store.patchSession(
+          session.sessionId,
+          { ackDueAt: null, ...(setupOwed(after) ? { startDueAt: now() } : {}) },
+          now(),
+        );
+        return;
+      }
       const ackAt = now();
       store.recordActivity(session.sessionId, "thought", ackAt);
       store.patchSession(
@@ -528,6 +621,20 @@ export function sessionWorker(deps: SessionDeps) {
         Effect.map((project) => project.name || projectId),
         Effect.orElseSucceed(() => projectId),
       );
+      // Still owed, read with the gate taken in one step: a stop may have
+      // answered the session meanwhile, and a thought must not follow that
+      // answer, nor be on the wire while it goes (opening.ts).
+      const owed = yield* Effect.sync(() => {
+        const current = store.session(session.sessionId);
+        const open =
+          current !== null &&
+          current.state === "new" &&
+          current.stopAt === null &&
+          current.finalKey === null &&
+          current.openingEndedAt === null;
+        return open && openings.beginOpening(session.sessionId);
+      });
+      if (!owed) return;
       yield* createActivity(
         session.organizationId,
         {
@@ -546,6 +653,7 @@ export function sessionWorker(deps: SessionDeps) {
         Effect.catch((error) =>
           Effect.logDebug(`Routing note for ${session.sessionId} dropped: ${error._tag}`),
         ),
+        Effect.ensuring(openingDone(store, openings, now, session.sessionId)),
       );
     });
 

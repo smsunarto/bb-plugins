@@ -329,20 +329,22 @@ export function conversationQueries(db: () => Database) {
 
     /**
      * A follow-up to a session a stop ended before its thread started starts
-     * it again: back to `new`, acknowledged first if it never was, with the
-     * stop cleared so the new work is mirrored and sent without waiting. The
-     * stale horizon counts from the follow-up (`from`), not the first mention.
+     * it again: back to `new`, with the stop cleared so the new work is
+     * mirrored and sent without waiting. The start goes at once, with no
+     * opening thought (`opening_ended_at`, set by the stop): its response
+     * answered the session (or will), and an opening thought must never
+     * follow it; the follow-up's own thought tells Linear bb took it. The stale horizon
+     * counts from the follow-up (`from`), not the first mention.
      */
     restartStopped(sessionId: string, from: number, now: number): void {
       db()
         .prepare(
           `UPDATE agent_sessions SET state = 'new', stop_at = NULL,
             webhook_timestamp = MAX(webhook_timestamp, ?),
-            ack_due_at = CASE WHEN ack_at IS NULL THEN ? END,
-            start_due_at = CASE WHEN ack_at IS NULL THEN NULL ELSE ? END, updated_at = ?
+            start_due_at = ?, updated_at = ?
           WHERE session_id = ? AND state = 'stopped'`,
         )
-        .run(from, now, now, now, sessionId);
+        .run(from, now, now, sessionId);
     },
 
     /** Sets the acknowledgement lane's next deadline: the earliest owed. */
@@ -377,10 +379,14 @@ export function conversationQueries(db: () => Database) {
         if (stop === undefined) return false;
         const ended = conn
           .prepare(
-            `UPDATE agent_sessions SET state = 'stopped', ack_due_at = NULL, start_due_at = NULL,
-              updated_at = ? WHERE session_id = ? AND state = ?`,
+            // The stop's response answers the session: its opening phase ends.
+            // The ack lane settles a pending acknowledgement itself (it may be
+            // of unknown outcome, holding finals), so its deadline stays.
+            `UPDATE agent_sessions SET state = 'stopped', start_due_at = NULL,
+              opening_ended_at = COALESCE(opening_ended_at, ?), updated_at = ?
+              WHERE session_id = ? AND state = ?`,
           )
-          .run(now, sessionId, from);
+          .run(now, now, sessionId, from);
         if (ended.changes !== 1) return false;
         // Only what Linear wrote before the stop: a newer follow-up starts it again.
         const newest = conn
@@ -486,8 +492,8 @@ export function replyQueries(db: () => Database) {
       })();
     },
 
-    /** Linear has the final `key`: the slot is free and its reply, if any, posted. */
-    finalPosted(sessionId: string, key: string, now: number): void {
+    /** Linear has the final `key`, of `type`: the slot is free, its reply (if any) posted, and the activity recorded. */
+    finalPosted(sessionId: string, key: string, type: string, now: number): void {
       const conn = db();
       conn.transaction(() => {
         conn
@@ -497,6 +503,23 @@ export function replyQueries(db: () => Database) {
           )
           .run(now, sessionId, key);
         conn.prepare(`UPDATE session_replies SET state = 'posted' WHERE key = ?`).run(key);
+        // The activity Linear accepted. The session has answered, so its
+        // opening phase ends for good: no opening thought goes after this.
+        // An opening never posted retires (it may not follow the answer) and
+        // the thread's link and issue move, scheduled after it, are
+        // scheduled now. (Every column reads the row as it was.)
+        conn
+          .prepare(
+            `UPDATE agent_sessions SET last_activity_at = ?, last_activity_type = ?,
+              activity_count = activity_count + 1,
+              opening_ended_at = COALESCE(opening_ended_at, ?),
+              start_due_at = CASE WHEN ack_at IS NULL
+                AND state IN ('running', 'ended') AND (links_set = 0 OR issue_checked = 0)
+                AND start_due_at IS NULL THEN ? ELSE start_due_at END,
+              ack_due_at = CASE WHEN ack_at IS NULL THEN NULL ELSE ack_due_at END,
+              updated_at = ? WHERE session_id = ?`,
+          )
+          .run(now, type, now, now, now, sessionId);
       })();
     },
 

@@ -38,6 +38,7 @@ import {
 } from "./activities.ts";
 import { addSessionUrls, createActivity, postActivity, setPlan } from "./agent-api.ts";
 import { type PendingInteraction, questionNotice } from "./conversation.ts";
+import { type OpeningGate, openingGate } from "./opening.ts";
 import type { SessionRow } from "./session-store.ts";
 import { withoutUrlCredentials } from "./settings.ts";
 import { backoffMs, errorText, fromLinear, isTransient, StepFailed } from "./steps.ts";
@@ -91,6 +92,8 @@ export interface MirrorDeps {
   store: Store;
   now: () => number;
   secrets: () => readonly string[];
+  /** Shared with the ack lane: the acknowledgement and a final never on the wire together. */
+  openings?: OpeningGate;
 }
 
 const PullRequestRows = z.record(
@@ -176,8 +179,12 @@ function planMirror(now: () => number) {
   };
 }
 
+/** The gate the session runtime shares, or one of the mirror's own (tests build lanes alone). */
+const openingsOf = (deps: MirrorDeps) => deps.openings ?? openingGate();
+
 export function threadMirror(deps: MirrorDeps) {
   const { store, now } = deps;
+  const openings = openingsOf(deps);
   /** Sessions whose thread status was read since bb started. */
   const statusRead = new Set<string>();
   /** In memory only, per session: the newest step not streamed yet, and when one last was. */
@@ -272,6 +279,13 @@ export function threadMirror(deps: MirrorDeps) {
   const postFinal = (session: SessionRow & { finalKey: string; finalBody: string }) =>
     Effect.gen(function* () {
       if ((session.finalDueAt ?? 0) > now()) return false;
+      if (!openings.beginFinal(session.sessionId)) {
+        // The opening acknowledgement is on the wire and lands first. No
+        // deadline meanwhile; the ack lane makes the final due once Linear
+        // has it (sessions.ts `openingDone`).
+        store.patchSession(session.sessionId, { finalDueAt: null }, now());
+        return false;
+      }
       const stored = JSON.parse(session.finalBody) as ActivityContent;
       // A question notice owed before base URLs were checked may link a URL with credentials.
       const content =
@@ -285,10 +299,11 @@ export function threadMirror(deps: MirrorDeps) {
       }).pipe(
         Effect.mapError((error) => fromLinear(error, `posting the ${content.type}`)),
         Effect.result,
+        Effect.ensuring(Effect.sync(() => openings.endFinal(session.sessionId))),
       );
       if (outcome._tag === "Success") {
-        store.finalPosted(session.sessionId, session.finalKey, now());
-        store.recordActivity(session.sessionId, content.type, now());
+        // One transaction: the slot, the activity, and an opening the answer retires.
+        store.finalPosted(session.sessionId, session.finalKey, content.type, now());
         store.noteWritten(session.sessionId);
         failures.delete(session.sessionId);
         return true;
