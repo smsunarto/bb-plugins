@@ -8,6 +8,7 @@ import {
   blurActiveKeyboardInputWithin,
   getOverlayTriggerClassName,
   preventOverlayTriggerSelection,
+  useInputModalityTracking,
 } from "./overlay-trigger";
 import { useIsCompactViewport } from "./hooks/use-compact-viewport";
 import { usePointerCoarse } from "./hooks/use-pointer-coarse";
@@ -124,6 +125,8 @@ export function useResponsiveRoot(
   controlledOnChange: ((open: boolean) => void) | undefined,
   defaultOpen: boolean = false,
 ): ResponsiveOverlayContextValue {
+  // Menus, selects and popovers restore focus by how they were opened.
+  useInputModalityTracking();
   const { presentation } = useResponsiveOverlayBehavior();
   const isCompactViewport = presentation === "drawer";
   const [internalOpen, setInternalOpen] = React.useState(defaultOpen);
