@@ -37,6 +37,10 @@ function fakeBb(overrides: Fake = {}) {
     thr_work02: { ...thread("thr_work02", "proj_a", "active", "thr_idle00"), visibility: "hidden" },
     // BB fails every read of its message and interactions.
     thr_broken: thread("thr_broken", "proj_a", "idle"),
+    // bb harness threads: no environment of their own, work in the ones they made or had attached.
+    thr_harn00: { id: "thr_harn00", projectId: "proj_a", environmentId: null, workEnvironmentIds: ["env_work", "env_old"], deletedAt: null, parentThreadId: null },
+    thr_harn01: { id: "thr_harn01", projectId: "proj_a", environmentId: null, workEnvironmentIds: ["env_wait"], deletedAt: null, parentThreadId: null },
+    thr_harn02: { id: "thr_harn02", projectId: "proj_a", environmentId: null, workEnvironmentIds: [], deletedAt: null, parentThreadId: null },
   };
   const outputs: Record<string, string | null> = {
     thr_child0: "Built `Orbit.app` on **feat/399**.\n\nWaiting for the install receipt.",
@@ -112,7 +116,11 @@ function fakeBb(overrides: Fake = {}) {
       },
     },
     environments: {
-      get: async () => ({ isGitRepo: true, mergeBaseBranch: null, defaultBranch: "main", branchName: "feat" }),
+      get: async ({ environmentId }: { environmentId: string }) => {
+        calls.push({ method: "environments.get", args: environmentId });
+        const status = environmentId === "env_wait" ? "creating" : "ready";
+        return { id: environmentId, status, isGitRepo: true, mergeBaseBranch: null, defaultBranch: "main", branchName: "feat" };
+      },
     },
     plugins: pluginReads({
       "source-control.checkoutStatus": (args: unknown) => {
@@ -212,6 +220,38 @@ describe("Changes", () => {
     const view = await source.changes("thr_mine00", { kind: "commit", sha: "abc1234" }, null, { blockKey: "b", refresh: false });
     expect(view).toMatchObject({ ok: true, stored: false, scope: { kind: "commit", sha: "abc1234def", subject: "Fix" } });
     expect(kv.size).toBe(0);
+  });
+
+  it("reads a harness thread's changes from its first ready work environment", async () => {
+    const { source, calls } = fakeBb();
+    const view = await source.changes("thr_harn00", { kind: "uncommitted" }, null, null);
+    expect(view.ok).toBe(true);
+    // Read once: the ready check's record also carries the git metadata.
+    expect(calls.filter((call) => call.method === "environments.get").map((call) => call.args)).toEqual(["env_work"]);
+    expect(calls.find((call) => call.method === "checkoutStatus")?.args).toMatchObject({ environmentId: "env_work" });
+  });
+
+  it("says a harness thread has no environment while none it works in is ready", async () => {
+    for (const threadId of ["thr_harn01", "thr_harn02"]) {
+      const { source, calls } = fakeBb();
+      expect(await source.changes(threadId, { kind: "uncommitted" }, null, null)).toMatchObject({ ok: false, reason: "no-environment" });
+      expect(calls.some((call) => call.method === "checkoutStatus")).toBe(false);
+    }
+  });
+
+  it("says bb couldn't read a harness thread's work environment, rather than that it has none", async () => {
+    const { source } = fakeBb({
+      environments: {
+        get: async () => {
+          throw new Error("503 Service Unavailable");
+        },
+      },
+    });
+    expect(await source.changes("thr_harn00", { kind: "uncommitted" }, null, null)).toEqual({
+      ok: false,
+      reason: "unavailable",
+      message: "BB couldn't read the environment this thread works in: 503 Service Unavailable",
+    });
   });
 
   it("says why there is nothing to show", async () => {

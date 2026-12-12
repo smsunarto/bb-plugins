@@ -79,60 +79,9 @@ function CopyButton({ code }: { code: string }) {
   );
 }
 
-/**
- * The path BB's viewer gets for `content`. The viewer caches what it renders
- * by path, so two blocks with one path but different content (two bash
- * snippets, two ranges of one file) would show each other's lines; a content
- * hash in front keeps them apart and leaves the extension for highlighting.
- */
-export function viewerPath(path: string, content: string): string {
-  // FNV-1a: fast, and collisions only cost a stale highlight.
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < content.length; index += 1) {
-    hash = Math.imul(hash ^ content.charCodeAt(index), 0x01000193);
-  }
-  return `${(hash >>> 0).toString(36)}/${path}`;
-}
-
-/** How many times a hidden ancestor (an inactive tab, a closed Details) took away `element`'s box after it was shown. */
-function useTimesHidden(element: RefObject<HTMLElement | null>): number {
-  const [count, setCount] = useState(0);
-  // From layout, where BB's viewer starts watching too: a hide right after mounting isn't missed.
-  useLayoutEffect(() => {
-    const box = element.current;
-    if (box === null) return;
-    let shown = false;
-    const observer = new ResizeObserver(() => {
-      const visible = box.getClientRects().length > 0;
-      if (shown && !visible) setCount((value) => value + 1);
-      shown = visible;
-    });
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [element]);
-  return count;
-}
-
-/**
- * BB's source viewer, made anew each time it is hidden. Hidden by
- * display:none, the viewer BB 0.46 ships (@pierre/diffs 1.2.9's
- * VirtualizedFile) swaps its lines for a blank placeholder and, shown again,
- * keeps it: it still counts the lines as drawn. A viewer made while hidden
- * draws its lines at once (the first 200 or so; further down, a frame after
- * it is shown), so the box comes back drawn and at its height.
- * @pierre/diffs 1.3.0 fixed it; this can go once BB ships that.
- * workaround:genui/source-view-remount (manual removal; see workarounds.json)
- */
-export function SourceView({ content, path }: { content: string; path: string }) {
-  const box = useRef<HTMLDivElement>(null);
-  const hidden = useTimesHidden(box);
-  return (
-    <div ref={box}>
-      <HostSourceCode key={hidden} content={content} path={path} overflow="scroll" />
-    </div>
-  );
-}
-
+// workaround:genui/source-view-remount is retired: bb 0.52's viewer (@pierre/diffs
+// 1.7.2) redraws its lines when shown again, and keys its cache by path and
+// content. This tag goes when workarounds.json drops the entry.
 export function Code({ props }: { props: Props }) {
   const code = text(props.code);
   const language = optionalText(props.language)?.trim().toLowerCase() || null;
@@ -149,7 +98,7 @@ export function Code({ props }: { props: Props }) {
       }
       lines={code.split("\n").length}
     >
-      <SourceView content={code} path={viewerPath(`snippet.${extension}`, code)} />
+      <HostSourceCode content={code} path={`snippet.${extension}`} overflow="scroll" />
     </CodeFrame>
   );
 }
@@ -182,7 +131,7 @@ export function Snippet({ props }: { props: PropsOf<"Snippet"> }) {
       lines = shown.code.split("\n").length;
       const last = from + lines - 1;
       range = last === from ? `L${from}` : `L${from}–${last}`;
-      body = <SourceView content={shown.code} path={viewerPath(path, shown.code)} />;
+      body = <HostSourceCode content={shown.code} path={path} overflow="scroll" />;
       break;
     }
     case "loading":

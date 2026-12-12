@@ -314,7 +314,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
   );
   const firstErrorLine = useMemo(() => firstError(output.lines), [output]);
   const digits = String(output.lines.length).length;
-  const root = useWorkspaceRoot(useMemo(() => output.lines.some((line) => line.links.some((link) => link.path.startsWith("/"))), [output]));
+  const { root, resolver } = useWorkspaceRoot(useMemo(() => output.lines.some((line) => line.links.some((link) => link.path.startsWith("/"))), [output]));
 
   // Long output opens scrolled to its end, once per mount.
   useLayoutEffect(() => {
@@ -390,6 +390,7 @@ function LogView({ output, command, exit, id }: { output: LogOutput; command: st
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      {resolver}
       <Header command={command} exit={exit} output={output} />
       {output.lines.length === 0 ? (
         <p className="m-0 text-xs leading-5 text-muted-foreground">No output.</p>

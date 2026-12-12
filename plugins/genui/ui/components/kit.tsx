@@ -11,7 +11,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useSdk } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useEnvironment as useEnvironment,
+  experimental_useThread as useThread,
+} from "@get-bb/plugin-sdk/app";
 import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
@@ -22,6 +25,11 @@ import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { relativeTime, type ProjectFailure } from "../../core/project";
 import { displayPath, workspacePath } from "../../core/test-results";
+import {
+  checkoutEnvironmentId,
+  checkoutRoot,
+  type WorkingThread,
+} from "../../core/work-environment";
 import { CardDepthContext, useUiRuntime, type TextFile } from "../runtime";
 import { formatNumber } from "../values";
 import { IconButton } from "./iconButton";
@@ -484,30 +492,65 @@ export function FailureLine({ failure }: { failure: ProjectFailure }) {
 // ---------------------------------------------------------------------------
 // Workspace paths, file excerpts, and disclosure controls
 
-/** The thread's checkout path, read once per thread and only when a path needs it; null until known or where there is none. */
-export function useWorkspaceRoot(needed: boolean): string | null {
-  const { threadId } = useUiRuntime();
-  const sdk = useSdk();
-  const { data } = useQuery<string | null>(
-    {
-      queryKey: ["genui-workspace-root", threadId],
-      enabled: needed && threadId !== null,
-      staleTime: Number.POSITIVE_INFINITY,
-      gcTime: Number.POSITIVE_INFINITY,
-      queryFn: async () => {
-        if (threadId === null) return null;
-        try {
-          const thread = await sdk.threads.get({ threadId, include: "environment" });
-          const environment = "environment" in thread ? thread.environment : null;
-          return typeof environment?.path === "string" ? environment.path : null;
-        } catch {
-          return null;
-        }
-      },
-    },
-    projectQueryClient,
+/** Reports the checkout root of the environment `environmentId` while mounted, following bb's live environment state. */
+function CheckoutRootProbe({
+  thread,
+  environmentId,
+  onRoot,
+}: {
+  thread: WorkingThread;
+  environmentId: string;
+  onRoot(root: string | null): void;
+}) {
+  const { environment } = useEnvironment(environmentId);
+  const root = checkoutRoot(thread, environment);
+  useEffect(() => onRoot(root), [onRoot, root]);
+  return null;
+}
+
+/** Reports `threadId`'s checkout root while mounted: its environment ids from bb's thread state, then that environment's. */
+function WorkspaceRootResolver({
+  threadId,
+  onRoot,
+}: {
+  threadId: string;
+  onRoot(root: string | null): void;
+}) {
+  const { thread } = useThread(threadId);
+  const environmentId = thread === null ? null : checkoutEnvironmentId(thread);
+  useEffect(() => {
+    if (environmentId === null) onRoot(null);
+  }, [environmentId, onRoot]);
+  return thread === null || environmentId === null ? null : (
+    <CheckoutRootProbe
+      key={environmentId}
+      thread={thread}
+      environmentId={environmentId}
+      onRoot={onRoot}
+    />
   );
-  return data ?? null;
+}
+
+/**
+ * The thread's checkout path while `needed`, or null until known or where
+ * there is none: its own environment's, else for a bb harness thread its
+ * first work environment's once ready, by the rule data-source.ts reads files
+ * and Fence.tsx opens them with (core/work-environment.ts). Render `resolver`
+ * anywhere in the report: it is the only part that reads bb, follows the
+ * thread and environment live (a worktree turning ready re-renders it), and
+ * is null when no path needs a root, so such a report subscribes to nothing.
+ */
+export function useWorkspaceRoot(needed: boolean): {
+  readonly root: string | null;
+  readonly resolver: ReactNode;
+} {
+  const { threadId } = useUiRuntime();
+  const [root, setRoot] = useState<string | null>(null);
+  if (!needed || threadId === null) return { root: null, resolver: null };
+  return {
+    root,
+    resolver: <WorkspaceRootResolver key={threadId} threadId={threadId} onRoot={setRoot} />,
+  };
 }
 
 /** How a report's paths read and open: the checkout root and the reported paths' common directory. */

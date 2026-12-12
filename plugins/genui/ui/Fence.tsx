@@ -5,6 +5,7 @@ import { memo, useCallback, useMemo, useRef } from "react";
 import { useBbNavigate, useComposers, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import { compileStreaming } from "../core";
 import { fileOpenTarget, THREAD_STORAGE_PREFIX } from "../core/file-target";
+import { workEnvironment, type WorkingThread } from "../core/work-environment";
 import { useAnswerComposers } from "./answerSheet";
 import { AppBlock } from "./AppBlock";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
@@ -26,6 +27,23 @@ export interface ThreadActions {
  * handed to their answer sheets (ui/answerSheet.ts). Stable across renders,
  * though the composer list changes on every keystroke.
  */
+/**
+ * The checkout a thread's files open in: its own environment, else for a bb
+ * harness thread its first ready work environment, as the reads
+ * (data-source.ts) and shown paths (useWorkspaceRoot) take it. It stands in
+ * for the checkout only: /tmp stays with the own environment's host or the
+ * thread storage's.
+ */
+async function checkoutOf(
+  sdk: ReturnType<typeof useSdk>,
+  thread: WorkingThread,
+  own: { readonly path?: unknown } | null,
+): Promise<{ readonly id: string; readonly path: unknown } | null> {
+  if (thread.environmentId !== null) return own === null ? null : { id: thread.environmentId, path: own.path };
+  const working = await workEnvironment(sdk, thread);
+  return working.status === "found" ? { id: working.environment.id, path: working.environment.path } : null;
+}
+
 export function useThreadActions(): ThreadActions {
   useAnswerComposers(useComposers());
   const sdk = useSdk();
@@ -49,12 +67,13 @@ export function useThreadActions(): ThreadActions {
         absolute ? sdk.threads.storageLocation({ threadId }).catch(() => null) : null,
       ]);
       const environment = thread !== null && "environment" in thread ? (thread.environment ?? null) : null;
-      const workspace = typeof environment?.path === "string" ? environment.path : null;
+      const checkout = thread === null ? null : await checkoutOf(sdk, thread, environment);
+      const workspace = typeof checkout?.path === "string" ? checkout.path : null;
       const target = fileOpenTarget(path, { storage: storage?.storageRootPath ?? null, workspace });
       if (target === null) return false;
       if (target.kind === "thread-storage") return open({ kind: "thread-storage", threadId, path: target.path });
       if (target.kind === "workspace") {
-        return thread?.environmentId == null ? false : open({ kind: "workspace", environmentId: thread.environmentId, path: target.path });
+        return checkout === null ? false : open({ kind: "workspace", environmentId: checkout.id, path: target.path });
       }
       const hostId = typeof environment?.hostId === "string" ? environment.hostId : storage?.hostId;
       return hostId === undefined ? false : open({ kind: "host", hostId, path: target.path });

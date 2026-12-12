@@ -367,7 +367,7 @@ export function Coverage({ props }: { props: Props }) {
     const paths = report?.files.map((file) => file.path) ?? [];
     return { common: commonDirectory(paths), absolute: paths.some((path) => path.startsWith("/")) };
   }, [report]);
-  const root = useWorkspaceRoot(absolute);
+  const { root, resolver } = useWorkspaceRoot(absolute);
   const paths = useMemo(() => ({ root, common }), [root, common]);
   const shown = useMemo(() => (file: FileCoverage) => displayPath(file.path, root, common), [root, common]);
   const tree = useMemo(() => {
@@ -403,6 +403,7 @@ export function Coverage({ props }: { props: Props }) {
 
   return (
     <ReportFrame depth={depth} label="Coverage">
+      {resolver}
       <CardDepthContext value={depth + 1}>
         <ReportPathsContext value={paths}>
           <div className="flex min-w-0 flex-col gap-4">

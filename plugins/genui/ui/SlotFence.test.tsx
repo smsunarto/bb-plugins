@@ -38,6 +38,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   useRpc: () => ({ call: vi.fn() }),
   useSettings: () => useSyncExternalStore(settings.subscribe, settings.get),
   Markdown: ({ content }: { content: string }) => <p>{content}</p>,
+  experimental_WideBlock: ({ fit, children }: { fit: string; children: ReactNode }) => <div data-wide-block={fit}>{children}</div>,
   experimental_Icon: ({ name }: { name?: string }) => <span aria-hidden="true" data-icon={name} />,
   UrlLink: ({ href, className, children }: { href: string; className?: string; children: ReactNode }) => (
     <a href={href} className={className}>

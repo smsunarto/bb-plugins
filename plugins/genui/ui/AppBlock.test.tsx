@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   useRpc: () => ({ call: vi.fn() }),
   useSettings: () => ({ values: { animations: true }, isLoading: false }),
   experimental_Icon: () => <span aria-hidden="true" />,
+  experimental_WideBlock: ({ fit, children }: { fit: string; children: ReactNode }) => <div data-wide-block={fit}>{children}</div>,
 }));
 
 const HOST: Record<string, string> = {
@@ -235,6 +236,11 @@ describe("an app on screen", () => {
     await act(async () => undefined);
     expect(send).toHaveBeenCalledWith("Plan B");
     expect(container.textContent).toContain("Plan B");
+  });
+
+  it("lets the app take the full width bb gives wide blocks", () => {
+    mount({ kind: "gallery" });
+    expect(container.querySelector('[data-wide-block="fill"] iframe[title="App"]')).not.toBeNull();
   });
 
   it("notes a dialog it can't show, and opens https links in BB", () => {
