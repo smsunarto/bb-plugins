@@ -63,8 +63,6 @@ function useSidebarThread(threadId: string) {
     thread: sidebar.threads.find((candidate) => candidate.id === threadId) ?? null,
     projects: sidebar.projects,
     loading: sidebar.status === "loading",
-    // bb's machine list; empty until it first loads.
-    hostsLoaded: (sidebar.experimental_hosts?.length ?? 0) > 0,
   };
 }
 
@@ -82,18 +80,28 @@ interface Machine {
   icon: string;
 }
 
-type Workplace =
-  | { state: "pending" }
-  | { state: "resolved"; checkout: Checkout | null; machine: Machine | null };
+/** The thread's checkout and machine; `loading` while a linked checkout is still being read. */
+interface Workplace {
+  checkout: Checkout | null;
+  machine: Machine | null;
+  loading: boolean;
+}
 
 /** bb's icon for a machine it knows nothing about, as its own rows draw it. */
 const unknownMachineIcon = () => machineIconName({ kind: null, os: null });
 
 type LinkedEnvironment = NonNullable<ReturnType<typeof useEnvironment>["environment"]>;
 
+/**
+ * The machine a linked checkout runs on: its name once bb's machine list has it,
+ * else its id, which the checkout always carries.
+ */
 function machineOf(environment: LinkedEnvironment | null): Machine | null {
-  const host = environment?.host;
-  return host ? { name: host.name, icon: host.icon } : null;
+  if (!environment) return null;
+  const host = environment.host;
+  return host
+    ? { name: host.name, icon: host.icon }
+    : { name: environment.hostId, icon: unknownMachineIcon() };
 }
 
 /**
@@ -103,11 +111,9 @@ function machineOf(environment: LinkedEnvironment | null): Machine | null {
  */
 function ThreadWorkplace({
   thread,
-  hostsLoaded,
   children,
 }: {
   thread: PluginSidebarThread;
-  hostsLoaded: boolean;
   children(place: Workplace): ReactNode;
 }) {
   const own = thread.environment?.id ? thread.environment : null;
@@ -119,42 +125,44 @@ function ThreadWorkplace({
     const checkout = own?.id
       ? { environmentId: own.id, path: own.path, isWorktree: own.isWorktree, linked: false }
       : null;
-    return children({ state: "resolved", checkout, machine: planned });
+    return children({ checkout, machine: planned, loading: false });
   }
   return (
     <LinkedWorkplace
       ids={ids}
       index={0}
-      hostsLoaded={hostsLoaded}
       planned={planned}
       seen={null}
+      loadingBefore={false}
       render={children}
     />
   );
 }
 
-/** One linked environment; an unusable one hands over to the next. */
+/**
+ * One linked environment. A usable one is offered at once, even while an
+ * earlier one still loads; an earlier one that turns out usable takes over,
+ * since bb lists them in order of preference. Otherwise the next one decides.
+ */
 function LinkedWorkplace({
   ids,
   index,
-  hostsLoaded,
   planned,
   seen,
+  loadingBefore,
   render,
 }: {
   ids: readonly string[];
   index: number;
-  hostsLoaded: boolean;
   /** The machine bb names for the thread itself, which wins when it has one. */
   planned: Machine | null;
-  /** The first machine an unusable environment named, for when none is usable. */
+  /** The first machine an earlier, unusable environment named. */
   seen: Machine | null;
+  /** An earlier environment is still being read. */
+  loadingBefore: boolean;
   render(place: Workplace): ReactNode;
 }) {
   const { status, environment } = useEnvironment(ids[index] ?? "");
-  // Before bb's machine list arrives, a ready checkout reads Offline with no machine.
-  const awaitingHosts = environment?.host === null && !hostsLoaded;
-  if (status === "loading" || awaitingHosts) return render({ state: "pending" });
   if (environment && environment.unavailableLabel === null) {
     const checkout = {
       environmentId: environment.id,
@@ -162,27 +170,28 @@ function LinkedWorkplace({
       isWorktree: environment.isWorktree,
       linked: true,
     };
-    return render({ state: "resolved", checkout, machine: planned ?? machineOf(environment) });
+    return render({ checkout, machine: planned ?? machineOf(environment), loading: false });
   }
   const named = seen ?? machineOf(environment);
+  const loading = loadingBefore || status === "loading";
   if (index + 1 < ids.length) {
     return (
       <LinkedWorkplace
         ids={ids}
         index={index + 1}
-        hostsLoaded={hostsLoaded}
         planned={planned}
         seen={named}
+        loadingBefore={loading}
         render={render}
       />
     );
   }
-  return render({ state: "resolved", checkout: null, machine: planned ?? named });
+  return render({ checkout: null, machine: planned ?? named, loading });
 }
 
 /** The machine row's place while bb's thread list, or a harness thread's checkout, loads. */
-function LoadingMachineRow({ label }: { label: string }) {
-  return <CardRow icon={unknownMachineIcon()} label={<LoadingLabel>{label}</LoadingLabel>} />;
+function LoadingMachineRow() {
+  return <CardRow icon={unknownMachineIcon()} label={<LoadingLabel>Loading…</LoadingLabel>} />;
 }
 
 /*
@@ -239,38 +248,39 @@ function subscribeEditor(listener: () => void) {
 }
 
 function Workspace({ threadId, projectId }: CardProps) {
-  const { thread, projects, loading, hostsLoaded } = useSidebarThread(threadId);
-  if (!thread) return loading ? <LoadingMachineRow label="Loading…" /> : null;
+  const { thread, projects, loading } = useSidebarThread(threadId);
+  if (!thread) return loading ? <LoadingMachineRow /> : null;
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
   return (
-    <ThreadWorkplace thread={thread} hostsLoaded={hostsLoaded}>
-      {(place) =>
-        place.state === "pending" ? (
-          <LoadingMachineRow label="Loading machine…" />
-        ) : (
-          <WorkspaceCardRows
-            thread={thread}
-            threadId={threadId}
-            projectId={projectId}
-            projectName={projectName}
-            checkout={place.checkout}
-            machine={place.machine}
-          />
-        )
-      }
-    </ThreadWorkplace>
+    <>
+      <ThreadWorkplace thread={thread}>
+        {(place) =>
+          // Only while a linked checkout is read for the first time does bb know no machine.
+          place.loading && place.machine === null ? (
+            <LoadingMachineRow />
+          ) : (
+            <WorkspaceCardRows
+              threadId={threadId}
+              projectId={projectId}
+              projectName={projectName}
+              checkout={place.checkout}
+              machine={place.machine}
+            />
+          )
+        }
+      </ThreadWorkplace>
+      <ShareThreadRow thread={thread} />
+    </>
   );
 }
 
 function WorkspaceCardRows({
-  thread,
   threadId,
   projectId,
   projectName,
   checkout,
   machine,
 }: {
-  thread: PluginSidebarThread;
   threadId: string;
   projectId: string;
   projectName: string | null;
@@ -305,7 +315,6 @@ function WorkspaceCardRows({
           }
         />
       ) : null}
-      <ShareThreadRow thread={thread} />
     </>
   );
 }
@@ -522,13 +531,13 @@ export function ScriptsInfoRow(props: ExperimentalThreadInfoProps) {
 }
 
 function ScriptsInfoRowContent({ threadId, projectId }: ExperimentalThreadInfoProps) {
-  const { thread, projects, hostsLoaded } = useSidebarThread(threadId);
+  const { thread, projects } = useSidebarThread(threadId);
   if (!thread) return null;
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
   return (
-    <ThreadWorkplace thread={thread} hostsLoaded={hostsLoaded}>
+    <ThreadWorkplace thread={thread}>
       {(place) =>
-        place.state === "resolved" && place.checkout ? (
+        place.checkout ? (
           <ScriptsInfoRowBody
             threadId={threadId}
             projectId={projectId}

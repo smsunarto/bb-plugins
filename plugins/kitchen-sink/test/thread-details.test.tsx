@@ -31,6 +31,8 @@ const thread = {
 const harnessThread = {
   ...thread,
   id: "thr_harness",
+  href: "/projects/proj_1/threads/thr_harness",
+  displayTitle: "Harness thread",
   environment: null,
   host: null,
   experimental_workEnvironmentIds: ["env_new", "env_old"],
@@ -51,7 +53,15 @@ function linked(
 ) {
   return {
     status: "ready",
-    environment: { id, path, isWorktree: true, hostLifecycle: "active", unavailableLabel, host },
+    environment: {
+      id,
+      path,
+      isWorktree: true,
+      hostLifecycle: "active",
+      unavailableLabel,
+      hostId: host?.id ?? "host_pc",
+      host,
+    },
   };
 }
 
@@ -199,24 +209,51 @@ test("a harness thread with no usable checkout names a machine and offers no act
   slot.unmount();
 });
 
-test("a harness thread never shows No machine while its checkout or bb's machines load", async () => {
-  const loading = await renderWorkspace([], undefined, {
-    shown: harnessThread,
-    environments: { env_new: { status: "loading", environment: null } },
-  });
-  expect(machineRow(loading.slot).busy).toBe(true);
-  expect(loading.slot.queryByText("No machine")).toBeNull();
-  loading.slot.unmount();
-
-  // Before bb's machine list arrives, a ready checkout reads Offline with no machine.
-  const hostless = await renderWorkspace([], undefined, {
+test("a harness thread names the checkout's machine by id when bb's machine list fails", async () => {
+  // Without bb's machine list, a ready checkout reads Offline with no machine;
+  // the list may never arrive, so the row must not wait for it.
+  const { slot } = await renderWorkspace([], undefined, {
     shown: harnessThread,
     hosts: [],
-    environments: { env_new: linked("env_new", "/home/scott/git/bb-plugins", null, "Offline") },
+    environments: {
+      env_new: linked("env_new", "/home/scott/git/bb-plugins", null, "Offline"),
+      env_old: { status: "error", environment: null },
+    },
   });
-  expect(machineRow(hostless.slot).busy).toBe(true);
-  expect(hostless.slot.queryByText("No machine")).toBeNull();
-  hostless.slot.unmount();
+  await waitFor(() => expect(machineRow(slot).text).toBe("host_pc"));
+  expect(machineRow(slot).busy).toBe(false);
+  expect(slot.queryByText("No machine")).toBeNull();
+  slot.unmount();
+});
+
+test("a harness thread offers a usable checkout while an earlier one still loads", async () => {
+  const { slot } = await renderWorkspace([], undefined, {
+    shown: harnessThread,
+    environments: {
+      env_new: { status: "loading", environment: null },
+      env_old: linked("env_old", "/home/scott/git/bb-plugins", devPc),
+    },
+  });
+  await waitFor(() => expect(machineRow(slot).text).toBe("Dev PC"));
+  expect(machineRow(slot).title).toBe("/home/scott/git/bb-plugins");
+  expect(slot.getByRole("button", { name: "Checkout actions" })).toBeTruthy();
+  slot.unmount();
+});
+
+test("Share thread link shows while a harness thread's checkout loads", async () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "share");
+  Object.defineProperty(navigator, "share", { configurable: true, value: async () => {} });
+  try {
+    const { slot } = await renderWorkspace([], undefined, {
+      shown: harnessThread,
+      environments: { env_new: { status: "loading", environment: null } },
+    });
+    expect(slot.getByText("Share thread link")).toBeTruthy();
+    slot.unmount();
+  } finally {
+    if (original) Object.defineProperty(navigator, "share", original);
+    else Reflect.deleteProperty(navigator, "share");
+  }
 });
 
 test("a thread with no environment yet keeps the machine bb plans to run it on", async () => {
