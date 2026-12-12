@@ -103,7 +103,7 @@ export function outboundSessions(deps: OutboundDeps) {
     const [last] = (await deps.sdk.threads.events.list({
       threadId,
       order: "desc",
-      limit: "1",
+      limit: 1,
     })) as unknown as Array<{ seq: number | string }>;
     return Number(last?.seq ?? 0);
   };
