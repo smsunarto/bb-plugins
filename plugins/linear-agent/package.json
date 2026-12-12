@@ -48,7 +48,7 @@
   "dependencies": {
     "@bb-plugins/effect-bridge": "workspace:*",
     "@bb-plugins/instructions": "workspace:*",
-    "@get-bb/plugin-sdk": "0.6.216",
+    "@get-bb/plugin-sdk": "0.6.255",
     "effect": "4.1.0",
     "zod": "^4.4.3"
   },

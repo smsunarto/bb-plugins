@@ -384,6 +384,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       lastReadAt: 100,
       latestAttentionAt: 100,
       experimental_statusChangedAt: 100,
+      experimental_workEnvironmentIds: [],
       ...overrides,
     };
   }
@@ -2124,8 +2125,16 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     );
 
     it("leads remote rows with the machine globe and local rows with an empty slot", () => {
-      const localHost = { id: "local-host", name: "Local computer" };
-      const remoteHost = { id: "remote-host", name: "Remote computer" };
+      const localHost = {
+        id: "local-host",
+        name: "Local computer",
+        experimental_icon: "machine:unknown",
+      };
+      const remoteHost = {
+        id: "remote-host",
+        name: "Remote computer",
+        experimental_icon: "machine:unknown",
+      };
       const view = mount(
         hostState([
           thread("root", { host: localHost }),
@@ -2157,8 +2166,20 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       "draws a globe only on machines other than bb's primary host or localMachineId=%p",
       async (localMachineId, firstPaint, globed) => {
         const host = hostState([
-          thread("primary", { host: { id: "primary-host", name: "Primary computer" } }),
-          thread("remote", { host: { id: "remote-host", name: "Remote computer" } }),
+          thread("primary", {
+            host: {
+              id: "primary-host",
+              name: "Primary computer",
+              experimental_icon: "machine:unknown",
+            },
+          }),
+          thread("remote", {
+            host: {
+              id: "remote-host",
+              name: "Remote computer",
+              experimental_icon: "machine:unknown",
+            },
+          }),
         ]);
         host.primaryHostId = "primary-host";
         const view = mount(host, {}, localMachineId);
@@ -2472,7 +2493,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
 
   describe("machine colors", () => {
     it("uses a neutral bot for Boat machines in rows", async () => {
-      const host = hostState([thread("boat", { host: { id: "host-boat", name: "Sandbox" } })]);
+      const host = hostState([
+        thread("boat", {
+          host: { id: "host-boat", name: "Sandbox", experimental_icon: "machine:unknown" },
+        }),
+      ]);
       host.primaryHostId = null;
       const view = mount(host, {});
       await waitFor(() => {
@@ -2486,7 +2511,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("recovers Boat identity after a failed lookup and reconnect with the same roster", async () => {
-      const host = hostState([thread("boat", { host: { id: "host-boat", name: "Sandbox" } })]);
+      const host = hostState([
+        thread("boat", {
+          host: { id: "host-boat", name: "Sandbox", experimental_icon: "machine:unknown" },
+        }),
+      ]);
       host.primaryHostId = null;
       let calls = 0;
       host.listHosts = async () => {
@@ -2510,7 +2539,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
 
     it("applies a machine color token to a remote thread's machine indicator", async () => {
-      const host = hostState([thread("g", { host: { id: "host-g", name: "Server" } })]);
+      const host = hostState([
+        thread("g", {
+          host: { id: "host-g", name: "Server", experimental_icon: "machine:unknown" },
+        }),
+      ]);
       host.primaryHostId = null;
       const view = mount(host, {});
       await waitFor(() => {
@@ -2526,10 +2559,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   describe("committed row commands", () => {
     it("draws no toolbar filters and lets plugin settings hide groups", async () => {
       const host = hostState([
-        thread("studio", { host: { id: "host-a", name: "Studio" } }),
+        thread("studio", {
+          host: { id: "host-a", name: "Studio", experimental_icon: "machine:unknown" },
+        }),
         thread("server", {
           projectId: "two",
-          host: { id: "host-b", name: "Server" },
+          host: { id: "host-b", name: "Server", experimental_icon: "machine:unknown" },
         }),
       ]);
       const view = mount(host);

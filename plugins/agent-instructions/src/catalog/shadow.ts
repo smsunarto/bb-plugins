@@ -24,12 +24,7 @@ export async function deliveredSkills(bb: BbPluginApi) {
   return { owners, user };
 }
 
-/**
- * Whether an agent reads the skill from its own skill folder, so bb does not
- * deliver it. bb 0.51 lists those readers in `providers`; older bb sends only
- * `provider`, the single reader or null.
- */
-function readsNatively(skill: { providers?: readonly string[]; provider?: string | null }) {
-  if (Array.isArray(skill.providers)) return skill.providers.length > 0;
-  return skill.provider != null;
+/** Whether an agent reads the skill from its own skill folder, so bb does not deliver it. */
+function readsNatively(skill: { providers: readonly string[] }) {
+  return skill.providers.length > 0;
 }

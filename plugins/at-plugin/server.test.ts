@@ -22,6 +22,7 @@ function installed(overrides: Partial<InstalledPluginRecord> = {}): InstalledPlu
     logoDarkUrl: null,
     logoUrl: null,
     name: "GitHub",
+    offeredBy: null,
     provenance: "direct",
     providerIds: [],
     publisherLabel: null,

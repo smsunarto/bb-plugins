@@ -47,7 +47,8 @@ export function registerThreadNaming(
       return agentSelection;
     }
     try {
-      const rules = projectTitleRules.peek(session.project.id, session.environment.id);
+      // A harness thread has no environment, so it reuses rules another thread read.
+      const rules = projectTitleRules.peek(session.project.id, session.environment?.id ?? null);
       return { ...agentSelection, instructions: renderAgentRenameInstructions(rules) };
     } catch (error) {
       // A throw here would reject the whole selection, skill included.

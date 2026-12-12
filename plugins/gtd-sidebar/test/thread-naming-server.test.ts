@@ -135,6 +135,13 @@ describe("agent rename instructions", () => {
     assert.match((await configure()).instructions ?? "", /no extra title rules/u);
   });
 
+  test("name a root thread that has no environment, as bb's harness runs one", async () => {
+    const { configure } = setup();
+    await flush();
+    const result = await configure({ environment: null, host: null });
+    assert.match(result.instructions ?? "", /bb gtd-sidebar rename --title "<title>"/u);
+  });
+
   test("stay off for child threads, side chats, and when naming is disabled", async () => {
     const enabled = setup();
     await flush();

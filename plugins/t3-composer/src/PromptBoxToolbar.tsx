@@ -374,7 +374,7 @@ function VoiceRecordingOverlay({
         isCompact={false}
         state={state}
         delivery={voice.delivery}
-        stream={voice.stream}
+        levels={voice.levels}
         microphoneWarning={voice.microphoneWarning}
         submitIcon={submitIcon ?? "ArrowUp"}
         onConfirm={voice.stop}

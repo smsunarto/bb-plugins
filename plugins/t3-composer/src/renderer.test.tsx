@@ -268,14 +268,14 @@ describe("T3 composer SDK integration", () => {
     } as const;
     const { slot } = await mountComposer(
       {
-        handoff: <button type="button" aria-label="Exit handoff" onClick={exitHandoff} />,
+        destination: <button type="button" aria-label="Exit handoff" onClick={exitHandoff} />,
         voice: {
           state: "idle",
           delivery: "insert",
           microphoneWarning: null,
           isSupported: true,
           unsupportedMessage: "",
-          stream: null,
+          levels: null,
           failedRecordings: [recording],
           start: vi.fn(),
           stop: vi.fn(),

@@ -71,7 +71,8 @@ async function saveAll(harness: Harness, rules: Rule[]) {
 }
 
 type Where = {
-  host?: string;
+  /** `null` is a thread with no host, as bb's harness runs one. */
+  host?: string | null;
   provider?: string;
   model?: string;
   project?: string;
@@ -82,7 +83,7 @@ async function instructionsFor(harness: Harness, where: Where = {}) {
   const resolved = await harness.resolveAgentConfiguration(
     makePluginAgentConfigurationContext({
       thread: { id: where.thread ?? "thr_1" },
-      host: { id: where.host ?? MAC },
+      host: where.host === null ? null : { id: where.host ?? MAC },
       provider: { id: where.provider ?? "codex", model: where.model ?? "gpt-5.5" },
       project: { id: where.project ?? "proj_bb" },
     }),
@@ -221,6 +222,17 @@ test("preview prints what the thread's last agent session resolved to", async ()
   const after = await harness.runCli(["preview", "--thread", "thr_2"]);
   expect(after.stdout).toBe(
     "host Build Mac · provider Codex · model gpt-5.5 · project bb-plugins\n\nMac only.\n",
+  );
+});
+
+test("a thread with no host gets only rules that name no host, and preview says so", async () => {
+  const { harness } = await load();
+  await saveAll(harness, [rule("always", "Always."), rule("mac", "Mac only.", { hosts: [MAC] })]);
+
+  expect(await instructionsFor(harness, { thread: "thr_3", host: null })).toBe("Always.");
+  const preview = await harness.runCli(["preview", "--thread", "thr_3"]);
+  expect(preview.stdout).toBe(
+    "no host · provider Codex · model gpt-5.5 · project bb-plugins\n\nAlways.\n",
   );
 });
 

@@ -7,6 +7,9 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ExperimentalComposerInput,
   ExperimentalComposerRendererApi,
+  ExperimentalComposerVoice,
+  ExperimentalVoiceLevels,
+  ExperimentalVoiceRecordingBarProps,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import {
@@ -24,6 +27,20 @@ import {
   useAwaitingFreshSuggestion,
   type PromptSuggestionGate,
 } from "./usePromptSuggestion";
+
+/** Every props object bb's recording bar received, so a test can check what the box passes it. */
+const recordingBarProps = vi.hoisted((): ExperimentalVoiceRecordingBarProps[] => []);
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const RecordingBar = actual.experimental_VoiceRecordingBar;
+  return {
+    ...actual,
+    experimental_VoiceRecordingBar: (props: ExperimentalVoiceRecordingBarProps) => {
+      recordingBarProps.push(props);
+      return createElement(RecordingBar, props);
+    },
+  };
+});
 
 function baseGate(overrides: Partial<PromptSuggestionGate> = {}): PromptSuggestionGate {
   return {
@@ -260,26 +277,35 @@ describe("t3-composer prompt suggestion UI", () => {
     expect(disabled.rpcSpy).not.toHaveBeenCalled();
     disabled.rendered.unmount();
 
+    // The iOS app records natively, so bb gives no MediaStream: only levels.
+    const levels: ExperimentalVoiceLevels = { read: () => 0.4 };
+    const recording: ExperimentalComposerVoice = {
+      state: "recording",
+      delivery: "insert",
+      microphoneWarning: null,
+      isSupported: true,
+      unsupportedMessage: "",
+      levels,
+      failedRecordings: [],
+      start: vi.fn(),
+      stop: vi.fn(),
+      send: vi.fn(),
+      retry: vi.fn(),
+      discard: vi.fn(),
+      download: vi.fn(),
+      cancel: vi.fn(),
+    };
+    recordingBarProps.length = 0;
     const voiceActive = await mountThreadComposer({
       enabled: true,
       suggestion: sampleSuggestion,
-      inputOverrides: {
-        voice: {
-          state: "recording",
-          durationMs: 1200,
-          levels: [0.2, 0.5],
-          failedRecordings: [],
-          start: vi.fn(),
-          stop: vi.fn(),
-          cancel: vi.fn(),
-          retryFailed: vi.fn(),
-          dismissFailed: vi.fn(),
-        } as never,
-      },
+      inputOverrides: { voice: recording },
     });
     await waitFor(() => {
       expect(voiceActive.rendered.container.querySelector(".ProseMirror")).not.toBeNull();
+      expect(recordingBarProps.at(-1)).toMatchObject({ state: "recording" });
     });
+    expect(recordingBarProps.at(-1)?.levels).toBe(levels);
     await waitMacrotask();
     expect(voiceActive.rpcSpy).not.toHaveBeenCalled();
     voiceActive.rendered.unmount();
@@ -521,7 +547,7 @@ describe("t3-composer prompt suggestion UI", () => {
           microphoneWarning: null,
           isSupported: true,
           unsupportedMessage: "",
-          stream: null,
+          levels: null,
           failedRecordings: [],
           start: vi.fn(),
           stop: vi.fn(),

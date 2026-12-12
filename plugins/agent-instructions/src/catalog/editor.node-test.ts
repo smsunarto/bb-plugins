@@ -82,7 +82,7 @@ async function setup() {
               filePath: "/x/mcp/SKILL.md",
               manageable: false,
               pluginId: "bb-guide",
-              provider: null,
+              providers: [],
               registrySkillId: null,
               scope: "plugin" as const,
             },
