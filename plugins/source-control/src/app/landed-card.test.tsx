@@ -2,77 +2,34 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { PluginSidebarThread, PluginThreadActionEntry } from "@get-bb/plugin-sdk/app";
+import type { ExperimentalThreadState, PluginThreadActionEntry } from "@get-bb/plugin-sdk/app";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { LandedDirective } from "./landed-card.tsx";
 
 afterEach(cleanup);
 
-function makeSidebarThread(
-  id: string,
-  overrides: Partial<PluginSidebarThread> = {},
-): PluginSidebarThread {
+/** What `experimental_useThread` reports for a thread bb holds; only the fields the card reads matter. */
+function threadState(id: string, overrides: Record<string, unknown> = {}): ExperimentalThreadState {
   return {
-    id,
-    projectId: "proj-1",
-    title: id,
-    titleFallback: null,
-    displayTitle: id,
-    parentThreadId: null,
-    parentNotifications: "auto",
-    lifecycleOwnerThreadId: null,
-    sourceThreadId: null,
-    sectionId: null,
-    originKind: null,
-    originPluginId: null,
-    providerId: "codex",
-    hasPendingInteraction: false,
-    activity: { workflows: 0, backgroundAgents: 0, backgroundCommands: 0, planMode: 0 },
-    indicator: "none",
-    indicatorLabel: null,
-    isUnread: false,
-    isPinned: false,
-    isArchived: false,
-    isHidden: false,
-    environment: null,
-    host: null,
-    status: "idle",
-    runtimeStatus: "idle",
-    queuedWork: "none",
-    pinnedAt: null,
-    pinSortKey: null,
-    archivedAt: null,
-    href: "",
-    createdAt: 100,
-    updatedAt: 100,
-    lastReadAt: 100,
-    latestAttentionAt: 100,
-    experimental_statusChangedAt: 100,
-    experimental_workEnvironmentIds: [],
-    ...overrides,
-  };
-}
-
-function makeStoredThread(id: string, overrides: Record<string, unknown> = {}) {
-  return {
-    id,
-    projectId: "proj-1",
-    parentThreadId: null,
-    parentNotifications: "auto",
-    archivedAt: null,
-    pinnedAt: null,
-    sectionId: null,
-    status: "idle",
-    environmentId: null,
-    originPluginId: null,
-    ...overrides,
+    status: "ready",
+    thread: {
+      id,
+      projectId: "proj-1",
+      parentThreadId: null,
+      archivedAt: null,
+      status: "idle",
+      environmentId: null,
+      originPluginId: null,
+      workEnvironmentIds: [],
+      ...overrides,
+    } as never,
   };
 }
 
 function renderLanded(options: {
   threadId: string;
-  sidebarThreads?: PluginSidebarThread[];
-  storedThread?: Record<string, unknown>;
+  /** What bb reports for the card's thread; omitted → bb has no such thread. */
+  thread?: ExperimentalThreadState;
   archived?: string[];
   /** The server's answer; a merged #42 by default. */
   landed?: unknown;
@@ -89,15 +46,7 @@ function renderLanded(options: {
     {
       experimental_rpcContract: sourceControlContract,
       pluginId: "source-control",
-      sidebarThreads: {
-        status: "ready",
-        threads: options.sidebarThreads ?? [],
-      },
-      sdk: {
-        threads: {
-          get: async () => options.storedThread ?? makeStoredThread(options.threadId),
-        },
-      } as never,
+      threads: options.thread ? { [options.threadId]: options.thread } : {},
       // bb hands the resolver only the thread id.
       threadActions: ({ id }): PluginThreadActionEntry[] => [
         {
@@ -134,12 +83,10 @@ function renderLanded(options: {
 }
 
 describe("LandedCard Settle button", () => {
-  test("disables Settle with the stays-open reason for a root Captain thread in the sidebar", async () => {
+  test("disables Settle with the stays-open reason for a root Captain thread", async () => {
     const slot = renderLanded({
       threadId: "thr_captain",
-      sidebarThreads: [
-        makeSidebarThread("thr_captain", { originPluginId: "captain", parentThreadId: null }),
-      ],
+      thread: threadState("thr_captain", { originPluginId: "captain", parentThreadId: null }),
     });
     await slot.findByText("Landed");
     const button = slot.getByTestId("sc-landed-settle") as HTMLButtonElement;
@@ -147,30 +94,13 @@ describe("LandedCard Settle button", () => {
     expect(slot.getByText("Captain threads stay open")).toBeTruthy();
   });
 
-  test("disables Settle with the stays-open reason for a root Captain thread read from bb", async () => {
-    const slot = renderLanded({
-      threadId: "thr_captain",
-      sidebarThreads: [],
-      storedThread: makeStoredThread("thr_captain", {
-        originPluginId: "captain",
-        parentThreadId: null,
-      }),
-    });
-    await slot.findByText("Captain threads stay open");
-    const button = slot.getByTestId("sc-landed-settle") as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-  });
-
   test.each(["captain", "scott-tasks"] as const)(
-    "offers the normal Settle button for a %s-origin crew child thread in the sidebar",
+    "offers the normal Settle button for a %s-origin crew child thread",
     async (originPluginId) => {
       const archived: string[] = [];
       const slot = renderLanded({
         threadId: "thr_crew",
-        sidebarThreads: [
-          makeSidebarThread("thr_captain", { originPluginId: "captain", parentThreadId: null }),
-          makeSidebarThread("thr_crew", { originPluginId, parentThreadId: "thr_captain" }),
-        ],
+        thread: threadState("thr_crew", { originPluginId, parentThreadId: "thr_captain" }),
         archived,
       });
       await slot.findByText("Landed");
@@ -182,26 +112,20 @@ describe("LandedCard Settle button", () => {
     },
   );
 
-  test.each(["captain", "scott-tasks"] as const)(
-    "offers the normal Settle button for a %s-origin crew child thread read from bb",
-    async (originPluginId) => {
-      const archived: string[] = [];
-      const slot = renderLanded({
-        threadId: "thr_crew",
-        sidebarThreads: [],
-        storedThread: makeStoredThread("thr_crew", {
-          originPluginId,
-          parentThreadId: "thr_captain",
-        }),
-        archived,
-      });
-      const button = (await slot.findByTestId("sc-landed-settle")) as HTMLButtonElement;
-      expect(button.disabled).toBe(false);
-      expect(slot.queryByText("Captain threads stay open")).toBeNull();
-      fireEvent.click(button);
-      await waitFor(() => expect(archived).toEqual(["thr_crew"]));
-    },
-  );
+  test("an archived thread reads Settled, and a thread bb does not have offers no Settle", async () => {
+    const archived = renderLanded({
+      threadId: "thr_a",
+      thread: threadState("thr_a", { archivedAt: 200 }),
+    });
+    await archived.findByText("Landed");
+    const settled = archived.getByRole("button", { name: /Settled/ }) as HTMLButtonElement;
+    expect(settled.disabled).toBe(true);
+    cleanup();
+    const missing = renderLanded({ threadId: "thr_gone" });
+    await missing.findByText("Landed");
+    const settle = missing.getByRole("button", { name: /Settle thread/ }) as HTMLButtonElement;
+    expect(settle.disabled).toBe(true);
+  });
 });
 
 describe("LandedCard failed read", () => {
@@ -209,7 +133,7 @@ describe("LandedCard failed read", () => {
     const archived: string[] = [];
     const slot = renderLanded({
       threadId: "thr_a",
-      sidebarThreads: [makeSidebarThread("thr_a")],
+      thread: threadState("thr_a"),
       archived,
       landed: { ok: false, away: false, message: "No signed-in GitHub account can see acme/api." },
     });
@@ -234,7 +158,7 @@ describe("LandedCard failed read", () => {
       {
         experimental_rpcContract: sourceControlContract,
         pluginId: "source-control",
-        sidebarThreads: { status: "ready", threads: [makeSidebarThread("thr_a")] },
+        threads: { thr_a: threadState("thr_a") },
         rpc: {
           landedCard: () => {
             call += 1;
