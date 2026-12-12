@@ -389,6 +389,8 @@ export function reportFindingsTool(items: ReviewItems) {
   return {
     name: REPORT_FINDINGS,
     ...files.tool(REPORT_FINDINGS),
+    // Antigravity defers unlisted tools behind search; this run exists to call it.
+    experimental_alwaysListed: true,
     presentation: {
       label: { pending: "Reporting review findings", completed: "Reported review findings" },
     },

@@ -970,6 +970,8 @@ export function writeGuideTool(guides: Guides) {
   return {
     name: WRITE_GUIDE,
     ...files.tool(WRITE_GUIDE),
+    // Antigravity defers unlisted tools behind search; this run exists to call it.
+    experimental_alwaysListed: true,
     presentation: {
       label: { pending: "Writing the reading guide", completed: "Wrote the reading guide" },
     },
