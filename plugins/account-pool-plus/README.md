@@ -66,4 +66,7 @@ Fixed on top of upstream's `desktop-v0.52.0` route port (`003f06633c`):
 - A plugin's route token is bound to the plugin's installation (its `installedAt`, read with `getSource` on each use). It stops authenticating and is removed once that plugin is uninstalled or reinstalled, while the pool keeps running, and a route issued after a reinstall replaces it. Upstream removes it only at the next pool start, and keeps it across a reinstall.
 - Startup lists installed plugins only when a plugin route token is stored.
 - Settings offers Rotate only for machine tokens. Upstream also shows it on `plugin-<id>` rows, where `token.rotate` refuses them. A plugin token has no rotation; uninstalling the plugin revokes it.
-- An account recovers when every blocker has cleared: its recovery time is the latest known reset across a usage restriction (such as a Codex spending cap's `individual_limit.reset_at`), refused windows and holds, and unknown when any of them has no reset. That time sets the pool's `Retry-After` and `resets_at`. Upstream answers `Retry-After: 1` with no `resets_at` for a restricted Codex account.
+
+Known upstream issue kept at `desktop-v0.52.0` (`1167184084`, ported as is):
+
+- `hub.ts`: the pool's 429 `Retry-After` and Codex `resets_at` do not reflect restriction or credit recovery. A restricted account counts as reset-unknown, so a Codex spending cap with a known `individual_limit.reset_at` gets `Retry-After: 1` and no `resets_at`.
