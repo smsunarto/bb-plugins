@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { PluginManifest } from "./plugin-package";
+import { publishableWorkspacePlugins, type PluginManifest } from "./plugin-package";
 
 function run(command: string, args: string[], cwd: string): string {
   try {
@@ -68,12 +68,24 @@ export function rebuildPackedFrontend(pluginDir: string): string {
   }
 }
 
+export function selectFrontendDirectories(
+  args: string[],
+  root = resolve(import.meta.dir, ".."),
+): string[] {
+  if (args.length === 1 && args[0] === "--all") {
+    return publishableWorkspacePlugins(root)
+      .filter((plugin) => Boolean(plugin.manifest.bb?.app))
+      .map((plugin) => plugin.dir);
+  }
+  if (args.length === 0 || args.some((arg) => arg.startsWith("--"))) {
+    throw new Error("Usage: bun scripts/plugin-frontend-check.ts --all | <plugin-directory> [...]");
+  }
+  return args.map((path) => resolve(path));
+}
+
 if (import.meta.main) {
   const selected = process.argv.slice(2);
-  if (selected.length === 0) {
-    throw new Error("Usage: bun scripts/plugin-frontend-check.ts <plugin-directory> [...]");
-  }
-  const plugins = selected.map((path) => resolve(path));
+  const plugins = selectFrontendDirectories(selected);
   for (const dir of plugins) {
     const bundle = rebuildPackedFrontend(dir);
     console.log(

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { subscribeRouteChange } from "@/lib/route.ts";
-import { hasLocalAnnotations, startAnnotationToolbar, type ToolbarView } from "@/lib/toolbar.ts";
+import { subscribeRouteChange } from "../lib/route.ts";
+import { hasLocalAnnotations, startAnnotationToolbar, type ToolbarView } from "../lib/toolbar.ts";
 import { Agentation } from "../vendor/agentation/dist/index.mjs";
 import {
   activateFeedbackMode,
@@ -9,7 +9,7 @@ import {
   feedbackModeLauncher,
   setFeedbackModeActive,
   subscribeFeedbackMode,
-} from "@/lib/feedback-mode.ts";
+} from "../lib/feedback-mode.ts";
 
 function currentRouteHasAnnotations(): boolean {
   if (typeof window === "undefined") return false;

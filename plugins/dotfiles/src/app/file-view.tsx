@@ -16,7 +16,7 @@ import {
 import type { RepoPath } from "./route.ts";
 import { useTasks, type TaskHost, type Tasks } from "./tasks.ts";
 import { useFileEditor, type ReadyFileEditor } from "./use-file-editor.ts";
-import { WorkingFileEditor } from "./working-file-editor.tsx";
+import { deferredEditor } from "@bb-plugins/markdown-editor/deferred-editor";
 
 export interface FileViewProps {
   /** The machine the file is read from and saved to. */
@@ -281,3 +281,7 @@ function useSplitWhenWide(element: { readonly current: HTMLElement | null }): "s
   }, [element]);
   return layout;
 }
+
+const WorkingFileEditor = deferredEditor(() =>
+  import("./working-file-editor.tsx").then((module) => module.WorkingFileEditor),
+);

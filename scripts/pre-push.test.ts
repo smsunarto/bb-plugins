@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { affected, pushedFiles, readWorkspaces, type Workspace } from "./pre-push";
+import { changedFiles, pushedFiles } from "./pre-push";
+import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 const workspace = (name: string, dir: string, deps: string[] = []): Workspace => ({
   name,
@@ -41,7 +42,7 @@ test("a change outside any package checks everything", () => {
 
 test("the real workspace graph links plugins to the shared packages they import", () => {
   const real = readWorkspaces(process.cwd());
-  const scope = affected(["packages/ui/package.json"], real);
+  const scope = affected(["packages/ui/src/button.tsx"], real);
   expect(scope).not.toBe("all");
   expect(scope).toContain("@smsunarto/bb-plugin-genui");
   expect(scope).not.toContain("@bb-plugins/instructions");
@@ -50,4 +51,10 @@ test("the real workspace graph links plugins to the shared packages they import"
 test("a hook run without git's ref lines checks everything", () => {
   expect(pushedFiles("")).toBe("all");
   expect(pushedFiles("\n")).toBe("all");
+});
+
+test("a removed input widens checks even when another file changed", () => {
+  const changes = "M\0plugins/x/file with spaces.ts\0A\0plugins/x/new.ts\0";
+  expect(changedFiles(changes)).toEqual(["plugins/x/file with spaces.ts", "plugins/x/new.ts"]);
+  expect(changedFiles(changes + "D\0plugins/x/old.ts\0")).toBe("all");
 });

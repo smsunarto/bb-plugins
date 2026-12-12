@@ -106,9 +106,14 @@ jobs:
           package_name="$(node -p "require('./$RELEASE_PATH/package.json').name")"
           bun run --filter "$package_name" build
 
-      - name: Verify packed GTD Sidebar before publishing
-        if: ${{ matrix.path == 'plugins/gtd-sidebar' }}
-        run: bun scripts/plugin-frontend-check.ts plugins/gtd-sidebar
+      - name: Verify packed frontend before publishing
+        env:
+          RELEASE_PATH: ${{ matrix.path }}
+        run: |
+          frontend=$(node -p 'Boolean(require("./" + process.env.RELEASE_PATH + "/package.json").bb?.app)')
+          if [[ "$frontend" == true ]]; then
+            bun scripts/plugin-frontend-check.ts "$RELEASE_PATH"
+          fi
 
       - name: Upload plugin source maps
         if: ${{ contains(fromJSON('["plugins/dotfiles"]'), matrix.path) }}

@@ -1,4 +1,4 @@
-import { MarkdownEditor } from "@bb-plugins/markdown-editor";
+import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import { useId, useState } from "react";
 import {
   experimental_PermissionModePicker as PermissionModePicker,

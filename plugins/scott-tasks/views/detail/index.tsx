@@ -22,7 +22,7 @@ import {
 } from "../../shell/data.js";
 import { attachmentsQuery, tasksKeys } from "../../shell/query.js";
 import { useTasksNavigation } from "../../shell/routes.js";
-import { TasksEditor } from "../../editor/tasks-editor.js";
+import { TasksEditor } from "../../editor/deferred-tasks-editor.js";
 import { TaskActivity, TaskCommentComposer } from "../activity/task-activity.js";
 import { AttachmentsGrid, uploadAttachment } from "./attachments.js";
 import { createDescriptionSaver, type DescriptionSaver } from "./description-save.js";

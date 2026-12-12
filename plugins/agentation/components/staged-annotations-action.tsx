@@ -34,10 +34,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover"
 import { Separator } from "@bb-plugins/ui/separator";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 import { Icon } from "@bb-plugins/ui/icon";
-import type { StoredAnnotation } from "@/lib/afs.ts";
-import { FEEDBACK_ICON, MENTION_ICON } from "@/lib/icons.ts";
+import type { StoredAnnotation } from "../lib/afs.ts";
+import { FEEDBACK_ICON, MENTION_ICON } from "../lib/icons.ts";
 import {
   ANNOTATION_MENTION_PROVIDER,
   annotationMentionItemId,
@@ -46,9 +46,9 @@ import {
   annotationSourceLabel,
   withoutAnnotationMentions,
   type AnnotationMentionLabelParts,
-} from "@/lib/staging-display.ts";
-import { broadcastType, sharedRequest } from "@/lib/shared-request.ts";
-import type { rpcContract } from "@/server.ts";
+} from "../lib/staging-display.ts";
+import { broadcastType, sharedRequest } from "../lib/shared-request.ts";
+import type { rpcContract } from "../server.ts";
 
 type Batch =
   | { kind: "loading" }

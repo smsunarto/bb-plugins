@@ -283,7 +283,7 @@ async function renderComposerWithTask(options?: { body?: string; holdSend?: bool
     <CommentComposer taskId={task.id} notificationTarget={{ kind: "ready", title: "Worker" }} />,
   );
   if (options?.body !== undefined) {
-    fireEvent.change(screen.getByRole("textbox", { name: "Comment body" }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Comment body" }), {
       target: { value: options.body },
     });
   }

@@ -1,4 +1,4 @@
-import { MarkdownEditor } from "@bb-plugins/markdown-editor";
+import { MarkdownEditor } from "@bb-plugins/markdown-editor/deferred";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
@@ -281,7 +281,7 @@ function EditorHeader(props: {
                 type="button"
                 variant="link"
                 size="sm"
-                className="h-auto p-0 text-xs"
+                className="h-auto p-0 text-xs max-md:min-h-11 max-md:min-w-11"
                 disabled={readOnly}
                 onClick={() => setRenaming(true)}
               >

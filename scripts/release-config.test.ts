@@ -120,3 +120,16 @@ test("no private package reaches npm publish", () => {
   expect(options.length).toBeGreaterThan(0);
   expect(npmPublishPaths(ROOT, options)).toEqual(options);
 });
+
+test("release checks the selected frontend before either publish", () => {
+  const workflow = readFileSync(`${ROOT}/.github/workflows/release.yaml`, "utf8");
+  const check = workflow.indexOf("- name: Verify packed frontend before publishing");
+  expect(check).toBeGreaterThan(0);
+  const step = workflow.slice(check, workflow.indexOf("- name:", check + 8));
+  expect(step).toContain("RELEASE_PATH: ${{ matrix.path }}");
+  expect(step).toContain('process.env.RELEASE_PATH + "/package.json").bb?.app');
+  expect(step).toContain('bun scripts/plugin-frontend-check.ts "$RELEASE_PATH"');
+  expect(step).not.toContain("if: ${{ matrix.path");
+  expect(check).toBeLessThan(workflow.indexOf("- name: Publish package"));
+  expect(check).toBeLessThan(workflow.indexOf("- name: Publish unscoped plugin package"));
+});

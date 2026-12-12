@@ -8,7 +8,9 @@
     "./engine": "./src/engine.ts",
     "./markdown-blocks": "./src/markdown-blocks.ts",
     "./raw-html": "./src/raw-html.ts",
-    "./editor.css": "./src/editor.css"
+    "./editor.css": "./src/editor.css",
+    "./deferred-editor": "./src/deferred-editor.tsx",
+    "./deferred": "./src/deferred.tsx"
   },
   "dependencies": {
     "@bb-plugins/ui": "workspace:*",
