@@ -370,43 +370,6 @@ describe("mountLinkHints", () => {
     controller.abort();
   });
 
-  // workaround:vimium/palette-search-shortcuts begin
-  test("bare keys typed into bb's palette search never reach its shortcut handler", () => {
-    const controller = newController();
-    const dispose = mountLinkHints(contextWith(controller.signal));
-
-    document.body.innerHTML =
-      '<div role="dialog" id="palette"><input aria-label="Search commands"></div>' +
-      '<div role="dialog" id="threads"><input aria-label="Search threads"></div>' +
-      '<div role="dialog" id="other"><input aria-label="Name"></div>';
-    const reached: string[] = [];
-    for (const dialog of document.querySelectorAll('[role="dialog"]')) {
-      dialog.addEventListener("keydown", (event) => {
-        reached.push(`${dialog.id}:${(event as KeyboardEvent).key}`);
-      });
-    }
-    const input = (id: string) => document.querySelector(`#${id} input`) as HTMLElement;
-
-    // Not default-prevented, so the character still lands in the field.
-    expect(pressKey("h", input("palette"))).toBe(true);
-    expect(pressKey("n", input("threads"))).toBe(true);
-    expect(reached).toEqual([]);
-
-    // Chords, keys that type nothing, and other dialogs' fields still propagate.
-    pressKey("k", input("palette"), { ctrlKey: true });
-    pressKey("F8", input("palette"));
-    pressKey("ArrowDown", input("threads"));
-    pressKey("h", input("other"));
-    expect(reached).toEqual(["palette:k", "palette:F8", "threads:ArrowDown", "other:h"]);
-
-    void dispose();
-    controller.abort();
-    reached.length = 0;
-    pressKey("h", input("palette"));
-    expect(reached).toEqual(["palette:h"]);
-  });
-  // workaround:vimium/palette-search-shortcuts end
-
   test("keys typed into a field inside a shadow root stay with the field", () => {
     const controller = newController();
     const dispose = mountLinkHints(contextWith(controller.signal));
@@ -1332,6 +1295,220 @@ describe("mountLinkHints", () => {
 
     void dispose();
     controller.abort();
+  });
+
+  // bb lazy-loads the palette (#9247). Its dialog chunk opens the newest
+  // pending request once it loads, and its body chunk's placeholder already
+  // shows the search field but no actions. Picking Search threads switches the
+  // same dialog to threads mode.
+  function installLazyPalette(signal: AbortSignal) {
+    let dialogLoaded = false;
+    let bodyLoaded = false;
+    let requested = false;
+    let dialog: HTMLElement | null = null;
+    let paletteRequests = 0;
+    let searchOpens = 0;
+    const addOption = (into: HTMLElement): void => {
+      const option = document.createElement("div");
+      option.setAttribute("role", "option");
+      option.setAttribute("data-palette-action-kind", "drill-in");
+      option.textContent = "Search threads…";
+      option.addEventListener("click", () => {
+        searchOpens += 1;
+        into.querySelector("input")?.setAttribute("aria-label", "Search threads");
+        option.remove();
+      });
+      into.appendChild(option);
+      giveRect(option, 10, 10);
+    };
+    const mount = (): void => {
+      dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      dialog.innerHTML = '<input aria-label="Search commands" />';
+      document.body.appendChild(dialog);
+      if (bodyLoaded) addOption(dialog);
+    };
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "k" || (!event.metaKey && !event.ctrlKey)) return;
+        event.preventDefault();
+        paletteRequests += 1;
+        if (!dialogLoaded) requested = true;
+        else if (dialog === null) mount();
+      },
+      { signal },
+    );
+    return {
+      loadDialog: (): void => {
+        dialogLoaded = true;
+        if (requested && dialog === null) mount();
+      },
+      loadBody: (): void => {
+        bodyLoaded = true;
+        if (dialog !== null) addOption(dialog);
+      },
+      /** The user closes the palette, or reopens it from a palette button. */
+      close: (): void => {
+        dialog?.remove();
+        dialog = null;
+      },
+      open: (): void => {
+        if (dialog === null) mount();
+      },
+      paletteRequests: () => paletteRequests,
+      searchOpens: () => searchOpens,
+    };
+  }
+
+  test("s waits for a cold palette's Search threads action instead of leaving the palette in commands", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(1000);
+    palette.loadDialog();
+    await wait(2000);
+    expect(document.querySelector('[role="dialog"] input')).not.toBeNull();
+    expect(palette.searchOpens()).toBe(0);
+
+    palette.loadBody();
+    await wait(100);
+    expect(palette.searchOpens()).toBe(1);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("s leaves a palette alone once the user closes the one it opened, even reopened at once", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    palette.loadDialog();
+    await wait(500);
+    // Closed and reopened between two polls: a different dialog.
+    palette.close();
+    palette.open();
+    palette.loadBody();
+    await wait(500);
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a repeated s joins the waiting request, so a later palette stays the user's", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(20);
+    expect(pressKey("s")).toBe(false);
+    expect(palette.paletteRequests()).toBe(1);
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(100);
+    expect(palette.searchOpens()).toBe(1);
+
+    palette.close();
+    palette.open();
+    await wait(500);
+    expect(palette.searchOpens()).toBe(1);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a Quick palette shortcut before the palette loads replaces a waiting s", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(900);
+    pressKey("k", document.body, { ctrlKey: true });
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(500);
+    expect(
+      document.querySelector('[role="dialog"] input[aria-label="Search commands"]'),
+    ).not.toBeNull();
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a poll that runs late, past the deadline, does not drill in", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    palette.loadDialog();
+    await wait(100);
+    // The main thread stalls: the clock moves, the pending timer has not fired.
+    jest.setSystemTime(Date.now() + 10_250);
+    palette.loadBody();
+    await wait(100);
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("an s after an expired request's deadline starts a new request", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(100);
+    // The renderer stalls past the deadline; another s arrives before the old timer fires.
+    jest.setSystemTime(Date.now() + 11_000);
+    expect(pressKey("s")).toBe(false);
+    expect(palette.paletteRequests()).toBe(2);
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(100);
+    expect(palette.searchOpens()).toBe(1);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("a Shift shortcut, such as Shift+E for undo archive, cancels a waiting s", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    const palette = installLazyPalette(controller.signal);
+
+    expect(pressKey("s")).toBe(false);
+    await wait(100);
+    pressKey("E", document.body, { shiftKey: true });
+    palette.loadDialog();
+    palette.loadBody();
+    await wait(500);
+    expect(palette.searchOpens()).toBe(0);
+
+    void dispose();
+    controller.abort();
+  });
+
+  test("unmounting cancels the Search threads request it started", async () => {
+    const controller = newController();
+    const dispose = mountLinkHints(contextWith(controller.signal));
+    installLazyPalette(controller.signal);
+    const timersBefore = jest.getTimerCount();
+
+    expect(pressKey("s")).toBe(false);
+    expect(jest.getTimerCount()).toBe(timersBefore + 1);
+    void dispose();
+    controller.abort();
+    expect(jest.getTimerCount()).toBe(timersBefore);
   });
 });
 
