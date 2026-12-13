@@ -96,7 +96,12 @@ test("StripShip resets status when switching from thread A to thread B", async (
     },
   );
 
-  fireEvent.click(await slot.findByTestId("sc-strip-ship"));
+  const ship = await slot.findByTestId("sc-strip-ship");
+  // workaround:source-control/strip-action-margin begin
+  // The wrapper composer-strip.css keys on to sit beside bb's own pull request action.
+  expect(ship.parentElement?.classList.contains("sc-strip-actions")).toBe(true);
+  // workaround:source-control/strip-action-margin end
+  fireEvent.click(ship);
   await waitFor(() => expect(slot.getByText("Thread A failed")).toBeTruthy());
 
   // Switch to thread B: Thread A's failure must not leak onto Thread B.

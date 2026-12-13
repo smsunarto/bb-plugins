@@ -142,6 +142,23 @@
         "bun test scripts/prompt-banner-contract.test.ts"
       ],
       "verify": "Run on every bb version change, whatever the probe reports: the probe proves only that bb's bundle still renders the shell with the stack grid as its direct child, the PromptStackCard section, the four labels, and the needs-input markers. On a test instance with live's plugins, open a thread with a running background command and a working child, and one with a running background agent: neither card shows after load, and the composer sits where it does in a thread with neither. Give a child a pending question and another a pending permission: the parent's Active child threads card shows collapsed, expanded, and with the question open. The Captain banner, thread context, queued messages, and the parent's own question cards still show. If anything differs, recapture the stacks into scripts/fixtures/bb-0.51-prompt-stack and update hidden-prompt-stack-cards.css."
+    },
+    {
+      "id": "source-control/strip-action-margin",
+      "defect": "bb's composer context strip renders every segment's action as a direct child of one flex row, with no right-aligned group. bb's pull request segment pushes its action wrapper right with ml-auto, and so does Source Control's, so with both present the free space splits between the two auto margins and Merge or Mark ready floats mid-row, away from Ship it.",
+      "verifiedOn": "0.52.0",
+      "files": [
+        "plugins/source-control/src/app/composer-strip.css",
+        "plugins/source-control/src/app/styles.d.ts"
+      ],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": [
+        "cd plugins/source-control && bun run typecheck && bunx vitest run src/app/composer-strip.test.tsx"
+      ],
+      "verify": "In banner layout (thread column under about 1072px wide), show bb's pull request Merge and Source Control's Ship it together: they sit side by side at the strip's right edge with no gap between them beyond bb's own inset."
     }
   ]
 }

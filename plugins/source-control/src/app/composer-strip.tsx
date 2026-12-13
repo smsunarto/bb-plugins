@@ -30,6 +30,9 @@ import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
+// workaround:source-control/strip-action-margin begin
+import "./composer-strip.css";
+// workaround:source-control/strip-action-margin end
 
 /** bb's own changed-files segment, which already counts uncommitted files. */
 const CHANGED_FILES_SEGMENT = "bb--git/changed-files";
@@ -130,9 +133,31 @@ const STACKED =
   "@max-[34rem]/promptbox-shell:flex-col @max-[34rem]/promptbox-shell:items-start @max-[34rem]/promptbox-shell:gap-0 @max-[34rem]/promptbox-shell:py-1";
 /** Under a finger on a phone, the lead reads at the composer's size. */
 const LEAD_TOUCH = "max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:leading-[18px]";
-/** A strip button: 36px visually with a 44px hit box under a finger on a phone. */
+/**
+ * A strip button: bb's own strip actions' height and radius (its pull request
+ * segment's Merge and Mark ready), so the two line up side by side; 36px
+ * visually with a 44px hit box under a finger on a phone.
+ */
 const STRIP_BUTTON =
-  "relative max-md:pointer-coarse:h-9 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1";
+  "relative h-5.5 shrink-0 rounded max-md:pointer-coarse:h-9 max-md:pointer-coarse:min-w-11 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-[13px] max-md:pointer-coarse:after:absolute max-md:pointer-coarse:after:inset-x-0 max-md:pointer-coarse:after:-inset-y-1";
+/**
+ * The strip's actions: right-aligned, with the end inset bb gives its own
+ * strip actions. `sc-strip-actions` lets one sit beside bb's pull request
+ * action instead of splitting the row's free space with it (composer-strip.css).
+ */
+const STRIP_ACTIONS = cx(
+  "ml-auto items-center gap-2 pr-2",
+  // workaround:source-control/strip-action-margin begin
+  "sc-strip-actions",
+  // workaround:source-control/strip-action-margin end
+);
+/**
+ * The button never shrinks. With a message beside it, a grid whose message
+ * column may shrink to nothing: in a narrow strip the message truncates
+ * (its full text in its title) before the button leaves the row.
+ */
+const stripActions = (message: boolean) =>
+  cx(STRIP_ACTIONS, message ? "grid grid-cols-[minmax(0,auto)_max-content]" : "flex shrink-0");
 
 export function StripSummary({
   threadId,
@@ -192,6 +217,7 @@ export function StripSummary({
                   part.tone,
                   part.branch ? "min-w-0 truncate" : hasBranch ? "shrink-0" : "min-w-0 truncate",
                 )}
+                title={part.text}
               >
                 {part.text}
               </span>
@@ -235,8 +261,8 @@ function StripMessage({ text, failed = true }: { text: string | null; failed?: b
     <output
       className={cx(
         "max-w-60 truncate text-xs leading-4",
-        // Stacked, it wraps to two lines in a narrow column beside the button.
-        "@max-[34rem]/promptbox-shell:line-clamp-2 @max-[34rem]/promptbox-shell:max-w-32 @max-[34rem]/promptbox-shell:whitespace-normal",
+        // Stacked, a narrow column beside the button; still one line, full text in the title.
+        "@max-[34rem]/promptbox-shell:max-w-32",
         failed ? "text-warning" : "text-muted-foreground",
       )}
       title={text}
@@ -293,7 +319,7 @@ function useStripShip(threadId: string) {
 function StripShip({ threadId }: { threadId: string }) {
   const ship = useStripShip(threadId);
   return (
-    <span data-bb-plugin="source-control" className="ml-auto flex shrink-0 items-center gap-2">
+    <span data-bb-plugin="source-control" className={stripActions(!!ship.sent)}>
       <StripMessage text={ship.sent?.text ?? null} failed={ship.sent?.failed} />
       <Button
         type="button"
@@ -316,7 +342,7 @@ function StripMarkReady({ threadId, summary }: { threadId: string; summary: Chan
   const draft = usePullRequestActions(threadId, summary.pullRequest ?? null);
   if (!draft.toggle) return null;
   return (
-    <span data-bb-plugin="source-control" className="ml-auto flex shrink-0 items-center gap-2">
+    <span data-bb-plugin="source-control" className={stripActions(!!draft.message)}>
       <StripMessage text={draft.message} />
       <Button
         type="button"
