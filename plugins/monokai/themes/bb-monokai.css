@@ -3334,6 +3334,19 @@ diffs-container {
   font-weight: 500;
 }
 
+/* bb adds Show more beside overflowing titles, except while loading.
+ * Until that control exists, clip at the start to keep the PR number.
+ * The directional marks keep punctuation with the text. */
+.dark [data-sonner-toast].bb-app-toast [data-testid="app-toast-title"]:only-child {
+  direction: rtl;
+  text-align: left;
+
+  &::before,
+  &::after {
+    content: "\200e";
+  }
+}
+
 /* Sonner wraps bb's card in data-content and data-title. Keep both
  * wrappers transparent and apply the toast tier only to the host card. */
 .dark [data-sonner-toast].bb-app-toast > div:not([data-content]),
@@ -3397,23 +3410,33 @@ diffs-container {
     color: var(--muted-foreground);
   }
 
-  /* Under a finger, toast actions and Dismiss keep their compact 28px look but
-   * take at least the 44px hit area Apple's HIG asks for, through a centred
-   * pseudo-element the button owns, so taps just outside still land. */
+  /* Show more and the next action can be only 2px apart. Extend the
+   * first hit area upwards and the action downwards, keeping both clear
+   * of the other without changing the visible layout. */
   @media (pointer: coarse) {
-    & > div > div:nth-child(2) > div:nth-child(2) > div > button:not([data-testid="app-toast-description"] + button),
+    & > div > div > div > div > button,
     & button[aria-label="Dismiss notification"] {
       position: relative;
+
+      &::after {
+        content: "";
+        position: absolute;
+        top: -2px;
+        left: 50%;
+        width: max(100%, 44px);
+        height: max(100%, 44px);
+        transform: translateX(-50%);
+      }
     }
 
-    & > div > div:nth-child(2) > div:nth-child(2) > div > button:not([data-testid="app-toast-description"] + button)::after,
+    & [data-testid="app-toast-title"] + button::after,
+    & [data-testid="app-toast-description"] + button::after {
+      top: auto;
+      bottom: 0;
+    }
+
     & button[aria-label="Dismiss notification"]::after {
-      content: "";
-      position: absolute;
       top: 50%;
-      left: 50%;
-      width: max(100%, 44px);
-      height: max(100%, 44px);
       transform: translate(-50%, -50%);
     }
   }
