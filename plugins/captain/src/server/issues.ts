@@ -387,8 +387,8 @@ export function createIssues(deps: IssuesDeps) {
       boundAt.set(bindingKey(binding.threadId, binding.taskId), ++binds);
     },
     /** Carry what Tasks records for these threads into the tables. Throws `TasksError`. */
-    async carryCrew(threadIds: readonly string[]): Promise<void> {
-      await sync(threadIds);
+    async carryCrew(threadIds: readonly string[], captainId?: string): Promise<void> {
+      await sync(threadIds, undefined, undefined, captainId);
     },
     /**
      * The crew rows of `threadIds`: one Tasks sync, then Captain's tables. Takes
@@ -405,7 +405,14 @@ export function createIssues(deps: IssuesDeps) {
       const { rows, bindings } =
         changedSince === undefined
           ? read
-          : await withVerdictChanges(deps.store, sync, threadIds, changedSince, read, signal);
+          : await withVerdictChanges(
+              deps.store,
+              (ids, since, abort) => sync(ids, since, abort, captainId),
+              threadIds,
+              changedSince,
+              read,
+              signal,
+            );
       const facts = new Map<string, TaskFacts>();
       for (const row of rows) facts.set(row.task.id, factsOf(row));
       return join(deps.store, threadIds, bindings, facts);

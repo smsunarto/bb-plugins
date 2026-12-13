@@ -512,7 +512,7 @@ export async function attachKnownThread(
     if (signal?.aborted) throw error;
     if (!(error instanceof TasksError) || !error.timedOut) throw error;
     const rows = await deps.issues
-      .read([threadId], undefined, signal)
+      .read([threadId], undefined, signal, binding.captainId)
       .catch((snapshotError: unknown) => {
         if (signal?.aborted) throw snapshotError;
         return null;

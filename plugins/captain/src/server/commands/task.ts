@@ -191,7 +191,12 @@ export function taskShowCommand(deps: CommandDeps) {
               // the stored reports with a warning rather than refusing the read.
               tasks
                 .taskThreads(task.id)
-                .then((threads) => deps.issues.carryCrew(threads.map((thread) => thread.threadId)))
+                .then((threads) =>
+                  deps.issues.carryCrew(
+                    threads.map((thread) => thread.threadId),
+                    captain.threadId,
+                  ),
+                )
                 .catch((error: unknown) => {
                   if (!(error instanceof TasksError)) throw error;
                   notes.push(`warning: reports not synced: ${error.message}`);

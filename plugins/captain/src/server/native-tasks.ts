@@ -1,6 +1,12 @@
+import { mapLimit } from "./deadline.ts";
 import { randomUUID } from "node:crypto";
 import { pause, projectId, unwrap, type Scope, type Bindings } from "./native-bindings.ts";
-import { OPEN_STATUSES, type TasksClient, type TasksTask } from "./tasks-client.ts";
+import {
+  SNAPSHOT_MAX_THREADS,
+  OPEN_STATUSES,
+  type TasksClient,
+  type TasksTask,
+} from "./tasks-client.ts";
 import { collectEvidence, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { Store } from "./store.ts";
@@ -92,9 +98,17 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
       },
       async getTaskByKey(taskKey) {
         if (!/^[A-Z][A-Z0-9]{0,6}-[1-9][0-9]*$/u.test(taskKey)) pause("invalid native issue key");
-        const scope = one(scopes().filter((s) => s.repo.linearTeamKey === taskKey.split("-")[0]));
+        const prefix = taskKey.split("-")[0];
+        const match = (s: Scope) => s.repo.linearTeamKey === prefix;
+        const bound = scopes();
+        let candidates = bound.filter(match);
+        if (!candidates.length) {
+          await Promise.allSettled(bound.map(bindings.refreshKey));
+          candidates = scopes().filter(match);
+        }
+        const scope = one(candidates);
         const { organizationId, teamId } = await bindings.validate(scope);
-        if (bindings.current(scope).linearTeamKey !== taskKey.split("-")[0])
+        if (bindings.current(scope).linearTeamKey !== prefix)
           pause("team renamed; use its current key");
         const result = await client.getTaskByKey(
           contract.getTaskByKey.input.parse({
@@ -247,11 +261,23 @@ export function nativeTasks(client: TasksClientV2, bindings: Bindings, store: St
     };
     async function nativeCrew(threadIds: readonly string[], signal?: AbortSignal) {
       if (!threadIds.length) return { rows: [], complete: true };
+      signal?.throwIfAborted();
+      const ids = [...new Set(threadIds)];
+      const batches: string[][] = [];
+      for (let start = 0; start < ids.length; start += SNAPSHOT_MAX_THREADS)
+        batches.push(ids.slice(start, start + SNAPSHOT_MAX_THREADS));
       const groups = await Promise.allSettled(
         scopes().map(async (scope) => {
           const { organizationId, teamId } = await bindings.validate(scope);
-          const links = await rows("crewSnapshot", { organizationId, teamId, threadIds }, signal);
-          return links.map((row) => ({
+          // Only publish a team after every batch succeeds. A missing batch cannot prove detachment.
+          const pages = await mapLimit(
+            batches,
+            1,
+            (batch) => rows("crewSnapshot", { organizationId, teamId, threadIds: batch }, signal),
+            signal,
+          );
+          signal?.throwIfAborted();
+          return pages.flat().map((row) => ({
             threadId: row.threadId,
             liveStatus: row.liveStatus,
             attachedAt: row.attachedAt,

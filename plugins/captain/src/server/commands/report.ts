@@ -11,7 +11,7 @@ import {
   wakeLine,
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
-import { TasksError, type TasksTask } from "../tasks-client.ts";
+import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
 import { JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 
 /** Files stay on `bb tasks`, which uploads them on the caller's machine. */
@@ -58,7 +58,9 @@ async function boundCrew(
     throw refuse(`${threadId} works on ${task.key} for another Captain (${owner})`);
   }
   // Attached crew stay crew while the task still lists them; crew not yet attached count too.
-  const attached = await tasksOrRefuse(() => deps.tasks.taskThreads(task.id));
+  const attached = await tasksOrRefuse(() =>
+    tasksFor(deps.tasks, captain.threadId).taskThreads(task.id),
+  );
   const row = attached.find((entry) => entry.threadId === threadId);
   if (row === undefined && !(role !== null && role.attachedAt === null)) {
     throw refuse(`${threadId} was detached from ${task.key}`);
@@ -69,12 +71,13 @@ async function boundCrew(
 /** Post the body to the task as the crew thread, as `bb tasks comment` does from it. */
 async function postComment(
   deps: CommandDeps,
+  captainId: string,
   task: TasksTask,
   threadId: string,
   body: string,
 ): Promise<string> {
   try {
-    const { id } = await deps.tasks.createComment({
+    const { id } = await tasksFor(deps.tasks, captainId).createComment({
       taskId: task.id,
       body,
       author: `agent (${threadId})`,
@@ -141,7 +144,7 @@ export function reportCommand(deps: CommandDeps) {
           if (body.trim() === "") {
             refuseWith("the report is blank", "pass the report's text");
           }
-          const commentId = await postComment(deps, task, threadId, body);
+          const commentId = await postComment(deps, captain.threadId, task, threadId, body);
           const firstLine = reportFirstLine(body);
           const report = deps.store.postReport({
             threadId,
@@ -208,12 +211,17 @@ export function milestoneCommand(deps: CommandDeps) {
     run(input, ctx) {
       const json = input.options.json;
       return guard("captain milestone", json, async () => {
-        const { threadId, task } = await boundCrew(deps, ctx, input.positionals.task, MILESTONE);
+        const { threadId, captain, task } = await boundCrew(
+          deps,
+          ctx,
+          input.positionals.task,
+          MILESTONE,
+        );
         const body = input.options.body;
         if (body.trim() === "") {
           refuseWith("the milestone is blank", "pass --body with one line");
         }
-        const commentId = await postComment(deps, task, threadId, body);
+        const commentId = await postComment(deps, captain.threadId, task, threadId, body);
         // A milestone changes no read: crew and task reads count notifying reports only.
         deps.store.postReport({
           threadId,

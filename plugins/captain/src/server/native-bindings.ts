@@ -148,6 +148,19 @@ export function bindings(
     pending.set(key, read);
     return read;
   }
+  async function granted(scope: Scope) {
+    const { bbProjectId, linearOrganizationId, linearTeamId } = current(scope);
+    const { items, mapping } = await teams(bbProjectId);
+    const team = items.find(
+      (t) => t.teamId === linearTeamId && t.organizationId === linearOrganizationId,
+    );
+    if (!team) pause("grant lost for " + bbProjectId);
+    return { team, mapping };
+  }
+  async function refreshKey(scope: Scope) {
+    const { team } = await granted(scope);
+    refresh(scope, team.key);
+  }
   async function check(scope: Scope) {
     const {
       bbProjectId,
@@ -155,9 +168,7 @@ export function bindings(
       linearTeamId: teamId,
     } = current(scope);
     if (!teamId || !organizationId) pause(bbProjectId + " is unbound");
-    const { items, mapping } = await teams(bbProjectId);
-    const team = items.find((t) => t.teamId === teamId && t.organizationId === organizationId);
-    if (!team) pause("grant lost for " + bbProjectId);
+    const { team, mapping } = await granted(scope);
     if (mapping?.kind === "ambiguous" || (mapping?.kind === "mapped" && mapping.teamId !== teamId))
       pause(
         "projectMap conflict for " +
@@ -182,6 +193,6 @@ export function bindings(
       mapRevision: map.mapRevision,
     };
   }
-  return { plan, validate, refresh, current, isCurrent };
+  return { plan, validate, refresh, refreshKey, current, isCurrent };
 }
 export type Bindings = ReturnType<typeof bindings>;
