@@ -884,7 +884,9 @@ describe("in-progress phone row layout", () => {
   beforeAll(async () => {
     listHtml = await renderList(IP_TASKS);
     longKeyHtml = await renderList(LONG_KEY_TASKS);
-    listCss = (await compileCss(listHtml + longKeyHtml)) + CONTROLS_CSS;
+    listCss =
+      (await compileCss(listHtml + longKeyHtml)) +
+      readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
   }, 120_000);
 
   const measureRows = (width: number, list = listHtml, touch = true) =>

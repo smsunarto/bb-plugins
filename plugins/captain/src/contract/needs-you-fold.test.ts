@@ -1,20 +1,9 @@
 import { expect, test } from "vitest";
 import { foldNeedsYou, NEEDS_YOU_CAP, type QueueItem } from "./queue.ts";
+import { makeAsk } from "../../test/app-fixtures.ts";
 
-const ask = (id: string, askKind: "decision" | "ship" = "decision"): QueueItem => ({
-  kind: "ask",
-  key: `ask:${id}`,
-  id,
-  askKind,
-  text: id,
-  detail: "",
-  options: [],
-  task: null,
-  since: 0,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-});
+const ask = (id: string, askKind: "decision" | "ship" = "decision"): QueueItem =>
+  makeAsk({ id, askKind, since: 0 });
 const keys = (items: readonly QueueItem[]) => items.map((item) => item.key);
 const asks = (count: number) => Array.from({ length: count }, (_, i) => ask(`a${i + 1}`));
 

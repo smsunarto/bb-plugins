@@ -6,58 +6,18 @@ import {
   NOTE_SEEN_TTL_MS,
   NOTE_TAB_LIMIT,
   NOTE_TTL_MS,
-  noteExpiresAt,
   orderQueue,
   type AskItem,
   type AskKind,
-  type NoteItem,
   type NoteKind,
   type QueueItem,
 } from "./queue.ts";
+import { makeAsk, makeNote } from "../../test/app-fixtures.ts";
 
-const ask = (
-  id: string,
-  askKind: AskKind,
-  since: number,
-  extra: Partial<AskItem> = {},
-): AskItem => ({
-  kind: "ask",
-  key: `ask:${id}`,
-  id,
-  askKind,
-  text: id,
-  detail: "",
-  options: ["A", "B"],
-  task: null,
-  since,
-  answer: null,
-  snoozedUntil: null,
-  skipOrder: null,
-  ...extra,
-});
-
-const note = (
-  id: string,
-  noteKind: NoteKind,
-  since: number,
-  seenAt: number | null = null,
-): NoteItem => ({
-  kind: "note",
-  key: `note:${id}`,
-  id,
-  noteKind,
-  text: id,
-  detail: "",
-  task: null,
-  since,
-  messageSeq: null,
-  captainProjectId: null,
-  seenAt,
-  expiresAt: noteExpiresAt(noteKind, since, seenAt),
-  snoozedUntil: null,
-  skipOrder: null,
-});
-
+const ask = (id: string, askKind: AskKind, since: number, extra?: Partial<AskItem>) =>
+  makeAsk({ id, askKind, since, ...extra });
+const note = (id: string, noteKind: NoteKind, since: number, seenAt: number | null = null) =>
+  makeNote({ id, noteKind, since, seenAt });
 const keys = (items: readonly QueueItem[]) => items.map((item) => item.key);
 
 describe("notes in the queue", () => {

@@ -4,39 +4,16 @@ import {
   formatElapsed,
   nextWake,
   orderQueue,
+  type AskItem,
   type AskKind,
   type QueueItem,
 } from "./queue.ts";
+import { makeAsk, makeBlocked } from "../../test/app-fixtures.ts";
 
-const ask = (id: string, askKind: AskKind, since: number, extra: Partial<QueueItem> = {}) =>
-  ({
-    kind: "ask",
-    key: `ask:${id}`,
-    id,
-    askKind,
-    text: id,
-    detail: "",
-    options: [],
-    task: null,
-    since,
-    answer: null,
-    snoozedUntil: null,
-    skipOrder: null,
-    ...extra,
-  }) as QueueItem;
-const blocked = (id: string, since: number): QueueItem => ({
-  kind: "blocked",
-  key: `blocked:${id}`,
-  threadId: "thr_crew",
-  title: id,
-  interactionKind: "plugin",
-  task: null,
-  role: null,
-  since,
-  snoozedUntil: null,
-  skipOrder: null,
-});
-const health = (id: string, since: number): QueueItem => ({
+const ask = (id: string, askKind: AskKind, since: number, extra?: Partial<AskItem>) =>
+  makeAsk({ id, askKind, since, ...extra });
+const blocked = (id: string, since: number) => makeBlocked({ key: `blocked:${id}`, since });
+const health = (id: string, since: number, skipOrder: number | null = null): QueueItem => ({
   kind: "health",
   key: `health:${id}`,
   title: id,
@@ -45,7 +22,7 @@ const health = (id: string, since: number): QueueItem => ({
   since,
   action: null,
   snoozedUntil: null,
-  skipOrder: null,
+  skipOrder,
 });
 const keys = (items: QueueItem[]) => items.map((item) => item.key);
 
@@ -74,10 +51,10 @@ describe("the Needs you order", () => {
   test("Skip moves an item behind every other, in the order items were skipped", () => {
     const items = [
       health("captain", 1),
-      { ...ask("a1", "access", 1), skipOrder: 50 },
-      { ...health("report", 2), skipOrder: 40 },
+      ask("a1", "access", 1, { skipOrder: 50 }),
+      health("report", 2, 40),
       ask("a2", "improve", 3),
-    ] as QueueItem[];
+    ];
     expect(keys(orderQueue(items, 100))).toEqual([
       "health:captain",
       "ask:a2",
@@ -87,7 +64,7 @@ describe("the Needs you order", () => {
   });
 
   test("Later hides an item until its hour ends, and the banner wakes then", () => {
-    const items = [{ ...ask("a1", "decision", 1), snoozedUntil: 500 }, ask("a2", "decision", 2)];
+    const items = [ask("a1", "decision", 1, { snoozedUntil: 500 }), ask("a2", "decision", 2)];
     expect(keys(orderQueue(items, 100))).toEqual(["ask:a2"]);
     expect(nextWake(items, 100)).toBe(500);
     expect(keys(orderQueue(items, 500))).toEqual(["ask:a1", "ask:a2"]);

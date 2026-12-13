@@ -10,37 +10,46 @@ import {
   parseCliJson as json,
   SERVER_HOST,
   type CaptainHost,
-  type FakeOptions,
 } from "../../test/test-host.ts";
 
-const run = (host: CaptainHost, argv: string[], threadId?: string) =>
-  host.runCli(argv, threadId === undefined ? {} : { threadId });
-const folderPaths = (host: CaptainHost, projectId: string) =>
+const PLUGINS_HOME = "proj_cap_plugins";
+const folderPaths = (host: CaptainHost, projectId = PLUGINS_HOME) =>
   (host.projectFolders.get(projectId) ?? []).map((folder) => folder.path);
 const checkout = (host: CaptainHost, name: string) => join(host.root, "git", name);
-const projectDeps = (host: CaptainHost): ProjectDeps => ({
-  bb: host.bb,
-  store: host.server.store,
-  registry: host.server.registry,
-  captainsDir: host.captainsDir,
-});
+const expectOk = (result: { exitCode: number; stderr?: string }) =>
+  expect(result.exitCode, result.stderr).toBe(0);
+
+async function projectSession(repos = "bb-plugins") {
+  const s = await captainSession({ captainArgs: ["--name", "Plugins", "--repo", repos] });
+  return {
+    ...s,
+    rampage: checkout(s.host, "rampage"),
+    folders: (projectId = PLUGINS_HOME) => folderPaths(s.host, projectId),
+    rampageFolder: () => s.host.server.store.repoFolder(s.captainId, "proj_rampage"),
+    addRampage: () => s.as(["repo", "add", "rampage"]),
+    removeRampage: () => s.as(["repo", "remove", "rampage"]),
+    moveRampage: () => {
+      const moved = join(s.host.root, "elsewhere", "rampage");
+      s.host.projectSources.set("proj_rampage", [
+        { hostId: SERVER_HOST, isDefault: true, path: moved },
+      ]);
+      return moved;
+    },
+  };
+}
+const twoRepoSession = () => projectSession("bb-plugins,rampage");
 
 /**
  * A Captain as one started before BBP-292 is: in the shared "Captains"
  * project, no folders, its routines' automations there too.
  */
-async function legacyCaptain(host: CaptainHost, args?: string[]): Promise<string> {
-  const captainId = await newCaptain(host, args);
-  host.bb.storage
-    .database()
-    .prepare(
-      "UPDATE captains SET home_project_id = 'proj_captains', own_project = 0 WHERE thread_id = ?",
-    )
-    .run(captainId);
-  host.bb.storage
-    .database()
-    .prepare("UPDATE captain_repos SET folder_path = NULL, folder_source_id = NULL")
-    .run();
+async function legacyCaptain(host: CaptainHost): Promise<string> {
+  const captainId = await newCaptain(host);
+  const db = host.bb.storage.database();
+  db.prepare(
+    "UPDATE captains SET home_project_id = 'proj_captains', own_project = 0 WHERE thread_id = ?",
+  ).run(captainId);
+  db.prepare("UPDATE captain_repos SET folder_path = NULL, folder_source_id = NULL").run();
   host.updateThread(captainId, { projectId: "proj_captains" });
   host.projectFolders.clear();
   host.createdProjects.clear();
@@ -56,38 +65,31 @@ describe("each Captain in its own project", () => {
   });
 
   test("new creates <name> Captain at ~/Captains/<slug> with the Drive and each repo's checkout as folders", async () => {
-    const host = await captainHost();
-    const captainId = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins,rampage"]);
-
-    expect(host.threads.get(captainId)?.projectId).toBe("proj_cap_plugins");
-    expect(host.server.store.captain(captainId)).toMatchObject({
-      homeProjectId: "proj_cap_plugins",
+    const s = await twoRepoSession();
+    expect(s.host.threads.get(s.captainId)?.projectId).toBe(PLUGINS_HOME);
+    expect(s.host.server.store.captain(s.captainId)).toMatchObject({
+      homeProjectId: PLUGINS_HOME,
       ownProject: true,
     });
-    expect(folderPaths(host, "proj_cap_plugins")).toEqual([
-      join(host.storageRoot, captainId),
-      checkout(host, "bb-plugins"),
-      checkout(host, "rampage"),
+    expect(s.folders()).toEqual([
+      join(s.host.storageRoot, s.captainId),
+      checkout(s.host, "bb-plugins"),
+      s.rampage,
     ]);
-    expect(host.server.store.repoFolder(captainId, "proj_rampage")).toEqual({
-      path: checkout(host, "rampage"),
-      sourceId: "src_proj_cap_plugins",
-    });
+    expect(s.rampageFolder()).toEqual({ path: s.rampage, sourceId: "src_proj_cap_plugins" });
 
     // A rerun converges: no second project, no duplicate folders.
-    const rerun = await run(host, ["new", "--name", "Plugins", "--repo", "bb-plugins"]);
-    expect(rerun.exitCode, rerun.stderr).toBe(0);
+    const rerun = await s.run(["new", "--name", "Plugins", "--repo", "bb-plugins"]);
+    expectOk(rerun);
     expect(rerun.stderr ?? "").not.toContain("warning");
-    expect(host.harness.inspection.sdk.callsTo("projects.create")).toHaveLength(1);
-    expect(folderPaths(host, "proj_cap_plugins")).toHaveLength(3);
+    expect(s.host.harness.inspection.sdk.callsTo("projects.create")).toHaveLength(1);
+    expect(s.folders()).toHaveLength(3);
   });
 
   test("a folder another Captain's project uses, archived or not, is skipped for <slug>-2", async () => {
-    const host = await captainHost();
-    const first = await newCaptain(host, ["--name", "Plugins", "--repo", "bb-plugins"]);
-    await run(host, ["archive", "--captain", first]);
+    const { host, captainId, run } = await projectSession();
+    await run(["archive", "--captain", captainId]);
     const second = await newCaptain(host, ["--name", "plugins!", "--repo", "bb-plugins"]);
-
     expect(host.threads.get(second)?.projectId).toBe("proj_cap_plugins_2");
     expect(existsSync(join(host.captainsDir, "plugins-2"))).toBe(true);
   });
@@ -95,7 +97,8 @@ describe("each Captain in its own project", () => {
   // Finding 1: any bb project's folder is taken, not only a Captain's.
   test("a folder a user's own bb project uses, or one holding files, is never taken", async () => {
     const host = await captainHost();
-    host.createdProjects.set(join(host.captainsDir, "ops"), {
+    const opsDir = join(host.captainsDir, "ops");
+    host.createdProjects.set(opsDir, {
       id: "proj_user_ops",
       name: "Ops notes",
       hostId: SERVER_HOST,
@@ -104,39 +107,34 @@ describe("each Captain in its own project", () => {
     writeFileSync(join(host.captainsDir, "ops-2", "notes.md"), "mine");
 
     const captainId = await newCaptain(host, ["--name", "Ops", "--repo", "bb-plugins"]);
-
     expect(host.threads.get(captainId)?.projectId).toBe("proj_cap_ops_3");
-    expect(host.createdProjects.get(join(host.captainsDir, "ops"))?.name).toBe("Ops notes");
+    expect(host.createdProjects.get(opsDir)?.name).toBe("Ops notes");
   });
 
   // Finding 1: two Captains whose names share a slug, started at once, get two projects.
   test("two Captains started at once with the same slug get separate projects", async () => {
     const host = await captainHost();
-    const [a, b] = await Promise.all([
-      run(host, ["new", "--name", "Ops", "--repo", "bb-plugins", "--json"]),
-      run(host, ["new", "--name", "Ops!", "--repo", "bb-plugins", "--json"]),
-    ]);
-    expect(a?.exitCode, a?.stderr).toBe(0);
-    expect(b?.exitCode, b?.stderr).toBe(0);
-    const homes = [a, b].map((result) => json(result?.stdout ?? "").results[0]?.["homeProjectId"]);
-    expect(new Set(homes).size).toBe(2);
+    const results = await Promise.all(
+      ["Ops", "Ops!"].map((name) =>
+        host.runCli(["new", "--name", name, "--repo", "bb-plugins", "--json"]),
+      ),
+    );
+    for (const result of results) expectOk(result);
+    expect(new Set(results.map((r) => json(r.stdout).results[0]?.["homeProjectId"])).size).toBe(2);
   });
 
   test("a repo with no checkout on the server's machine is linked with a warning and no folder", async () => {
     const host = await captainHost();
     host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
-    const result = await run(host, ["new", "--name", "Mixed", "--repo", "bb-plugins,rampage"]);
-
+    const result = await host.runCli(["new", "--name", "Mixed", "--repo", "bb-plugins,rampage"]);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("rampage has no checkout on the bb server's machine");
     expect(folderPaths(host, "proj_cap_mixed")).not.toContain(checkout(host, "rampage"));
   });
 
   test("when bb cannot add project folders, new warns and still starts the Captain", async () => {
-    const options: FakeOptions = { noProjectFolders: true };
-    const host = await captainHost(options);
-    const result = await run(host, ["new", "--name", "Old", "--repo", "bb-plugins"]);
-
+    const host = await captainHost({ noProjectFolders: true });
+    const result = await host.runCli(["new", "--name", "Old", "--repo", "bb-plugins"]);
     expect(result.exitCode).toBe(0);
     // The SDK test host stubs every path, so the missing area shows as a failed call, not absence.
     expect(result.stderr).toMatch(/warning: folders not (added|synced)/u);
@@ -144,145 +142,109 @@ describe("each Captain in its own project", () => {
   });
 
   test("repo add adds the repo's folder and repo remove removes it; other folders stay", async () => {
-    const { host, as } = await captainSession();
-    const before = folderPaths(host, "proj_cap_plugins");
-
-    const added = await as(["repo", "add", "rampage"]);
-    expect(added.exitCode, added.stderr).toBe(0);
-    expect(folderPaths(host, "proj_cap_plugins")).toEqual([...before, checkout(host, "rampage")]);
-
+    const s = await projectSession();
+    const before = s.folders();
+    expectOk(await s.addRampage());
+    expect(s.folders()).toEqual([...before, s.rampage]);
     // The recorded path is removed even after the checkout moved.
-    host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
-    const removed = await as(["repo", "remove", "rampage"]);
-    expect(removed.exitCode, removed.stderr).toBe(0);
-    expect(folderPaths(host, "proj_cap_plugins")).toEqual(before);
+    s.host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
+    expectOk(await s.removeRampage());
+    expect(s.folders()).toEqual(before);
   });
 
   // Finding 6: the record stays until bb confirms the folder is gone.
   test("repo remove keeps the repo and its folder record when the folder removal fails", async () => {
-    const { host, captainId, as } = await captainSession({
-      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
-    });
-
-    host.sdkFailing.add("folders.remove");
-    const failed = await as(["repo", "remove", "rampage"]);
+    const s = await twoRepoSession();
+    s.host.sdkFailing.add("folders.remove");
+    const failed = await s.removeRampage();
     expect(failed.exitCode).toBe(1);
     expect(failed.stderr).toContain("still a folder of the Captain's project");
-    expect(host.server.store.repoFolder(captainId, "proj_rampage")?.path).toBe(
-      checkout(host, "rampage"),
-    );
-    expect(host.server.registry.get(captainId)?.repos).toHaveLength(2);
+    expect(s.rampageFolder()?.path).toBe(s.rampage);
+    expect(s.host.server.registry.get(s.captainId)?.repos).toHaveLength(2);
 
-    host.sdkFailing.delete("folders.remove");
-    const retried = await as(["repo", "remove", "rampage"]);
-    expect(retried.exitCode, retried.stderr).toBe(0);
+    s.host.sdkFailing.delete("folders.remove");
+    const retried = await s.removeRampage();
+    expectOk(retried);
     expect(retried.stdout).toContain("removed");
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
+    expect(s.folders()).not.toContain(s.rampage);
   });
 
   // Finding 12: folders go to the source on the Captain's machine, and removal uses the recorded one.
   test("folders use the project source on the server's machine, even when another is the default", async () => {
-    const { host, captainId, as } = await captainSession();
-    host.projectSources.set("proj_cap_plugins", [{ hostId: MAC_HOST, isDefault: true }]);
+    const s = await projectSession();
+    s.host.projectSources.set(PLUGINS_HOME, [{ hostId: MAC_HOST, isDefault: true }]);
 
-    const added = await as(["repo", "add", "rampage"]);
-    expect(added.exitCode, added.stderr).toBe(0);
-    expect(host.server.store.repoFolder(captainId, "proj_rampage")).toEqual({
-      path: checkout(host, "rampage"),
-      sourceId: "src_proj_cap_plugins",
-    });
-    const sources = (host.projectFolders.get("proj_cap_plugins") ?? []).map(
-      (folder) => folder.sourceId,
-    );
+    expectOk(await s.addRampage());
+    expect(s.rampageFolder()).toEqual({ path: s.rampage, sourceId: "src_proj_cap_plugins" });
+    const sources = (s.host.projectFolders.get(PLUGINS_HOME) ?? []).map((f) => f.sourceId);
     expect(new Set(sources)).toEqual(new Set(["src_proj_cap_plugins"]));
 
-    const removed = await as(["repo", "remove", "rampage"]);
-    expect(removed.exitCode, removed.stderr).toBe(0);
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
+    expectOk(await s.removeRampage());
+    expect(s.folders()).not.toContain(s.rampage);
   });
 
   // Finding 13: a moved checkout's old folder is removed before the new one is recorded.
   test("when a repo's checkout moves, sync removes the old folder and records the new one", async () => {
-    const {
-      host,
-      captainId,
-      run: runCli,
-      as,
-    } = await captainSession({
-      captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
-    });
-    const moved = join(host.root, "elsewhere", "rampage");
-    host.projectSources.set("proj_rampage", [
-      { hostId: SERVER_HOST, isDefault: true, path: moved } as never,
-    ]);
+    const s = await twoRepoSession();
+    const moved = s.moveRampage();
 
-    const rerun = await runCli(["new", "--name", "Plugins", "--repo", "bb-plugins"]);
-    expect(rerun.exitCode, rerun.stderr).toBe(0);
-    expect(folderPaths(host, "proj_cap_plugins")).toContain(moved);
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
-    expect(host.server.store.repoFolder(captainId, "proj_rampage")?.path).toBe(moved);
+    expectOk(await s.run(["new", "--name", "Plugins", "--repo", "bb-plugins"]));
+    expect(s.folders()).toContain(moved);
+    expect(s.folders()).not.toContain(s.rampage);
+    expect(s.rampageFolder()?.path).toBe(moved);
 
-    const removed = await as(["repo", "remove", "rampage"]);
-    expect(removed.exitCode, removed.stderr).toBe(0);
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(moved);
+    expectOk(await s.removeRampage());
+    expect(s.folders()).not.toContain(moved);
   });
 
   // Finding 14: a repo already linked still gets its folder.
   test("repo add on a linked repo adds the folder an earlier add left off", async () => {
-    const { host, captainId, as } = await captainSession();
-
-    host.sdkFailing.add("folders.add");
-    const first = await as(["repo", "add", "rampage"]);
+    const s = await projectSession();
+    s.host.sdkFailing.add("folders.add");
+    const first = await s.addRampage();
     expect(first.exitCode).toBe(0);
     expect(first.stderr).toContain("not added");
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
+    expect(s.folders()).not.toContain(s.rampage);
 
-    host.sdkFailing.delete("folders.add");
-    const again = await as(["repo", "add", "rampage"]);
-    expect(again.exitCode, again.stderr).toBe(0);
+    s.host.sdkFailing.delete("folders.add");
+    const again = await s.addRampage();
+    expectOk(again);
     expect(again.stdout).toContain("exists");
-    expect(folderPaths(host, "proj_cap_plugins")).toContain(checkout(host, "rampage"));
-    expect(host.server.store.repoFolder(captainId, "proj_rampage")?.path).toBe(
-      checkout(host, "rampage"),
-    );
+    expect(s.folders()).toContain(s.rampage);
+    expect(s.rampageFolder()?.path).toBe(s.rampage);
   });
 
   // Finding 15: bb's folder limit is a 409 too, but not a duplicate.
   test("a project at bb's folder limit warns and records no folder", async () => {
-    const { host, captainId, as } = await captainSession();
-    host.setFolderLimit(2);
-
-    const added = await as(["repo", "add", "rampage"]);
+    const s = await projectSession();
+    s.host.setFolderLimit(2);
+    const added = await s.addRampage();
     expect(added.exitCode).toBe(0);
     expect(added.stderr).toContain("can have at most 2 folders");
-    expect(host.server.store.repoFolder(captainId, "proj_rampage")).toBeNull();
+    expect(s.rampageFolder()).toBeNull();
   });
 
   // Finding 17: one project list per command, and the Drive syncs without it.
   test("repo add reads the project list once and no project", async () => {
-    const { host, as } = await captainSession();
-    const lists = host.projectLists.count;
-    const gets = host.sdkReads.projectsGet;
-
-    const added = await as(["repo", "add", "rampage"]);
-    expect(added.exitCode, added.stderr).toBe(0);
-    expect(host.projectLists.count - lists).toBe(1);
-    expect(host.sdkReads.projectsGet - gets).toBe(0);
+    const s = await projectSession();
+    const [lists, gets] = [s.host.projectLists.count, s.host.sdkReads.projectsGet];
+    expectOk(await s.addRampage());
+    expect(s.host.projectLists.count - lists).toBe(1);
+    expect(s.host.sdkReads.projectsGet - gets).toBe(0);
   });
 
   test("the Drive folder is added when the project list fails", async () => {
-    const { host, captainId } = await captainSession();
-    host.projectFolders.clear();
-    host.sdkFailing.add("projects.list");
-    const captain = host.server.registry.get(captainId);
-    if (captain === null) throw new Error("no Captain");
-
-    const warnings = await syncCaptainFolders(projectDeps(host), captain, {
-      hostId: SERVER_HOST,
-    });
-
+    const s = await projectSession();
+    s.host.projectFolders.clear();
+    s.host.sdkFailing.add("projects.list");
+    const { store, registry } = s.host.server;
+    const warnings = await syncCaptainFolders(
+      { bb: s.host.bb, store, registry, captainsDir: s.host.captainsDir },
+      registry.get(s.captainId)!,
+      { hostId: SERVER_HOST },
+    );
     expect(warnings).toEqual(["repo folders not synced: projects.list timed out"]);
-    expect(folderPaths(host, "proj_cap_plugins")).toEqual([join(host.storageRoot, captainId)]);
+    expect(s.folders()).toEqual([join(s.host.storageRoot, s.captainId)]);
   });
 
   test("a Captain in the shared project keeps its home on new and repo add, and gets no folders", async () => {
@@ -290,7 +252,7 @@ describe("each Captain in its own project", () => {
     const captainId = await legacyCaptain(host);
     const creates = host.harness.inspection.sdk.callsTo("projects.create").length;
 
-    const rerun = await run(host, ["new", "--name", "Plugins", "--repo", "bb-plugins", "--json"]);
+    const rerun = await host.runCli(["new", "--name", "Plugins", "--repo", "bb-plugins", "--json"]);
     expect(json(rerun.stdout).results[0]).toMatchObject({
       id: captainId,
       state: "exists",
@@ -298,13 +260,13 @@ describe("each Captain in its own project", () => {
     });
     expect(host.harness.inspection.sdk.callsTo("projects.create")).toHaveLength(creates);
 
-    const added = await run(host, ["repo", "add", "rampage"], captainId);
+    const added = await host.runCli(["repo", "add", "rampage"], { threadId: captainId });
     expect(added.exitCode).toBe(0);
     expect(added.stderr).toContain("lives in the shared Captains project");
     expect(added.stderr).toContain("until bb can move a thread between projects");
     expect(host.projectFolders.size).toBe(0);
     // The repo is recorded all the same, and its routines stay in the shared project.
-    expect(host.server.store.captain(captainId)?.repos.map((repo) => repo.bbProjectId)).toContain(
+    expect(host.server.store.captain(captainId)?.repos.map((r) => r.bbProjectId)).toContain(
       "proj_rampage",
     );
     const routine = host.server.store.routinesOf(captainId)[0];
@@ -314,46 +276,36 @@ describe("each Captain in its own project", () => {
 
 // Folder fixes from review round 2 (BBP-292), numbered as the review numbers them.
 describe("repo folders: moved checkouts, parallel removes, deleted sources", () => {
-  const twoRepoSession = () =>
-    captainSession({ captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"] });
-
   test("4: a moved checkout whose old folder is not removed is not added; repo remove leaves neither", async () => {
-    const { host, run: runCli, as } = await twoRepoSession();
-    const moved = join(host.root, "elsewhere", "rampage");
-    host.projectSources.set("proj_rampage", [
-      { hostId: "host_server", isDefault: true, path: moved },
-    ]);
-    host.sdkFailing.add("folders.remove");
-    const resync = await runCli(["new", "--name", "Plugins", "--repo", "rampage"]);
+    const s = await twoRepoSession();
+    const moved = s.moveRampage();
+    s.host.sdkFailing.add("folders.remove");
+    const resync = await s.run(["new", "--name", "Plugins", "--repo", "rampage"]);
     expect(resync.stderr).toContain(`${moved} is not added until it is`);
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(moved);
-    host.sdkFailing.clear();
+    expect(s.folders()).not.toContain(moved);
+    s.host.sdkFailing.clear();
 
-    expect((await as(["repo", "remove", "rampage"])).exitCode).toBe(0);
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(moved);
-    expect(folderPaths(host, "proj_cap_plugins")).not.toContain(checkout(host, "rampage"));
+    expect((await s.removeRampage()).exitCode).toBe(0);
+    expect(s.folders()).not.toContain(moved);
+    expect(s.folders()).not.toContain(s.rampage);
   });
 
   test("8: two repo removes at once run one after the other; the last repo stays", async () => {
-    const { host, captainId: id, as } = await twoRepoSession();
+    const s = await twoRepoSession();
     const results = await Promise.all(
-      ["proj_plugins", "proj_rampage"].map((project) => as(["repo", "remove", project])),
+      ["proj_plugins", "proj_rampage"].map((project) => s.as(["repo", "remove", project])),
     );
     expect(results.map((each) => each.exitCode).sort()).toEqual([0, 1]);
     expect(results.map((each) => each.stderr).join("")).toContain("this Captain's only repo");
-    expect(host.server.store.captain(id)?.repos).toHaveLength(1);
-    expect(host.server.registry.get(id)?.repos).toHaveLength(1);
+    expect(s.host.server.store.captain(s.captainId)?.repos).toHaveLength(1);
+    expect(s.host.server.registry.get(s.captainId)?.repos).toHaveLength(1);
   });
 
   test("14: a folder whose source bb deleted counts as removed", async () => {
-    const { host, captainId: id, as } = await twoRepoSession();
-    const folder = host.server.store.repoFolder(id, "proj_rampage");
-    if (folder?.sourceId == null) throw new Error("no folder record");
-    host.goneSources.add(folder.sourceId);
-
-    const removed = await as(["repo", "remove", "rampage"]);
-    expect(removed.exitCode, removed.stderr).toBe(0);
-    expect(host.server.store.repoFolder(id, "proj_rampage")).toBeNull();
+    const s = await twoRepoSession();
+    s.host.goneSources.add(s.rampageFolder()!.sourceId!);
+    expectOk(await s.removeRampage());
+    expect(s.rampageFolder()).toBeNull();
   });
 });
 
@@ -365,22 +317,18 @@ describe("project folders on older bb", () => {
       store: {
         allCaptains: () => [],
         repoFolder: () => null,
-        setRepoFolder: (_captain: string, _project: string, folder: unknown) =>
-          void recorded.push(folder),
+        setRepoFolder: (_c: string, _p: string, folder: unknown) => void recorded.push(folder),
       },
       registry: { driveDir: () => "/drive" },
       captainsDir: "/Captains",
     } as unknown as ProjectDeps;
-
-    const warnings = await syncCaptainFolders(
-      deps,
-      { threadId: "thr_a", homeProjectId: "proj_a", ownProject: true, repos: [] },
-      { hostId: "host_a" },
-    );
-
-    expect(warnings).toEqual([
-      "folders not added: this bb has no project folders (bb 0.51 or later adds them)",
-    ]);
+    expect(
+      await syncCaptainFolders(
+        deps,
+        { threadId: "thr_a", homeProjectId: "proj_a", ownProject: true, repos: [] },
+        { hostId: "host_a" },
+      ),
+    ).toEqual(["folders not added: this bb has no project folders (bb 0.51 or later adds them)"]);
     expect(recorded).toEqual([]);
   });
 });

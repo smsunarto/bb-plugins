@@ -12,6 +12,7 @@ import { captainContract, notesTag } from "../contract/rpc.ts";
 import {
   buildBannerRpc,
   CAPTAIN,
+  cleanupBannerTest,
   EMPTY_DRIVE,
   EMPTY_TASKS,
   loadCaptainSlots,
@@ -21,8 +22,11 @@ import {
 } from "../../test/app-fixtures.ts";
 
 const { banner, overview } = await loadCaptainSlots();
+
+// jsdom has no scrollIntoView; tests spy on this stand-in.
 Element.prototype.scrollIntoView ??= () => undefined;
 
+/** Record the text of every element scrolled into view until the test ends. */
 function spyScroll(): string[] {
   const scrolled: string[] = [];
   vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
@@ -32,10 +36,9 @@ function spyScroll(): string[] {
 }
 
 afterEach(() => {
-  cleanup();
+  cleanupBannerTest();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  window.localStorage.clear();
 });
 
 const NOW = Date.now();
@@ -55,58 +58,59 @@ const decisionTwo: QueueItem = { ...decision, key: "ask:a2", id: "a2", text: "Pi
 const decisionThree: QueueItem = { ...decision, key: "ask:a3", id: "a3", text: "Pick the log" };
 const blocker = note("n3", "blocker", "Dev Mac is offline", { since: NOW - 60 * 60_000 });
 
+/** Notes `n1`…`n<count>` as results, oldest first. */
 const results = (count: number) =>
-  Array.from({ length: count }, (_, index) =>
-    note(`n${index + 1}`, "result", `Result ${index + 1}`, {
-      since: NOW - (30 - index) * 60_000,
-    }),
+  Array.from({ length: count }, (_, i) =>
+    note(`n${i + 1}`, "result", `Result ${i + 1}`, { since: NOW - (30 - i) * 60_000 }),
   );
 
-function notesRpc(asks: QueueItem[], notes: NoteItem[]) {
-  return buildBannerRpc({
-    asks,
-    notes,
-    rpc: {
-      tasks: () => EMPTY_TASKS,
-      routines: () => ({ routines: [] }),
-      drive: () => EMPTY_DRIVE,
-      dismiss: ({ key }: { key: string }) => {
-        const index = notes.findIndex((each) => each.key === key);
-        if (index !== -1) notes.splice(index, 1);
-        return { dismissedAt: NOW };
-      },
-      seeNote: () => ({ seenAt: NOW }),
-      shipReview: () => ({ summary: null, unavailableReason: "none" }),
-    },
-  });
-}
+const dismissRpc = (notes: NoteItem[]) => ({
+  dismiss: ({ key }: { key: string }) => {
+    const i = notes.findIndex((each) => each.key === key);
+    if (i !== -1) notes.splice(i, 1);
+    return { dismissedAt: NOW };
+  },
+});
 
-function render(asks: QueueItem[], notes: NoteItem[]) {
-  const { slot, inputsOf } = renderCaptainBanner(banner, {
-    asks,
-    notes,
-    rpc: notesRpc(asks, notes) as never,
-  });
-  return { slot, of: inputsOf };
-}
-
+const render = (asks: QueueItem[], notes: NoteItem[]) =>
+  renderCaptainBanner(banner, { asks, notes, rpc: dismissRpc(notes) as never });
 type Slot = ReturnType<typeof render>["slot"];
+
+/** A tab's title, without its age. */
 const tabTitle = (tab: HTMLElement) => tab.querySelector("[data-tab-title]")?.textContent;
-const tabTexts = (slot: Slot) => slot.getAllByRole("tab").map(tabTitle);
 const selectedTab = (slot: Slot) => {
-  const tab = slot
-    .getAllByRole("tab")
-    .find((each) => each.getAttribute("aria-selected") === "true");
+  const tab = slot.getAllByRole("tab").find((t) => t.getAttribute("aria-selected") === "true");
   return tab === undefined ? undefined : tabTitle(tab);
 };
-const clickDismiss = (slot: Slot) =>
+const clickDismiss = (slot: { getByRole: Slot["getByRole"] }) =>
   act(() => slot.getByRole("button", { name: /^Dismiss(?! all)/u }).click());
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+async function mountUnfocused(asks: QueueItem[], notes: NoteItem[]) {
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const res = render(asks, notes);
+  const card = await res.slot.findByTestId("captain-needs-you");
+  await settle();
+  expect(res.inputsOf("seeNote")).toEqual([]);
+  return { ...res, card, hasFocus };
+}
+
+async function expandAndDropToLimit(notes: NoteItem[]) {
+  const { slot } = render([decision], notes);
+  await slot.findAllByRole("tab");
+  act(() => slot.getByTestId("captain-more-notes").click());
+  expect(slot.getAllByRole("tab")).toHaveLength(5);
+  act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
+  clickDismiss(slot);
+  await waitFor(() => expect(slot.getAllByRole("tab")).toHaveLength(4));
+  expect(slot.queryByTestId("captain-more-notes")).toBeNull();
+  return slot;
+}
 
 test("an answer, a result and a decision show together, notes after the ask", async () => {
   const { slot } = render([decision], [result, answer]);
   await slot.findAllByRole("tab");
-  expect(tabTexts(slot)).toEqual([
+  expect(slot.getAllByRole("tab").map(tabTitle)).toEqual([
     "Pick the cache backend",
     "Tasks reads use one index",
     "The share button shipped",
@@ -118,10 +122,8 @@ test("an answer, a result and a decision show together, notes after the ask", as
 });
 
 test("a blocker counts as waiting alongside asks", async () => {
-  const { slot } = render([decision], [answer, blocker]);
-  expect((await slot.findByTestId("captain-needs-you")).getAttribute("aria-label")).toBe(
-    "Needs you, 2 items, 1 update",
-  );
+  const card = await render([decision], [answer, blocker]).slot.findByTestId("captain-needs-you");
+  expect(card.getAttribute("aria-label")).toBe("Needs you, 2 items, 1 update");
 });
 
 test("a note shows its line, its detail, Dismiss then Jump to message, and no answer buttons", async () => {
@@ -139,21 +141,21 @@ test("a note shows its line, its detail, Dismiss then Jump to message, and no an
   expect(slot.queryByRole("button", { name: /Remind me later/u })).toBeNull();
   expect(slot.queryByRole("button", { name: /Other/u })).toBeNull();
   expect(card.getAttribute("aria-label")).toBe("Needs you, 1 update");
+  // A lone note has no header: nothing above its line.
   expect(slot.queryByRole("tablist")).toBeNull();
   expect(card.textContent).not.toContain("waiting");
 });
 
 test("Dismiss keeps its place before the link arrives: a reserved slot, then the task link", async () => {
-  const bare = render([], [note("n7", "answer", "No link yet")]);
-  const row = (await bare.slot.findByTestId("captain-needs-you")).querySelector(
+  const bare = render([], [note("n7", "answer", "No link yet")]).slot;
+  const row = (await bare.findByTestId("captain-needs-you")).querySelector(
     "[data-captain-answer-row]",
   )!;
   expect([...row.children].map((child) => child.textContent)).toEqual(["Dismiss", ""]);
   expect(row.lastElementChild?.hasAttribute("data-note-link-slot")).toBe(true);
   cleanup();
 
-  const withTask = render([], [result]);
-  const open = await withTask.slot.findByTestId("note-open-task");
+  const open = await render([], [result]).slot.findByTestId("note-open-task");
   expect(open.textContent).toBe("Open BBP-12");
   expect(open.parentElement?.firstElementChild?.textContent).toBe("Dismiss");
 });
@@ -161,7 +163,7 @@ test("Dismiss keeps its place before the link arrives: a reserved slot, then the
 test("Dismiss selects the next note, or the one before when it was last, and scrolls it into view", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const scrolled = spyScroll();
-  const { slot, of } = render([decision], results(3));
+  const { slot, inputsOf } = render([decision], results(3));
   await slot.findAllByRole("tab");
   act(() => slot.getByRole("tab", { name: /Result 2/u }).click());
   clickDismiss(slot);
@@ -169,12 +171,14 @@ test("Dismiss selects the next note, or the one before when it was last, and scr
   expect(scrolled.at(-1)).toContain("Result 3");
   clickDismiss(slot);
   await waitFor(() => expect(selectedTab(slot)).toBe("Result 1"));
+  // The last note gone, the queue falls back to its first item, the ask.
   clickDismiss(slot);
   await waitFor(() => expect(slot.queryByRole("tab")).toBeNull());
   expect(slot.getByTestId("captain-needs-you").textContent).toContain("Pick the cache backend");
-  expect(of("dismiss")).toEqual([]);
+  // Each is sent once its own Undo window has passed.
+  expect(inputsOf("dismiss")).toEqual([]);
   await act(() => vi.advanceTimersByTimeAsync(DISMISS_UNDO_MS + 10));
-  expect(of("dismiss")).toEqual([
+  expect(inputsOf("dismiss")).toEqual([
     { captainId: CAPTAIN, key: "note:n2" },
     { captainId: CAPTAIN, key: "note:n3" },
     { captainId: CAPTAIN, key: "note:n1" },
@@ -194,54 +198,47 @@ test("with the last note dismissed, the first ask shows and its tab scrolls into
 });
 
 test("following a note's link sees it", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(false);
-  const { slot, of } = render([], [answer]);
-  const jump = await slot.findByTestId("note-jump-to-message");
-  await settle();
-  expect(of("seeNote")).toEqual([]);
+  const { slot, inputsOf } = await mountUnfocused([], [answer]);
+  const jump = slot.getByTestId("note-jump-to-message");
   jump.addEventListener("click", (event) => event.preventDefault());
   fireEvent.click(jump);
-  await waitFor(() => expect(of("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n1" }]));
+  await waitFor(() => expect(inputsOf("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n1" }]));
 });
 
 test("a note shown on an unfocused window is not seen; selecting its tab sees it once", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(false);
-  const { slot, of } = render([decision], [answer]);
-  await slot.findAllByRole("tab");
-  await settle();
-  expect(of("seeNote")).toEqual([]);
+  const { slot, inputsOf } = await mountUnfocused([decision], [answer]);
   const noteTab = slot.getByRole("tab", { name: /Tasks reads/u });
   act(() => noteTab.click());
-  await waitFor(() => expect(of("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n1" }]));
+  await waitFor(() => expect(inputsOf("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n1" }]));
   act(() => slot.getAllByRole("tab")[0]!.click());
   act(() => noteTab.click());
   await settle();
-  expect(of("seeNote")).toHaveLength(1);
+  expect(inputsOf("seeNote")).toHaveLength(1);
 });
 
 test("an auto-selected note is not seen until the user acts: More, or focus on a focused window", async () => {
-  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
-  const { slot, of } = render([], [answer]);
-  const card = await slot.findByTestId("captain-needs-you");
-  await settle();
-  expect(of("seeNote")).toEqual([]);
+  const { card, inputsOf, hasFocus } = await mountUnfocused([], [answer]);
 
+  // Opening the detail is reading it.
   const toggle = card.querySelector("[data-detail-box]")!.parentElement!.nextElementSibling!;
   expect(toggle.textContent).toBe("More");
   fireEvent.click(toggle);
-  await waitFor(() => expect(of("seeNote")).toHaveLength(1));
+  await waitFor(() => expect(inputsOf("seeNote")).toHaveLength(1));
   expect(toggle.textContent).toBe("Less");
   cleanup();
 
+  // Focus on the banner while another window has focus is no sight.
   const second = render([], [note("n5", "result", "Focused")]);
   const frame = await second.slot.findByTestId("captain-needs-you");
   act(() => frame.focus());
   await settle();
-  expect(second.of("seeNote")).toEqual([]);
+  expect(second.inputsOf("seeNote")).toEqual([]);
   act(() => frame.blur());
   hasFocus.mockReturnValue(true);
   act(() => frame.focus());
-  await waitFor(() => expect(second.of("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n5" }]));
+  await waitFor(() =>
+    expect(second.inputsOf("seeNote")).toEqual([{ captainId: CAPTAIN, noteId: "n5" }]),
+  );
 });
 
 test("past three notes the rest collapse into +N more beside the counts, and Show less collapses them", async () => {
@@ -250,6 +247,7 @@ test("past three notes the rest collapse into +N more beside the counts, and Sho
   expect(slot.getAllByRole("tab")).toHaveLength(4);
   const more = slot.getByTestId("captain-more-notes");
   expect(more.textContent).toBe("+2 more");
+  // Outside the scrolling strip, so it is always in view.
   expect(slot.getByRole("tablist").contains(more)).toBe(false);
   act(() => more.click());
   expect(slot.getAllByRole("tab")).toHaveLength(6);
@@ -259,25 +257,12 @@ test("past three notes the rest collapse into +N more beside the counts, and Sho
 });
 
 test("Show less goes away, and the strip collapses again, once notes drop to the limit", async () => {
-  const { slot } = render([decision], results(4));
-  await slot.findAllByRole("tab");
-  act(() => slot.getByTestId("captain-more-notes").click());
-  expect(slot.getAllByRole("tab")).toHaveLength(5);
-  act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
-  clickDismiss(slot);
-  await waitFor(() => expect(slot.getAllByRole("tab")).toHaveLength(4));
-  expect(slot.queryByTestId("captain-more-notes")).toBeNull();
+  await expandAndDropToLimit(results(4));
 });
 
 test("after dropping to the limit, the next overflow starts collapsed", async () => {
   const notes = results(4);
-  const { slot } = render([decision], notes);
-  await slot.findAllByRole("tab");
-  act(() => slot.getByTestId("captain-more-notes").click());
-  act(() => slot.getByRole("tab", { name: /Result 4/u }).click());
-  clickDismiss(slot);
-  await waitFor(() => expect(slot.queryByTestId("captain-more-notes")).toBeNull());
-
+  const slot = await expandAndDropToLimit(notes);
   notes.push(note("n5", "result", "Result 5"));
   await slot.experimental_invalidateRpc([notesTag(CAPTAIN)]);
   await waitFor(() => expect(slot.getByTestId("captain-more-notes").textContent).toBe("+1 more"));
@@ -292,18 +277,19 @@ test("L and S defer an ask but do nothing on a note: notes are dismissed, not de
     card.focus();
     fireEvent.keyDown(card, { key });
     await settle();
-    const deferred = rendered.of("defer");
+    const deferred = rendered.inputsOf("defer");
     cleanup();
     return deferred;
   };
-  expect(await press([decision], [], "l")).toEqual([
-    { captainId: CAPTAIN, key: "ask:a1", action: "later" },
-  ]);
-  expect(await press([decision], [], "s")).toEqual([
-    { captainId: CAPTAIN, key: "ask:a1", action: "skip" },
-  ]);
-  expect(await press([], [answer, result], "l")).toEqual([]);
-  expect(await press([], [answer, result], "s")).toEqual([]);
+  for (const [key, action] of [
+    ["l", "later"],
+    ["s", "skip"],
+  ] as const) {
+    expect(await press([decision], [], key)).toEqual([
+      { captainId: CAPTAIN, key: "ask:a1", action },
+    ]);
+    expect(await press([], [answer, result], key)).toEqual([]);
+  }
 });
 
 test("an expired answer is not shown", async () => {
@@ -315,22 +301,30 @@ test("an expired answer is not shown", async () => {
 });
 
 test("the Overview's Needs you counts blockers with the asks, as the banner does", async () => {
+  const notes = [answer, blocker];
   const slot = renderSlot(overview as never, { threadId: CAPTAIN, environment: null } as never, {
     experimental_rpcContract: captainContract,
     pluginId: "captain",
-    rpc: notesRpc([decision], [answer, blocker]) as never,
+    rpc: buildBannerRpc({
+      asks: [decision],
+      notes,
+      rpc: {
+        ...dismissRpc(notes),
+        tasks: () => EMPTY_TASKS,
+        routines: () => ({ routines: [] }),
+        drive: () => EMPTY_DRIVE,
+      },
+    }) as never,
   });
   const section = await slot.findByTestId("captain-overview");
   await waitFor(() => expect(section.textContent).toContain("Dev Mac is offline"));
   expect(section.textContent).toContain("Pick the cache backend");
   expect(section.textContent).not.toContain("Tasks reads use one index");
   act(() => slot.getByRole("button", { name: /Dev Mac is offline/u }).click());
-  clickDismiss(slot as never);
+  clickDismiss(slot);
   await waitFor(() =>
     expect(
-      slot.inspection.rpcCalls
-        .filter((call) => call.method === "dismiss")
-        .map((call) => call.input),
+      slot.inspection.rpcCalls.filter((c) => c.method === "dismiss").map((c) => c.input),
     ).toEqual([{ captainId: CAPTAIN, key: "note:n3" }]),
   );
 });
@@ -347,17 +341,9 @@ test("the header holds only the tabs: no counts and no Dismiss all; the toolbar'
 });
 
 test("note Dismiss button keeps lighten-on-hover and adds an immediate press state with no icon glimmer", async () => {
-  const { slot } = render([], [answer]);
-  const dismiss = await slot.findByRole("button", { name: "Dismiss" });
-  for (const token of [
-    "banner-hover",
-    "hover:text-foreground",
-    "active:text-foreground",
-    "active:opacity-75",
-    "active:duration-0",
-    "motion-reduce:transition-none",
-  ]) {
-    expect(dismiss.className).toContain(token);
-  }
+  const dismiss = await render([], [answer]).slot.findByRole("button", { name: "Dismiss" });
+  const classes =
+    "banner-hover hover:text-foreground active:text-foreground active:opacity-75 active:duration-0 motion-reduce:transition-none";
+  for (const cls of classes.split(" ")) expect(dismiss.className).toContain(cls);
   expect(dismiss.querySelector("[data-icon]")?.className ?? "").not.toContain("animate-");
 });
