@@ -1,4 +1,3 @@
-import { MIMEType } from "node:util";
 import type { PluginRuntime } from "@bb-plugins/effect-bridge";
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from "@get-bb/plugin-sdk";
 import { Effect, Schema } from "effect";
@@ -53,6 +52,13 @@ const grant = z.object({
   parent: owner.optional(),
   attachment: z.object({ issue: owner, url: z.string() }).optional(),
 });
+// MIMEType silently drops malformed parameters. Validate the entire value we
+// send to Linear using RFC 9110 tokens and nonempty quoted strings.
+const token = /[!#$%&'*+.^_`|~0-9A-Za-z-]+/.source;
+const quoted = /"(?:[\t !\x23-\x5b\x5d-\x7e\x80-\xff]|\\[\t -~\x80-\xff])+"/.source;
+const uploadContentType = new RegExp(
+  String.raw`^[ \t]*${token}/${token}(?:[ \t]*;[ \t]*${token}=(?:${token}|${quoted}))*[ \t]*$`,
+);
 const upload = z.object({
   assetUrl: z.url(),
   uploadUrl: z.url(),
@@ -596,16 +602,11 @@ export function registerDataRpc(
       }),
       dataUpload: method("dataUpload", async (p, a) => {
         if (Buffer.byteLength(p.base64, "base64") > MAX_UPLOAD_BYTES) fail("invalid");
-        let headers: Headers;
-        try {
-          void new MIMEType(p.contentType);
-          headers = new Headers({
-            "Content-Type": p.contentType,
-            "Cache-Control": "public, max-age=31536000",
-          });
-        } catch {
-          fail("invalid");
-        }
+        if (!uploadContentType.test(p.contentType)) fail("invalid");
+        const headers = new Headers({
+          "Content-Type": p.contentType,
+          "Cache-Control": "public, max-age=31536000",
+        });
         await a.check();
         const body = Buffer.from(p.base64, "base64");
         const file = upload.parse(

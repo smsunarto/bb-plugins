@@ -899,8 +899,33 @@ test.each([401, 403, 400, 429, 503])(
     expect(fetch.mock.calls[2]?.[1].method).toBe("PUT");
   },
 );
-test("invalid MIME precedes dispatch, invalid returned URLs and malformed results follow it", async () => {
-  const { call, fetch } = await setup(
+test.each([
+  "bad",
+  "text/plain; charset=",
+  'text/plain; charset="oops',
+  'text/plain; charset=""',
+  "text/plain; charset=utf-8; bad",
+  "text/plain; charset=utf 8",
+])("invalid MIME %s stops before preflight", async (contentType) => {
+  const { call, fetch } = await setup();
+  expect(await call("dataUpload", { ...samples.dataUpload, contentType })).toMatchObject({
+    code: "invalid",
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+test.each(["text/plain; charset=utf-8", 'text/plain; charset="utf-8"; name="a;\\"b"'])(
+  "upload forwards valid MIME %s unchanged",
+  async (contentType) => {
+    const { call, calls } = await setup(access, { result: { success: false } });
+    expect(await call("dataUpload", { ...samples.dataUpload, contentType })).toMatchObject({
+      code: "rejected",
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.variables.contentType).toBe(contentType);
+  },
+);
+test("invalid returned URLs and malformed results preserve uncertainty", async () => {
+  const { call } = await setup(
     access,
     write({ assetUrl: url, uploadUrl: url, headers: [] }),
     access,
@@ -908,10 +933,6 @@ test("invalid MIME precedes dispatch, invalid returned URLs and malformed result
     preflight,
     { result: {} },
   );
-  expect(await call("dataUpload", { ...samples.dataUpload, contentType: "bad" })).toMatchObject({
-    code: "invalid",
-  });
-  expect(fetch).not.toHaveBeenCalled();
   expect(await call("dataUpload", samples.dataUpload)).toEqual(unknownOutcome);
   expect(await call("dataIssueUpdate", samples.dataIssueUpdate)).toEqual(unknownOutcome);
   expect(await call("dataAttachmentDelete", input)).toEqual(unknownOutcome);
