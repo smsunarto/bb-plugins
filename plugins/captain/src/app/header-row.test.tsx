@@ -15,12 +15,13 @@ import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
-import { loadCaptainSlots } from "../../test/app-fixtures.ts";
+import { deferred, loadCaptainSlots } from "../../test/app-fixtures.ts";
 
 const { headerRow } = await loadCaptainSlots();
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   resetHeaderBarRegistry();
 });
 
@@ -51,7 +52,7 @@ const rosterOf = (
 type RenderOptions = {
   captains?: string[];
   crewOf?: Record<string, string | null>;
-  rosters?: Record<string, CrewRoster | Error>;
+  rosters?: Record<string, CrewRoster | Error | Promise<CrewRoster>>;
   panelOpen?: boolean;
   compactViewport?: boolean;
   /** Also mount Kitchen Sink's shared strip, which renders the segments. */
@@ -163,7 +164,7 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
       ]),
     },
   });
-  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(false));
+  await waitFor(() => expect(getResolvedHeaderBar(CREW_1).slots.lineage?.onClick).toBeDefined());
   expect(slot.container.innerHTML).toBe("");
   const resolved = getResolvedHeaderBar(CREW_1);
   expect(resolved.slots.lineage).toMatchObject({
@@ -282,14 +283,17 @@ test("captain thread with no crew keeps the note in lineage beside the Tasks thr
   setHeaderBarSegments(CAPTAIN_A, TASKS_INSTANCE, "scott-tasks", []);
 });
 
-test("captain thread publishes nothing when crew is empty and desktop side panel is open", async () => {
+test("empty crew retains its row without duplicating Overview when the desktop panel is open", async () => {
   const { calls } = renderHeader(CAPTAIN_A, {
     panelOpen: true,
     compactViewport: false,
     rosters: { [CAPTAIN_A]: rosterOf(CAPTAIN_A, "Plugins", []) },
   });
   await waitFor(() => expect(calls.some((call) => call.method === "crewRoster")).toBe(true));
-  expect(getResolvedHeaderBar(CAPTAIN_A).isEmpty).toBe(true);
+  await waitFor(() =>
+    expect(getResolvedHeaderBar(CAPTAIN_A).slots.lineage?.label).toBe("No active crew"),
+  );
+  expect(getResolvedHeaderBar(CAPTAIN_A).slots.action).toBeUndefined();
 });
 
 test("degraded crewRoster error retains back-to-captain lineage and Retry action", async () => {
@@ -326,4 +330,31 @@ test("split panes keep Captain A and Captain B segments isolated", async () => {
     expect(getResolvedHeaderBar(CAPTAIN_A).slots.threads?.menu?.triggerLabel).toBe("1 crew");
     expect(getResolvedHeaderBar(CAPTAIN_B).slots.threads?.menu?.triggerLabel).toBe("2 crew");
   });
+});
+
+test.each([CAPTAIN_A, CREW_1])(
+  "reserves a muted row for %s until its roster settles",
+  async (threadId) => {
+    const roster = deferred<CrewRoster>();
+    renderHeader(threadId, {
+      withStrip: true,
+      crewOf: { [CREW_1]: CAPTAIN_A },
+      rosters: { [CAPTAIN_A]: roster.promise },
+    });
+    await screen.findByText("Loading crew…");
+    expect(getResolvedHeaderBar(threadId).slots.lineage).toMatchObject({ tone: "muted" });
+    roster.resolve(rosterOf(CAPTAIN_A, "Plugins", [member({ threadId: CREW_1 })]));
+    await waitFor(() => expect(screen.queryByText("Loading crew…")).toBeNull());
+    expect(getResolvedHeaderBar(threadId).isEmpty).toBe(false);
+  },
+);
+
+test("reserves a remembered row synchronously and drops it on lost membership", async () => {
+  const key = `captain:header-row:${CREW_1}`;
+  localStorage.setItem(key, "true");
+  const { calls } = renderHeader(CREW_1);
+  expect(getResolvedHeaderBar(CREW_1).slots.lineage?.label).toBe("Loading crew…");
+  await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+  expect(getResolvedHeaderBar(CREW_1).isEmpty).toBe(true);
+  expect(calls.some((call) => call.method === "crewRoster")).toBe(false);
 });

@@ -14,6 +14,7 @@ import {
   type HeaderBarTone,
 } from "@bb-plugins/header-bar";
 import {
+  experimental_usePluginId as usePluginId,
   experimental_useAppPanel as useAppPanel,
   experimental_usePanelTabs as usePanelTabs,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
@@ -21,7 +22,8 @@ import {
   useBbNavigate,
   type ExperimentalThreadHeaderRowProps,
 } from "@get-bb/plugin-sdk/app";
-import { useMemo } from "react";
+import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
+import { useEffect, useMemo } from "react";
 import { DEFAULT_ICON_GLYPH, type CaptainIcon } from "../contract/icon.ts";
 import {
   captainContract,
@@ -39,7 +41,6 @@ export const CAPTAIN_HEADER_ROW_ORDER = 20;
 export const CAPTAIN_SEGMENT_PRIORITY = 10;
 
 const NO_INPUT = {};
-const EMPTY_SEGMENTS: readonly HeaderBarSegment[] = [];
 
 const STATE_META: Readonly<
   Record<CrewState, { label: string; rank: number; glyph: HeaderBarGlyph; tone: HeaderBarTone }>
@@ -69,6 +70,20 @@ const captainSeg = <T extends Omit<HeaderBarSegment, "owner" | "priority">>(
   rest: T,
 ): HeaderBarSegment =>
   ({ owner: "captain", priority: CAPTAIN_SEGMENT_PRIORITY, ...rest }) as HeaderBarSegment;
+
+const LOADING_SEGMENTS = [
+  captainSeg({
+    slot: "lineage",
+    label: "Loading crew…",
+    tone: "muted",
+    testId: "captain-hb-loading",
+  }),
+];
+
+function LoadingHeader({ threadId }: { threadId: string }) {
+  usePublishHeaderBarSegments(threadId, "captain", LOADING_SEGMENTS);
+  return null;
+}
 
 function captainGlyph(icon: CaptainIcon): HeaderBarGlyph {
   return icon.kind === "image"
@@ -182,7 +197,7 @@ function buildCaptainSegments(args: {
     args;
   if (roster === undefined) {
     return errorMessage === null
-      ? EMPTY_SEGMENTS
+      ? LOADING_SEGMENTS
       : degradedSegments(mode, captainId, errorMessage, retrying, onNavigate, args.onRetry);
   }
   const { captain, members } = roster;
@@ -218,7 +233,6 @@ function buildCaptainSegments(args: {
     }
     return segments;
   }
-  if (members.length === 0 && !showOverview) return EMPTY_SEGMENTS;
   const segments: HeaderBarSegment[] = [
     members.length === 0
       ? captainSeg({
@@ -269,13 +283,36 @@ export function CaptainHeaderRow({ threadId }: ExperimentalThreadHeaderRowProps)
     enabled: hasCaptains && !isCaptain,
   });
 
-  if (!hasCaptains) return null;
-  if (isCaptain) {
-    return <ResolvedHeaderPublisher mode="captain" captainId={threadId} threadId={threadId} />;
+  const crewCaptainId = crewOf.data?.[threadId];
+  const captainId = isCaptain
+    ? threadId
+    : crewCaptainId && captainIds?.includes(crewCaptainId)
+      ? crewCaptainId
+      : null;
+
+  // Remember only geometry. Never request a roster or expose controls on a cached hint.
+  const key = `${usePluginId()}:header-row:${threadId}`;
+  const known = useMemo(() => readStoredJson(key, (value) => value === true, false), [key]);
+  const pending =
+    captainIds === undefined || (hasCaptains && !isCaptain && crewCaptainId === undefined);
+  useEffect(() => {
+    if (pending) return;
+    if (captainId) writeStoredJson(key, true);
+    else removeStoredKey(key);
+  }, [key, pending, captainId]);
+
+  if (pending) {
+    const error = captainIds === undefined ? captains.error : crewOf.error;
+    return known && !error ? <LoadingHeader threadId={threadId} /> : null;
   }
-  const crewCaptainId = crewOf.data?.[threadId] ?? null;
-  if (crewCaptainId === null || !captainIds.includes(crewCaptainId)) return null;
-  return <ResolvedHeaderPublisher mode="crew" captainId={crewCaptainId} threadId={threadId} />;
+  if (!captainId) return null;
+  return (
+    <ResolvedHeaderPublisher
+      mode={isCaptain ? "captain" : "crew"}
+      captainId={captainId}
+      threadId={threadId}
+    />
+  );
 }
 
 function ResolvedHeaderPublisher({
