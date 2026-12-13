@@ -1,4 +1,4 @@
-import { cliCommand } from "@get-bb/plugin-sdk";
+import { cliCommand, type PluginCliContext, type PluginCliResult } from "@get-bb/plugin-sdk";
 import { withCaptainLock } from "../deadline.ts";
 import { removeFolder, syncCaptainFolders, type ProjectWithSources } from "../captain-project.ts";
 import { tasksOrRefuse } from "../crew.ts";
@@ -13,6 +13,29 @@ const PROJECT = {
   required: true,
   description: "A bb project id or name",
 } as const;
+
+/**
+ * Run a repo write inside the Captain's repo lock against the live Captain
+ * record: a write that waited for the lock acts on the repo list the one
+ * before it left, never on a stale copy.
+ */
+function runLockedRepo(
+  deps: CommandDeps,
+  command: string,
+  ctx: PluginCliContext,
+  options: { captain?: string; json: boolean },
+  run: (captain: Captain) => Promise<PluginCliResult>,
+) {
+  return runCaptainCommand(deps, command, ctx, options, ({ captain: acting }) =>
+    withCaptainLock(acting.threadId, () => {
+      const captain = deps.registry.get(acting.threadId);
+      if (captain === null) {
+        refuseWith(`${acting.name} is no longer a live Captain`, "bb captain status --all");
+      }
+      return run(captain);
+    }),
+  );
+}
 
 export function repoAddCommand(deps: CommandDeps) {
   return cliCommand({
@@ -29,44 +52,38 @@ export function repoAddCommand(deps: CommandDeps) {
     },
     run(input, ctx) {
       const json = input.options.json;
-      return runCaptainCommand(
-        deps,
-        "captain repo add",
-        ctx,
-        input.options,
-        ({ captain: acting }) =>
-          withCaptainLock(acting.threadId, async () => {
-            const captain = freshCaptain(deps, acting);
-            const projects = await deps.bb.sdk.projects.list();
-            const resolved = resolveBbProject(input.positionals.project, projects);
-            if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
-            const { project } = resolved;
-            const key = input.options.tasks?.trim().toUpperCase();
-            const current = captain.repos.find((repo) => repo.bbProjectId === project.id);
-            if (current !== undefined && (key === undefined || key === current.tasksProjectKey)) {
-              // Linked already, but an earlier add may have left its folder off: add it now.
-              const notes = await folderNotes(deps, captain, [current], projects);
-              return render([repoItem(current, "exists", project.name)], json, notes);
-            }
-            const tasksProjects = await tasksOrRefuse(() => deps.tasks.listProjects());
-            const plan = planTasksLink(
-              project,
-              tasksProjects,
-              key,
-              new Set(tasksProjects.map((entry) => entry.prefix)),
-            );
-            if (isBlocker(plan)) throw new Refusal([plan]);
-            const { repo, note } = await tasksOrRefuse(() => applyLink(deps.tasks, project, plan));
-            deps.store.putRepo(captain.threadId, repo);
-            deps.registry.setRepos(captain.threadId, [
-              ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
-              repo,
-            ]);
-            const notes = note === null ? [] : [note];
-            notes.push(...(await folderNotes(deps, captain, [repo], projects)));
-            return render([repoItem(repo, "added", project.name)], json, notes);
-          }),
-      );
+      return runLockedRepo(deps, "captain repo add", ctx, input.options, async (captain) => {
+        const projects = await deps.bb.sdk.projects.list();
+        const resolved = resolveBbProject(input.positionals.project, projects);
+        if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
+        const { project } = resolved;
+        const key = input.options.tasks?.trim().toUpperCase();
+        const current = captain.repos.find((repo) => repo.bbProjectId === project.id);
+        if (current !== undefined && (key === undefined || key === current.tasksProjectKey)) {
+          // Linked already, but an earlier add may have left its folder off: add it now.
+          const notes = await folderNotes(deps, captain, [current], projects);
+          return render([repoItem(current, "exists", project.name)], json, notes);
+        }
+        const tasksProjects = await tasksOrRefuse(() => deps.tasks.listProjects());
+        const plan = planTasksLink(
+          project,
+          tasksProjects,
+          key,
+          new Set(tasksProjects.map((entry) => entry.prefix)),
+        );
+        if (isBlocker(plan)) throw new Refusal([plan]);
+        const { repo, note } = await tasksOrRefuse(() => applyLink(deps.tasks, project, plan));
+        deps.store.putRepo(captain.threadId, repo);
+        deps.registry.setRepos(captain.threadId, [
+          ...captain.repos.filter((entry) => entry.bbProjectId !== project.id),
+          repo,
+        ]);
+        const notes = [
+          ...(note === null ? [] : [note]),
+          ...(await folderNotes(deps, captain, [repo], projects)),
+        ];
+        return render([repoItem(repo, "added", project.name)], json, notes);
+      });
     },
   });
 }
@@ -78,68 +95,40 @@ export function repoRemoveCommand(deps: CommandDeps) {
     options: CAPTAIN_JSON_OPTIONS,
     run(input, ctx) {
       const json = input.options.json;
-      return runCaptainCommand(
-        deps,
-        "captain repo remove",
-        ctx,
-        input.options,
-        ({ captain: acting }) =>
-          withCaptainLock(acting.threadId, async () => {
-            const captain = freshCaptain(deps, acting);
-            const address = input.positionals.project.trim();
-            let repo = captain.repos.find(
-              (entry) =>
-                entry.bbProjectId === address || entry.tasksProjectKey === address.toUpperCase(),
-            );
-            if (repo === undefined) {
-              const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
-              if ("project" in resolved) {
-                repo = captain.repos.find((entry) => entry.bbProjectId === resolved.project.id);
-              }
-            }
-            if (repo === undefined) {
-              return render(
-                [
-                  {
-                    id: address,
-                    ok: true,
-                    state: "absent",
-                    detail: "not one of this Captain's repos",
-                  },
-                ],
-                json,
-              );
-            }
-            if (captain.repos.length === 1) {
-              refuseWith(
-                `${repo.tasksProjectKey} is this Captain's only repo`,
-                "bb captain repo add <project> first, or bb captain archive",
-              );
-            }
-            const removed = repo;
-            const rest = captain.repos.filter((entry) => entry.bbProjectId !== removed.bbProjectId);
-            // The folder goes first, and the record only once bb confirms it: a
-            // record dropped first would leave the checkout writable with nothing to retry.
-            await removeRepoFolder(deps, captain, removed, rest);
-            deps.store.removeRepo(captain.threadId, removed.bbProjectId);
-            deps.registry.setRepos(captain.threadId, rest);
-            return render([repoItem(removed, "removed", null)], json);
-          }),
-      );
+      return runLockedRepo(deps, "captain repo remove", ctx, input.options, async (captain) => {
+        const address = input.positionals.project.trim();
+        let repo = captain.repos.find(
+          (entry) =>
+            entry.bbProjectId === address || entry.tasksProjectKey === address.toUpperCase(),
+        );
+        if (repo === undefined) {
+          const resolved = resolveBbProject(address, await deps.bb.sdk.projects.list());
+          if ("project" in resolved) {
+            repo = captain.repos.find((entry) => entry.bbProjectId === resolved.project.id);
+          }
+        }
+        if (repo === undefined) {
+          return render(
+            [{ id: address, ok: true, state: "absent", detail: "not one of this Captain's repos" }],
+            json,
+          );
+        }
+        if (captain.repos.length === 1) {
+          refuseWith(
+            `${repo.tasksProjectKey} is this Captain's only repo`,
+            "bb captain repo add <project> first, or bb captain archive",
+          );
+        }
+        const rest = captain.repos.filter((entry) => entry.bbProjectId !== repo.bbProjectId);
+        // The folder goes first, and the record only once bb confirms it: a
+        // record dropped first would leave the checkout writable with nothing to retry.
+        await removeRepoFolder(deps, captain, repo, rest);
+        deps.store.removeRepo(captain.threadId, repo.bbProjectId);
+        deps.registry.setRepos(captain.threadId, rest);
+        return render([repoItem(repo, "removed", null)], json);
+      });
     },
   });
-}
-
-/**
- * The Captain as it is now, inside its repo lock: a write that waited for the
- * lock acts on the repo list the one before it left, never on a stale copy.
- */
-function freshCaptain(deps: CommandDeps, acting: Captain): Captain {
-  const captain = deps.registry.get(acting.threadId);
-  if (captain === null) {
-    refuseWith(`${acting.name} is no longer a live Captain`, "bb captain status --all");
-  }
-  return captain;
 }
 
 /**

@@ -29,7 +29,6 @@ const statusSchema = z.looseObject({
   lastRunStatus: z.string().nullable(),
   lastError: z.string().nullable(),
 });
-export type AutomationStatus = z.infer<typeof statusSchema>;
 
 const runSchema = z.looseObject({
   id: z.string(),

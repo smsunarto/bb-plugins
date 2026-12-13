@@ -11,7 +11,7 @@ import {
 } from "../asks.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
-import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
+import { ACTION_OPTIONS } from "../links.ts";
 import { guard, Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
 import { bindSecretStep } from "../secret-steps.ts";
@@ -26,6 +26,7 @@ import {
   textOption,
   type CommandDeps,
 } from "./deps.ts";
+import { detailOptions, parseScopedAction } from "./post.ts";
 
 export function askCommand(deps: CommandDeps) {
   return cliCommand({
@@ -57,17 +58,7 @@ export function askCommand(deps: CommandDeps) {
         placeholder: "answer",
         description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
       },
-      detail: {
-        type: "string",
-        stdin: true,
-        placeholder: "text",
-        description: "What is blocked and why you recommend the first option",
-      },
-      "detail-file": {
-        type: "string",
-        placeholder: "path",
-        description: "Read the detail from this UTF-8 file on the invoking machine",
-      },
+      ...detailOptions("What is blocked and why you recommend the first option"),
       "plan-file": {
         type: "string",
         placeholder: "path",
@@ -95,9 +86,10 @@ export function askCommand(deps: CommandDeps) {
           );
         }
         refusePlanFlags(kind, input.options);
-        const flags = actionFlags(input.options);
-        refuseActionOn(flags, kind, { kind: "access", noun: "an access ask" });
-        const action = await parseAction(deps.bb, captain.threadId, flags, deps.now());
+        const action = await parseScopedAction(deps, captain.threadId, input.options, kind, {
+          kind: "access",
+          noun: "an access ask",
+        });
         const detail = await textOption(
           deps,
           ctx,
@@ -150,11 +142,7 @@ export function askCommand(deps: CommandDeps) {
 /** A plan ask takes its plan from --plan-file alone, and --plan-file opens only a plan ask. */
 function refusePlanFlags(
   kind: AskKind,
-  options: {
-    detail?: string | undefined;
-    "detail-file"?: string | undefined;
-    "plan-file"?: string | undefined;
-  },
+  options: { detail?: string; "detail-file"?: string; "plan-file"?: string },
 ): void {
   if (kind === "plan" && (options.detail !== undefined || options["detail-file"] !== undefined)) {
     refuseWith(
@@ -176,11 +164,13 @@ const STEPS_FILE_HELP = [
   'Finish answers the ask with one line, such as "Finished 3 steps: 1 done · 2 chose EU · 3 CONVEX_DEPLOY_KEY sent"; nothing else answers it.',
 ].join(" ");
 
+const ASK_ID = { name: "id", required: true, description: "The ask id, such as a7" } as const;
+
 export function askBindCommand(deps: CommandDeps) {
   return cliCommand({
     summary:
       "Bind a steps ask's secret step to the bb secret request it fills, and print where the value goes; the banner hands the value to that request only",
-    positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
+    positionals: [ASK_ID],
     options: {
       step: {
         type: "string",
@@ -238,7 +228,7 @@ export function askBindCommand(deps: CommandDeps) {
 export function askResolveCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Answer an ask; the answer is posted on its task and sent to the Captain",
-    positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
+    positionals: [ASK_ID],
     options: {
       answer: {
         type: "string",
@@ -274,33 +264,25 @@ export function askShowCommand(deps: CommandDeps) {
   return cliCommand({
     summary:
       "Print one ask's record: its kind, task, head, detail, answer, feedback and who answered it",
-    positionals: [{ name: "id", required: true, description: "The ask id, such as a7" }],
+    positionals: [ASK_ID],
     options: { json: JSON_OPTION },
     run(input) {
       const json = input.options.json;
       return guard("captain ask show", json, async () => {
         const ask = askOrRefuse(deps.store, input.positionals.id);
-        const state = askState(ask);
-        const item = askItem(ask, state);
+        const item = askItem(ask, askState(ask));
         const by = ask.answer === null ? null : `by ${ask.answeredBy ?? "unknown"}`;
         const steps = ask.steps === null ? null : stepsReport(ask.steps, ask.stepProgress);
-        const result = render(
-          [
-            {
-              ...item,
-              detail: [item.detail, by, steps === null ? null : `\n${steps.join("\n")}`]
-                .filter((part) => part !== null)
-                .join("  "),
-              data: {
-                ...item.data,
-                detail: ask.detail,
-                answeredAt: ask.answeredAt,
-                ...(steps === null ? {} : { stepOutcomes: steps }),
-              },
-            },
-          ],
-          json,
-        );
+        const detail = [item.detail, by, steps === null ? null : `\n${steps.join("\n")}`]
+          .filter((part) => part !== null)
+          .join("  ");
+        const data = {
+          ...item.data,
+          detail: ask.detail,
+          answeredAt: ask.answeredAt,
+          ...(steps === null ? {} : { stepOutcomes: steps }),
+        };
+        const result = render([{ ...item, detail, data }], json);
         // The line previews a long answer; the whole answer follows it.
         if (json || ask.answer === null || answerLine(ask.answer).full) return result;
         return { ...result, stdout: `${result.stdout}\n${ask.answer}\n` };

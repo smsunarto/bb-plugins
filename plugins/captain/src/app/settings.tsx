@@ -6,23 +6,21 @@
 import {
   experimental_Icon as Icon,
   experimental_ProviderModelPicker as ProviderModelPicker,
-  experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
 import { useCallback } from "react";
 import { MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
-import { captainContract } from "../contract/rpc.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { cn } from "@bb-plugins/ui/utils";
 import { NO_INPUT } from "./collapsed-storage.ts";
+import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 /** A phone or touch screen gets 44px targets, Apple's minimum. */
 const TOUCH = "max-md:size-11 pointer-coarse:size-11";
+const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
 
 type RoleLadder = {
   role: LadderRole;
@@ -33,19 +31,15 @@ type RoleLadder = {
 };
 
 export function CrewModelsSettings() {
-  const ladders = useRpcQuery({ contract: captainContract, method: "ladders", input: NO_INPUT });
-  const save = useRpcMutation({
-    contract: captainContract,
-    method: "setLadder",
-    optimistic({ role, rungs }, cache) {
-      cache.update("ladders", NO_INPUT, (current) => ({
-        roles: current.roles.map((entry) =>
-          entry.role === role
-            ? { ...entry, rungs: rungs ?? entry.defaults, custom: rungs !== null }
-            : entry,
-        ),
-      }));
-    },
+  const ladders = useCaptainQuery("ladders", NO_INPUT);
+  const save = useCaptainMutation("setLadder", ({ role, rungs }, cache) => {
+    cache.update("ladders", NO_INPUT, (current) => ({
+      roles: current.roles.map((entry) =>
+        entry.role === role
+          ? { ...entry, rungs: rungs ?? entry.defaults, custom: rungs !== null }
+          : entry,
+      ),
+    }));
   });
   const { mutate } = save;
   const write = useCallback(
@@ -55,10 +49,14 @@ export function CrewModelsSettings() {
     [mutate],
   );
 
-  if (ladders.data === undefined) {
-    return (
-      <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
-        {ladders.error === null ? (
+  return (
+    <div
+      className={ladders.data === undefined ? "flex flex-col gap-3" : "flex flex-col gap-5"}
+      data-bb-plugin="captain"
+      data-bb-plugin-scope-captain=""
+    >
+      {ladders.data === undefined ? (
+        ladders.error === null ? (
           [0, 1, 2].map((index) => (
             <Skeleton key={index} className="h-24 motion-reduce:animate-none" />
           ))
@@ -66,25 +64,24 @@ export function CrewModelsSettings() {
           <Alert variant="destructive" role="none">
             <AlertDescription>Ladders not loaded: {ladders.error.message}</AlertDescription>
           </Alert>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-5" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
-      <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
-        Crew start on the first rung that can start now: Claude Code and Codex rungs need a ready
-        Account Pooler account, and every rung's provider must be available and take the role
-        preset's permission mode. A crew thread that hits a rate limit or quota before it reports
-        restarts on the next rung.
-      </p>
-      {ladders.data.roles.map((entry) => (
-        <RoleSection key={entry.role} ladder={entry} onChange={write} />
-      ))}
-      {save.error === null ? null : (
-        <Alert variant="destructive" role="none">
-          <AlertDescription>Not saved: {save.error.message}</AlertDescription>
-        </Alert>
+        )
+      ) : (
+        <>
+          <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
+            Crew start on the first rung that can start now: Claude Code and Codex rungs need a
+            ready Account Pooler account, and every rung's provider must be available and take the
+            role preset's permission mode. A crew thread that hits a rate limit or quota before it
+            reports restarts on the next rung.
+          </p>
+          {ladders.data.roles.map((entry) => (
+            <RoleSection key={entry.role} ladder={entry} onChange={write} />
+          ))}
+          {save.error === null ? null : (
+            <Alert variant="destructive" role="none">
+              <AlertDescription>Not saved: {save.error.message}</AlertDescription>
+            </Alert>
+          )}
+        </>
       )}
     </div>
   );
@@ -115,7 +112,7 @@ function RoleSection({
           <Button
             variant="ghost"
             size="sm"
-            className="ml-auto max-md:min-h-11 pointer-coarse:min-h-11"
+            className={`ml-auto ${TOUCH_ROW}`}
             onClick={() => onChange(role, null)}
           >
             Reset to default
@@ -142,36 +139,38 @@ function RoleSection({
               />
             </div>
             <div className="order-2 ml-auto flex shrink-0 items-center @xl:order-3">
-              <Button
-                variant="ghost"
-                size="icon"
-                className={TOUCH}
-                aria-label={`Move rung ${index + 1} up`}
-                disabled={index === 0}
-                onClick={() => move(index, index - 1)}
-              >
-                <Icon name="ChevronUp" aria-hidden />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={TOUCH}
-                aria-label={`Move rung ${index + 1} down`}
-                disabled={index === rungs.length - 1}
-                onClick={() => move(index, index + 1)}
-              >
-                <Icon name="ChevronDown" aria-hidden />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={TOUCH}
-                aria-label={`Remove rung ${index + 1}`}
-                disabled={rungs.length === 1}
-                onClick={() => set(rungs.filter((_, at) => at !== index))}
-              >
-                <Icon name="X" aria-hidden />
-              </Button>
+              {[
+                {
+                  icon: "ChevronUp",
+                  label: `Move rung ${index + 1} up`,
+                  disabled: index === 0,
+                  onClick: () => move(index, index - 1),
+                },
+                {
+                  icon: "ChevronDown",
+                  label: `Move rung ${index + 1} down`,
+                  disabled: index === rungs.length - 1,
+                  onClick: () => move(index, index + 1),
+                },
+                {
+                  icon: "X",
+                  label: `Remove rung ${index + 1}`,
+                  disabled: rungs.length === 1,
+                  onClick: () => set(rungs.filter((_, at) => at !== index)),
+                },
+              ].map((action) => (
+                <Button
+                  key={action.icon}
+                  variant="ghost"
+                  size="icon"
+                  className={TOUCH}
+                  aria-label={action.label}
+                  disabled={action.disabled}
+                  onClick={action.onClick}
+                >
+                  <Icon name={action.icon} aria-hidden />
+                </Button>
+              ))}
             </div>
           </Item>
         ))}
@@ -179,7 +178,7 @@ function RoleSection({
       <Button
         variant="outline"
         size="sm"
-        className={cn("self-start max-md:min-h-11 pointer-coarse:min-h-11")}
+        className={`self-start ${TOUCH_ROW}`}
         disabled={rungs.length >= MAX_RUNGS}
         onClick={() => {
           const last = rungs.at(-1);
@@ -193,37 +192,30 @@ function RoleSection({
   );
 }
 
-function toPicker(rung: Rung): ExperimentalProviderModelPickerValue {
-  return {
-    providerId: rung.providerId,
-    model: rung.model,
-    reasoningLevel: rung.reasoningLevel as ExperimentalProviderModelPickerValue["reasoningLevel"],
-    ...(rung.serviceTier === undefined
-      ? {}
-      : {
-          serviceTier: rung.serviceTier as NonNullable<
-            ExperimentalProviderModelPickerValue["serviceTier"]
-          >,
-        }),
-  };
-}
+const toPicker = (rung: Rung): ExperimentalProviderModelPickerValue => ({
+  providerId: rung.providerId,
+  model: rung.model,
+  reasoningLevel: rung.reasoningLevel as ExperimentalProviderModelPickerValue["reasoningLevel"],
+  ...(rung.serviceTier === undefined
+    ? {}
+    : {
+        serviceTier: rung.serviceTier as NonNullable<
+          ExperimentalProviderModelPickerValue["serviceTier"]
+        >,
+      }),
+});
 
-function sameRung(a: Rung, b: Rung): boolean {
-  return (
-    a.providerId === b.providerId &&
-    a.model === b.model &&
-    a.reasoningLevel === b.reasoningLevel &&
-    a.serviceTier === b.serviceTier
-  );
-}
+const sameRung = (a: Rung, b: Rung) =>
+  a.providerId === b.providerId &&
+  a.model === b.model &&
+  a.reasoningLevel === b.reasoningLevel &&
+  a.serviceTier === b.serviceTier;
 
-function fromPicker(value: ExperimentalProviderModelPickerValue): Rung {
-  return {
-    providerId: value.providerId,
-    model: value.model,
-    reasoningLevel: value.reasoningLevel,
-    ...(value.serviceTier === undefined || value.serviceTier === "default"
-      ? {}
-      : { serviceTier: value.serviceTier }),
-  };
-}
+const fromPicker = (value: ExperimentalProviderModelPickerValue): Rung => ({
+  providerId: value.providerId,
+  model: value.model,
+  reasoningLevel: value.reasoningLevel,
+  ...(value.serviceTier === undefined || value.serviceTier === "default"
+    ? {}
+    : { serviceTier: value.serviceTier }),
+});

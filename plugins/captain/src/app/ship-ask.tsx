@@ -6,22 +6,21 @@
  * Source Control's PR Review tab (falling back to GitHub / pinned compare).
  */
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
-import { experimental_useRpcQuery as useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useId, useMemo, useRef, useState } from "react";
 import { surface } from "@bb-plugins/ui/surface";
 import type { AskItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
   shortSha,
   type ShipChecks,
-  type ShipHeadMoved,
   type ShipPreview,
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
 import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
+import { useCaptainQuery } from "./rpc-hooks.ts";
 import { GithubPrLink } from "./ship-links-card.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -86,12 +85,7 @@ export function ShipTitle({
   const fromKnown = shipAskTitle(text, taskKey, activeTitle);
   const needsRead = fromKnown === text && taskKey !== null && text.endsWith("…");
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
-  const read = useRpcQuery({
-    contract: captainContract,
-    method: "shipTaskTitle",
-    input,
-    enabled: needsRead,
-  });
+  const read = useCaptainQuery("shipTaskTitle", input, needsRead);
   const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromKnown;
   const [open, setOpen] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
@@ -227,10 +221,19 @@ function buildDiffOpener(
   return compareHref === null ? null : () => openExternal(compareHref);
 }
 
+function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
+  return (
+    !review.isFetching &&
+    review.error === null &&
+    summary !== null &&
+    review.data?.liveHead === "matched" &&
+    summary.headMoved === null
+  );
+}
+
 function ShipPreviewBody({
   captainId,
   detail,
-  summary,
   preview,
   liveHeadMatched,
   errorMessage,
@@ -239,15 +242,15 @@ function ShipPreviewBody({
 }: {
   captainId: string;
   detail: string;
-  summary: ShipSummary | null;
   preview: ShipSummary | ShipPreview;
   liveHeadMatched: boolean;
   errorMessage: string | null;
   openUrl: (url: string) => boolean;
   onRetry: () => void;
 }) {
-  const counts = previewCounts(summary, preview);
-  const hasChanges = counts.commitCount > 0 || counts.fileCount > 0;
+  const commitCount = "commits" in preview ? preview.commits.length : preview.commitCount;
+  const fileCount = "files" in preview ? preview.files.length : preview.fileCount;
+  const hasChanges = commitCount > 0 || fileCount > 0;
   const onOpenDiff = buildDiffOpener(captainId, preview, liveHeadMatched, openUrl);
   return (
     <>
@@ -256,21 +259,57 @@ function ShipPreviewBody({
       </div>
       <div className={GROUP} data-ship-group="evidence">
         <VerificationStrip summary={preview} errorMessage={errorMessage} onRetry={onRetry} />
+        {/* The banner's head-moved warning: a tinted line among the evidence, not a nested box. */}
         {preview.headMoved !== null ? (
-          <HeadMovedNote
-            moved={preview.headMoved}
-            head={preview.head}
-            hasFiles={counts.fileCount > 0}
-          />
+          <p
+            className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-warning-text"
+            data-testid="ship-head-moved"
+          >
+            <Icon name="AlertTriangle" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">
+              {preview.headMoved.source === "pr" ? "PR" : "Branch"} moved to{" "}
+              <code className="font-mono">{shortSha(preview.headMoved.currentHead)}</code>
+              {fileCount > 0
+                ? ` · showing reviewed ${shortSha(preview.head)} only`
+                : ` · reviewed ${shortSha(preview.head)} needs re-review`}
+            </span>
+          </p>
         ) : null}
+        {/* What changed, on one line at every width: the file count, the line totals, and View diff (delegated to Source Control's PR Review tab or GitHub compare). */}
         {hasChanges ? (
-          <WorkSummaryRow
-            fileCount={counts.fileCount}
-            filesTruncated={preview.filesTruncated}
-            totalAdditions={preview.totalAdditions}
-            totalDeletions={preview.totalDeletions}
-            onOpenDiff={onOpenDiff}
-          />
+          <div
+            className="flex min-w-0 items-center justify-between gap-2 text-xs tabular-nums"
+            data-testid="ship-work-summary"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground">
+              <span>
+                {fileCount}
+                {preview.filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-mono">
+                <span className="text-success-foreground">+{preview.totalAdditions}</span>
+                <span className="text-destructive-text">−{preview.totalDeletions}</span>
+              </span>
+            </div>
+            {onOpenDiff !== null ? (
+              <CompactButton
+                type="button"
+                size="xs"
+                variant="ghost"
+                tone="muted"
+                className={cn(
+                  TAP,
+                  surface.bannerHover,
+                  TEXT_ACTION_PRESS,
+                  "-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground",
+                )}
+                onClick={onOpenDiff}
+              >
+                <Icon name="FileDiff" aria-hidden className="size-3.5!" />
+                <span>View diff</span>
+              </CompactButton>
+            ) : null}
+          </div>
         ) : errorMessage !== null ? (
           <UnavailableRow message={errorMessage} detail={detail} onRetry={onRetry} />
         ) : (
@@ -281,16 +320,6 @@ function ShipPreviewBody({
         )}
       </div>
     </>
-  );
-}
-
-function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
-  return (
-    !review.isFetching &&
-    review.error === null &&
-    summary !== null &&
-    review.data?.liveHead === "matched" &&
-    summary.headMoved === null
   );
 }
 
@@ -326,7 +355,6 @@ export function ShipAskBody({
         <ShipPreviewBody
           captainId={captainId}
           detail={item.detail}
-          summary={summary}
           preview={preview}
           liveHeadMatched={liveHeadMatched}
           errorMessage={errorMessage}
@@ -359,89 +387,6 @@ function RetryGhostButton({ onRetry, className }: { onRetry: () => void; classNa
     >
       Retry
     </CompactButton>
-  );
-}
-
-/** The banner's head-moved warning: a tinted line among the evidence, not a nested box. */
-function HeadMovedNote({
-  moved,
-  head,
-  hasFiles,
-}: {
-  moved: ShipHeadMoved;
-  head: string;
-  hasFiles: boolean;
-}) {
-  const actor = moved.source === "pr" ? "PR" : "Branch";
-  const tail = hasFiles
-    ? ` · showing reviewed ${shortSha(head)} only`
-    : ` · reviewed ${shortSha(head)} needs re-review`;
-  return (
-    <p
-      className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-warning-text"
-      data-testid="ship-head-moved"
-    >
-      <Icon name="AlertTriangle" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-      <span className="min-w-0 break-words">
-        {actor} moved to <code className="font-mono">{shortSha(moved.currentHead)}</code>
-        {tail}
-      </span>
-    </p>
-  );
-}
-
-function countLabel(count: number, singular: string, plural: string, truncated: boolean): string {
-  return `${count}${truncated ? "+" : ""} ${count === 1 ? singular : plural}`;
-}
-
-/**
- * What changed, on one line at every width: the file count, the line totals,
- * and View diff (delegated to Source Control's PR Review tab or GitHub compare).
- */
-function WorkSummaryRow({
-  fileCount,
-  filesTruncated,
-  totalAdditions,
-  totalDeletions,
-  onOpenDiff,
-}: {
-  fileCount: number;
-  filesTruncated: boolean;
-  totalAdditions: number;
-  totalDeletions: number;
-  onOpenDiff: (() => void) | null;
-}) {
-  return (
-    <div
-      className="flex min-w-0 items-center justify-between gap-2 text-xs tabular-nums"
-      data-testid="ship-work-summary"
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground">
-        <span>{countLabel(fileCount, "file", "files", filesTruncated)}</span>
-        <span className="inline-flex items-center gap-1.5 font-mono">
-          <span className="text-success-foreground">+{totalAdditions}</span>
-          <span className="text-destructive-text">−{totalDeletions}</span>
-        </span>
-      </div>
-      {onOpenDiff !== null ? (
-        <CompactButton
-          type="button"
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          className={cn(
-            TAP,
-            surface.bannerHover,
-            TEXT_ACTION_PRESS,
-            "-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground",
-          )}
-          onClick={onOpenDiff}
-        >
-          <Icon name="FileDiff" aria-hidden className="size-3.5!" />
-          <span>View diff</span>
-        </CompactButton>
-      ) : null}
-    </div>
   );
 }
 
@@ -533,15 +478,6 @@ const TONE_CLASS: Record<StatusTone, string> = {
   muted: "text-muted-foreground",
 };
 
-/**
- * CI needs saying only when it is not a clean pass: a fresh all-passed result
- * is the expected case, so the ask drops it. Failing, pending, stale, missing
- * and unavailable checks still show, since those are why Ship is demoted.
- */
-function checksNeedSaying(status: ShipChecks["status"], stale: boolean): boolean {
-  return status !== "passed" || stale;
-}
-
 /** Review verdict and any CI trouble as tinted icon-and-text statuses, not pills. */
 function VerificationStrip({
   summary,
@@ -554,10 +490,14 @@ function VerificationStrip({
 }) {
   const verdictStatus = formatVerdict(summary.verdict, summary.reviewRounds);
   const effectiveStale = summary.checksStale || errorMessage !== null;
+  // CI needs saying only when it is not a clean pass: a fresh all-passed result
+  // is the expected case, so the ask drops it. Failing, pending, stale, missing
+  // and unavailable checks still show, since those are why Ship is demoted.
   // The label and its per-check tooltip are built only for a badge that shows.
-  const checkStatus = checksNeedSaying(summary.checks.status, effectiveStale)
-    ? formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt)
-    : null;
+  const checkStatus =
+    summary.checks.status !== "passed" || effectiveStale
+      ? formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt)
+      : null;
   const showRetry = summary.checks.status === "unavailable" || effectiveStale;
   if (verdictStatus === null && checkStatus === null && errorMessage === null) return null;
   return (
@@ -603,118 +543,91 @@ function VerificationStrip({
   );
 }
 
+type StatusDisplay = { tone: StatusTone; icon: string; label: string; tooltip?: string };
+
 function formatVerdict(
   verdict: ShipSummary["verdict"],
   rounds: number | null,
-): { tone: StatusTone; icon: string; label: string } | null {
+): StatusDisplay | null {
   if (verdict === "passed") {
-    const roundText = rounds === null ? null : `${rounds} ${rounds === 1 ? "round" : "rounds"}`;
     return {
       tone: "success",
       icon: "Check",
-      label: roundText === null ? "Review passed" : `Review passed · ${roundText}`,
+      label:
+        rounds === null
+          ? "Review passed"
+          : `Review passed · ${rounds} ${rounds === 1 ? "round" : "rounds"}`,
     };
   }
   if (verdict === "skipped") {
-    return {
-      tone: "warning",
-      icon: "AlertTriangle",
-      label: "Review skipped",
-    };
+    return { tone: "warning", icon: "AlertTriangle", label: "Review skipped" };
   }
   return null;
-}
-
-function formatTime(at: number): string {
-  const date = new Date(at);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 function formatChecks(
   checks: ShipChecks,
   stale: boolean,
   capturedAt: number | null,
-): {
-  tone: StatusTone;
-  icon: string;
-  label: string;
-  tooltip: string | undefined;
-} {
-  const details =
+): StatusDisplay {
+  const tooltip =
     checks.items.length === 0
       ? undefined
       : checks.items.map((item) => `${item.name}: ${item.state}`).join("\n");
-  const base = baseChecksStatus(checks, details);
+  const base: StatusDisplay = (() => {
+    switch (checks.status) {
+      case "passed":
+        return {
+          tone: "success",
+          icon: "CircleCheck",
+          label:
+            checks.total > 0
+              ? `${checks.total} ${checks.total === 1 ? "check" : "checks"} passed`
+              : "Checks passed",
+          tooltip,
+        };
+      case "pending":
+        return {
+          tone: "warning",
+          icon: "Clock",
+          label:
+            checks.total > 0
+              ? `${checks.pending}/${checks.total} ${checks.total === 1 ? "check" : "checks"} pending`
+              : "Checks pending",
+          tooltip,
+        };
+      case "failed": {
+        const names = checks.items.filter((i) => i.state === "failed").map((i) => i.name);
+        const suffix =
+          names.length === 0
+            ? ""
+            : ` (${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""})`;
+        return {
+          tone: "danger",
+          icon: "AlertCircle",
+          label: `${checks.failed} ${checks.failed === 1 ? "check" : "checks"} failed${suffix}`,
+          tooltip,
+        };
+      }
+      case "none":
+        return { tone: "muted", icon: "Circle", label: "No CI checks" };
+      case "unavailable":
+        return { tone: "muted", icon: "AlertTriangle", label: "Checks unavailable" };
+    }
+  })();
   if (!stale || checks.status === "unavailable") return base;
-  const stamp = capturedAt === null ? "stale" : `stale · ${formatTime(capturedAt)}`;
+  const date = capturedAt === null ? null : new Date(capturedAt);
+  const stamp =
+    date === null
+      ? "stale"
+      : `stale · ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const header = `Live check refresh failed; showing snapshot (${stamp})`;
   return {
     tone: checks.status === "failed" ? "danger" : "muted",
     icon: base.icon,
     label: `${base.label} (${stamp})`,
-    tooltip: base.tooltip
-      ? `Live check refresh failed; showing snapshot (${stamp})\n${base.tooltip}`
-      : `Live check refresh failed; showing snapshot (${stamp})`,
+    tooltip: base.tooltip ? `${header}\n${base.tooltip}` : header,
   };
-}
-
-function baseChecksStatus(
-  checks: ShipChecks,
-  details: string | undefined,
-): {
-  tone: StatusTone;
-  icon: string;
-  label: string;
-  tooltip: string | undefined;
-} {
-  switch (checks.status) {
-    case "passed":
-      return {
-        tone: "success",
-        icon: "CircleCheck",
-        label:
-          checks.total > 0
-            ? `${checks.total} ${checks.total === 1 ? "check" : "checks"} passed`
-            : "Checks passed",
-        tooltip: details,
-      };
-    case "pending":
-      return {
-        tone: "warning",
-        icon: "Clock",
-        label:
-          checks.total > 0
-            ? `${checks.pending}/${checks.total} ${checks.total === 1 ? "check" : "checks"} pending`
-            : "Checks pending",
-        tooltip: details,
-      };
-    case "failed": {
-      const failedNames = checks.items
-        .filter((item) => item.state === "failed")
-        .map((item) => item.name);
-      const suffix = formatFailedCheckNames(failedNames);
-      return {
-        tone: "danger",
-        icon: "AlertCircle",
-        label: `${checks.failed} ${checks.failed === 1 ? "check" : "checks"} failed${suffix}`,
-        tooltip: details,
-      };
-    }
-    case "none":
-      return { tone: "muted", icon: "Circle", label: "No CI checks", tooltip: undefined };
-    case "unavailable":
-      return {
-        tone: "muted",
-        icon: "AlertTriangle",
-        label: "Checks unavailable",
-        tooltip: undefined,
-      };
-  }
-}
-
-function formatFailedCheckNames(names: readonly string[]): string {
-  if (names.length === 0) return "";
-  if (names.length === 1) return ` (${names[0]})`;
-  return ` (${names.slice(0, 2).join(", ")}${names.length > 2 ? "…" : ""})`;
 }
 
 /**
@@ -733,6 +646,7 @@ function ShipSkeleton({
   verdict: ShipSummary["verdict"];
   isPr: boolean;
 }) {
+  const verdictStatus = formatVerdict(verdict, null);
   return (
     <div
       className="flex min-w-0 flex-col gap-[inherit]"
@@ -757,19 +671,10 @@ function ShipSkeleton({
       </div>
       <div className={GROUP}>
         <div className="flex h-[1lh] items-center gap-3 text-xs leading-snug">
-          {verdict !== null ? (
-            <span
-              className={cn(
-                "inline-flex items-center gap-1",
-                verdict === "passed" ? TONE_CLASS.success : TONE_CLASS.warning,
-              )}
-            >
-              <Icon
-                name={verdict === "passed" ? "Check" : "AlertTriangle"}
-                aria-hidden
-                className="size-3.5 shrink-0"
-              />
-              {verdict === "passed" ? "Review passed" : "Review skipped"}
+          {verdictStatus !== null ? (
+            <span className={cn("inline-flex items-center gap-1", TONE_CLASS[verdictStatus.tone])}>
+              <Icon name={verdictStatus.icon} aria-hidden className="size-3.5 shrink-0" />
+              {verdictStatus.label}
             </span>
           ) : null}
           <Skeleton className="h-3 w-24 motion-reduce:animate-none" />
@@ -809,23 +714,4 @@ function UnavailableRow({
       ) : null}
     </div>
   );
-}
-
-function previewCounts(
-  summary: ShipSummary | null,
-  preview: ShipSummary | ShipPreview,
-): { commitCount: number; fileCount: number } {
-  const commitCount =
-    summary !== null
-      ? summary.commits.length
-      : "commits" in preview
-        ? preview.commits.length
-        : preview.commitCount;
-  const fileCount =
-    summary !== null
-      ? summary.files.length
-      : "files" in preview
-        ? preview.files.length
-        : preview.fileCount;
-  return { commitCount, fileCount };
 }

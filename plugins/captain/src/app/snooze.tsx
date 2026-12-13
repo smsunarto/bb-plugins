@@ -4,14 +4,10 @@
  * list the Overview folds under Needs you. Presets resolve in this client's
  * time zone; the server stores the instant.
  */
-import {
-  experimental_Icon as Icon,
-  experimental_useRpcMutation as useRpcMutation,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import type { QueueItem } from "../contract/queue.ts";
-import { captainContract } from "../contract/rpc.ts";
 import {
   formatSnoozeTime,
   localDateTimeValue,
@@ -21,6 +17,7 @@ import {
   SNOOZE_DEFAULT_MS,
 } from "../contract/snooze.ts";
 import { TAP } from "./banner-tokens.ts";
+import { useCaptainMutation } from "./rpc-hooks.ts";
 import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,
@@ -50,19 +47,15 @@ const FAR = Number.MAX_SAFE_INTEGER;
  * until `at`, and `later(key, null)` unsnoozes.
  */
 export function useDefer(captainId: string) {
-  const defer = useRpcMutation({
-    contract: captainContract,
-    method: "defer",
-    optimistic({ key, action, until }, cache) {
-      const patch =
-        action === "skip"
-          ? { skipOrder: FAR }
-          : { snoozedUntil: until === undefined ? Date.now() + SNOOZE_DEFAULT_MS : until };
-      const apply = <T extends QueueItem>(list: T[]): T[] =>
-        list.map((item) => (item.key === key ? { ...item, ...patch } : item));
-      cache.update("asks", { captainId }, (current) => ({ items: apply(current.items) }));
-      cache.update("crew", { captainId }, (current) => ({ items: apply(current.items) }));
-    },
+  const defer = useCaptainMutation("defer", ({ key, action, until }, cache) => {
+    const patch =
+      action === "skip"
+        ? { skipOrder: FAR }
+        : { snoozedUntil: until === undefined ? Date.now() + SNOOZE_DEFAULT_MS : until };
+    const apply = <T extends QueueItem>(list: T[]): T[] =>
+      list.map((item) => (item.key === key ? { ...item, ...patch } : item));
+    cache.update("asks", { captainId }, (current) => ({ items: apply(current.items) }));
+    cache.update("crew", { captainId }, (current) => ({ items: apply(current.items) }));
   });
   return {
     later: (key: string, until?: number | null) =>
@@ -119,15 +112,15 @@ export function SnoozeMenu({
   const [now, setNow] = useState(Date.now);
   const [picking, setPicking] = useState(false);
   const target = useRef(onSnooze);
-  const snooze = (until: number) => target.current(until);
-  const onOpenChange = (open: boolean) => {
-    if (!open) return;
-    target.current = onSnooze;
-    setNow(Date.now);
-  };
   return (
     <>
-      <DropdownMenu onOpenChange={onOpenChange}>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (!open) return;
+          target.current = onSnooze;
+          setNow(Date.now);
+        }}
+      >
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
         <DropdownMenuContent align="start" mobileTitle="Remind me later" className="min-w-52">
           {snoozePresets(now).map((preset) => (
@@ -135,7 +128,7 @@ export function SnoozeMenu({
               key={preset.id}
               data-snooze-preset={preset.id}
               className="pointer-coarse:min-h-11"
-              onSelect={() => snooze(preset.at)}
+              onSelect={() => target.current(preset.at)}
             >
               {preset.label}
               <DropdownMenuShortcut className="tracking-normal tabular-nums">
@@ -159,7 +152,7 @@ export function SnoozeMenu({
           onClose={() => setPicking(false)}
           onSnooze={(until) => {
             setPicking(false);
-            snooze(until);
+            target.current(until);
           }}
         />
       ) : null}
@@ -182,8 +175,7 @@ export function PickTimeDialog({
     value: localDateTimeValue(snoozePresets(opened)[2]!.at),
     at: opened,
   }));
-  const value = edited.value;
-  const until = parseLocalDateTime(value);
+  const until = parseLocalDateTime(edited.value);
   const problem = snoozeProblem(until, edited.at);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -204,7 +196,7 @@ export function PickTimeDialog({
             <Input
               id={`${id}-at`}
               type="datetime-local"
-              value={value}
+              value={edited.value}
               min={localDateTimeValue(opened)}
               className={cn(TAP, "h-8")}
               onChange={(event) => setEdited({ value: event.target.value, at: Date.now() })}
@@ -292,33 +284,33 @@ export function SnoozedList({
       </div>
       {open ? (
         <ul id={body} className="m-0 flex list-none flex-col p-0">
-          {items.map((item) => (
-            <li key={item.key} className="flex min-w-0 items-center gap-2 py-1 ps-8 pe-1">
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span
-                  className="truncate text-xs leading-5 text-foreground"
-                  title={itemTitle(item)}
+          {items.map((item) => {
+            const title = itemTitle(item);
+            return (
+              <li key={item.key} className="flex min-w-0 items-center gap-2 py-1 ps-8 pe-1">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-xs leading-5 text-foreground" title={title}>
+                    {title}
+                  </span>
+                  <span className="truncate text-xs leading-4 text-muted-foreground tabular-nums">
+                    {[item.task, `until ${formatSnoozeTime(item.snoozedUntil ?? now, now)}`]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={cn(TAP, "shrink-0 px-2")}
+                  aria-label={`Unsnooze ${title}`}
+                  onClick={() => unsnooze([item.key])}
                 >
-                  {itemTitle(item)}
-                </span>
-                <span className="truncate text-xs leading-4 text-muted-foreground tabular-nums">
-                  {[item.task, `until ${formatSnoozeTime(item.snoozedUntil ?? now, now)}`]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className={cn(TAP, "shrink-0 px-2")}
-                aria-label={`Unsnooze ${itemTitle(item)}`}
-                onClick={() => unsnooze([item.key])}
-              >
-                Unsnooze
-              </Button>
-            </li>
-          ))}
+                  Unsnooze
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {error === null ? null : (

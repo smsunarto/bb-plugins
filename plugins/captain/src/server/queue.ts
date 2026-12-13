@@ -30,6 +30,7 @@ import {
   type ListedThread,
   type Pending,
 } from "./crew.ts";
+import { errorMessage } from "./deadline.ts";
 import { openSessionsOf, type ThreadSessions } from "./links.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
@@ -89,8 +90,8 @@ export function readCrewSnapshot(
   const rows = read.then((result) => result.rows);
   const rowsError = read.then((result) => result.error);
   // A caller that stops at a failed listing never awaits the rows; the failure is its.
-  rows.catch(() => undefined);
-  rowsError.catch(() => undefined);
+  void rows.catch(() => undefined);
+  void rowsError.catch(() => undefined);
   return { threads, rows, rowsError };
 }
 
@@ -147,6 +148,20 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
   const shipSummary = ask.kind === "ship" ? parseStoredShipSummary(ask.shipData, ask.head) : null;
   const ship = shipSummary === null ? null : toShipPreview(shipSummary);
   const messageSeq = visibleMessageSeq(ask.messageSeq);
+  const optional = Object.fromEntries(
+    Object.entries({
+      optionDetails: ask.optionDetails.some((d) => d !== null) ? ask.optionDetails : null,
+      feedback: ask.feedback,
+      head: ask.head,
+      verdict: ask.verdict,
+      shipPath: ask.shipPath,
+      ship,
+      messageSeq,
+      captainProjectId: captainProjectId || null,
+      steps: ask.steps,
+      stepProgress: ask.stepProgress,
+    }).filter(([, value]) => value !== null),
+  );
   return {
     kind: "ask",
     key: `ask:${ask.id}`,
@@ -155,41 +170,33 @@ function askItem(ask: Ask, captainProjectId: string | null): AskItem {
     text: ask.text,
     detail: ask.detail,
     options: ask.options,
-    ...(ask.optionDetails.some((detail) => detail !== null)
-      ? { optionDetails: ask.optionDetails }
-      : {}),
     task: ask.taskKey,
     since: ask.askedAt,
     answer: ask.answer,
-    ...(ask.feedback === null ? {} : { feedback: ask.feedback }),
-    ...(ask.head === null ? {} : { head: ask.head }),
-    ...(ask.verdict === null ? {} : { verdict: ask.verdict }),
-    ...(ask.shipPath === null ? {} : { shipPath: ask.shipPath }),
-    ...(ship === null ? {} : { ship }),
-    ...(messageSeq === null ? {} : { messageSeq }),
-    ...(captainProjectId === null || captainProjectId === "" ? {} : { captainProjectId }),
+    ...optional,
     ...actionFields(ask),
-    ...(ask.steps === null ? {} : { steps: ask.steps }),
-    ...(ask.stepProgress === null ? {} : { stepProgress: ask.stepProgress }),
     snoozedUntil: ask.snoozedUntil,
     skipOrder: ask.skipOrder,
   };
 }
 
+function healthItem(
+  deps: Pick<QueueDeps, "store">,
+  key: string,
+  fields: Pick<HealthItem, "title" | "detail" | "task" | "since" | "action">,
+): HealthItem {
+  return { kind: "health", key, ...fields, ...deps.store.noticeDefer(key) };
+}
+
 /** An answer past its send cap: a health row, retried by answering again. */
-function answerHealth(deps: Pick<QueueDeps, "store">, ask: Ask, answer: string): HealthItem {
-  const key = NOTICE.answerHealth(ask.id);
-  return {
-    kind: "health",
-    key,
+const answerHealth = (deps: Pick<QueueDeps, "store">, ask: Ask, answer: string): HealthItem =>
+  healthItem(deps, NOTICE.answerHealth(ask.id), {
     title: "Answer not delivered",
     detail: `${ask.text} · ${answerLine(answer).text} · ${ask.deliveryAttempts} sends failed`,
     task: ask.taskKey,
     since: ask.answeredAt,
     action: { kind: "retry-answer", askId: ask.id },
-    ...deps.store.noticeDefer(key),
-  };
-}
+  });
 
 /**
  * Crew paused on an interaction, one row per interaction, and the health rows:
@@ -197,13 +204,12 @@ function answerHealth(deps: Pick<QueueDeps, "store">, ask: Ask, answer: string):
  * 1 to 3 of the status read. Tasks only names the rows' tasks, so a Tasks
  * failure keeps the blocked rows and drops only what Tasks alone knows.
  */
-export async function crewItems(
+export const crewItems = async (
   deps: QueueDeps,
   captainId: string,
   readCrew: (captainId: string) => CrewSnapshot = (id) => readCrewSnapshot(deps, id),
-): Promise<(BlockedItem | HealthItem)[]> {
-  return (await crewRead(deps, captainId, readCrew, { sessions: false })).items;
-}
+): Promise<(BlockedItem | HealthItem)[]> =>
+  (await crewRead(deps, captainId, readCrew, { sessions: false })).items;
 
 /**
  * `crewItems`, with the open browser sessions the banner offers on its own:
@@ -312,41 +318,32 @@ async function collectTaskSessions(
     needing.set(task, need);
   };
   for (const ask of deps.store.pendingAsksOf(captainId)) {
-    if (ask.answer === null && ask.kind === "access" && ask.steps === null) {
+    if (ask.answer === null && ask.kind === "access" && ask.steps === null)
       add(ask.taskKey, ask.browser);
-    }
   }
   for (const note of deps.notes.onBannerOf(captainId, now)) {
     if (note.kind === "blocker") add(note.taskKey, note.browser);
   }
   const threadIds = members
-    .filter((member) => {
-      const task = member.rows[0]?.task.key ?? null;
-      return crewState(member, now) === "blocked" || (task !== null && needing.has(task));
-    })
+    .filter((m) => crewState(m, now) === "blocked" || needing.has(m.rows[0]?.task.key ?? ""))
     .map((member) => member.thread.id);
   return { needing, sessions: await openSessionsOf(deps.bb, threadIds, now, signal) };
 }
 
 /** A crew report Tasks gave up delivering: a health row that opens the thread. */
-function reportHealth(
+const reportHealth = (
   deps: Pick<QueueDeps, "store">,
   threadId: string,
   task: string | null,
   comment: { id: string; createdAt: string; delivery: { reason?: string | null } },
-): HealthItem {
-  const key = NOTICE.reportHealth(comment.id);
-  return {
-    kind: "health",
-    key,
+): HealthItem =>
+  healthItem(deps, NOTICE.reportHealth(comment.id), {
     title: `Report not delivered${task === null ? "" : `: ${task}`}`,
     detail: comment.delivery.reason ?? null,
     task,
     since: ms(comment.createdAt),
     action: { kind: "open-thread", threadId },
-    ...deps.store.noticeDefer(key),
-  };
-}
+  });
 
 /**
  * The threads whose interactions to read: crew flagged as waiting, and the
@@ -378,9 +375,9 @@ function blockedItems(
   pending: readonly Pending[],
   all: readonly Pending[] = pending,
 ): BlockedItem[] {
-  return pending.map((entry) => {
+  return pending.map((entry): BlockedItem => {
     const key = NOTICE.blocked(entry.id);
-    const item: BlockedItem = {
+    return {
       kind: "blocked",
       key,
       threadId,
@@ -391,33 +388,27 @@ function blockedItems(
       since: entry.createdAt,
       formIndex: all.indexOf(entry),
       ...deps.store.noticeDefer(key),
+      ...(entry.secret === undefined ? {} : { secret: entry.secret }),
+      ...(entry.sudo === undefined ? {} : { sudo: entry.sudo }),
+      ...(entry.plan === undefined ? {} : { plan: entry.plan }),
+      ...(about.browser == null ? {} : { browser: about.browser }),
     };
-    if (entry.secret !== undefined) item.secret = entry.secret;
-    if (entry.sudo !== undefined) item.sudo = entry.sudo;
-    if (entry.plan !== undefined) item.plan = entry.plan;
-    if (about.browser != null) item.browser = about.browser;
-    return item;
   });
 }
 
 /** The health row for an errored Captain thread, retried from the banner. */
-function captainErrored(
+const captainErrored = (
   deps: Pick<QueueDeps, "store">,
   captainId: string,
   updatedAt: number,
-): HealthItem {
-  const key = NOTICE.captainHealth(captainId, updatedAt);
-  return {
-    kind: "health",
-    key,
+): HealthItem =>
+  healthItem(deps, NOTICE.captainHealth(captainId, updatedAt), {
     title: "Captain thread errored",
     detail: null,
     task: null,
     since: updatedAt,
     action: { kind: "retry-thread", threadId: captainId },
-    ...deps.store.noticeDefer(key),
-  };
-}
+  });
 
 const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
   "needs-input": 0,
@@ -485,7 +476,7 @@ export async function needsYouCount(
   if (deps.registry.get(captainId) === null) return 0;
   const asks = askItems(deps, captainId);
   const crew = await crewItems(deps, captainId, readCrew).catch((error: unknown) => {
-    deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${(error as Error).message}`);
+    deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
     return [];
   });
   // A secret request a steps ask fills shows once, inside the ask.
@@ -517,7 +508,7 @@ export function deferItem(
       ? { skipOrder: now }
       : { snoozedUntil: until === undefined ? now + SNOOZE_DEFAULT_MS : until };
   if (key.startsWith("ask:")) {
-    const ask = deps.store.ask(key.slice("ask:".length));
+    const ask = deps.store.ask(key.slice(4));
     if (ask === null || ask.captainId !== captainId)
       throw new Error(`no ask ${key} on ${captainId}`);
     deps.store.deferAsk(ask.id, patch);
@@ -565,12 +556,12 @@ async function rowProblem(
   const notOurs = `${key} is not on this Captain's banner`;
   if (key.startsWith("health:answer:")) {
     const ask = deps.store.ask(key.slice("health:answer:".length));
-    const showing =
-      ask?.captainId === captainId &&
+    return ask?.captainId === captainId &&
       ask.answer !== null &&
       ask.answerDeliveredAt === null &&
-      ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS;
-    return showing ? null : notOurs;
+      ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
+      ? null
+      : notOurs;
   }
   if (key.startsWith("health:report:")) {
     const commentId = key.slice("health:report:".length);
@@ -598,6 +589,5 @@ async function isCrewOf(deps: QueueDeps, captainId: string, threadId: string): P
 }
 
 /** An answer's health row reads from the asks; every other row from the crew read. */
-function rowTag(captainId: string, key: string): string {
-  return key.startsWith("health:answer:") ? asksTag(captainId) : crewTag(captainId);
-}
+const rowTag = (captainId: string, key: string): string =>
+  key.startsWith("health:answer:") ? asksTag(captainId) : crewTag(captainId);

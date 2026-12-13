@@ -142,6 +142,7 @@ export function crewTables(db: Database) {
   >(
     "SELECT task_id AS taskId, task_key AS taskKey FROM pending_adoptions WHERE thread_id = ? AND captain_id = ?",
   );
+  const run = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
   return {
     crewRole(threadId: string): CrewRole | null {
       const row = selectCrewRole.get(threadId);
@@ -151,151 +152,139 @@ export function crewTables(db: Database) {
     crewRolesFor(threadIds: readonly string[]): Map<string, CrewRole | null> {
       const roles = new Map<string, CrewRole | null>();
       if (threadIds.length === 0) return roles;
-      for (const row of crewRolesStmt.all(idList(threadIds))) {
+      for (const row of crewRolesStmt.all(idList(threadIds)))
         roles.set(row.threadId, toCrewRole(row));
-      }
       return roles;
     },
-    hasCrewRow(threadId: string): boolean {
-      return selectCrewRole.get(threadId) !== undefined;
-    },
-    pendingAdoption(threadId: string, captainId: string) {
-      return selectPendingAdoption.get(threadId, captainId) ?? null;
-    },
-    beginAdoption(threadId: string, captainId: string, task: { id: string; key: string }): void {
-      db.prepare(
+    hasCrewRow: (threadId: string): boolean => selectCrewRole.get(threadId) !== undefined,
+    pendingAdoption: (threadId: string, captainId: string) =>
+      selectPendingAdoption.get(threadId, captainId) ?? null,
+    beginAdoption: (
+      threadId: string,
+      captainId: string,
+      task: { id: string; key: string },
+    ): void => {
+      run(
         `INSERT INTO pending_adoptions (thread_id, captain_id, task_key, task_id) VALUES (?, ?, ?, ?)
          ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
            task_key = excluded.task_key, task_id = excluded.task_id`,
-      ).run(threadId, captainId, task.key, task.id);
+        threadId,
+        captainId,
+        task.key,
+        task.id,
+      );
     },
     finishAdoption(threadId: string, crew: CrewRoleInput | null, rulesSeen: number | null): void {
       db.transaction(() => {
         if (crew !== null) putCrewRoleRow(db, crew);
         if (rulesSeen !== null) markRulesSeenRow(db, threadId, rulesSeen);
-        db.prepare("DELETE FROM pending_adoptions WHERE thread_id = ?").run(threadId);
+        run("DELETE FROM pending_adoptions WHERE thread_id = ?", threadId);
       })();
     },
-    crewRolesOf(captainId: string): CrewRole[] {
-      return db
+    crewRolesOf: (captainId: string): CrewRole[] =>
+      db
         .prepare<[string], RawCrewRole>(
           `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE captain_id = ? ORDER BY rowid`,
         )
         .all(captainId)
-        .flatMap((row) => toCrewRole(row) ?? []);
-    },
-    backfillCrewRole(crew: CrewRoleInput): boolean {
-      if (selectPendingAdoption.get(crew.threadId, crew.captainId) !== undefined) return false;
-      return (
-        db
-          .prepare(`${CREW_ROLE_INSERT} ON CONFLICT (thread_id) DO NOTHING`)
-          .run(...crewRoleParams(crew)).changes > 0
-      );
-    },
-    markCrewAttached(threadId: string, at: number): void {
-      db.prepare(
+        .flatMap((row) => toCrewRole(row) ?? []),
+    backfillCrewRole: (crew: CrewRoleInput): boolean =>
+      selectPendingAdoption.get(crew.threadId, crew.captainId) === undefined &&
+      run(`${CREW_ROLE_INSERT} ON CONFLICT (thread_id) DO NOTHING`, ...crewRoleParams(crew))
+        .changes > 0,
+    markCrewAttached: (threadId: string, at: number): void => {
+      run(
         "UPDATE crew_roles SET attached_at = COALESCE(attached_at, ?) WHERE thread_id = ?",
-      ).run(at, threadId);
-    },
-    setReportDue(threadId: string, at: number): void {
-      db.prepare("UPDATE crew_roles SET report_due_since = ? WHERE thread_id = ?").run(
         at,
         threadId,
       );
     },
-    setContractSent(threadId: string): void {
-      db.prepare("UPDATE crew_roles SET contract_sent = 1 WHERE thread_id = ?").run(threadId);
+    setReportDue: (threadId: string, at: number): void => {
+      run("UPDATE crew_roles SET report_due_since = ? WHERE thread_id = ?", at, threadId);
     },
-    putCrewRole(crew: CrewRoleInput): void {
-      putCrewRoleRow(db, crew);
+    setContractSent: (threadId: string): void => {
+      run("UPDATE crew_roles SET contract_sent = 1 WHERE thread_id = ?", threadId);
     },
+    putCrewRole: (crew: CrewRoleInput): void => putCrewRoleRow(db, crew),
     ...instructionTables(db),
     ...fallbackTables(db),
   };
 }
 
 function instructionTables(db: Database) {
+  const run = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
   return {
     addRule(captainId: string, text: string, at: number): CrewRule {
-      db.prepare(
+      run(
         `INSERT INTO crew_rules (captain_id, text, created_at) VALUES (?, ?, ?)
          ON CONFLICT (captain_id, text) DO NOTHING`,
-      ).run(captainId, text, at);
+        captainId,
+        text,
+        at,
+      );
       return db
         .prepare<[string, string], CrewRule>(
           "SELECT id, text FROM crew_rules WHERE captain_id = ? AND text = ?",
         )
         .get(captainId, text) as CrewRule;
     },
-    latestRuleId(captainId: string): number {
-      return (
-        db
-          .prepare<[string], { id: number | null }>(
-            "SELECT MAX(id) AS id FROM crew_rules WHERE captain_id = ?",
-          )
-          .get(captainId)?.id ?? 0
-      );
-    },
-    unseenRules(captainId: string, threadId: string): CrewRule[] {
-      return db
+    latestRuleId: (captainId: string): number =>
+      db
+        .prepare<[string], { id: number | null }>(
+          "SELECT MAX(id) AS id FROM crew_rules WHERE captain_id = ?",
+        )
+        .get(captainId)?.id ?? 0,
+    unseenRules: (captainId: string, threadId: string): CrewRule[] =>
+      db
         .prepare<[string, string], CrewRule>(
           `SELECT id, text FROM crew_rules WHERE captain_id = ? AND id > COALESCE(
              (SELECT rule_id FROM crew_rule_marks WHERE thread_id = ?), 0) ORDER BY id`,
         )
-        .all(captainId, threadId);
-    },
-    ruleSeen(threadId: string, ruleId: number): boolean {
-      const row = db
+        .all(captainId, threadId),
+    ruleSeen: (threadId: string, ruleId: number): boolean =>
+      (db
         .prepare<[string], { rule_id: number }>(
           "SELECT rule_id FROM crew_rule_marks WHERE thread_id = ?",
         )
-        .get(threadId);
-      return row !== undefined && row.rule_id >= ruleId;
-    },
-    markRulesSeen(threadId: string, ruleId: number): void {
-      markRulesSeenRow(db, threadId, ruleId);
-    },
-    recordServed(served: Served): void {
-      db.prepare(
-        `INSERT INTO served_instructions
-           (thread_id, captain_id, spec, text, fingerprint, served_at)
+        .get(threadId)?.rule_id ?? -1) >= ruleId,
+    markRulesSeen: (threadId: string, ruleId: number): void =>
+      markRulesSeenRow(db, threadId, ruleId),
+    recordServed: (s: Served): void => {
+      run(
+        `INSERT INTO served_instructions (thread_id, captain_id, spec, text, fingerprint, served_at)
          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id) DO NOTHING`,
-      ).run(
-        served.threadId,
-        served.captainId,
-        served.spec,
-        served.text,
-        served.fingerprint,
-        served.servedAt,
+        s.threadId,
+        s.captainId,
+        s.spec,
+        s.text,
+        s.fingerprint,
+        s.servedAt,
       );
     },
-    servedOf(threadIds: readonly string[]): Served[] {
-      if (threadIds.length === 0) return [];
-      return db
-        .prepare<[string], Served>(
-          `SELECT ${SERVED_COLS} FROM served_instructions WHERE thread_id ${IN_IDS}`,
-        )
-        .all(idList(threadIds));
-    },
-    swapServed(
+    servedOf: (threadIds: readonly string[]): Served[] =>
+      threadIds.length === 0
+        ? []
+        : db
+            .prepare<[string], Served>(
+              `SELECT ${SERVED_COLS} FROM served_instructions WHERE thread_id ${IN_IDS}`,
+            )
+            .all(idList(threadIds)),
+    swapServed: (
       threadId: string,
       fromFingerprint: string,
       to: Pick<Served, "text" | "fingerprint" | "servedAt">,
-    ): boolean {
-      return (
-        db
-          .prepare(
-            `UPDATE served_instructions SET text = ?, fingerprint = ?, served_at = ?
-             WHERE thread_id = ? AND fingerprint = ?`,
-          )
-          .run(to.text, to.fingerprint, to.servedAt, threadId, fromFingerprint).changes === 1
-      );
-    },
-    forgetServed(threadId: string): boolean {
-      return (
-        db.prepare("DELETE FROM served_instructions WHERE thread_id = ?").run(threadId).changes > 0
-      );
-    },
+    ): boolean =>
+      run(
+        `UPDATE served_instructions SET text = ?, fingerprint = ?, served_at = ?
+         WHERE thread_id = ? AND fingerprint = ?`,
+        to.text,
+        to.fingerprint,
+        to.servedAt,
+        threadId,
+        fromFingerprint,
+      ).changes === 1,
+    forgetServed: (threadId: string): boolean =>
+      run("DELETE FROM served_instructions WHERE thread_id = ?", threadId).changes > 0,
   };
 }
 
@@ -334,61 +323,50 @@ function fallbackTables(db: Database) {
 
   return {
     fallback: getFallback,
-    openFallback(
-      fallback: Omit<
-        Fallback,
-        "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt" | "holdReleased"
-      >,
-    ): boolean {
-      return (
-        db
-          .prepare(
-            `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role,
-               from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
-          )
-          .run(
-            fallback.failedThreadId,
-            fallback.captainId,
-            fallback.taskId,
-            fallback.taskKey,
-            fallback.role,
-            fallback.fromRung,
-            fallback.fromLabel,
-            fallback.toRung,
-            fallback.toLabel,
-            fallback.baseBranch,
-            JSON.stringify(fallback.skipped),
-            fallback.createdAt,
-            fallback.heldSeq,
-          ).changes > 0
-      );
-    },
-    heldFallbacks(threadIds: readonly string[]): Fallback[] {
-      return threadIds.length === 0
+    openFallback: (
+      f: Omit<Fallback, "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt" | "holdReleased">,
+    ): boolean =>
+      db
+        .prepare(
+          `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role,
+             from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (failed_thread_id) DO NOTHING`,
+        )
+        .run(
+          f.failedThreadId,
+          f.captainId,
+          f.taskId,
+          f.taskKey,
+          f.role,
+          f.fromRung,
+          f.fromLabel,
+          f.toRung,
+          f.toLabel,
+          f.baseBranch,
+          JSON.stringify(f.skipped),
+          f.createdAt,
+          f.heldSeq,
+        ).changes > 0,
+    heldFallbacks: (threadIds: readonly string[]): Fallback[] =>
+      threadIds.length === 0
         ? []
         : listFallbacks(
             `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE held_seq IS NOT NULL AND failed_thread_id ${IN_IDS}`,
             idList(threadIds),
-          );
-    },
-    releaseFallbackHold(threadId: string): void {
+          ),
+    releaseFallbackHold: (threadId: string): void => {
       releaseHold.run(threadId);
     },
-    closeReleasedFallback(threadId: string): number | null {
-      return (
-        db
-          .prepare<[string], { held_seq: number }>(
-            `DELETE FROM fallbacks WHERE failed_thread_id = ? AND held_seq IS NOT NULL
-               AND hold_released = 1 AND to_rung IS NULL AND woke_at IS NOT NULL
-             RETURNING held_seq`,
-          )
-          .get(threadId)?.held_seq ?? null
-      );
-    },
-    setFallbackHoldChecked(threadId: string, updatedAt: number): void {
-      setFallbackCol("held_checked_at", threadId, updatedAt);
-    },
+    closeReleasedFallback: (threadId: string): number | null =>
+      db
+        .prepare<[string], { held_seq: number }>(
+          `DELETE FROM fallbacks WHERE failed_thread_id = ? AND held_seq IS NOT NULL
+             AND hold_released = 1 AND to_rung IS NULL AND woke_at IS NOT NULL
+           RETURNING held_seq`,
+        )
+        .get(threadId)?.held_seq ?? null,
+    setFallbackHoldChecked: (threadId: string, updatedAt: number): void =>
+      setFallbackCol("held_checked_at", threadId, updatedAt),
     agyJudgedAt: (threadId: string): number | null => agyRow.get(threadId)?.seen_updated_at ?? null,
     agyFloorSeq: (threadId: string): number | null => agyRow.get(threadId)?.floor_seq ?? null,
     setAgyFloorSeq(threadId: string, seq: number): void {
@@ -404,16 +382,14 @@ function fallbackTables(db: Database) {
          ON CONFLICT (thread_id) DO UPDATE SET seen_updated_at = excluded.seen_updated_at`,
       ).run(threadId, updatedAt);
     },
-    openFallbacks(captainId: string): Fallback[] {
-      return listFallbacks(
+    openFallbacks: (captainId: string): Fallback[] =>
+      listFallbacks(
         `SELECT ${FALLBACK_COLS} FROM fallbacks WHERE captain_id = ? AND woke_at IS NULL
          ORDER BY created_at, failed_thread_id`,
         captainId,
-      );
-    },
-    setFallbackThread(failedThreadId: string, newThreadId: string): void {
-      setFallbackCol("new_thread_id", failedThreadId, newThreadId);
-    },
+      ),
+    setFallbackThread: (failedThreadId: string, newThreadId: string): void =>
+      setFallbackCol("new_thread_id", failedThreadId, newThreadId),
     closeFallbackBlocked(failedThreadId: string, reason: string): void {
       const existing = getFallback(failedThreadId);
       if (existing === null) return;
@@ -424,11 +400,9 @@ function fallbackTables(db: Database) {
         "UPDATE fallbacks SET to_rung = NULL, to_label = NULL, skipped = ? WHERE failed_thread_id = ?",
       ).run(JSON.stringify(skipped), failedThreadId);
     },
-    setFallbackArchived(failedThreadId: string): void {
-      setFallbackCol("archived", failedThreadId, 1);
-    },
-    setFallbackWoke(failedThreadId: string, at: number): void {
-      setFallbackCol("woke_at", failedThreadId, at);
-    },
+    setFallbackArchived: (failedThreadId: string): void =>
+      setFallbackCol("archived", failedThreadId, 1),
+    setFallbackWoke: (failedThreadId: string, at: number): void =>
+      setFallbackCol("woke_at", failedThreadId, at),
   };
 }

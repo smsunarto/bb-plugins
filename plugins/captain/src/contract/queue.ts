@@ -128,7 +128,6 @@ export const healthActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("retry-answer"), askId: askIdSchema }).strict(),
   z.object({ kind: z.literal("open-thread"), threadId: threadIdSchema }).strict(),
 ]);
-export type HealthAction = z.infer<typeof healthActionSchema>;
 
 /** Something wrong with the threads that watch everyone else. */
 export const healthItemSchema = z

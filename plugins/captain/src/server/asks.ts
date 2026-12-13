@@ -78,21 +78,11 @@ export function splitOptions(raw: readonly string[]): {
   return { options, optionDetails };
 }
 
-/** Each option detail is one line of at most `ASK_OPTION_DETAIL_MAX` characters. */
-function optionDetailBlockers(details: readonly (string | null)[]): Blocker[] {
-  return details.flatMap((detail, index): Blocker[] => {
-    if (detail === null) return [];
-    if (/[\r\n]/u.test(detail) || detail.length > ASK_OPTION_DETAIL_MAX) {
-      return [
-        {
-          reason: `option ${index + 1}'s detail is not one line of at most ${ASK_OPTION_DETAIL_MAX} characters`,
-          fix: "shorten the text after |; put the rest in --detail",
-        },
-      ];
-    }
-    return [];
-  });
-}
+const blocker = (reason: string, fix: string): Blocker => ({ reason, fix });
+const oneBlocker = (reason: string, fix: string): Blocker[] => [{ reason, fix }];
+const makeCheck = (blockers: Blocker[]) => (when: boolean, reason: string, fix: string) => {
+  if (when) blockers.push({ reason, fix });
+};
 
 export type AskDraft = {
   kind: AskKind;
@@ -121,62 +111,66 @@ export function askBlockers(
   storedOptions?: readonly string[],
 ): Blocker[] {
   const blockers: Blocker[] = [];
+  const check = makeCheck(blockers);
   const text = draft.text.trim();
-  if (text === "" || text.length > ASK_TEXT_MAX || /[\r\n]/u.test(text)) {
-    blockers.push({
-      reason: `an ask is one imperative line of 1 to ${ASK_TEXT_MAX} characters (this is ${text.length})`,
-      fix: 'shorten it, such as "Pick the Unity account for cloud crew"; put the rest in --detail',
-    });
+  check(
+    text === "" || text.length > ASK_TEXT_MAX || /[\r\n]/u.test(text),
+    `an ask is one imperative line of 1 to ${ASK_TEXT_MAX} characters (this is ${text.length})`,
+    'shorten it, such as "Pick the Unity account for cloud crew"; put the rest in --detail',
+  );
+  if (draft.detail instanceof Refusal) blockers.push(...draft.detail.blockers);
+  else if (draft.kind === "plan") {
+    // Plan is stored as written (leading spaces can be Markdown); trim only tests emptiness.
+    const bytes = Buffer.byteLength(draft.detail);
+    check(
+      draft.detail.trim() === "",
+      "a plan ask needs its plan",
+      "pass --plan-file <path> to a Markdown file that is not empty",
+    );
+    check(
+      draft.detail.trim() !== "" && bytes > PLAN_MAX_BYTES,
+      `the plan is ${bytes} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
+      "shorten the plan; link longer notes from a Drive file",
+    );
+  } else {
+    check(
+      draft.detail.trim() === "",
+      "an ask needs detail: what is blocked and why you recommend the first option",
+      "pass --detail <text> or --detail-file <path>",
+    );
   }
-  if (draft.detail instanceof Refusal) {
-    blockers.push(...draft.detail.blockers);
-  } else if (draft.kind === "plan") {
-    blockers.push(...planBlockers(draft.detail));
-  } else if (draft.detail.trim() === "") {
-    blockers.push({
-      reason: "an ask needs detail: what is blocked and why you recommend the first option",
-      fix: "pass --detail <text> or --detail-file <path>",
-    });
-  }
-  if (
-    (draft.kind === "decision" || draft.kind === "ship" || draft.kind === "plan") &&
-    !draft.hasTask
-  ) {
-    blockers.push({ reason: `a ${draft.kind} ask needs its task`, fix: "pass --task <key>" });
-  }
-  const options = draft.options.map((option) => option.trim());
+  check(
+    (draft.kind === "decision" || draft.kind === "ship" || draft.kind === "plan") && !draft.hasTask,
+    `a ${draft.kind} ask needs its task`,
+    "pass --task <key>",
+  );
   if (draft.steps != null) {
-    blockers.push(...stepsDraftBlockers(draft));
+    // A steps ask is an access ask whose steps carry every button: no options, link or session.
+    check(
+      draft.kind !== "access",
+      "a steps ask is an access ask: a manual task the user walks through",
+      "pass --kind access with --steps-file",
+    );
+    check(
+      draft.options.length > 0,
+      "a steps ask takes no --option; its steps carry the buttons",
+      "drop --option, or give the choice as a choice step",
+    );
+    check(
+      draft.link != null || draft.browser != null,
+      "a steps ask takes no --url or --browser-session; each step carries its own link",
+      "put the URL in a link step",
+    );
     return blockers;
   }
-  blockers.push(...optionListBlockers(draft.kind, options, storedOptions));
+  blockers.push(
+    ...optionListBlockers(
+      draft.kind,
+      draft.options.map((option) => option.trim()),
+      storedOptions,
+    ),
+  );
   return blockers;
-}
-
-/**
- * A plan ask's plan: Markdown, not blank, at most `PLAN_MAX_BYTES` as given.
- * The plan is stored as written, since its leading spaces can be Markdown
- * (an indented code block); trimming only tests that it is not blank.
- */
-function planBlockers(plan: string): Blocker[] {
-  if (plan.trim() === "") {
-    return [
-      {
-        reason: "a plan ask needs its plan",
-        fix: "pass --plan-file <path> to a Markdown file that is not empty",
-      },
-    ];
-  }
-  const bytes = Buffer.byteLength(plan);
-  if (bytes > PLAN_MAX_BYTES) {
-    return [
-      {
-        reason: `the plan is ${bytes} bytes; a plan ask's plan is at most ${PLAN_MAX_BYTES}`,
-        fix: "shorten the plan; link longer notes from a Drive file",
-      },
-    ];
-  }
-  return [];
 }
 
 /** Why a kind whose answers are fixed takes no `--option`. */
@@ -185,29 +179,10 @@ const FIXED_ANSWERS_REASON: Partial<Record<AskKind, string>> = {
   plan: `a plan ask's answers are always ${PLAN_ANSWERS.join(", ")}`,
 };
 
-/** A steps ask is an access ask whose steps carry every button: no options, link or session. */
-function stepsDraftBlockers(draft: Omit<AskDraft, "task">): Blocker[] {
-  const blockers: Blocker[] = [];
-  if (draft.kind !== "access") {
-    blockers.push({
-      reason: "a steps ask is an access ask: a manual task the user walks through",
-      fix: "pass --kind access with --steps-file",
-    });
-  }
-  if (draft.options.length > 0) {
-    blockers.push({
-      reason: "a steps ask takes no --option; its steps carry the buttons",
-      fix: "drop --option, or give the choice as a choice step",
-    });
-  }
-  if (draft.link != null || draft.browser != null) {
-    blockers.push({
-      reason: "a steps ask takes no --url or --browser-session; each step carries its own link",
-      fix: "put the URL in a link step",
-    });
-  }
-  return blockers;
-}
+const FIXED_OPTIONS: Partial<Record<AskKind, readonly string[]>> = {
+  ship: SHIP_OPTIONS,
+  plan: PLAN_ANSWERS,
+};
 
 /** The list and answer field rules for a draft's trimmed options. */
 function optionListBlockers(
@@ -216,48 +191,48 @@ function optionListBlockers(
   storedOptions: readonly string[] | undefined,
 ): Blocker[] {
   const fixed = FIXED_ANSWERS_REASON[kind];
-  if (fixed !== undefined) {
-    return options.length === 0 ? [] : [{ reason: fixed, fix: "drop --option" }];
-  }
+  if (fixed !== undefined) return options.length === 0 ? [] : [blocker(fixed, "drop --option")];
   const blockers: Blocker[] = [];
-  if (kind === "decision" && options.length < 2) {
-    blockers.push({
-      reason: "a decision ask needs two or more options, the recommended one first",
-      fix: "pass --option <recommended> --option <other>",
-    });
-  }
-  if (options.length === 1 && kind !== "decision") {
-    blockers.push({
-      reason: "one option is no choice",
-      fix: "pass two or more --option values, or none",
-    });
-  }
-  if (options.length > OPTIONS_MAX) {
-    blockers.push({
-      reason: `an ask takes at most ${OPTIONS_MAX} options`,
-      fix: "keep the options that matter",
-    });
-  }
-  if (options.some((option) => option === "")) {
-    blockers.push({ reason: "an option is empty", fix: "drop the empty --option" });
-  }
+  const check = makeCheck(blockers);
+  check(
+    kind === "decision" && options.length < 2,
+    "a decision ask needs two or more options, the recommended one first",
+    "pass --option <recommended> --option <other>",
+  );
+  check(
+    options.length === 1 && kind !== "decision",
+    "one option is no choice",
+    "pass two or more --option values, or none",
+  );
+  check(
+    options.length > OPTIONS_MAX,
+    `an ask takes at most ${OPTIONS_MAX} options`,
+    "keep the options that matter",
+  );
+  check(
+    options.some((o) => o === ""),
+    "an option is empty",
+    "drop the empty --option",
+  );
   const checkLabels = storedOptions === undefined || !sameOptions(storedOptions, options);
   for (const option of checkLabels ? options.slice(0, OPTIONS_MAX) : []) {
-    if (/[\r\n]/u.test(option)) {
-      blockers.push({
-        reason: `option ${echo(option)} spans lines; an option is one line`,
-        fix: "put it on one line; move the detail into --detail-file",
-      });
-    } else if (option.length > ASK_OPTION_UNITS) {
-      blockers.push({
-        reason: `option ${echo(option)} is ${option.length} UTF-16 units; an option is at most ${ASK_OPTION_UNITS}`,
-        fix: "shorten it; move the detail into --detail-file",
-      });
-    }
+    const spans = /[\r\n]/u.test(option);
+    check(
+      spans,
+      `option ${echo(option)} spans lines; an option is one line`,
+      "put it on one line; move the detail into --detail-file",
+    );
+    check(
+      !spans && option.length > ASK_OPTION_UNITS,
+      `option ${echo(option)} is ${option.length} UTF-16 units; an option is at most ${ASK_OPTION_UNITS}`,
+      "shorten it; move the detail into --detail-file",
+    );
   }
-  if (new Set(options.map((option) => option.toLowerCase())).size !== options.length) {
-    blockers.push({ reason: "two options are the same", fix: "drop the duplicate --option" });
-  }
+  check(
+    new Set(options.map((o) => o.toLowerCase())).size !== options.length,
+    "two options are the same",
+    "drop the duplicate --option",
+  );
   return blockers;
 }
 
@@ -269,13 +244,12 @@ function optionListBlockers(
 export function optionLabelBlockers(options: readonly string[]): Blocker[] {
   return options.slice(0, OPTIONS_MAX).flatMap((option): Blocker[] => {
     const columns = displayWidth(option);
-    if (columns <= ASK_OPTION_COLUMNS) return [];
-    return [
-      {
-        reason: `option ${echo(option)} is ${columns} columns; an option is ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2), so the buttons fit on one row`,
-        fix: 'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
-      },
-    ];
+    return columns <= ASK_OPTION_COLUMNS
+      ? []
+      : oneBlocker(
+          `option ${echo(option)} is ${columns} columns; an option is ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2), so the buttons fit on one row`,
+          'shorten it to a label, such as "Redis", with no ⭐ or other marker; move the detail into --detail-file',
+        );
   });
 }
 
@@ -295,31 +269,28 @@ function echo(option: string): string {
 /** The ship gate: a ship ask needs a `review` verdict of passed or skipped. */
 export function shipBlockers(taskKey: string, review: string | null): Blocker[] {
   if (review !== null && SHIP_READY_REVIEWS.has(review)) return [];
-  return [
-    {
-      reason:
-        review === null ? `${taskKey} has no review verdict` : `${taskKey}'s review is ${review}`,
-      fix:
-        review === null
-          ? `bb captain dispatch ${taskKey} --role Review, then bb captain verdict ${taskKey} review passed`
-          : `bb captain verdict ${taskKey} review passed after the fix`,
-    },
-  ];
+  return oneBlocker(
+    review === null ? `${taskKey} has no review verdict` : `${taskKey}'s review is ${review}`,
+    review === null
+      ? `bb captain dispatch ${taskKey} --role Review, then bb captain verdict ${taskKey} review passed`
+      : `bb captain verdict ${taskKey} review passed after the fix`,
+  );
 }
 
-async function supersedeOneShipAsk(
+async function supersedeOne(
   deps: CommandDeps,
   captain: Captain,
   taskId: string,
   ask: Ask,
   recorded: string,
-): Promise<{ superseded: boolean; notes: string[] }> {
+  notes: string[],
+): Promise<boolean> {
   const own = ask.captainId === captain.threadId;
   if (!deps.store.answerAsk(ask.id, SUPERSEDED_ANSWER, "captain", deps.now(), { delivered: own })) {
-    return { superseded: false, notes: [] };
+    return false;
   }
   deps.ship.evict(ask.id);
-  const notes: string[] = [`${ask.id} superseded: it does not match the recorded ${recorded}`];
+  notes.push(`${ask.id} superseded: it does not match the recorded ${recorded}`);
   const owner = own
     ? null
     : (deps.registry.get(ask.captainId) ?? deps.store.captain(ask.captainId));
@@ -331,16 +302,13 @@ async function supersedeOneShipAsk(
     `${SUPERSEDED_ANSWER}: ${ask.id}${whose} does not match the recorded ${recorded}; a Ship on it grants nothing.`,
   );
   if (warning !== null) notes.push(`warning: ${warning}`);
-  if (!own) {
-    const answered = deps.store.ask(ask.id);
-    if (answered !== null && answered.answer !== null && answered.answerDeliveredAt === null) {
-      const failed = await deliverAnswer(deps, { ...answered, answer: answered.answer });
-      if (failed !== null) {
-        notes.push(`warning: ${ask.id}: ${failed}; the background check retries it`);
-      }
-    }
+  const answered = own ? null : deps.store.ask(ask.id);
+  if (answered?.answer != null && answered.answerDeliveredAt === null) {
+    const failed = await deliverAnswer(deps, { ...answered, answer: answered.answer });
+    if (failed !== null)
+      notes.push(`warning: ${ask.id}: ${failed}; the background check retries it`);
   }
-  return { superseded: true, notes };
+  return true;
 }
 
 async function supersedeMatchingShipAsks(
@@ -354,10 +322,7 @@ async function supersedeMatchingShipAsks(
   const owners = new Set<string>();
   for (const ask of deps.store.openAsksOnTask(task.key)) {
     if (ask.kind !== "ship" || keep?.(ask) === true) continue;
-    const result = await supersedeOneShipAsk(deps, captain, task.id, ask, recorded);
-    if (!result.superseded) continue;
-    owners.add(ask.captainId);
-    notes.push(...result.notes);
+    if (await supersedeOne(deps, captain, task.id, ask, recorded, notes)) owners.add(ask.captainId);
   }
   if (owners.size > 0) deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
   return notes;
@@ -390,40 +355,76 @@ export function supersedeShipAsksOnClose(
   return supersedeMatchingShipAsks(deps, captain, task, `status ${status}`);
 }
 
+function findMatchingOpenAsk(
+  store: CommandDeps["store"],
+  captainId: string,
+  draft: AskDraft,
+  taskKey: string | null,
+  text: string,
+): Ask | null {
+  if (draft.kind === "ship" && taskKey !== null && draft.head != null && draft.verdict != null) {
+    return store.findShipAskForHead(captainId, taskKey, draft.head, draft.verdict);
+  }
+  return store.findOpenAsk(captainId, draft.kind, taskKey, text);
+}
+
+/** Option checks that run only when opening a brand-new ask (stored asks keep older labels). */
+function newAskOptionBlockers(
+  options: readonly string[],
+  details: readonly (string | null)[],
+  fixed: boolean,
+): Blocker[] {
+  const detailBlockers = details.flatMap((detail, index): Blocker[] =>
+    detail !== null && (/[\r\n]/u.test(detail) || detail.length > ASK_OPTION_DETAIL_MAX)
+      ? oneBlocker(
+          `option ${index + 1}'s detail is not one line of at most ${ASK_OPTION_DETAIL_MAX} characters`,
+          "shorten the text after |; put the rest in --detail",
+        )
+      : [],
+  );
+  return fixed ? detailBlockers : [...detailBlockers, ...optionLabelBlockers(options)];
+}
+
 function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const text = draft.text.trim();
   const target = draft.task;
   const resolved = target === null || "key" in target;
   const task = resolved ? target : null;
   const taskKey = task?.key ?? null;
-  const fixed =
-    draft.kind === "ship" ? [...SHIP_OPTIONS] : draft.kind === "plan" ? [...PLAN_ANSWERS] : null;
-  const options = fixed ?? draft.options.map((o) => o.trim());
-  const optionDetails = fixed === null ? (draft.optionDetails ?? []) : [];
+  const fixed = FIXED_OPTIONS[draft.kind];
+  const options = fixed ? [...fixed] : draft.options.map((o) => o.trim());
+  const optionDetails = fixed ? [] : (draft.optionDetails ?? []);
   const existing = resolved
-    ? draft.kind === "ship" && taskKey !== null && draft.head != null && draft.verdict != null
-      ? deps.store.findShipAskForHead(captain.threadId, taskKey, draft.head, draft.verdict)
-      : deps.store.findOpenAsk(captain.threadId, draft.kind, taskKey, text)
+    ? findMatchingOpenAsk(deps.store, captain.threadId, draft, taskKey, text)
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
-  if (existing === null) blockers.push(...optionDetailBlockers(optionDetails));
   if (!resolved) blockers.push(target);
-  if (existing === null && fixed === null) blockers.push(...optionLabelBlockers(options));
+  if (existing === null)
+    blockers.push(...newAskOptionBlockers(options, optionDetails, Boolean(fixed)));
   if (blockers.length > 0 || draft.detail instanceof Refusal) throw new Refusal(blockers);
+  const {
+    head = null,
+    verdict = null,
+    shipPath = null,
+    shipData = null,
+    link = null,
+    browser = null,
+    steps = null,
+  } = draft;
   const ask =
     existing ??
     deps.store.openAsk({
       captainId: captain.threadId,
       kind: draft.kind,
-      head: draft.head ?? null,
-      verdict: draft.verdict ?? null,
-      shipPath: draft.shipPath ?? null,
-      shipData: draft.shipData ?? null,
+      head,
+      verdict,
+      shipPath,
+      shipData,
       detail: draft.kind === "plan" ? draft.detail : draft.detail.trim(),
       askedAt: deps.now(),
-      link: draft.link ?? null,
-      browser: draft.browser ?? null,
-      steps: draft.steps ?? null,
+      link,
+      browser,
+      steps,
       taskKey,
       text,
       options,
@@ -443,51 +444,111 @@ export async function openAsk(
   captain: Captain,
   draft: AskDraft,
 ): Promise<{ item: Item; notes: string[] }> {
-  const recorded = recordAsk(deps, captain, draft);
-  const { existing, task, options } = recorded;
-  const ask = refreshAction(deps, recorded.ask, existing, draft);
-  const { text, taskKey } = ask;
-  const notes: string[] = [];
-  if (existing === null && task !== null) {
-    const body = askedComment(ask, options);
-    const warning = await captainComment(deps, captain, task.id, body);
-    if (warning !== null) notes.push(`warning: ${warning}`);
+  const { ask: initial, existing, task, options } = recordAsk(deps, captain, draft);
+  let ask = initial;
+  // A rerun of an open ask takes each half of the action it names; see `mergeAction`.
+  if (existing !== null) {
+    const action = mergeAction(ask, draft);
+    if (!sameAction(ask, action)) {
+      deps.store.setAskAction(ask.id, action);
+      deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
+      ask = { ...ask, ...action };
+    }
   }
-  if (existing === null) deps.bb.rpc.experimental_invalidate(newAskTags(captain.threadId, ask));
+  const notes: string[] = [];
+  if (existing === null) {
+    if (task !== null) {
+      const warning = await captainComment(deps, captain, task.id, askedComment(ask, options));
+      if (warning !== null) notes.push(`warning: ${warning}`);
+    }
+    deps.bb.rpc.experimental_invalidate(newAskTags(captain.threadId, ask));
+  }
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) === null) {
     const warning = await sendPush(deps.bb, {
-      title: text,
-      body: `${captain.name} Captain${taskKey === null ? "" : ` · ${taskKey}`} · ${ask.kind}`,
+      title: ask.text,
+      body: `${captain.name} Captain${ask.taskKey === null ? "" : ` · ${ask.taskKey}`} · ${ask.kind}`,
       threadId: captain.threadId,
     });
     if (warning === null) deps.store.markNoticeSent(pushKey, deps.now());
     else notes.push(`warning: ${warning}`);
   }
-  notes.push(...ignoredOptions(existing, options), ...stepsNotes(ask, existing, draft));
-  if (existing === null) notes.push(...dismissedBefore(deps, ask));
-  if (existing !== null && existing.kind === "plan" && typeof draft.detail === "string") {
-    if (draft.detail !== existing.detail) {
-      notes.push(
-        `note: ${existing.id} is already open, so it keeps its plan; the new plan file was ignored`,
-      );
-    }
-  }
+  notes.push(...openAskNotes(deps, ask, existing, options, draft));
   return { item: askItem(ask, existing === null ? "open" : "exists"), notes };
 }
 
-/** A new ask that repeats one the user dismissed: say so, once, on the ask's output. */
-function dismissedBefore(deps: Pick<CommandDeps, "store">, ask: Ask): string[] {
-  const match = ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
-  const dismissed = deps.store.findDismissedAsk(ask.captainId, ask.kind, ask.taskKey, match);
-  if (dismissed === null || dismissed.id === ask.id) return [];
-  return [
-    `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
-  ];
+/**
+ * Notes on `openAsk` output:
+ * - For a new ask: each secret step needs a pending `bb secret request` run from
+ *   the checkout root of the Captain's thread or the task's crew thread so its
+ *   `env` path resolves against that checkout; and if the user dismissed the same
+ *   ask before, say so once.
+ * - For a rerun of an open ask: it keeps its stored options, steps, and plan.
+ */
+function openAskNotes(
+  deps: Pick<CommandDeps, "store">,
+  ask: Ask,
+  existing: Ask | null,
+  options: readonly string[],
+  draft: AskDraft,
+): string[] {
+  const notes: string[] = [];
+  if (existing === null) {
+    for (const [index, step] of (ask.steps ?? []).entries()) {
+      if (step.action.kind === "secret") {
+        notes.push(
+          `next: step ${index + 1} fills a secret request. From the checkout root of this thread or the task's crew thread, run \`bb secret request ${step.action.name} --write-env ${shellWord(step.action.env)} --purpose "<why>"\` in the background (one variable per request), then from that same thread run \`bb captain ask bind ${ask.id} --step ${index + 1}\`; the step stays waiting until it is bound. Check the request's exit status and summary before using ${step.action.name}`,
+        );
+      }
+    }
+    const match =
+      ask.kind === "ship" && ask.head !== null ? { head: ask.head } : { text: ask.text };
+    const dismissed = deps.store.findDismissedAsk(ask.captainId, ask.kind, ask.taskKey, match);
+    if (dismissed !== null && dismissed.id !== ask.id) {
+      notes.push(
+        `note: the user dismissed ${dismissed.id}, the same ask, which means not now; ask again only when something changed`,
+      );
+    }
+    return notes;
+  }
+  const kept = (when: boolean, what: string, rest: string) => {
+    if (when) notes.push(`note: ${existing.id} is already open, so it keeps its ${what}; ${rest}`);
+  };
+  kept(
+    options.length > 0 && existing.kind !== "plan" && !sameOptions(existing.options, options),
+    "options",
+    "the new --option values were ignored",
+  );
+  kept(
+    draft.steps != null && JSON.stringify(existing.steps) !== JSON.stringify(draft.steps),
+    "steps",
+    "open a new ask to change them",
+  );
+  kept(
+    existing.kind === "plan" &&
+      typeof draft.detail === "string" &&
+      draft.detail !== existing.detail,
+    "plan",
+    "the new plan file was ignored",
+  );
+  return notes;
 }
 
-/** A new ask's `Asked:` comment: its line, its options or steps, and its detail. */
+/** A new ask's `Asked:` comment: its line, its options or steps (never secret values), and its detail. */
 function askedComment(ask: Ask, options: readonly string[]): string {
+  const stepLines = ask.steps
+    ?.map(({ title, action }, index) => {
+      const what =
+        action.kind === "link"
+          ? action.url
+          : action.kind === "secret"
+            ? `secret ${action.name} into ${action.env}`
+            : action.kind === "choice"
+              ? `choose ${action.options.join(" / ")}`
+              : "done";
+      return `${index + 1}. ${title} — ${what}`;
+    })
+    .join("\n");
   return [
     `Asked: ${ask.text} (${ask.id})`,
     options.length === 0
@@ -500,43 +561,11 @@ function askedComment(ask: Ask, options: readonly string[]): string {
             return `${i + 1}. ${option}${marker}${detail ? ` — ${detail}` : ""}`;
           })
           .join("\n"),
-    ask.steps === null ? null : stepsComment(ask.steps),
+    stepLines ?? null,
     ask.detail,
   ]
     .filter((part) => part !== null)
     .join("\n\n");
-}
-
-/**
- * Notes for a steps ask: a rerun keeps its first steps, and a new one's
- * secret steps each need a pending `bb secret request` to fill.
- */
-function stepsNotes(ask: Ask, existing: Ask | null, draft: AskDraft): string[] {
-  if (existing === null) return secretStepNotes(ask);
-  if (draft.steps == null || JSON.stringify(existing.steps) === JSON.stringify(draft.steps)) {
-    return [];
-  }
-  return [
-    `note: ${existing.id} is already open, so it keeps its steps; open a new ask to change them`,
-  ];
-}
-
-/** A steps ask's steps on its `Asked:` comment: each title and what it asks for, never a value. */
-function stepsComment(steps: readonly Step[]): string {
-  return steps
-    .map((step, index) => {
-      const { action } = step;
-      const what =
-        action.kind === "link"
-          ? action.url
-          : action.kind === "secret"
-            ? `secret ${action.name} into ${action.env}`
-            : action.kind === "choice"
-              ? `choose ${action.options.join(" / ")}`
-              : "done";
-      return `${index + 1}. ${step.title} — ${what}`;
-    })
-    .join("\n");
 }
 
 /** The reads a new ask refreshes. */
@@ -550,26 +579,6 @@ function newAskTags(captainId: string, ask: Ask): string[] {
   return tags;
 }
 
-/** A rerun of an open ask takes each half of the action it names; see `mergeAction`. */
-function refreshAction(deps: CommandDeps, ask: Ask, existing: Ask | null, draft: AskDraft): Ask {
-  if (existing === null) return ask;
-  const action = mergeAction(ask, draft);
-  if (sameAction(ask, action)) return ask;
-  deps.store.setAskAction(ask.id, action);
-  deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
-  return { ...ask, ...action };
-}
-
-/** A rerun of an open ask keeps its stored options; say so when it gave different ones. */
-function ignoredOptions(existing: Ask | null, options: readonly string[]): string[] {
-  if (existing === null || options.length === 0 || existing.kind === "plan") return [];
-  return sameOptions(existing.options, options)
-    ? []
-    : [
-        `note: ${existing.id} is already open, so it keeps its options; the new --option values were ignored`,
-      ];
-}
-
 function sameOptions(stored: readonly string[], supplied: readonly string[]): boolean {
   return stored.length === supplied.length && stored.every((option, i) => option === supplied[i]);
 }
@@ -577,22 +586,6 @@ function sameOptions(stored: readonly string[], supplied: readonly string[]): bo
 /** `text` as one POSIX shell word: bare when it holds only safe characters, else single-quoted. */
 export function shellWord(text: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/u.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
-}
-
-/**
- * What a new steps ask still needs: each secret step fills a pending
- * `bb secret request` for its one variable, run from the checkout root of
- * the Captain's thread or the task's crew thread, so the file the request
- * names is the step's `env` resolved against that checkout.
- */
-function secretStepNotes(ask: Ask): string[] {
-  return (ask.steps ?? []).flatMap((step, index) =>
-    step.action.kind === "secret"
-      ? [
-          `next: step ${index + 1} fills a secret request. From the checkout root of this thread or the task's crew thread, run \`bb secret request ${step.action.name} --write-env ${shellWord(step.action.env)} --purpose "<why>"\` in the background (one variable per request), then from that same thread run \`bb captain ask bind ${ask.id} --step ${index + 1}\`; the step stays waiting until it is bound. Check the request's exit status and summary before using ${step.action.name}`,
-        ]
-      : [],
-  );
 }
 
 /** An ask's state as the CLI prints it: `open`, `dismissed` or `answered`. */
@@ -688,10 +681,6 @@ export const ANSWER_MAX_ATTEMPTS = 6;
 /** Wait after the nth failed send; the last delay repeats. */
 export const ANSWER_BACKOFF_MS = [1, 2, 5, 15].map((minutes) => minutes * 60_000);
 
-function retryDelayMs(attempt: number): number {
-  return ANSWER_BACKOFF_MS[Math.min(attempt, ANSWER_BACKOFF_MS.length) - 1] ?? 60_000;
-}
-
 /**
  * The asks whose answer is being sent right now, per store. The CLI, the RPCs
  * and the background check all run in the plugin's one server process, so
@@ -719,26 +708,15 @@ export async function deliverAnswer(
   if (deps.store.isMoving(ask.captainId)) return "Captain is moving; retry";
   const inFlight = sending.get(deps.store) ?? new Set<string>();
   sending.set(deps.store, inFlight);
-  const attempt = ask.deliveryAttempts + 1;
+  const delay =
+    ANSWER_BACKOFF_MS[Math.min(ask.deliveryAttempts, ANSWER_BACKOFF_MS.length - 1)] ?? 60_000;
   if (
     inFlight.has(ask.id) ||
-    !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, deps.now() + retryDelayMs(attempt))
+    !deps.store.claimAnswerAttempt(ask.id, ask.deliveryAttempts, deps.now() + delay)
   ) {
     return "answer not delivered to the Captain: another send of it is in flight";
   }
   inFlight.add(ask.id);
-  try {
-    return await sendAnswer(deps, ask);
-  } finally {
-    inFlight.delete(ask.id);
-  }
-}
-
-/** One claimed send of `deliverAnswer`. */
-async function sendAnswer(
-  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now" | "wakeCheck">,
-  ask: Ask & { answer: string },
-): Promise<string | null> {
   // The attempt count decides when an answer turns into a health row.
   const changed = () => deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
   const base = ask.taskKey === null ? ask.text : `${ask.taskKey} ${ask.text}`;
@@ -766,6 +744,8 @@ async function sendAnswer(
     // The background check owns the retry; wake it in case it is idle.
     deps.wakeCheck();
     return `answer not delivered to the Captain: ${(error as Error).message}`;
+  } finally {
+    inFlight.delete(ask.id);
   }
 }
 
@@ -802,15 +782,11 @@ function answerer(ask: Ask, fromThread: string | null): Answerer {
       `report the answer you need to its Captain (${ask.captainId})`,
     );
   }
-  if (ask.kind === "ship" && ask.answer === null) {
+  if (ask.answer === null && (ask.kind === "ship" || ask.kind === "plan")) {
     refuseWith(
-      `${ask.id} is a ship ask; only the user answers Ship or Hold`,
-      "leave it in the user's banner",
-    );
-  }
-  if (ask.kind === "plan" && ask.answer === null) {
-    refuseWith(
-      `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
+      ask.kind === "ship"
+        ? `${ask.id} is a ship ask; only the user answers Ship or Hold`
+        : `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
       "leave it in the user's banner",
     );
   }
@@ -819,24 +795,31 @@ function answerer(ask: Ask, fromThread: string | null): Answerer {
 
 export type Resolved = { ask: Ask; state: "answered" | "undelivered"; notes: string[] };
 
+function requireAnswered(
+  store: Pick<CommandDeps["store"], "ask">,
+  id: string,
+): Ask & { answer: string } {
+  const found = store.ask(id);
+  if (found === null || found.answer === null) throw new Error(`${id} lost its answer`);
+  return { ...found, answer: found.answer };
+}
+
 /** The refusal blocker when an ask already holds a different answer. */
 function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
   if (ask.dismissedAt !== null) {
-    return {
-      reason: `${ask.id} was dismissed by the user: not now`,
-      fix:
-        ask.kind === "ship"
-          ? "ask again only when something changed: a new head, or the user asks to ship"
-          : "ask again only when something changed, with bb captain ask",
-    };
-  }
-  return {
-    reason: `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
-    fix:
+    return blocker(
+      `${ask.id} was dismissed by the user: not now`,
       ask.kind === "ship"
-        ? `once Review has passed: bb captain verdict ${ask.taskKey ?? "<task>"} review passed --head <sha> --ship`
-        : "open a new ask with bb captain ask",
-  };
+        ? "ask again only when something changed: a new head, or the user asks to ship"
+        : "ask again only when something changed, with bb captain ask",
+    );
+  }
+  return blocker(
+    `${ask.id} was already answered ${JSON.stringify(answerLine(ask.answer).text)}`,
+    ask.kind === "ship"
+      ? `once Review has passed: bb captain verdict ${ask.taskKey ?? "<task>"} review passed --head <sha> --ship`
+      : "open a new ask with bb captain ask",
+  );
 }
 
 /**
@@ -850,32 +833,26 @@ function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | nu
   if (ask.kind !== "plan") {
     return feedback === null
       ? []
-      : [
-          {
-            reason: `${ask.id} is a ${ask.kind} ask; only a plan ask takes feedback`,
-            fix: "drop --feedback",
-          },
-        ];
+      : oneBlocker(
+          `${ask.id} is a ${ask.kind} ask; only a plan ask takes feedback`,
+          "drop --feedback",
+        );
   }
   if (!isPlanAnswer(answer)) {
-    return [
-      {
-        reason: `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
-        fix: '--answer "Approve"',
-      },
-    ];
+    return oneBlocker(
+      `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
+      '--answer "Approve"',
+    );
   }
   const problem = planFeedbackProblem(answer, feedback);
-  if (problem === null) return [];
-  return [
-    {
-      reason: problem,
-      fix:
+  return problem === null
+    ? []
+    : oneBlocker(
+        problem,
         feedback === null || feedback.trim() === ""
           ? '--answer "Request changes" --feedback "<what to change>"'
           : "drop --feedback, or shorten it",
-    },
-  ];
+      );
 }
 
 /**
@@ -885,28 +862,24 @@ function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | nu
  */
 function resolveBlockers(ask: Ask, captain: Captain | null, answer: string | null): Blocker[] {
   const blockers: Blocker[] = [];
-  if (captain === null) {
-    blockers.push({ reason: `${ask.id}'s Captain is archived`, fix: "nothing to answer" });
-  }
+  const add = (reason: string, fix: string) => blockers.push({ reason, fix });
+  if (captain === null) add(`${ask.id}'s Captain is archived`, "nothing to answer");
   // A resend, by id or by the recorded answer retyped (outer whitespace aside).
   const resend =
     ask.answer !== null && (answer === null || trimAnswer(answer) === trimAnswer(ask.answer));
   if (answer === null) {
-    if (ask.answer === null) {
-      blockers.push({ reason: `${ask.id} has no answer to send again`, fix: '--answer "Ship"' });
-    }
+    if (ask.answer === null) add(`${ask.id} has no answer to send again`, '--answer "Ship"');
     return blockers;
   }
   if (resend) return blockers;
   const problem = answerProblem(answer);
   if (problem !== null) {
-    blockers.push({
-      reason: describeAnswerProblem(problem),
-      fix:
-        problem.kind === "blank"
-          ? '--answer "Ship"'
-          : "shorten it; put the long part in a Drive file and name its path",
-    });
+    add(
+      describeAnswerProblem(problem),
+      problem.kind === "blank"
+        ? '--answer "Ship"'
+        : "shorten it; put the long part in a Drive file and name its path",
+    );
   }
   const sameShipApproval =
     ask.kind === "ship" && isShipApproval(ask.answer) && isShipApproval(answer);
@@ -931,8 +904,9 @@ export async function postAnsweredComment(
     ? `Answered: ${answer} (${ask.id})`
     : `Answered (${ask.id}):\n\n${answer}`;
   const body = feedback === null ? answered : `${answered}\n\n${feedback}`;
-  if (replay) return captainCommentOnce(deps, captain, task.id, body, "required");
-  return captainComment(deps, captain, task.id, body);
+  return replay
+    ? captainCommentOnce(deps, captain, task.id, body, "required")
+    : captainComment(deps, captain, task.id, body);
 }
 
 /**
@@ -964,7 +938,7 @@ export async function resolveAsk(
   const by = answerer(ask, fromThread);
   const captain = deps.registry.get(ask.captainId);
   const blockers = [
-    ...stepsGate(ask, options.finish === true),
+    ...stepsGateBlockers(ask, options.finish === true),
     ...resolveBlockers(ask, captain, answer),
     ...feedbackBlockers(ask, answer, rawFeedback),
   ];
@@ -987,15 +961,14 @@ export async function resolveAsk(
       `note: ${ask.id} was already answered, so it keeps its feedback; the new one was ignored`,
     );
   }
-  const answered = deps.store.ask(ask.id);
-  if (answered === null || answered.answer === null) throw new Error(`${ask.id} lost its answer`);
+  const answered = requireAnswered(deps.store, ask.id);
   if (ask.answer !== null && deps.store.retryComment(ask.id)) {
     deps.wakeCheck();
     notes.push("Task comment queued for retry");
   }
   let state: Resolved["state"] = "answered";
   if (answered.answerDeliveredAt === null) {
-    const warning = await deliverAnswer(deps, { ...answered, answer: answered.answer });
+    const warning = await deliverAnswer(deps, answered);
     if (warning !== null) {
       state = "undelivered";
       notes.push(`warning: ${warning}; rerun this command to retry`);
@@ -1006,39 +979,28 @@ export async function resolveAsk(
 
 /**
  * Why an open steps ask takes no typed answer: the user walks its steps and
- * Finish answers it. Lists the steps still to do.
+ * Finish answers it. Lists the steps still to do. A resend of a recorded answer
+ * passes, since only a first answer is gated.
  */
-function stepsOpenBlockers(ask: Ask): Blocker[] {
-  const steps = ask.steps ?? [];
-  const progress = ask.stepProgress ?? startProgress(steps);
-  const open = stepsReport(steps, progress).filter((_, index) => progress.outcomes[index] == null);
-  return [
-    {
-      reason: stepsComplete(steps, progress)
-        ? `${ask.id} is a steps ask; the user's Finish answers it`
-        : `${ask.id} is a steps ask with ${open.length} step${open.length === 1 ? "" : "s"} not done:\n${open.map((line) => `  ${line}`).join("\n")}`,
-      fix: "the user walks the steps in the banner and presses Finish",
-    },
-  ];
-}
-
-/**
- * Why an open steps ask cannot take this answer: only its Finish line answers
- * it. A resend of a recorded answer passes, since only a first answer is gated.
- */
-function stepsGate(ask: Ask, finish: boolean): Blocker[] {
-  return ask.steps !== null && ask.answer === null && !finish ? stepsOpenBlockers(ask) : [];
+function stepsGateBlockers(ask: Ask, finish: boolean): Blocker[] {
+  if (ask.steps === null || ask.answer !== null || finish) return [];
+  const progress = ask.stepProgress ?? startProgress(ask.steps);
+  const open = stepsReport(ask.steps, progress).filter(
+    (_, index) => progress.outcomes[index] == null,
+  );
+  return oneBlocker(
+    stepsComplete(ask.steps, progress)
+      ? `${ask.id} is a steps ask; the user's Finish answers it`
+      : `${ask.id} is a steps ask with ${open.length} step${open.length === 1 ? "" : "s"} not done:\n${open.map((line) => `  ${line}`).join("\n")}`,
+    "the user walks the steps in the banner and presses Finish",
+  );
 }
 
 /** A steps ask the banner may move or finish: open, and holding steps. */
 function openStepsAsk(deps: Pick<CommandDeps, "store">, address: string): Ask & { steps: Step[] } {
   const ask = askOrRefuse(deps.store, address);
-  if (ask.steps === null) {
-    refuseWith(`${ask.id} has no steps`, "answer it with its options");
-  }
-  if (ask.answer !== null) {
-    refuseWith(`${ask.id} is already answered`, "nothing to do");
-  }
+  if (ask.steps === null) refuseWith(`${ask.id} has no steps`, "answer it with its options");
+  if (ask.answer !== null) refuseWith(`${ask.id} is already answered`, "nothing to do");
   return { ...ask, steps: ask.steps };
 }
 
@@ -1077,12 +1039,8 @@ export async function finishSteps(deps: CommandDeps, address: string): Promise<R
   const ask = openStepsAsk(deps, address);
   const progress = ask.stepProgress ?? startProgress(ask.steps);
   const open = ask.steps.findIndex((_, index) => progress.outcomes[index] == null);
-  if (open !== -1) {
-    refuseWith(`step ${open + 1} is not done yet`, "finish it first");
-  }
-  return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, {
-    finish: true,
-  });
+  if (open !== -1) refuseWith(`step ${open + 1} is not done yet`, "finish it first");
+  return resolveAsk(deps, ask.id, stepsAnswer(ask.steps, progress), null, null, { finish: true });
 }
 
 /**
@@ -1103,13 +1061,12 @@ export async function dismissAsk(
     throw new Refusal([
       after.dismissedAt === null
         ? alreadyAnsweredBlocker({ ...after, answer: after.answer ?? "" })
-        : { reason: `${ask.id} is already dismissed`, fix: "nothing to do" },
+        : blocker(`${ask.id} is already dismissed`, "nothing to do"),
     ]);
   }
   deps.ship.evict(ask.id);
   deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
-  const dismissed = deps.store.ask(ask.id);
-  if (dismissed === null || dismissed.answer === null) throw new Error(`${ask.id} lost its answer`);
-  const warning = await deliverAnswer(deps, { ...dismissed, answer: dismissed.answer });
+  const dismissed = requireAnswered(deps.store, ask.id);
+  const warning = await deliverAnswer(deps, dismissed);
   return { ask: deps.store.ask(ask.id) ?? dismissed, warning };
 }

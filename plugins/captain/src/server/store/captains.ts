@@ -57,26 +57,22 @@ export function captainsTables(db: Database) {
 
   return {
     /** Every Captain not archived, oldest first. */
-    liveCaptains(): CaptainRow[] {
-      return live.all().map(toCaptain);
-    },
+    liveCaptains: (): CaptainRow[] => live.all().map(toCaptain),
     /** Same order without loading every Captain's repos for menus and membership checks. */
-    liveCaptainIdentities(): Pick<CaptainRow, "threadId" | "name" | "homeProjectId">[] {
-      return live.all();
-    },
+    liveCaptainIdentities: (): Pick<CaptainRow, "threadId" | "name" | "homeProjectId">[] =>
+      live.all(),
     captain(threadId: string): CaptainRow | null {
       const row = selectCaptain.get(threadId);
       return row === undefined ? null : toCaptain(row);
     },
     /** Every Captain ever registered, archived ones included, oldest first. */
-    allCaptains(): CaptainRow[] {
-      return db
+    allCaptains: (): CaptainRow[] =>
+      db
         .prepare<[], RawCaptain>(
           `SELECT ${CAPTAIN_COLS} FROM captains ORDER BY created_at, thread_id`,
         )
         .all()
-        .map(toCaptain);
-    },
+        .map(toCaptain),
     /** Insert a Captain and its repos, or converge an existing row to them. */
     putCaptain(captain: CaptainInput): void {
       db.transaction(() => {
@@ -96,15 +92,14 @@ export function captainsTables(db: Database) {
       })();
     },
     /** Live Captains the user hid into the sidebar's Shelved group, oldest first. */
-    hiddenCaptainIds(): string[] {
-      return db
+    hiddenCaptainIds: (): string[] =>
+      db
         .prepare<[], { thread_id: string }>(
           `SELECT thread_id FROM captains WHERE archived_at IS NULL AND hidden_at IS NOT NULL
            ORDER BY created_at, thread_id`,
         )
         .all()
-        .map((row) => row.thread_id);
-    },
+        .map((row) => row.thread_id),
     /** Hide a live Captain at `at`, or show it again with null; an existing hide keeps its time. */
     setCaptainHidden(threadId: string, at: number | null): void {
       if (at === null) {
@@ -124,9 +119,7 @@ export function captainsTables(db: Database) {
         db.prepare("DELETE FROM captain_icons WHERE thread_id = ?").run(threadId);
       })();
     },
-    putRepo(captainId: string, repo: Repo): void {
-      putRepoRow(db, captainId, repo);
-    },
+    putRepo: (captainId: string, repo: Repo): void => putRepoRow(db, captainId, repo),
     /** The folder `repo add` put on the Captain's project for a repo, and its source; null when none. */
     repoFolder(captainId: string, bbProjectId: string): RepoFolder | null {
       const row = db
@@ -164,13 +157,10 @@ export function captainsTables(db: Database) {
       ).run(settings, importedAt, snapshot);
     },
     /** A role's saved ladder as stored JSON, or null for the default. */
-    ladderJson(role: string): string | null {
-      return (
-        db
-          .prepare<[string], { rungs: string }>("SELECT rungs FROM role_ladders WHERE role = ?")
-          .get(role)?.rungs ?? null
-      );
-    },
+    ladderJson: (role: string): string | null =>
+      db
+        .prepare<[string], { rungs: string }>("SELECT rungs FROM role_ladders WHERE role = ?")
+        .get(role)?.rungs ?? null,
     /** Save a role's ladder; null goes back to the default. */
     setLadderJson(role: string, rungs: string | null, at: number): void {
       if (rungs === null) {
@@ -223,23 +213,19 @@ export function taskOwnersTables(db: Database) {
       ).run(owner.captainId, owner.taskId, owner.taskKey, owner.source, owner.at);
     },
     /** The ids of the tasks a Captain owns. */
-    ownedTaskIds(captainId: string): Set<string> {
-      return new Set(
+    ownedTaskIds: (captainId: string): Set<string> =>
+      new Set(
         db
           .prepare<[string], { task_id: string }>(
             "SELECT task_id FROM task_owners WHERE captain_id = ?",
           )
           .all(captainId)
           .map((row) => row.task_id),
-      );
-    },
+      ),
     /** Drop a Captain's ownership of a task; false when it had none. */
-    releaseTaskOwner(captainId: string, taskId: string): boolean {
-      return (
-        db
-          .prepare("DELETE FROM task_owners WHERE captain_id = ? AND task_id = ?")
-          .run(captainId, taskId).changes > 0
-      );
-    },
+    releaseTaskOwner: (captainId: string, taskId: string): boolean =>
+      db
+        .prepare("DELETE FROM task_owners WHERE captain_id = ? AND task_id = ?")
+        .run(captainId, taskId).changes > 0,
   };
 }

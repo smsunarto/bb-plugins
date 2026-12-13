@@ -41,38 +41,16 @@ type NoticeItem = { text: string; title: string; retryable: boolean; destructive
 export function activeTaskNoticeItems(notices: ActiveTasksNotices | undefined): NoticeItem[] {
   if (notices === undefined) return [];
   const items: NoticeItem[] = [];
-  if (notices.refreshError !== null) {
-    items.push({
-      text: "Couldn’t refresh tasks",
-      title: notices.refreshError,
-      retryable: true,
-      destructive: true,
-    });
-  }
-  if (notices.crewError !== null) {
-    items.push({
-      text: "Crew unavailable",
-      title: `Crew unavailable · ${notices.crewError}`,
-      retryable: true,
-      destructive: false,
-    });
-  }
+  const push = (text: string, title: string, destructive = false) =>
+    items.push({ text, title, retryable: true, destructive });
+  if (notices.refreshError !== null) push("Couldn’t refresh tasks", notices.refreshError, true);
+  if (notices.crewError !== null)
+    push("Crew unavailable", `Crew unavailable · ${notices.crewError}`);
   if (notices.unavailable.length > 0) {
     const label = `Couldn’t load ${notices.unavailable.join(", ")}`;
-    items.push({ text: label, title: label, retryable: true, destructive: false });
+    push(label, label);
   }
   return items;
-}
-
-/** Summarise any degraded notice into a compact header/toggle cue. */
-function degradedCueOf(notices: ActiveTasksNotices | undefined): ActiveTasksDegradedCue | null {
-  const items = activeTaskNoticeItems(notices);
-  if (items.length === 0) return null;
-  return {
-    label: items[0]!.text,
-    title: items.map((entry) => entry.title).join(" · "),
-    destructive: items.some((entry) => entry.destructive),
-  };
 }
 
 type InProgressStorage = { open: boolean; lastCount: number };
@@ -82,15 +60,14 @@ const MAX_LOADING_ROWS = 6;
 
 function parseInProgressStorage(raw: unknown): InProgressStorage {
   if (raw === null || typeof raw !== "object") return DEFAULT_IN_PROGRESS_STORAGE;
-  const stored = raw as { open?: unknown; lastCount?: unknown };
-  const open = typeof stored.open === "boolean" ? stored.open : true;
-  const lastCount =
-    typeof stored.lastCount === "number" &&
-    Number.isInteger(stored.lastCount) &&
-    stored.lastCount >= 0
-      ? stored.lastCount
-      : 0;
-  return { open, lastCount };
+  const { open, lastCount } = raw as Record<string, unknown>;
+  return {
+    open: typeof open === "boolean" ? open : true,
+    lastCount:
+      typeof lastCount === "number" && Number.isInteger(lastCount) && lastCount >= 0
+        ? lastCount
+        : 0,
+  };
 }
 
 export type InProgressBannerState = {
@@ -252,7 +229,15 @@ export function InProgressBanner({
   extra?: ReactNode;
 }) {
   const listId = `${id}-tasks`;
-  const cue = degradedCueOf(notices);
+  const items = activeTaskNoticeItems(notices);
+  const cue: ActiveTasksDegradedCue | null =
+    items.length === 0
+      ? null
+      : {
+          label: items[0]!.text,
+          title: items.map((entry) => entry.title).join(" · "),
+          destructive: items.some((entry) => entry.destructive),
+        };
   const cueTone = cue?.destructive ? "text-destructive" : "text-warning-text";
   return (
     <div data-testid="captain-in-progress" className="flex min-w-0 flex-col">
@@ -303,7 +288,14 @@ export function InProgressBanner({
         <OverviewButton className="me-1.5" />
       </div>
       {open ? (
-        <InProgressTaskList id={listId} tasks={tasks} notices={notices} rowRef={focusReturnRef} />
+        <InProgressTaskList
+          id={listId}
+          tasks={tasks}
+          items={items}
+          cue={cue}
+          notices={notices}
+          rowRef={focusReturnRef}
+        />
       ) : null}
     </div>
   );
@@ -317,37 +309,35 @@ export function InProgressBanner({
 function InProgressTaskList({
   id,
   tasks,
+  items,
+  cue,
   notices,
   rowRef,
 }: {
   id: string;
   tasks: readonly CaptainTaskItem[];
+  items: readonly NoticeItem[];
+  cue: ActiveTasksDegradedCue | null;
   notices?: ActiveTasksNotices;
   rowRef?: RefCallback<HTMLElement>;
 }) {
-  const items = activeTaskNoticeItems(notices);
-  const canRetry = items.some((entry) => entry.retryable);
-  const hasDestructive = items.some((entry) => entry.destructive);
   return (
     <div
       id={id}
       data-testid="captain-in-progress-list"
       className={cn(surface.divider, "bg-popover")}
     >
-      {items.length === 0 ? null : (
+      {cue === null ? null : (
         <div
           className={cn(
             "flex min-w-0 items-center gap-2 px-3 py-1 text-2xs leading-4 max-sm:px-2.5",
-            hasDestructive ? "text-destructive" : "text-muted-foreground",
+            cue.destructive ? "text-destructive" : "text-muted-foreground",
           )}
         >
-          <output
-            className="min-w-0 flex-1 truncate"
-            title={items.map((entry) => entry.title).join(" · ")}
-          >
+          <output className="min-w-0 flex-1 truncate" title={cue.title}>
             {items.map((entry) => entry.text).join(" · ")}
           </output>
-          {canRetry && notices !== undefined ? (
+          {items.some((entry) => entry.retryable) && notices !== undefined ? (
             <CompactButton
               type="button"
               size="xs"

@@ -49,23 +49,21 @@ export function useDisclosureToggle(
   onOpen?: (node: HTMLElement) => void,
 ): RefObject<HTMLButtonElement | null> {
   const toggle = useRef<HTMLButtonElement>(null);
-  const measureRef = useRef(measure);
-  const onOpenRef = useRef(onOpen);
+  const callbacks = useRef({ measure, onOpen });
   useLayoutEffect(() => {
-    measureRef.current = measure;
-    onOpenRef.current = onOpen;
+    callbacks.current = { measure, onOpen };
   });
   useLayoutEffect(() => {
     const node = box.current;
     const button = toggle.current;
     if (node === null || button === null) return;
     if (open) {
-      onOpenRef.current?.(node);
+      callbacks.current.onOpen?.(node);
       return;
     }
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => {
-      const show = measureRef.current(node);
+      const show = callbacks.current.measure(node);
       if (!show && button.contains(document.activeElement)) onToggleGone();
       button.hidden = !show;
     });

@@ -100,22 +100,30 @@ type RawReport = Omit<CrewReport, "notify" | "delivery"> & {
 
 const toIssueThread = (row: RawIssueThread): IssueThread => ({ ...row, role: parseRole(row.role) });
 
-const toCrewReport = (row: RawReport): CrewReport => ({
-  id: row.id,
-  threadId: row.threadId,
-  taskId: row.taskId,
-  taskKey: row.taskKey,
-  commentId: row.commentId,
-  firstLine: row.firstLine,
-  notify: row.notify === 1,
-  createdAt: row.createdAt,
+const toCrewReport = ({
+  id,
+  threadId,
+  taskId,
+  taskKey,
+  commentId,
+  firstLine,
+  notify,
+  createdAt,
+  deliveryState,
+  deliveryReason,
+}: RawReport): CrewReport => ({
+  id,
+  threadId,
+  taskId,
+  taskKey,
+  commentId,
+  firstLine,
+  notify: notify === 1,
+  createdAt,
   delivery:
-    row.deliveryState === null
+    deliveryState === null
       ? null
-      : {
-          state: row.deliveryState,
-          ...(row.deliveryReason === null ? {} : { reason: row.deliveryReason }),
-        },
+      : { state: deliveryState, ...(deliveryReason === null ? {} : { reason: deliveryReason }) },
 });
 
 const toOwnedReport = (row: RawReport): OwnedReport | null =>
@@ -206,23 +214,7 @@ export function issuesTables(db: Database) {
   const setFirstLineStmt = db.prepare(
     "UPDATE crew_reports SET first_line = ? WHERE id = ? AND first_line IS NULL",
   );
-  const postReportStmt = db.prepare<
-    [
-      string,
-      string,
-      string,
-      string,
-      string,
-      number,
-      number,
-      string | null,
-      number | null,
-      string | null,
-      string | null,
-      number | null,
-    ],
-    RawReport
-  >(
+  const postReportStmt = db.prepare<unknown[], RawReport>(
     `INSERT INTO crew_reports (thread_id, task_id, task_key, comment_id, first_line, notify,
        created_at, delivery_state, delivery_updated_at, captain_id, wake_text, next_attempt_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${REPORT_COLS}`,
@@ -256,56 +248,44 @@ export function issuesTables(db: Database) {
   );
 
   return {
-    transaction<T>(run: () => T): T {
-      return db.transaction(run)();
-    },
-    bindIssueThread(binding: IssueThread): void {
+    transaction: <T>(run: () => T): T => db.transaction(run)(),
+    bindIssueThread: (binding: IssueThread): void => {
       bindStmt.run(...issueThreadValues(binding));
     },
-    mirrorIssueThread(binding: IssueThread): void {
+    mirrorIssueThread: (binding: IssueThread): void => {
       mirrorStmt.run(...issueThreadValues(binding));
     },
-    issueThreadsOf(threadIds: readonly string[]): IssueThread[] {
-      return threadsOfStmt.all(idList(threadIds)).map(toIssueThread);
-    },
-    putVerdict(verdict: IssueVerdict, at: number): void {
-      putVerdictStmt.run(
-        verdict.taskId,
-        verdict.taskKey,
-        verdict.field,
-        verdict.value,
-        verdict.head,
-        verdict.writtenAt,
-        at,
-      );
+    issueThreadsOf: (threadIds: readonly string[]): IssueThread[] =>
+      threadsOfStmt.all(idList(threadIds)).map(toIssueThread),
+    putVerdict(v: IssueVerdict, at: number): void {
+      putVerdictStmt.run(v.taskId, v.taskKey, v.field, v.value, v.head, v.writtenAt, at);
     },
     verdictsOf(taskIds: readonly string[]): Map<string, IssueVerdict[]> {
       const byTask = new Map<string, IssueVerdict[]>();
       for (const verdict of verdictsOfStmt.all(idList(taskIds))) {
-        const list = byTask.get(verdict.taskId) ?? [];
-        list.push(verdict);
-        byTask.set(verdict.taskId, list);
+        const list = byTask.get(verdict.taskId);
+        if (list) list.push(verdict);
+        else byTask.set(verdict.taskId, [verdict]);
       }
       return byTask;
     },
-    reportsByComment(commentIds: readonly string[]): Map<string, CrewReport> {
-      return new Map(
+    reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>
+      new Map(
         reportsByCommentStmt
           .all(idList(commentIds))
           .map((row) => [row.commentId ?? "", toCrewReport(row)]),
-      );
-    },
-    mirrorReport(report: CrewReportInput, at: number): void {
+      ),
+    mirrorReport(r: CrewReportInput, at: number): void {
       mirrorReportStmt.run(
-        report.threadId,
-        report.taskId,
-        report.taskKey,
-        report.commentId,
-        report.notify ? 1 : 0,
-        report.createdAt,
-        report.delivery?.state ?? null,
-        report.delivery?.reason ?? null,
-        report.delivery === null ? null : at,
+        r.threadId,
+        r.taskId,
+        r.taskKey,
+        r.commentId,
+        r.notify ? 1 : 0,
+        r.createdAt,
+        r.delivery?.state ?? null,
+        r.delivery?.reason ?? null,
+        r.delivery === null ? null : at,
       );
     },
     latestReports(threadIds: readonly string[]): CrewReport[] {
@@ -316,7 +296,7 @@ export function issuesTables(db: Database) {
       }
       return [...latest.values()];
     },
-    setReportFirstLine(id: number, firstLine: string): void {
+    setReportFirstLine: (id: number, firstLine: string): void => {
       setFirstLineStmt.run(firstLine, id);
     },
     postReport(input: PostedReportInput): OwnedReport | CrewReport {
@@ -342,35 +322,29 @@ export function issuesTables(db: Database) {
       const row = reportByIdStmt.get(id);
       return row === undefined ? null : asReport(row);
     },
-    reportsOfTask(taskId: string): CrewReport[] {
-      return reportsOfTaskStmt.all(taskId).map(toCrewReport);
-    },
-    dueReports(now: number, limit: number): OwnedReport[] {
-      return dueReportsStmt.all(now, limit).flatMap((row) => toOwnedReport(row) ?? []);
-    },
-    owesReports(): boolean {
-      return owedReportStmt.get() !== undefined;
-    },
-    claimReportAttempt(
+    reportsOfTask: (taskId: string): CrewReport[] =>
+      reportsOfTaskStmt.all(taskId).map(toCrewReport),
+    dueReports: (now: number, limit: number): OwnedReport[] =>
+      dueReportsStmt.all(now, limit).flatMap((row) => toOwnedReport(row) ?? []),
+    owesReports: (): boolean => owedReportStmt.get() !== undefined,
+    claimReportAttempt: (
       claim: Pick<OwnedReport, "id" | "attempts" | "nextAttemptAt">,
       nextAttemptAt: number,
-    ): boolean {
-      return (
-        claimReportStmt.run(nextAttemptAt, claim.id, claim.attempts, claim.nextAttemptAt).changes >
-        0
-      );
-    },
-    settleReport(
+    ): boolean =>
+      claimReportStmt.run(nextAttemptAt, claim.id, claim.attempts, claim.nextAttemptAt).changes > 0,
+    settleReport: (
       id: number,
       delivery: { state: "delivered" | "undeliverable" | "pending"; reason?: string },
       at: number,
       sent: boolean,
-    ): boolean {
-      const { state } = delivery;
-      return (
-        settleReportStmt.run(state, delivery.reason ?? null, at, sent ? 1 : 0, state, id).changes >
-        0
-      );
-    },
+    ): boolean =>
+      settleReportStmt.run(
+        delivery.state,
+        delivery.reason ?? null,
+        at,
+        sent ? 1 : 0,
+        delivery.state,
+        id,
+      ).changes > 0,
   };
 }

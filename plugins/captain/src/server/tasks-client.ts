@@ -134,7 +134,6 @@ const taskPullRequestsSchema = z.object({
   pullRequests: z.array(taskPullRequestSchema),
   unavailableThreadIds: z.array(z.string()).default([]),
 });
-export type TasksTaskPullRequest = z.infer<typeof taskPullRequestSchema>;
 export type TasksTaskPullRequests = z.infer<typeof taskPullRequestsSchema>;
 
 export type CreateTasksTaskInput = {

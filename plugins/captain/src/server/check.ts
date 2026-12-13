@@ -248,18 +248,16 @@ async function readCaptainMetadata(
   signal: AbortSignal,
 ): Promise<Map<string, CrewMetadata>> {
   if (threads.length === 0) return new Map();
-  try {
-    return await listCrewMetadata(
-      deps.bb,
-      captain.threadId,
-      threads.map((thread) => thread.id),
-      signal,
-    );
-  } catch (error) {
+  return listCrewMetadata(
+    deps.bb,
+    captain.threadId,
+    threads.map((thread) => thread.id),
+    signal,
+  ).catch((error: unknown) => {
     if (signal.aborted) throw error;
     deps.bb.log.warn(`crew metadata read for ${captain.threadId} skipped: ${errorMessage(error)}`);
     return new Map();
-  }
+  });
 }
 
 /** Read the crew rows at most once for the pass; throws only when stall/backfill needs them or signal aborts. */
@@ -271,13 +269,11 @@ async function readPassSnapshot(
   signal: AbortSignal,
 ): Promise<CrewRow[] | null> {
   if (snapshotIds.length === 0) return [];
-  try {
-    return await deps.issues.read(snapshotIds, undefined, signal);
-  } catch (error) {
+  return deps.issues.read(snapshotIds, undefined, signal).catch((error: unknown) => {
     if (signal.aborted || requiredForStalls) throw error;
     deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
     return null;
-  }
+  });
 }
 
 /** Per-read cap and concurrency of the hold checks. */
@@ -364,7 +360,7 @@ async function releaseFallbackHolds(
       } catch (error) {
         if (signal.aborted) throw error;
         deps.bb.log.warn(
-          `fallback hold on ${thread.id} not checked, next pass retries: ${(error as Error).message}`,
+          `fallback hold on ${thread.id} not checked, next pass retries: ${errorMessage(error)}`,
         );
       }
     },
@@ -460,13 +456,13 @@ async function checkCaptain(
     } catch (error) {
       signal.throwIfAborted();
       // A failed fallback read must not cost this pass its stall wakes; the next pass retries it.
-      deps.bb.log.warn(`fallback for ${captain.threadId} skipped: ${(error as Error).message}`);
+      deps.bb.log.warn(`fallback for ${captain.threadId} skipped: ${errorMessage(error)}`);
     }
   }
   signal.throwIfAborted();
 
   const rows = sharedRows ?? [];
-  backfillRoles(deps, captain, needRows, rows);
+  if (rows.length > 0 && needRows.length > 0) backfillRoles(deps, captain, needRows, rows);
   recordCommandWaits(deps, threads, now);
   await wakeForStalls(deps, captain, collectStalls(deps, threads, rows, metaByThread, now), now);
   signal.throwIfAborted();
@@ -519,9 +515,7 @@ async function sendInstructionChanges(
   } catch (error) {
     if (signal.aborted) throw error;
     // A bad file or row must not cost this pass its stall wakes.
-    deps.bb.log.warn(
-      `instruction notices for ${captain.threadId} skipped: ${(error as Error).message}`,
-    );
+    deps.bb.log.warn(`instruction notices for ${captain.threadId} skipped: ${errorMessage(error)}`);
   }
 }
 
@@ -570,7 +564,7 @@ async function sendChange(
     if (signal.aborted) throw error;
     if (!isRefused(error)) {
       deps.bb.log.warn(
-        `instruction change for ${change.threadId} not sent: ${(error as Error).message}`,
+        `instruction change for ${change.threadId} not sent: ${errorMessage(error)}`,
       );
       return;
     }
@@ -582,7 +576,7 @@ async function sendChange(
         ? "held until the thread runs again"
         : `retried in ${Math.round(delay / 60_000)}m`;
     deps.bb.log.warn(
-      `instruction change for ${change.threadId} refused (${attempts}/${REFUSED_MAX_ATTEMPTS}), ${next}: ${(error as Error).message}`,
+      `instruction change for ${change.threadId} refused (${attempts}/${REFUSED_MAX_ATTEMPTS}), ${next}: ${errorMessage(error)}`,
     );
   }
 }
@@ -595,9 +589,7 @@ function forgetMissing(deps: CheckDeps, threadId: string): void {
 }
 
 /** bb's HTTP 409: the thread cannot take a message now for a reason a quick retry does not fix. */
-export function isRefused(error: unknown): boolean {
-  return httpStatus(error) === 409;
-}
+export const isRefused = (error: unknown): boolean => httpStatus(error) === 409;
 
 /** A child with no role row gets one from its Tasks preset, owing a report since it was created. */
 function backfillRoles(
@@ -606,7 +598,6 @@ function backfillRoles(
   threads: readonly ListedThread[],
   rows: readonly CrewRow[],
 ): void {
-  if (rows.length === 0 || threads.length === 0) return;
   // Attachment and adoption can change roles while the Tasks snapshot is in flight.
   const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
   for (const thread of threads) {
@@ -615,9 +606,7 @@ function backfillRoles(
     const own = rows
       .filter((row) => row.threadId === thread.id)
       .sort((a, b) => b.attachedAt.localeCompare(a.attachedAt));
-    const attachment = own[0];
-    if (attachment === undefined) continue;
-    const role = roleOfPreset(attachment.presetName);
+    const role = own[0] === undefined ? null : roleOfPreset(own[0].presetName);
     if (role === null) continue;
     const wrote = deps.store.backfillCrewRole({
       threadId: thread.id,
@@ -643,13 +632,16 @@ function recordCommandWaits(deps: CheckDeps, threads: readonly ListedThread[], n
     const key = NOTICE.command(thread.id, due);
     const { activeBackgroundAgentCount, activeWorkflowCount, activeBackgroundCommandCount } =
       thread.activity;
-    const commandsOnly =
+    if (
       thread.status === "idle" &&
       !thread.hasPendingInteraction &&
       activeBackgroundAgentCount + activeWorkflowCount === 0 &&
-      activeBackgroundCommandCount > 0;
-    if (commandsOnly) deps.store.noticeFirstSeen(key, now);
-    else cleared.push(key);
+      activeBackgroundCommandCount > 0
+    ) {
+      deps.store.noticeFirstSeen(key, now);
+    } else {
+      cleared.push(key);
+    }
   }
   deps.store.clearUnsentNotices(cleared);
 }
@@ -672,7 +664,7 @@ async function wakeForStalls(
     );
   } catch (error) {
     for (const stall of claimed) deps.store.releaseNotice(stall.key, now);
-    deps.bb.log.warn(`stall wake for ${captain.threadId} not sent: ${(error as Error).message}`);
+    deps.bb.log.warn(`stall wake for ${captain.threadId} not sent: ${errorMessage(error)}`);
   }
 }
 
@@ -717,7 +709,7 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
       signal,
     ).catch((error: unknown) => {
       if (signal?.aborted) throw error;
-      return `answer send timed out: ${(error as Error).message}`;
+      return `answer send timed out: ${errorMessage(error)}`;
     });
     if (warning === null) continue;
     const after = deps.store.ask(ask.id);

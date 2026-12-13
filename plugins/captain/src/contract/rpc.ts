@@ -667,7 +667,6 @@ export const captainContract = defineRpcContract({
   },
 });
 
-export type CaptainContract = typeof captainContract;
 export type AdoptOptions = z.infer<typeof adoptOptionsSchema>;
 export type RoutinePreset = z.infer<typeof routinePresetSchema>;
 export type AdoptInput = z.infer<typeof adoptInputSchema>;
