@@ -124,7 +124,7 @@ export function deriveStatus(input: StatusInput): Status {
       rows.push({
         ...askRow(ask),
         state: "health",
-        note: `Task comment pending after ${attempts} failures. Check ${ask.taskKey} and retry with bb captain ask resolve ${ask.id}`,
+        note: `Task comment pending after ${attempts} failures. Check ${ask.taskKey} and retry with bb captain ask resolve ${ask.id}. If the task is gone, acknowledge with bb captain maintenance drop-comment ${ask.id}`,
       });
       continue;
     }

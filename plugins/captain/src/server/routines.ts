@@ -806,18 +806,21 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
   }
 
   async function pauseCaptain(captainId: string): Promise<string[]> {
-    let retry = false;
     const paused: string[] = [];
-    for (const routine of store.routinesOf(captainId)) {
-      const done = await serial(`routine:${routine.id}`, async () => {
-        const latest = store.routine(routine.id);
-        return latest === null ? false : pauseOne(latest);
+    for (const { routineId, attempts } of store.duePauses(captainId, now())) {
+      await serial("routine:" + routineId, async () => {
+        const latest = store.routine(routineId);
+        const result = latest?.captainId === captainId ? await pauseOne(latest) : false;
+        if (result === "retry") {
+          const delay = Math.min(15, 2 ** attempts) * 60_000;
+          store.retryPause(captainId, routineId, now() + delay);
+          return;
+        }
+        store.finishPause(captainId, routineId);
+        if (result) paused.push(routineId);
       });
-      if (done === "retry") retry = true;
-      else if (done) paused.push(routine.id);
     }
     if (paused.length > 0) changed(captainId);
-    if (retry) throw new Error("Some schedules could not be paused. Will retry.");
     return paused;
   }
 
@@ -1121,7 +1124,10 @@ function createRoutineMaintenance(deps: RoutinesDeps, operations: RoutineOperati
 
   async function applyCleanup(id: string, action: "pause" | "remove") {
     if (action === "remove") await removeCaptain(id);
-    else await pauseCaptain(id);
+    else {
+      await pauseCaptain(id);
+      if (store.hasPauses(id)) return;
+    }
     store.clearRoutineEvent(id, action);
   }
 

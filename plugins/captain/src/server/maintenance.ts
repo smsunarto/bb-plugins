@@ -1,3 +1,4 @@
+import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
 import { userInfo } from "node:os";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { CAPTAINS_TAG } from "../contract/rpc.ts";
@@ -15,6 +16,20 @@ export function maintenanceTables(db: Database) {
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL, actor TEXT, at INTEGER, reason TEXT);
  INSERT OR IGNORE INTO captain_maintenance(singleton,enabled) VALUES(1,0);
  CREATE TABLE IF NOT EXISTS held_routine_events (id TEXT PRIMARY KEY, action TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS held_pauses (
+ captain_id TEXT NOT NULL, routine_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+ retry_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(captain_id,routine_id));
+ CREATE TRIGGER IF NOT EXISTS queue_routine_pauses AFTER INSERT ON held_routine_events
+ BEGIN
+ DELETE FROM held_pauses WHERE captain_id=NEW.id;
+ INSERT INTO held_pauses(captain_id,routine_id)
+ SELECT captain_id,id FROM routines WHERE captain_id=NEW.id AND NEW.action='pause';
+ END;
+ CREATE TRIGGER IF NOT EXISTS clear_routine_pauses AFTER DELETE ON held_routine_events
+ BEGIN DELETE FROM held_pauses WHERE captain_id=OLD.id; END;
+ INSERT OR IGNORE INTO held_pauses(captain_id,routine_id)
+ SELECT r.captain_id,r.id FROM routines r JOIN held_routine_events e ON r.captain_id=e.id
+ WHERE e.action='pause' AND NOT EXISTS(SELECT 1 FROM held_pauses p WHERE p.captain_id=e.id);
  CREATE TABLE IF NOT EXISTS held_answer_comments (id TEXT PRIMARY KEY);
  CREATE TABLE IF NOT EXISTS held_comment_failures (id TEXT PRIMARY KEY REFERENCES held_answer_comments(id) ON DELETE CASCADE, attempts INTEGER NOT NULL);
  CREATE TRIGGER IF NOT EXISTS hold_answer_comment AFTER UPDATE OF answer ON asks
@@ -50,7 +65,7 @@ export function maintenanceTables(db: Database) {
       if (pending)
         refuseWith(
           `Pending answer or task comment for ${pending.id}`,
-          `wait for delivery or retry with bb captain ask resolve ${pending.id}`,
+          `check bb captain status for delivery and recovery options for ${pending.id}`,
         );
       archiving.add(id);
       try {
@@ -60,7 +75,29 @@ export function maintenanceTables(db: Database) {
       }
     },
     holdRoutineEvent: (id: string, action: "pause" | "remove") =>
-      db.prepare("INSERT OR REPLACE INTO held_routine_events VALUES(?,?)").run(id, action),
+      db
+        .prepare(
+          action === "pause"
+            ? "INSERT OR IGNORE INTO held_routine_events VALUES(?,?)"
+            : "INSERT OR REPLACE INTO held_routine_events VALUES(?,?)",
+        )
+        .run(id, action),
+    duePauses: (id: string, at: number) =>
+      db
+        .prepare<[string, number], { routineId: string; attempts: number }>(
+          "SELECT routine_id AS routineId,attempts FROM held_pauses WHERE captain_id=? AND retry_at<=?",
+        )
+        .all(id, at),
+    retryPause: (id: string, routineId: string, at: number) =>
+      db
+        .prepare(
+          "UPDATE held_pauses SET attempts=attempts+1,retry_at=? WHERE captain_id=? AND routine_id=?",
+        )
+        .run(at, id, routineId),
+    finishPause: (id: string, routineId: string) =>
+      db.prepare("DELETE FROM held_pauses WHERE captain_id=? AND routine_id=?").run(id, routineId),
+    hasPauses: (id: string) =>
+      Boolean(db.prepare("SELECT 1 FROM held_pauses WHERE captain_id=? LIMIT 1").get(id)),
     routineEvents: () =>
       db
         .prepare<[], { id: string; action: "pause" | "remove" }>(
@@ -141,6 +178,32 @@ export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "st
           .join("  ");
         return { exitCode: 0, stdout: (input.options.json ? JSON.stringify(state) : line) + "\n" };
       });
+    },
+  });
+}
+
+export function dropCommentCommand(deps: CommandDeps) {
+  return cliCommand({
+    summary: "Stop retrying an exhausted task comment, preserving the answer and its wake",
+    positionals: [{ name: "id", required: true, description: "Ask id from bb captain status" }],
+    options: { json: JSON_OPTION },
+    run(input, ctx) {
+      const id = input.positionals.id;
+      const ask = deps.store.ask(id);
+      if (!ask || (ctx.threadId !== undefined && ctx.threadId !== ask.captainId))
+        refuseWith(
+          "Only the owning Captain or the operator can drop this comment",
+          "check the ask id in bb captain status",
+        );
+      if (!deps.store.heldComments().some((c) => c.id === id && c.attempts >= ANSWER_MAX_ATTEMPTS))
+        refuseWith("No exhausted comment for " + id, "check bb captain status");
+      deps.store.finishComment(id);
+      return {
+        exitCode: 0,
+        stdout: input.options.json
+          ? JSON.stringify({ ok: true, id, state: "comment-dropped" }) + "\n"
+          : id + "  comment dropped. Recorded answer and wake unchanged.\n",
+      };
     },
   });
 }

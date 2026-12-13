@@ -792,3 +792,46 @@ test("replay keeps an accepted comment through an unavailable list read and neve
   expect(host.tasks.comments).toHaveLength(1);
   expect(host.server.store.heldComments()).toEqual([]);
 });
+
+test("explicitly dropping an exhausted comment for a deleted task preserves the answer and unblocks archive", async () => {
+  const { host, as, ask, pass } = await heldShipAnswer();
+  const drop = ["maintenance", "drop-comment", ask.id];
+  host.tasks.tasks.splice(0);
+  expect((await as(drop)).exitCode).toBe(1);
+  for (let i = 0; i < 6; i++) await pass();
+  expect((await as(["status"])).stdout).toContain("bb captain " + drop.join(" "));
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  const saved = host.server.store.ask(ask.id);
+  expect(saved?.answer).toBe("Ship");
+  expect((await as(drop)).exitCode).toBe(0);
+  expect(host.server.store.ask(ask.id)).toEqual(saved);
+  expect((await as(["archive"])).exitCode).toBe(0);
+});
+
+test("dropping a comment cannot discard a pending answer wake", async () => {
+  const { host, as, run, ask, captainId, pass } = await heldShipAnswer();
+  host.tasks.tasks.splice(0);
+  host.sendFails.add(captainId);
+  for (let i = 0; i < 6; i++) await pass();
+  expect((await as(["maintenance", "drop-comment", ask.id])).exitCode).toBe(0);
+  expect(host.server.store.ask(ask.id)?.answerDeliveredAt).toBeNull();
+  expect((await as(["archive"])).stderr).toContain(ask.id);
+  host.sendFails.delete(captainId);
+  expect((await run(["ask", "resolve", ask.id])).exitCode).toBe(0);
+  expect(wakesTo(host, captainId).filter((m) => m.text.includes(ask.id))).toHaveLength(1);
+  expect((await as(["archive"])).exitCode).toBe(0);
+});
+
+test("ordinary task status and verdict reasons still post when listComments is unavailable", async () => {
+  const { host, as } = await reportHost();
+  host.tasks.failing.add("listComments");
+  expect(
+    (await as(["task", "status", "BBPLUGINS-1", "done", "--reason", "checked"])).exitCode,
+  ).toBe(0);
+  expect(
+    (await as(["verdict", "BBPLUGINS-2", "review", "skipped", "--reason", "Docs only"])).exitCode,
+  ).toBe(0);
+  expect(host.tasks.comments.map((c) => c.body)).toEqual(
+    expect.arrayContaining(["Done: checked", "Verdict: review skipped. Docs only"]),
+  );
+});

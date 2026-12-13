@@ -1176,7 +1176,41 @@ test("failed deferred pauses remain queued until Automations recovers", async ()
   expect((await routines.maintain()).pending).toBe(true);
   expect(rows.get(routine.automationId!)?.enabled).toBe(true);
   expect(store.routineEvents()).toHaveLength(1);
+  host.setNow(host.now() + 60_000);
   await routines.maintain();
   expect(rows.get(routine.automationId!)?.enabled).toBe(false);
   expect(store.routineEvents()).toEqual([]);
+});
+
+test("pause retries back off across reloads and never re-read successfully paused schedules", async () => {
+  const { host, store, create, archive, rows } = await routineHost();
+  await create();
+  await create({ name: "Second" });
+  store.setMaintenance(true, "operator", host.now(), null);
+  await archive();
+  store.setMaintenance(false, "operator", host.now(), null);
+  const reads = () =>
+    host.automations.calls
+      .filter((c) => c.method === "automations_get")
+      .map((c) => (c.input as { automationId: string }).automationId);
+  host.automations.calls.length = 0;
+  host.automations.failNext.add("automations_pause");
+  await host.server.routines.maintain();
+  const failed = [...rows.values()].find((r) => r.enabled)!.id;
+  expect(reads()).toHaveLength(2);
+  await host.reload();
+  for (const minutes of [1, 2, 4, 8, 15, 15]) {
+    host.automations.calls.length = 0;
+    host.setNow(host.now() + minutes * 60_000 - 1);
+    await host.server.routines.maintain();
+    expect(reads()).toEqual([]);
+    host.setNow(host.now() + 1);
+    host.automations.failNext.add("automations_pause");
+    await host.server.routines.maintain();
+    expect(reads()).toEqual([failed]);
+  }
+  host.setNow(host.now() + 15 * 60_000);
+  await host.server.routines.maintain();
+  expect(rows.get(failed)?.enabled).toBe(false);
+  expect(host.server.store.routineEvents()).toEqual([]);
 });

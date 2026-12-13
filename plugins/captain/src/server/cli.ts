@@ -1,4 +1,4 @@
-import { maintenanceCommand, type Policy } from "./maintenance.ts";
+import { dropCommentCommand, maintenanceCommand, type Policy } from "./maintenance.ts";
 import { guard } from "./output.ts";
 import { switchModelCommand } from "./commands/switch-model.ts";
 import { defineCli } from "@get-bb/plugin-sdk";
@@ -35,6 +35,7 @@ export function captainCli(deps: CommandDeps) {
     keyof typeof commandPolicies,
     import("@get-bb/plugin-sdk").PluginCliCommand
   > = {
+    "maintenance drop-comment": dropCommentCommand(deps),
     "maintenance status": maintenanceCommand(deps, "status"),
     "maintenance on": maintenanceCommand(deps, "on"),
     "maintenance off": maintenanceCommand(deps, "off"),
@@ -89,6 +90,7 @@ export function captainCli(deps: CommandDeps) {
   });
 }
 export const commandPolicies = {
+  "maintenance drop-comment": "freeze",
   "maintenance status": "allow",
   "maintenance on": "allow",
   "maintenance off": "allow",

@@ -670,13 +670,14 @@ export async function captainCommentOnce(
   captain: Captain,
   taskId: string,
   body: string,
+  lookup: "best-effort" | "required" = "best-effort",
 ): Promise<string | null> {
   const author = `${captain.name} Captain`;
   const posted = await deps.tasks
     .listComments(taskId)
     .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
     .catch(() => null);
-  if (posted === null) return "warning: could not check existing comments";
+  if (posted === null && lookup === "required") return "warning: could not check existing comments";
   if (posted) return null;
   const warning = await captainComment(deps, captain, taskId, body);
   return warning === null ? null : `warning: ${warning}`;
@@ -930,7 +931,7 @@ export async function postAnsweredComment(
     ? `Answered: ${answer} (${ask.id})`
     : `Answered (${ask.id}):\n\n${answer}`;
   const body = feedback === null ? answered : `${answered}\n\n${feedback}`;
-  if (replay) return captainCommentOnce(deps, captain, task.id, body);
+  if (replay) return captainCommentOnce(deps, captain, task.id, body, "required");
   return captainComment(deps, captain, task.id, body);
 }
 

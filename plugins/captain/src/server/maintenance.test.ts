@@ -9,7 +9,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
   const all = [
     [
       commandPolicies,
-      "new|switch-model|archive|repo add|repo remove|create|claim|release|dispatch|verdict|report|milestone|task status|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
+      "maintenance drop-comment|new|switch-model|archive|repo add|repo remove|create|claim|release|dispatch|verdict|report|milestone|task status|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
       "ask resolve|routine fire",
       "maintenance on|maintenance off|maintenance status|drive read|drive write|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
     ],
@@ -34,6 +34,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
     expect(names("allow")).toEqual(allowed.split("|").sort());
   }
   const calls = {
+    "maintenance drop-comment": ["a1"],
     new: ["--name", "Other", "--repo", "Sample"],
     archive: [],
     "switch-model": [],
